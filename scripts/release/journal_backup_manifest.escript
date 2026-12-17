@@ -545,7 +545,11 @@ run_verify_baseline(DataDir, BaselinePath, RaEbin) ->
         Info = collect_business_log(DataDir, RaEbin),
         CurCount = maps:get(count, Info),
         CurSha = maps:get(sha256, Info),
+        Gap = maps:get(last_gap, Info),
+        BaseMax = maps:get(<<"max_log_index">>, M, undefined),
         case CurCount =:= BaseCount andalso CurSha =:= BaseSha of
+            true when Gap > 0 andalso (not is_integer(BaseMax) orelse Gap > BaseMax) ->
+                fail(baseline_invalid, <<"new_compaction_gap">>);
             true ->
                 {ok, io_lib:format(
                     "POSTUPGRADE_BASELINE=UNCHANGED business_entries=~p business_log_sha256=~s",
@@ -569,15 +573,22 @@ collect_business_log(DataDir, RaEbin) ->
     WalFiles = lists:sort(filelib:wildcard(filename:join([Root, "**", "*.wal"]))),
     SegFiles = lists:sort(filelib:wildcard(filename:join([Root, "**", "*.segment"]))),
     WalEntries = lists:append([read_wal_with_retry(F, 5) || F <- WalFiles]),
-    SegEntries =
+    SegReads =
         case SegFiles of
             [] ->
                 [];
             _ ->
                 ok = ensure_ra_segment_module(RaEbin),
-                lists:append([read_segment_with_retry(F, RaEbin, 5) || F <- SegFiles])
+                [read_segment_with_retry(F, RaEbin, 5) || F <- SegFiles]
         end,
-    All = WalEntries ++ SegEntries,
+    Gaps = lists:foldl(fun({Member, Gap, _}, Acc) ->
+        case Gap > 0 of
+            true -> maps:update_with(Member, fun(V) -> max(V, Gap) end, Gap, Acc);
+            false -> Acc
+        end
+    end, #{}, SegReads),
+    maps:foreach(fun check_compacted_prefix/2, Gaps),
+    All = WalEntries ++ lists:append([L || {_, _, L} <- SegReads]),
     {Map, MaxIdx} =
         lists:foldl(
             fun({Idx, Term, Entry}, {Acc, Max}) ->
@@ -601,6 +612,7 @@ collect_business_log(DataDir, RaEbin) ->
         count => length(Business),
         sha256 => hex_bin(HashBin),
         ignored => Ignored,
+        last_gap => lists:max([0 | maps:values(Gaps)]),
         max_index => MaxIdx
     }.
 
@@ -685,12 +697,79 @@ is_zero_padding(<<>>) -> true;
 is_zero_padding(<<0, Rest/binary>>) -> is_zero_padding(Rest);
 is_zero_padding(_) -> false.
 
+%% ra_log_segment:dump/1 folds every logical index. After snapshot compaction
+%% Ra 3.3.0 may instead store e.g. [0..51,66,105]. Decode only the complete
+%% V2 index in that case, never stop at a hole or use unchecked read_sparse.
+read_indexed_segment(File) ->
+    #{file_type := regular, size := Size, num_entries := Count,
+      ref := {_, {First, Last}}, max_count := Max} = ra_log_segment:info(File),
+    Size = filelib:file_size(File),
+    case Last - First + 1 > Count of
+        false -> {ra_log_segment:dump(File), 0};
+        true ->
+            {ok, Fd} = file:open(File, [read, raw, binary]),
+            try
+                N = Max * 32,
+                {ok, <<"RASG", 2:16, Max:16, Index:N/binary>>} = file:pread(Fd, 0, N + 8),
+                {Runs, Gap} = segment_runs(Index, Count, N + 8, Size, [], 0),
+                {ok, Seg} = ra_log_segment:open(File, #{mode => read}),
+                try
+                    {First, Last} = ra_log_segment:range(Seg),
+                    Raw = lists:foldl(fun({From, To}, Acc) ->
+                        ra_log_segment:fold(Seg, From, To, fun(B) -> B end,
+                            fun(E, A) -> [E | A] end, Acc)
+                    end, [], lists:reverse(Runs)),
+                    Count = length(Raw),
+                    false = ra_log_segment:is_modified(Seg),
+                    {lists:reverse(Raw), Gap}
+                after ra_log_segment:close(Seg) end
+            after file:close(Fd) end
+    end.
+
+%% Ordered physical records, adjacent byte offsets and all-zero tail distinguish
+%% real sparse ranges from a damaged index. CRC/EOF checks stay in Ra's fold/6.
+segment_runs(Tail, 0, Size, Size, Runs, Gap) ->
+    true = is_zero_padding(Tail),
+    {Runs, Gap};
+segment_runs(<<I:64, _:64, Offset:64, Len:32, _:32, Rest/binary>>, N, Offset, Size, Runs, Gap)
+  when N > 0, Len > 0, Offset + Len =< Size ->
+    {Next, Gap1} = case Runs of
+        [] -> {[{I, I}], Gap};
+        [{Start, Prev} | T] when I =:= Prev + 1 -> {[{Start, I} | T], Gap};
+        [{_, Prev} | _] when I > Prev -> {[{I, I} | Runs], I - 1}
+    end,
+    segment_runs(Rest, N - 1, Offset + Len, Size, Next, Gap1).
+
+%% A physical hole is admissible only below a complete, CRC-checked snapshot
+%% of that member. Stream the RASN body once per affected UID, not per segment.
+check_compacted_prefix(Member, LastGap) ->
+    Paths = filelib:wildcard(filename:join([Member, "snapshots", "*", "snapshot.dat"])),
+    File = lists:last(lists:sort(Paths)),
+    {ok, #file_info{type = regular, size = Size}} = file:read_link_info(File),
+    {ok, Fd} = file:open(File, [read, raw, binary]),
+    try
+        {ok, <<"RASN", 1, CRC:32, N:32>>} = file:read(Fd, 13),
+        true = N > 0 andalso N =< 1048576 andalso Size > N + 13,
+        {ok, Meta} = file:read(Fd, N),
+        CRC = snapshot_crc(Fd, erlang:crc32(<<N:32, Meta/binary>>)),
+        #{index := Idx, term := Term} = binary_to_term(Meta),
+        true = is_integer(Idx) andalso Idx >= LastGap,
+        Base = lists:flatten(io_lib:format("~16.16.0B_~16.16.0B", [Term, Idx])),
+        Base = filename:basename(filename:dirname(File))
+    after file:close(Fd) end.
+
+snapshot_crc(Fd, CRC) ->
+    case file:read(Fd, ?CHUNK) of
+        {ok, Chunk} -> snapshot_crc(Fd, erlang:crc32(CRC, Chunk));
+        eof -> CRC
+    end.
+
 read_segment_with_retry(_File, _RaEbin, 0) ->
     fail(baseline_invalid, <<"segment_read_failed">>);
 read_segment_with_retry(File, RaEbin, Attempts) ->
     try
-        Raw = apply(ra_log_segment, dump, [File]),
-        [{Idx, Term, binary_to_term(Bin)} || {Idx, Term, Bin} <- Raw]
+        {Raw, Gap} = read_indexed_segment(File),
+        {filename:dirname(File), Gap, [{Idx, Term, binary_to_term(Bin)} || {Idx, Term, Bin} <- Raw]}
     catch
         throw:{baseline_invalid, _} = Thrown ->
             throw(Thrown);

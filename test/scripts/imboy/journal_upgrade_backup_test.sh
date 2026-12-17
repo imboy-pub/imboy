@@ -12,6 +12,7 @@ VALIDATOR="$REPO/scripts/release/validate_boot_config.escript"
 DEPLOY="$REPO/scripts/lib/blue_green_deploy.sh"
 
 TMP_ROOT="$(mktemp -d /tmp/imboy_journal_backup_test.XXXXXX)"
+TMP_ROOT="$(cd "$TMP_ROOT" && pwd -P)" || exit 1
 SHIM="$TMP_ROOT/shim"
 mkdir -p "$SHIM"
 
@@ -83,6 +84,9 @@ export PATH="$SHIM:$PATH"
 # ---------- 提取待测 shell 函数 ----------
 FUNCS="$TMP_ROOT/functions.sh"
 {
+  for fn in slot_binding_script read_installed_release_identity managed_release_identity release_effective_inputs_check require_release_runtime_inputs; do
+    awk -v fn="$fn" '$0 == fn "() {" {f=1} f{print} f && /^}$/{exit}' "$DEPLOY"
+  done
   awk '/^backup_journal_before_upgrade\(\) \{/{f=1} f{print} f && /^}$/{exit}' "$DEPLOY"
   awk '/^journal_upgrade_backup_decision\(\) \{/{f=1} f{print} f && /^}$/{exit}' "$DEPLOY"
   awk '/^journal_baseline_path_for_backup\(\) \{/{f=1} f{print} f && /^}$/{exit}' "$DEPLOY"
@@ -112,17 +116,40 @@ log() { printf 'LOG %s\n' "$*"; }
 ok() { printf 'OK %s\n' "$*"; }
 fail() { printf 'FAIL %s\n' "$*" >&2; exit 1; }
 find_stopped_release_for_port() { printf '%s\n' "$B31_RB_DIR"; }
-safe_release_dir() { return 0; }
-ssh_exec() { case "$1" in *"bin/imboy daemon"*) return 0 ;; esac; bash -c "$1"; }
+safe_release_dir() { [ "$1" = "$B31_RB_DIR" ] || [ "$1" = "$B31_RB_DIR-current" ]; }
+# No daemon is run: model the independently observed node/owner for this fixture.
+require_running_release_identity() {
+  [ "$1" = "$RB_PORT" ] && [ "$2" = "$B31_RB_DIR" ] \
+    && managed_release_identity "$2" >/dev/null
+}
+# Populate the synthetic target's exact identity, only inside this test's TMP_ROOT.
+test -d "$B31_RB_DIR/releases/1" && test "$(readlink -f "$B31_RB_DIR")" = "$B31_RB_DIR" || exit 2
+mkdir -p "$B31_RB_DIR/etc"
+printf '%s\n' 0123456789abcdef0123456789abcdef01234567 >"$B31_RB_DIR/etc/source-head"
+if [ "${B31_FIXTURE_BAD_IDENTITY:-0}" = 1 ]; then
+  printf '\n' >>"$B31_RB_DIR/etc/source-head"
+fi
+printf '%s\n' '-name prod_012345678@127.0.0.1' >"$B31_RB_DIR/releases/1/vm.args"
+
+find_running_release_for_port() {
+  if [ "$1" = "$CUR_PORT" ]; then printf '%s\n' "$B31_RB_DIR-current"
+  else printf '%s\n' "$B31_RB_DIR"; fi
+}
+ssh_exec() {
+  case "$1" in
+    *"bin/imboy daemon"*|*"bin/imboy' stop"*|*"listeners="*) return 0 ;;
+  esac
+  bash -c "$1"
+}
 ssh_capture() { bash -c "$1"; }
-stop_release_processes() { echo STOPPED_PROCESSES; return 1; }
-wait_for_port_closed() { return 1; }
+stop_release_processes() { echo STOPPED_PROCESSES; [ "$1" = "$B31_RB_DIR-current" ]; }
+wait_for_port_closed() { [ "$1" = "$CUR_PORT" ]; }
 stopped_release_resumable() { return 0; }
 read_stopped_tsid_identity() { OLD_TSID_DC_ID=1; OLD_TSID_NODE_ID=2; OLD_TSID_DC_BITS=3; return 0; }
 validate_tsid_identity() { return 0; }
 wait_for_health_status() { return 0; }
-CUR_PORT="${CUR_PORT:-}"
-PROD_ENV_LOAD="${PROD_ENV_LOAD:-}"
+CUR_PORT=9800
+PROD_ENV_LOAD="${PROD_ENV_LOAD:-true}"
 b31_rollback_restore
 RUNB31
 chmod +x "$TMP_ROOT/run_b31_rollback.sh"
@@ -667,7 +694,7 @@ make_release_cfg "$REL_CHG" "$J_CHG"
 b31_reject_case "升级后存在新业务写入（business_log 指纹变化）拒绝自动恢复（journal_postupgrade_writes_present）" \
   "$REL_CHG" 60 58 'journal_postupgrade_writes_present.*business_log_changed'
 if ! has_postupgrade_dir "$J_CHG" && [ -d "$BK_CHG" ] \
-   && escript "$TOOL" fingerprint "$J_CHG" "/tmp/a1-chg-check.json" "$BK_CHG" "$STAMP_FIXED" "" 2>/dev/null | grep -q 'business_entries=2'; then
+   && escript "$TOOL" fingerprint "$J_CHG" "$TMP_ROOT/a1-chg-check.json" "$BK_CHG" "$STAMP_FIXED" "" 2>/dev/null | grep -q 'business_entries=2'; then
   :
 else
   :
@@ -679,7 +706,7 @@ if ! has_postupgrade_dir "$J_CHG" && [ -d "$BK_CHG" ] \
 else
   bad "有新写入拒绝时现场被改动" ""
 fi
-rm -f /tmp/a1-chg-check.json
+rm -f "$TMP_ROOT/a1-chg-check.json"
 
 # (f) 升级后无业务写入（基线一致）→ 允许原恢复流程（verify manifest → 换入 → 起旧 release）。
 J_OK="$ROLL_ROOT/journal-ok"
@@ -693,6 +720,12 @@ escript "$TOOL" fingerprint "$J_OK" "${J_OK}.postupgrade-baseline-${STAMP_FIXED}
   "$BK_OK" "$STAMP_FIXED" "" >/dev/null 2>&1
 REL_OK="$ROLL_ROOT/release-ok"
 make_release_cfg "$REL_OK" "$J_OK"
+B31_FIXTURE_BAD_IDENTITY=1 b31_reject_case \
+  "回滚目标须保留精确的原始来源提交及派生节点名" "$REL_OK" 60 58 \
+  '原始提交与节点名不匹配'
+VMARGS_PATH="$TMP_ROOT/foreign-vm.args" b31_reject_case \
+  "旧制品恢复前拒绝外部 VMARGS_PATH 且不停当前槽" "$REL_OK" 60 58 \
+  '回滚运行配置未绑定旧制品自身'
 out="$(FUNCS="$FUNCS" B31_RB_DIR="$REL_OK" RB_PORT=9801 A1_MV_STORE=60 A1_MV_RELEASE=58 \
   bash "$TMP_ROOT/run_b31_rollback.sh" 2>&1)"
 rc=$?
@@ -719,6 +752,78 @@ if [ "$out" = "RELEASE_MACHINE_VERSION=60" ]; then
   ok "探针 release 读取真实 beam 版本 60"
 else
   bad "探针 release 输出" "$out"
+fi
+
+# ---------- 9. 真实 Ra 稀疏段：不能把空洞当 EOF，也不能吞掉已存在条目的错误 ----------
+RA_EBIN="${IMBOY_TEST_RA_EBIN:-$REPO/deps/ra/ebin}"
+SP="$TMP_ROOT/sparse"
+SBASE="$TMP_ROOT/sparse.json"
+SFILE="$SP/ra/member/0000000000000001.segment"
+SSNAP="$SP/ra/member/snapshots/0000000000000001_0000000000000009/snapshot.dat"
+cat >"$TMP_ROOT/sparse.escript" <<'SPARSE'
+#!/usr/bin/env escript
+-mode(compile).
+main([Ra, File, Snap, Mode]) ->
+    true = code:add_patha(Ra),
+    ok = filelib:ensure_dir(File),
+    case Mode of
+        "make" ->
+            ok = filelib:ensure_dir(Snap),
+            {ok, _} = ra_log_snapshot:write(filename:dirname(Snap),
+                #{term => 1, index => 9, machine_version => 60}, #{}, true),
+            {ok, S0} = ra_log_segment:open(File, #{max_count => 16}),
+            {ok, S1} = append(S0, 1, {append, <<"one">>}),
+            {ok, S2} = append(S1, 4, noop),
+            {ok, S3} = append(S2, 8, {append, <<"last">>}),
+            ok = ra_log_segment:close(S3);
+        "post" ->
+            {ok, S} = ra_log_segment:open(File),
+            {ok, S1} = append(S, 9, {append, <<"after">>}),
+            ok = ra_log_segment:close(S1);
+        "gap" ->
+            {ok, S} = ra_log_segment:open(File),
+            {ok, S1} = append(S, 10, noop),
+            ok = ra_log_segment:close(S1);
+        "damage" -> damage(File);
+        "bad_snap" -> damage(Snap);
+        "zero_index" ->
+            {ok, Fd} = file:open(File, [read,write,raw,binary]),
+            ok = file:pwrite(Fd, 8 + 32, <<0:256>>),
+            ok = file:close(Fd)
+    end.
+append(S, I, Cmd) -> ra_log_segment:append(S, I, 1, term_to_binary({'$usr', #{}, Cmd})).
+damage(File) ->
+    {ok, Fd} = file:open(File, [read,write,raw,binary]),
+    {ok, End} = file:position(Fd, eof),
+    {ok, <<B>>} = file:pread(Fd, End - 1, 1),
+    ok = file:pwrite(Fd, End - 1, <<(B bxor 1)>>),
+    ok = file:close(Fd).
+SPARSE
+sp_act() { escript "$TMP_ROOT/sparse.escript" "$RA_EBIN" "$SFILE" "$SSNAP" "$1"; }
+sp_check() { escript "$TOOL" verify-baseline "$SP" "$SBASE" "$RA_EBIN"; }
+if sp_act make && cp "$SFILE" "$TMP_ROOT/healthy.segment" && cp "$SSNAP" "$TMP_ROOT/healthy.snapshot" &&
+   out="$(escript "$TOOL" fingerprint "$SP" "$SBASE" "$SP.preupgrade-fixture" fixture "$RA_EBIN")" &&
+   [[ "$out" == *'business_entries=2 '* ]] && out="$(sp_check)" &&
+   [[ "$out" == *'POSTUPGRADE_BASELINE=UNCHANGED '* ]]; then
+  ok 'S6: 稀疏快照段 1/4/8 跨两个空洞读取两笔业务并过滤 noop'
+  for case_name in damage bad_snap zero_index missing_snapshot gap post; do
+    cp "$TMP_ROOT/healthy.segment" "$SFILE" && cp "$TMP_ROOT/healthy.snapshot" "$SSNAP" || exit 1
+    if [ "$case_name" = missing_snapshot ]; then
+      mv "$SSNAP" "$TMP_ROOT/held.snapshot" || exit 1
+    else
+      sp_act "$case_name" || exit 1
+    fi
+    expected=INVALID
+    if [ "$case_name" = post ]; then expected=CHANGED; fi
+    out="$(sp_check 2>&1)"; rc=$?
+    if [ "$rc" = 1 ] && [[ "$out" == *"POSTUPGRADE_BASELINE=$expected "* ]]; then
+      ok "S6: $case_name → $expected，拒绝恢复"
+    else
+      bad "S6: $case_name 未按预期拒绝" "rc=$rc out=$out"
+    fi
+  done
+else
+  bad 'S6: 无法验证真实 Ra 稀疏段（需要 deps/ra/ebin 或 IMBOY_TEST_RA_EBIN）' "${out:-}"
 fi
 
 echo "总计: PASS=$PASS FAIL=$FAIL"

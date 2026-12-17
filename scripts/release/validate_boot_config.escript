@@ -571,9 +571,6 @@ check_members(JEnv) ->
 %% ---------------------------------------------------------------------------
 
 %% 配置规则全过之后才看落盘存储；没给 --node-name 的调用方（对配置真源的预检）不判。
-store_check(Passed, Terms, Node, Pending) ->
-    store_check(Passed, Terms, Node, Pending, undefined, undefined).
-
 store_check({keys_ok, {boot_pass, _, DataDir}} = Passed, Terms, Node, Pending, RelLib, MvOverride)
     when Node =/= undefined ->
     {ok, JEnv} = app_env(imboy_journal, lists:flatten(Terms)),
@@ -593,13 +590,6 @@ is_rekey_fail({journal_rekey_txn_incomplete, _}) -> true;
 is_rekey_fail(journal_rekey_txn_incomplete) -> true;
 is_rekey_fail({journal_rekey_length_mismatch_with_rasn_files, _, _, _, _}) -> true;
 is_rekey_fail(_) -> false.
-
-%% 兼容入口：不带 --rekey-pending 即严格模式（与既有行为完全一致）。
-store_rules(DataDir, JEnv, Node) ->
-    store_rules(DataDir, JEnv, Node, none, undefined, undefined).
-
-store_rules(DataDir, JEnv, Node, Pending) ->
-    store_rules(DataDir, JEnv, Node, Pending, undefined, undefined).
 
 %% 落盘存储身份（只读）。Pending=pending（--rekey-pending）时：候选≠落盘成员但落盘身份
 %% 自洽 → REKEY_REQUIRED（发布链停旧节点后原地重签）；变长且存在 RASN dat → 拒。

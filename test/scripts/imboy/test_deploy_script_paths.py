@@ -102,30 +102,65 @@ class DeploymentScriptPathTest(unittest.TestCase):
         )
         self.assertIn('if [[ "$COMPONENT" == web || "$COMPONENT" == all ]]; then', cli)
 
-    def test_journal_member_node_overrides_config_and_auto_uses_offline_upgrade(self):
-        # 2026-12-16 v5 合同：DEPLOY_NODE_NAME 是权威输入（禁止覆盖、禁止额外开关默认拒绝）。
-        # 同名 → 不重签但强制离线时序；异名等长 → 默认离线重签；变长 → 任何启停之前拒绝；
-        # 未指定 → 事务标记复用（中断续跑不漂移）或 sha256(source_head:member) 确定性等长名。
+    def test_cli_uses_original_release_sha_not_persisted_node_name(self):
         cli = (ROOT / "scripts/imboy-deploy.sh").read_text(encoding="utf-8")
-        self.assertIn("PROBE_JOURNAL_MEMBER=1 check_prod_config", cli)
-        resolve = cli.index('if [[ ( "$COMPONENT" == api || "$COMPONENT" == all ) ]]; then')
-        tail = cli[resolve:]
-        # 变长名在决策块（任何节点启停之前）拒绝。
-        self.assertIn("长度不同：原地重签要求等长名，拒绝发布", tail)
-        # 显式异名等长不再要求 DEPLOY_ALLOW_REKEY；同名复用自动转离线时序。
+        # Public CLI behavioral assertions run in migrate_gate_test.sh. These guards
+        # keep approval/immutable-source checks ahead of transport and blue/green.
+        clean = cli.index('require_clean_source "$BACKEND_REPO_ROOT" "Backend 源码" release')
+        bind = cli.index('RELEASE_NODE_NAME="prod_${BACKEND_SOURCE_HEAD:0:9}"')
+        probe = cli.index("PROBE_JOURNAL_MEMBER=1 check_prod_config")
+        connect = cli.index("\n_ssh_connect\n")
+        self.assertLess(clean, bind)
+        self.assertLess(bind, connect)
+        self.assertLess(connect, probe)
+        self.assertIn('show "$BACKEND_SOURCE_HEAD:VERSION"', cli[clean:bind])
+        self.assertNotIn("sync_local_release_version", cli)
+        self.assertNotIn('auto_gen_node_name', cli)
+        # A persisted name may request an offline sequence but never supply the
+        # candidate name. A maintenance marker binds the full original SHA/name.
+        policy = cli[probe:cli.index('case "$COMPONENT" in', probe)]
+        self.assertIn('原地重签要求等长名', policy)
+        self.assertIn('必须显式使用 api --offline', policy)
+        self.assertIn('DEPLOY_ARGS+=(--offline)', policy)
+        self.assertIn('"$txn_state" == "$BACKEND_SOURCE_HEAD $RELEASE_NODE_NAME"', policy)
+        self.assertNotRegex(policy, r"(?m)^\s*DEPLOY_NODE_NAME=")
         self.assertNotIn("DEPLOY_ALLOW_REKEY", cli)
-        self.assertIn("自动改用离线升级时序", tail)
-        self.assertIn("DEPLOY_ARGS+=(--offline)", tail)
-        # 自动名 = 等长确定性派生 + 服务器侧事务标记（成功后由 blue_green_deploy.sh 清除）。
-        self.assertIn("auto_gen_node_name", tail)
-        self.assertIn("sha256(source_head:member)", tail)
-        self.assertIn("printf '%s\\n' '$BACKEND_SOURCE_HEAD $DEPLOY_NODE_NAME' > '$deploy_txn_marker'", tail)
-        self.assertIn('rm -f \'$PROJECT_DIR/.imboy-deploy-node-name\'',
-                      (ROOT / "scripts/lib/blue_green_deploy.sh").read_text(encoding="utf-8"))
-        # 同源码换名绝不能复用活动 release 目录（幂等路径会吞掉重签发布）。
+
+    def test_backend_local_release_sync_reads_only_the_exact_git_archive(self):
         lib = (ROOT / "scripts/lib/blue_green_deploy.sh").read_text(encoding="utf-8")
-        self.assertIn('RELEASE_DIR="${RELEASE_DIR}-${SOURCE_HEAD:0:9}"', lib)
+        declare = lib.index('LOCAL_SNAPSHOT=$(mktemp -d)')
+        archive = lib.index('git -C "$LOCAL_SRC_DIR" archive "$SOURCE_HEAD"', declare)
+        local_sync = lib.index('phase "源码与迁移同步"', archive)
+        self.assertRegex(lib[:declare], r"if \[ \"\$LOCAL_MODE\" -eq 1 \]; then\s*$")
+        self.assertIn('LOCAL_SRC_DIR=$LOCAL_SNAPSHOT', lib[archive:local_sync])
+        self.assertNotIn('OFFLINE_WORKTREE=1;', lib[declare:local_sync])
+        self.assertIn('禁止未提交的 release 工作区来源', lib[:declare])
+        self.assertIn("--exclude='/relxpro.config'", lib[local_sync:])
         self.assertIn("active_release_node_is", lib)
+        self.assertIn('rm -f \'$PROJECT_DIR/.imboy-deploy-node-name\'', lib)
+
+    def test_release_identity_is_verified_before_stop_or_traffic_switch(self):
+        lib = (ROOT / "scripts/lib/blue_green_deploy.sh").read_text(encoding="utf-8")
+        # The substrate must use the actual healthy listener, not just the
+        # expected short name written into a release directory or /healthz.
+        admission = lib.index('managed_release_identity "$RELEASE_DIR" "$SOURCE_HEAD" >/dev/null')
+        effective = lib.index('require_release_runtime_inputs "$RELEASE_DIR"', admission)
+        stop = lib.index('stop_old_node\n', effective)
+        launch = lib.index('start_candidate "$APP_PORT"', stop)
+        ready = lib.index('require_running_release_identity "$APP_PORT" "$RELEASE_DIR" "$SOURCE_HEAD"', launch)
+        self.assertLess(admission, effective)
+        self.assertLess(effective, stop)
+        self.assertLess(stop, launch)
+        self.assertLess(launch, ready)
+        self.assertLess(ready, lib.index('switch_nginx "$OLD_PORT" "$APP_PORT"', ready))
+        self.assertIn('check_release_name_collision\n', lib[:admission])
+        rollback = lib.index('require_running_release_identity "$RB_PORT" "$RB_DIR_RB"')
+        self.assertLess(rollback, lib.index(': imboy-nginx-rollback', rollback))
+        running = lib[lib.index("require_running_release_identity() {"):]
+        running = running[:running.index("\n}")]
+        self.assertIn("/readyz", running)
+        self.assertIn("find_running_release_for_port", running)
+        self.assertIn("managed_release_identity", running)
 
 
 class BootConfigGuardTest(unittest.TestCase):
@@ -503,6 +538,19 @@ class BootConfigGuardTest(unittest.TestCase):
     def gate_config(self, *blocks):
         return "[\n    " + ",\n    ".join(blocks) + "\n].\n"
 
+    def release_fixture(self, release, version=60):
+        """按 B-31 的真实 release 目录结构编译版本模块，不用声明值绕过侧加载。"""
+        ebin = release / "lib/imboy_journal-1.0.0/ebin"
+        ebin.mkdir(parents=True)
+        src = self.root / "imboy_journal_wal_machine.erl"
+        src.write_text(
+            "-module(imboy_journal_wal_machine).\n-export([version/0]).\n"
+            f"version() -> {version}.\n",
+            encoding="utf-8",
+        )
+        subprocess.run(["erlc", "-o", str(ebin), str(src)], check=True)
+        return release / "lib"
+
     def run_gate(self, case, sys_config_text, journal_dir=None, node_name=None):
         """启动前门禁原样本地执行：从 blue_green_deploy.sh 截取门禁片段（REKEY_FLAG 起、
         成功 ok 行止，含 boot_guard_run 与遗留事务 resume 重试），ssh_capture 换成本地
@@ -513,6 +561,7 @@ class BootConfigGuardTest(unittest.TestCase):
         tail = source[start:]
         gate = tail[: tail.index("\n", tail.index('ok "Journal 落盘存储身份校验通过'))]
         release = self.root / case / "release"
+        self.release_fixture(release)
         vsn_dir = release / "releases/1.0.0"
         vsn_dir.mkdir(parents=True)
         (vsn_dir / "sys.config").write_text(sys_config_text, encoding="utf-8")
@@ -656,27 +705,40 @@ class BootConfigGuardTest(unittest.TestCase):
         member = store / "ra" / "UID1"
         member.mkdir(parents=True)
         (member / "config").write_text(config, encoding="utf-8")
+        # 与守卫自测 mv_wal_noop 形态相同：仅为版本扫描提供 ETF 字节，不当作可恢复 WAL。
+        (store / ".imboy_journal_storage_format").write_bytes(b"wal-v1")
+        wal = store / "ra/wal/0000000000000001.wal"
+        wal.parent.mkdir()
         identity = store / "identity"
         identity.mkdir()
         script = self.root / "write_term.escript"
         script.write_text(
             "#!/usr/bin/env escript\n"
-            "main([Path]) ->\n"
-            "    file:write_file(Path, term_to_binary(#{schema_version => 1, system => imboy_journal,\n"
+            "main([Path, Wal]) ->\n"
+            "    Noop = term_to_binary({noop, #{ts => 1797426192000}, 58}),\n"
+            '    ok = file:write_file(Wal, [<<"RAWA", 1:8, 0:32>>, Noop]),\n'
+            "    ok = file:write_file(Path, term_to_binary(#{schema_version => 1, system => imboy_journal,\n"
             f"        cluster => imboy_journal, server_id => {{imboy_journal, '{node}'}},\n"
             f"        uid => <<\"UID1\">>, members => ['{node}']}}, [compressed])),\n"
             "    halt(0).\n",
             encoding="utf-8",
         )
-        subprocess.run(["escript", str(script), str(identity / "imboy_journal.term")], check=True)
+        subprocess.run(
+            ["escript", str(script), str(identity / "imboy_journal.term"), str(wal)], check=True,
+        )
 
     @staticmethod
     def store_bytes(store):
         return sorted((p.relative_to(store), p.read_bytes()) for p in store.rglob("*") if p.is_file())
 
-    def guard_with_node(self, config, node):
+    def guard_with_node(self, config, node, lib=None):
+        if lib is None:
+            lib = self.root / "candidate/lib"
+            if not lib.exists():
+                self.release_fixture(lib.parent)
         return subprocess.run(
-            ["escript", str(self.guard), "--node-name", node, str(config), *self.REQUIRED_KEYS],
+            ["escript", str(self.guard), "--node-name", node, "--release-lib-dir", str(lib),
+             str(config), *self.REQUIRED_KEYS],
             capture_output=True, text=True,
         )
 
@@ -692,6 +754,7 @@ class BootConfigGuardTest(unittest.TestCase):
         store_before = self.store_bytes(store)
         same = self.guard_with_node(config, self.OLD_NODE)
         self.assertEqual(same.returncode, 0, same.stdout + same.stderr)
+        self.assertIn("journal_machine_version=release=60 on_disk=58", same.stdout.splitlines())
         self.assertEqual(same.stdout.splitlines()[-1], f"JOURNAL_STORE=BOUND node={self.OLD_NODE}")
         renamed = self.guard_with_node(config, "prod_new@127.0.0.1")
         self.assert_no_secret(renamed)
@@ -708,6 +771,32 @@ class BootConfigGuardTest(unittest.TestCase):
         # 守卫对配置与落盘存储都只读。
         self.assertEqual(config.read_bytes(), config_before)
         self.assertEqual(self.store_bytes(store), store_before)
+
+    def test_store_guard_rejects_unproven_or_older_release_and_missing_format(self):
+        self.require_escript()
+        current = self.release_fixture(self.root / "current")
+        older = self.release_fixture(self.root / "older", version=57)
+        for lib, reason in (
+            (self.root / "missing/lib", "journal_machine_version_release_unknown"),
+            (older, "journal_machine_version_ahead_of_release"),
+            (current, "journal_storage_format_missing"),
+        ):
+            with self.subTest(reason=reason):
+                store = self.root / reason
+                self.journal_store(store)
+                config = self.config(
+                    f"{reason}.config", self.APP_BLOCK,
+                    self.JOURNAL_BLOCK.replace("/var/lib/imboy/journal", str(store)),
+                )
+                if reason == "journal_storage_format_missing":
+                    (store / ".imboy_journal_storage_format").unlink()
+                before = self.store_bytes(store)
+                result = self.guard_with_node(config, self.OLD_NODE, lib)
+                self.assert_no_secret(result)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(f"BOOT_CONFIG=FAIL {reason}", result.stdout)
+                self.assertNotIn("JOURNAL_STORE=BOUND", result.stdout)
+                self.assertEqual(before, self.store_bytes(store))
 
     def test_store_retention_change_is_refused_before_boot(self):
         # 库同样比对保留策略三项：候选改了 max_pending_payload_bytes 就打不开既有存储。
@@ -743,7 +832,9 @@ class BootConfigGuardTest(unittest.TestCase):
             "candidate prod_new@127.0.0.1",
             result.stderr,
         )
-        self.assertIn("DEPLOY_NODE_NAME=prod_old", result.stderr)
+        self.assertIn("保持该发布提交派生名不变", result.stderr)
+        self.assertIn("只有同宽且归属一致时才使用 api --offline", result.stderr)
+        self.assertNotIn("DEPLOY_NODE_NAME=prod_old", result.stderr)
         self.assertNotIn("补齐配置真源", result.stderr)
         self.assertEqual((vsn_dir / "sys.config").read_text(encoding="utf-8"), text)
         self.assertEqual(self.store_bytes(store), store_before)

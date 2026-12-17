@@ -29,8 +29,8 @@
 bash scripts/imboy-deploy.sh rollback
 ```
 
-前提：旧节点仍在运行（`DEPLOY_STOP_OLD=false`，或手动重启旧版本目录，见
-"常见问题 → 回滚时旧节点未运行"）。回滚后确认指标回绿再收尾。
+前提：旧节点仍在运行且身份通过核验。若此前做过 Journal 重签、旧槽已停机，不要手动启动旧包；
+按「常见问题 → 回滚时旧节点未运行」选择反向重签或降版恢复。回滚后确认指标回绿再收尾。
 
 ---
 
@@ -67,8 +67,7 @@ SERVER_USER=root             # SSH 用户
 
 # ── Erlang 后端 ───────────────────────────────────────────
 DEPLOY_VSN=1.0.0-rc.1                              # 版本号（与 VERSION 文件一致）
-DEPLOY_RELX_CONFIG=relxpro.config                  # 第二份生产 relx 配置
-DEPLOY_NODE_NAME=prod-release001                   # 节点名（不含 @host）
+DEPLOY_NODE_NAME=                                  # 留空；只可断言本次发布派生的短名（不含 @host）
 DEPLOY_PLUGIN_TRUSTED_PUBLIC_KEY_FILE=~/.config/imboy/customer/plugin-signing-public.raw
 DEPLOY_PROJECT_DIR=/www/wwwroot/imboy-api          # 服务器上项目工作目录
 DEPLOY_BRANCH=main                                 # 部署分支
@@ -99,14 +98,38 @@ DB_PORT=5182                   # 宿主机映射端口
 
 > `.env.deploy` 已加入 `.gitignore`，不会提交到仓库。
 
-旧命令中的服务器地址和版本号分别迁移为 `SERVER_HOST`、`DEPLOY_VSN`；
-节点名以 `DEPLOY_NODE_NAME` 为权威输入：显式同名走离线同名升级；显式异名（等长）默认就走
-离线重签换名（没有额外开关，2026-12-16 起 `DEPLOY_ALLOW_REKEY` 已删除）；显式变长名在
-任何节点启停之前被拒绝（原地重签要求等长名）。留空时由统一入口确定性地自动生成（同一发布
-事务重试复用事务标记，新发布按 `sha256(source_head:member)` 等长截断，详见常见问题
-「Journal 数据目录与节点名」）。旧 `-v` 对应统一入口末尾的 `-v`。
-`api/all --local` 会在 SSH 前把本地 `VERSION`、`relx.config` 和
-`DEPLOY_RELX_CONFIG`（默认 `relxpro.config`）同步为 `DEPLOY_VSN`，再上传同一版本源码。
+旧命令中的服务器地址和版本号分别迁移为 `SERVER_HOST`、`DEPLOY_VSN`；旧 `-v` 对应统一入口末尾的 `-v`。
+
+### 生产 Backend 的源码与节点身份
+
+`api`、`all` 和实际部署 Backend 的 `cs` 使用干净检出中的完整 40 位 Git 提交 SHA。
+节点名固定为 `prod_<该 SHA 的前 9 个小写十六进制字符>@127.0.0.1`，与版本号、蓝绿端口和
+上一次发布名无关。例如，SHA 以 `a833bb49f` 开头，节点名就是 `prod_a833bb49f@127.0.0.1`。
+`DEPLOY_NODE_NAME` 通常留空；设值时只可断言派生结果（不含 `@host`），不是改名入口。
+`DEPLOY_VSN` 必须与已提交的 `VERSION` 一致；命令不自动修改 `VERSION` 或 relx 配置。
+
+- 本地发布（`-l`）通过 `git archive` 上传该提交；普通远端发布仅接受与该提交完全相同的
+  `DEPLOY_BRANCH`。两种模式都不接受暂存、未暂存或未跟踪改动作为发布内容，不支持以
+  `IMBOY_DEPLOY_ALLOW_DIRTY` 或 `IMBOY_DEPLOY_OFFLINE_WORKTREE` 放行。
+- 已有槽位与事务绑定须可核对完整 SHA 和实际节点，不能只比较版本号或九位前缀。
+  同前缀不同 SHA、SHA/配置/运行身份不符、发布事务绑定冲突，都在停旧或切流前拒绝。
+- 不要在生产运行时配置里用 `VMARGS_PATH`、`RELX_CONFIG_PATH` 或额外 Erlang 参数绕开
+  已绑定的 release 配置。停旧前和启动时均核对配置来源，切流前再核对实际就绪节点名。
+- 首次接管同主机、等字节长的非标准历史 Journal 节点，须使用显式 `api --offline`
+  （也可用 `all --offline -l`）并通过归属验证。长度不同则在停旧前拒绝，不能靠给
+  `DEPLOY_NODE_NAME` 填旧值绕过，详见下文「Journal 数据目录与节点名」。
+
+The production Backend node is `prod_<first 9 hex characters of the full release commit>@127.0.0.1`.
+Deploy a clean committed checkout; the optional node setting only asserts the derived name. A
+same-width legacy Journal identity requires explicit offline maintenance and identity verification.
+A rollback binds to the historical target release's own commit and node, never the current checkout.
+
+每个发布提交中的 `VERSION` 与 `relx.config` 必须事先一致；入口不重写。
+服务器未提供独立 `relxpro.config` 时，构建使用提交的 `relx.config`。若显式提供，
+文件必须是普通文件并且只声明一个同版本的 IMBoy release。两份配置在编译和停旧前校验，
+生效文件按字节复制到该次隔离构建目录，源码/生效 SHA-256 分别记入制品的
+`etc/release-relx-inputs.sha256`。不接受动态 `relx.config.script` 或试图靠自动改版本补错。
+
 销售版还必须为每套客户配置独立的 `DEPLOY_PLUGIN_TRUSTED_PUBLIC_KEY_FILE`：
 它是 32 字节 Ed25519 raw 公钥，脚本只把公钥安装进新 release，私钥不得进入仓库或服务器。
 
@@ -151,10 +174,10 @@ bash scripts/imboy-deploy.sh all -l
 ### 增量部署
 
 ```bash
-# 远端 Git 模式：服务器拉取配置中的 DEPLOY_BRANCH
+# 远端 Git 模式：服务器拉取 DEPLOY_BRANCH，必须与本地完整发布提交一致
 bash scripts/imboy-deploy.sh api -v
 
-# 本地源码模式：rsync over SSH 上传当前工作树后执行同一套蓝绿流程
+# 本地源码模式：git archive 导出干净检出的完整发布提交，经 SSH 上传
 bash scripts/imboy-deploy.sh api -v -l --env-file ~/.config/imboy/deploy/customer-a.env
 
 # 只部署 React 管理后台（本地 bun build → rsync 上传）
@@ -192,7 +215,9 @@ bash scripts/imboy-deploy.sh cs [--env-file ~/.config/imboy/deploy/customer-a.en
 ```
 
 `cs` 始终从 clean Git HEAD 执行 `bun run build:widget`，不会复用旧产物；Backend
-默认由服务器拉取同一 Git HEAD。`-v` 只增加日志，`-l` 只把 Backend 改为本地 rsync。
+默认由服务器拉取同一完整 Backend 提交。`-v` 只增加日志；`-l` 通过本地 `git archive`
+提供相同的提交快照。若 Backend 尚需接管非标准历史节点，先按手册完成显式离线发布，
+再执行 Widget 部署。
 固定顺序：
 
 ```text
@@ -241,7 +266,8 @@ CS_SMOKE_SHOP_ORIGIN=https://shop.example.com # smoke 用的宿主页 origin（�
 
 - 每次部署自动识别当前活跃色，选对立色为目标
 - nginx 切换前先 `nginx -t` 验证配置，失败自动回滚备份
-- `DEPLOY_STOP_OLD=false` 可保留旧节点，手动确认稳定后再停
+- 普通并行蓝绿可用 `DEPLOY_STOP_OLD=false` 保留旧节点；需要 Journal 离线重签时不能让
+  新旧节点同时打开同一目录，不适用这个保留旧节点的流程。
 
 ### 紧急回滚
 
@@ -251,7 +277,17 @@ CS_SMOKE_SHOP_ORIGIN=https://shop.example.com # smoke 用的宿主页 origin（�
 bash scripts/imboy-deploy.sh rollback
 ```
 
-> 回滚要求旧节点仍在运行，即 `DEPLOY_STOP_OLD=false` 或手动停的旧节点未被清理。
+> 普通回切要求旧槽健康且通过历史目标完整 SHA、节点名和归属校验；不能拿当前检出的 SHA 或
+`DEPLOY_NODE_NAME` 给旧包改名。冷旧槽同机器版本的处理和机器版本降级恢复不同，见下文；
+不得靠修改目录时间选择旧包。
+
+**B-38 槽位归属 / Slot ownership**：部署在切流前与原节点停机前核验唯一监听 PID、BEAM 根目录和 release 的 `bin/imboy pid`。在项目目录写入 `.imboy-slot-<port>`，绑定 release 目录与启动器、sys.config、vm.args、已有 source-head 的 SHA-256。旧安装没有绑定时，只接受唯一匹配；冲突、指纹变化、无法确定进程归属时拒绝自动恢复。保留现场，核对节点、端口、包来源和 Journal 数据目录，不要 `touch` 或删除绑定来绕过检查。非活动候选只按本次候选的完整根目录回收，不对同名节点发 stop；其他实例占用目标端口时须先确认其属主。
+
+首次安装失败放下的单一 release 目录也不是恢复点。普通停机槽没有经过健康监听验证的槽位标记时，脚本会拒绝恢复，而不是按 HTTP 端口匹配目录或把发布当成全新安装。已有在线旧版仍可通过实际监听 PID、BEAM 根目录与 release RPC 一致来建立绑定；首次接管 legacy 时才可使用显式配置的 legacy 路径，且此前对歧义和停写确认的门禁不变。
+
+候选 daemon 启动调用与随后健康探测各有独立预算。两者均沿用 `IMBOY_DEPLOY_HEALTH_TIMEOUT_SECS`（记为 N，默认 40 秒）。启动调用上限 N + 5 秒（TERM→KILL 宽限）；后续最多 ⌈N/2⌉ 轮，每轮 HTTP 最多 3 秒、休眠 2 秒。因此默认远端启动及探测最坏预算为 145 秒（不含 SSH、系统调度开销、归属回收和迁移）。服务器须提供兼容的 GNU 或 BusyBox `timeout -k`，发布在停旧前检测。仅启动当前候选，输出留在该 release 的 `log/deploy-launch.*`，防止 heart 残留继承 SSH 管道；超时仅清理同次启动标记和 release 指纹仍可核验的候选；目标槽确认已闭才允许恢复，不改变旧槽启动行为。
+
+The deploy script binds each verified listener to its release and configuration hashes. Missing ownership, ambiguous fallback or changed fingerprints block automated recovery. Preserve the slot receipt and verify the release and Journal directory before retrying; never select a release by touching its directory.
 
 脚本先检查目标槽健康，再核对 Journal 群控制和 S2C 归档契约。目标槽的群控制
 契约至少为 40，且须覆盖当前槽的版本。S2C 归档契约 1 覆盖本候选已接管的
@@ -294,10 +330,10 @@ SELECT EXISTS (SELECT 1 FROM public.msg_journal_c2g_member_rejoin_intent) AS has
 | 机制 | 说明 |
 |------|------|
 | SSH ControlMaster | 整个部署只握手一次，所有命令复用同一 TCP 连接 |
-| 远端编译 | `git pull` + `make rel` 在服务器上执行，避免本地环境差异 |
-| 节点命名 | `DEPLOY_NODE_NAME@127.0.0.1` 是权威输入：显式同名→离线同名升级；显式异名（等长）→默认离线重签换名（无额外开关）；显式变长名→任何启停之前拒绝。留空时确定性自动生成：同一发布事务重试复用服务器侧事务标记（`.imboy-deploy-node-name`，成功后清除），新发布为 `imboy` + hex(sha256(source_head:member)) 等长截断（成员名 <9 字符拒发（"imboy" 前缀 5 + 至少 4 位摘要字符；compose/helm 固定名 `imboy` 5 字符属此列，但该形态本就不换名），请显式指定）。Journal 落盘之后换名必须走离线重签，见常见问题「Journal 数据目录与节点名」 |
-| Journal 落盘身份 | 启动前门禁带候选节点名，只读核对数据目录的 `ra/<uid>/config` 与 `identity/<cluster>.term`：节点名、选民集、保留策略任一与候选不一致即拒绝，未启停任何节点；`api --offline` 时序另传 `--rekey-pending`：落盘身份自洽而候选名不同时放行为 `JOURNAL_STORE=REKEY_REQUIRED`（停旧节点后原地重签），变长名且目录含 RASN `.dat` 则 `journal_rekey_length_mismatch_with_rasn_files` 提前拒绝；任何未完成重签事务（`rekey-txn` 残留）一律 `journal_rekey_txn_incomplete` 拒绝；续跑路径在候选启动前做同一核对，重签之后以目标完整名严格复核才启动候选 |
-| 就绪检测 | 新节点就绪检测用 40s 轮询（每 2s 探 `GET /healthz`，需 HTTP 200 且自报 `version` 与目标版本一致才判就绪，见 `scripts/lib/blue_green_deploy.sh` 的 `wait_for_health/2`），替代固定 sleep，慢服务器不误报 |
+| 远端编译 | 从远端分支取到与本地已确认的完整 Git SHA 一致的提交后 `make rel`；`-l` 改为上传 `git archive` 导出的同一提交 |
+| 节点命名 | 完整发布提交派生 `prod_<sha9>@127.0.0.1`；`DEPLOY_NODE_NAME` 只可断言该结果；非标准历史身份接管要求等长并显式 `--offline`；完整 SHA 与运行身份不明拒绝停旧或切流 |
+| Journal 落盘身份 | 所有启停前只读核对 `ra/<uid>/config`、`identity/<cluster>.term` 与完整候选节点名。离线换名仅在身份自洽、等长时给出 `JOURNAL_STORE=REKEY_REQUIRED`；停旧并重签后必须严格复核。未完成事务只允许核实同一候选后续跑，不允许带遗留事务启动 |
+| 就绪检测 | 每 2s 探 `GET /healthz`，默认每阶段预算变量为 40 秒；切流前除 HTTP 200 和版本外，还必须核对实际节点名、监听进程与已绑定的 release 归属。同版本返回 200 不足以切流 |
 | 依赖 pin 对齐 | 编译前 `scripts/lib/sync_pinned_deps.sh` 让服务器 `deps/` 的检出与 `include/deps.mk` 的 pin 一致（erlang.mk 只在依赖目录缺失时才拉取，pin 升级本身不触发），编译后 `--check` 复核。无漂移时零开销；有漂移时该次发布把漂移的依赖一次性升到 pin 并重编，构建明显变长 |
 | 输入校验 | `SERVER_HOST`、`VSN`、`COOKIE` 等均有正则校验，防注入 |
 | 错误中止 | `set -Eeuo pipefail`，任意步骤失败立即终止 |
@@ -370,9 +406,8 @@ escript scripts/release/validate_boot_config.escript --journal-data-dir /var/lib
 ```
 ✗ 候选 sys.config 未通过启动前校验，未启停任何节点：
 BOOT_CONFIG=FAIL journal_member_node_mismatch persisted prod_a833bb49f@127.0.0.1 candidate prod_1289b2f6d@127.0.0.1
-  原因：Journal 数据目录的落盘成员属于节点 prod_a833bb49f@127.0.0.1，候选节点名是 prod_1289b2f6d@127.0.0.1；换了名字
-  就打不开既有存储，启动必崩。
-  处置：在 .env.deploy 设 DEPLOY_NODE_NAME=prod_a833bb49f（与落盘成员同名）后重试。…
+  原因：候选提交的派生节点名与落盘成员不同，不能未经重签打开既有存储。
+  处置：先确认原 release 与落盘身份，再用同一候选提交按离线维护流程发布；不要覆写节点名。
 ```
 
 Journal 的 Ra 成员配置（数据目录下 `ra/<uid>/config`）与身份旁证（`identity/<cluster>.term`）
@@ -395,30 +430,23 @@ Journal 的 Ra 成员配置（数据目录下 `ra/<uid>/config`）与身份旁�
 
 处置要点：
 
-- **`DEPLOY_NODE_NAME` 是权威输入，入口不会覆盖它。** 显式与落盘成员同名 → 不重签，但候选与
-  活动节点同名不能并存，自动改走离线升级（停旧节点 → 迁移 → 同名启动，一次受控的短暂重启，
-  不是零停机蓝绿）；显式异名且与落盘成员**等长** → 默认就走离线重签换名（停旧节点 → 工具
-  preflight/plan → 事务化原地重签 → verify → 严格复核 → 新名启动；2026-12-16 起不再需要
-  `DEPLOY_ALLOW_REKEY`，该开关已删除）；显式**变长**名 → 在任何节点启停之前拒绝（原地重签
-  要求等长名，变长需整体重写 snapshot body，无安全实现；确需变长名须按 Journal 运维流程
-  迁移数据目录）。`api` / `all` 一旦探测到 Journal 落盘成员且决策涉及换名/同名，会自动给
-  子命令补 `--offline`；也可显式传 `all --offline`（`all` 其余 admin/cs/web 组件照常继续）。
-- 留空时的自动命名区分三种情形：**同一发布事务重试**（中断续跑）复用服务器侧事务标记
-  `​$DEPLOY_PROJECT_DIR/.imboy-deploy-node-name`（内容「源码头 节点名」，成功发布收尾时清除，
-  与维护标记同生命周期）；**一次新发布**按 `imboy` + hex(sha256(source_head:member)) 截断为
-  落盘成员等长（确定性，不靠时间随机值）；**同一源码 SHA 再次独立发布**在上次成功后落盘成员
-  已是新名 → 派生输入变化 → 得到不同的新名。成员名短于 9 字符（如 compose/helm 固定名
-  `imboy`）无法自动生成等长新名，直接拒发并提示显式指定——该形态本就不换名，不受影响。
-- 遗留事务约束：决策块发现事务标记与本候选冲突时 fail-closed（先以标记候选完成该次发布，
-  或人工核查后删除标记与维护标记）；中断在重签阶段时，同一候选重试 `api --offline` 会在
-  启动前守卫处自动 `resume` 收敛后重跑守卫。
-- release 目录名是 `imboy-<版本>-<节点名>`。同版本换源码时，离线升级会自动给候选目录追加
-  源码头短 sha 后缀（`imboy-<版本>-<节点名>-<sha9>`），不改活动目录，因此 `all -l` 无需
-  先手改 `DEPLOY_VSN` 也能成功；仍建议正式发版时升版本号。
+- **新目录**使用候选提交派生的节点名。**现有标准节点**与新提交异名时，部署入口走离线
+  重签，不让两节点并存打开该目录；同名仅可在完整提交和已有 release 身份一致时幂等复用，
+  或续跑已核验的同一事务。九位前缀相同而完整 SHA 不同不是幂等。
+- **非标准历史节点**必须与派生完整名同主机且等字节长，使用显式 `api --offline`，并证明
+  活动或已绑定的原 release、`vm.args`、实际节点及 Journal 落盘身份相符。任何变长名都
+  在停旧前拒绝；须按照 Journal 运维流程迁移数据目录，不能将 `DEPLOY_NODE_NAME` 改成旧名。
+- **中断续跑**核对服务器标记 `$DEPLOY_PROJECT_DIR/.imboy-deploy-node-name`（完整源码 SHA
+  与不含主机的候选节点名）。只续跑原提交/原候选；冲突、不可读或重签清单目标不明时保留现场，
+  不覆盖标记，不继续启停。中断在重签阶段且目标可验证时，同一候选 `api --offline` 可
+  在启动前恢复事务再重跑守卫。
+- release 目录通常是 `imboy-<版本>-<节点名>`，不拿颜色或版本号决定节点名。
+  同一版本的新提交依然派生不同身份；使用的 `DEPLOY_VSN` 须与该提交的 `VERSION` 一致。
 - 保留策略三项（`required_consumers` / `max_pending_payload_bytes` / `snapshot_interval`）同样
   绑定：改动它们等于换存储，须走 Journal 运维流程，不要直接改配置真源后重启。
 - **不要删除或改名数据目录来绕过**：未归档的 WAL 与群接管归属都在里面。
-- 回滚目标同理：含 Journal 的旧 release 只有带着同一个节点名才起得来。
+- 回滚目标同理：选择已验证的旧 release，核对其自身完整提交、实际目标名与落盘身份；
+  不能把新候选节点名套给历史包。
 - **机器版本只升不降**：候选打开 Journal 并生效更高机器版本之后（当前 pin 为 v60；确认口径是
   `ra:member_overview/2` 的 `effective_machine_version`），v58/v59 的旧 release 读不懂 v60 快照，
   遇到升级条目后状态冻结（写入只进日志、调用超时）。部署链对该场景做了机制化（B-31，2026-12-16；
@@ -459,7 +487,8 @@ Journal 的 Ra 成员配置（数据目录下 `ra/<uid>/config`）与身份旁�
     全新目录（`JOURNAL_STORE=NEW`，无成员目录）不做落盘版本比较；若调用方给了 release 侧输入仍
     核对 release 元数据。
   - **`rollback` 降版恢复**：`rollback` 目标槽未运行/不健康时，只当目标 release 机器版本 <
-    落盘有效版本才恢复备份；目标 ≥ 落盘（含同版本）不恢复（同版本回滚走反向重签/既有蓝绿）。
+    落盘有效版本才恢复备份；目标 ≥ 落盘（含同版本）不恢复。同版本冷旧槽不直接回切，
+    要按「回滚时旧节点未运行」通过验证后的原提交做反向重签。
     恢复前**先校验**最新 `.preupgrade-*` 备份清单（`journal_backup_manifest.escript verify`）：
     目录可读、manifest 可解析、`file_count`/`total_bytes` 与 entries 一致、entries 与实际文件集合
     完全一致、逐文件 size/sha256 匹配；任何异常拒绝恢复且不停止当前槽（fail-closed）。校验通过后
@@ -585,9 +614,12 @@ curl -fsSL https://bun.sh/install | bash
 ✗ 旧节点 (port=9800) 未在运行，无法回滚
 ```
 
-先核验目标安装包能消费当前 Journal 事件及共享待归档队列中的 WAL 通知，
-再按维护流程启动已确认兼容的版本。旧节点启动时就会领取共享队列中的记录，
-兼容性核验必须早于启动。
+先核验目标安装包能消费当前 Journal 事件及共享待归档队列中的 WAL 通知；兼容性核验
+必须早于旧节点启动。直接 `rollback` 不启动重签前、同机器版本的冷旧槽，也不恢复同版本备份。
+同版本反向重签须以已确认的原 release 提交为候选，使用已验证支持该身份合同的发布入口，
+按 `api --offline` 维护流程执行。若原提交中的部署脚本还不支持该合同，不要直接运行其旧脚本，
+须先验证能绑定原提交与目标节点的发布工具与恢复步骤。原目标不可证明时不执行；目标机器版本
+较低则走 B-31 已验证备份恢复，不拿这条同版本路径降版。
 
 ---
 
