@@ -5,14 +5,7 @@ oa_login_http_test_() ->
     {timeout, 600, fun() ->
         %% R05 家族迁移：setup 换 sso 支持版（种 ibs_ 系统/绑定/凭证）。
         State = intbe02_sso_support:setup_all(),
-        CacheOwner =
-            case whereis(imboy_cache_sync) of
-                undefined ->
-                    {ok, CachePid} = imboy_cache_sync:start_link(),
-                    CachePid;
-                _ ->
-                    undefined
-            end,
+        %% The marker fixture owns and cleans up cache metadata for this case.
         try
             machine_signature(State),
             exchange_pending(State),
@@ -20,12 +13,7 @@ oa_login_http_test_() ->
             link_account(State),
             disabled_account(State)
         after
-            case CacheOwner of
-                undefined -> ok;
-                _ -> gen_server:stop(CacheOwner)
-            end,
-            intbe02_sso_support:teardown_all(State),
-            inttest_marker_db:release(State)
+            intbe02_sso_support:teardown_all(State)
         end
     end}.
 
