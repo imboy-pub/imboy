@@ -254,7 +254,7 @@ class Executor:
         # 其余（裸 { 开头 JSON）为请求体。多段允许组合（hdr:Origin=...|hdr:did=...|{json}）。
         import re as _sre
         segs = (
-            _sre.split(r"\|(?=(?:query:|hdr:|idem:|s3put:|s3get:))", case["scenario"])
+            _sre.split(r"\|(?=(?:query:|hdr:|idem:|s3put:|s3get:|\{))", case["scenario"])
             if case["scenario"]
             else []
         )
@@ -428,7 +428,10 @@ class Executor:
         for case in order:
             if only and case["case_id"] not in only:
                 continue
-            if case["applicability"] == "explicit-na" and not case["assertions"]:
+            if case["applicability"] == "explicit-na":
+                # C2/D2 车道约定：explicit-na 行一律 NA_JUSTIFIED（理由在
+                # scenario 列），不再按断言是否为空分流（轮 3 实证带断言的
+                # explicit-na 行被当真执行 → SCENARIO_BAD_JSON 噪声）。
                 self.record_result(case["case_id"], "NA_JUSTIFIED", case["scenario"][:200], 0, 0)
                 continue
             try:
