@@ -93,6 +93,7 @@ def main():
     ibs = seed_ibs()
     creds.set("ibs_credential", ibs)
     creds.set("ibs_organization", "EXT-FHAA-ORG1")
+    creds.set("owner_user_id", "996901")
     creds.set("user_tokens", tokens)
     creds.set("seed_prefix", args.prefix)
     print(f"BOOTSTRAP OK users={len(tokens)} ibs_prefix={ibs.split('.')[0]}")

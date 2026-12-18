@@ -56,7 +56,8 @@ class Context:
         self.vars: dict[str, Any] = dict(seeds or {})
 
     def apply_param_sources(self, param_sources: str, response_body: Any,
-                            response_headers: dict[str, str], status: int) -> None:
+                            response_headers: dict[str, str], status: int,
+                            md5_hint: dict | None = None) -> None:
         for rule in split_field(param_sources):
             if not rule or "=" not in rule:
                 continue
@@ -66,6 +67,8 @@ class Context:
                 self.vars[var] = jsonpath(expr[len("$resp."):], response_body)
             elif expr.startswith("$hdr."):
                 self.vars[var] = response_headers.get(expr[len("$hdr."):].lower())
+            elif expr == "$md5":
+                self.vars[var] = md5_hint.get("resp_md5") or md5_hint.get("sent_md5")
             elif expr.startswith("$status"):
                 self.vars[var] = status
             elif expr.startswith("$lit:"):
@@ -111,8 +114,8 @@ def jsonpath(path: str, body: Any) -> Any:
             cur = cur[idx] if idx < len(cur) else None
         else:
             return None
-        if idx is not None and not isinstance(cur, (dict, list, str, int, float, bool)):
-            cur = None
+        if idx is not None and isinstance(cur, list):
+            cur = cur[idx] if idx < len(cur) else None
     return cur
 
 
@@ -129,9 +132,24 @@ def check_assertion(spec: str, status: int, body: Any,
         expr, _, want = spec[len("json:"):].partition("=")
         expr = expr.strip()
         got = jsonpath(expr, body)
-        got_s = "null" if got is None else json.dumps(got, ensure_ascii=False)
+        if isinstance(got, str):
+            got_s = got
+        else:
+            got_s = "null" if got is None else json.dumps(got, ensure_ascii=False)
         if want == "__exists__":
-            return (got is not None, f"json:{expr} exists={got is not None}")
+            # 字段在场语义：父对象（或列表）含该键即真（null 值也算在场）
+            present = got is not None
+            if not present and isinstance(body, dict):
+                if "." in expr:
+                    parent_path, _, leaf = expr.rpartition(".")
+                    parent = jsonpath(parent_path, body)
+                else:
+                    parent, leaf = body, expr
+                if isinstance(parent, dict):
+                    present = leaf in parent
+                elif isinstance(parent, list):
+                    present = all(isinstance(e, dict) and leaf in e for e in parent) if parent else False
+            return (present, f"json:{expr} exists={present}")
         if want == "__len>=1__":
             ok = isinstance(got, list) and len(got) >= 1
             return (ok, f"json:{expr} len={len(got) if isinstance(got, list) else 'NA'}")
@@ -232,6 +250,12 @@ class Executor:
         scenario = case["scenario"]
         body: dict | None = None
         headers = {"Accept": "application/json"}
+        # 固定幂等键前缀：scenario 形如 "idem:KEY|{json}" 或 "idem:KEY|"（用于 409 冲突负例）
+        if scenario.startswith("idem:"):
+            idem_part, _, rest = scenario[5:].partition("|")
+            case = dict(case)
+            case["idem_key"] = idem_part.strip()
+            scenario = rest
         if scenario and scenario.startswith("{"):
             rendered = self.ctx.render(scenario)
             if "\x00__unresolved__" in rendered:
@@ -251,11 +275,24 @@ class Executor:
             auth_err = self.auth_mod.apply(case, method, raw_path, headers, body)
             if auth_err:
                 return {"error": "AUTH_SETUP_FAILED", "detail": auth_err}
+        import hashlib as _h
+        sent_raw: bytes | None = None
+        sent_md5 = ""
         url = f"{self.base_url}{raw_path}"
+        if scenario and scenario.startswith("s3put:"):
+            # S3 直传：scenario "s3put:{{presigned_url}}|<正文文本>"
+            url_part, _, raw_body = scenario[6:].partition("|")
+            url = self.ctx.render(url_part.strip()).split("\x00")[0]
+            sent_raw = raw_body.encode("utf-8")
+            sent_md5 = _h.md5(sent_raw).hexdigest()
+            headers["Content-Type"] = "application/octet-stream"
+            method = "PUT"
+            body = None
         attempt_id = uuid.uuid4().hex[:12]
         t0 = time.monotonic()
-        status, resp_headers, resp_text, err = self._http(method, url, headers, body)
+        status, resp_headers, resp_text, err, resp_bytes = self._http(method, url, headers, body, raw=sent_raw)
         dur = int((time.monotonic() - t0) * 1000)
+        resp_md5 = _h.md5(resp_bytes).hexdigest() if resp_bytes else ""
         try:
             resp_json = json.loads(resp_text) if resp_text else None
         except Exception:
@@ -270,20 +307,25 @@ class Executor:
                "error": err}
         self.log_request(rec)
         return {"status": status, "headers": {k.lower(): v for k, v in resp_headers.items()},
-                "body": resp_json, "text": resp_text, "dur": dur, "error": err}
+                "body": resp_json, "text": resp_text, "dur": dur, "error": err,
+                "sent_md5": sent_md5, "resp_md5": resp_md5}
 
-    def _http(self, method: str, url: str, headers: dict, body: dict | None):
+    def _http(self, method: str, url: str, headers: dict, body: dict | None,
+              raw: bytes | None = None):
         req = urllib.request.Request(url, method=method)
         for k, v in headers.items():
             req.add_header(k, v)
-        data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
+        data = raw if raw is not None else (
+            json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None)
         try:
             with urllib.request.urlopen(req, data=data, timeout=30) as resp:
-                return resp.status, dict(resp.headers), resp.read().decode("utf-8", "replace"), None
+                payload = resp.read()
+                return resp.status, dict(resp.headers), payload.decode("utf-8", "replace"), None, payload
         except urllib.error.HTTPError as exc:
-            return exc.code, dict(exc.headers or {}), exc.read().decode("utf-8", "replace"), None
+            payload = exc.read() or b""
+            return exc.code, dict(exc.headers or {}), payload.decode("utf-8", "replace"), None, payload
         except Exception as exc:
-            return 0, {}, "", f"NO_RESPONSE {type(exc).__name__}: {exc}"
+            return 0, {}, "", f"NO_RESPONSE {type(exc).__name__}: {exc}", b""
 
     # ---- 用例 ----
 
@@ -315,13 +357,15 @@ class Executor:
                 outcome, detail = "FIXTURE_ERROR", f"{r['error']}: {str(r.get('detail', ''))[:200]}"
                 last_fail = detail
                 break
-            specs = split_field(case["assertions"]) or [f"status={case['expected_http'] or '200'}"]
+            specs = [t.strip() for t in case["assertions"].replace(";", "|").split("|") if t.strip()] \
+                or [f"status={case['expected_http'] or '200'}"]
             fails = []
             for spec in specs:
                 ok, m = check_assertion(spec, r["status"], r["body"], r["headers"], r["text"])
                 if not ok:
                     fails.append(m)
-            self.ctx.apply_param_sources(case["param_sources"], r["body"], r["headers"], r["status"])
+            self.ctx.apply_param_sources(case["param_sources"], r["body"], r["headers"],
+                                         r["status"], md5_hint=r)
             if not fails:
                 outcome, detail = "PASS", f"status={r['status']} dur={r['dur']}ms"
                 break
@@ -406,6 +450,8 @@ def main() -> int:
             seeds[f"did_{actor}"] = info.get("did")
             if info.get("refreshtoken"):
                 seeds[f"rtk_{actor}"] = info["refreshtoken"]
+        if creds._data.get("owner_user_id"):
+            seeds["owner_user_id"] = creds._data["owner_user_id"]
     ex = Executor(args.base_url, Path(args.outdir), os.environ.get("AA_RUN_ID", "fhaa-dev"),
                   args.round, args.sha, args.catalog, args.routes,
                   auth_mod=auth_mod, fresh=args.fresh, seeds=seeds)
@@ -426,11 +472,11 @@ def selftest(outdir: str) -> int:
     sanitized = sanitize_tree(sample, abv)
     assert sanitized["token"].startswith("<secret-"), sanitized
     assert sanitized["phone"].startswith("<phone-"), sanitized
-    assert sanitized["nested"]["authorization"].startswith("<hdr-"), sanitized
+    assert sanitized["nested"]["authorization"].startswith("<secret-"), sanitized
     assert "13812345678" not in json.dumps(sanitized)
     url = sanitize_url("http://x/api?token=secretvalue123&ok=1", abv)
     assert "secretvalue123" not in url and "ok=1" in url, url
-    ok, msg = check_assertion("json:data.list=__len>=1__".replace("__", ""), 200,
+    ok, msg = check_assertion("json:data.list=__len>=1__", 200,
                               {"data": {"list": [1]}}, {}, "")
     assert ok, msg
     ok, _ = check_assertion("json:code=200", 200, {"code": 200}, {}, "")

@@ -187,7 +187,7 @@ def split_field(value: str, sep: str = "|") -> list:
 
 def gen():
     openapi_ops = load_openapi_ops()
-    overrides = load_overrides(OUT / "override_chains.tsv")
+    overrides = load_overrides(Path("/Users/leeyi/project/imboy.pub/_task_packages/IMBOY_FULL_HTTP_API_ACCEPTANCE/run/notes/overrides"))
     denominator = json.loads((OUT / "ops_denominator.json").read_text())
     covered = {(o["method"], o["path"]) for o in denominator
                if o["path"].startswith("/api/v1") or o["path"].startswith("/api/internal")}
@@ -241,6 +241,9 @@ def gen():
         expected_http, expected_biz = "", ""
         depends, psrc, appl = "", "", "applicable"
         if ov:
+            for _k, _v in list(ov.items()):
+                if isinstance(_v, str) and _v.strip() == "-":
+                    ov[_k] = ""
             ad = ov.get("auth_domain", fixture_ref).strip()
             actor = (ov.get("actor") or "").strip()
             if ad == "human":
