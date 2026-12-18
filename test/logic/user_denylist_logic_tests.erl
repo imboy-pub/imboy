@@ -28,7 +28,9 @@ add_to_denylist_success_test_() ->
         ],
         fun() ->
             Result = user_denylist_logic:add(100, 101, <<"原因"/utf8>>),
-            ?assertEqual(ok, Result)
+            %% BUG-008（API 验收 2026-12-19）后合同：add/2 失败不再 erlang:error
+            %% 崩进程，成功返回 {ok, Now}（elib_dt:now mock=1000000），add/3 透传。
+            ?assertEqual({ok, 1000000}, Result)
         end
     ).
 
