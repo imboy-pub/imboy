@@ -28,9 +28,9 @@ class Credentials:
 
     def __init__(self, cred_file: str | None = None):
         self._data: dict[str, Any] = {}
-        path = cred_file or os.environ.get("AA_CRED_FILE", "")
-        if path and os.path.exists(path):
-            with open(path, encoding="utf-8") as fh:
+        self.path = cred_file or os.environ.get("AA_CRED_FILE", "")
+        if self.path and os.path.exists(self.path):
+            with open(self.path, encoding="utf-8") as fh:
                 self._data = json.load(fh)
 
     def get(self, key: str) -> str | None:
@@ -38,7 +38,7 @@ class Credentials:
 
     def set(self, key: str, value: Any) -> None:
         self._data[key] = value
-        path = os.environ.get("AA_CRED_FILE", "")
+        path = self.path
         if path:
             os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -64,8 +64,9 @@ class AuthManager:
                 "rsa_encrypt": "0", "code": master,
                 "nickname": nickname or actor, "did": did, "cos": "ios"}
         r = self._post_form("/api/v1/passport/signup", form)
-        if r.get("code") not in (0, "0") and "exist" not in str(r.get("msg", "")).lower():
-            raise RuntimeError(f"signup failed: {json.dumps(r, ensure_ascii=False)[:200]}")
+        # 已注册（重复引导/竞争）不视为失败：登录才是硬要求
+        if r.get("code") not in (0, "0"):
+            self._signup_note = f"signup code={r.get('code')} (proceed to login)"
         r2 = self._post_form("/api/v1/passport/login",
                              {"type": "email", "account": account, "pwd": password,
                               "rsa_encrypt": "0", "did": did, "cos": "ios"})

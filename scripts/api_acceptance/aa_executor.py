@@ -316,8 +316,11 @@ class Executor:
                 last_fail = detail
                 break
             specs = split_field(case["assertions"]) or [f"status={case['expected_http'] or '200'}"]
-            fails = [msg for spec in specs
-                     if not check_assertion(spec, r["status"], r["body"], r["headers"], r["text"])[0]]
+            fails = []
+            for spec in specs:
+                ok, m = check_assertion(spec, r["status"], r["body"], r["headers"], r["text"])
+                if not ok:
+                    fails.append(m)
             self.ctx.apply_param_sources(case["param_sources"], r["body"], r["headers"], r["status"])
             if not fails:
                 outcome, detail = "PASS", f"status={r['status']} dur={r['dur']}ms"

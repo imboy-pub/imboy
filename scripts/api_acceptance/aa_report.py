@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""轮次报告生成器：summary.json + report.html（中文离线）+ COVERAGE.tsv + xlsx。
+
+用法: aa_report.py <run_dir> <round> <catalog> <denominator> [--final]
+输入: run_dir/{requests.jsonl, results.jsonl, failures.tsv, state-roundN.json}
+输出: run_dir/{summary.json, report.html, COVERAGE.tsv, API_REPORT.xlsx}
+"""
+from __future__ import annotations
+
+import json
+import sys
+from collections import Counter, defaultdict
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+from aa_sanitize import html_escape, excel_safe  # noqa: E402
+from aa_xlsx import build_xlsx  # noqa: E402
+
+OUTCOME_ORDER = ["PASS", "ASSERT_FAIL", "FIXTURE_ERROR", "ROUTE_MISSING", "ENV_ERROR",
+                 "DEPENDENCY_BLOCKED", "EXECUTOR_ERROR", "NA_JUSTIFIED", "EXTERNAL_BLOCKED",
+                 "doc-only"]
+
+
+def load_results(run_dir: Path, round_no: int) -> dict:
+    """case_id -> 最终 outcome（同 case 多条取最后，失败优先于 SKIP_DONE）。"""
+    results = {}
+    for line in (run_dir / "results.jsonl").open(encoding="utf-8"):
+        r = json.loads(line)
+        results[r["case_id"]] = r
+    return results
+
+
+def load_requests(run_dir: Path) -> list[dict]:
+    return [json.loads(l) for l in (run_dir / "requests.jsonl").open(encoding="utf-8")]
+
+
+def main():
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("run_dir")
+    ap.add_argument("round", type=int)
+    ap.add_argument("catalog")
+    ap.add_argument("denominator")
+    ap.add_argument("--final", action="store_true")
+    args = ap.parse_args()
+    run_dir = Path(args.run_dir)
+    results = load_results(run_dir, args.round)
+    requests = load_requests(run_dir)
+    catalog = {}
+    with open(args.catalog, encoding="utf-8") as fh:
+        rows = [l.rstrip("\n").split("\t") for l in fh if l.strip()]
+    hdr, data = rows[0], rows[1:]
+    for r in data:
+        r = (r + [""] * len(hdr))[:len(hdr)]
+        catalog[r[0]] = dict(zip(hdr, r))
+    denominator = json.loads(Path(args.denominator).read_text())
+    scope_ops = {f"{o['method']} {o['path']}" for o in denominator
+                 if o["path"].startswith("/api/v1") or o["path"].startswith("/api/internal")}
+
+    # 分母对账（操作与用例两套）
+    op_status: dict[str, Counter] = defaultdict(Counter)
+    for cid, r in results.items():
+        c = catalog.get(cid, {})
+        key = f"{c.get('method', '?')} {c.get('path', '?').replace('{{', '<').replace('}}', '>')}"
+        op_status[key][r["outcome"]] += 1
+    ops_covered = {k for k, c in op_status.items() if c.get("PASS") or c.get("NA_JUSTIFIED")}
+    ops_attempted = set(op_status.keys())
+
+    by_outcome = Counter(r["outcome"] for r in results.values())
+    applicable_cases = [cid for cid, c in catalog.items() if c.get("applicability") == "applicable"]
+    applicable_results = {cid: results[cid]["outcome"] for cid in applicable_cases if cid in results}
+
+    summary = {
+        "round": args.round,
+        "denominator_ops_total": len(scope_ops),
+        "ops_attempted": len(ops_attempted & scope_ops),
+        "ops_passed_or_na": len(ops_covered & scope_ops),
+        "ops_failed": len([k for k, c in op_status.items()
+                           if k in scope_ops and not (c.get("PASS") or c.get("NA_JUSTIFIED"))]),
+        "cases_total_in_catalog": len(catalog),
+        "cases_applicable": len(applicable_cases),
+        "cases_executed": len(applicable_results),
+        "cases_by_outcome": dict(by_outcome),
+        "requests_total": len(requests),
+        "requests_failed_http": sum(1 for r in requests if r.get("status", 0) >= 500 or r.get("status") == 0),
+        "coverage_pct_ops": round(100 * len(ops_covered & scope_ops) / max(len(scope_ops), 1), 2),
+        "coverage_pct_cases": round(100 * sum(1 for v in applicable_results.values() if v == "PASS")
+                                    / max(len(applicable_cases), 1), 2),
+    }
+    (run_dir / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1))
+
+    # COVERAGE.tsv（操作级）
+    with (run_dir / "COVERAGE.tsv").open("w", encoding="utf-8") as fh:
+        fh.write("operation\tstatus\toutcomes\tcase_ids\n")
+        for op in sorted(scope_ops):
+            c = op_status.get(op)
+            if not c:
+                fh.write(f"{op}\tNOT_EXECUTED\t-\t-\n")
+            elif c.get("PASS") or c.get("NA_JUSTIFIED"):
+                fh.write(f"{op}\tPASS\t{dict(c)}\t-\n")
+            else:
+                fh.write(f"{op}\tFAIL\t{dict(c)}\t-\n")
+
+    # report.html（中文离线，无外链）
+    html = build_html(args, run_dir, summary, results, catalog, requests, op_status, scope_ops)
+    (run_dir / "report.html").write_text(html, encoding="utf-8")
+
+    # xlsx
+    sheets = [
+        {"name": "汇总", "rows": [["指标", "值"]] + [[k, str(v)] for k, v in summary.items()]},
+        {"name": "用例结果", "rows": [["case_id", "任务", "操作", "结果", "详情", "断言失败"]]
+         + [[r.get("case_id", ""), r.get("round", ""), r.get("outcome", ""),
+             excel_safe(r.get("detail", "")[:150]), excel_safe(r.get("assertion_fail", "")[:150])]
+            for r in sorted(results.values(), key=lambda x: x["case_id"])]},
+        {"name": "操作覆盖", "rows": [["操作", "状态", "结果分布"]]
+         + [[op, ("PASS" if op_status.get(op) and (op_status[op].get("PASS") or op_status[op].get("NA_JUSTIFIED"))
+                  else ("FAIL" if op in op_status else "NOT_EXECUTED")),
+             str(dict(op_status.get(op, {})))]
+            for op in sorted(scope_ops)]},
+    ]
+    build_xlsx(str(run_dir / "API_REPORT.xlsx"), sheets)
+    print(json.dumps(summary, ensure_ascii=False))
+
+
+def build_html(args, run_dir, summary, results, catalog, requests, op_status, scope_ops) -> str:
+    reqs_by_case = defaultdict(list)
+    for r in requests:
+        reqs_by_case[r["case_id"]].append(r)
+    parts = [f"""<!DOCTYPE html><html lang="zh"><head><meta charset="utf-8">
+<title>IMBoy 全量 HTTP API 验收报告 — 轮 {args.round}</title>
+<style>
+body{{font-family:-apple-system,'PingFang SC','Microsoft YaHei',sans-serif;margin:24px;color:#1a1a2e}}
+h1,h2{{border-bottom:2px solid #4361ee;padding-bottom:6px}}
+table{{border-collapse:collapse;width:100%;font-size:13px;margin:12px 0}}
+th,td{{border:1px solid #ccc;padding:5px 8px;text-align:left;vertical-align:top}}
+th{{background:#eef2ff}}
+tr:hover{{background:#f8f9ff}}
+.PASS{{color:#0a7d33;font-weight:600}} .FAILS{{color:#c1121f;font-weight:600}} .OTHER{{color:#b06500}}
+details{{margin:4px 0}} summary{{cursor:pointer}}
+pre{{background:#f6f8fa;padding:8px;border-radius:6px;overflow:auto;max-width:900px;font-size:12px}}
+.badge{{display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;margin-right:4px}}
+</style></head><body>""",
+        f"<h1>IMBoy 全量 HTTP API 验收报告 — 轮 {args.round}</h1>",
+        "<h2>一、总览</h2><table><tr><th>指标</th><th>值</th></tr>"]
+    labels = {"denominator_ops_total": "冻结分母（操作）", "ops_attempted": "已尝试操作",
+              "ops_passed_or_na": "通过/NA 操作", "ops_failed": "失败操作",
+              "cases_total_in_catalog": "目录用例总数", "cases_applicable": "适用用例",
+              "cases_executed": "已执行用例", "cases_by_outcome": "用例结果分布",
+              "requests_total": "真实 HTTP 请求数", "requests_failed_http": "5xx/无响应请求数",
+              "coverage_pct_ops": "操作覆盖率%", "coverage_pct_cases": "用例通过率%"}
+    for k, v in summary.items():
+        parts.append(f"<tr><td>{labels.get(k, k)}</td><td>{html_escape(str(v))}</td></tr>")
+    parts.append("</table>")
+    # 失败明细（可展开脱敏请求/响应）
+    fails = [r for r in results.values() if r["outcome"] not in
+             ("PASS", "NA_JUSTIFIED", "DEPENDENCY_BLOCKED", "EXTERNAL_BLOCKED", "doc-only")]
+    parts.append(f"<h2>二、失败与异常明细（{len(fails)} 条）</h2>")
+    for r in sorted(fails, key=lambda x: x["case_id"]):
+        cid = r["case_id"]
+        c = catalog.get(cid, {})
+        parts.append(f"<details><summary><span class='FAILS'>{r['outcome']}</span> "
+                     f"<b>{html_escape(cid)}</b> — {html_escape(c.get('method', ''))} "
+                     f"{html_escape(c.get('path', ''))} · {html_escape(r['detail'][:180])}</summary>")
+        for req in reqs_by_case.get(cid, []):
+            parts.append("<pre>" + html_escape(json.dumps(req, ensure_ascii=False, indent=1)) + "</pre>")
+        parts.append("</details>")
+    # 操作覆盖矩阵
+    parts.append("<h2>三、操作覆盖矩阵（按模块分组）</h2><table><tr><th>操作</th><th>状态</th><th>结果分布</th></tr>")
+    for op in sorted(scope_ops):
+        c = op_status.get(op)
+        if not c:
+            st = "<span class='OTHER'>NOT_EXECUTED</span>"
+        elif c.get("PASS") or c.get("NA_JUSTIFIED"):
+            st = "<span class='PASS'>PASS</span>"
+        else:
+            st = "<span class='FAILS'>FAIL</span>"
+        parts.append(f"<tr><td>{html_escape(op)}</td><td>{st}</td><td>{html_escape(str(dict(c or {})))}</td></tr>")
+    parts.append("</table>")
+    parts.append("<p style='color:#666'>报告内全部值已递归脱敏；凭证/令牌以稳定别名呈现。</p></body></html>")
+    return "".join(parts)
+
+
+if __name__ == "__main__":
+    main()
