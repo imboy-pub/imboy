@@ -57,19 +57,28 @@ class AuthManager:
 
     def signup_and_login(self, actor: str, account: str, password: str,
                          nickname: str | None = None) -> dict:
-        """注册+登录（local 万能码）。返回 token 组。"""
+        """注册+登录（local 万能码）。返回 token 组。
+
+        did 必须走 HTTP header（passport_handler:login 用 cowboy_req:header
+        取设备身份；只放表单会拿到 <<>> → 签出 legacy 无 did/ep claims 的
+        token，native journal 路由（role/transfer/mute/offline 等）必 706）。
+        """
         master = self.creds.get("master_code") or "abc12345"
         did = "fhaa-device-" + actor
-        form = {"type": "email", "account": account, "pwd": password,
-                "rsa_encrypt": "0", "code": master,
-                "nickname": nickname or actor, "did": did, "cos": "ios"}
-        r = self._post_form("/api/v1/passport/signup", form)
+        dname = nickname or actor
+        dev_headers = {"did": did, "dname": dname, "cos": "ios"}
+        r = self._post_form("/api/v1/passport/signup",
+                            {"type": "email", "account": account, "pwd": password,
+                             "rsa_encrypt": "0", "code": master,
+                             "nickname": dname, "did": did, "cos": "ios"},
+                            extra_headers=dev_headers)
         # 已注册（重复引导/竞争）不视为失败：登录才是硬要求
         if r.get("code") not in (0, "0"):
             self._signup_note = f"signup code={r.get('code')} (proceed to login)"
         r2 = self._post_form("/api/v1/passport/login",
                              {"type": "email", "account": account, "pwd": password,
-                              "rsa_encrypt": "0", "did": did, "cos": "ios"})
+                              "rsa_encrypt": "0", "cos": "ios"},
+                             extra_headers=dev_headers)
         payload = r2.get("payload") or {}
         if not payload.get("token"):
             raise RuntimeError(f"login failed: {json.dumps(r2, ensure_ascii=False)[:200]}")
@@ -177,10 +186,12 @@ class AuthManager:
 
     # ---------- http helpers ----------
 
-    def _post_form(self, path: str, form: dict) -> dict:
+    def _post_form(self, path: str, form: dict, extra_headers: dict | None = None) -> dict:
         data = urllib.parse.urlencode(form).encode()
-        req = urllib.request.Request(self.base_url + path, data=data,
-                                     headers={"Content-Type": "application/x-www-form-urlencoded"})
+        headers = {"Content-Type": "application/x-www-form-urlencoded"}
+        if extra_headers:
+            headers.update(extra_headers)
+        req = urllib.request.Request(self.base_url + path, data=data, headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=15) as resp:
                 return json.loads(resp.read().decode())
