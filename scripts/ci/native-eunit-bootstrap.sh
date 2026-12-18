@@ -31,6 +31,22 @@ if not re.fullmatch(r"18\.[0-9]+", version) or pin["file"] != f"postgresql-{vers
 print(version)
 PYTHON
 )
+timescaledb_version=$(python3 - <<'PY_TS_PIN'
+import json
+from pathlib import Path
+import re
+
+sources = json.loads(Path("scripts/ci/native-eunit-pins.json").read_text())["sources"]
+[pin] = [entry for entry in sources if entry.get("url") == "https://github.com/timescale/timescaledb.git"]
+version = pin["version"]
+if (not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version)
+        or pin.get("directory") != f"timescaledb-{version}"
+        or pin.get("kind") != "git"
+        or not re.fullmatch(r"[0-9a-f]{40}", pin.get("commit", ""))):
+    raise SystemExit("Invalid TimescaleDB source pin")
+print(version)
+PY_TS_PIN
+)
 python3 scripts/ci/native-eunit-fetch.py
 PREFIX="$NATIVE_CI_ROOT/prefix"
 export PATH="$PREFIX/otp/bin:$PREFIX/pg/bin:$PREFIX/rust/bin:$PREFIX/bin:$PATH:/usr/sbin"
@@ -51,7 +67,7 @@ cd "$NATIVE_CI_ROOT/sources/$otp_source_dir"
 ./configure --prefix="$PREFIX/otp" --without-javac --without-wx --without-odbc --with-ssl=/usr
 make -j"$JOBS"
 make install
-cd "$NATIVE_CI_ROOT/sources/rebar3-3.27.3"
+cd "$NATIVE_CI_ROOT/sources/rebar3-3.28.1"
 env -u http_proxy -u https_proxy ./bootstrap
 cp rebar3 "$PREFIX/bin/rebar3"
 cd "$NATIVE_CI_ROOT/sources/postgresql-$pg_version"
@@ -71,10 +87,16 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
   -DPostgreSQL_TYPE_INCLUDE_DIR="$("$PG_CONFIG" --includedir-server)"
 cmake --build build -j"$JOBS"
 cmake --install build
-cd "$NATIVE_CI_ROOT/sources/timescaledb-2.23.1"
+cd "$NATIVE_CI_ROOT/sources/timescaledb-$timescaledb_version"
 ./bootstrap -DPG_CONFIG="$PG_CONFIG" -DCMAKE_BUILD_TYPE=Release -DREGRESS_CHECKS=OFF -DWARNINGS_AS_ERRORS=OFF
 cmake --build build -j"$JOBS"
 cmake --install build
+TIMESCALEDB_CONTROL="$("$PG_CONFIG" --sharedir)/extension/timescaledb.control"
+installed_timescaledb_version="$(sed -n "s/^default_version[[:space:]]*=[[:space:]]*'\([^']*\)'[[:space:]]*$/\1/p" "$TIMESCALEDB_CONTROL")"
+[[ "$installed_timescaledb_version" == "$timescaledb_version" ]] || {
+  echo "Installed TimescaleDB differs from source pin" >&2
+  exit 2
+}
 cd "$NATIVE_CI_ROOT/sources/postgis-3.6.4"
 ./configure --prefix="$PREFIX/postgis" --with-pgconfig="$PG_CONFIG" \
   --with-geosconfig=/usr/bin/geos-config --without-raster --without-sfcgal --without-gui
@@ -130,6 +152,7 @@ RUSTC="$PREFIX/rust/bin/rustc" "$PREFIX/rust/bin/cargo" build --locked --release
   erl -noshell -eval 'io:format("~s~n",[erlang:system_info(system_version)]), {ok,_}=application:ensure_all_started(ssl), halt().'
   rebar3 version
   pg_config --version
+  printf 'TIMESCALEDB_VERSION=%s\n' "$installed_timescaledb_version"
   rustc --version --verbose
   cargo --version
   garage --version

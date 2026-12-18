@@ -11,6 +11,12 @@
 # dep_hex_core = hex 0.11.0
 dep_hex_core = git https://github.com/hexpm/hex_core.git v0.22.0
 
+# Erlang.mk bootstraps its own Rebar3, independent of the native CI binary.
+# Keep this pin aligned with scripts/ci/native-eunit-pins.json. Rebar3 3.28.1
+# uses the system trust store and includes the Hex Core 0.22.0 security fixes.
+REBAR3_COMMIT ?= bb0f19329970e3d37cdd3b7e799a45a7c36973be
+export REBAR3_COMMIT
+
 # https://erlang.mk/guide/deps.html
 # https://github.com/ninenines/ranch/tags
 # Ranch is a socket acceptor pool for TCP protocols.
