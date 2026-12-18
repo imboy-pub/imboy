@@ -165,6 +165,10 @@ class AuthManager:
         """按 fixture_ref 选择认证域：human:<actor> / internal / adm / open。"""
         ref = (case.get("fixture_ref") or "").strip()
         domain = ref.split(":", 1)[0] if ref else "human"
+        if domain in ("jwt", "jwt_human"):
+            # auto-scenario 行的 OpenAPI security 映射写作裸 jwt/jwt_human；
+            # 执行器 fixture_ref 合同为 human:<actor>，缺省 u1。
+            domain = "human"
         body_bytes = json.dumps(body, ensure_ascii=False).encode() if body is not None else None
         if domain == "human":
             actor = ref.split(":", 1)[1] if ":" in ref else "u1"

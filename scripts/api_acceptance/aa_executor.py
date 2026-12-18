@@ -247,35 +247,50 @@ class Executor:
         """执行一次 HTTP 尝试并脱敏落盘。"""
         method = case["method"].upper()
         raw_path = self._resolve_path(case["path"])
-        scenario = case["scenario"]
         body: dict | None = None
         headers = {"Accept": "application/json"}
-        # 固定幂等键前缀：scenario 形如 "idem:KEY|{json}" 或 "idem:KEY|"（用于 409 冲突负例）
-        if scenario.startswith("idem:"):
-            idem_part, _, rest = scenario[5:].partition("|")
-            case = dict(case)
-            case["idem_key"] = idem_part.strip()
-            scenario = rest
-        if scenario and scenario.startswith("{"):
-            rendered = self.ctx.render(scenario)
-            if "\x00__unresolved__" in rendered:
-                return {"error": "PARAM_UNRESOLVED", "detail": rendered.split("\x00")[1]}
-            try:
-                body = json.loads(rendered)
-            except json.JSONDecodeError as exc:
-                return {"error": "SCENARIO_BAD_JSON", "detail": str(exc)}
-            headers["Content-Type"] = "application/json"
-        elif scenario and scenario.startswith("query:"):
-            # query 附加：scenario "query:filename=xx&mime_type=text/plain"
-            q = self.ctx.render(scenario[6:].strip()).split("\x00")[0]
-            raw_path = raw_path + ("&" if "?" in raw_path else "?") + q.lstrip("?")
-            scenario = ""
-        elif scenario and scenario.startswith("hdr:"):
-            # hdr:k1=v1;k2={{var}} 形态的 header 注入场景
-            for kv in scenario[4:].split(";"):
-                if "=" in kv:
-                    hk, hv = kv.split("=", 1)
-                    headers[hk.strip()] = self.ctx.render(hv.strip()).split("\x00")[0]
+        # 链式 scenario：指令段以 | 相接（仅在前缀处切开，JSON 内的 | 不受影响）。
+        # 段类型：query: / hdr:(kv 分号分隔) / idem:KEY[|{json}] / s3put: / s3get: /
+        # 其余（裸 { 开头 JSON）为请求体。多段允许组合（hdr:Origin=...|hdr:did=...|{json}）。
+        import re as _sre
+        segs = (
+            _sre.split(r"\|(?=(?:query:|hdr:|idem:|s3put:|s3get:))", case["scenario"])
+            if case["scenario"]
+            else []
+        )
+        scenario = ""
+        for seg in segs:
+            seg = seg.strip()
+            if not seg:
+                continue
+            if seg.startswith("idem:"):
+                # 固定幂等键：idem:KEY|{json}（rest 空 = 纯幂等冲突负例）
+                idem_part, _, rest = seg[5:].partition("|")
+                case = dict(case)
+                case["idem_key"] = idem_part.strip()
+                rest = rest.strip()
+                if not rest:
+                    continue
+                seg = rest
+            if seg.startswith("query:"):
+                q = self.ctx.render(seg[6:].strip()).split("\x00")[0]
+                raw_path = raw_path + ("&" if "?" in raw_path else "?") + q.lstrip("?")
+            elif seg.startswith("hdr:"):
+                for kv in seg[4:].split(";"):
+                    if "=" in kv:
+                        hk, hv = kv.split("=", 1)
+                        headers[hk.strip()] = self.ctx.render(hv.strip()).split("\x00")[0]
+            elif seg.startswith(("s3put:", "s3get:")):
+                scenario = seg  # 终段：交给下方 S3 分支
+            else:
+                rendered = self.ctx.render(seg)
+                if "\x00__unresolved__" in rendered:
+                    return {"error": "PARAM_UNRESOLVED", "detail": rendered.split("\x00")[1]}
+                try:
+                    body = json.loads(rendered)
+                except json.JSONDecodeError as exc:
+                    return {"error": "SCENARIO_BAD_JSON", "detail": str(exc)}
+                headers["Content-Type"] = "application/json"
         if self.auth_mod:
             auth_err = self.auth_mod.apply(case, method, raw_path, headers, body)
             if auth_err:
