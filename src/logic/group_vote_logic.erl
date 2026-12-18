@@ -89,20 +89,42 @@ do_create_vote(Gid, CreatorId, Title, Options, Extra) ->
     persist_vote(VoteData, OptionsData).
 
 vote_options(VoteId, Options) ->
-    lists:map(
-        fun(Option) ->
-            %% JSON 二进制键和内部原子键均遵循同一选项合同。
-            #{
-                vote_id => VoteId,
-                option_id => elib_id:gen(<<"opt">>),
-                option_text => maps:get(
-                    <<"option_text">>, Option, maps:get(option_text, Option, <<>>)
-                ),
-                sort_order => maps:get(<<"sort_order">>, Option, maps:get(sort_order, Option, 0))
-            }
-        end,
-        Options
-    ).
+    %% BUG-009（API 验收 2026-12-19）：原实现对非 map 选项（裸字符串
+    %% ["同意","反对"]——客户端自然形态）直接 maps:get → badmap 崩请求
+    %% 进程 → 500 空 body。修复：双形态兼容，裸字符串按隐式 option_text
+    %% + 列表序号 sort_order 归一；对象形态合同不变。
+    {OptionsData, _, _} =
+        lists:foldl(
+            fun(Option, {Acc, Idx, _S}) ->
+                Option1 =
+                    case is_map(Option) of
+                        true ->
+                            %% JSON 二进制键和内部原子键均遵循同一选项合同。
+                            #{
+                                vote_id => VoteId,
+                                option_id => elib_id:gen(<<"opt">>),
+                                option_text => maps:get(
+                                    <<"option_text">>, Option, maps:get(option_text, Option, <<>>)
+                                ),
+                                sort_order =>
+                                    maps:get(
+                                        <<"sort_order">>, Option, maps:get(sort_order, Option, Idx)
+                                    )
+                            };
+                        false ->
+                            #{
+                                vote_id => VoteId,
+                                option_id => elib_id:gen(<<"opt">>),
+                                option_text => ec_cnv:to_binary(Option),
+                                sort_order => Idx
+                            }
+                    end,
+                {[Option1 | Acc], Idx + 1, ok}
+            end,
+            {[], 1, ok},
+            Options
+        ),
+    lists:reverse(OptionsData).
 
 persist_vote(VoteData, OptionsData) ->
     case normalize_write_result(group_vote_ds:insert_vote(VoteData)) of
@@ -283,7 +305,8 @@ vote_write_state(Vote) ->
         _ -> {error, invalid_vote_status}
     end.
 
-vote_deadline_state(null) -> ok;
+vote_deadline_state(null) ->
+    ok;
 vote_deadline_state(EndAt) ->
     try
         EndMs = elib_dt:rfc3339_to(EndAt),
