@@ -63,42 +63,48 @@ page(Uid, Page, Size) when Page > 0 ->
 %% @param Uid 当前用户ID
 %% @param DeniedUserId 被拉黑的用户ID
 %% @return binary() 操作时间戳
--spec add(integer(), integer()) -> binary().
+-spec add(integer(), integer()) -> {ok, binary()} | {error, term()}.
+%% BUG-008（API 验收 2026-12-19）：原 DS 失败路径 erlang:error(denylist_write_failed)
+%% 直接崩请求进程 → HTTP 500 空 body。修复：改为错误返回值，由 handler
+%% 落错误信封；缓存失效只在成功路径执行。
 add(Uid, DeniedUserId) ->
     Now = elib_dt:now(),
     case user_denylist_ds:add(Uid, DeniedUserId, Now) of
-        {ok, _} -> ok;
-        {error, _} -> erlang:error(denylist_write_failed)
-    end,
-    Key = {in_denylist, Uid, DeniedUserId},
-    imboy_cache:invalidate(Key),
-    %% B-01：check_relationship3 旁路缓存（TTL 300s）含 in_denylist 结果，
-    %% 拉黑后必须立即失效，否则转发等旁路场景最长 5 分钟漏拦。
-    friend_ds:invalidate_cache(Uid, DeniedUserId),
-    Now.
+        {ok, _} ->
+            Key = {in_denylist, Uid, DeniedUserId},
+            imboy_cache:invalidate(Key),
+            %% B-01：check_relationship3 旁路缓存（TTL 300s）含 in_denylist 结果，
+            %% 拉黑后必须立即失效，否则转发等旁路场景最长 5 分钟漏拦。
+            friend_ds:invalidate_cache(Uid, DeniedUserId),
+            {ok, Now};
+        {error, Reason} ->
+            ?LOG_ERROR([denylist_write_failed, Uid, DeniedUserId, Reason]),
+            {error, {denylist_write_failed, Reason}}
+    end.
 
-%% @doc 兼容旧入口：保留 remark 参数并返回 ok
--spec add(integer(), integer(), binary()) -> ok.
+%% @doc 兼容旧入口：保留 remark 参数
+-spec add(integer(), integer(), binary()) -> {ok, binary()} | {error, term()}.
 add(Uid, DeniedUserId, _Remark) ->
-    _ = add(Uid, DeniedUserId),
-    ok.
+    add(Uid, DeniedUserId).
 
 %% @doc 移除黑名单
 %% 将用户从黑名单中移除
 %% @param Uid 当前用户ID
 %% @param DeniedUserId 被移除的用户ID
-%% @return ok
--spec remove(integer(), integer()) -> ok.
+%% @return ok | {error, term()}
+-spec remove(integer(), integer()) -> ok | {error, term()}.
 remove(Uid, DeniedUserId) ->
     case user_denylist_ds:remove(Uid, DeniedUserId) of
-        ok -> ok;
-        {error, _} -> erlang:error(denylist_write_failed)
-    end,
-    Key = {in_denylist, Uid, DeniedUserId},
-    imboy_cache:invalidate(Key),
-    %% B-01：解除拉黑同样立即使关系旁路缓存失效（对称）
-    friend_ds:invalidate_cache(Uid, DeniedUserId),
-    ok.
+        ok ->
+            Key = {in_denylist, Uid, DeniedUserId},
+            imboy_cache:invalidate(Key),
+            %% B-01：解除拉黑同样立即使关系旁路缓存失效（对称）
+            friend_ds:invalidate_cache(Uid, DeniedUserId),
+            ok;
+        {error, Reason} ->
+            ?LOG_ERROR([denylist_remove_failed, Uid, DeniedUserId, Reason]),
+            {error, {denylist_write_failed, Reason}}
+    end.
 
 %% @doc 检查用户是否在黑名单中
 %% 检查指定用户是否在当前用户的黑名单中
