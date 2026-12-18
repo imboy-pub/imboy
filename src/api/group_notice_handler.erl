@@ -629,6 +629,10 @@ mark_read(<<"POST">>, Req0, State) ->
                 {ok, Notice} ->
                     Notice2 = Notice,
                     elib_response:success(Req0, Notice2);
+                {error, ?ERR_NOT_FOUND} ->
+                    %% BUG-010（API 验收 2026-12-19）：未知/已删公告 id 的已读
+                    %% 标记与 detail 同语义，404 而非 500。
+                    elib_response:error(Req0, error_msg(?ERR_NOT_FOUND), ?ERR_NOT_FOUND);
                 {error, ?ERR_NOT_GROUP_MEMBER} ->
                     elib_response:error(
                         Req0, error_msg(?ERR_NOT_GROUP_MEMBER), ?ERR_NOT_GROUP_MEMBER
