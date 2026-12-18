@@ -138,7 +138,7 @@
     %% badmatch 死亡 → spawn_link EXIT 杀死 eunit Runner → 该 case 及后续 case
     %% cancel（单跑 fresh VM 十 case 全过，evidence/group-20261031T002355Z）。
     %% 独占车道 fresh VM 消除瞬态窗口；资源面按根差异化（env.erl textguard/4）。
-    textguard_export
+    textguard_export,
     %% 2026-11-13 textguard_publisher 接入（export 同口径第五根）：src/moderation/
     %% textguard_publisher.erl 的 src 伴随根，inventory/1 下根名不带 _tests。
     %% 资源面与 textguard_export 完全一致（test/lib/textguard_publisher_tests.erl
@@ -148,7 +148,7 @@
     %% （textguard_publisher_tests:publisher_fixture）；门十八 fallback 生效后可跑但
     %% 仍受 53300 容量牵连。EXCL 登记后照常在独占车道真实执行（根集合/roots_total
     %% 不变，不缩分母），失败归 exclusive_failed_roots。
-    ,
+
     textguard_publisher
 ]).
 
@@ -160,24 +160,30 @@
 %% standalone 车道同为非 peer VM，等价复刻 legacy 执行形态。根仍入 roots_total 并在
 %% standalone 车道真实执行、结果如实归属（不缩分母）；不预标 vm_killer_in_peer——
 %% 该标记保留给 peer 侧意外致死的历史证据（run_standalone_fallback 仍兜底）。
--define(STANDALONE_ROOTS, [isolated_pg_fixture, isolated_pg_fixture_tests,
+-define(STANDALONE_ROOTS, [
+    isolated_pg_fixture,
+    isolated_pg_fixture_tests,
     %% 自举/独占 VM 合同根：套件声明必须独占非 peer VM（user_region 断言
     %% whereis(pgsql)=undefined），本车道 2026-11-30 实证落进共享 worker 即
     %% 被先前夹具的 pooler 污染（run15/16 {badmatch,<pid>} 双复现）。
     user_region_pg_tests,
     %% talk_record owned 夹具族（原车道 standalone 形态：夹具自启全套）；
     %% run18 实证：普通根身份落进共享 peer worker 仍致 owned_talk_incomplete。
-    talk_record_capture_tests, talk_record_t12_tests]).
+    talk_record_capture_tests,
+    talk_record_t12_tests
+]).
 
 %% 自举夹具根（独占名单内的 standalone 形态执行：夹具 ensure_loaded/
 %% ensure_started 自启全套，不依赖 boot 协调器）：attv5 HTTP 夹具族。
 %% 2026-11-30 run15/16 双复现： exclusive fresh VM 内协调器先起 app、夹具
 %% setup_owned 再手工建池/设 env，seed 阶段 app 已停机（crypto/inets 停机级联）。
 %% 走 standalone 形态=复刻原车道执行形态（仍保留独占 env 覆盖与私有 -config）。
--define(SELF_BOOT_ROOTS, [attachment_lifecycle_v5_w403_driver_matrix_tests,
+-define(SELF_BOOT_ROOTS, [
+    attachment_lifecycle_v5_w403_driver_matrix_tests,
     attachment_lifecycle_v5_w601_w2_confirm_tests,
     attachment_lifecycle_v5_w601_w2_pending_tests,
-    attachment_lifecycle_v5_w601_w2_upload_tests]).
+    attachment_lifecycle_v5_w601_w2_upload_tests
+]).
 
 excluded() -> ?EXCL.
 
@@ -446,10 +452,18 @@ finalize_run(OutDir, Result0, Release, CleanupConfigs, Verify) ->
             error ->
                 Result0#{<<"cleanup">> => Cleanup}
         end,
-    Result = try Verify(Cleaned) catch Class:Reason ->
-        Cleaned#{<<"input_binding">> => <<"NOT_VERIFIED">>,
-            <<"binding_error">> => unicode:characters_to_binary(io_lib:format("~tp:~tp",[Class,Reason]))}
-    end,
+    Result =
+        try
+            Verify(Cleaned)
+        catch
+            Class:Reason ->
+                Cleaned#{
+                    <<"input_binding">> => <<"NOT_VERIFIED">>,
+                    <<"binding_error">> => unicode:characters_to_binary(
+                        io_lib:format("~tp:~tp", [Class, Reason])
+                    )
+                }
+        end,
     ok = write_terminal_result(OutDir, Result),
     {Result, OutDir}.
 
@@ -566,13 +580,14 @@ run_exclusive([M | Rest], Opts, Paths, CfgFn, OutDir, Acc) ->
     T0 = erlang:monotonic_time(millisecond),
     %% 自举夹具根走 standalone 非 peer VM（复刻原车道形态：夹具自启全套，
     %% 无 boot 协调器抢跑）；独占 env 覆盖与私有 -config 经 WOpts 原样带入。
-    R = case lists:member(M, ?SELF_BOOT_ROOTS) of
-        true ->
-            RS = imboy_quality_runner:run_standalone(M, WOpts, Paths, OutDir, Deadline),
-            RS#{lane => exclusive};
-        false ->
-            imboy_quality_runner:run_group_in_worker([M], WOpts, Deadline, Paths)
-    end,
+    R =
+        case lists:member(M, ?SELF_BOOT_ROOTS) of
+            true ->
+                RS = imboy_quality_runner:run_standalone(M, WOpts, Paths, OutDir, Deadline),
+                RS#{lane => exclusive};
+            false ->
+                imboy_quality_runner:run_group_in_worker([M], WOpts, Deadline, Paths)
+        end,
     Entry =
         case R of
             #{per_root := #{M := PR}} ->
