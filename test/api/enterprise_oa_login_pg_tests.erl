@@ -14,24 +14,6 @@ oa_login_pg_test_() ->
     end}.
 
 run(S) ->
-    CacheOwner =
-        case whereis(imboy_cache_sync) of
-            undefined ->
-                {ok, CachePid} = imboy_cache_sync:start_link(),
-                CachePid;
-            _ ->
-                undefined
-        end,
-    try
-        run_with_cache(S)
-    after
-        case CacheOwner of
-            undefined -> ok;
-            _ -> gen_server:stop(CacheOwner)
-        end
-    end.
-
-run_with_cache(S) ->
     migration_roundtrip(),
     %% Match production startup: the marker database has no runtime account sequence.
     ok = account_ds:init(),

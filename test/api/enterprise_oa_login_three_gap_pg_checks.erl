@@ -5,35 +5,31 @@
 %% Test-only: caller selects focused generators; production modules are unchanged.
 setup() ->
     false = lists:keymember(imboy, 1, application:which_applications()),
-    S = intbe02_http_support:setup_all(),
-    Owner =
-        case whereis(imboy_cache_sync) of
-            undefined ->
-                {ok, Pid} = imboy_cache_sync:start_link(),
-                Pid;
-            _ ->
-                undefined
-        end,
+    %% Start before the marker fixture so it borrows the existing cache table.
+    {ok, CachePid} = imboy_cache_sync:start_link(),
     try
-        S#{oa_gap_context => authorize(S), oa_gap_cache_owner => Owner}
+        setup_with_cache(CachePid)
     catch
         Class:Reason:Stack ->
-            teardown(S#{oa_gap_cache_owner => Owner}),
+            gen_server:stop(CachePid),
             erlang:raise(Class, Reason, Stack)
     end.
 
-teardown(S) ->
+setup_with_cache(CachePid) ->
+    S = intbe02_http_support:setup_all(),
     try
-        case maps:get(oa_gap_cache_owner, S, undefined) of
-            undefined -> ok;
-            Pid -> gen_server:stop(Pid)
-        end
+        S#{oa_gap_context => authorize(S), oa_gap_cache_owner => CachePid}
+    catch
+        Class:Reason:Stack ->
+            intbe02_http_support:teardown_all(S),
+            erlang:raise(Class, Reason, Stack)
+    end.
+
+teardown(#{oa_gap_cache_owner := CachePid} = S) ->
+    try
+        intbe02_http_support:teardown_all(S)
     after
-        try
-            intbe02_http_support:teardown_all(S)
-        after
-            inttest_marker_db:release(S)
-        end
+        gen_server:stop(CachePid)
     end.
 
 authorize(S) ->
