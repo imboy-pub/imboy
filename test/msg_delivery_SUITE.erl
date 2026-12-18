@@ -55,7 +55,17 @@ groups() ->
 
 init_per_suite(Config) ->
     ct:log("开始消息投递测试套件"),
-    eunit_runner:ct_suite_setup(Config).
+    Setup = eunit_runner:ct_suite_setup(Config),
+    ok = ensure_journal_tenant(),
+    Setup.
+
+ensure_journal_tenant() ->
+    case application:get_env(imboy, journal_lease_tenant) of
+        {ok, {dedicated, Tenant}} when is_binary(Tenant), byte_size(Tenant) > 0 ->
+            ok;
+        _ ->
+            application:set_env(imboy, journal_lease_tenant, {dedicated, <<"ct">>})
+    end.
 
 end_per_suite(Config) ->
     ct:log("结束消息投递测试套件"),
@@ -364,6 +374,8 @@ slow_group_device_recovers_via_offline_pull(_Config) ->
         {ok, Gid} = group_logic:add(0, Owner, 1, [
             integer_to_binary(Slow), integer_to_binary(Normal)
         ]),
+        {ok, #{<<"cutover_epoch">> := Epoch}} = msg_journal_c2g_cutover_repo:prepare(Gid),
+        {ok, _Mapping} = msg_journal_c2g_cutover_logic:activate(Gid, Epoch, 15000),
         with_delivery_sockets(Port, [Owner, Slow, Normal], [], fun([Sender, SlowWS, NormalWS]) ->
             {_, _, SlowDid} = SlowWS,
             SlowPid = await_delivery_socket(Slow, SlowDid, 100),
@@ -400,6 +412,9 @@ create_delivery_user() ->
 
 open_delivery_ws(Port, Uid) ->
     Did = elib_id:gen("ct_delivery"),
+    {ok, _} = user_device_ds:save(elib_dt:now(), Uid, Did, #{
+        <<"cos">> => <<"android">>, <<"dvsn">> => <<"ct">>, <<"dname">> => <<"ct">>
+    }),
     Pid = open_delivery_http(Port),
     Ref = gun:ws_upgrade(Pid, "/api/v1/ws", delivery_headers(Uid, Did), #{
         protocols => [{<<"imboy-json">>, gun_ws_h}]
@@ -423,7 +438,12 @@ open_delivery_http(Port) ->
     end.
 
 delivery_headers(Uid, Did) ->
-    Token = token_ds:encrypt_token(Uid),
+    Epoch =
+        case auth_session_ds:current_epoch(Uid) of
+            {ok, E} -> E;
+            _ -> 1
+        end,
+    #{<<"token">> := Token} = token_ds:issue_device_session(Uid, Did, Epoch),
     [{<<"authorization">>, <<"Bearer ", Token/binary>>}, {<<"did">>, Did}].
 
 await_delivery_socket(Uid, Did, Attempts) ->
@@ -493,10 +513,12 @@ send_while_slow(Sender, {SlowClient, SlowRef, _}, Normal, SlowPid, {Owner, Gid, 
             receive_delivery_json(Normal, fun(F) -> maps:get(<<"id">>, F, undefined) =:= MsgId end),
         ?assert(is_integer(Seq) andalso Seq > 0),
         After = imboy_syn:delivery_budget_counters(),
-        ?assertEqual(1, budget_counter_delta(bulk_delivered, Before, After)),
+        %% Journal fan-out includes every active member device, including the
+        %% sender's online device: Owner + Normal pass the cap, Slow defers.
+        ?assertEqual(2, budget_counter_delta(bulk_delivered, Before, After)),
         ?assertEqual(1, budget_counter_delta(bulk_deferred, Before, After)),
         ct:log(
-            "group id=~p message id=~p seq=~p slow_queue=~p max_count=2 reserve_count=1 delivered=1 deferred=1",
+            "group id=~p message id=~p seq=~p slow_queue=~p max_count=2 reserve_count=1 delivered=2 deferred=1",
             [Gid, MsgId, Seq, Pending]
         ),
         Seq
@@ -569,7 +591,13 @@ await_delivery_pull(Pid, Headers, Did, MsgId, Attempts) ->
     {ok, Body} = gun:await_body(Pid, Ref, 5000),
     #{<<"code">> := 0, <<"payload">> := #{<<"c2g">> := #{<<"list">> := List}}} =
         jsone:decode(Body, [{object_format, map}]),
-    case [Row || #{<<"msg_id">> := Id} = Row <- List, Id =:= MsgId] of
+    case
+        [
+            Row
+         || Row <- List,
+            maps:get(<<"msg_id">>, Row, maps:get(<<"id">>, Row, undefined)) =:= MsgId
+        ]
+    of
         [] when Attempts > 1 ->
             timer:sleep(100),
             await_delivery_pull(Pid, Headers, Did, MsgId, Attempts - 1);

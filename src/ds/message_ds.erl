@@ -17,7 +17,7 @@
 -export([send_next/4, send_next/6, send_group_next/4]).
 %% 跨节点投递使用 erpc 在连接所在节点执行预算检查和定时器调度。
 -export([budgeted_immediate/5, budgeted_retry/9, deliver_group_batch/3]).
--export([offer_journal_c2c/5]).
+-export([offer_journal_c2c/5, deliver_with_budget/5]).
 -export([check_and_notify_offline_msgs/1, check_and_notify_offline_msgs/2]).
 -export([inject_sender_device/2]).
 -export([stamp_sender_device/2, with_sender_device/2]).

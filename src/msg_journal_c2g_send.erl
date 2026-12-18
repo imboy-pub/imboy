@@ -179,14 +179,36 @@ notify(new, Group, Epoch, EventId, Timeout) ->
 notify_group(Group, Epoch, EventId, Timeout) ->
     case imboy_journal:get_event(EventId, Timeout) of
         {ok, {ok, #{recipient_uids := Recipients} = Event}, _} ->
-            Delivery = {journal_c2g_delivery, Group, Epoch, Event},
-            lists:foreach(fun(Uid) -> notify_user(Uid, Delivery) end, Recipients);
+            lists:foreach(
+                fun(Uid) -> notify_user(Uid, Group, Epoch, Event) end, Recipients
+            );
         _ ->
             ok
     end.
 
-notify_user(Uid, Delivery) ->
-    lists:foreach(fun({Pid, _}) -> Pid ! Delivery end, imboy_syn:list_by_uid(Uid)).
+notify_user(Uid, Group, Epoch, Event) ->
+    lists:foreach(
+        fun({Pid, _}) -> offer_journal_c2g(Pid, Uid, Group, Epoch, Event) end,
+        imboy_syn:list_by_uid(Uid)
+    ).
+
+%% Journal C2G fan-out uses the same slow-device budget as legacy group push;
+%% deferred devices get the coalesced pull notice instead of unbounded mailbox
+%% growth, and recover the committed event through offline pull.
+offer_journal_c2g(Pid, Uid, Group, Epoch, Event) when node(Pid) =:= node() ->
+    Bytes = erlang:external_size({journal_c2g_delivery, Group, Epoch, Event}),
+    message_ds:deliver_with_budget(Pid, Uid, bulk, Bytes, fun() ->
+        Pid ! {journal_c2g_delivery, Group, Epoch, Event},
+        ok
+    end);
+offer_journal_c2g(Pid, Uid, Group, Epoch, Event) ->
+    case imboy_syn:supports_remote_delivery_budget(node(Pid)) of
+        true ->
+            erpc:cast(node(Pid), ?MODULE, offer_journal_c2g, [Pid, Uid, Group, Epoch, Event]);
+        false ->
+            Pid ! {journal_c2g_delivery, Group, Epoch, Event},
+            ok
+    end.
 
 unavailable(Id, To) ->
     {reply, message_ds:assemble_s2c(Id, <<"service_unavailable">>, To)}.
