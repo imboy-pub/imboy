@@ -6545,7 +6545,7 @@
           "src/logic/webrtc_ws_logic.erl:79",
           "src/logic/webrtc_ws_logic.erl:341",
           "src/msg_journal_c2g_device_ack.erl:113",
-          "src/msg_journal_c2g_send.erl:192"
+          "src/msg_journal_c2g_send.erl:214"
         ]
       },
       {
