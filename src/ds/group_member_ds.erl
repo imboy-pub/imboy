@@ -731,7 +731,10 @@ page_by_gid(Gid, Page, Size, Column) -> group_member_repo:page_by_gid(Gid, Page,
 -spec update_remark(integer(), integer(), binary()) -> {ok, integer()} | {error, any()}.
 update_remark(Gid, Uid, Remark) ->
     Tb = group_member_repo:tablename(),
-    elib_pg:update(Tb, #{<<"remark">> => Remark}, <<" WHERE group_id = $1 AND user_id = $2">>, [
+    %% BUG-006（API 验收 2026-12-19）：elib_pg_sql:update 的 WhereSql 是「不含
+    %% WHERE 关键字的拼接片段」（模块自身拼 WHERE），原调用多传一个前缀 →
+    %% "WHERE WHERE group_id = ..." SQL 语法错 → 群备注写恒「更新失败」。
+    elib_pg:update(Tb, #{<<"remark">> => Remark}, <<"group_id = $1 AND user_id = $2">>, [
         Gid, Uid
     ]).
 
