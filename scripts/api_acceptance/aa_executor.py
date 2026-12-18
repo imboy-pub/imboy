@@ -344,6 +344,10 @@ class Executor:
         case_id = case["case_id"]
         if case_id in self.state["done"]:
             return self.state["results"].get(case_id, {}).get("outcome", "SKIP_DONE")
+        if case["applicability"] == "doc-only":
+            self.record_result(case_id, "DOC_ONLY_LEDGER",
+                               (case.get("evidence_required") or "")[:200], 0, 0)
+            return "DOC_ONLY_LEDGER"
         deps = split_field(case["depends_on"])
         missing = [d for d in deps
                    if self.state["results"].get(d, {}).get("outcome") not in ("PASS", "NA_JUSTIFIED")]
@@ -364,6 +368,8 @@ class Executor:
         for _ in range(max_attempts):
             attempts += 1
             r = self.do_attempt(case)
+            if attempts > 1 and 200 <= r["status"] < 500:
+                break  # 断言失败不盲重试（写操作重试有副作用：处理锁/幂等键冲突）
             if r.get("error") in ("PARAM_UNRESOLVED", "SCENARIO_BAD_JSON", "AUTH_SETUP_FAILED"):
                 outcome, detail = "FIXTURE_ERROR", f"{r['error']}: {str(r.get('detail', ''))[:200]}"
                 last_fail = detail

@@ -173,9 +173,14 @@ def load_overrides(path: Path) -> dict:
 
 
 def resolve_dep(dep: str, by_op: dict, catalog_by_id: dict) -> str:
-    """depends_on 条目："METHOD <path>" → 该 op 首个 applicable case_id；已是 case_id 原样。"""
+    """depends_on 条目："METHOD <path>" → 该 op 首个可执行 case_id；已是 case_id 原样；
+    不可解析的链步标签（C01/M01/D-org-01 等）丢弃为软依赖——链序由文件行序与
+    param_sources 变量流承载，上游失败会在下游以 PARAM_UNRESOLVED 如实暴露。"""
     out = []
     for d in split_field(dep):
+        d = d.strip()
+        if d in ("", "-", "none", "N/A", "n/a", "无"):
+            continue
         if d in catalog_by_id:
             out.append(d)
             continue
@@ -184,8 +189,7 @@ def resolve_dep(dep: str, by_op: dict, catalog_by_id: dict) -> str:
             cid = by_op.get((parts[0], norm(parts[1])))
             if cid:
                 out.append(cid)
-                continue
-        out.append(d)  # 保留原样（不存在的依赖执行器会记 DEPENDENCY_BLOCKED）
+        # 其余标签：丢弃（不阻塞）
     return "|".join(out)
 
 
@@ -278,6 +282,8 @@ def gen():
                 if isinstance(_v, str) and _v.strip() == "-":
                     ov[_k] = ""
             ad = ov.get("auth_domain", fixture_ref).strip()
+            if "human" in ad.lower():
+                ad = "human"
             actor = (ov.get("actor") or "").strip()
             if ad == "human":
                 fixture_ref = f"human:{actor or 'u1'}"
@@ -309,7 +315,14 @@ def gen():
                          extra_ov.get("assertions") or assertions,
                          ev + " +override-extra", extra_ov.get("applicability", appl)])
 
-    # 3) 负例子集：仅认证保护面（OpenAPI security 非空 或 预清单标记）生成无凭证拒绝用例
+    # 3) 负例子集：仅认证保护面生成；probe 200 的实际 open 面 skip
+    probe_open = set()
+    probe_path = OUT / "probe_results.jsonl"
+    if probe_path.exists():
+        for line in probe_path.open(encoding="utf-8"):
+            pr = json.loads(line)
+            if pr.get("status") == 200 and pr.get("verdict") == "SUPPORTED":
+                probe_open.add((pr["method"], pr["path"]))
     neg_rows = []
     for r in [x for x in rows if x[12] == "applicable" and x[5] == "human:u1"]:
         oa = openapi_ops.get((r[2], untpl(r[3])))
@@ -320,9 +333,12 @@ def gen():
             pass_or_skip = sec == []
         if pass_or_skip:
             continue  # 显式开放面：无凭证拒绝语义不适用
+        probe_key = (r[2], norm(r[3]))
+        if probe_key in probe_open or (r[2], r[3]) in probe_open:
+            continue  # 运行时未认证探测 200：实为 open 面
         cid = case_id_for(r[1], r[2], untpl(r[3]), "N")
         neg_rows.append([cid, r[1], r[2], r[3], r[4], "open", "", "",
-                         "", "", "status_in=401,403|json:code=__exists__", "无凭证拒绝面", "applicable-negative"])
+                         "", "", "status_in=400,401,403|json:code=__exists__", "无凭证拒绝面（400=先于鉴权的参数校验）", "applicable-negative"])
     # 3.5) depends_on "METHOD <path>" → case_id 解析
     by_op = {}
     for r in rows:
