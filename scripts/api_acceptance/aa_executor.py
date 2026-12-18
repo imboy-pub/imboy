@@ -265,6 +265,11 @@ class Executor:
             except json.JSONDecodeError as exc:
                 return {"error": "SCENARIO_BAD_JSON", "detail": str(exc)}
             headers["Content-Type"] = "application/json"
+        elif scenario and scenario.startswith("query:"):
+            # query 附加：scenario "query:filename=xx&mime_type=text/plain"
+            q = self.ctx.render(scenario[6:].strip()).split("\x00")[0]
+            raw_path = raw_path + ("&" if "?" in raw_path else "?") + q.lstrip("?")
+            scenario = ""
         elif scenario and scenario.startswith("hdr:"):
             # hdr:k1=v1;k2={{var}} 形态的 header 注入场景
             for kv in scenario[4:].split(";"):
@@ -279,7 +284,13 @@ class Executor:
         sent_raw: bytes | None = None
         sent_md5 = ""
         url = f"{self.base_url}{raw_path}"
-        if scenario and scenario.startswith("s3put:"):
+        if scenario and scenario.startswith("s3get:"):
+            # S3 预签下载：scenario "s3get:{{dl_url}}" → GET 原始字节
+            url = self.ctx.render(scenario[6:].strip()).split("\x00")[0]
+            method = "GET"
+            body = None
+            headers.pop("Content-Type", None)
+        elif scenario and scenario.startswith("s3put:"):
             # S3 直传：scenario "s3put:{{presigned_url}}|<正文文本>"
             url_part, _, raw_body = scenario[6:].partition("|")
             url = self.ctx.render(url_part.strip()).split("\x00")[0]
@@ -342,7 +353,7 @@ class Executor:
             return "DEPENDENCY_BLOCKED"
         key_path = re.sub(r"\{\{([A-Za-z0-9_]+)\}\}", r"<\1>", case["path"])
         key = f"{case['method'].upper()} {key_path}"
-        if key not in self.routes:
+        if key not in self.routes and case["applicability"] != "evidence-only":
             self.record_result(case_id, "ROUTE_MISSING", f"{key} not in runtime routes", 0, 0)
             return "ROUTE_MISSING"
         attempts = 0
@@ -361,7 +372,13 @@ class Executor:
                 or [f"status={case['expected_http'] or '200'}"]
             fails = []
             for spec in specs:
-                ok, m = check_assertion(spec, r["status"], r["body"], r["headers"], r["text"])
+                if spec.startswith("md5_eq:"):
+                    expect_var = spec[len("md5_eq:"):]
+                    expect = self.ctx.vars.get(expect_var)
+                    ok = expect is not None and expect == r.get("resp_md5")
+                    m = f"md5_eq:{expect_var} expect={expect} got={r.get('resp_md5')}"
+                else:
+                    ok, m = check_assertion(spec, r["status"], r["body"], r["headers"], r["text"])
                 if not ok:
                     fails.append(m)
             self.ctx.apply_param_sources(case["param_sources"], r["body"], r["headers"],
@@ -445,6 +462,7 @@ def main() -> int:
         from aa_auth import AuthManager, Credentials
         creds = Credentials(cred_path)
         auth_mod = AuthManager(args.base_url, creds)
+        auth_mod.tokens = {a: dict(info) for a, info in (creds._data.get("user_tokens") or {}).items()}
         for actor, info in (creds._data.get("user_tokens") or {}).items():
             seeds[f"uid_{actor}"] = info.get("uid")
             seeds[f"did_{actor}"] = info.get("did")

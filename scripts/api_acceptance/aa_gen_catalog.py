@@ -29,8 +29,18 @@ OVERRIDE_HEADER = ["method", "path", "auth_domain", "actor", "scenario", "depend
 
 
 def norm(p: str) -> str:
-    p = re.sub(r":([A-Za-z0-9_]+)", r"<\1>", p)
-    return re.sub(r"\{([A-Za-z0-9_]+)\}", r"<\1>", p)
+    """形状归一化键：:name / {name} / {{name}} / <name> 全部 → <*>。"""
+    p = re.sub(r"\{\{[A-Za-z0-9_]+\}\}", "<p>", p)
+    p = re.sub(r"\{([A-Za-z0-9_]+)\}", "<p>", p)
+    p = re.sub(r"<[A-Za-z0-9_]+>", "<p>", p)
+    p = re.sub(r":([A-Za-z0-9_]+)", "<p>", p)
+    return p
+
+
+def raw_vars(p: str) -> str:
+    """保留原始命名的模板形态（<x>→{{x}}，{{x}}/{x} 原样）。"""
+    p = re.sub(r"<([A-Za-z0-9_]+)>", r"{{\1}}", p)
+    return p
 
 
 def tpl(p: str) -> str:
@@ -157,11 +167,8 @@ def load_overrides(path: Path) -> dict:
                 r = (r + [""] * len(hdr))[:len(hdr)]
                 d = dict(zip(hdr, r))
                 key = (d["method"].upper(), norm(d["path"]))
-                if key in table:
-                    print("WARN override conflict, first wins:", key, f.name)
-                    continue
                 d["_src"] = f.name
-                table[key] = d
+                table.setdefault(key, []).append(d)
     return table
 
 
@@ -190,7 +197,7 @@ def gen():
     openapi_ops = load_openapi_ops()
     overrides = load_overrides(Path("/Users/leeyi/project/imboy.pub/_task_packages/IMBOY_FULL_HTTP_API_ACCEPTANCE/run/notes/overrides"))
     denominator = json.loads((OUT / "ops_denominator.json").read_text())
-    covered = {(o["method"], o["path"]) for o in denominator
+    covered = {(o["method"], norm(o["path"])) for o in denominator
                if o["path"].startswith("/api/v1") or o["path"].startswith("/api/internal")}
     covered = sorted(covered)
 
@@ -216,6 +223,25 @@ def gen():
         tag = "INT" if group == "internal" else "API"
         return f"{tag}-{base}-{method[:4]}{counters[key]}{suffix}"
 
+    # 0.5) 非分母 override（evidence-only 证据链 case 等）直接成行
+    for (om, onp_), ovl in sorted(overrides.items()):
+        if (om, onp_) in covered or (om, onp_) in inv:
+            continue
+        for extra_ov in ovl:
+            for _k, _v in list(extra_ov.items()):
+                if isinstance(_v, str) and _v.strip() == "-":
+                    extra_ov[_k] = ""
+            ad = extra_ov.get("auth_domain", "human").strip()
+            actor = (extra_ov.get("actor") or "").strip()
+            xr = f"human:{actor or 'u1'}" if ad == "human" else (ad or "human:u1")
+            rows.append([case_id_for(extra_ov.get("task_id", "api"), om, onp_),
+                         extra_ov.get("task_id", "api"), om, tpl(onp_),
+                         extra_ov.get("scenario", ""), xr,
+                         extra_ov.get("depends_on", ""), extra_ov.get("param_sources", ""),
+                         extra_ov.get("expected_http", ""), extra_ov.get("expected_business", ""),
+                         extra_ov.get("assertions", "status=200"),
+                         extra_ov.get("notes", "evidence-only"), "evidence-only"])
+
     # 1) 预清单里 runtime 无 path → doc-only 台账（CONDITIONAL_FEATURE_OFF / DOC_ONLY-RETIRED）
     rt_paths = {norm(r["path"]) for r in json.loads((OUT / "routes_runtime.json").read_text())["routes"]}
     for (m, np_), grp in sorted(inv.items()):
@@ -224,11 +250,17 @@ def gen():
                          "", "", "", "", "status=404",
                          "CONDITIONAL:运行时路由表无此path(产品特性未选或已退役)", "doc-only"])
 
-    # 2) 逐 op 生成正例
-    op_task = {}
-    for (m, np_) in sorted(covered):
+    # 2) 逐 op 生成正例（covered 为形状键；原文取 denominator 原始路径）
+    shape_to_raw = {}
+    for o in denominator:
+        pp = o["path"]
+        if pp.startswith("/api/v1") or pp.startswith("/api/internal"):
+            shape_to_raw[(o["method"], norm(pp))] = pp
+    for (m, shape) in sorted(covered):
+        np_ = shape_to_raw.get((m, shape), shape)
         grp = inv.get((m, np_), guess_group(np_))
-        ov = overrides.get((m, np_))
+        ov_list = overrides.get((m, norm(np_))) or []
+        ov = ov_list[0] if ov_list else None
         oa = openapi_ops.get((m, np_))
         cid = case_id_for(grp, m, np_)
         chain_vars = set()
@@ -259,8 +291,23 @@ def gen():
             assertions = ov.get("assertions") or assertions
             appl = ov.get("applicability", appl)
         ev = (oa or {}).get("leaf", "") + (" +override" if ov else "")
-        rows.append([cid, grp, m, tpl(np_), scenario, fixture_ref, depends, psrc,
+        row_path = raw_vars(ov["path"]) if ov else tpl(np_)
+        rows.append([cid, grp, m, row_path, scenario, fixture_ref, depends, psrc,
                      expected_http, expected_biz, assertions, ev, appl])
+        # 同 op 的其余 override 场景 → 追加用例行（枚举/多角色场景）
+        for extra_ov in (ov_list[1:] if ov_list else []):
+            for _k, _v in list(extra_ov.items()):
+                if isinstance(_v, str) and _v.strip() == "-":
+                    extra_ov[_k] = ""
+            ad = extra_ov.get("auth_domain", fixture_ref).strip()
+            actor = (extra_ov.get("actor") or "").strip()
+            xr = f"human:{actor or 'u1'}" if ad == "human" else (ad or fixture_ref)
+            rows.append([case_id_for(grp, m, np_), grp, m, raw_vars(extra_ov["path"]),
+                         extra_ov.get("scenario", ""), xr,
+                         extra_ov.get("depends_on", ""), extra_ov.get("param_sources", ""),
+                         extra_ov.get("expected_http", ""), extra_ov.get("expected_business", ""),
+                         extra_ov.get("assertions") or assertions,
+                         ev + " +override-extra", extra_ov.get("applicability", appl)])
 
     # 3) 负例子集：仅认证保护面（OpenAPI security 非空 或 预清单标记）生成无凭证拒绝用例
     neg_rows = []
@@ -279,8 +326,8 @@ def gen():
     # 3.5) depends_on "METHOD <path>" → case_id 解析
     by_op = {}
     for r in rows:
-        if r[12] == "applicable":
-            by_op.setdefault((r[2], untpl(r[3])), r[0])
+        if r[12] in ("applicable", "evidence-only", "applicable-negative", "ready"):
+            by_op.setdefault((r[2], norm(r[3])), r[0])
     catalog_by_id = {r[0] for r in rows}
     for r in rows:
         if r[6]:
