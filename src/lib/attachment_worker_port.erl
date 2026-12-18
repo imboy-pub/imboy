@@ -18,16 +18,13 @@
     render_export/1,
     upload_export/1,
     validate_audio/1,
-    worker_script_path/0
+    worker_script_path/0,
+    escript_executable/0
 ]).
 
 -define(MAX_RESULT_BYTES, 65536).
 -define(DEFAULT_DEADLINE_MS, 600000).
 -define(PORT_TIMEOUT_MS, 650000).
-
--ifdef(TEST).
--export([escript_executable/0]).
--endif.
 
 %% Task 字段与 content_worker.escript 对齐：
 %%   endpoint/ak/sk/bucket/region/object_key/attempt_key/mime/deadline_ms/secret

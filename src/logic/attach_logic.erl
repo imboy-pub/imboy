@@ -19,12 +19,9 @@
 -export([view_url_with_expiry/2, web_view_url_with_expiry/2, download_mint/1]).
 -export([reauthorize_upload_session/2, recheck_content_pin/3]).
 -export([authorize/2]).
--export([normalize_cipher/1]).
-
--ifdef(TEST).
-%% 纯函数，导出仅为可直接验收「不做套件协商」这一 fail-closed 语义
--export([confirm_v5_tx/8, can_upload/3]).
--endif.
+-export([normalize_cipher/1, can_upload/3]).
+%% 导出仅为可直接验收「不做套件协商」这一 fail-closed 语义（非 TEST 专属，避免 beam 切换 undef）
+-export([confirm_v5_tx/8]).
 
 -include("log.hrl").
 %% BUILD-00R：moment 未编译时 moment 附件 scope 走 catch-all fail-closed（false）
