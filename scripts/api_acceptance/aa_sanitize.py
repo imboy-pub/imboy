@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+"""API 验收执行器 — 递归脱敏模块。
+
+脱敏对象：URL、headers、请求/响应正文、异常文本、服务日志。
+脱敏面：密钥、令牌、密码、验证码、Cookie、签名、签名链接、个人数据（手机号/邮箱/证件号）。
+用稳定别名保持报告内关联（alias_by_value）。
+"""
+from __future__ import annotations
+
+import hashlib
+import re
+from typing import Any
+
+# 命中这些 key（不区分大小写）的值整体替换。
+SENSITIVE_SUBSTRINGS = (
+    "password", "passwd", "secret", "token", "signature", "credential",
+    "authorization", "cookie", "apikey", "api_key",
+)
+# 验证码类 key（不命中业务 code 字段）
+VERIFY_CODE_KEYS = {"code_sent", "verify_code", "verification_code", "vcode",
+                    "captcha", "otp", "sms_code", "email_code", "auth_code"}
+HEADER_ALWAYS_REDACT = {
+    "authorization", "cookie", "set-cookie", "x-auth-token", "x-api-key",
+    "x-imboy-token", "x-request-signature", "x-signature", "x-timestamp", "x-nonce",
+    "x-client-secret", "proxy-authorization",
+}
+
+PERSON_PATTERNS = [
+    ("phone", re.compile(r"(?<!\d)1[3-9]\d{9}(?!\d)")),
+    ("email", re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")),
+    ("idcard", re.compile(r"(?<!\d)\d{17}[\dXx](?!\d)")),
+]
+
+ID_KEY_PATTERNS = {"user_id", "id", "group_id", "target_id", "owner_id", "sender_id",
+                   "receiver_id", "to_id", "from_id", "friend_id", "device_id",
+                   "org_id", "dept_id", "workspace_id", "project_id", "channel_id",
+                   "message_id", "conversation_id", "file_id", "attach_id"}
+
+
+def _alias(value: str, alias_by_value: dict[str, str], prefix: str = "v") -> str:
+    """对同一原始值生成稳定短别名（报告内关联）。"""
+    if value not in alias_by_value:
+        digest = hashlib.sha256(value.encode("utf-8")).hexdigest()[:10]
+        alias_by_value[value] = f"<{prefix}-{digest}>"
+    return alias_by_value[value]
+
+
+def _is_sensitive_key(key: str) -> bool:
+    k = key.strip().lower()
+    if k in HEADER_ALWAYS_REDACT or k in VERIFY_CODE_KEYS:
+        return True
+    return any(p in k for p in SENSITIVE_SUBSTRINGS)
+
+
+def _is_credentialish(value: str) -> bool:
+    """值形态像凭证：JWT / 长随机串 / 平台凭证前缀。"""
+    if not isinstance(value, str) or len(value) < 20:
+        return False
+    if re.fullmatch(r"[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+", value):
+        return True  # JWT 形态
+    if re.fullmatch(r"(ib_int_|ibs_)[A-Za-z0-9_-]{12,}", value):
+        return True
+    if re.fullmatch(r"[A-Za-z0-9+/_=-]{48,}", value):
+        return True
+    return False
+
+
+def sanitize_value(key: str, value: Any, alias_by_value: dict[str, str]) -> Any:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        out = value
+        if _is_sensitive_key(key) or _is_credentialish(out):
+            return _alias(out, alias_by_value, "secret")
+        for kind, pat in PERSON_PATTERNS:
+            out = pat.sub(lambda m, kd=kind: _alias(m.group(0), alias_by_value, kd), out)
+        return out
+    if isinstance(value, (int, float, bool)):
+        if isinstance(value, int) and key in ID_KEY_PATTERNS and value > 100000:
+            return _alias(str(value), alias_by_value, "id")
+        if isinstance(value, int) and 13000000000 <= value <= 19999999999:
+            return _alias(str(value), alias_by_value, "phone")
+        return value
+    if isinstance(value, dict):
+        return {k: sanitize_value(str(k), v, alias_by_value) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [sanitize_value(key, v, alias_by_value) for v in value]
+    return value
+
+
+def sanitize_tree(obj: Any, alias_by_value: dict[str, str] | None = None) -> Any:
+    abv = alias_by_value if alias_by_value is not None else {}
+    return sanitize_value("", obj, abv)
+
+
+def sanitize_url(url: str, alias_by_value: dict[str, str]) -> str:
+    out = url
+    for kind, pat in PERSON_PATTERNS:
+        out = pat.sub(lambda m: _alias(m.group(0), alias_by_value, kind), out)
+
+    def _redact_query(m: re.Match) -> str:
+        k, v = m.group(2), m.group(3)
+        if _is_sensitive_key(k) or _is_credentialish(v) or len(v) > 32:
+            return f"{m.group(1)}{k}={_alias(v, alias_by_value, 'q')}"
+        return m.group(0)
+    out = re.sub(r"([?&])([A-Za-z0-9_.%-]+)=([^&\s]+)", _redact_query, out)
+    out = re.sub(r"/(?:ib_int_|ibs_)[A-Za-z0-9_-]{12,}",
+                 lambda m: "/" + _alias(m.group(0)[1:], alias_by_value, "cred"), out)
+    return out
+
+
+def sanitize_headers(headers: "dict[str, str] | list[tuple[str, str]]",
+                     alias_by_value: dict[str, str]) -> dict[str, str]:
+    items = headers.items() if isinstance(headers, dict) else headers
+    out: dict[str, str] = {}
+    for k, v in items:
+        kk, vv = str(k), str(v)
+        if kk.lower() in HEADER_ALWAYS_REDACT or _is_credentialish(vv):
+            out[kk] = _alias(vv, alias_by_value, "hdr")
+        else:
+            out[kk] = sanitize_value(kk, vv, alias_by_value)
+    return out
+
+
+def sanitize_text(text: str, alias_by_value: dict[str, str]) -> str:
+    out = text
+    for kind, pat in PERSON_PATTERNS:
+        out = pat.sub(lambda m: _alias(m.group(0), alias_by_value, kind), out)
+    out = re.sub(r"[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+",
+                 lambda m: _alias(m.group(0), alias_by_value, "jwt"), out)
+    out = re.sub(r"(?:ib_int_|ibs_)[A-Za-z0-9_-]{12,}",
+                 lambda m: _alias(m.group(0), alias_by_value, "cred"), out)
+    return out
+
+
+def html_escape(text: str) -> str:
+    return (text.replace("&", "&amp;").replace("<", "&lt;")
+                .replace(">", "&gt;").replace('"', "&quot;").replace("'", "&#39;"))
+
+
+def excel_safe(text: str) -> str:
+    """防公式执行：前导 =+-@ 加撇号。"""
+    if isinstance(text, str) and text[:1] in ("=", "+", "-", "@"):
+        return "'" + text
+    return text

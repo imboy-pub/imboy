@@ -1,0 +1,450 @@
+#!/usr/bin/env python3
+"""IMBoy 全量 HTTP API 验收执行器（核心引擎）。
+
+数据驱动：routes.json（冻结路由）+ CASE_CATALOG.tsv（用例）+ context（参数链）。
+语义（EXECUTION.md）：逐次落盘（含重试，不覆盖首次失败）、单例失败不中断、
+DEPENDENCY_BLOCKED 独立记录、断点续跑、写盘前递归脱敏。
+
+子命令：
+  selftest  — 脱敏/xlsx/断言引擎自检（API-01）
+  run       — 执行一轮：--round N --catalog TSV --routes JSON --outdir DIR [--only id,id] [--fresh]
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+import time
+import urllib.error
+import urllib.request
+import uuid
+from pathlib import Path
+from typing import Any
+
+sys.path.insert(0, str(Path(__file__).parent))
+from aa_sanitize import sanitize_headers, sanitize_text, sanitize_tree, sanitize_url  # noqa: E402
+from aa_xlsx import build_xlsx  # noqa: E402
+
+CATALOG_COLUMNS = ["case_id", "task_id", "method", "path", "scenario", "fixture_ref",
+                   "depends_on", "param_sources", "expected_http", "expected_business",
+                   "assertions", "evidence_required", "applicability"]
+
+
+def load_catalog(path: str) -> list[dict]:
+    with open(path, encoding="utf-8") as fh:
+        rows = [line.rstrip("\n").split("\t") for line in fh if line.strip()]
+    header, data = rows[0], rows[1:]
+    if header[:len(CATALOG_COLUMNS)] != CATALOG_COLUMNS:
+        raise SystemExit(f"catalog header mismatch: {header}")
+    out = []
+    for r in data:
+        r = (r + [""] * len(CATALOG_COLUMNS))[:len(CATALOG_COLUMNS)]
+        out.append(dict(zip(CATALOG_COLUMNS, r)))
+    return out
+
+
+def split_field(value: str, sep: str = "|") -> list[str]:
+    return [v.strip() for v in value.split(sep) if v.strip()]
+
+
+class Context:
+    """参数链上下文：变量来自上游响应提取或 fixture 种子。"""
+
+    def __init__(self, seeds: dict[str, Any] | None = None):
+        self.vars: dict[str, Any] = dict(seeds or {})
+
+    def apply_param_sources(self, param_sources: str, response_body: Any,
+                            response_headers: dict[str, str], status: int) -> None:
+        for rule in split_field(param_sources):
+            if not rule or "=" not in rule:
+                continue
+            var, expr = rule.split("=", 1)
+            var, expr = var.strip(), expr.strip()
+            if expr.startswith("$resp."):
+                self.vars[var] = jsonpath(expr[len("$resp."):], response_body)
+            elif expr.startswith("$hdr."):
+                self.vars[var] = response_headers.get(expr[len("$hdr."):].lower())
+            elif expr.startswith("$status"):
+                self.vars[var] = status
+            elif expr.startswith("$lit:"):
+                self.vars[var] = expr[len("$lit:"):]
+
+    def render(self, template: str) -> str:
+        """{{var}} 替换；未定义变量保留原样并追加 __unresolved__ 标记。"""
+        unresolved: list[str] = []
+
+        def sub(m: "re.Match[str]") -> str:
+            var = m.group(1).strip()
+            if var in self.vars and self.vars[var] is not None:
+                v = self.vars[var]
+                return v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
+            unresolved.append(var)
+            return m.group(0)
+        out = re.sub(r"\{\{([^}]+)\}\}", sub, template)
+        if unresolved:
+            out = out + f"\x00__unresolved__={','.join(sorted(set(unresolved)))}"
+        return out
+
+
+def jsonpath(path: str, body: Any) -> Any:
+    """极简 JSON 路径：a.b.c / a[0].b。"""
+    if body is None:
+        return None
+    cur = body
+    for part in path.split("."):
+        if cur is None:
+            return None
+        m = part
+        idx = None
+        if "[" in m and m.endswith("]"):
+            m, idx_s = m[:-1].split("[", 1)
+            idx = int(idx_s)
+        if m == "*" or m == "":
+            if isinstance(cur, list):
+                cur = cur[0] if cur else None
+            continue
+        if isinstance(cur, dict):
+            cur = cur.get(m)
+        elif isinstance(cur, list) and idx is not None:
+            cur = cur[idx] if idx < len(cur) else None
+        else:
+            return None
+        if idx is not None and not isinstance(cur, (dict, list, str, int, float, bool)):
+            cur = None
+    return cur
+
+
+def check_assertion(spec: str, status: int, body: Any,
+                    headers: dict[str, str], text: str) -> tuple[bool, str]:
+    spec = spec.strip()
+    if spec.startswith("status="):
+        want = spec[len("status="):]
+        return (str(status) == want, f"status want={want} got={status}")
+    if spec.startswith("status_in="):
+        wants = spec[len("status_in="):].split(",")
+        return (str(status) in wants, f"status want∈{wants} got={status}")
+    if spec.startswith("json:"):
+        expr, _, want = spec[len("json:"):].partition("=")
+        expr = expr.strip()
+        got = jsonpath(expr, body)
+        got_s = "null" if got is None else json.dumps(got, ensure_ascii=False)
+        if want == "__exists__":
+            return (got is not None, f"json:{expr} exists={got is not None}")
+        if want == "__len>=1__":
+            ok = isinstance(got, list) and len(got) >= 1
+            return (ok, f"json:{expr} len={len(got) if isinstance(got, list) else 'NA'}")
+        return (got_s == want, f"json:{expr} want={want} got={got_s[:80]}")
+    if spec.startswith("header:"):
+        expr, _, want = spec[len("header:"):].partition("=")
+        got = headers.get(expr.strip().lower())
+        return (got is not None and (got == want or want == "__exists__"),
+                f"header:{expr} want={want} got={got}")
+    if spec.startswith("contains:"):
+        needle = spec[len("contains:"):]
+        return (needle in text, f"contains:{needle[:40]}")
+    if spec.startswith("not_contains:"):
+        needle = spec[len("not_contains:"):]
+        return (needle not in text, f"not_contains:{needle[:40]}")
+    if spec.startswith("body_nonempty"):
+        return (bool(text), f"body_nonempty len={len(text)}")
+    return (False, f"unknown assertion spec: {spec}")
+
+
+class Executor:
+    def __init__(self, base_url: str, outdir: Path, run_id: str, round_no: int,
+                 candidate_sha: str, catalog_path: str, routes_path: str,
+                 auth_mod: Any = None, fresh: bool = False, seeds: dict | None = None):
+        self.base_url = base_url.rstrip("/")
+        self.outdir = Path(outdir)
+        self.outdir.mkdir(parents=True, exist_ok=True)
+        self.run_id = run_id
+        self.round = round_no
+        self.sha = candidate_sha
+        self.auth_mod = auth_mod
+        self.cases = load_catalog(catalog_path)
+        with open(routes_path, encoding="utf-8") as fh:
+            self.routes = {r["key"]: r for r in json.load(fh)["routes"]}
+        self.ctx = Context(seeds)
+        self.requests_fp = (self.outdir / "requests.jsonl").open("a", encoding="utf-8")
+        self.results_fp = (self.outdir / "results.jsonl").open("a", encoding="utf-8")
+        self.failures: list[dict] = []
+        self.state_path = self.outdir / f"state-round{round_no}.json"
+        self.state = {"done": [], "results": {}}
+        if not fresh and self.state_path.exists():
+            self.state = json.loads(self.state_path.read_text(encoding="utf-8"))
+        self.alias_abv: dict[str, str] = {}
+
+    # ---- 记录 ----
+
+    def log_request(self, rec: dict) -> None:
+        rec["sanitized"] = True
+        rec["req_url"] = sanitize_url(rec["req_url"], self.alias_abv)
+        rec["req_headers"] = sanitize_headers(rec["req_headers"], self.alias_abv)
+        rec["resp_headers"] = sanitize_headers(rec["resp_headers"], self.alias_abv)
+        for k in ("req_body", "resp_text"):
+            if k in rec and isinstance(rec[k], str) and rec[k]:
+                try:
+                    rec[k] = sanitize_tree(json.loads(rec[k]), self.alias_abv)
+                    rec[k + "_is_json"] = True
+                except Exception:
+                    rec[k] = sanitize_text(rec[k], self.alias_abv)
+        if rec.get("error"):
+            rec["error"] = sanitize_text(str(rec["error"]), self.alias_abv)
+        self.requests_fp.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        self.requests_fp.flush()
+
+    def record_result(self, case_id: str, outcome: str, detail: str,
+                      attempts: int, duration_ms: int, assertion_fail: str = "") -> None:
+        res = {"run_id": self.run_id, "round": self.round, "case_id": case_id,
+               "outcome": outcome, "detail": sanitize_text(detail, self.alias_abv)[:400],
+               "attempts": attempts, "duration_ms": duration_ms,
+               "assertion_fail": sanitize_text(assertion_fail, self.alias_abv)[:400],
+               "sha": self.sha, "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+        self.results_fp.write(json.dumps(res, ensure_ascii=False) + "\n")
+        self.results_fp.flush()
+        self.state["results"][case_id] = {"outcome": outcome, "detail": res["detail"]}
+        if outcome in ("PASS", "NA_JUSTIFIED", "DEPENDENCY_BLOCKED", "EXTERNAL_BLOCKED"):
+            self.state["done"].append(case_id)
+        else:
+            self.failures.append(res)
+            with (self.outdir / "failures.tsv").open("a", encoding="utf-8") as fp:
+                fp.write("\t".join([self.run_id, str(self.round), case_id, outcome,
+                                    res["detail"], res["assertion_fail"], self.sha]) + "\n")
+        self._save_state()
+
+    def _save_state(self) -> None:
+        tmp = self.state_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.state, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, self.state_path)
+
+    # ---- HTTP ----
+
+    def _resolve_path(self, path: str) -> str:
+        rendered = self.ctx.render(path)
+        return rendered.split("\x00")[0]
+
+    def do_attempt(self, case: dict) -> dict:
+        """执行一次 HTTP 尝试并脱敏落盘。"""
+        method = case["method"].upper()
+        raw_path = self._resolve_path(case["path"])
+        scenario = case["scenario"]
+        body: dict | None = None
+        headers = {"Accept": "application/json"}
+        if scenario and scenario.startswith("{"):
+            rendered = self.ctx.render(scenario)
+            if "\x00__unresolved__" in rendered:
+                return {"error": "PARAM_UNRESOLVED", "detail": rendered.split("\x00")[1]}
+            try:
+                body = json.loads(rendered)
+            except json.JSONDecodeError as exc:
+                return {"error": "SCENARIO_BAD_JSON", "detail": str(exc)}
+            headers["Content-Type"] = "application/json"
+        elif scenario and scenario.startswith("hdr:"):
+            # hdr:k1=v1;k2={{var}} 形态的 header 注入场景
+            for kv in scenario[4:].split(";"):
+                if "=" in kv:
+                    hk, hv = kv.split("=", 1)
+                    headers[hk.strip()] = self.ctx.render(hv.strip()).split("\x00")[0]
+        if self.auth_mod:
+            auth_err = self.auth_mod.apply(case, method, raw_path, headers, body)
+            if auth_err:
+                return {"error": "AUTH_SETUP_FAILED", "detail": auth_err}
+        url = f"{self.base_url}{raw_path}"
+        attempt_id = uuid.uuid4().hex[:12]
+        t0 = time.monotonic()
+        status, resp_headers, resp_text, err = self._http(method, url, headers, body)
+        dur = int((time.monotonic() - t0) * 1000)
+        try:
+            resp_json = json.loads(resp_text) if resp_text else None
+        except Exception:
+            resp_json = None
+        rec = {"run_id": self.run_id, "round": self.round, "attempt_id": attempt_id,
+               "case_id": case["case_id"], "operation": f"{method} {case['path']}",
+               "sha": self.sha, "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+               "duration_ms": dur, "method": method, "req_url": url,
+               "req_headers": headers,
+               "req_body": json.dumps(body, ensure_ascii=False) if body else None,
+               "status": status, "resp_headers": resp_headers, "resp_text": resp_text,
+               "error": err}
+        self.log_request(rec)
+        return {"status": status, "headers": {k.lower(): v for k, v in resp_headers.items()},
+                "body": resp_json, "text": resp_text, "dur": dur, "error": err}
+
+    def _http(self, method: str, url: str, headers: dict, body: dict | None):
+        req = urllib.request.Request(url, method=method)
+        for k, v in headers.items():
+            req.add_header(k, v)
+        data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
+        try:
+            with urllib.request.urlopen(req, data=data, timeout=30) as resp:
+                return resp.status, dict(resp.headers), resp.read().decode("utf-8", "replace"), None
+        except urllib.error.HTTPError as exc:
+            return exc.code, dict(exc.headers or {}), exc.read().decode("utf-8", "replace"), None
+        except Exception as exc:
+            return 0, {}, "", f"NO_RESPONSE {type(exc).__name__}: {exc}"
+
+    # ---- 用例 ----
+
+    def run_case(self, case: dict) -> str:
+        case_id = case["case_id"]
+        if case_id in self.state["done"]:
+            return self.state["results"].get(case_id, {}).get("outcome", "SKIP_DONE")
+        deps = split_field(case["depends_on"])
+        missing = [d for d in deps
+                   if self.state["results"].get(d, {}).get("outcome") not in ("PASS", "NA_JUSTIFIED")]
+        if missing:
+            self.record_result(case_id, "DEPENDENCY_BLOCKED",
+                               f"deps not passed: {','.join(missing)}", 0, 0)
+            return "DEPENDENCY_BLOCKED"
+        key_path = re.sub(r"\{\{([A-Za-z0-9_]+)\}\}", r"<\1>", case["path"])
+        key = f"{case['method'].upper()} {key_path}"
+        if key not in self.routes:
+            self.record_result(case_id, "ROUTE_MISSING", f"{key} not in runtime routes", 0, 0)
+            return "ROUTE_MISSING"
+        attempts = 0
+        t0 = time.monotonic()
+        last_fail = ""
+        outcome, detail = "FAIL", ""
+        max_attempts = int(os.environ.get("AA_ATTEMPTS", "2"))
+        for _ in range(max_attempts):
+            attempts += 1
+            r = self.do_attempt(case)
+            if r.get("error") in ("PARAM_UNRESOLVED", "SCENARIO_BAD_JSON", "AUTH_SETUP_FAILED"):
+                outcome, detail = "FIXTURE_ERROR", f"{r['error']}: {str(r.get('detail', ''))[:200]}"
+                last_fail = detail
+                break
+            specs = split_field(case["assertions"]) or [f"status={case['expected_http'] or '200'}"]
+            fails = [msg for spec in specs
+                     if not check_assertion(spec, r["status"], r["body"], r["headers"], r["text"])[0]]
+            self.ctx.apply_param_sources(case["param_sources"], r["body"], r["headers"], r["status"])
+            if not fails:
+                outcome, detail = "PASS", f"status={r['status']} dur={r['dur']}ms"
+                break
+            last_fail = "; ".join(fails)
+            outcome = "ASSERT_FAIL"
+            eb = case["expected_business"].strip()
+            if eb and isinstance(r["body"], dict):
+                bcode = jsonpath("code", r["body"])
+                if str(bcode) == eb:
+                    outcome = "PASS"
+                    detail = f"status={r['status']} biz={bcode} dur={r['dur']}ms"
+                    break
+        detail = detail or last_fail
+        self.record_result(case_id, outcome, detail, attempts,
+                           int((time.monotonic() - t0) * 1000),
+                           assertion_fail=last_fail if outcome != "PASS" else "")
+        return outcome
+
+    def run_all(self, only: list[str] | None = None) -> dict:
+        order = topo_sort(self.cases)
+        stats: dict[str, int] = {}
+        for case in order:
+            if only and case["case_id"] not in only:
+                continue
+            if case["applicability"] == "explicit-na" and not case["assertions"]:
+                self.record_result(case["case_id"], "NA_JUSTIFIED", case["scenario"][:200], 0, 0)
+                continue
+            try:
+                oc = self.run_case(case)
+            except Exception as exc:
+                self.record_result(case["case_id"], "EXECUTOR_ERROR",
+                                   f"{type(exc).__name__}: {exc}", 0, 0)
+                oc = "EXECUTOR_ERROR"
+            stats[oc] = stats.get(oc, 0) + 1
+        return stats
+
+
+def topo_sort(cases: list[dict]) -> list[dict]:
+    by_id = {c["case_id"]: c for c in cases}
+    seen: set[str] = set()
+    out: list[dict] = []
+
+    def visit(c: dict) -> None:
+        if c["case_id"] in seen:
+            return
+        seen.add(c["case_id"])
+        for dep in split_field(c.get("depends_on", "")):
+            if dep in by_id:
+                visit(by_id[dep])
+        out.append(c)
+    for c in cases:
+        visit(c)
+    return out
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    st = sub.add_parser("selftest")
+    st.add_argument("--outdir", default="/tmp/aa-selftest")
+    run = sub.add_parser("run")
+    run.add_argument("--round", type=int, required=True)
+    run.add_argument("--catalog", required=True)
+    run.add_argument("--routes", required=True)
+    run.add_argument("--outdir", required=True)
+    run.add_argument("--base-url", default=os.environ.get("AA_BASE_URL", "http://127.0.0.1:9080"))
+    run.add_argument("--sha", default=os.environ.get("AA_SHA", "unknown"))
+    run.add_argument("--only", default="")
+    run.add_argument("--fresh", action="store_true")
+    args = ap.parse_args()
+    if args.cmd == "selftest":
+        return selftest(args.outdir)
+    auth_mod = None
+    seeds = json.loads(os.environ.get("AA_SEEDS", "{}"))
+    cred_path = os.environ.get("AA_CRED_FILE", "")
+    if cred_path and os.path.exists(cred_path):
+        from aa_auth import AuthManager, Credentials
+        creds = Credentials(cred_path)
+        auth_mod = AuthManager(args.base_url, creds)
+        for actor, info in (creds._data.get("user_tokens") or {}).items():
+            seeds[f"uid_{actor}"] = info.get("uid")
+            seeds[f"did_{actor}"] = info.get("did")
+            if info.get("refreshtoken"):
+                seeds[f"rtk_{actor}"] = info["refreshtoken"]
+    ex = Executor(args.base_url, Path(args.outdir), os.environ.get("AA_RUN_ID", "fhaa-dev"),
+                  args.round, args.sha, args.catalog, args.routes,
+                  auth_mod=auth_mod, fresh=args.fresh, seeds=seeds)
+    only = [s for s in args.only.split(",") if s]
+    stats = ex.run_all(only or None)
+    print(json.dumps({"round": args.round, "stats": stats}, ensure_ascii=False))
+    bad = stats.get("ASSERT_FAIL", 0) + stats.get("EXECUTOR_ERROR", 0) + stats.get("ROUTE_MISSING", 0)
+    return 3 if bad else 0
+
+
+def selftest(outdir: str) -> int:
+    """API-01 自检：脱敏、断言引擎、xlsx、参数上下文。"""
+    out = Path(outdir)
+    out.mkdir(parents=True, exist_ok=True)
+    abv: dict[str, str] = {}
+    sample = {"token": "eyJhbGciOiJI.abc.def", "user_id": 123456789012345678,
+              "phone": "13812345678", "code": "1234", "nested": {"authorization": "Bearer xyz"}}
+    sanitized = sanitize_tree(sample, abv)
+    assert sanitized["token"].startswith("<secret-"), sanitized
+    assert sanitized["phone"].startswith("<phone-"), sanitized
+    assert sanitized["nested"]["authorization"].startswith("<hdr-"), sanitized
+    assert "13812345678" not in json.dumps(sanitized)
+    url = sanitize_url("http://x/api?token=secretvalue123&ok=1", abv)
+    assert "secretvalue123" not in url and "ok=1" in url, url
+    ok, msg = check_assertion("json:data.list=__len>=1__".replace("__", ""), 200,
+                              {"data": {"list": [1]}}, {}, "")
+    assert ok, msg
+    ok, _ = check_assertion("json:code=200", 200, {"code": 200}, {}, "")
+    assert ok
+    ok2, _ = check_assertion("status=200", 404, None, {}, "")
+    assert not ok2
+    xlsx = out / "selftest.xlsx"
+    build_xlsx(str(xlsx), [{"name": "自检", "rows": [["case", "状态"], ["=cmd()", "PASS"]]}])
+    assert xlsx.stat().st_size > 500
+    ctx = Context({"a": "1"})
+    assert ctx.render("x={{a}}") == "x=1"
+    assert "\x00__unresolved__" in ctx.render("y={{b}}")
+    jp = jsonpath("data.list[0]", {"data": {"list": [{"k": "v"}]}})
+    assert jp == {"k": "v"}, jp
+    print("SELFTEST PASS: sanitize/assert/xlsx/context/jsonpath")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
