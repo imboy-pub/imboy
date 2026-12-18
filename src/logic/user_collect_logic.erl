@@ -452,10 +452,17 @@ validate_attach_tx(Conn, Uid, Hashes) ->
                     throw({abort_tx, ?ERR_COLLECT_ATTACH_INVALID});
                 {ok, Rows} ->
                     Authorized =
-                        lists:any(
-                            fun(R) -> attach_logic:authorize(Uid, R) end,
-                            Rows
-                        ),
+                        try
+                            lists:any(
+                                fun(R) -> attach_logic:authorize(Uid, R) end,
+                                Rows
+                            )
+                        catch
+                            %% A nested pooled read inside this transaction is
+                            %% fail-closed as an unauthorized attachment, never
+                            %% forwarded as an internal error.
+                            _:_ -> false
+                        end,
                     Authorized orelse
                         throw({abort_tx, ?ERR_COLLECT_ATTACH_INVALID});
                 {error, _Reason} ->

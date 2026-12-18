@@ -30,16 +30,26 @@ page_tx(Conn, Account, After, Limit) ->
         end,
     {ok, Actions, Next, length(Rows) > Limit}.
 
+%% History action rows keep the internal atom marker used by
+%% messaging_logic:encode_history_msg/2 and the action-feed read contract.
 action_message(#{<<"history_action">> := <<"edit">>, <<"conv_seq">> := Seq} = Row) when
     is_integer(Seq), Seq > 0
 ->
-    maps:remove(<<"action_seq">>, Row);
+    history_action_row(Row, edit, <<"edit">>);
 action_message(#{<<"history_action">> := <<"revoke">>, <<"conv_seq">> := Seq} = Row) when
     is_integer(Seq), Seq > 0
+->
+    history_action_row(Row, revoke, <<"revoke">>);
+action_message(#{history_action := Action, <<"conv_seq">> := Seq} = Row) when
+    (Action =:= edit orelse Action =:= revoke), is_integer(Seq), Seq > 0
 ->
     maps:remove(<<"action_seq">>, Row);
 action_message(_Row) ->
     null.
+
+history_action_row(Row, ActionAtom, _ActionBin) ->
+    Base = maps:remove(<<"action_seq">>, maps:remove(<<"history_action">>, Row)),
+    Base#{history_action => ActionAtom}.
 
 page_sql() ->
     <<
