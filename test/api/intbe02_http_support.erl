@@ -28,6 +28,7 @@
 -export([
     setup_all/0,
     teardown_all/1,
+    with_rate_limits/2,
     http/3,
     http/4,
     http/5,
@@ -155,20 +156,32 @@ setup_all() ->
     end.
 
 setup_with_limiter() ->
+    Previous = snapshot_config(
+        [
+            {throttle, rates},
+            {imboy, dsync_enabled},
+            {imboy, enterprise_internal_rate_limits},
+            {imboy, enterprise_internal_cursor_signing_key}
+        ],
+        [api_per_user, api_per_user_burst | enterprise_internal_rate:buckets()]
+    ),
     LimiterOwner = ensure_limiter_owner(),
     try
-        setup_all(LimiterOwner)
+        setup_all(LimiterOwner, Previous)
     catch
         Class:Reason:Stack ->
             raise_after_cleanup(
                 Class,
                 Reason,
                 Stack,
-                [fun() -> stop_limiter_owner(LimiterOwner) end]
+                [
+                    fun() -> stop_limiter_owner(LimiterOwner) end,
+                    fun() -> restore_config(Previous) end
+                ]
             )
     end.
 
-setup_all(LimiterOwner) ->
+setup_all(LimiterOwner, Previous) ->
     try
         elib_tsid:init(#{dc_id => 1, node_id => 1, dc_bits => 3})
     catch
@@ -178,14 +191,12 @@ setup_all(LimiterOwner) ->
     %% 夹具卫生（rv7 全量实证）：注入前保存、teardown 复原——共享 VM 内
     %% 不向后续根泄漏覆写后的 rates（app boot 启动校验按 -config 真值判
     %% 旧/新混跑，残留注入会连环拒启）。
-    PreviousRates = application:get_env(throttle, rates),
     application:set_env(throttle, rates, [
         {api_per_user, 100000, per_minute},
         {api_per_user_burst, 100000, per_second}
     ]),
     %% Marker fixture boots no imboy_cache_sync; the fenced policy snapshot
     %% cache requires single-node dsync mode (same as eunit_runner test env).
-    PreviousDsync = application:get_env(imboy, dsync_enabled),
     application:set_env(imboy, dsync_enabled, false),
     {ok, _} = application:ensure_all_started(throttle),
     try
@@ -216,8 +227,7 @@ setup_all(LimiterOwner) ->
     setup_stages(
         State#{
             limiter_owner => LimiterOwner,
-            previous_throttle_rates => PreviousRates,
-            previous_dsync_enabled => PreviousDsync
+            previous_config => Previous
         },
         [
             fun snapshot_default_pool/1,
@@ -367,6 +377,96 @@ setup_result(State) ->
         cred_ro => maps:get(cred_ro, Creds),
         cred_sso => maps:get(cred_sso, Creds)
     }).
+
+%% Capture only configuration, not traffic counters. A pre-existing scope is
+%% restored only if the same controller still owns it.
+snapshot_config(Keys, Scopes) ->
+    Env = [{App, Key, application:get_env(App, Key)} || {App, Key} <- Keys],
+    Runtime = lists:filtermap(
+        fun(Scope) ->
+            Owner = scope_owner(Scope),
+            case {Owner, scope_configuration(Scope, Owner)} of
+                {undefined, rate_not_set} ->
+                    false;
+                {Owner, {ok, Limit, Interval, _}} when is_pid(Owner) ->
+                    {true, {Scope, Owner, Limit, Interval}};
+                _ ->
+                    error({intbe02_unstable_throttle_scope, Scope})
+            end
+        end,
+        Scopes
+    ),
+    {Env, Runtime}.
+
+scope_owner(Scope) ->
+    case whereis(throttle_sup) of
+        undefined ->
+            undefined;
+        Sup ->
+            case lists:keyfind({throttle, Scope}, 1, supervisor:which_children(Sup)) of
+                {_, Owner, worker, _} when is_pid(Owner) -> Owner;
+                false -> undefined;
+                _ -> error({intbe02_unstable_throttle_scope, Scope})
+            end
+    end.
+
+scope_configuration(Scope, Owner) ->
+    Config = throttle:configuration(Scope),
+    case scope_owner(Scope) of
+        Owner -> Config;
+        _ -> error({intbe02_throttle_owner_changed, Scope})
+    end.
+
+restore_runtime_scope(Scope, Owner, Limit, Interval) ->
+    case scope_configuration(Scope, Owner) of
+        {ok, Limit, Interval, _} ->
+            ok;
+        {ok, _, _, _} ->
+            %% Match the pinned vendor/throttle configure protocol, but address
+            %% the snapshotted worker directly. Resolving by Scope again could
+            %% reconfigure a replacement between the check and the call.
+            ok = gen_server:call(Owner, {configure, Limit, Interval}, 5000),
+            {ok, Limit, Interval, _} = scope_configuration(Scope, Owner),
+            ok;
+        _ ->
+            error({intbe02_throttle_scope_missing, Scope})
+    end.
+
+restore_config({Env, Runtime}) ->
+    Operations =
+        [
+            fun() ->
+                case Value of
+                    undefined -> ok = application:unset_env(App, Key);
+                    {ok, Prior} -> ok = application:set_env(App, Key, Prior)
+                end
+            end
+         || {App, Key, Value} <- Env
+        ] ++
+            [
+                fun() -> restore_runtime_scope(Scope, Owner, Limit, Interval) end
+             || {Scope, Owner, Limit, Interval} <- Runtime
+            ],
+    case [E || {error, _, _, _} = E <- [cleanup_capture(F) || F <- Operations]] of
+        [] -> ok;
+        Errors -> error({intbe02_config_restore_failed, Errors})
+    end.
+
+with_rate_limits(Limits, Fun) when is_map(Limits), is_function(Fun, 0) ->
+    Previous = snapshot_config(
+        [{imboy, enterprise_internal_rate_limits}], enterprise_internal_rate:buckets()
+    ),
+    try
+        ok = application:set_env(imboy, enterprise_internal_rate_limits, Limits),
+        Fun()
+    of
+        Value ->
+            ok = restore_config(Previous),
+            Value
+    catch
+        Class:Reason:Stack ->
+            raise_after_cleanup(Class, Reason, Stack, [fun() -> restore_config(Previous) end])
+    end.
 
 cleanup_capture(Fun) ->
     try
@@ -557,22 +657,7 @@ teardown_existing(State) ->
             fun() -> stop_owned_listener(State) end,
             fun() -> delete_owned_covered(State) end,
             fun() -> stop_limiter_owner(maps:get(limiter_owner, State, undefined)) end,
-            fun() -> application:unset_env(imboy, enterprise_internal_cursor_signing_key) end,
-            fun() -> application:unset_env(imboy, enterprise_internal_rate_limits) end,
-            fun() ->
-                case maps:get(previous_throttle_rates, State, missing) of
-                    missing -> ok;
-                    {ok, PreviousRates} -> application:set_env(throttle, rates, PreviousRates);
-                    undefined -> application:unset_env(throttle, rates)
-                end
-            end,
-            fun() ->
-                case maps:get(previous_dsync_enabled, State, missing) of
-                    missing -> ok;
-                    {ok, PreviousDsync} -> application:set_env(imboy, dsync_enabled, PreviousDsync);
-                    undefined -> application:unset_env(imboy, dsync_enabled)
-                end
-            end,
+            fun() -> restore_config(maps:get(previous_config, State)) end,
             fun() -> release_owned_pool(State) end,
             fun() -> inttest_marker_db:release(State) end
         ]

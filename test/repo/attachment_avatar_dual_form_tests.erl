@@ -20,30 +20,69 @@
 -define(JWT, <<"dual-form-jwt-key-0123456789abcdef">>).
 
 dual_form_test_() ->
-    {foreach,
-        fun() ->
-            application:set_env(imboy, jwt_key, ?JWT),
-            application:set_env(imboy, avatar_edge_base_url, <<"https://edge.test">>),
-            meck:new([elib_pg, attachment_repo], [passthrough, no_link]),
-            meck:expect(elib_pg, with_conn, fun(F) -> F(conn) end),
-            meck:expect(attachment_repo, verify_direct_winner_tx, fun(_, ?KEY) -> ok end),
-            meck:expect(attachment_repo, find_by_path_for_update_tx, fun(_C, ?KEY) ->
-                {ok, winner_row()}
-            end),
-            ok
-        end,
-        fun(_) ->
-            meck:unload([elib_pg, attachment_repo]),
-            application:unset_env(imboy, jwt_key),
-            application:unset_env(imboy, avatar_edge_base_url),
-            ok
-        end,
-        [
-            {"edge-form legacy value resolves (leg 1)", fun edge_form_hit/0},
-            {"public-form new value resolves (leg 2 fallback)", fun public_form_hit/0},
-            {"both forms rejected -> not_found (fail-closed)", fun both_miss/0},
-            {"unconfigured edge base -> public leg only", fun no_edge_base/0}
-        ]}.
+    {foreach, fun setup/0, fun cleanup/1, [
+        {"edge-form legacy value resolves (leg 1)", fun edge_form_hit/0},
+        {"public-form new value resolves (leg 2 fallback)", fun public_form_hit/0},
+        {"both forms rejected -> not_found (fail-closed)", fun both_miss/0},
+        {"unconfigured edge base -> public leg only", fun no_edge_base/0}
+    ]}.
+
+setup() ->
+    %% The shared integration VM's runtime values belong to other suites.
+    Modules = [elib_pg, attachment_repo],
+    Existing = meck:mocked(),
+    [] = [M || M <- Modules, lists:member(M, Existing)],
+    Previous = [
+        {Key, application:get_env(imboy, Key)}
+     || Key <- [jwt_key, avatar_edge_base_url]
+    ],
+    try
+        ok = application:set_env(imboy, jwt_key, ?JWT),
+        ok = application:set_env(imboy, avatar_edge_base_url, <<"https://edge.test">>),
+        ok = meck:new(Modules, [passthrough, no_link]),
+        ok = meck:expect(elib_pg, with_conn, fun(F) -> F(conn) end),
+        ok = meck:expect(attachment_repo, verify_direct_winner_tx, fun(_, ?KEY) -> ok end),
+        ok = meck:expect(attachment_repo, find_by_path_for_update_tx, fun(_C, ?KEY) ->
+            {ok, winner_row()}
+        end),
+        Previous
+    catch
+        Class:Reason:Stack ->
+            try
+                cleanup(Previous)
+            catch
+                CleanupClass:CleanupReason ->
+                    erlang:raise(
+                        Class,
+                        {avatar_fixture_setup_and_cleanup_failed, Reason,
+                            {CleanupClass, CleanupReason}},
+                        Stack
+                    )
+            end,
+            erlang:raise(Class, Reason, Stack)
+    end.
+
+cleanup(Previous) ->
+    try
+        try
+            unload_mock(attachment_repo)
+        after
+            unload_mock(elib_pg)
+        end
+    after
+        lists:foreach(fun restore_fixture_env/1, Previous)
+    end.
+
+unload_mock(Module) ->
+    case lists:member(Module, meck:mocked()) of
+        true -> ok = meck:unload(Module);
+        false -> ok
+    end.
+
+restore_fixture_env({Key, undefined}) ->
+    ok = application:unset_env(imboy, Key);
+restore_fixture_env({Key, {ok, Value}}) ->
+    ok = application:set_env(imboy, Key, Value).
 
 edge_form_hit() ->
     EdgeUrl = attachment_edge_form(),

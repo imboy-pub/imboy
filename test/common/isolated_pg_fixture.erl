@@ -123,8 +123,10 @@ run(TestFun, Seconds) when is_function(TestFun, 0), is_integer(Seconds), Seconds
             error ->
                 []
         end,
+    %% The inherited code paths belong to this OTP installation, not to PATH.
     {ok, Peer, _} = peer:start_link(#{
         connection => standard_io,
+        exec => filename:join([code:root_dir(), "bin", "erl"]),
         args => ["-no_dot_erlang", "-pa" | lists:reverse(Paths)] ++ ConfigArgs,
         wait_boot => 10000
     }),

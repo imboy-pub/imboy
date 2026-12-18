@@ -33,13 +33,28 @@ setup() ->
                 false -> []
             end}
     end),
-    {Table, Modules}.
+    {Table, Modules, select_pg_session_fixture()}.
 
-cleanup({Table, Modules}) ->
-    lists:foreach(fun meck:unload/1, lists:reverse(Modules)),
-    ets:delete(Table).
+cleanup({Table, Modules, PreviousAuthority}) ->
+    try
+        lists:foreach(fun meck:unload/1, lists:reverse(Modules)),
+        ets:delete(Table)
+    after
+        restore_session_fixture(PreviousAuthority)
+    end.
 
-check_binding({Table, _}) ->
+%% The mocked user/device rows and epoch are the fixture's PG authority.
+select_pg_session_fixture() ->
+    Previous = application:get_env(imboy, journal_lease_tenant),
+    ok = application:unset_env(imboy, journal_lease_tenant),
+    Previous.
+
+restore_session_fixture(undefined) ->
+    application:unset_env(imboy, journal_lease_tenant);
+restore_session_fixture({ok, Value}) ->
+    application:set_env(imboy, journal_lease_tenant, Value).
+
+check_binding({Table, _, _}) ->
     Pair = token_ds:issue_web_session(123, <<"web-1">>, 2, 456),
     Access = maps:get(<<"token">>, Pair),
     Refresh = maps:get(<<"refreshtoken">>, Pair),

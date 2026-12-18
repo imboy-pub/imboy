@@ -3,6 +3,9 @@
 -export([
     install/1,
     cleanup/1,
+    with_wal_setup/2,
+    scoped_setup/3,
+    scoped_cleanup/2,
     send_c2c/5,
     send_c2c/6,
     send_c2g/5,
@@ -21,34 +24,143 @@
 -define(TENANT, <<"eunit-wal">>).
 -define(WAIT_ATTEMPTS, 400).
 
+-ifdef(TEST).
+-export([install_with/4, cleanup_with/2, after_install/3, scoped_cleanup_with/3]).
+-endif.
+
 %% Install a real Journal WAL session/lease context for synthetic users.
 install(Users) when is_list(Users) ->
+    install_with(Users, fun add_device/1, fun attach/2, fun delete_device/1).
+
+install_with(Users, Add, Attach, Delete) ->
     PreviousTenant = application:get_env(imboy, journal_lease_tenant),
-    application:set_env(imboy, journal_lease_tenant, {dedicated, ?TENANT}),
+    ok = application:set_env(imboy, journal_lease_tenant, {dedicated, ?TENANT}),
+    case install_users(Users, Add, Attach, #{}, []) of
+        {ok, Auths, Devices} ->
+            #{previous_tenant => PreviousTenant, auths => Auths, devices => Devices};
+        {failed, {Class, Reason, Stack}, Owned} ->
+            case release(PreviousTenant, Owned, Delete) of
+                [] ->
+                    erlang:raise(Class, Reason, Stack);
+                Failures ->
+                    erlang:raise(
+                        Class, {wal_fixture_setup_and_cleanup_failed, Reason, Failures}, Stack
+                    )
+            end
+    end.
+
+install_users([], _Add, _Attach, Auths, Devices) ->
+    {ok, Auths, Devices};
+install_users([Uid | Rest], Add, Attach, Auths, Devices) ->
+    case capture(fun() -> Add(Uid) end) of
+        {ok, Device} ->
+            %% INSERT succeeded: own this exact device even if attach fails.
+            Owned = [Device | Devices],
+            case capture(fun() -> require_lease(Uid, Attach(Uid, Device)) end) of
+                {ok, Auth} -> install_users(Rest, Add, Attach, Auths#{Uid => Auth}, Owned);
+                {failed, Failure} -> {failed, Failure, Owned}
+            end;
+        {failed, Failure} ->
+            {failed, Failure, Devices}
+    end.
+
+cleanup(State) ->
+    cleanup_with(State, fun delete_device/1).
+
+%% Protect setup steps after a complete install: EUnit does not run teardown when
+%% its setup callback itself fails.
+with_wal_setup(Users, Setup) ->
+    Wal = install(Users),
+    after_install(Wal, Setup, fun cleanup/1).
+
+after_install(Wal, Setup, Delete) ->
+    case capture(fun() -> Setup(Wal) end) of
+        {ok, Context} ->
+            Context;
+        {failed, {Class, Reason, Stack}} ->
+            case capture(fun() -> Delete(Wal) end) of
+                {ok, ok} ->
+                    erlang:raise(Class, Reason, Stack);
+                {failed, {CleanupClass, CleanupReason, _}} ->
+                    erlang:raise(
+                        Class,
+                        {wal_fixture_setup_and_cleanup_failed, Reason,
+                            {CleanupClass, CleanupReason}},
+                        Stack
+                    );
+                {ok, Other} ->
+                    erlang:raise(
+                        Class, {wal_fixture_setup_and_cleanup_failed, Reason, Other}, Stack
+                    )
+            end
+    end.
+
+%% Sequential fixture overrides: restore both undefined and explicitly set values.
+scoped_setup(Module, Overrides, Setup) ->
+    PreviousEnv = [{Key, application:get_env(imboy, Key)} || {Key, _} <- Overrides],
     try
-        {Auths, Devices} = lists:foldl(
-            fun(Uid, {AuthAcc, DeviceAcc}) ->
-                Device = add_device(Uid),
-                Auth = attach(Uid, Device),
-                {AuthAcc#{Uid => Auth}, [Device | DeviceAcc]}
-            end,
-            {#{}, []},
-            Users
+        lists:foreach(
+            fun({Key, Value}) -> ok = application:set_env(imboy, Key, Value) end, Overrides
         ),
-        #{previous_tenant => PreviousTenant, auths => Auths, devices => Devices}
+        Context = (Setup())#{wal_fixture_previous_env => PreviousEnv},
+        persistent_term:put({Module, test_context}, Context),
+        Context
     catch
         Class:Reason:Stack ->
-            restore_tenant(PreviousTenant),
+            close_scope(Module, PreviousEnv),
             erlang:raise(Class, Reason, Stack)
     end.
 
-cleanup(#{previous_tenant := PreviousTenant, devices := Devices}) ->
-    lists:foreach(fun delete_device/1, Devices),
-    restore_tenant(PreviousTenant),
-    ok.
+scoped_cleanup(Module, Context) ->
+    scoped_cleanup_with(Module, Context, fun cleanup/1).
+
+scoped_cleanup_with(Module, #{wal_fixture_previous_env := PreviousEnv, wal := Wal}, Delete) ->
+    try
+        ok = Delete(Wal)
+    after
+        close_scope(Module, PreviousEnv)
+    end.
+
+close_scope(Module, PreviousEnv) ->
+    try
+        lists:foreach(fun({Key, Previous}) -> ok = restore_env(Key, Previous) end, PreviousEnv)
+    after
+        persistent_term:erase({Module, test_context})
+    end.
+
+cleanup_with(#{previous_tenant := PreviousTenant, devices := Devices}, Delete) ->
+    case release(PreviousTenant, Devices, Delete) of
+        [] -> ok;
+        Failures -> error({wal_fixture_cleanup_failed, Failures})
+    end.
+
+release(PreviousTenant, Devices, Delete) ->
+    try
+        lists:filtermap(
+            fun(Device) ->
+                case capture(fun() -> Delete(Device) end) of
+                    {ok, {ok, N}} when N =:= 0; N =:= 1 -> false;
+                    {ok, Result} -> {true, {Device, Result}};
+                    {failed, {Class, Reason, _}} -> {true, {Device, {Class, Reason}}}
+                end
+            end,
+            Devices
+        )
+    after
+        ok = restore_tenant(PreviousTenant)
+    end.
+
+capture(Fun) ->
+    try
+        {ok, Fun()}
+    catch
+        Class:Reason:Stack -> {failed, {Class, Reason, Stack}}
+    end.
 
 add_device(Uid) ->
-    Did = <<"wal-eunit-", (integer_to_binary(Uid))/binary>>,
+    %% Fresh test-only DID keeps old rows or Journal device state from aliasing a retry.
+    Nonce = binary:encode_hex(crypto:strong_rand_bytes(12), lowercase),
+    Did = <<"wal-eunit-", Nonce/binary>>,
     DeviceId = elib_tsid:generate(user_device),
     {ok, 1} = elib_pg:execute(
         <<
@@ -59,12 +171,11 @@ add_device(Uid) ->
     ),
     #{id => DeviceId, uid => Uid, did => Did}.
 
-delete_device(#{id := DeviceId, uid := Uid, did := Did}) ->
-    _ = elib_pg:execute(
+delete_device(#{id := DeviceId, uid := Uid, did := <<"wal-eunit-", _:24/binary>> = Did}) ->
+    elib_pg:execute(
         <<"DELETE FROM public.user_device WHERE id=$1 AND user_id=$2 AND device_id=$3">>,
         [DeviceId, Uid, Did]
-    ),
-    ok.
+    ).
 
 attach(Uid, #{did := Did}) ->
     State = #{
@@ -75,13 +186,22 @@ attach(Uid, #{did := Did}) ->
         journal_session_id => binary:encode_hex(crypto:strong_rand_bytes(32), lowercase),
         token_expire_at => erlang:system_time(second) + 3600
     },
-    {ok, Auth} = msg_journal_ws_session:attach(State),
-    Auth.
+    msg_journal_ws_session:attach(State).
 
-restore_tenant(undefined) ->
-    application:unset_env(imboy, journal_lease_tenant);
-restore_tenant({ok, Value}) ->
-    application:set_env(imboy, journal_lease_tenant, Value).
+require_lease(_Uid, {ok, #{journal_session_lease := _} = Auth}) ->
+    Auth;
+require_lease(Uid, {ok, _}) ->
+    error({wal_fixture_attach_missing_lease, Uid});
+require_lease(Uid, {error, Reason}) ->
+    error({wal_fixture_attach_failed, Uid, Reason}).
+
+restore_tenant(Previous) ->
+    restore_env(journal_lease_tenant, Previous).
+
+restore_env(Key, undefined) ->
+    application:unset_env(imboy, Key);
+restore_env(Key, {ok, Value}) ->
+    application:set_env(imboy, Key, Value).
 
 send_c2c(MsgId, From, To, Payload, State) ->
     send_c2c(MsgId, From, To, Payload, State, #{}).

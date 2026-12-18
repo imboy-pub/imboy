@@ -66,7 +66,7 @@ upload_file(UploadTask) ->
 
 %% Audio validation always runs in the OS worker, including test mode.
 validate_audio(Task) ->
-    case {os:find_executable("escript"), io_worker_script_path()} of
+    case {escript_executable(), io_worker_script_path()} of
         {false, _} -> {error, {worker_missing, escript}};
         {_, false} -> {error, {worker_missing, script}};
         {Es, Script} -> run_worker(Es, Script, prepare_task(Task#{action => validate_audio}))

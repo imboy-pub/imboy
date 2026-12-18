@@ -27,15 +27,18 @@ group_limit_test_() ->
 
 setup() ->
     _ = eunit_runner:eunit_setup(),
-    application:set_env(imboy, env, test),
+    %% Raise the thresholds only for this load fixture, not the shared VM.
+    wal_eunit_support:scoped_setup(
+        ?MODULE,
+        [{env, test}, {msg_rate_mute_threshold, 1000000}, {msg_rate_warn_threshold, 1000000}],
+        fun setup_fixture/0
+    ).
+
+setup_fixture() ->
     case eunit_runner:eunit_try_db() of
         {ok, _Driver, _Conn} -> ok;
         {error, _Reason} -> throw({skip, "Database not available"})
     end,
-    %% 广播/连发用例会高频发消息，提高限流阈值避免触发 auto-mute
-    %% （60 条/分钟默认值）；cleanup 还原，防止污染同 VM 后续模块
-    application:set_env(imboy, msg_rate_mute_threshold, 1000000),
-    application:set_env(imboy, msg_rate_warn_threshold, 1000000),
     % 创建群主
     _ = (catch elib_tsid:init(#{dc_id => 0, node_id => 0, dc_bits => 3})),
     {ok, Owner} = create_test_user(<<"group_owner">>),
@@ -50,16 +53,10 @@ setup() ->
     ),
 
     Wal = wal_eunit_support:install([Owner]),
-    Context = #{owner => Owner, members => MemberIds, wal => Wal},
-    persistent_term:put({?MODULE, test_context}, Context),
-    Context.
+    #{owner => Owner, members => MemberIds, wal => Wal}.
 
 cleanup(Context) ->
-    wal_eunit_support:cleanup(maps:get(wal, Context)),
-    application:unset_env(imboy, msg_rate_mute_threshold),
-    application:unset_env(imboy, msg_rate_warn_threshold),
-    persistent_term:erase({?MODULE, test_context}),
-    ok.
+    wal_eunit_support:scoped_cleanup(?MODULE, Context).
 
 %% ===================================================================
 %% 测试用例

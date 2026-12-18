@@ -12,18 +12,20 @@
 %%   4) 限流窗口内第 3 次仍 429（持续拒绝，非一次性）；
 %%   5) 另一（system, org）桶同刻不受牵连（桶键为认证产物双维）。
 %%
-%% 配置恢复：用例结束恢复 setup_all 注入的原始限流值（10000/min），避免
-%% 同 VM 后续套件被 1/min 策略影响；配置更新保留已有计数，不重建 scope。
+%% 配置恢复：还原进入用例时的实际环境和既有 scope 参数，不重建 scope 或清计数。
 -module(enterprise_internal_rate_http_tests).
 
 -include_lib("eunit/include/eunit.hrl").
 
--define(SAVED_RATES, #{internal_read => 10000, internal_write => 10000, internal_sso => 10000}).
 -define(SYS_ID, 995901).
 -define(ORG_B, 995102).
 -define(OTHER_EXT_ORG, <<"r10-rate-other-org">>).
 
 rate_http_test_() ->
+    %% Marker DBs isolate rows, not the BEAM's limiter counters for reused seed IDs.
+    isolated_pg_fixture:test(fun rate_http_fixture/0, 120).
+
+rate_http_fixture() ->
     {timeout, 90,
         {setup, fun intbe02_sso_support:setup_all/0, fun teardown_marker/1, fun(
             S
@@ -43,18 +45,16 @@ run(#{conn := C} = S) ->
         >>,
         [?SYS_ID, ?OTHER_EXT_ORG, ?ORG_B]
     ),
-    try
-        application:set_env(imboy, enterprise_internal_rate_limits, #{
-            internal_read => 1, internal_write => 1, internal_sso => 1
-        }),
-        first_request_passes(S),
-        second_request_429_with_retry_after(S),
-        third_request_still_limited(S),
-        other_scope_not_affected(S),
-        io:format("Q08_RATE_HTTP_RESULT=ok~n")
-    after
-        application:set_env(imboy, enterprise_internal_rate_limits, ?SAVED_RATES)
-    end.
+    intbe02_http_support:with_rate_limits(
+        #{internal_read => 1, internal_write => 1, internal_sso => 1},
+        fun() ->
+            first_request_passes(S),
+            second_request_429_with_retry_after(S),
+            third_request_still_limited(S),
+            other_scope_not_affected(S),
+            io:format("Q08_RATE_HTTP_RESULT=ok~n")
+        end
+    ).
 
 first_request_passes(S) ->
     R = get_application(S, #{}),
@@ -91,7 +91,6 @@ other_scope_not_affected(S) ->
     ?assertEqual(?ORG_B, maps:get(<<"organization_id">>, Json)).
 
 get_application(S, Extra) ->
-    Sso = maps:get(sso, S),
     Headers = maps:merge(
         intbe02_sso_support:sys_headers(S), Extra
     ),

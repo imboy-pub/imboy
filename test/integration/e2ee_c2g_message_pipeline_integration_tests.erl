@@ -33,27 +33,14 @@ setup() ->
     {ok, Member} = create_test_user(<<"e2ee_c2g_member">>),
     {ok, Gid} = create_test_group(Owner, <<"e2ee_c2g_test_group">>),
     ok = group_member_ds:add_member(Gid, Member),
-    Wal = wal_eunit_support:install([Owner, Member]),
-    PreviousArchive = application:get_env(imboy, msg_archive_enabled),
-    application:set_env(imboy, msg_archive_enabled, true),
-    Context = #{
-        owner => Owner,
-        member => Member,
-        gid => Gid,
-        wal => Wal,
-        previous_archive => PreviousArchive
-    },
-    persistent_term:put({?MODULE, test_context}, Context),
-    Context.
+    wal_eunit_support:with_wal_setup([Owner, Member], fun(Wal) ->
+        wal_eunit_support:scoped_setup(?MODULE, [{msg_archive_enabled, true}], fun() ->
+            #{owner => Owner, member => Member, gid => Gid, wal => Wal}
+        end)
+    end).
 
-cleanup(#{previous_archive := PreviousArchive, wal := Wal}) ->
-    persistent_term:erase({?MODULE, test_context}),
-    wal_eunit_support:cleanup(Wal),
-    case PreviousArchive of
-        undefined -> application:unset_env(imboy, msg_archive_enabled);
-        {ok, Value} -> application:set_env(imboy, msg_archive_enabled, Value)
-    end,
-    ok.
+cleanup(Context) ->
+    wal_eunit_support:scoped_cleanup(?MODULE, Context).
 
 get_context() ->
     persistent_term:get({?MODULE, test_context}).

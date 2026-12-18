@@ -24,15 +24,18 @@ high_concurrency_test_() ->
 setup() ->
     _ = eunit_runner:eunit_setup(),
     persistent_term:erase({?MODULE, first_send_failure}),
-    application:set_env(imboy, env, test),
+    %% Raise the thresholds only for this load fixture, not the shared VM.
+    wal_eunit_support:scoped_setup(
+        ?MODULE,
+        [{env, test}, {msg_rate_mute_threshold, 1000000}, {msg_rate_warn_threshold, 1000000}],
+        fun setup_fixture/0
+    ).
+
+setup_fixture() ->
     case eunit_runner:eunit_try_db() of
         {ok, _Driver, _Conn} -> ok;
         {error, _Reason} -> throw({skip, "Database not available"})
     end,
-    %% 压测会连发大量消息，提高限流阈值避免触发 auto-mute（60 条/分钟默认值），
-    %% 否则测的是限流而非性能；cleanup 还原，防止污染同 VM 后续模块
-    application:set_env(imboy, msg_rate_mute_threshold, 1000000),
-    application:set_env(imboy, msg_rate_warn_threshold, 1000000),
     %% 确保 elib_tsid 已初始化 —— 当 imboy app 未启动时（如独立跑测试），
     %% eunit_runner 走 app_not_started 分支，elib_tsid:init/1 不会被调用，
     %% 此处幂等地兜底初始化，避免 create_test_user 调用 generate/1 crash。
@@ -77,16 +80,14 @@ setup() ->
     ),
 
     Wal = wal_eunit_support:install(UserIds),
-    Context = #{user_ids => UserIds, profile => Profile, wal => Wal},
-    persistent_term:put({?MODULE, test_context}, Context),
-    Context.
+    #{user_ids => UserIds, profile => Profile, wal => Wal}.
 
 cleanup(Context) ->
-    wal_eunit_support:cleanup(maps:get(wal, Context)),
-    application:unset_env(imboy, msg_rate_mute_threshold),
-    application:unset_env(imboy, msg_rate_warn_threshold),
-    persistent_term:erase({?MODULE, test_context}),
-    ok.
+    try
+        wal_eunit_support:scoped_cleanup(?MODULE, Context)
+    after
+        persistent_term:erase({?MODULE, first_send_failure})
+    end.
 
 %% ===================================================================
 %% 测试用例

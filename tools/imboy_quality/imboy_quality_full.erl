@@ -309,6 +309,7 @@ run_locked(Roots0, Opts, RunId, Repo, OutDir, T0, Est) ->
     Ref = make_ref(),
     CfgFn = maps:get(worker_config_fn, Opts, fun(_) -> undefined end),
     Indexed = lists:zip(lists:seq(0, length(Groups) - 1), Groups),
+    OrdinaryStarted = erlang:monotonic_time(millisecond),
     Pids = [
         spawn(fun() ->
             Mods = [maps:get(test_mod, R) || R <- G],
@@ -320,9 +321,9 @@ run_locked(Roots0, Opts, RunId, Repo, OutDir, T0, Est) ->
         end)
      || {K, G} <- Indexed, G =/= []
     ],
-    PerRoot0 = run_standalone_fallback(
-        collect(Ref, #{}, length(Pids)), Opts, Paths, CfgFn, OutDir
-    ),
+    Ordinary = collect(Ref, #{}, length(Pids)),
+    StandaloneStarted = erlang:monotonic_time(millisecond),
+    PerRoot0 = run_standalone_fallback(Ordinary, Opts, Paths, CfgFn, OutDir),
     %% 独占车道（EQ02/INV03）：普通分片结束、其 VM 已回收后，每个独占根各起一个
     %% fresh VM 顺序执行（TSID 并发、专属 PG 池、HIRD、attv5 等的"独立 VM 池"
     %% 合同在 fresh VM 内天然成立）；缺资源按各套件 no-skip 铁律硬失败，
@@ -339,8 +340,10 @@ run_locked(Roots0, Opts, RunId, Repo, OutDir, T0, Est) ->
         OutDir,
         PerRoot0
     ),
+    ExclusiveStarted = erlang:monotonic_time(millisecond),
     PerRoot = run_exclusive(Excl, Opts, Paths, CfgFn, OutDir, PerRoot1),
-    Wall = erlang:monotonic_time(millisecond) - T0,
+    ExclusiveFinished = erlang:monotonic_time(millisecond),
+    Wall = ExclusiveFinished - T0,
     AllRoots = Roots0 ++ Excl,
     Summary = summarize(PerRoot, AllRoots),
     ExclBad = [M || M <- Excl, maps:get(exit, maps:get(M, PerRoot, #{exit => missing}), ok) =/= ok],
@@ -362,6 +365,12 @@ run_locked(Roots0, Opts, RunId, Repo, OutDir, T0, Est) ->
     Result = Summary#{
         <<"run_id">> => list_to_binary(RunId),
         <<"wall_ms">> => Wall,
+        %% Wall-clock phases on the critical path, not a sum of concurrent worker clocks.
+        <<"lane_wall_ms">> => #{
+            <<"ordinary_workers">> => StandaloneStarted - OrdinaryStarted,
+            <<"standalone">> => ExclusiveStarted - StandaloneStarted,
+            <<"exclusive">> => ExclusiveFinished - ExclusiveStarted
+        },
         <<"worker_count">> => maps:get(worker_count, Opts, 2),
         <<"groups">> => length(Pids),
         <<"roots_total">> => length(AllRoots),

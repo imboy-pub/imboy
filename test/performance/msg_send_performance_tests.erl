@@ -33,15 +33,18 @@ msg_performance_test_() ->
 
 setup() ->
     _ = eunit_runner:eunit_setup(),
-    application:set_env(imboy, env, test),
+    %% Raise the thresholds only for this load fixture, not the shared VM.
+    wal_eunit_support:scoped_setup(
+        ?MODULE,
+        [{env, test}, {msg_rate_mute_threshold, 100000}, {msg_rate_warn_threshold, 100000}],
+        fun setup_fixture/0
+    ).
+
+setup_fixture() ->
     case eunit_runner:eunit_try_db() of
         {ok, _Driver, _Conn} -> ok;
         {error, _Reason} -> throw({skip, "Database not available"})
     end,
-    % 性能测试会连发大量消息，提高限流阈值避免触发 auto-mute（60 条/分钟默认值）。
-    % 否则 check_and_record 返回 {error, muted} → 消息被 rate_limited，测的是限流而非性能。
-    application:set_env(imboy, msg_rate_mute_threshold, 100000),
-    application:set_env(imboy, msg_rate_warn_threshold, 100000),
     % 创建测试用户
     {ok, User1} = create_test_user(<<"perf_user1">>),
     {ok, User2} = create_test_user(<<"perf_user2">>),
@@ -50,25 +53,13 @@ setup() ->
     % 创建测试群组
     {ok, Group} = create_test_group(User1, <<"perf_test_group">>),
     ok = group_member_ds:add_member(Group, User2),
-    Wal = wal_eunit_support:install([User1, User2]),
-    ok = wal_eunit_support:prepare_group(Group),
-    Context = #{
-        user1 => User1,
-        user2 => User2,
-        group => Group,
-        wal => Wal,
-        msg_ids => []
-    },
-    persistent_term:put({?MODULE, test_context}, Context),
-    Context.
+    wal_eunit_support:with_wal_setup([User1, User2], fun(Wal) ->
+        ok = wal_eunit_support:prepare_group(Group),
+        #{user1 => User1, user2 => User2, group => Group, wal => Wal, msg_ids => []}
+    end).
 
 cleanup(Context) ->
-    %% 还原 setup 抬高的限流阈值，防止污染同 VM 后续模块
-    application:unset_env(imboy, msg_rate_mute_threshold),
-    application:unset_env(imboy, msg_rate_warn_threshold),
-    wal_eunit_support:cleanup(maps:get(wal, Context)),
-    persistent_term:erase({?MODULE, test_context}),
-    ok.
+    wal_eunit_support:scoped_cleanup(?MODULE, Context).
 
 %% ===================================================================
 %% 测试用例
