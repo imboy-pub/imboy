@@ -187,9 +187,20 @@ concurrent_join(C) ->
 wait_for_lock(_, _, _, 0) ->
     error(invite_join_did_not_wait_for_org_lock);
 wait_for_lock(C, Blocker, Expected, Attempts) ->
+    %% 组织行锁改为互斥模式后，第二个等待者可能排队在第一个等待者之后
+    %% （pg_blocking_pids 链式指向）。递归统计所有被 Blocker 直接或间接
+    %% 阻塞的会话，语义仍是“Expected 个会话已阻塞在组织行锁链上”。
     {ok, [#{<<"n">> := Waiting}]} = elib_pg:query(
         C,
-        <<"SELECT count(*) AS n FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))">>,
+        <<
+            "WITH RECURSIVE waiters(pid) AS ("
+            "  SELECT pid FROM pg_stat_activity "
+            "  WHERE $1 = ANY(pg_blocking_pids(pid))"
+            "  UNION"
+            "  SELECT a.pid FROM pg_stat_activity a"
+            "  JOIN waiters w ON w.pid = ANY(pg_blocking_pids(a.pid))"
+            ") SELECT count(*) AS n FROM waiters"
+        >>,
         [Blocker]
     ),
     case Waiting >= Expected of

@@ -112,8 +112,12 @@ find_for_update_tx(Conn, OrgId, Uid, Columns) when
 find_organization_for_share_tx(Conn, OrgId, Columns) when
     is_integer(OrgId), is_binary(Columns)
 ->
+    %% 组织行成员写路径（邀请接受/邀请码加入）之后会进入
+    %% fn_organization_channel_member_fence / prepare_change_tx，二者均对该行
+    %% 取 FOR NO KEY UPDATE；若这里先取 FOR SHARE 再升级会与并发事务形成
+    %% 40P01 锁升级死锁。统一从组织行锁序起点取同强度锁。
     Sql =
-        <<"SELECT ", Columns/binary, " FROM organization WHERE id = $1 FOR SHARE">>,
+        <<"SELECT ", Columns/binary, " FROM organization WHERE id = $1 FOR NO KEY UPDATE">>,
     one_tx(Conn, Sql, [OrgId]).
 
 -spec page_by_organization(integer(), integer(), integer(), binary()) ->

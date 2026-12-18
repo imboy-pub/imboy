@@ -48,7 +48,9 @@ lock_organization_tx(Conn, OrgId) ->
     lock_org_tx(Conn, OrgId, <<" FOR UPDATE">>).
 
 lock_organization_for_share_tx(Conn, OrgId) ->
-    lock_org_tx(Conn, OrgId, <<" FOR SHARE">>).
+    %% 与成员写路径/触发器的 FOR NO KEY UPDATE 同级：accept/reject 同事务
+    %% 后续会进入该锁模式；先取 FOR SHARE 会造成并发 accept 锁升级死锁。
+    lock_org_tx(Conn, OrgId, <<" FOR NO KEY UPDATE">>).
 
 lock_org_tx(Conn, OrgId, Lock) ->
     Sql =
