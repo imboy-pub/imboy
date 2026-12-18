@@ -26,7 +26,7 @@
 %%%   * 幂等可重放：所有写均为 upsert 语义，重复调用收敛 unchanged，
 %%%     不产生第二次副作用（群历史世代等由 group_member_ds:join_group
 %%%     的 ON CONFLICT 语义兜底）。
-%%%   * 锁序：组织行（FOR SHARE）→ workspace 行（FOR UPDATE）→ 成员行，
+%%%   * 锁序：组织行（FOR NO KEY UPDATE）→ workspace 行（FOR UPDATE）→ 成员行，
 %%%     与既有治理写「组织行先、成员/资源行后」一致；群加入的
 %%%     Group Member ⊆ Workspace Member 校验依赖先写 workspace_member
 %%%     （同事务可见）。
@@ -97,11 +97,12 @@ membership_hook(Conn, Row) ->
 %% Internal Function Definitions
 %% ===================================================================
 
-%% 组织行 FOR SHARE：锁序起点；archived/pending/rejected 409 / 不存在 404。
+%% 组织行 FOR NO KEY UPDATE：成员写路径锁序起点（与后续 fence 同强度，避免
+%% 锁升级死锁）；archived/pending/rejected 409 / 不存在 404。
 -spec ensure_org_active_tx(any(), integer()) -> ok.
 ensure_org_active_tx(Conn, OrgId) ->
     case
-        organization_member_repo:find_organization_for_share_tx(
+        organization_member_repo:find_organization_for_no_key_update_tx(
             Conn, OrgId, <<"id,owner_id,status">>
         )
     of

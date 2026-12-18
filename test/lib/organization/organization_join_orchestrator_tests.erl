@@ -21,7 +21,7 @@ events() -> lists:reverse(erlang:get(t_events)).
 default_mocks() ->
     [
         {organization_member_repo, [
-            {'find_organization_for_share_tx', 3, fun(fake_conn, _O, _C) ->
+            {'find_organization_for_no_key_update_tx', 3, fun(fake_conn, _O, _C) ->
                 record_event(lock_org),
                 {ok, #{
                     <<"id">> => ?ORG_ID,
@@ -227,7 +227,7 @@ join_tx_guards_test_() ->
             with_mocks(
                 [
                     {organization_member_repo, [
-                        {'find_organization_for_share_tx', 3, fun(_C, _O, _C2) ->
+                        {'find_organization_for_no_key_update_tx', 3, fun(_C, _O, _C2) ->
                             {ok, #{<<"status">> => <<"archived">>}}
                         end}
                     ]}
@@ -246,7 +246,7 @@ join_tx_guards_test_() ->
             with_mocks(
                 [
                     {organization_member_repo, [
-                        {'find_organization_for_share_tx', 3, fun(_C, _O, _C2) ->
+                        {'find_organization_for_no_key_update_tx', 3, fun(_C, _O, _C2) ->
                             {error, not_found}
                         end}
                     ]}
@@ -389,7 +389,7 @@ membership_hook_test_() ->
             with_mocks(
                 [
                     {organization_member_repo, [
-                        {'find_organization_for_share_tx', 3, fun(_C, _O, _C2) ->
+                        {'find_organization_for_no_key_update_tx', 3, fun(_C, _O, _C2) ->
                             {ok, #{<<"status">> => <<"archived">>}}
                         end}
                     ]}

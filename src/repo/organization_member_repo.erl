@@ -11,6 +11,7 @@
     find_active_for_share_tx/4,
     find_for_update_tx/4,
     find_organization_for_share_tx/3,
+    find_organization_for_no_key_update_tx/3,
     has_owned_workspace_channels_tx/2,
     active_channel_users_tx/3,
     page_by_organization/4,
@@ -106,10 +107,19 @@ find_for_update_tx(Conn, OrgId, Uid, Columns) when
             " WHERE organization_id = $1 AND user_id = $2 FOR UPDATE">>,
     one_tx(Conn, Sql, [OrgId, Uid]).
 
-%% @doc 锁住 Organization 行，稳定校验生命周期与主 Owner。
+%% @doc 读路径以 FOR SHARE 锁住 Organization 行，稳定校验生命周期与主 Owner。
 -spec find_organization_for_share_tx(any(), integer(), binary()) ->
     {ok, map()} | {error, not_found | term()}.
 find_organization_for_share_tx(Conn, OrgId, Columns) when
+    is_integer(OrgId), is_binary(Columns)
+->
+    Sql = <<"SELECT ", Columns/binary, " FROM organization WHERE id = $1 FOR SHARE">>,
+    one_tx(Conn, Sql, [OrgId]).
+
+%% @doc 成员写路径以 FOR NO KEY UPDATE 锁住 Organization 行（与后续 fence 同强度）。
+-spec find_organization_for_no_key_update_tx(any(), integer(), binary()) ->
+    {ok, map()} | {error, not_found | term()}.
+find_organization_for_no_key_update_tx(Conn, OrgId, Columns) when
     is_integer(OrgId), is_binary(Columns)
 ->
     %% 组织行成员写路径（邀请接受/邀请码加入）之后会进入

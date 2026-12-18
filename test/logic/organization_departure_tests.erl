@@ -46,7 +46,7 @@ mocks(Mode) ->
             {prepare_change_tx, 3, fun(conn, 10, 2) -> ok end}
         ]},
         {organization_member_repo, [
-            {find_organization_for_share_tx, 3, fun(conn, 10, _) ->
+            {find_organization_for_no_key_update_tx, 3, fun(conn, 10, _) ->
                 Status =
                     case Mode of
                         archived -> <<"archived">>;

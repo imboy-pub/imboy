@@ -415,7 +415,7 @@ common_mocks(ActorUid, ActorRole) ->
             {lock_organization_memberships_tx, 3, fun(_, ?ORG_ID, _) -> {ok, []} end}
         ]},
         {organization_member_repo, [
-            {'find_organization_for_share_tx', 3, fun(_, ?ORG_ID, <<"id,owner_id,status">>) ->
+            {'find_organization_for_no_key_update_tx', 3, fun(_, ?ORG_ID, <<"id,owner_id,status">>) ->
                 {ok, #{
                     <<"id">> => ?ORG_ID,
                     <<"owner_id">> => ?OWNER,
@@ -656,7 +656,7 @@ suspend_mocks() ->
             end}
         ]},
         {organization_member_repo, [
-            {'find_organization_for_share_tx', 3, fun(_, ?ORG_ID, <<"id,owner_id,status">>) ->
+            {'find_organization_for_no_key_update_tx', 3, fun(_, ?ORG_ID, <<"id,owner_id,status">>) ->
                 {ok, #{
                     <<"id">> => ?ORG_ID,
                     <<"owner_id">> => ?OWNER,
@@ -838,7 +838,7 @@ remove_mocks(RemoveTxFun) ->
             {lock_organization_memberships_tx, 3, fun(_, ?ORG_ID, _) -> {ok, []} end}
         ]},
         {organization_member_repo, [
-            {'find_organization_for_share_tx', 3, fun(_, ?ORG_ID, <<"id,owner_id,status">>) ->
+            {'find_organization_for_no_key_update_tx', 3, fun(_, ?ORG_ID, <<"id,owner_id,status">>) ->
                 {ok, #{
                     <<"id">> => ?ORG_ID,
                     <<"owner_id">> => ?OWNER,

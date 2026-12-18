@@ -796,9 +796,10 @@ write_result(Result, Uid, OrgId, ErrorMsg) ->
             Other
     end.
 
+%% 成员写路径从组织行锁序起点取 FOR NO KEY UPDATE（与后续 fence / prepare_change_tx 同强度）。
 organization_for_write_tx(Conn, OrgId, Mode) ->
     case
-        organization_member_repo:find_organization_for_share_tx(
+        organization_member_repo:find_organization_for_no_key_update_tx(
             Conn, OrgId, <<"id,owner_id,status">>
         )
     of

@@ -82,6 +82,14 @@ default_mocks() ->
                     <<"status">> => <<"active">>
                 }}
             end},
+            {'find_organization_for_no_key_update_tx', 3, fun(fake_conn, _OrgId, _Cols) ->
+                {ok, #{
+                    <<"id">> => ?ORG_ID,
+                    <<"name">> => <<"演示组织"/utf8>>,
+                    <<"owner_id">> => ?OWNER,
+                    <<"status">> => <<"active">>
+                }}
+            end},
             {'find_active_for_share_tx', 4, fun(fake_conn, _OrgId, Uid, _Cols) ->
                 case get({t_member, Uid}) of
                     undefined -> {error, not_found};
@@ -460,6 +468,14 @@ join_by_code_test_() ->
                     )
                 ),
                 ?assertEqual(?ORG_ID, maps:get(organization_id, Summary)),
+                ?assert(
+                    meck:called(
+                        organization_member_repo, find_organization_for_no_key_update_tx, 3
+                    )
+                ),
+                ?assertNot(
+                    meck:called(organization_member_repo, find_organization_for_share_tx, 3)
+                ),
                 OrchestratorCalled =
                     receive
                         {orchestrator_join, fake_conn, ?ORG_ID, ?TARGET} -> true
@@ -637,6 +653,16 @@ preview_by_code_test_() ->
                     ),
                     ?assertEqual(?ORG_ID, maps:get(organization_id, View)),
                     ?assertEqual(<<"广州演示企业"/utf8>>, maps:get(name, View)),
+                    ?assert(
+                        meck:called(
+                            organization_member_repo, find_organization_for_share_tx, 3
+                        )
+                    ),
+                    ?assertNot(
+                        meck:called(
+                            organization_member_repo, find_organization_for_no_key_update_tx, 3
+                        )
+                    ),
                     ?assert(
                         meck:called(
                             organization_invite_code_pg,
@@ -820,6 +846,14 @@ join_by_code_only_test_() ->
                     )
                 ),
                 ?assertEqual(?ORG_ID, maps:get(organization_id, Summary)),
+                ?assert(
+                    meck:called(
+                        organization_member_repo, find_organization_for_no_key_update_tx, 3
+                    )
+                ),
+                ?assertNot(
+                    meck:called(organization_member_repo, find_organization_for_share_tx, 3)
+                ),
                 OrchestratorCalled =
                     receive
                         {orchestrator_join, fake_conn, ?ORG_ID, ?TARGET} -> true

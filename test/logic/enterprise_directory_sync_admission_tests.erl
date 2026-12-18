@@ -85,7 +85,7 @@ human_governance_is_separate_test() ->
             end),
             meck:expect(
                 organization_member_repo,
-                find_organization_for_share_tx,
+                find_organization_for_no_key_update_tx,
                 fun(conn, 10, _) ->
                     {ok, #{<<"id">> => 10, <<"owner_id">> => 99, <<"status">> => <<"active">>}}
                 end
