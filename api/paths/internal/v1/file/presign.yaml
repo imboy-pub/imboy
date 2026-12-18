@@ -5,10 +5,10 @@ post:
   description: register登记附件，status仅回查当前会话，renew在绝对截止内续期。受控会话使用client_upload_id UUID；登记事务只保存稳定事实，提交后（含幂等命中）复核当前授权和会话状态，再签发受控网关能力。能力到期不因重试自动延长；响应可能随会话当前状态变化，不能把能力接口当作首次字节缓存。错误使用Internal
     error信封，恢复错误可附can_resume与retry_action。
   security:
-  - ibIntHmacCredential: []
-    ibIntHmacTimestamp: []
-    ibIntHmacNonce: []
-    ibIntHmacSignature: []
+  - ibsHmacCredential: []
+    ibsHmacTimestamp: []
+    ibsHmacNonce: []
+    ibsHmacSignature: []
   operationId: internalFilePresign
   parameters:
   - name: Idempotency-Key

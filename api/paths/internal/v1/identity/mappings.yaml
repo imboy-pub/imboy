@@ -5,10 +5,10 @@ put:
   description: '绑定本组织有效 Human 成员的外部标识。首次执行返回 external_user_id、user_id、status=active；幂等重放保留首次响应原字节，用
     Idempotent-Replayed: true 响应头标识，不添加 replayed 正文字段。重放是历史提交快照；查询当前映射应调用 resolve。'
   security:
-    - ibIntHmacCredential: []
-      ibIntHmacTimestamp: []
-      ibIntHmacNonce: []
-      ibIntHmacSignature: []
+    - ibsHmacCredential: []
+      ibsHmacTimestamp: []
+      ibsHmacNonce: []
+      ibsHmacSignature: []
   operationId: internalIdentityBind
   parameters:
   - name: Idempotency-Key
@@ -101,10 +101,10 @@ delete:
 
     '
   security:
-    - ibIntHmacCredential: []
-      ibIntHmacTimestamp: []
-      ibIntHmacNonce: []
-      ibIntHmacSignature: []
+    - ibsHmacCredential: []
+      ibsHmacTimestamp: []
+      ibsHmacNonce: []
+      ibsHmacSignature: []
   operationId: internalIdentityRevoke
   parameters:
   - name: Idempotency-Key

@@ -6,10 +6,10 @@ post:
     向当前已配置且 enabled 的端点投递一条合成 webhook.ping 事件（验证回调链路）；不入订阅白名单。
   operationId: integrationWebhookTestDelivery
   security:
-    - ibIntHmacCredential: []
-      ibIntHmacTimestamp: []
-      ibIntHmacNonce: []
-      ibIntHmacSignature: []
+    - ibsHmacCredential: []
+      ibsHmacTimestamp: []
+      ibsHmacNonce: []
+      ibsHmacSignature: []
   parameters:
   - name: Idempotency-Key
     in: header

@@ -4,10 +4,10 @@ get:
   description: 仅接受 ibs_ 集成系统。X-IMBoy-Organization 必须指向本来源当前有效的组织绑定，部门必须已由本来源映射。管理员列表只返回有效组织成员在活动部门的任命。审计视图保留历史任命及撤销。游标绑定系统、组织、部门和视图。
   operationId: internalDepartmentAdminReconciliation
   security:
-    - ibIntHmacCredential: []
-      ibIntHmacTimestamp: []
-      ibIntHmacNonce: []
-      ibIntHmacSignature: []
+    - ibsHmacCredential: []
+      ibsHmacTimestamp: []
+      ibsHmacNonce: []
+      ibsHmacSignature: []
   x-imboy-authentication: hmac
   x-imboy-rate-bucket: internal_read
   x-imboy-idempotency: not_required

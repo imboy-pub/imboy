@@ -10,10 +10,10 @@ get:
 
     '
   security:
-    - ibIntHmacCredential: []
-      ibIntHmacTimestamp: []
-      ibIntHmacNonce: []
-      ibIntHmacSignature: []
+    - ibsHmacCredential: []
+      ibsHmacTimestamp: []
+      ibsHmacNonce: []
+      ibsHmacSignature: []
   operationId: internalChannelDetail
   parameters:
   - name: channel_id
@@ -84,10 +84,10 @@ patch:
   - internal
   summary: 修改企业频道资料
   security:
-    - ibIntHmacCredential: []
-      ibIntHmacTimestamp: []
-      ibIntHmacNonce: []
-      ibIntHmacSignature: []
+    - ibsHmacCredential: []
+      ibsHmacTimestamp: []
+      ibsHmacNonce: []
+      ibsHmacSignature: []
   operationId: internalChannelUpdate
   description: INT-41。采用 HMAC 签名。创建者须为有效企业成员（企业 Owner 包含）且是工作空间
     Owner/Member，Guest 禁止。企业频道固定非公开 visibility=1、access_type=0、join_policy=1。归属和创建者不可修改。修改/归档必须
@@ -176,10 +176,10 @@ delete:
   - internal
   summary: 归档企业频道
   security:
-    - ibIntHmacCredential: []
-      ibIntHmacTimestamp: []
-      ibIntHmacNonce: []
-      ibIntHmacSignature: []
+    - ibsHmacCredential: []
+      ibsHmacTimestamp: []
+      ibsHmacNonce: []
+      ibsHmacSignature: []
   operationId: internalChannelArchive
   description: INT-42。采用 HMAC 签名。创建者须为有效企业成员（企业 Owner 包含）且是工作空间
     Owner/Member，Guest 禁止。企业频道固定非公开 visibility=1、access_type=0、join_policy=1。归属和创建者不可修改。修改/归档必须

@@ -326,7 +326,7 @@ def main() -> int:
 
     # Internal requests have exactly one authentication protocol.
     root = yaml.safe_load((repo / "api/openapi-internal.yaml").read_text())
-    expected_auth = {"ibIntHmacCredential", "ibIntHmacTimestamp", "ibIntHmacNonce", "ibIntHmacSignature"}
+    expected_auth = {"ibsHmacCredential", "ibsHmacTimestamp", "ibsHmacNonce", "ibsHmacSignature"}
     check(len(root.get("security", [])) == 1 and set(root["security"][0]) == expected_auth,
           "10) HMAC-only authentication", "unexpected authentication alternative")
 

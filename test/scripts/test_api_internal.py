@@ -113,8 +113,8 @@ class ChannelMessageContractTest(unittest.TestCase):
 
     def test_hmac_and_required_idempotency_are_preserved(self):
         self.assertEqual([{
-            "ibIntHmacCredential": [], "ibIntHmacTimestamp": [],
-            "ibIntHmacNonce": [], "ibIntHmacSignature": []
+            "ibsHmacCredential": [], "ibsHmacTimestamp": [],
+            "ibsHmacNonce": [], "ibsHmacSignature": []
         }], self.operation["security"])
         header = next(p for p in self.operation["parameters"] if p["name"] == "Idempotency-Key")
         self.assertEqual("header", header["in"])

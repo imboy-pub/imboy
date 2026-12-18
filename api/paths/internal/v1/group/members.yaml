@@ -26,10 +26,10 @@ get:
     resource_not_found/group_not_found。）
     分页为 CURSOR-V2 签名游标（非法/过期/跨群游标一律 400 invalid_request）。
   security:
-    - ibIntHmacCredential: []
-      ibIntHmacTimestamp: []
-      ibIntHmacNonce: []
-      ibIntHmacSignature: []
+    - ibsHmacCredential: []
+      ibsHmacTimestamp: []
+      ibsHmacNonce: []
+      ibsHmacSignature: []
   operationId: internalGroupMemberList
   parameters:
     - name: group_id
@@ -103,10 +103,10 @@ put:
     整批拒绝零残留）；回执 backfilled_workspace_members 为本次补齐数量。
     群 owner 不可被移除（owner invariant 由 INT-06 强制）。
   security:
-    - ibIntHmacCredential: []
-      ibIntHmacTimestamp: []
-      ibIntHmacNonce: []
-      ibIntHmacSignature: []
+    - ibsHmacCredential: []
+      ibsHmacTimestamp: []
+      ibsHmacNonce: []
+      ibsHmacSignature: []
   operationId: internalGroupAddMembers
   parameters:
     - name: group_id
@@ -168,10 +168,10 @@ delete:
     群 owner 不可被 OA 移除（移除后必须仍剩 active 群主）；已不在群计入
     already_absent，重复调用同结果。
   security:
-    - ibIntHmacCredential: []
-      ibIntHmacTimestamp: []
-      ibIntHmacNonce: []
-      ibIntHmacSignature: []
+    - ibsHmacCredential: []
+      ibsHmacTimestamp: []
+      ibsHmacNonce: []
+      ibsHmacSignature: []
   operationId: internalGroupRemoveMembers
   parameters:
     - name: group_id

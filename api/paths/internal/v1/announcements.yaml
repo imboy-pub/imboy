@@ -19,10 +19,10 @@ post:
   x-imboy-rate-bucket: internal_write
   x-imboy-idempotency: required
   security: &hmac
-    - ibIntHmacCredential: []
-      ibIntHmacTimestamp: []
-      ibIntHmacNonce: []
-      ibIntHmacSignature: []
+    - ibsHmacCredential: []
+      ibsHmacTimestamp: []
+      ibsHmacNonce: []
+      ibsHmacSignature: []
   parameters:
     - &organization
       name: X-IMBoy-Organization

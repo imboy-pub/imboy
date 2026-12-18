@@ -2085,23 +2085,23 @@ components:
       in: cookie
       name: adm_user_sig
       description: 服务端签发的会话签名（含到期/撤销校验）；必须与 adminSessionId 同时使用。 / Signed session.
-    ibIntHmacCredential:
+    ibsHmacCredential:
       type: apiKey
       in: header
       name: X-Imboy-Credential
       description: 服务端签发的 ibs_ 系统级凭证定位符（加 1..24 位十进制数字，完整凭证形如 ibs_<id>.<secret>）；此处只发送定位符，不发送 secret，也不使用
         Authorization 头。旧 ib_int_ 应用凭证已退役，本面按无效凭证拒绝。
-    ibIntHmacTimestamp:
+    ibsHmacTimestamp:
       type: apiKey
       in: header
       name: X-Imboy-Timestamp
       description: Unix 秒；300 秒时间窗口。
-    ibIntHmacNonce:
+    ibsHmacNonce:
       type: apiKey
       in: header
       name: X-Imboy-Nonce
       description: 每请求随机单次 nonce，16..128 字符，仅 A-Z、a-z、0-9、下划线和短横线。
-    ibIntHmacSignature:
+    ibsHmacSignature:
       type: apiKey
       in: header
       name: X-Imboy-Signature

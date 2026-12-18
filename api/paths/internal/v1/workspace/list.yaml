@@ -10,10 +10,10 @@ get:
     is_default（默认工作区标识无需调用方提供 workspace_id）；本端点为只读
     链路，不产生任何懒创建写副作用。
   security:
-    - ibIntHmacCredential: []
-      ibIntHmacTimestamp: []
-      ibIntHmacNonce: []
-      ibIntHmacSignature: []
+    - ibsHmacCredential: []
+      ibsHmacTimestamp: []
+      ibsHmacNonce: []
+      ibsHmacSignature: []
   operationId: internalWorkspaceList
   parameters:
   - name: page_size
@@ -120,10 +120,10 @@ post:
   - internal
   summary: 创建企业工作空间
   security:
-    - ibIntHmacCredential: []
-      ibIntHmacTimestamp: []
-      ibIntHmacNonce: []
-      ibIntHmacSignature: []
+    - ibsHmacCredential: []
+      ibsHmacTimestamp: []
+      ibsHmacNonce: []
+      ibsHmacSignature: []
   operationId: internalWorkspaceCreate
   x-imboy-authentication: hmac
   x-imboy-rate-bucket: internal_write

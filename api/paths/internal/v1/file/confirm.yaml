@@ -14,10 +14,10 @@ post:
     被删除），登记 attachment 行并建立治理行。object_key 必须是本 org/app 域
     且已 presign 登记的对象。
   security:
-    - ibIntHmacCredential: []
-      ibIntHmacTimestamp: []
-      ibIntHmacNonce: []
-      ibIntHmacSignature: []
+    - ibsHmacCredential: []
+      ibsHmacTimestamp: []
+      ibsHmacNonce: []
+      ibsHmacSignature: []
   operationId: internalFileConfirm
   parameters:
     - name: Idempotency-Key

@@ -8,10 +8,10 @@ post:
     暂停和移出要求 PostgreSQL 持有回执写入权威。Ra 回执权威封存后，这两项操作拒绝执行且不写入状态。
   operationId: internalWorkspaceMemberGovernance
   security:
-    - ibIntHmacCredential: []
-      ibIntHmacTimestamp: []
-      ibIntHmacNonce: []
-      ibIntHmacSignature: []
+    - ibsHmacCredential: []
+      ibsHmacTimestamp: []
+      ibsHmacNonce: []
+      ibsHmacSignature: []
   x-imboy-authentication: hmac
   x-imboy-rate-bucket: internal_write
   x-imboy-idempotency: required

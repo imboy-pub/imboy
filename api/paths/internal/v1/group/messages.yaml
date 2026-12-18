@@ -17,10 +17,10 @@ post:
     白名单为空或撤销后拒绝发送，不写入消息或投递事件。
     **as_user_id / actor_user_id 别名参数出现即拒**（INV-5）。
   security:
-    - ibIntHmacCredential: []
-      ibIntHmacTimestamp: []
-      ibIntHmacNonce: []
-      ibIntHmacSignature: []
+    - ibsHmacCredential: []
+      ibsHmacTimestamp: []
+      ibsHmacNonce: []
+      ibsHmacSignature: []
   operationId: internalMessageGroup
   parameters:
     - name: group_id

@@ -13,10 +13,10 @@ post:
     `maps:get(<<"external_user_ids">>, ...)`（**数组**，非单数）；
     响应实证自 `enterprise_identity_logic:rows_to_pairs/1`。
   security:
-    - ibIntHmacCredential: []
-      ibIntHmacTimestamp: []
-      ibIntHmacNonce: []
-      ibIntHmacSignature: []
+    - ibsHmacCredential: []
+      ibsHmacTimestamp: []
+      ibsHmacNonce: []
+      ibsHmacSignature: []
   operationId: internalIdentityResolve
   x-imboy-authentication: hmac
   x-imboy-rate-bucket: internal_read

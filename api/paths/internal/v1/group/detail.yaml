@@ -8,10 +8,10 @@ get:
     resource_not_found/group_not_found，不泄露存在性；响应新增 status 键
     （1=active），其余键不变。）
   security:
-    - ibIntHmacCredential: []
-      ibIntHmacTimestamp: []
-      ibIntHmacNonce: []
-      ibIntHmacSignature: []
+    - ibsHmacCredential: []
+      ibsHmacTimestamp: []
+      ibsHmacNonce: []
+      ibsHmacSignature: []
   operationId: internalGroupDetail
   parameters:
   - name: group_id
@@ -105,10 +105,10 @@ patch:
     部分更新群标题或简介，至少提供 title / introduction 中的一项；未提供的字段保持原值。
     成员变更通过 INT-05/06 调用，本接口不提供成员覆盖。
   security:
-    - ibIntHmacCredential: []
-      ibIntHmacTimestamp: []
-      ibIntHmacNonce: []
-      ibIntHmacSignature: []
+    - ibsHmacCredential: []
+      ibsHmacTimestamp: []
+      ibsHmacNonce: []
+      ibsHmacSignature: []
   operationId: internalGroupUpdate
   parameters:
   - name: group_id
@@ -193,10 +193,10 @@ delete:
 
     '
   security:
-    - ibIntHmacCredential: []
-      ibIntHmacTimestamp: []
-      ibIntHmacNonce: []
-      ibIntHmacSignature: []
+    - ibsHmacCredential: []
+      ibsHmacTimestamp: []
+      ibsHmacNonce: []
+      ibsHmacSignature: []
   operationId: internalGroupArchive
   parameters:
   - name: group_id

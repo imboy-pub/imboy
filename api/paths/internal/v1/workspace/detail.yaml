@@ -8,10 +8,10 @@ get:
     已归档资源均返回 resource_not_found（不泄露存在性）。响应纯追加
     status 与 is_default；只读链路，无懒创建写副作用。
   security:
-    - ibIntHmacCredential: []
-      ibIntHmacTimestamp: []
-      ibIntHmacNonce: []
-      ibIntHmacSignature: []
+    - ibsHmacCredential: []
+      ibsHmacTimestamp: []
+      ibsHmacNonce: []
+      ibsHmacSignature: []
   operationId: internalWorkspaceDetail
   parameters:
   - name: workspace_id
@@ -84,10 +84,10 @@ patch:
   - internal
   summary: 修改企业工作空间
   security:
-    - ibIntHmacCredential: []
-      ibIntHmacTimestamp: []
-      ibIntHmacNonce: []
-      ibIntHmacSignature: []
+    - ibsHmacCredential: []
+      ibsHmacTimestamp: []
+      ibsHmacNonce: []
+      ibsHmacSignature: []
   operationId: internalWorkspaceUpdate
   x-imboy-authentication: hmac
   x-imboy-rate-bucket: internal_write
@@ -189,10 +189,10 @@ delete:
   - internal
   summary: 归档企业工作空间
   security:
-    - ibIntHmacCredential: []
-      ibIntHmacTimestamp: []
-      ibIntHmacNonce: []
-      ibIntHmacSignature: []
+    - ibsHmacCredential: []
+      ibsHmacTimestamp: []
+      ibsHmacNonce: []
+      ibsHmacSignature: []
   operationId: internalWorkspaceArchive
   x-imboy-authentication: hmac
   x-imboy-rate-bucket: internal_write
