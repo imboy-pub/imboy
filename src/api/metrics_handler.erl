@@ -37,17 +37,32 @@ serve_metrics(Req0, State0) ->
                         %%（直接崩出 cowboy 500 空响应）。JSON 消费者
                         %% （imboyadmin system-health）只认扁平名，展开后再出。
                         Counters = maps:get(counters, Metrics),
+                        %% BUG-004（API 验收 2026-12-19）：counters 里除扁平数值
+                        %% 外还有 histogram/复杂结构（record/2 产物）与
+                        %% {Name, 非 map Labels} tuple key——原 fold 全部落到
+                        %% (Name, V, Acc) 子句，tuple key / map value 直接交给
+                        %% jsone:encode → badarg 崩请求进程（HTTP 500 空 body）。
+                        %% JSON 消费者只要数值序列：非数值项跳过。
                         FlatCounters = maps:fold(
                             fun
-                                ({Name, Labels}, V, Acc) when is_map(Labels) ->
+                                ({Name, Labels}, V, Acc) when is_map(Labels), is_number(V) ->
                                     Acc#{json_counter_key(Name, Labels) => V};
-                                (Name, V, Acc) ->
-                                    Acc#{Name => V}
+                                (Name, V, Acc) when is_number(V), not is_tuple(Name) ->
+                                    Acc#{Name => V};
+                                (_K, _V, Acc) ->
+                                    Acc
                             end,
                             #{},
                             Counters
                         ),
-                        JsonMetrics = maps:remove(metric_gauges, Metrics#{counters := FlatCounters}),
+                        %% BUG-004b：elib_metric 原生键是 gauges/histograms（值为
+                        %% 非 JSON 序列化结构），fetch_metrics 另加的 metric_gauges
+                        %% 才是系统面——原 remove(metric_gauges) 只删后者，原生
+                        %% gauges/histograms 留在信封里交给 jsone:encode 必崩。
+                        JsonMetrics = maps:without(
+                            [metric_gauges, gauges, histograms],
+                            Metrics#{counters := FlatCounters}
+                        ),
                         elib_response:success(Req0, JsonMetrics, "success.");
                     {error, Reason} ->
                         elib_response:error(Req0, format_error(Reason))
