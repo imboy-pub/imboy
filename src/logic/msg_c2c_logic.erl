@@ -131,12 +131,9 @@ bot_cutover(BotId, Peer, Timeout) ->
 commit_bot_wal(MsgId, To, Context, Event, Mapping, Proof, Timeout) ->
     case append_owned_c2c(Context, Mapping, Proof, Timeout) of
         {ok, new, Partition, JournalSeq} ->
-            push_notification_logic:maybe_push_for_c2c(
-                maps:get(from_id, Context),
-                maps:get(to_id, Context),
-                maps:get(msg_type, Context),
-                maps:get(payload_json, Context)
-            ),
+            {FromId, ToId} = {maps:get(from_id, Context), maps:get(to_id, Context)},
+            {MsgType, Payload} = {maps:get(msg_type, Context), maps:get(payload_json, Context)},
+            push_notification_logic:maybe_push_for_c2c(FromId, ToId, MsgType, Payload),
             journal_c2c_committed(new, MsgId, To, Partition, JournalSeq, Event, Mapping);
         {ok, duplicate, Partition, JournalSeq} ->
             %% Ra returns the original receipt for a duplicate. Recheck authority
@@ -285,11 +282,10 @@ journal_owned_c2c_send(MsgId, CurrentUid, To, ToId, Data, Mapping) ->
                 {ok, _Lease, Proof} ->
                     case append_owned_c2c(Context, Mapping, Proof, Timeout) of
                         {ok, new, Partition, JournalSeq} ->
+                            MsgType = maps:get(<<"msg_type">>, Data, <<>>),
+                            Payload = maps:get(<<"payload">>, Data, <<>>),
                             push_notification_logic:maybe_push_for_c2c(
-                                CurrentUid,
-                                ToId,
-                                maps:get(<<"msg_type">>, Data, <<>>),
-                                maps:get(<<"payload">>, Data, <<>>)
+                                CurrentUid, ToId, MsgType, Payload
                             ),
                             journal_c2c_committed(
                                 new, MsgId, To, Partition, JournalSeq, Event, Mapping
@@ -301,11 +297,8 @@ journal_owned_c2c_send(MsgId, CurrentUid, To, ToId, Data, Mapping) ->
                         {error, outcome_unknown} ->
                             journal_c2c_unavailable(MsgId, To);
                         {error, lease_fence_mismatch} = Mismatch ->
-                            %% M04-C：围栏在受理点被轮换/撤权（缓存的
-                            %% proof 版本已过期）。清除该会话两级 per-peer
-                            %% 缓存，下一次发送在 PG 健康时重签新版本
-                            %% proof；绝不回退 legacy writer（fail-closed
-                            %% 不变）。
+                            %% M04-C：围栏在受理点被轮换/撤权（缓存 proof 版本已过期）。清除该会话两级
+                            %% per-peer 缓存，下一次发送在 PG 健康时重签新版本 proof；绝不回退 legacy writer（fail-closed 不变）。
                             msg_journal_c2c_lease_cache:clear(Auth, ToId),
                             logger:warning("Journal C2C append fence mismatch: ~p", [Mismatch]),
                             journal_c2c_unavailable(MsgId, To);
@@ -321,16 +314,13 @@ journal_owned_c2c_send(MsgId, CurrentUid, To, ToId, Data, Mapping) ->
             journal_c2c_unavailable(MsgId, To)
     end.
 
-%% PG30 quote/burn 白名单扩展：文本正文之外，允许两类会话富元数据进 journal
-%% payload——
+%% PG30 quote/burn 白名单扩展：文本正文之外，允许两类会话富元数据进 journal payload——
 %%  * reply_to（引用回复，msg_type=text 带 reply_to 或 msg_type=quote）；
 %%  * expire_secs（阅后即焚时长，顶层键，期限由 prepare_c2c_data 在接受事务
-%%    内基于服务端 accepted_at 计算为绝对 expire_at，投影端原样落列，
-%%    时点不随投影漂移）。
-%% 引用同会话校验：journal 受理路径不查 PG（停库场景无 PG 可用，受理契约
-%% 本就是 WAL-only），reply_to_from_id/reply_snippet 置 null 透传
-%% reply_to_msg_id；引用摘要由客户端 payload 自带（quote_msg 等键），
-%% 同会话完整性由 PG 读取面 visible_reply_snippet_sql 的会话配对约束兜底。
+%%    内基于服务端 accepted_at 计算为绝对 expire_at，投影端原样落列，时点不随投影漂移）。
+%% 引用同会话校验：journal 受理路径不查 PG（停库场景无 PG 可用，受理契约本就是 WAL-only），
+%% reply_to_from_id/reply_snippet 置 null 透传 reply_to_msg_id；引用摘要由客户端 payload
+%% 自带（quote_msg 等键），同会话完整性由 PG 读取面 visible_reply_snippet_sql 的会话配对约束兜底。
 journal_text_context(MsgId, CurrentUid, ToId, Data) ->
     {From, Payload, MsgType, Action, E2EE, Timestamps} = prepare_c2c_data(CurrentUid, Data),
     PayloadMap = compat_payload_map(Payload),
