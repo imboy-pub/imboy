@@ -151,7 +151,9 @@ install_extensions(Admin, Db, Extensions) ->
 
 create_extension_if_missing(Conn, Ext) ->
     %% extname 是标识符，不是 SQL 关键字；uuid-ossp 等名称必须双引号包裹。
-    Sql = "CREATE EXTENSION IF NOT EXISTS " ++ quote_pg_identifier(Ext),
+    %% CASCADE installs declared extension prerequisites (e.g. pgrouting needs
+    %% postgis) regardless of the source catalog's alphabetical ordering.
+    Sql = "CREATE EXTENSION IF NOT EXISTS " ++ quote_pg_identifier(Ext) ++ " CASCADE",
     case epgsql:squery(Conn, Sql) of
         {ok, _, _} -> ok;
         Error -> error({extension_initialization_failed, Ext, Error})
@@ -252,14 +254,16 @@ quote_pg_identifier(Value) when is_binary(Value) ->
 quote_pg_identifier(Value) when is_atom(Value) ->
     quote_pg_identifier(atom_to_list(Value));
 quote_pg_identifier(Value) when is_list(Value) ->
-    [$" |
-        lists:flatmap(
+    [
+        $"
+        | lists:flatmap(
             fun
                 ($") -> [$", $"];
                 (Char) -> [Char]
             end,
             Value
-        )] ++ [$"].
+        )
+    ] ++ [$"].
 
 restore_super_account(undefined) ->
     application:unset_env(imboy, super_account);

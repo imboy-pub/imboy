@@ -81,11 +81,12 @@ group_001_create_detail_join_leave_dissolve(Config) ->
 
     DetailResp = group_detail(Config, Owner, Gid),
     JoinResp = group_join(Config, Owner, Gid, Member),
+    ok = rest_fixture:prepare_group_cutover(Gid),
     PageResp = member_page(Config, Member, Gid),
     LeaveResp = group_leave(Config, Member, Gid),
-    PageAfterLeaveResp = member_page(Config, Member, Gid),
+    PageAfterLeaveResp = await_member_page_after_leave(Config, Member, Gid, 40),
     DissolveResp = group_dissolve(Config, Owner, Gid),
-    DetailAfterResp = group_detail(Config, Owner, Gid),
+    DetailAfterResp = await_group_detail_after_dissolve(Config, Owner, Gid, 40),
 
     verify(
         <<"GROUP-001">>,
@@ -285,11 +286,22 @@ group_005_role_management_boundaries(Config) ->
     AddResp = group_add(Config, Owner),
     Gid = extract_gid(AddResp),
     _ = group_join(Config, Owner, Gid, Member),
+    ok = rest_fixture:prepare_group_cutover(Gid),
 
-    MemberRoleReq = #{<<"gid">> => Gid, <<"user_id">> => uid(Member), <<"role">> => 3},
+    MemberRoleReq = #{
+        <<"gid">> => Gid,
+        <<"user_id">> => uid(Member),
+        <<"role">> => 3,
+        <<"request_id">> => <<"rest-group-member-role-0001">>
+    },
     MemberRoleResp = post(Config, Member, ?ROLE, MemberRoleReq),
 
-    OwnerRoleReq = #{<<"gid">> => Gid, <<"user_id">> => uid(Member), <<"role">> => 3},
+    OwnerRoleReq = #{
+        <<"gid">> => Gid,
+        <<"user_id">> => uid(Member),
+        <<"role">> => 3,
+        <<"request_id">> => <<"rest-group-owner-role-0001">>
+    },
     OwnerRoleResp = post(Config, Owner, ?ROLE, OwnerRoleReq),
 
     BadRoleReq = #{<<"gid">> => Gid, <<"user_id">> => uid(Member), <<"role">> => 9},
@@ -303,9 +315,10 @@ group_005_role_management_boundaries(Config) ->
         OwnerRoleResp,
         #{<<"http_status">> => 200, <<"code">> => 0},
         fun(Resp) ->
-            common_assertions(MemberRoleResp),
+            rest_assert:status(403, MemberRoleResp),
             rest_assert:json_contains(
-                #{<<"code">> => 1, <<"msg">> => <<"你没有权限修改群成员角色"/utf8>>}, MemberRoleResp
+                #{<<"code">> => 403, <<"msg">> => <<"group_role_change_denied">>},
+                MemberRoleResp
             ),
             common_assertions(Resp),
             rest_assert:json_contains(
@@ -320,7 +333,11 @@ group_005_role_management_boundaries(Config) ->
             %% non-member stranger gets the parameter error.
             common_assertions(BadRoleResp),
             rest_assert:json_contains(
-                #{<<"code">> => 1, <<"msg">> => <<"角色值必须在1-3之间"/utf8>>}, BadRoleResp
+                #{
+                    <<"code">> => 1,
+                    <<"msg">> => <<"角色值必须为1、2、3或5；群主角色只能通过转让变更"/utf8>>
+                },
+                BadRoleResp
             )
         end
     ).
@@ -433,6 +450,32 @@ member_page(Config, User, Gid) ->
     Path = <<?PAGE/binary, "?gid=", (integer_to_binary(Gid))/binary>>,
     get(Config, User, Path).
 
+%% Journal leave commits on Ra and the PG projector is asynchronous; poll the
+%% member page until the membership revocation becomes visible.
+await_member_page_after_leave(Config, User, Gid, Attempts) ->
+    Resp = member_page(Config, User, Gid),
+    case {maps:get(body, Resp), Attempts} of
+        {#{<<"code">> := 1}, _} ->
+            Resp;
+        {_, 0} ->
+            Resp;
+        {_, _} ->
+            timer:sleep(50),
+            await_member_page_after_leave(Config, User, Gid, Attempts - 1)
+    end.
+
+await_group_detail_after_dissolve(Config, User, Gid, Attempts) ->
+    Resp = group_detail(Config, User, Gid),
+    case {maps:get(body, Resp), Attempts} of
+        {#{<<"code">> := 403}, _} ->
+            Resp;
+        {_, 0} ->
+            Resp;
+        {_, _} ->
+            timer:sleep(50),
+            await_group_detail_after_dissolve(Config, User, Gid, Attempts - 1)
+    end.
+
 post(Config, User, Path, Body) ->
     rest_client:post(?config(http_port, Config), Path, Body, headers(Config, User)).
 
@@ -440,7 +483,7 @@ get(Config, User, Path) ->
     rest_client:request(?config(http_port, Config), <<"GET">>, Path, <<>>, headers(Config, User)).
 
 headers(_Config, User) ->
-    Did = rest_fixture:unique_id(<<"d">>),
+    Did = maps:get(did, User),
     maps:merge(
         rest_fixture:signed_headers(Did, rest_fixture:sign_key()),
         rest_fixture:auth_header(User)

@@ -145,11 +145,7 @@ eunit_setup() ->
     %% data_dir 注释）——不补则整 app boot 的 projector 契约校验 fail-closed
     %% （projector_not_required_consumer，E2EE gate 2026-12-06 实证）。
     application:set_env(imboy_journal, required_consumers, [<<"postgres-projector-v1">>]),
-    application:set_env(
-        imboy_journal,
-        data_dir,
-        filename:join("/tmp", "imboy-journal-eunit-" ++ os:getpid())
-    ),
+    application:set_env(imboy_journal, data_dir, journal_test_data_dir()),
     snapshot_pg_conf_baseline(),
     enforce_pool_capacity(),
     application:set_env(imboy, sql_driver, pgsql),
@@ -854,6 +850,27 @@ eunit_setup_db_or_skip() ->
     case eunit_setup_with_db() of
         {ok, _Conn} -> ok;
         {error, Reason} -> {skip, "Database connection not available", Reason}
+    end.
+
+%% Each BEAM gets a fresh Journal directory; reusing only os:getpid() can
+%% collide with a stale /tmp directory after PID reuse and fail startup with
+%% ra_member_config_mismatch.
+journal_test_data_dir() ->
+    Key = {?MODULE, journal_test_data_dir},
+    case persistent_term:get(Key, undefined) of
+        Dir when is_list(Dir) ->
+            Dir;
+        undefined ->
+            Suffix = lists:flatten([
+                os:getpid(),
+                "-",
+                integer_to_list(os:system_time(microsecond)),
+                "-",
+                integer_to_list(erlang:phash2(make_ref()))
+            ]),
+            Dir = filename:join("/tmp", "imboy-journal-eunit-" ++ Suffix),
+            persistent_term:put(Key, Dir),
+            Dir
     end.
 
 load_test_config() ->
