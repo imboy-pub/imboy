@@ -12,8 +12,7 @@
 Base URL（协议/域名/端口）由部署方提供，本文档只约定路径与协议语义。
 
 > **不要把 Admin 菜单接口等同于 Internal API**：运营后台使用 Admin Cookie +
-> `/api/adm/*`；本目录使用 `ibs_` 系统级集成凭证 + `/api/internal/v1/*`
-> （旧 `ib_int_` 应用凭证已从本面退役，无兼容、无回退）。
+> `/api/adm/*`；本目录使用 `ibs_` 系统级集成凭证 + `/api/internal/v1/*`。
 > 两者不能互换。组织、Workspace、项目、企业频道、客服坐席等运营治理资源的
 > 当前覆盖范围，见 [endpoints.md 的资源覆盖范围](./endpoints.md#资源覆盖范围)。
 
@@ -21,7 +20,7 @@ Base URL（协议/域名/端口）由部署方提供，本文档只约定路径�
 
 ## 1. 你能集成什么
 
-企业集成系统通过 IMBoy 签发的 **`ibs_` 系统级凭证（Credential）**，以本 API 完成以下集成域（旧 `ib_int_` 应用凭证已退役）：
+企业集成系统通过 IMBoy 签发的 **`ibs_` 系统级凭证（Credential）**，以本 API 完成以下集成域：
 
 | 域 | 能力 |
 |---|---|
@@ -61,7 +60,7 @@ Base URL（协议/域名/端口）由部署方提供，本文档只约定路径�
 
 1. 平台管理员在集成系统管理中创建/启用集成系统并签发系统级凭证（`ibs_` 系统密钥）。
    凭证形如 `ibs_<数字定位符>.<secret>`；secret 仅在签发/轮换时返回一次。
-   认证主体只能是集成系统，旧 `ib_int_` 应用凭证已退役（internal 面按无效凭证拒绝，无回退）。
+   认证主体只能是集成系统。
 2. 设置部署方提供的 `BASE_URL` 和环境变量 `IMBOY_CREDENTIAL`、`IMBOY_ORGANIZATION`。
    下列标准库示例演示 `ibs_` 系统凭证；必须在 `X-Imboy-Organization` 发送并签名 OA 来源侧外部企业 ID（org_policy=none 路由仅做形态校验）。
    正式环境使用 HTTPS；secret 留在 OA 服务端，不放进浏览器或移动端。
@@ -106,7 +105,7 @@ with urllib.request.build_opener(NoRedirect()).open(request, timeout=30) as resp
 
 | 头 | 内容 |
 |---|---|
-| `X-Imboy-Credential` | 系统级凭证 `ibs_<数字定位符>`；只发送完整凭证第一个 `.` 之前的定位符（旧 `ib_int_` 已退役，按无效凭证拒绝） |
+| `X-Imboy-Credential` | 系统级凭证 `ibs_<数字定位符>`；只发送完整凭证第一个 `.` 之前的定位符 |
 | `X-Imboy-Timestamp` | Unix 秒，十进制、无前导零；与服务端时间相差不超过 300 秒 |
 | `X-Imboy-Nonce` | 每请求随机生成，16..128 字符，仅 `A-Z a-z 0-9 _ -` |
 | `X-Imboy-Signature` | `sha256=<64位小写hex>` |
@@ -147,7 +146,7 @@ idempotency key and body are signed.
 `X-Imboy-Organization` 始终参与签名（空值时签名原文该行为空行）：
 
 - `ibs_` 系统凭证：在 org_policy=required 端点**必填**，填写 OA 来源侧的外部企业 ID（1..255 字节、无控制字符），不是 IMBoy 内部 organization_id。平台按当前系统的来源绑定解析为内部组织（标识映射，SD-01）；无映射/映射缺失返回 `organization_boundary_violation`（403）。组织的 `enabled` / `revoked` / `authorization_expires_at` 不再是实例级 Root 的访问门（调用方负责业务权限）；组织/资源生命周期与归属一致性校验仍保留。org_policy=none 路由（如 INT-51 绑定发起）仅做形态校验。目录同步 INT-43 首次建企时，可信来源策略 A 允许在尚无绑定时受控 bootstrap。
-- 旧 `ib_int_` 应用凭证无兼容、无回退：internal 面按 `invalid_credential`（401）拒绝。
+- 仅 `ibs_` 前缀被解析；其他任何凭证前缀无兼容、无回退：internal 面按 `invalid_credential`（401）拒绝。
 
 签名验证通过后即可调用本集成的 Internal API，无逐接口权限表、无通配权限配置。
 平台继续校验资源所属组织/工作区、应用创建来源、成员有效状态、版本和幂等关系。
@@ -228,7 +227,7 @@ INT-14 的 code 本身一次性（`single_use_code`）；INT-44 不要求该头�
 | `invalid_request` | 400 | 请求参数/形状非法 |
 | `invalid_credential` | 401 | 凭证缺失/格式错/不存在的 locator |
 | `credential_expired` | 401 | 凭证已过期 |
-| `application_disabled` | 403 | 旧应用域保留稳定错误码（Internal 面已不接受 ib_int_，不再由本面产生） |
+| `application_disabled` | 403 | 保留的稳定错误码（Internal 面当前不产生） |
 | `integration_system_disabled` | 403 | 集成系统被停用/归档 |
 | `organization_disabled` | 403 | 所属组织被停用 |
 | `organization_boundary_violation` | 403 | 跨组织访问（IDOR 防线） |

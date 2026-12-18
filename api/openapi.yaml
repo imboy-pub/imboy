@@ -2090,7 +2090,7 @@ components:
       in: header
       name: X-Imboy-Credential
       description: 服务端签发的 ibs_ 系统级凭证定位符（加 1..24 位十进制数字，完整凭证形如 ibs_<id>.<secret>）；此处只发送定位符，不发送 secret，也不使用
-        Authorization 头。旧 ib_int_ 应用凭证已退役，本面按无效凭证拒绝。
+        Authorization 头。其他任何凭证前缀本面按无效凭证拒绝。
     ibsHmacTimestamp:
       type: apiKey
       in: header

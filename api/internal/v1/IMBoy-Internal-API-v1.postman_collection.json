@@ -2,7 +2,7 @@
   "info": {
     "name": "IMBoy Internal API v1",
     "_postman_id": "74b0c0be-ae23-5011-b04e-a7776770f4bd",
-    "description": "Internal API requests use HMAC-SHA256 with ibs_ integration-system credentials (ib_int_ application credentials are retired on the internal surface). Requests require directory_external_organization_id in X-Imboy-Organization.",
+    "description": "Internal API requests use HMAC-SHA256 with ibs_ integration-system credentials. Requests require directory_external_organization_id in X-Imboy-Organization.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [

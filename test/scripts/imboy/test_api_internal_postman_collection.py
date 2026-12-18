@@ -1,7 +1,7 @@
 """Postman collection structural contract for IMBoy Internal API v1.
 
 This test protects the handoff collection from silently losing request URLs or
-its ibs_ system-credential HMAC pre-request signing behavior (ib_int_ retired).
+its ibs_ system-credential HMAC pre-request signing behavior.
 """
 
 import json

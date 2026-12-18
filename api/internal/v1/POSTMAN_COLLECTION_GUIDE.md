@@ -424,7 +424,7 @@ INT-14 与 INT-44 是两个方向不同的协议，不能互换。客户端的 `
 | 64 位 ID | 按 int64 无损处理；JavaScript 不要用普通 Number 保存可能超过安全整数范围的 ID |
 | 凭证保护 | 完整凭证含 secret，不放入浏览器、Flutter 客户端、日志、截图或公共仓库 |
 
-**凭证注意：** Internal API 仅接受 `ibs_` 系统级凭证（旧 `ib_int_` 应用凭证已退役，internal 面按无效凭证拒绝，无兼容、无回退）。Postman 预请求脚本按 `ibs_` 凭证生成 HMAC，并强制从 `directory_external_organization_id` 读取并签名 `X-Imboy-Organization`；业务授权仍由调用方与目标绑定决定，不能只因签名成功就认为业务授权通过。
+**凭证注意：** Internal API 仅接受 `ibs_` 系统级凭证（其他任何凭证前缀按无效凭证拒绝，无兼容、无回退）。Postman 预请求脚本按 `ibs_` 凭证生成 HMAC，并强制从 `directory_external_organization_id` 读取并签名 `X-Imboy-Organization`；业务授权仍由调用方与目标绑定决定，不能只因签名成功就认为业务授权通过。
 
 ## 5. Postman 集合状态与验收边界
 

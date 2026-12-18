@@ -28,8 +28,8 @@
 1. **仅新签发 `ibs_`**：已注册操作只接受新签发的系统级 Root 凭证；旧签发路径与回退分支全部移除。
 2. **旧 `ibs_` 不自动提权**：既有 ibs_ 行不因本契约获得 Root 或额外路由权限；权限只由
    `enterprise_integration_access_key` 生命周期 + 路由 domain 门决定。
-3. **`ib_int_` 无兼容、无回退**：internal 面删除 application 凭证认证分支后不保留任何
-   ib_int_ 接受路径（含探测、静默降级、双读）。ib_int_ 凭证调 internal 面 = 401/403。
+3. **仅 `ibs_` 单域、无兼容、无回退**：internal 面不保留任何非 `ibs_` 凭证接受路径
+   （含探测、静默降级、双读）。非 `ibs_` 凭证调 internal 面 = 401/403。
 4. **保留不变量**：HMAC-SHA256 规范串签名、timestamp 窗口、单次 nonce
    （(credential_domain, credential_id, nonce) 三元组）、幂等（INV-7）、限流桶、审计、
    普通用户与管理端隔离（INV-2/3）全部保留，逐域语义不变。
@@ -60,13 +60,13 @@
 
 | 删除项 | 位置 | 责任卡 |
 |---|---|---|
-| ib_int_ internal 认证分支 + 应用凭证签发/回退路径 | enterprise_internal_auth/signature、internal_ops | R04 |
+| 旧应用凭证 internal 认证分支 + 应用凭证签发/回退路径 | enterprise_internal_auth/signature、internal_ops | R04 |
 | 群显式授权依赖（enterprise_group_source_grant_repo 及判断） | group logic/guard | R06 |
 | 重复 webhook 配置语义（PUT /webhook 旧应用域配置与 integration 域并存） | webhook handler/logic | R09 |
 | 应用凭据旧数据活性（升级重放后 401/403） | 迁移与清理 | R10 |
 | 管理端应用凭据入口 | imboyadmin enterprise_integration 模块 | R11 |
 
-允许保留：必要拒绝测试（断言 ib_int_ 被拒）、不可变历史（审计/回执原文）、迁移清理证据。
+允许保留：必要拒绝测试（断言非 `ibs_` 凭证被拒）、不可变历史（审计/回执原文）、迁移清理证据。
 
 ## 6. 换发顺序与回滚边界 / Rotation order & rollback boundary
 
@@ -85,7 +85,7 @@
 
 | 门 | 内容 | 任务 |
 |---|---|---|
-| G-1 | 静态：internal 面无 ib_int_ 认证分支（grep + 行为测试） | R04 |
+| G-1 | 静态：internal 面仅 `ibs_` 认证域、无其他前缀认证分支（grep + 行为测试） | R04 |
 | G-2 | 生命周期：新签/轮换/停用/过期/吊销 EUnit 全绿 | R03 |
 | G-3 | 升级重放：空库+旧库迁移后业务数据、审计保留，旧凭据失效 | R10 |
 | G-4 | 集合相等：manifest == OpenAPI == 注册表 == 工具派生集 | R13 |
@@ -110,9 +110,9 @@
 3. **目录来源**：系统域目录读取/同步按 `integration_system_id` 作用域与源行存在性定位；
    旧 `enterprise_directory_organization_source.enabled` / `authorization_expires_at` 不再作为
    Root 访问门。应用域历史查询仍保留既有语义（Application 业务实体保留不变）。
-4. **旧前缀**：`enterprise_internal_signature:parse/2` 不再解析 `ib_int_`（`invalid_credential`，
-   无兼容解析入口）；Journal 凭据读取/预热的 application 域接受路径删除（历史 grant 编解码
-   仅作只读历史证据，永不授权）。
+4. **旧前缀**：`enterprise_internal_signature:parse/2` 仅解析 `ibs_`，其他任何前缀返回
+   `invalid_credential`（无兼容解析入口）；Journal 凭据读取/预热的 application 域接受路径删除
+   （历史 grant 编解码仅作只读历史证据，永不授权）。
 5. **旧 ibs_ 不静默升级**：迁移 `00000394` 一次性退役升级前创建的 active `ibs_` 访问密钥
    （cutover 标记保证后续 up/down 幂等，不误伤新签发密钥）；升级后需重新签发新 `ibs_` 密钥。
 6. **验证**：第二轮行为矩阵与回归证据见 `_task_packages/IMBOY_Internal_API_ROOT/run/round2/`。

@@ -2,10 +2,10 @@
 # IMBoy Enterprise Internal API Manifest — ibs_ root contract (IMBOY_Internal_API_ROOT R13 sync)
 # RUN_ID: internal-api-root-20261216 (supersedes BASE-00 header INT-01..50)
 # Authentication (frozen contract docs/architecture/internal-api-ibs-root-contract.md §3):
-#   /api/internal/v1/* registered operations accept ONLY newly issued ibs_ system-level
-#   credentials (enterprise_integration_access_key, HMAC-SHA256). ib_int_ application
-#   credentials are retired on the internal surface (rejected invalid_credential, no
-#   compatibility and no fallback). Human JWT cannot call /api/internal/v1/*.
+#   /api/internal/v1/* registered operations accept ONLY ibs_ system-level
+#   credentials (enterprise_integration_access_key, HMAC-SHA256); any other
+#   credential prefix is rejected (invalid_credential, no compatibility, no
+#   fallback). Human JWT cannot call /api/internal/v1/*.
 # HMAC: TLS -> HMAC + integration-system lifecycle (issue/rotate/disable/revoke/expire)
 #   -> trusted business target (organization binding via X-Imboy-Organization when
 #   org_policy requires) -> atomic nonce -> rate/idempotency -> resource attribution
@@ -19,7 +19,7 @@
 # follow credential lifecycle + route domain; the caller manages business permissions.
 # Hard invariants:
 #   INV-1  /api/open/v1/* production routes, aliases, handlers, migrations == 0 (verified at BASE-00: grep=0)
-#   INV-2  ibs_ credentials may ONLY call /api/internal/v1/*; against /api/adm/* and Human /api/v1/* they MUST get 401/403; ib_int_ is rejected on every internal operation
+#   INV-2  ibs_ credentials may ONLY call /api/internal/v1/*; against /api/adm/* and Human /api/v1/* they MUST get 401/403; any other credential prefix is rejected on every internal operation
 #   INV-3  Human JWT may NOT call /api/internal/v1/* (Human discovery, code issuance and confirmed account linking use /api/v1)
 #   INV-5  sender contract field is exactly sender_user_id; actor_user_id / as_user_id MUST be rejected; system sender mode accepts zero identity fields from the body
 #   INV-6  OA-origin messages are enterprise-hosted and permanently NON-E2EE; Human-Human E2EE paths untouched
@@ -37,7 +37,6 @@ auth_contexts:
     org_binding: "X-Imboy-Organization is required and signed on org_policy=required routes (SD-01); org_policy=none routes validate shape only"
     allowed_prefix: "/api/internal/v1/"
     forbidden_prefixes: ["/api/adm/", "/api/v1/"]
-    retired_domains: "ib_int_ application credentials retired from internal surface (R04): rejected as invalid_credential, no fallback"
   human_jwt:
     allowed: ["/api/v1/oa/sso/code", "/api/v1/workbench/entries", "/api/v1/oa/login/link"]
     forbidden_prefix: "/api/internal/v1/"
@@ -662,4 +661,4 @@ mechanical_assertions:  # re-runnable script: control/assert_manifest.sh
   - name: internal_routes_only_under_internal_v1
     check: all registered internal operations live under /api/internal/v1/ (62 ops); external/human paths remain outside
   - name: credential_admin_isolation
-    check: ibs_ system credential vs /api/adm/* and /api/v1/* => 401/403; Human JWT vs /api/internal/v1/* => 401/403; retired ib_int_ application credentials rejected on the internal surface (invalid_credential, no fallback)
+    check: ibs_ system credential vs /api/adm/* and /api/v1/* => 401/403; Human JWT vs /api/internal/v1/* => 401/403; any other credential prefix rejected on the internal surface (invalid_credential, no fallback)

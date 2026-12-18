@@ -12,7 +12,7 @@
 | Human 伴随请求 | 3 | `/api/v1/oa/login/*`；使用 Human 侧认证，不使用 Internal HMAC |
 | 缺失 URL | 0（静态检查） | 所有 65 个请求项均有 URL |
 | Internal HMAC 预请求脚本 | 62/62（静态检查） | 所有 Internal 请求均配置预请求脚本 |
-| `ibs_` 单域脚本 | 62/62（静态检查） | 仅接受 `ibs_`；强制 `directory_external_organization_id` 并签名 `X-Imboy-Organization`（旧 `ib_int_` 已退役） |
+| `ibs_` 单域脚本 | 62/62（静态检查） | 仅接受 `ibs_`；强制 `directory_external_organization_id` 并签名 `X-Imboy-Organization` |
 | 真实环境 HTTP 验证 | 见 run/main 证据 | 逐 op 真实 HTTP 由 R14 统一候选矩阵验收 |
 
 ## 2. 本轮已修复
@@ -30,7 +30,7 @@
 
 ### 2.2 `ibs_` 单域 HMAC
 
-Internal 预请求脚本仅接受 `ibs_` 系统级凭证（旧 `ib_int_` 应用凭证已退役，internal 面按无效凭证拒绝，无兼容、无回退）：
+Internal 预请求脚本仅接受 `ibs_` 系统级凭证（其他任何前缀按无效凭证拒绝，无兼容、无回退）：
 
 | 凭证前缀 | 认证域 | `X-Imboy-Organization` |
 |---|---|---|
@@ -62,7 +62,7 @@ INT-51～56、INT-64～67 及 GI-31 也已配置该预请求脚本。它们仍�
 
 1. 每个 Postman 请求项都必须有非空 URL；本轮补齐的 16 个 URL 必须与预期方法和路径一致。
 2. 所有 raw JSON 请求体在 Postman 变量替换后仍须能解析为合法 JSON。
-3. 所有 `/api/internal/v1/*` 请求都必须带 `ibs_` HMAC 预请求脚本（脚本内不得出现 `ib_int_`）。
+3. 所有 `/api/internal/v1/*` 请求都必须带 `ibs_` HMAC 预请求脚本（脚本内不得出现 `ibs_` 以外的凭证前缀）。
 4. 三个 Human 侧伴随请求不得误用 Internal HMAC。
 5. 目录同步请求必须具有外部企业 ID 变量及对应 Header / query / body 参数。
 
@@ -76,7 +76,7 @@ python3 -m unittest discover -s test/scripts -p 'test_api_*.py'
 
 ## 4. 契约文档一致性（R13 已收敛）
 
-- R04 起运行时 `enterprise_internal_signature` 对 `ib_int_` 接前缀但在认证层 fail-closed（`invalid_credential`，无回退）；Internal 面唯一凭证域 = `ibs_` 系统级凭证。
+- 运行时 `enterprise_internal_signature` 仅解析 `ibs_` 前缀，其他任何前缀在认证层 fail-closed（`invalid_credential`，无回退）；Internal 面唯一凭证域 = `ibs_` 系统级凭证。
 - OpenAPI 编辑真源 `api/openapi-internal.yaml` 的 security scheme 描述已同步为 `ibs_`；`api/openapi-internal.bundle.yaml` 与 `api/openapi.yaml` 由生成器（`python3 api/flatten_internal.py`、`python3 api/gen_aggregate.py`）再生并 `--check` 通过。
 - 文档（README / endpoints / 本指南 / QA / manifest）已同步；历史回执（`test/api/internal-api-coverage/` 旧 RUN 记录与旧 ADR）按原貌保留。
 
@@ -84,7 +84,7 @@ python3 -m unittest discover -s test/scripts -p 'test_api_*.py'
 
 | ID | 验收项 | 通过条件 | 状态 |
 |---|---|---|---|
-| QA-01 | 退役凭证拒绝 | 使用旧 `ib_int_` 凭证调用 INT-01 等 internal 端点得到 401 `invalid_credential`；错误签名/重放 nonce 被拒绝 | 待实测 |
+| QA-01 | 非法凭证拒绝 | 使用非 `ibs_` 前缀凭证调用 INT-01 等 internal 端点得到 401 `invalid_credential`；错误签名/重放 nonce 被拒绝 | 待实测 |
 | QA-02 | System Credential | 使用真实 `ibs_` 凭证及外部企业 ID 完成系统域请求；缺少组织头、错误外部企业 ID 被拒绝 | 待实测 |
 | QA-03 | 首次建企 | INT-43 首次同步按可信来源策略 A 建立企业；重复同幂等请求不重复建企 | 待实测 |
 | QA-04 | 目录读取 | INT-45～47 返回的组织、部门、人员和投影状态与 OA 测试数据一致 | 待实测 |
@@ -95,7 +95,7 @@ python3 -m unittest discover -s test/scripts -p 'test_api_*.py'
 ## 6. 维护规则
 
 - 新增或修改 Postman 请求时，必须同步维护 URL、方法、请求体、变量和认证脚本。
-- 新增 Internal 路径仅接受 `ibs_` 系统凭证；不得引入 `ib_int_` 兼容或回退路径。
+- 新增 Internal 路径仅接受 `ibs_` 系统凭证；不得引入任何其他凭证前缀的兼容或回退路径。
 - `ibs_` 的外部企业 ID 必须进入 `X-Imboy-Organization` 并参与 HMAC 签名；目录请求正文/query 中的外部企业 ID 也必须按端点合同保持一致。
 - 任何请求若不能安全提供可运行示例，应明确标为 provisional / manual，不得伪装成完整 Postman 自动化请求。
 - OpenAPI 是方法、路径、参数和 Schema 的合同真源；本 QA 文件记录集合执行载体的结构与实测状态，不反向定义 API 行为。

@@ -7,7 +7,7 @@
 # 请求/响应字段实证：logic 模块注释（workspace_id/title/members/owner/introduction；
 # 返回 {group_id, workspace_id, owner_user_id, member_count}）
 # 凭证域：POST(INT-04) 仅 ibs_ 系统级凭证（integration_system domain；R01 冻结
-# 契约 §3：ib_int_ 无兼容无回退，路由真源 src/api/enterprise_internal_routes.erl；
+# 契约 §3：仅 ibs_ 凭证、无兼容无回退，路由真源 src/api/enterprise_internal_routes.erl；
 # 组织头 X-Imboy-Organization 走 SD-01 绑定解析）
 # ----------------------------------------------------------------------------
 # GET    /api/internal/v1/groups — 企业群列表（INT-26，V2.1 新增；只读；

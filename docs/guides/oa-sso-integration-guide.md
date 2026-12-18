@@ -691,7 +691,7 @@ OA 后端 → IMBoy exchange 接口
 
 ### 14.2 集成系统凭证（`ibs_`）只能放服务端
 
-集成系统凭证（`ibs_`，旧 `ib_int_` 应用凭证已从 Internal 面退役）是整个对接中最重要的东西，可以理解为：
+集成系统凭证（`ibs_`）是整个对接中最重要的东西，可以理解为：
 
 > **OA 后端调用 IMBoy 的"服务端密码"。**
 
@@ -1001,7 +1001,7 @@ Location: https://oa.example.com/
 | **redirect_uri** | OA 接收登录请求的回调地址 |
 | **exchange** | OA 拿 code 向 IMBoy"验票"的过程 |
 | **exact 匹配** | 逐字符完全一致（大小写、尾斜杠、参数都算差异） |
-| **集成系统凭证（`ibs_`）** | OA 服务端访问 IMBoy 的"服务端密钥"（格式 `ibs_…`；旧 `ib_int_` 已退役） |
+| **集成系统凭证（`ibs_`）** | OA 服务端访问 IMBoy 的"服务端密钥"（格式 `ibs_…`） |
 | **external_user_id** | 双方约定的员工唯一标识，例如工号 `E10023` |
 | **Session（会话）** | OA 用来表示"这个浏览器已经登录"的状态 |
 | **Cookie** | 浏览器保存的一小段数据，OA 通常用它保存 Session 编号 |

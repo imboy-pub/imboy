@@ -2,7 +2,7 @@
 
 > 本文列出 62 个已注册操作：61 个编号 INT 操作（INT-01..57、INT-64..67）+ 1 个 GI-31，与代码冻结表（`src/api/enterprise_internal_routes.erl`）逐条一致，为 46 paths / 62 operations（Human 侧对照 HUMAN-SSO-01 不在本面）。
 >
-> **认证**：仅新签发 `ibs_` 系统级凭证（HMAC-SHA256）；`ib_int_` 应用凭证已退役（无兼容、无回退，按 `invalid_credential` 拒绝）；Human JWT 不可调用本面。
+> **认证**：仅 `ibs_` 系统级凭证（HMAC-SHA256）；其他任何凭证前缀无兼容、无回退，按 `invalid_credential` 拒绝；Human JWT 不可调用本面。
 >
 > 字段级机器契约见 `../../openapi-internal.yaml`（编辑真源，
 > `../../paths/internal/v1/`）与 `../../openapi-internal.bundle.yaml`（bundle 单文件）。
