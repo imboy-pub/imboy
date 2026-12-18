@@ -239,7 +239,9 @@ test_reply_nonexistent_msg() ->
 
     % WAL 受理契约：引用不存在的消息不查 PG、不拒收，记录 reply_to_msg_id；
     % 读取面因无法配对来源而返回空摘要。
-    MissingId = <<"nonexistent_msg_id">>,
+    MissingId = integer_to_binary(elib_tsid:generate(msg_c2c)),
+    ?assertEqual({error, not_found}, msg_c2c_repo:find_msg_by_id(MissingId)),
+    ?assertEqual({ok, []}, msg_c2c_repo:find_by_reply_to_msg_id(MissingId)),
     ReplyMsgId = send_c2c_message(
         User1,
         User2,
