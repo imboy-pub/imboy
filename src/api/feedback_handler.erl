@@ -37,10 +37,16 @@ init(Req0, State0) ->
                 add(Req0, State);
             remove ->
                 remove(Req0, State);
-            % change ->
-            %     change(Req0, State);
-            % reply ->
-            %     reply(Req0, State);
+            %% BUG-001（API 验收 2026-12-19）：change/reply 的业务实现已在
+            %% 单应用架构重构（83c15f7a7）中随 logic 层一并移除，但路由
+            %% （imboy_router.erl:258/260）与 OpenAPI 契约仍在 → 任何请求
+            %% 必以 case_clause 崩掉请求进程（HTTP 500 空 body）。
+            %% 修复：路由契约不改动，未实现动作显式返回「功能未启用」
+            %% 信封，消灭无响应 crash；功能恢复与否留产品决策。
+            change ->
+                elib_response:error(Req0, <<"反馈修改功能未启用"/utf8>>, ?ERR_FEATURE_DISABLED);
+            reply ->
+                elib_response:error(Req0, <<"反馈回复功能未启用"/utf8>>, ?ERR_FEATURE_DISABLED);
             page_reply ->
                 page_reply(Req0, State);
             false ->

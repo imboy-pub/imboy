@@ -604,6 +604,11 @@ save_settings(Uid, Settings) ->
 %% @param KwdBin 关键字
 %% @return {User, Uid2, AllowSearch}
 -spec find_by_keyword(binary()) -> {map(), integer(), boolean()}.
+%% BUG-002（API 验收 2026-12-19）：空 keyword 会经 all_digits(<<>>)=true 落到
+%% binary_to_integer(<<>>) 必崩 badarg（GET /api/v1/user/search 无 keyword 或
+%% 纯符号 keyword 时 HTTP 500）。空关键字语义应为「查无此人」，提前返回空态。
+find_by_keyword(KwdBin) when KwdBin =:= <<>> ->
+    {#{}, 0, false};
 find_by_keyword(KwdBin) ->
     IsEmail = elib_type:is_email(KwdBin),
     IsMobile = elib_type:is_mobile(KwdBin),

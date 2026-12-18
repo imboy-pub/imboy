@@ -245,6 +245,13 @@ qrcode(Req0, State) ->
             RedirectUrl = config_ds:env(redirect_url, <<"http://www.imboy.pub">>),
             Req = cowboy_req:reply(302, #{<<"Location">> => RedirectUrl}, Req0),
             {ok, Req, State};
+        _ when Uid =:= undefined ->
+            %% BUG-003（API 验收 2026-12-19）：契约要求 id 必填（UserIdQuery
+            %% required=true），缺失时原实现 ec_cnv:to_integer(undefined)
+            %% 无匹配子句 → function_clause → HTTP 500 空 body。改为与其他
+            %% handler 一致的「缺少ID参数」错误信封。
+            elib_response:error(Req0, <<"缺少ID参数"/utf8>>),
+            {ok, Req0, State};
         _ ->
             Uid2 = ec_cnv:to_integer(Uid),
             Column = <<"id,nickname,gender,avatar,sign,region,status">>,
