@@ -704,15 +704,6 @@ s5_manifest_write_body() ->
 s8_push_dispatch_survives_e2ee_off_test_() ->
     ?WITH_MECKS(
         [
-            {friend_ds, [
-                {'check_relationship_result', 2, fun(456, 123) -> {true, false} end}
-            ]},
-            {ai_agent_ds, [
-                {'is_agent', 1, fun(456) -> false end}
-            ]},
-            {bot_ds, [
-                {'is_bot', 1, fun(_) -> false end}
-            ]},
             {elib_dt, [
                 {'now', 0, fun() -> <<"2026-02-24T10:00:00Z">> end},
                 {'rfc3339_to', 2, fun
@@ -722,13 +713,25 @@ s8_push_dispatch_survives_e2ee_off_test_() ->
                 end},
                 {'to_rfc3339', 1, fun(1708768700000) -> <<"2026-02-24T09:58:20Z">> end}
             ]},
-            {msg_store_ds, [
-                {'stage_with_sequence', 13, fun(_, _, _, _, _, _, _, _, _, _, _, _, _) ->
-                    {ok, new, 1}
-                end},
-                {'stage', 11, fun(_, _, _, _, _, _, _, _, _, _, _) -> {ok, new} end},
-                {'enqueue', 3, fun(_, _, _) -> ok end}
+            {msg_rate_logic, [{check_and_record, 1, fun(_) -> ok end}]},
+            {imboy_journal, [
+                {'partition_cutover', 2, fun(_, _) ->
+                    {ok, {ok, #{cutover_epoch => 1, journal_start_seq => 1, conv_start_seq => 1}},
+                        leader}
+                end}
             ]},
+            {msg_journal_c2c_lease_cache, [
+                {'get', 3, fun(_Auth, 456, _Timeout) ->
+                    {ok, lease, #{actor => 123, subject => 456, device => <<"s8-dev">>}}
+                end}
+            ]},
+            {msg_journal_writer, [
+                {'append_context_with_lease', 4, fun(_Context, 1, _Proof, _Timeout) ->
+                    {ok, new, <<"c2c:123:456">>, 1}
+                end}
+            ]},
+            {msg_journal_c2c_delivery, [{'after_append', 3, fun(_, _, _) -> ok end}]},
+            {billing_meter, [{'meter', 2, fun(_, _) -> ok end}]},
             {elib_async, [
                 {'async_retry', 3, fun(Fun, 3, 1000) ->
                     Fun(),
@@ -742,17 +745,19 @@ s8_push_dispatch_survives_e2ee_off_test_() ->
             {push_notification_logic, [
                 {'maybe_push_for_c2c', 4, fun(_, _, _, _) -> ok end}
             ]},
-            {message_ds, [
-                {'assemble_msg', 8, fun(_T, _F, _To, _P, MsgId, _MT, _A, _E) ->
-                    #{<<"id">> => MsgId}
+            {msg_store_ds, [
+                {'stage_with_sequence', 13, fun(_, _, _, _, _, _, _, _, _, _, _, _, _) ->
+                    erlang:error(legacy_stage_called)
                 end},
-                {'with_sender_device', 2, fun(Msg, _D) -> Msg end}
-            ]},
-            {msg_c2c_delivery_ds, [
-                {'send_other_devices', 4, fun(_, _, _, _) -> ok end}
+                {'stage', 11, fun(_, _, _, _, _, _, _, _, _, _, _) ->
+                    erlang:error(legacy_stage_called)
+                end},
+                {'enqueue', 3, fun(_, _, _) -> erlang:error(legacy_enqueue_called) end}
             ]},
             {imboy_message_helper, [
-                {'encode_and_send', 4, fun(_, _, _, _) -> ok end}
+                {'encode_and_send', 4, fun(_, _, _, _) ->
+                    erlang:error(legacy_encode_and_send_called)
+                end}
             ]}
         ],
         fun() ->
@@ -769,6 +774,8 @@ s8_push_dispatch_survives_e2ee_off_test_() ->
             ),
             ok = msg_c2c_logic:c2c(<<"q06ac4-s8-push-001">>, 123, Stamped),
             %% E2EE OFF（e2ee=null 明文）下推送链路仍触发，且仅一次
-            ?assertEqual(1, meck:num_calls(push_notification_logic, maybe_push_for_c2c, 4))
+            ?assertEqual(1, meck:num_calls(msg_journal_writer, append_context_with_lease, 4)),
+            ?assertEqual(1, meck:num_calls(push_notification_logic, maybe_push_for_c2c, 4)),
+            ?assertEqual(1, meck:num_calls(msg_journal_c2c_delivery, after_append, 3))
         end
     ).

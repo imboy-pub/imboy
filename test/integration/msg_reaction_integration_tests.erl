@@ -48,12 +48,20 @@ setup() ->
     {ok, Group} = create_test_group(User1, <<"reaction_test_group">>),
     ok = group_member_ds:add_member(Group, User2),
     ok = group_member_ds:add_member(Group, User3),
-    Context = #{user1 => User1, user2 => User2, user3 => User3, group => Group},
+    Wal = wal_eunit_support:install([User1, User2, User3]),
+    Context = #{
+        user1 => User1,
+        user2 => User2,
+        user3 => User3,
+        group => Group,
+        wal => Wal
+    },
     persistent_term:put({?MODULE, test_context}, Context),
     Context.
 
-cleanup(_Context) ->
+cleanup(Context) ->
     persistent_term:erase({?MODULE, test_context}),
+    wal_eunit_support:cleanup(maps:get(wal, Context)),
     ok.
 
 %% ===================================================================
@@ -277,35 +285,10 @@ get_context() ->
     persistent_term:get({?MODULE, test_context}).
 
 wait_for_c2c_message(MsgId) ->
-    %% 400×50ms=20s：与 conversation_pin_delete_integration_tests 的等待预算
-    %% 对齐（原 40=2s 在跑批负载下偶发不足）。
-    wait_for_c2c_message(MsgId, 400).
-
-wait_for_c2c_message(_MsgId, 0) ->
-    error(c2c_message_not_ready);
-wait_for_c2c_message(MsgId, AttemptsLeft) ->
-    case msg_c2c_repo:find_msg_by_id(MsgId) of
-        {ok, _Msg} ->
-            ok;
-        _ ->
-            timer:sleep(50),
-            wait_for_c2c_message(MsgId, AttemptsLeft - 1)
-    end.
+    wal_eunit_support:wait_c2c(MsgId).
 
 wait_for_c2g_message(MsgId) ->
-    %% 同 wait_for_c2c_message：预算 400×50ms 对齐仓内惯例。
-    wait_for_c2g_message(MsgId, 400).
-
-wait_for_c2g_message(_MsgId, 0) ->
-    error(c2g_message_not_ready);
-wait_for_c2g_message(MsgId, AttemptsLeft) ->
-    case msg_c2g_repo:find_msg_by_id(MsgId) of
-        {ok, _Msg} ->
-            ok;
-        _ ->
-            timer:sleep(50),
-            wait_for_c2g_message(MsgId, AttemptsLeft - 1)
-    end.
+    wal_eunit_support:wait_c2g(MsgId).
 
 ensure_friends(User1, User2) ->
     NowTs = elib_dt:now(),
@@ -372,24 +355,18 @@ create_test_group(OwnerId, Name) ->
 
 send_c2c_message(From, To, Content) ->
     MsgId = integer_to_binary(elib_tsid:generate(msg_c2c)),
-    MsgData = #{
-        <<"payload">> => Content,
-        <<"msg_type">> => <<"text">>,
-        <<"action">> => <<"send">>,
-        <<"created_at">> => elib_dt:millisecond()
-    },
-    ok = msg_c2c_logic:c2c(MsgId, From, MsgData#{<<"to">> => integer_to_binary(To)}),
+    Context = get_context(),
+    ok = wal_eunit_support:send_c2c(
+        MsgId, From, To, #{<<"text">> => Content}, maps:get(wal, Context)
+    ),
     ok = wait_for_c2c_message(MsgId),
     MsgId.
 
 send_c2g_message(From, Group, Content) ->
     MsgId = integer_to_binary(elib_tsid:generate(msg_c2g)),
-    MsgData = #{
-        <<"payload">> => Content,
-        <<"msg_type">> => <<"text">>,
-        <<"action">> => <<"send">>,
-        <<"created_at">> => elib_dt:millisecond()
-    },
-    ok = msg_c2g_logic:c2g(MsgId, From, MsgData#{<<"to">> => integer_to_binary(Group)}),
+    Context = get_context(),
+    ok = wal_eunit_support:send_c2g(
+        MsgId, From, Group, #{<<"content">> => Content}, maps:get(wal, Context)
+    ),
     ok = wait_for_c2g_message(MsgId),
     MsgId.

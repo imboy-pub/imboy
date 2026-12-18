@@ -18,6 +18,8 @@ dir_export_surface_test() ->
         page_mappings_tx,
         page_members_tx,
         page_members_in_workspace_tx,
+        page_members_system_tx,
+        page_members_in_workspace_system_tx,
         page_department_admins_tx,
         page_department_admin_audit_tx,
         max_page

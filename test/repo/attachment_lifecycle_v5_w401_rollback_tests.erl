@@ -80,6 +80,7 @@ setup() ->
         attachment_repo,
         enterprise_attachment_retention_repo,
         enterprise_asset_retention_logic,
+        enterprise_asset_repo,
         elib_pg,
         elib_oss,
         eb_pg_asset_meta,
@@ -108,13 +109,17 @@ setup() ->
     %% 测试 VM 无 pooler（sql_driver 未配置）报 take_member noproc。
     meck:expect(elib_pg, with_physical_guard_retry_tx, fun run_tx/1),
     meck:expect(elib_pg, query, fun(_C, _Sql, _P) -> {ok, []} end),
-    meck:expect(enterprise_asset_repo, find_confirmed_tx, fun(_C, _O, _A, _K) ->
-        {ok, #{
-            <<"id">> => 42,
-            <<"path">> => <<"v5e2e/e1">>,
-            <<"lifecycle_state">> => <<"live">>
-        }}
-    end),
+    meck:expect(
+        enterprise_asset_repo,
+        find_confirmed_kind_tx,
+        fun(_C, _Kind, _Org, _Subj, _Key) ->
+            {ok, #{
+                <<"id">> => 42,
+                <<"path">> => <<"v5e2e/e1">>,
+                <<"lifecycle_state">> => <<"live">>
+            }}
+        end
+    ),
     meck:expect(eb_pg_store, list_active_holds, fun(_O, _W) -> {ok, []} end),
     meck:expect(enterprise_attachment_retention_repo, find_tx, fun(_C, _A) ->
         {ok, #{

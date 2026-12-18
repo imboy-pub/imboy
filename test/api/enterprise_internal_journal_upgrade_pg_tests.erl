@@ -1,5 +1,5 @@
 %%% F01（IMBOY_Internal_API_ROOT final）：真实 PG18 + 真实 Ra/Journal 存量升级演练。
-%%% 使用一次性 marker 库从 393 升级到 394；真实 imboy_journal(Ra) 保存旧 v7 grant，
+%%% 使用一次性 marker 库从 393 升级到迁移头 395；真实 imboy_journal(Ra) 保存旧 v7 grant，
 %%% 旧 ibs_ 凭据退役、旧缓存不复活、新凭据签发与真实 Journal v8 预热、重启后行为一致。
 -module(enterprise_internal_journal_upgrade_pg_tests).
 
@@ -68,7 +68,9 @@ run_scenario() ->
         NewSecret = maps:get(secret_once, NewKey),
         NewKeyId = maps:get(key_id, NewKey),
         ok = erlang_migrate:up(Config, 1),
-        ?assertEqual({ok, 394, false}, erlang_migrate:version(Config)),
+        ?assertEqual({ok, 395, false}, erlang_migrate:version(Config)),
+        ok = erlang_migrate:up(Config, 1),
+        ?assertEqual({ok, 395, false}, erlang_migrate:version(Config)),
         ?assertEqual({error, invalid_credential}, authenticate(Conn, OldRequest, OldSigned)),
         ?assertEqual(<<"active">>, key_status(Conn, NewKeyId)),
         assert_grant(?TENANT, OldWireKey, GrantExpires, <<7, 0>>),

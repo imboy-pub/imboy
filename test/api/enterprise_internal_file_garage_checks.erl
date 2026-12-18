@@ -31,9 +31,7 @@ run() ->
         journey(S),
         io:format("INTERNAL_FILE_REAL_GARAGE_RESULT=ok~n")
     after
-        intbe02_sso_support:teardown_all(S),
-        application:unset_env(imboy, garage),
-        inttest_marker_db:release(S)
+        intbe02_sso_support:teardown_all(S)
     end.
 
 journey(S) ->

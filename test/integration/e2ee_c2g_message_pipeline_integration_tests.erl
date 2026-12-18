@@ -19,8 +19,8 @@ e2ee_c2g_pipeline_test_() ->
     case eunit_runner:eunit_try_db() of
         {ok, _Driver, _Conn} ->
             {foreach, fun setup/0, fun cleanup/1, [
-                {"经 msg_c2g_logic:c2g/3 正常路径发送的群聊 e2ee 消息全链路保真",
-                    fun test_via_c2g_logic_survives_pipeline/0},
+                {"经 msg_c2g_logic:c2g/3 的群聊 e2ee 发送按 WAL fail-closed 拒收且不落库",
+                    fun test_via_c2g_logic_e2ee_fail_closed/0},
                 {"直接 staging 边界：group_to_id_list 多接收者 + e2ee envelope 落正式表保真",
                     fun test_raw_stage_multi_recipient_survives_pipeline/0}
             ]};
@@ -33,14 +33,22 @@ setup() ->
     {ok, Member} = create_test_user(<<"e2ee_c2g_member">>),
     {ok, Gid} = create_test_group(Owner, <<"e2ee_c2g_test_group">>),
     ok = group_member_ds:add_member(Gid, Member),
+    Wal = wal_eunit_support:install([Owner, Member]),
     PreviousArchive = application:get_env(imboy, msg_archive_enabled),
     application:set_env(imboy, msg_archive_enabled, true),
-    Context = #{owner => Owner, member => Member, gid => Gid, previous_archive => PreviousArchive},
+    Context = #{
+        owner => Owner,
+        member => Member,
+        gid => Gid,
+        wal => Wal,
+        previous_archive => PreviousArchive
+    },
     persistent_term:put({?MODULE, test_context}, Context),
     Context.
 
-cleanup(#{previous_archive := PreviousArchive}) ->
+cleanup(#{previous_archive := PreviousArchive, wal := Wal}) ->
     persistent_term:erase({?MODULE, test_context}),
+    wal_eunit_support:cleanup(Wal),
     case PreviousArchive of
         undefined -> application:unset_env(imboy, msg_archive_enabled);
         {ok, Value} -> application:set_env(imboy, msg_archive_enabled, Value)
@@ -54,8 +62,9 @@ get_context() ->
 %% 测试用例
 %% ===================================================================
 
-test_via_c2g_logic_survives_pipeline() ->
+test_via_c2g_logic_e2ee_fail_closed() ->
     #{owner := Owner, gid := Gid} = get_context(),
+    ok = wal_eunit_support:prepare_group(Gid),
     MsgId = integer_to_binary(elib_tsid:generate(msg_c2g)),
     E2EE = #{
         <<"ciphertext">> => <<"Z3JvdXBfZW5jcnlwdGVkX2NpcGhlcnRleHQ">>,
@@ -65,22 +74,29 @@ test_via_c2g_logic_survives_pipeline() ->
     },
     Data = #{
         <<"to">> => integer_to_binary(Gid),
-        <<"payload">> => #{<<"body">> => <<"[E2EE]"/utf8>>},
-        <<"created_at">> => elib_dt:now(),
+        <<"payload">> => #{<<"text">> => <<"[E2EE]"/utf8>>},
+        <<"created_at">> => elib_dt:millisecond(),
         <<"msg_type">> => <<"text">>,
-        <<"action">> => <<"send">>,
+        <<"action">> => <<>>,
         <<"e2ee">> => E2EE
     },
-    ok = msg_c2g_logic:c2g(MsgId, Owner, Data),
-
-    {ok, Row} = wait_for_final_row(MsgId),
-    E2EEDecoded = jsone:decode(maps:get(<<"e2ee">>, Row), [{object_format, map}]),
-    ?assertEqual(E2EE, E2EEDecoded),
-    assert_archive_matches_timeline_seq(MsgId),
-
-    %% Final storage keeps message content in payload; envelope metadata has own columns.
-    StoredPayload = jsone:decode(maps:get(<<"payload">>, Row), [{object_format, map}]),
-    ?assertEqual(maps:get(<<"payload">>, Data), StoredPayload).
+    ?assertMatch(
+        {reply, #{
+            <<"id">> := MsgId,
+            <<"type">> := <<"S2C">>,
+            <<"action">> := <<"service_unavailable">>
+        }},
+        msg_c2g_logic:c2g(MsgId, Owner, Data)
+    ),
+    ?assertEqual({error, not_found}, msg_c2g_repo:find_msg_by_id(MsgId)),
+    ?assertEqual(
+        {ok, []},
+        elib_pg:query(
+            <<"SELECT 1 FROM public.msg_c2g_timeline WHERE msg_id=$1">>,
+            [MsgId]
+        )
+    ),
+    ok.
 
 test_raw_stage_multi_recipient_survives_pipeline() ->
     #{owner := Owner, member := Member, gid := Gid} = get_context(),

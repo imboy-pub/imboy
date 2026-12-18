@@ -5,19 +5,19 @@
 
 actual_websocket_input_controls_plain_sender_sync_test_() ->
     [
-        {atom_to_list(Name), sender_sync_case(Format, Kind, Recipients, Echoes)}
-     || {Name, Format, Kind, Recipients, Echoes} <- [
-            {current_json_null, json_v2, explicit_null, 1, 1},
-            {json_missing_is_not_plain_authority, json_v2, missing, 1, 0},
-            {json_binary_marker_cannot_authorize, json_v2, forged_marker, 1, 0},
-            {legacy_json_defaults_cannot_authorize, json_v2, legacy, 0, 0},
-            {current_protobuf_none, protobuf_v2, missing, 1, 1},
-            {text_json_missing_is_not_plain_authority, json_text, missing, 1, 0},
-            {authenticated_sender_overrides_json_fields, json_v2, spoofed_sender, 1, 1}
+        {atom_to_list(Name), sender_sync_case(Format, Kind, Accepted)}
+     || {Name, Format, Kind, Accepted} <- [
+            {current_json_null, json_v2, explicit_null, true},
+            {json_missing_is_not_plain_authority, json_v2, missing, true},
+            {json_binary_marker_cannot_authorize, json_v2, forged_marker, true},
+            {legacy_json_defaults_cannot_authorize, json_v2, legacy, false},
+            {current_protobuf_none, protobuf_v2, missing, true},
+            {text_json_missing_is_not_plain_authority, json_text, missing, true},
+            {authenticated_sender_overrides_json_fields, json_v2, spoofed_sender, true}
         ]
     ].
 
-sender_sync_case(Format, Kind, Recipients, Echoes) ->
+sender_sync_case(Format, Kind, Accepted) ->
     ?WITH_MECKS(
         [
             {elib_log, [
@@ -26,15 +26,29 @@ sender_sync_case(Format, Kind, Recipients, Echoes) ->
             ]},
             {auth_ds, [{current_uid, 1, fun(_) -> 100 end}]},
             {throttle, [{check, 2, fun(_, _) -> ok end}]},
+            {imboy_rate_limit, [{check, 2, fun(_, _) -> {ok, 1, 1} end}]},
+            {msg_rate_logic, [{check_and_record, 1, fun(_) -> ok end}]},
             {friend_ds, [{check_relationship_result, 2, fun(200, 100) -> {true, false} end}]},
             {ai_agent_ds, [{is_agent, 1, fun(200) -> false end}]},
             {bot_ds, [{is_bot, 1, fun(_) -> false end}]},
-            {msg_store_ds, [
-                {stage_with_sequence, 13, fun(_, _, _, _, _, _, 100, 200, _, _, _, _, _) ->
-                    {ok, new, 7}
-                end},
-                {enqueue, 3, fun(_, _, _) -> ok end}
+            {imboy_journal, [
+                {partition_cutover, 2, fun(_, _) ->
+                    {ok, {ok, #{cutover_epoch => 7, journal_start_seq => 1, conv_start_seq => 7}},
+                        leader}
+                end}
             ]},
+            {msg_journal_c2c_lease_cache, [
+                {get, 3, fun(_Auth, 200, _Timeout) ->
+                    {ok, lease, #{actor => 100, subject => 200, device => <<"native-a">>}}
+                end}
+            ]},
+            {msg_journal_writer, [
+                {append_context_with_lease, 4, fun(_Context, 7, _Proof, _Timeout) ->
+                    {ok, new, <<"c2c:100:200">>, 1}
+                end}
+            ]},
+            {msg_journal_c2c_delivery, [{after_append, 3, fun(_, _, _) -> ok end}]},
+            {billing_meter, [{meter, 2, fun(_, _) -> ok end}]},
             {elib_async, [
                 {async_retry, 3, fun(F, 3, 1000) ->
                     F(),
@@ -47,18 +61,14 @@ sender_sync_case(Format, Kind, Recipients, Echoes) ->
             ]},
             {push_notification_logic, [{maybe_push_for_c2c, 4, fun(_, _, _, _) -> ok end}]},
             {elib_retry_config, [{intervals, 1, fun(<<"c2c">>) -> [0] end}]},
-            {imboy_message_helper, [
-                {encode_and_send, 4, fun(200, <<"source-bound-mid">>, Msg, <<"c2c">>) ->
-                    assert_outbound_envelope(Msg),
-                    ok
+            {message_ds, [
+                {send_next, 6, fun(_, _, _, _, _, _) ->
+                    erlang:error(legacy_send_next_called)
                 end}
             ]},
-            {message_ds, [
-                {send_next, 6, fun(
-                    100, <<"source-bound-mid">>, Bytes, [0], [<<"native-a">>], false
-                ) ->
-                    assert_outbound_envelope(jsone:decode(Bytes)),
-                    ok
+            {imboy_message_helper, [
+                {encode_and_send, 4, fun(_, _, _, _) ->
+                    erlang:error(legacy_encode_and_send_called)
                 end}
             ]}
         ],
@@ -89,17 +99,38 @@ sender_sync_case(Format, Kind, Recipients, Echoes) ->
                         {{text, jsone:encode(Wire)}, State#{protocol => json, framing => none}}
                 end,
             Result = websocket_handler:websocket_handle(Frame, ActualState),
-            case Recipients of
-                1 -> ?assertMatch({ok, ActualState, hibernate}, Result);
-                0 -> ?assertMatch({reply, _, ActualState, hibernate}, Result)
+            case Accepted of
+                true ->
+                    ?assertMatch({ok, ActualState, hibernate}, Result),
+                    ?assertEqual(
+                        1, meck:num_calls(msg_journal_writer, append_context_with_lease, 4)
+                    ),
+                    Context = meck:capture(
+                        1, msg_journal_writer, append_context_with_lease, 4, 1
+                    ),
+                    assert_outbound_context(Context),
+                    Ack =
+                        receive
+                            {journal_commit_ack, Ack0} -> Ack0
+                        after 1000 ->
+                            error(missing_journal_commit_ack)
+                        end,
+                    ?assertEqual(<<"C2C_SERVER_ACK">>, maps:get(<<"type">>, Ack)),
+                    ?assertEqual(<<"source-bound-mid">>, maps:get(<<"in_reply_to">>, Ack)),
+                    ?assertEqual(7, maps:get(<<"conv_seq">>, Ack));
+                false ->
+                    ?assertMatch({reply, _, ActualState, hibernate}, Result),
+                    ?assertEqual(
+                        0, meck:num_calls(msg_journal_writer, append_context_with_lease, 4)
+                    )
             end,
-            ?assertEqual(Recipients, meck:num_calls(imboy_message_helper, encode_and_send, 4)),
-            ?assertEqual(Echoes, meck:num_calls(message_ds, send_next, 6)),
-            %% Consume the server ACK created by the real C2C pipeline.
-            receive
-                {reply, _} -> ok
-            after 0 -> ok
-            end
+            ?assertEqual(
+                case Accepted of
+                    true -> 1;
+                    false -> 0
+                end,
+                meck:num_calls(push_notification_logic, maybe_push_for_c2c, 4)
+            )
         end
     ).
 
@@ -133,14 +164,13 @@ wire_message(Kind) ->
             }
     end.
 
-assert_outbound_envelope(Msg) ->
-    ?assertEqual(100, maps:get(<<"from">>, Msg)),
-    ?assertEqual(200, ec_cnv:to_integer(maps:get(<<"to">>, Msg))),
-    ?assertEqual(<<"native-a">>, maps:get(<<"sender_did">>, Msg)),
-    ?assertEqual(null, maps:get(<<"e2ee">>, Msg)),
-    ?assertEqual(7, maps:get(<<"conv_seq">>, Msg)),
-    ?assertNot(maps:is_key(sender_sync_plain_eligible, Msg)),
-    ?assertNot(maps:is_key(<<"sender_sync_plain_eligible">>, Msg)).
+assert_outbound_context(Context) ->
+    ?assertEqual(100, maps:get(from_id, Context)),
+    ?assertEqual(200, maps:get(to_id, Context)),
+    ?assertEqual(<<"native-a">>, maps:get(sender_did, Context)),
+    ?assertEqual(null, maps:get(e2ee, Context)),
+    ?assertNot(maps:is_key(sender_sync_plain_eligible, Context)),
+    ?assertNot(maps:is_key(<<"sender_sync_plain_eligible">>, Context)).
 
 raw_json_provenance_precedes_compatibility_defaults_test() ->
     lists:foreach(

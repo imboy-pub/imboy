@@ -183,6 +183,10 @@ setup_all(LimiterOwner) ->
         {api_per_user, 100000, per_minute},
         {api_per_user_burst, 100000, per_second}
     ]),
+    %% Marker fixture boots no imboy_cache_sync; the fenced policy snapshot
+    %% cache requires single-node dsync mode (same as eunit_runner test env).
+    PreviousDsync = application:get_env(imboy, dsync_enabled),
+    application:set_env(imboy, dsync_enabled, false),
     {ok, _} = application:ensure_all_started(throttle),
     try
         throttle:setup(api_per_user, 100000, per_minute)
@@ -212,7 +216,8 @@ setup_all(LimiterOwner) ->
     setup_stages(
         State#{
             limiter_owner => LimiterOwner,
-            previous_throttle_rates => PreviousRates
+            previous_throttle_rates => PreviousRates,
+            previous_dsync_enabled => PreviousDsync
         },
         [
             fun snapshot_default_pool/1,
@@ -221,6 +226,7 @@ setup_all(LimiterOwner) ->
                 Pid = ensure_pool(S),
                 S#{owned_pool_pid => Pid}
             end,
+            fun ensure_cache_meta_stage/1,
             fun setup_seed/1,
             fun(S) ->
                 %% Never adopt or clear a table from a different fixture.
@@ -254,11 +260,59 @@ setup_stages(State, [Step | Rest]) ->
             setup_stages(Next, Rest);
         {error, Class, Reason, Stack} ->
             raise_after_cleanup(Class, Reason, Stack, [
+                fun() -> stop_cache_meta(State) end,
                 fun() -> stop_owned_listener(State) end,
                 fun() -> delete_owned_covered(State) end,
                 fun() -> release_owned_pool(State) end,
                 fun() -> inttest_marker_db:release(State) end
             ])
+    end.
+
+%% Marker suites do not boot imboy_app/imboy_cache_sync; fenced cache keys
+%% (policy snapshot) still require the sync meta ETS table. Own a minimal
+%% table only while this fixture runs, and only when no app instance owns it.
+ensure_cache_meta_stage(State) ->
+    case ets:whereis(imboy_cache_meta) of
+        undefined ->
+            Parent = self(),
+            Pid = spawn(fun() ->
+                ets:new(imboy_cache_meta, [
+                    named_table, public, set, {read_concurrency, true}
+                ]),
+                Parent ! {cache_meta_ready, self()},
+                receive
+                    stop -> ok
+                end
+            end),
+            receive
+                {cache_meta_ready, Pid} -> ok
+            after 5000 ->
+                exit(Pid, kill),
+                erlang:error(cache_meta_owner_timeout)
+            end,
+            Monitor = erlang:monitor(process, Pid),
+            State#{cache_meta_owner => {Pid, Monitor}};
+        _ ->
+            State
+    end.
+
+stop_cache_meta(State) ->
+    case maps:get(cache_meta_owner, State, undefined) of
+        undefined ->
+            ok;
+        {Pid, Monitor} ->
+            Pid ! stop,
+            receive
+                {'DOWN', Monitor, process, Pid, _} -> ok
+            after 2000 ->
+                exit(Pid, kill),
+                receive
+                    {'DOWN', Monitor, process, Pid, _} -> ok
+                after 2000 -> ok
+                end
+            end,
+            erlang:demonitor(Monitor, [flush]),
+            ok
     end.
 
 setup_seed(State) ->
@@ -267,6 +321,7 @@ setup_seed(State) ->
         ok = sql_exec(C, <<"BEGIN">>),
         Creds = seed_matrix(C),
         ok = sql_exec(C, <<"COMMIT">>),
+        ok = ensure_policy_snapshot(),
         State#{fixture_credentials => Creds}
     catch
         Class:Reason:Stack ->
@@ -276,6 +331,21 @@ setup_seed(State) ->
                 Stack,
                 [fun() -> sql_exec(C, <<"ROLLBACK">>) end]
             )
+    end.
+
+%% Marker HTTP check suites boot cowboy/pool without imboy_app, so the
+%% cached policy snapshot normally warmed by imboy_app is absent and the
+%% feature gate fails closed with 503. Warm it once from this fixture DB
+%% when missing; an app-boot cache is preserved untouched.
+ensure_policy_snapshot() ->
+    case config_ds:cached_policy_values() of
+        {ok, _} ->
+            ok;
+        {error, _} ->
+            case config_ds:warm_policy_values() of
+                ok -> ok;
+                {error, Reason} -> erlang:error({policy_snapshot_unavailable, Reason})
+            end
     end.
 
 setup_result(State) ->
@@ -483,6 +553,7 @@ teardown_existing(State) ->
     Results = [
         cleanup_capture(F)
      || F <- [
+            fun() -> stop_cache_meta(State) end,
             fun() -> stop_owned_listener(State) end,
             fun() -> delete_owned_covered(State) end,
             fun() -> stop_limiter_owner(maps:get(limiter_owner, State, undefined)) end,
@@ -493,6 +564,13 @@ teardown_existing(State) ->
                     missing -> ok;
                     {ok, PreviousRates} -> application:set_env(throttle, rates, PreviousRates);
                     undefined -> application:unset_env(throttle, rates)
+                end
+            end,
+            fun() ->
+                case maps:get(previous_dsync_enabled, State, missing) of
+                    missing -> ok;
+                    {ok, PreviousDsync} -> application:set_env(imboy, dsync_enabled, PreviousDsync);
+                    undefined -> application:unset_env(imboy, dsync_enabled)
                 end
             end,
             fun() -> release_owned_pool(State) end,

@@ -188,7 +188,10 @@ cache_worker(Cache, Operation, Deadline) ->
     end.
 
 cache_request(read, {flush, qianfan_access_token}) -> true;
+cache_request(read, {flush, qianfan_access_token, _}) -> true;
+cache_request(read, {get_checked, qianfan_access_token, _}) -> true;
 cache_request(write, {set, qianfan_access_token, _, _, _}) -> true;
+cache_request(write, {set, qianfan_access_token, _, _, _, _, _}) -> true;
 cache_request(_, _) -> false.
 
 read_deadline() ->

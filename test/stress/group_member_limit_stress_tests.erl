@@ -49,11 +49,13 @@ setup() ->
         lists:seq(1, ?MEGA_GROUP_SIZE)
     ),
 
-    Context = #{owner => Owner, members => MemberIds},
+    Wal = wal_eunit_support:install([Owner]),
+    Context = #{owner => Owner, members => MemberIds, wal => Wal},
     persistent_term:put({?MODULE, test_context}, Context),
     Context.
 
-cleanup(_Context) ->
+cleanup(Context) ->
+    wal_eunit_support:cleanup(maps:get(wal, Context)),
     application:unset_env(imboy, msg_rate_mute_threshold),
     application:unset_env(imboy, msg_rate_warn_threshold),
     persistent_term:erase({?MODULE, test_context}),

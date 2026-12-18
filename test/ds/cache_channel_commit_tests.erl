@@ -19,6 +19,7 @@ setup() ->
     meck:new(pooler, [no_link, passthrough]),
     meck:expect(pooler, take_member, fun(pgsql) -> C end),
     meck:expect(pooler, return_member, fun(pgsql, _) -> ok end),
+    meck:expect(pooler, return_member, fun(pgsql, _, _) -> ok end),
     meck:new(config_ds, [no_link, passthrough]),
     meck:expect(config_ds, env, fun(sql_driver) -> pgsql end),
     meck:new(epgsql, [no_link, passthrough]),
@@ -28,6 +29,16 @@ setup() ->
         Result
     end),
     meck:expect(epgsql, get_cmd_status, fun(_) -> {ok, commit} end),
+    meck:expect(epgsql, squery, fun(_, <<"ROLLBACK">>) -> {ok, [], []} end),
+    meck:new(elib_pg, [no_link, passthrough]),
+    meck:expect(elib_pg, query, fun(_Conn, Sql, Params) ->
+        case {binary:match(Sql, <<"FROM public.channel WHERE id=$1 FOR UPDATE">>), Params} of
+            {{_, _}, [11]} ->
+                {ok, [#{<<"id">> => 11}]};
+            _ ->
+                {ok, []}
+        end
+    end),
     meck:new(imboy_cache, [no_link, passthrough]),
     meck:expect(imboy_cache, invalidate, fun(Key) ->
         ?assertEqual(1, meck:num_calls(epgsql, get_cmd_status, 1)),
@@ -43,13 +54,18 @@ setup() ->
     meck:new(channel_repo, [no_link, passthrough]),
     meck:expect(channel_repo, increment_subscribers, fun(_, 11, _) -> {ok, 1} end),
     meck:new(micro_community_access_repo, [no_link, passthrough]),
-    meck:expect(micro_community_access_repo, lock_channel_tx, fun(_, 11) -> locked end),
+    %% Unowned channel: departure flow takes the legacy branch without a Ra target.
+    meck:expect(micro_community_access_repo, lock_channel_tx, fun(_, 11) -> null end),
     meck:new(micro_community_access_ds, [no_link, passthrough]),
     meck:expect(micro_community_access_ds, revoke_channel_tx, fun(_, 11, _) -> ok end),
     meck:new(channel_logic_common, [no_link, passthrough]),
     meck:expect(channel_logic_common, get_user_role, fun
         (11, 1001) -> 2;
         (11, 2002) -> 1
+    end),
+    meck:expect(channel_logic_common, get_user_role_tx, fun
+        (_, 11, 1001) -> 2;
+        (_, 11, 2002) -> 1
     end),
     meck:expect(channel_logic_common, log_channel_action, fun(_, _, _, _, _, _) -> ok end),
     meck:new(channel_logic_notify, [no_link, passthrough]),
@@ -68,6 +84,7 @@ cleanup(C) ->
             workspace_guard,
             imboy_cache,
             epgsql,
+            elib_pg,
             config_ds,
             pooler
         ]

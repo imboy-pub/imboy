@@ -1096,8 +1096,9 @@ action_feed_scoped_decimal_pagination() ->
     {ok, new, _} = c2c_action_receipt_repo:commit_action(
         <<"be04-feed-decimal-revoke">>, Original, Actor, Peer, <<"revoke">>, 120000, <<>>
     ),
+    NextActionSeq = Base + 1,
     ?assertMatch(
-        {ok, [{_, #{history_action := revoke}}], _, true},
+        {ok, [{NextActionSeq, #{history_action := edit}}], NextActionSeq, true},
         c2c_action_feed_repo:page(Actor, Base, 1)
     ),
     Past = elib_dt:to_rfc3339(elib_dt:millisecond() - 5000, millisecond),

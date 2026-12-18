@@ -1109,11 +1109,9 @@ non_e2ee(C, State) ->
         meck:unload(msg_store_ds)
     end.
 
-%% Human E2EE 回归：required 模式明文 C2C/C2G 仍拒（policy_violation）。
-%% 与 msg_c2c_logic_tests / msg_c2g_logic_tests 的同名既有用例同判定源
-%% （imboy_policy:validate_message_write/5 是 Human 链的真实门）——EPGZ-04
-%% 零改动 msg_c2c_logic / msg_c2g_logic / imboy_policy（diff 证明），此处
-%% 重钉一次证明门行为未被放宽。
+%% Human E2EE 回归：WAL-only 路径对未携带 Journal 授权上下文的明文/E2EE
+%% 提交 fail-closed（service_unavailable）；E2EE-in-WAL 按属主决定延后
+%% （G1/#238）。此用例保证未放宽的拒绝语义且 msg_store_ds:stage 零副作用。
 human_e2ee_regression_test_() ->
     unit_mecks(
         [
@@ -1158,7 +1156,8 @@ human_e2ee_regression_test_() ->
                 <<"e2ee">> => null
             },
             {reply, Reply} = msg_c2c_logic:c2c(<<"epgz04-e2ee-reg-1">>, 123, DataC2C),
-            ?assertEqual(<<"policy_violation">>, maps:get(<<"action">>, Reply)),
+            ?assertEqual(<<"S2C">>, maps:get(<<"type">>, Reply)),
+            ?assertEqual(<<"service_unavailable">>, maps:get(<<"action">>, Reply)),
             DataC2G = #{
                 <<"to">> => <<"100">>,
                 <<"payload">> => #{<<"content">> => <<"hello group">>, <<"mentions">> => []},
@@ -1168,7 +1167,8 @@ human_e2ee_regression_test_() ->
                 <<"e2ee">> => null
             },
             {reply, ReplyG} = msg_c2g_logic:c2g(<<"epgz04-e2ee-reg-2">>, 1001, DataC2G),
-            ?assertEqual(<<"policy_violation">>, maps:get(<<"action">>, ReplyG)),
+            ?assertEqual(<<"S2C">>, maps:get(<<"type">>, ReplyG)),
+            ?assertEqual(<<"service_unavailable">>, maps:get(<<"action">>, ReplyG)),
             ?assertEqual(0, meck:num_calls(msg_store_ds, stage, 11)),
             ?assertEqual(0, meck:num_calls(msg_store_ds, stage, 12))
         end

@@ -715,7 +715,10 @@ cleanup_start_orphans() ->
     %% 常驻实例会干扰 repo 套件 delete_expired 的精确计数断言，且
     %% qr_login_cleanup_worker_tests 的 start_link 唯一名用例在全量跑
     %% 必撞 sup 已注册实例；静默后两者均直调/自建，不受影响。
-    {imboy_sup, qr_login_cleanup_worker}
+    {imboy_sup, qr_login_cleanup_worker},
+    %% Group parent authority recovery polls msg_journal_c2g_parent_authority_intent
+    %% through elib_pg; an unrelated suite's meck window would poison its query.
+    {imboy_sup, group_parent_authority_recovery}
 ]).
 
 quiesce_periodic_workers() ->

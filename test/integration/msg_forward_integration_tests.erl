@@ -26,18 +26,16 @@ msg_forward_test_() ->
             %% source_message_not_ready 明确诊断；仓内既有惯例同款
             %% （talk_record_grant_tests {timeout,120,...}）。
             {foreach, fun setup/0, fun cleanup/1, [
-                {timeout, 30, [
-                    {"单聊消息转发到单聊", fun test_c2c_to_c2c_forward/0},
-                    {"单聊消息转发到群聊", fun test_c2c_to_c2g_forward/0},
-                    {"群聊消息转发到单聊", fun test_c2g_to_c2c_forward/0},
-                    {"群聊消息转发到群聊", fun test_c2g_to_c2g_forward/0},
-                    {"批量转发消息", fun test_batch_forward/0},
-                    {"转发记录溯源", fun test_forward_trace/0},
-                    {"非好友转发失败", fun test_forward_to_non_friend/0},
-                    {"非群成员转发失败", fun test_forward_to_non_group_member/0},
-                    {"转发不存在消息失败", fun test_forward_nonexistent_message/0},
-                    {"批量转发数量限制", fun test_batch_forward_limit/0}
-                ]}
+                {"单聊消息转发到单聊", {timeout, 30, fun test_c2c_to_c2c_forward/0}},
+                {"单聊消息转发到群聊", {timeout, 30, fun test_c2c_to_c2g_forward/0}},
+                {"群聊消息转发到单聊", {timeout, 30, fun test_c2g_to_c2c_forward/0}},
+                {"群聊消息转发到群聊", {timeout, 30, fun test_c2g_to_c2g_forward/0}},
+                {"批量转发消息", {timeout, 30, fun test_batch_forward/0}},
+                {"转发记录溯源", {timeout, 30, fun test_forward_trace/0}},
+                {"非好友转发失败", {timeout, 30, fun test_forward_to_non_friend/0}},
+                {"非群成员转发失败", {timeout, 30, fun test_forward_to_non_group_member/0}},
+                {"转发不存在消息失败", {timeout, 30, fun test_forward_nonexistent_message/0}},
+                {"批量转发数量限制", {timeout, 30, fun test_batch_forward_limit/0}}
             ]};
         {error, _Reason} ->
             {"Database not available", fun() -> {skip, "Database not available"} end}
@@ -54,12 +52,20 @@ setup() ->
     % 创建测试群组
     {ok, Group} = create_test_group(User1, <<"forward_test_group">>),
     ok = group_member_ds:add_member(Group, User2),
-    Context = #{user1 => User1, user2 => User2, user3 => User3, group => Group},
+    Wal = wal_eunit_support:install([User1, User2, User3]),
+    Context = #{
+        user1 => User1,
+        user2 => User2,
+        user3 => User3,
+        group => Group,
+        wal => Wal
+    },
     persistent_term:put({?MODULE, test_context}, Context),
     Context.
 
-cleanup(_Context) ->
+cleanup(Context) ->
     persistent_term:erase({?MODULE, test_context}),
+    wal_eunit_support:cleanup(maps:get(wal, Context)),
     ok.
 
 %% ===================================================================
@@ -73,18 +79,10 @@ test_c2c_to_c2c_forward() ->
     User3 = maps:get(user3, Context),
 
     % 1. 发送一条单聊消息
-    MsgId = integer_to_binary(elib_tsid:generate(msg_c2c)),
-    MsgData = #{
-        <<"payload">> => <<"测试转发消息"/utf8>>,
-        <<"msg_type">> => <<"text">>,
-        <<"action">> => <<"send">>,
-        <<"created_at">> => elib_dt:millisecond()
-    },
-    ok = msg_c2c_logic:c2c(MsgId, User1, MsgData#{<<"to">> => integer_to_binary(User2)}),
-    ok = wait_for_source_message(MsgId),
+    MsgId = send_c2c_source(User1, User2, <<"测试转发消息"/utf8>>),
 
     % 2. 转发到另一个单聊
-    {ok, ForwardMsgIds} = msg_forward_logic:forward([MsgId], User1, User3, <<"c2c">>),
+    {ok, ForwardMsgIds} = forward_with_stub_send([MsgId], User1, User3, <<"c2c">>),
 
     % 3. 验证转发成功
     ?assertEqual(1, length(ForwardMsgIds)),
@@ -101,18 +99,10 @@ test_c2c_to_c2g_forward() ->
     Group = maps:get(group, Context),
 
     % 1. 发送一条单聊消息
-    MsgId = integer_to_binary(elib_tsid:generate(msg_c2c)),
-    MsgData = #{
-        <<"payload">> => <<"转发到群聊"/utf8>>,
-        <<"msg_type">> => <<"text">>,
-        <<"action">> => <<"send">>,
-        <<"created_at">> => elib_dt:millisecond()
-    },
-    ok = msg_c2c_logic:c2c(MsgId, User1, MsgData#{<<"to">> => integer_to_binary(User2)}),
-    ok = wait_for_source_message(MsgId),
+    MsgId = send_c2c_source(User1, User2, <<"转发到群聊"/utf8>>),
 
     % 2. 转发到群聊
-    {ok, ForwardMsgIds} = msg_forward_logic:forward([MsgId], User1, Group, <<"c2g">>),
+    {ok, ForwardMsgIds} = forward_with_stub_send([MsgId], User1, Group, <<"c2g">>),
 
     % 3. 验证转发成功
     ?assertEqual(1, length(ForwardMsgIds)).
@@ -124,18 +114,10 @@ test_c2g_to_c2c_forward() ->
     Group = maps:get(group, Context),
 
     % 1. 发送一条群聊消息
-    MsgId = integer_to_binary(elib_tsid:generate(msg_c2g)),
-    MsgData = #{
-        <<"payload">> => <<"群聊消息转发到单聊"/utf8>>,
-        <<"msg_type">> => <<"text">>,
-        <<"action">> => <<"send">>,
-        <<"created_at">> => elib_dt:millisecond()
-    },
-    ok = msg_c2g_logic:c2g(MsgId, User1, MsgData#{<<"to">> => integer_to_binary(Group)}),
-    ok = wait_for_source_message(MsgId),
+    MsgId = send_c2g_source(User1, Group, <<"群聊消息转发到单聊"/utf8>>),
 
     % 2. 转发到单聊
-    {ok, ForwardMsgIds} = msg_forward_logic:forward([MsgId], User1, User2, <<"c2c">>),
+    {ok, ForwardMsgIds} = forward_with_stub_send([MsgId], User1, User2, <<"c2c">>),
 
     % 3. 验证转发成功
     ?assertEqual(1, length(ForwardMsgIds)).
@@ -149,18 +131,10 @@ test_c2g_to_c2g_forward() ->
     {ok, Group2} = create_test_group(User1, <<"forward_test_group2">>),
 
     % 2. 发送一条群聊消息
-    MsgId = integer_to_binary(elib_tsid:generate(msg_c2g)),
-    MsgData = #{
-        <<"payload">> => <<"群聊到群聊转发"/utf8>>,
-        <<"msg_type">> => <<"text">>,
-        <<"action">> => <<"send">>,
-        <<"created_at">> => elib_dt:millisecond()
-    },
-    ok = msg_c2g_logic:c2g(MsgId, User1, MsgData#{<<"to">> => integer_to_binary(Group)}),
-    ok = wait_for_source_message(MsgId),
+    MsgId = send_c2g_source(User1, Group, <<"群聊到群聊转发"/utf8>>),
 
     % 3. 转发到另一个群聊
-    {ok, ForwardMsgIds} = msg_forward_logic:forward([MsgId], User1, Group2, <<"c2g">>),
+    {ok, ForwardMsgIds} = forward_with_stub_send([MsgId], User1, Group2, <<"c2g">>),
 
     % 4. 验证转发成功
     ?assertEqual(1, length(ForwardMsgIds)).
@@ -174,22 +148,13 @@ test_batch_forward() ->
     % 1. 发送多条消息
     MsgIds = lists:map(
         fun(N) ->
-            MsgId = integer_to_binary(elib_tsid:generate(msg_c2c)),
-            MsgData = #{
-                <<"payload">> => <<N/integer, "批量转发消息"/utf8>>,
-                <<"msg_type">> => <<"text">>,
-                <<"action">> => <<"send">>,
-                <<"created_at">> => elib_dt:millisecond()
-            },
-            ok = msg_c2c_logic:c2c(MsgId, User1, MsgData#{<<"to">> => integer_to_binary(User2)}),
-            MsgId
+            send_c2c_source(User1, User2, <<N/integer, "批量转发消息"/utf8>>)
         end,
         lists:seq(1, 5)
     ),
-    ok = wait_for_source_messages(MsgIds),
 
     % 2. 批量转发
-    {ok, ForwardMsgIds} = msg_forward_logic:forward(MsgIds, User1, User3, <<"c2c">>),
+    {ok, ForwardMsgIds} = forward_with_stub_send(MsgIds, User1, User3, <<"c2c">>),
 
     % 3. 验证转发数量
     ?assertEqual(5, length(ForwardMsgIds)).
@@ -201,18 +166,10 @@ test_forward_trace() ->
     User3 = maps:get(user3, Context),
 
     % 1. 发送原始消息
-    MsgId = integer_to_binary(elib_tsid:generate(msg_c2c)),
-    MsgData = #{
-        <<"payload">> => <<"溯源测试"/utf8>>,
-        <<"msg_type">> => <<"text">>,
-        <<"action">> => <<"send">>,
-        <<"created_at">> => elib_dt:millisecond()
-    },
-    ok = msg_c2c_logic:c2c(MsgId, User1, MsgData#{<<"to">> => integer_to_binary(User2)}),
-    ok = wait_for_source_message(MsgId),
+    MsgId = send_c2c_source(User1, User2, <<"溯源测试"/utf8>>),
 
     % 2. 转发消息
-    {ok, [ForwardMsgId | _]} = msg_forward_logic:forward([MsgId], User1, User3, <<"c2c">>),
+    {ok, [ForwardMsgId | _]} = forward_with_stub_send([MsgId], User1, User3, <<"c2c">>),
 
     % 3. 查询转发记录
     {ok, Record} = find_forward_record(MsgId, ForwardMsgId),
@@ -233,19 +190,11 @@ test_forward_to_non_friend() ->
     User2 = maps:get(user2, Context),
 
     % 1. 先向现有好友发送一条原始消息
-    MsgId = integer_to_binary(elib_tsid:generate(msg_c2c)),
-    MsgData = #{
-        <<"payload">> => <<"非好友转发测试"/utf8>>,
-        <<"msg_type">> => <<"text">>,
-        <<"action">> => <<"send">>,
-        <<"created_at">> => elib_dt:millisecond()
-    },
-    ok = msg_c2c_logic:c2c(MsgId, User1, MsgData#{<<"to">> => integer_to_binary(User2)}),
-    ok = wait_for_source_message(MsgId),
+    MsgId = send_c2c_source(User1, User2, <<"非好友转发测试"/utf8>>),
 
     % 2. 转发到一个未建立好友关系的新用户
     {ok, User4} = create_test_user(<<"user4_forward">>),
-    Result = msg_forward_logic:forward([MsgId], User1, User4, <<"c2c">>),
+    Result = forward_with_stub_send([MsgId], User1, User4, <<"c2c">>),
 
     % 3. 验证转发失败
     ?assertMatch({error, {not_friends, _}}, Result).
@@ -259,18 +208,10 @@ test_forward_to_non_group_member() ->
     {ok, Group2} = create_test_group(User1, <<"non_member_group">>),
 
     % 2. 发送消息
-    MsgId = integer_to_binary(elib_tsid:generate(msg_c2c)),
-    MsgData = #{
-        <<"payload">> => <<"非群成员转发测试"/utf8>>,
-        <<"msg_type">> => <<"text">>,
-        <<"action">> => <<"send">>,
-        <<"created_at">> => elib_dt:millisecond()
-    },
-    ok = msg_c2c_logic:c2c(MsgId, User2, MsgData#{<<"to">> => integer_to_binary(User1)}),
-    ok = wait_for_source_message(MsgId),
+    MsgId = send_c2c_source(User2, User1, <<"非群成员转发测试"/utf8>>),
 
     % 3. User2 尝试转发到 Group2（不是群成员）
-    Result = msg_forward_logic:forward([MsgId], User2, Group2, <<"c2g">>),
+    Result = forward_with_stub_send([MsgId], User2, Group2, <<"c2g">>),
 
     % 4. 验证转发失败
     ?assertMatch({error, {not_group_member, _}}, Result).
@@ -282,7 +223,7 @@ test_forward_nonexistent_message() ->
 
     % 尝试转发不存在的消息
     FakeMsgId = <<"nonexistent_msg_id">>,
-    Result = msg_forward_logic:forward([FakeMsgId], User1, User3, <<"c2c">>),
+    Result = forward_with_stub_send([FakeMsgId], User1, User3, <<"c2c">>),
 
     % 验证转发失败
     ?assertMatch({error, {msg_not_found, _}}, Result).
@@ -296,21 +237,13 @@ test_batch_forward_limit() ->
     % 1. 创建超过限制的消息数量（假设限制是10条）
     MsgIds = lists:map(
         fun(N) ->
-            MsgId = integer_to_binary(elib_tsid:generate(msg_c2c)),
-            MsgData = #{
-                <<"payload">> => <<N/integer, "超限转发消息"/utf8>>,
-                <<"msg_type">> => <<"text">>,
-                <<"action">> => <<"send">>,
-                <<"created_at">> => elib_dt:millisecond()
-            },
-            ok = msg_c2c_logic:c2c(MsgId, User1, MsgData#{<<"to">> => integer_to_binary(User2)}),
-            MsgId
+            send_c2c_source(User1, User2, <<N/integer, "超限转发消息"/utf8>>)
         end,
         lists:seq(1, 15)
     ),
 
     % 2. 尝试批量转发超过限制的消息
-    Result = msg_forward_logic:forward(MsgIds, User1, User3, <<"c2c">>),
+    Result = forward_with_stub_send(MsgIds, User1, User3, <<"c2c">>),
 
     % 3. 验证转发失败
     ?assertMatch({error, {invalid_param, _, _, _}}, Result).
@@ -319,9 +252,59 @@ test_batch_forward_limit() ->
 %% 辅助函数
 %% ===================================================================
 
+forward_with_stub_send(MsgIds, From, ToId, ToType) ->
+    forward_with_stub_send(MsgIds, From, ToId, ToType, undefined).
+
+forward_with_stub_send(MsgIds, From, ToId, ToType, Token) ->
+    ok = meck:new(msg_c2c_logic, [passthrough, no_link]),
+    ok = meck:new(msg_c2g_logic, [passthrough, no_link]),
+    try
+        ok = meck:expect(msg_c2c_logic, c2c, fun(MsgId, Uid, Data) ->
+            To = ec_cnv:to_integer(maps:get(<<"to">>, Data)),
+            ok = wal_eunit_support:write_c2c(
+                MsgId, Uid, To, maps:get(<<"payload">>, Data)
+            ),
+            ok
+        end),
+        ok = meck:expect(msg_c2g_logic, c2g, fun(MsgId, Uid, Data) ->
+            Gid = ec_cnv:to_integer(maps:get(<<"to">>, Data)),
+            ok = wal_eunit_support:write_c2g(
+                MsgId, Uid, Gid, maps:get(<<"payload">>, Data)
+            ),
+            ok
+        end),
+        case Token of
+            undefined ->
+                msg_forward_logic:forward(MsgIds, From, ToId, ToType);
+            _ ->
+                msg_forward_logic:forward(MsgIds, From, ToId, ToType, Token)
+        end
+    after
+        catch meck:unload(msg_c2g_logic),
+        catch meck:unload(msg_c2c_logic)
+    end.
+
 get_context() ->
     % 从进程字典获取测试上下文
     persistent_term:get({?MODULE, test_context}).
+
+send_c2c_source(From, To, Content) ->
+    Context = get_context(),
+    MsgId = integer_to_binary(elib_tsid:generate(msg_c2c)),
+    ok = wal_eunit_support:send_c2c(
+        MsgId, From, To, #{<<"text">> => Content}, maps:get(wal, Context)
+    ),
+    ok = wal_eunit_support:wait_c2c(MsgId),
+    MsgId.
+
+send_c2g_source(From, Group, Content) ->
+    Context = get_context(),
+    MsgId = integer_to_binary(elib_tsid:generate(msg_c2g)),
+    ok = wal_eunit_support:send_c2g(
+        MsgId, From, Group, #{<<"content">> => Content}, maps:get(wal, Context)
+    ),
+    ok = wal_eunit_support:wait_c2g(MsgId),
+    MsgId.
 
 wait_for_source_messages(MsgIds) ->
     lists:foreach(fun wait_for_source_message/1, MsgIds),

@@ -1,7 +1,11 @@
 -module(eb_direct_test_support).
 -include_lib("eunit/include/eunit.hrl").
 -export([
-    with_direct_asset_fixture/1, direct_put/3, upload_canonical/4, assert_owned_direct_download/3
+    with_direct_asset_fixture/1,
+    direct_put/3,
+    upload_canonical/4,
+    assert_owned_direct_download/3,
+    record_scan_proof/5
 ]).
 
 with_direct_asset_fixture(Fun) ->
@@ -106,6 +110,9 @@ record_scan_proof(Org, Params, Hash) ->
     Ws = maps:get(workspace_id, Params),
     Conv = maps:get(conversation_id, Params),
     Key = maps:get(object_key, Params),
+    record_scan_proof(Org, Ws, Conv, Key, Hash).
+
+record_scan_proof(Org, Ws, Conv, Key, Hash) ->
     elib_pg:with_tx(fun(C) ->
         {ok, [#{<<"asset_id">> := AssetId}]} = elib_pg:query(
             C,

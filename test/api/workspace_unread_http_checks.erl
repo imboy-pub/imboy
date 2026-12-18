@@ -5,7 +5,7 @@
 workspace_unread_test_() -> {timeout, 180, fun run/0}.
 
 run() ->
-    S = ?H:setup_all(),
+    S = intbe02_sso_support:setup_all(),
     Saved = [{K, application:get_env(imboy, K)} || K <- [jwt_key, api_auth_switch]],
     Key = app_version_ds:sign_key(<<"synthetic">>, <<"orgdir-test">>, <<"synthetic.orgdir">>),
     try
@@ -23,8 +23,7 @@ run() ->
             <<"synthetic">>, <<"orgdir-test">>, <<"synthetic.orgdir">>, Key
         ),
         lists:foreach(fun restore/1, Saved),
-        ?H:teardown_all(S),
-        inttest_marker_db:release(S)
+        intbe02_sso_support:teardown_all(S)
     end.
 
 check(#{conn := C} = S) ->
@@ -79,7 +78,8 @@ check(#{conn := C} = S) ->
 
 group(S, Ws) ->
     Headers = maps:merge(
-        ?H:auth(maps:get(cred_a, S)), ?H:idem(integer_to_binary(erlang:unique_integer([positive])))
+        intbe02_sso_support:sys_headers(S),
+        ?H:idem(integer_to_binary(erlang:unique_integer([positive])))
     ),
     R = ?H:http(
         maps:get(port, S),

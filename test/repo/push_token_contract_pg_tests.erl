@@ -759,7 +759,7 @@ notify_reachability_test() ->
         ),
         ?assertNotEqual(
             nomatch,
-            binary:match(read_file("src/logic/msg_c2g_logic.erl"), [<<"maybe_push_for_c2g(">>])
+            binary:match(read_file("src/msg_journal_c2g_send.erl"), [<<"maybe_push_for_c2g(">>])
         )
     end).
 

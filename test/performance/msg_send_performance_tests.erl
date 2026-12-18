@@ -50,19 +50,23 @@ setup() ->
     % 创建测试群组
     {ok, Group} = create_test_group(User1, <<"perf_test_group">>),
     ok = group_member_ds:add_member(Group, User2),
+    Wal = wal_eunit_support:install([User1, User2]),
+    ok = wal_eunit_support:prepare_group(Group),
     Context = #{
         user1 => User1,
         user2 => User2,
         group => Group,
+        wal => Wal,
         msg_ids => []
     },
     persistent_term:put({?MODULE, test_context}, Context),
     Context.
 
-cleanup(_Context) ->
+cleanup(Context) ->
     %% 还原 setup 抬高的限流阈值，防止污染同 VM 后续模块
     application:unset_env(imboy, msg_rate_mute_threshold),
     application:unset_env(imboy, msg_rate_warn_threshold),
+    wal_eunit_support:cleanup(maps:get(wal, Context)),
     persistent_term:erase({?MODULE, test_context}),
     ok.
 
@@ -74,21 +78,23 @@ test_c2c_send_performance() ->
     Context = get_context(),
     User1 = maps:get(user1, Context),
     User2 = maps:get(user2, Context),
+    Wal = maps:get(wal, Context),
 
     % 发送100条单聊消息，计算平均耗时
     Times = lists:map(
         fun(N) ->
             MsgId = integer_to_binary(elib_tsid:generate(msg_c2c)),
-            MsgData = #{
-                <<"payload">> => <<N/integer, "性能测试消息"/utf8>>,
-                <<"msg_type">> => <<"text">>,
-                <<"action">> => <<"send">>,
-                <<"created_at">> => elib_dt:millisecond()
-            },
+            MsgData = wal_eunit_support:c2c_data(
+                User1,
+                User2,
+                #{<<"text">> => iolist_to_binary([integer_to_binary(N), <<"性能测试消息"/utf8>>])},
+                Wal
+            ),
 
             StartTime = erlang:monotonic_time(millisecond),
-            ok = msg_c2c_logic:c2c(MsgId, User1, MsgData#{<<"to">> => integer_to_binary(User2)}),
+            ok = msg_c2c_logic:c2c(MsgId, User1, MsgData),
             EndTime = erlang:monotonic_time(millisecond),
+            wal_eunit_support:flush_acks(),
 
             EndTime - StartTime
         end,
@@ -116,21 +122,23 @@ test_c2g_send_performance() ->
     Context = get_context(),
     User1 = maps:get(user1, Context),
     Group = maps:get(group, Context),
+    Wal = maps:get(wal, Context),
 
     % 发送100条群聊消息，计算平均耗时
     Measurements = lists:map(
         fun(N) ->
             MsgId = integer_to_binary(elib_tsid:generate(msg_c2g)),
-            MsgData = #{
-                <<"payload">> => #{<<"body">> => <<(integer_to_binary(N))/binary, "群聊性能测试"/utf8>>},
-                <<"msg_type">> => <<"text">>,
-                <<"action">> => <<"send">>,
-                <<"created_at">> => elib_dt:millisecond()
-            },
+            MsgData = wal_eunit_support:c2g_data(
+                User1,
+                Group,
+                #{<<"text">> => <<(integer_to_binary(N))/binary, "群聊性能测试"/utf8>>},
+                Wal
+            ),
 
             StartTime = erlang:monotonic_time(millisecond),
-            ok = msg_c2g_logic:c2g(MsgId, User1, MsgData#{<<"to">> => integer_to_binary(Group)}),
+            ok = msg_c2g_logic:c2g(MsgId, User1, MsgData),
             EndTime = erlang:monotonic_time(millisecond),
+            wal_eunit_support:flush_acks(),
 
             {EndTime - StartTime, MsgId}
         end,
@@ -161,6 +169,7 @@ test_batch_send_performance() ->
     Context = get_context(),
     User1 = maps:get(user1, Context),
     User2 = maps:get(user2, Context),
+    Wal = maps:get(wal, Context),
 
     % 批量发送消息
     StartTime = erlang:monotonic_time(millisecond),
@@ -168,19 +177,20 @@ test_batch_send_performance() ->
     MsgIds = lists:map(
         fun(N) ->
             MsgId = integer_to_binary(elib_tsid:generate(msg_c2c)),
-            MsgData = #{
-                <<"payload">> => <<N/integer, "批量测试"/utf8>>,
-                <<"msg_type">> => <<"text">>,
-                <<"action">> => <<"send">>,
-                <<"created_at">> => elib_dt:millisecond()
-            },
-            ok = msg_c2c_logic:c2c(MsgId, User1, MsgData#{<<"to">> => integer_to_binary(User2)}),
+            MsgData = wal_eunit_support:c2c_data(
+                User1,
+                User2,
+                #{<<"text">> => <<(integer_to_binary(N))/binary, "批量测试"/utf8>>},
+                Wal
+            ),
+            ok = msg_c2c_logic:c2c(MsgId, User1, MsgData),
             MsgId
         end,
         lists:seq(1, ?BATCH_COUNT)
     ),
 
     EndTime = erlang:monotonic_time(millisecond),
+    wal_eunit_support:flush_acks(),
     TotalTime = EndTime - StartTime,
 
     % 输出性能报告
@@ -201,22 +211,24 @@ test_query_performance() ->
     Context = get_context(),
     User1 = maps:get(user1, Context),
     User2 = maps:get(user2, Context),
+    Wal = maps:get(wal, Context),
 
     % 先发送一些消息
     MsgIds = lists:map(
         fun(N) ->
             MsgId = integer_to_binary(elib_tsid:generate(msg_c2c)),
-            MsgData = #{
-                <<"payload">> => <<N/integer, "查询测试"/utf8>>,
-                <<"msg_type">> => <<"text">>,
-                <<"action">> => <<"send">>,
-                <<"created_at">> => elib_dt:millisecond()
-            },
-            ok = msg_c2c_logic:c2c(MsgId, User1, MsgData#{<<"to">> => integer_to_binary(User2)}),
+            MsgData = wal_eunit_support:c2c_data(
+                User1,
+                User2,
+                #{<<"text">> => <<(integer_to_binary(N))/binary, "查询测试"/utf8>>},
+                Wal
+            ),
+            ok = msg_c2c_logic:c2c(MsgId, User1, MsgData),
             MsgId
         end,
         lists:seq(1, 50)
     ),
+    wal_eunit_support:flush_acks(),
 
     % 消息发送走异步暂存（stage → msg_store_worker 批量落库），查询前必须先等
     % staging 写入 msg_c2c，否则立即 find_msg_by_id 会 {error, not_found}。
@@ -256,6 +268,7 @@ test_concurrent_send_performance() ->
     Context = get_context(),
     User1 = maps:get(user1, Context),
     User2 = maps:get(user2, Context),
+    Wal = maps:get(wal, Context),
 
     % 并发发送消息
     ConcurrentCount = 50,
@@ -264,13 +277,13 @@ test_concurrent_send_performance() ->
         ConcurrentCount,
         fun(N) ->
             MsgId = integer_to_binary(elib_tsid:generate(msg_c2c)),
-            MsgData = #{
-                <<"payload">> => <<N/integer, "并发测试"/utf8>>,
-                <<"msg_type">> => <<"text">>,
-                <<"action">> => <<"send">>,
-                <<"created_at">> => elib_dt:millisecond()
-            },
-            msg_c2c_logic:c2c(MsgId, User1, MsgData#{<<"to">> => integer_to_binary(User2)})
+            MsgData = wal_eunit_support:c2c_data(
+                User1,
+                User2,
+                #{<<"text">> => <<(integer_to_binary(N))/binary, "并发测试"/utf8>>},
+                Wal
+            ),
+            msg_c2c_logic:c2c(MsgId, User1, MsgData)
         end,
         10000
     ),
@@ -588,14 +601,15 @@ create_test_user(Nickname) ->
     {ok, RealUid}.
 
 create_test_group(OwnerId, Name) ->
-    Gid = elib_tsid:generate(group_info),
-    Group = #{
-        <<"gid">> => Gid,
+    Data = #{
         <<"owner_uid">> => OwnerId,
-        <<"name">> => Name,
-        <<"created_at">> => elib_dt:millisecond()
+        <<"creator_uid">> => OwnerId,
+        <<"title">> => Name,
+        <<"status">> => 1,
+        <<"created_at">> => elib_dt:now(),
+        <<"updated_at">> => elib_dt:now()
     },
-    {ok, _} = group_repo:create(Group),
+    {ok, Gid} = elib_pg:with_tx(fun(Conn) -> group_repo:add(Conn, Data) end),
     ok = group_member_ds:add_member(Gid, OwnerId),
     {ok, Gid}.
 
@@ -620,6 +634,7 @@ wait_for_group_msg(MsgId, Attempts) ->
         {ok, _} ->
             ok;
         {error, not_found} ->
+            _ = (catch msg_store_ds:enqueue(<<"c2g">>, MsgId, #{})),
             gen_statem:cast(msg_store_worker, kick),
             timer:sleep(10),
             wait_for_group_msg(MsgId, Attempts - 1);

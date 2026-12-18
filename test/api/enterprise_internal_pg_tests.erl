@@ -53,44 +53,89 @@ setup_conn() ->
     %% 已存在 scope），eunit 不走完整 imboy app boot——夹具自装三桶，
     %% 与 intbe02_http_support 同款序列（set_env -> boot_install）。
     ok = enterprise_internal_rate:boot_install(),
-    State0 = inttest_marker_db:provision(#{
-        env_prefix => <<"EPGZ02_INTTEST">>,
-        connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]}
-    }),
-    %% R04：admin logic（enterprise_integration_admin_logic）走 elib_pg:with_tx
-    %% 池化路径——夹具自建 pgsql 池指向 marker 库（intbe02_http_support
-    %% ensure_pool 同款；teardown rm_pool 防泄漏）。
-    #{host := Host, port := Port, username := User, password := Pass} = maps:get(
-        server, State0
-    ),
     {ok, _} = application:ensure_all_started(pooler),
-    undefined = whereis(pgsql),
-    {ok, _PoolSup} = pooler:new_pool(#{
-        name => pgsql,
-        max_count => 8,
-        init_count => 2,
-        start_mfa =>
-            {epgsql, connect, [
-                #{
-                    host => Host,
-                    port => Port,
-                    username => User,
-                    password => Pass,
-                    database => maps:get(db, State0),
-                    ssl => false,
-                    timeout => 10000,
-                    codecs => [{epgsql_codec_rfc3339_bin, []}]
-                }
-            ]}
-    }),
-    PreviousSigningKey = application:get_env(imboy, postgre_aes_key),
-    application:set_env(imboy, postgre_aes_key, crypto:strong_rand_bytes(32)),
-    State0#{previous_internal_signing_key => PreviousSigningKey}.
+    %% Full-VM EUnit already owns the default pgsql pool. Suspend it for the
+    %% marker-database fixture and restore the exact configured pool after the
+    %% suite so later roots see the same baseline.
+    PriorPool = suspend_prior_pool(),
+    State0 =
+        try
+            inttest_marker_db:provision(#{
+                env_prefix => <<"EPGZ02_INTTEST">>,
+                connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]}
+            })
+        catch
+            Class:Reason:Stack ->
+                restore_prior_pool(PriorPool),
+                erlang:raise(Class, Reason, Stack)
+        end,
+    try
+        %% R04：admin logic（enterprise_integration_admin_logic）走 elib_pg:with_tx
+        %% 池化路径——夹具自建 pgsql 池指向 marker 库（intbe02_http_support
+        %% ensure_pool 同款；teardown rm_pool 防泄漏）。
+        #{host := Host, port := Port, username := User, password := Pass} = maps:get(
+            server, State0
+        ),
+        {ok, _PoolSup} = pooler:new_pool(#{
+            name => pgsql,
+            max_count => 8,
+            init_count => 2,
+            start_mfa =>
+                {epgsql, connect, [
+                    #{
+                        host => Host,
+                        port => Port,
+                        username => User,
+                        password => Pass,
+                        database => maps:get(db, State0),
+                        ssl => false,
+                        timeout => 10000,
+                        codecs => [{epgsql_codec_rfc3339_bin, []}]
+                    }
+                ]}
+        }),
+        PreviousSigningKey = application:get_env(imboy, postgre_aes_key),
+        application:set_env(imboy, postgre_aes_key, crypto:strong_rand_bytes(32)),
+        State0#{
+            previous_internal_signing_key => PreviousSigningKey,
+            prior_default_pool => PriorPool
+        }
+    catch
+        Class1:Reason1:Stack1 ->
+            _ = (catch pooler:rm_pool(pgsql)),
+            inttest_marker_db:release(State0),
+            restore_prior_pool(PriorPool),
+            erlang:raise(Class1, Reason1, Stack1)
+    end.
+
+suspend_prior_pool() ->
+    case whereis(pgsql) of
+        undefined ->
+            absent;
+        Pid when is_pid(Pid) ->
+            ok = pooler:rm_pool(pgsql),
+            present
+    end.
+
+restore_prior_pool(present) ->
+    case eunit_runner:ensure_default_pool() of
+        ok -> ok;
+        error -> error(restore_default_pool_failed)
+    end;
+restore_prior_pool(absent) ->
+    case whereis(pgsql) of
+        undefined ->
+            ok;
+        _ ->
+            _ = pooler:rm_pool(pgsql),
+            ok
+    end.
 
 close_conn(State) ->
     application:unset_env(imboy, enterprise_internal_rate_limits),
     _ = (catch pooler:rm_pool(pgsql)),
     inttest_marker_db:release(State),
+    restore_prior_pool(maps:get(prior_default_pool, State, absent)),
     case maps:get(previous_internal_signing_key, State) of
         {ok, PreviousSigningKey} -> application:set_env(imboy, postgre_aes_key, PreviousSigningKey);
         undefined -> application:unset_env(imboy, postgre_aes_key)

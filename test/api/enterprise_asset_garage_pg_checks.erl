@@ -23,11 +23,17 @@ run() ->
     },
     ok = intbe02_http_support:declare_real_garage(Config),
     H = intbe02_http_support:setup_all(),
+    PriorObjectStore = application:get_env(imboy, eb_asset_object_store),
     try
         run_with_edge(H, Config)
     after
         intbe02_http_support:teardown_all(H),
-        inttest_marker_db:release(H)
+        case PriorObjectStore of
+            undefined ->
+                application:unset_env(imboy, eb_asset_object_store);
+            {ok, PriorObjectStoreValue} ->
+                application:set_env(imboy, eb_asset_object_store, PriorObjectStoreValue)
+        end
     end.
 
 %% B13：下载边缘已退役，去 start/stop_direct_edge 包装（原仅提供 302 承载）。
