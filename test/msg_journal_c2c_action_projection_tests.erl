@@ -202,25 +202,38 @@ run_suite(Conn) ->
         ?assertMatch({ok, [#{<<"last_partition_seq">> := 7}]}, checkpoint_row(Conn, Partition)),
 
         %% --- 混批 + 目标未落库: 整批重试不丢动作，检查点停住 ---------------
+        %% Pin the undecidable journal read (same pattern as the sibling
+        %% revoke/edit projection suite); a live Journal with no partition for
+        %% this random conversation would drain-skip instead of waiting.
         PendingMixed = [
             action_event(Partition, 8, read_event(Uid, Peer, Did, [TRead3])),
             revoke_event(Partition, 9, TPending, Req2, NowMs - 60000, NowMs)
         ],
-        ?assertMatch(
-            {error, {act_projection_failed, _, {act_target_pending, TPending}}},
-            project_batch(Partition, PendingMixed)
-        ),
-        %% 检查点停在上一成功页尾（9 未越、8 未记）——重试从 7 重放。
-        ?assertMatch({ok, [#{<<"last_partition_seq">> := 7}]}, checkpoint_row(Conn, Partition)),
-        %% read 的 DS 写即时生效（at-least-once；重试侧幂等重放）。
-        ?assertEqual({ok, 1}, read_row_count(Conn, TRead3, Uid)),
-        %% 目标落库后同一批重放收敛：revoke 走 duplicate receipt 幂等路径。
-        Head1 = conversation_head(Conn, Uid, Peer),
-        ok = insert_target(Conn, TPending, Uid, Peer, Head1 + 1, NowMs - 60000),
-        ?assertEqual(ok, project_batch(Partition, PendingMixed)),
-        ?assertMatch({ok, [_]}, receipt_row(Conn, Req2)),
-        ?assertEqual({ok, 1}, read_row_count(Conn, TRead3, Uid)),
-        ?assertMatch({ok, [#{<<"last_partition_seq">> := 9}]}, checkpoint_row(Conn, Partition))
+        ok = meck:new(imboy_journal, [no_link, passthrough]),
+        try
+            ok = meck:expect(imboy_journal, list_partitions, fun() ->
+                {error, journal_unavailable}
+            end),
+            ?assertMatch(
+                {error, {act_projection_failed, _, {act_target_pending, TPending}}},
+                project_batch(Partition, PendingMixed)
+            ),
+            %% 检查点停在上一成功页尾（9 未越、8 未记）——重试从 7 重放。
+            ?assertMatch(
+                {ok, [#{<<"last_partition_seq">> := 7}]}, checkpoint_row(Conn, Partition)
+            ),
+            %% read 的 DS 写即时生效（at-least-once；重试侧幂等重放）。
+            ?assertEqual({ok, 1}, read_row_count(Conn, TRead3, Uid)),
+            %% 目标落库后同一批重放收敛：revoke 走 duplicate receipt 幂等路径。
+            Head1 = conversation_head(Conn, Uid, Peer),
+            ok = insert_target(Conn, TPending, Uid, Peer, Head1 + 1, NowMs - 60000),
+            ?assertEqual(ok, project_batch(Partition, PendingMixed)),
+            ?assertMatch({ok, [_]}, receipt_row(Conn, Req2)),
+            ?assertEqual({ok, 1}, read_row_count(Conn, TRead3, Uid)),
+            ?assertMatch({ok, [#{<<"last_partition_seq">> := 9}]}, checkpoint_row(Conn, Partition))
+        after
+            catch meck:unload(imboy_journal)
+        end
     after
         cleanup_rows(Conn, Uid, Peer, Did, Partition, [
             Target1, Target2, Target3, TRead1, TRead2, TRead3

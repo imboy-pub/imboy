@@ -11,12 +11,7 @@ device_replay_test_() ->
     ].
 
 check(Action) ->
-    {ok, C} = epgsql:connect(#{
-        host => "127.0.0.1",
-        username => "test",
-        database => "postgres",
-        port => list_to_integer(os:getenv("TEST_PG_PORT"))
-    }),
+    {ok, C} = epgsql:connect(connect_opts()),
     meck:new(config_ds, [non_strict, no_link]),
     meck:new(elib_log, [non_strict, no_link]),
     meck:new(elib_pg, [passthrough, no_link]),
@@ -68,6 +63,36 @@ check(Action) ->
     after
         lists:foreach(fun meck:unload/1, [elib_pg, elib_log, config_ds]),
         epgsql:close(C)
+    end.
+
+%% Dedicated run.sh supplies a disposable trust-auth PostgreSQL. The default
+%% full-EUnit runner has no TEST_PG_PORT; use the owned test database config
+%% so the suite executes there too (temp tables need no schema setup).
+connect_opts() ->
+    case os:getenv("TEST_PG_PORT") of
+        false ->
+            ok = ensure_app_loaded(),
+            Cfg = test_config:get_test_db_config(),
+            #{
+                host => maps:get(host, Cfg),
+                username => maps:get(username, Cfg),
+                password => maps:get(password, Cfg),
+                database => maps:get(database, Cfg),
+                port => maps:get(port, Cfg)
+            };
+        Port ->
+            #{
+                host => "127.0.0.1",
+                username => "test",
+                database => "postgres",
+                port => list_to_integer(Port)
+            }
+    end.
+
+ensure_app_loaded() ->
+    case application:load(imboy) of
+        ok -> ok;
+        {error, {already_loaded, imboy}} -> ok
     end.
 
 ddl(C, Sql) ->

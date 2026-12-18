@@ -50,18 +50,12 @@
 %%%===================================================================
 
 message_system_sender_pg_test_() ->
-    case env_ready() of
-        %% setup 内 inttest_marker_db:provision 全链迁移——外包 900s
-        %% （marker_db 头注 + full_api {timeout, 900, {setup,...}} 配方）。
-        true -> {timeout, 900, {setup, fun setup/0, fun cleanup/1, fun cases/1}};
-        false -> []
-    end.
+    isolated_pg_fixture:test(fun message_system_sender_pg_fixture/0).
 
-env_ready() ->
-    ready(os:getenv("BE08SBX_PG_USER")) andalso ready(os:getenv("BE08SBX_PG_PASSWORD")).
-
-ready(V) when is_list(V) -> V =/= "";
-ready(_) -> false.
+message_system_sender_pg_fixture() ->
+    %% setup 内 inttest_marker_db:provision 全链迁移——外包 900s
+    %% （marker_db 头注 + full_api {timeout, 900, {setup,...}} 配方）。
+    {timeout, 900, {setup, fun setup/0, fun cleanup/1, fun cases/1}}.
 
 setup() ->
     ok = elib_tsid:init(#{dc_id => 1, node_id => 7}),

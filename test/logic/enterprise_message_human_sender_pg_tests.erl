@@ -39,16 +39,10 @@
 %%%===================================================================
 
 message_human_sender_pg_test_() ->
-    case env_ready() of
-        true -> {timeout, 900, {setup, fun setup/0, fun cleanup/1, fun cases/1}};
-        false -> []
-    end.
+    isolated_pg_fixture:test(fun message_human_sender_pg_fixture/0).
 
-env_ready() ->
-    ready(os:getenv("BE07SBX_PG_USER")) andalso ready(os:getenv("BE07SBX_PG_PASSWORD")).
-
-ready(V) when is_list(V) -> V =/= "";
-ready(_) -> false.
+message_human_sender_pg_fixture() ->
+    {timeout, 900, {setup, fun setup/0, fun cleanup/1, fun cases/1}}.
 
 setup() ->
     ok = elib_tsid:init(#{dc_id => 1, node_id => 9}),

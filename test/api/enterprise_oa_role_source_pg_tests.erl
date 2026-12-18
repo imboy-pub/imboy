@@ -64,7 +64,7 @@ build_cases(State) ->
         end},
         {<<"ROLE-04 multi-source transfer ordering">>, fun() -> t_transfer(State) end},
         {<<"ROLE-05 owner rows exempt from grant/revoke">>, fun() -> t_owner_exempt(State) end},
-        {<<"ROLE-06 app domain admin -> 400; owner -> 400 (both domains)">>, fun() ->
+        {<<"ROLE-06 retired app credential -> 401; ibs owner -> 400">>, fun() ->
             t_domain_guard(State)
         end},
         {<<"ROLE-07 C-state pending-link consumed by real SMS login">>, fun() ->
@@ -244,21 +244,20 @@ t_domain_guard(#{conn := C, s4 := #{cred := IbsCred, org := IbsOrg}} = S) ->
             [AppId, Ext, OrgId]
         )
     end),
+    %% R05b/Root cutover：ib_int_ 应用域凭证整体退役，必须 401 invalid_credential
+    %% （不再进入域校验/业务 400 分支）；directory source 行存在也不得恢复旧域。
     R1 = app_post(S, app_sync_body(Ext, <<"admin">>), <<"role-app-admin">>),
-    ?assertEqual(400, maps:get(status, R1), {app_admin, R1}),
+    ?assertEqual(401, maps:get(status, R1), {app_admin, R1}),
     ?assertEqual(
-        <<"invalid_request">>,
+        <<"invalid_credential">>,
         maps:get(<<"code">>, maps:get(<<"error">>, json(R1))),
         {app_admin_body, R1}
     ),
-    %% role=owner：两域均 400（validate 层拒绝）
+    %% role=owner：ibs 域同样 400（validate 层拒绝）
     R2 = sync(S, IbsCred, IbsOrg, <<"role-owner-b">>, 1, [
         #{ext => <<"role-o1">>, name => <<"Role O1">>, role => <<"owner">>, mver => 1}
     ]),
     ?assertEqual(400, maps:get(status, R2), {ibs_owner, R2}),
-    %% 对照：App 域 role=member 正常（证明只有 admin 被域隔离）
-    R3 = app_post(S, app_sync_body(Ext, <<"member">>), <<"role-app-member">>),
-    ?assertEqual(200, maps:get(status, R3), {app_member, R3}),
     ok.
 
 t_pending_link(#{conn := C, s5 := #{sys := Sys, cred := Cred, org := Org}} = S) ->
@@ -812,7 +811,7 @@ code_of(C, Account) ->
         {ok, [#{<<"code">> := Code}]} -> Code
     end.
 
-tx(C, Fun) ->
+tx(_C, Fun) ->
     case elib_pg:with_tx(Fun) of
         ok -> ok;
         {error, Reason} -> erlang:error({tx_error, Reason});
