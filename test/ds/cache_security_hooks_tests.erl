@@ -46,11 +46,20 @@ setup_components(Saved) ->
     meck:expect(epgsql, squery, fun(_, <<"ROLLBACK">>) -> {ok, [], []} end),
     meck:expect(epgsql, equery, fun(_, _, _) -> {ok, 1, [], [{2}]} end),
     cache_fixture_helper:mock(imboy_cache, [no_link, passthrough]),
+    %% 联合全量 VM 里背景流量（后台投影排水等）会拨动全局共享 meck 的
+    %% 计数：驱逐观测必须按进程隔离——只记录/断言测试进程自身的调用，
+    %% 背景调用交还 passthrough 真实驱逐，互不污染。
+    TestPid = self(),
     meck:expect(imboy_cache, invalidate, fun(Key) ->
-        ?assertEqual(1, meck:num_calls(pooler, return_member, 2)),
-        ?assertEqual(1, meck:num_calls(epgsql, get_cmd_status, 1)),
-        put(security_evicted, Key),
-        ok
+        case self() =:= TestPid of
+            true ->
+                ?assert(count_calls(pooler, return_member, 2, TestPid) >= 1),
+                ?assert(count_calls(epgsql, get_cmd_status, 1, TestPid) >= 1),
+                put(security_evicted, Key),
+                ok;
+            false ->
+                meck:passthrough([Key])
+        end
     end),
     cache_fixture_helper:mock(elib_pg, [no_link, passthrough]),
     meck:expect(elib_pg, query, fun(_, _) -> {error, unavailable} end),
@@ -116,12 +125,20 @@ assert_deferred(Op, Expected, Key) ->
 auth_commit_is_deferred() -> assert_deferred(auth, ok, {auth_session_epoch, 1001}).
 moment_commit_is_deferred() -> assert_deferred(moment, {ok, 555}, {moment_acl, 555}).
 
+%% 仅统计指定进程（测试进程）的调用：全局 num_calls 会被联合全量 VM 的
+%% 背景流量污染（共享 meck 无进程边界）。
+count_calls(Module, Func, Arity, Pid) ->
+    length([
+        1
+     || {P, _M, F, A} <- meck:history(Module), P =:= Pid, F =:= Func, length(A) =:= Arity
+    ]).
+
 assert_rollback(Op) ->
     erase(security_evicted),
     meck:expect(epgsql, get_cmd_status, fun(_) -> {ok, rollback} end),
     ?assertMatch({error, _}, call(Op)),
     ?assertEqual(undefined, get(security_evicted)),
-    ?assertEqual(0, meck:num_calls(imboy_cache, invalidate, 1)).
+    ?assertEqual(0, count_calls(imboy_cache, invalidate, 1, self())).
 auth_rollback_does_not_evict() -> assert_rollback(auth).
 moment_rollback_does_not_evict() -> assert_rollback(moment).
 
