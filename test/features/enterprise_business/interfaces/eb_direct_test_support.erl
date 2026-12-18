@@ -66,32 +66,73 @@ upload_canonical(Scope, Actor, Payload, Hash) ->
     }),
     Headers = [{binary_to_list(K), binary_to_list(V)} || {K, V} <- maps:to_list(RequiredHeaders)],
     ok = direct_put(Url, Headers, Payload),
-    {ok, #{asset_id := AssetId, status := active}} = confirm_direct_fixture(Org, #{
-        workspace_id => Ws,
-        actor_user_id => Actor,
-        conversation_id => Conv,
-        object_key => Key,
-        attempt_id => Attempt,
-        key_ref => eb_asset_it_lib:key_ref(Scope)
-    }),
+    {ok, #{asset_id := AssetId, status := active}} = confirm_direct_fixture(
+        Org,
+        #{
+            workspace_id => Ws,
+            actor_user_id => Actor,
+            conversation_id => Conv,
+            object_key => Key,
+            attempt_id => Attempt,
+            key_ref => eb_asset_it_lib:key_ref(Scope)
+        },
+        Hash
+    ),
     AssetId.
 
-confirm_direct_fixture(Org, Params) ->
-    confirm_direct_fixture(Org, Params, erlang:monotonic_time(millisecond) + 25000).
+confirm_direct_fixture(Org, Params, Hash) ->
+    confirm_direct_fixture(
+        Org, Params, Hash, erlang:monotonic_time(millisecond) + 25000
+    ).
 
-confirm_direct_fixture(Org, Params, Deadline) ->
+confirm_direct_fixture(Org, Params, Hash, Deadline) ->
     case enterprise_business_facade:confirm_asset(Org, Params) of
         {error, proof_pending} ->
+            ok = record_scan_proof(Org, Params, Hash),
             case erlang:monotonic_time(millisecond) < Deadline of
                 true ->
-                    timer:sleep(1000),
-                    confirm_direct_fixture(Org, Params, Deadline);
+                    timer:sleep(100),
+                    confirm_direct_fixture(Org, Params, Hash, Deadline);
                 false ->
                     error({asset_proof_timeout, eb_asset_app:session_status(Org, Params)})
             end;
         Result ->
             Result
     end.
+
+%% Test-owned equivalent of the independent proof worker: after the winner is
+%% finalized, record the scan proof the bind stage requires.
+record_scan_proof(Org, Params, Hash) ->
+    Ws = maps:get(workspace_id, Params),
+    Conv = maps:get(conversation_id, Params),
+    Key = maps:get(object_key, Params),
+    elib_pg:with_tx(fun(C) ->
+        {ok, [#{<<"asset_id">> := AssetId}]} = elib_pg:query(
+            C,
+            <<
+                "SELECT l.asset_id FROM enterprise_asset_direct_link l"
+                " WHERE l.organization_id=$1 AND l.workspace_id=$2"
+                " AND l.conversation_id=$3 AND l.object_key=$4"
+                " AND l.binding_state='reserved' LIMIT 1"
+            >>,
+            [Org, Ws, Conv, Key]
+        ),
+        {ok, _} = elib_pg:query(C, <<"SET LOCAL ROLE eb_direct_proof_worker">>, []),
+        {ok, [#{<<"ok">> := true}]} = elib_pg:query(
+            C,
+            <<
+                "SELECT fn_eb_direct_record_scan($1,p.fence,$2,$3,$4) AS ok"
+                " FROM fn_eb_direct_scan_projection($1) p"
+            >>,
+            [
+                AssetId,
+                Hash,
+                string:lowercase(attachment_content_receipt:ruleset_digest()),
+                erlang:system_time(second) + 300
+            ]
+        ),
+        ok
+    end).
 
 assert_owned_direct_download(Location, Expected, ExpectedHash) ->
     {ok, Endpoint} = elib_oss:client_endpoint(),

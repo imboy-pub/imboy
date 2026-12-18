@@ -12,6 +12,7 @@
 %%% SIMPLE 下不再参与引用校验），因此 released 行既不删也不挡；active hold 的阻断
 %%% 仍由 DB 行锁 + RI 触发器保障。本套件的对应断言已按新语义重写。
 -module(eb_retention_pg_tests).
+-export([cases/1, insert_message/3]).
 
 -include_lib("eunit/include/eunit.hrl").
 -include_lib("epgsql/include/epgsql.hrl").

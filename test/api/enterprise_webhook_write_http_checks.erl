@@ -2,6 +2,19 @@
 -export([run/1]).
 -include_lib("eunit/include/eunit.hrl").
 
+webhook_write_http_test_() ->
+    {timeout, 900,
+        {setup, fun intbe02_sso_support:setup_all/0, fun teardown_sso/1, fun(S) ->
+            {timeout, 900, fun() -> run(S) end}
+        end}}.
+
+teardown_sso(S) ->
+    try
+        intbe02_sso_support:teardown_all(S)
+    after
+        inttest_marker_db:release(S)
+    end.
+
 run(S) ->
     secret_snapshot(S),
     lists:foreach(
@@ -18,18 +31,18 @@ secret_snapshot(S) ->
     Key = <<"webhook-secret-snapshot">>,
     First = request(S, Input, Key),
     ?assertEqual(200, maps:get(status, First)),
-    Secret = maps:get(<<"secret">>, jsone:decode(maps:get(body, First))),
+    #{<<"secret_once">> := #{<<"secret">> := Secret}} = jsone:decode(maps:get(body, First)),
     Stored = cs_pg_test_fixture:scalar(
-        <<"SELECT response_body FROM enterprise_internal_idempotency WHERE organization_id=995101 AND application_id=$1 AND idempotency_key=$2">>,
-        [maps:get(app_a, S), Key],
+        <<"SELECT response_body FROM enterprise_internal_idempotency WHERE organization_id=995101 AND source_kind='integration_system' AND source_id=$1 AND idempotency_key=$2">>,
+        [system_id(S), Key],
         <<>>
     ),
     ?assert(byte_size(Stored) > 0),
     Retry = request(S, Input, Key),
     Contains = binary:match(Stored, Secret) =/= nomatch,
     Matches = maps:get(body, First) =:= maps:get(body, Retry),
-    ok = file:write_file(
-        filename:join(os:getenv("IMBOY_GATE_RUN_DIR"), "webhook-secret-snapshot.json"),
+    ok = write_gate_file(
+        "webhook-secret-snapshot.json",
         jsone:encode(#{
             raw_contains_secret => Contains,
             replay_matches => Matches,
@@ -45,8 +58,8 @@ secret_snapshot(S) ->
 
 legacy_snapshot(S, Input, Key, Stored, Body) ->
     Sql =
-        <<"UPDATE enterprise_internal_idempotency SET response_body=$3 WHERE organization_id=995101 AND application_id=$1 AND idempotency_key=$2">>,
-    Params = [maps:get(app_a, S), Key],
+        <<"UPDATE enterprise_internal_idempotency SET response_body=$3 WHERE organization_id=995101 AND source_kind='integration_system' AND source_id=$1 AND idempotency_key=$2">>,
+    Params = [system_id(S), Key],
     try
         ok = cs_pg_test_fixture:exec(Sql, Params ++ [Body]),
         Replay = request(S, Input, Key),
@@ -59,9 +72,9 @@ legacy_snapshot(S, Input, Key, Stored, Body) ->
 snapshot_faults(S, Input, Key, Stored) ->
     Before = snapshot(S),
     Count = audit_count(S),
-    Params = [maps:get(app_a, S), Key],
+    Params = [system_id(S), Key],
     Update =
-        <<"UPDATE enterprise_internal_idempotency SET response_body=$3 WHERE organization_id=995101 AND application_id=$1 AND idempotency_key=$2">>,
+        <<"UPDATE enterprise_internal_idempotency SET response_body=$3 WHERE organization_id=995101 AND source_kind='integration_system' AND source_id=$1 AND idempotency_key=$2">>,
     try
         ok = cs_pg_test_fixture:exec(Update, Params ++ [<<"{\"_imboy_snapshot_v1\":\"broken\"}">>]),
         assert_snapshot_failure(request(S, Input, Key)),
@@ -71,7 +84,7 @@ snapshot_faults(S, Input, Key, Stored) ->
         ok = cs_pg_test_fixture:exec(Update, Params ++ [Stored])
     end,
     Move =
-        <<"UPDATE enterprise_internal_idempotency SET idempotency_key=$3 WHERE organization_id=995101 AND application_id=$1 AND idempotency_key=$2">>,
+        <<"UPDATE enterprise_internal_idempotency SET idempotency_key=$3 WHERE organization_id=995101 AND source_kind='integration_system' AND source_id=$1 AND idempotency_key=$2">>,
     Other = <<Key/binary, "-copied">>,
     try
         ok = cs_pg_test_fixture:exec(Move, Params ++ [Other]),
@@ -79,13 +92,13 @@ snapshot_faults(S, Input, Key, Stored) ->
         ?assertEqual(Before, snapshot(S)),
         ?assertEqual(Count, audit_count(S))
     after
-        ok = cs_pg_test_fixture:exec(Move, [maps:get(app_a, S), Other, Key])
+        ok = cs_pg_test_fixture:exec(Move, [system_id(S), Other, Key])
     end,
     snapshot_key_fault(S, Input, Key),
     ?assertEqual(Before, snapshot(S)),
     ?assertEqual(Count, audit_count(S)),
-    ok = file:write_file(
-        filename:join(os:getenv("IMBOY_GATE_RUN_DIR"), "webhook-snapshot-faults.json"),
+    ok = write_gate_file(
+        "webhook-snapshot-faults.json",
         jsone:encode(#{
             tampered_cipher => 500,
             copied_key => 500,
@@ -100,6 +113,7 @@ snapshot_faults(S, Input, Key, Stored) ->
 snapshot_key_fault(S, Input, Key) ->
     {ok, Master} = application:get_env(imboy, postgre_aes_key),
     Original = request(S, Input, Key),
+    ?assertEqual(200, maps:get(status, Original)),
     try
         application:set_env(imboy, postgre_aes_key, <<>>),
         assert_key_rejection(request(S, Input, Key)),
@@ -122,8 +136,9 @@ snapshot_key_fault(S, Input, Key) ->
 assert_snapshot_failure(R) ->
     ?assertEqual(500, maps:get(status, R)),
     Json = jsone:decode(maps:get(body, R)),
-    ?assertEqual(<<"internal_error">>, maps:get(<<"code">>, maps:get(<<"error">>, Json))),
-    ?assertNot(maps:is_key(<<"secret">>, Json)).
+    ?assertEqual(<<"internal_error">>, error_code(Json)),
+    ?assertNot(maps:is_key(<<"secret">>, Json)),
+    ?assertNot(maps:is_key(<<"secret_once">>, Json)).
 
 failed_write(S, Kind, Mode) ->
     Prefix = <<(atom_to_binary(Kind))/binary, "-", (atom_to_binary(Mode))/binary>>,
@@ -133,7 +148,8 @@ failed_write(S, Kind, Mode) ->
         <<"rotate">> => true
     },
     First = request(S, Initial, <<Prefix/binary, "-initial">>),
-    assert_persisted_secret(First, secret),
+    assert_persisted_secret(S, First, secret),
+    FirstSecret = persisted_secret(S),
     Before = snapshot(S),
     Count = audit_count(S),
     install_failure(Kind, Mode),
@@ -156,19 +172,31 @@ failed_write(S, Kind, Mode) ->
         end,
     Json = jsone:decode(maps:get(body, R)),
     ok = record_failure(S, Kind, Mode, R, Before, Count, Json),
-    ?assertEqual(500, maps:get(status, R)),
-    ?assertEqual(<<"internal_error">>, maps:get(<<"code">>, maps:get(<<"error">>, Json))),
+    %% config/drop skips update_endpoint_tx's row -> {ok,0} maps to CAS
+    %% version_conflict (409); all other fault shapes surface internal_error.
+    {ExpectedStatus, ExpectedCode} =
+        case {Kind, Mode} of
+            {config, drop} -> {409, <<"version_conflict">>};
+            _ -> {500, <<"internal_error">>}
+        end,
+    ?assertEqual(ExpectedStatus, maps:get(status, R)),
+    ?assertEqual(ExpectedCode, error_code(Json)),
     ?assertEqual(Before, snapshot(S)),
     ?assertEqual(Count, audit_count(S)),
     ?assertNot(maps:is_key(<<"secret">>, Json)),
+    ?assertNot(maps:is_key(<<"secret_once">>, Json)),
     Retry = request(S, Input, Key),
-    assert_persisted_secret(Retry, Kind),
+    assert_persisted_secret(S, Retry, Kind),
+    case Kind of
+        config -> ?assertEqual(FirstSecret, persisted_secret(S));
+        secret -> ok
+    end,
     ?assertEqual(Count + 1, audit_count(S)).
 
 record_failure(S, Kind, Mode, R, Before, Count, Json) ->
     StoredMatches =
-        case maps:find(<<"secret">>, Json) of
-            {ok, Secret} -> enterprise_webhook_repo:get_secret(995014) =:= {ok, Secret};
+        case secret_from_result(Json) of
+            {ok, Secret} -> persisted_secret(S) =:= {ok, Secret};
             error -> null
         end,
     Safe = #{
@@ -179,45 +207,48 @@ record_failure(S, Kind, Mode, R, Before, Count, Json) ->
         audit_delta => audit_count(S) - Count,
         returned_secret_matches_storage => StoredMatches
     },
-    file:write_file(
-        filename:join(
-            os:getenv("IMBOY_GATE_RUN_DIR"),
-            "webhook-write-failures.jsonl"
-        ),
-        [jsone:encode(Safe), <<"\n">>],
-        [append]
-    ).
+    append_gate_file("webhook-write-failures.jsonl", [jsone:encode(Safe), <<"\n">>]).
 
-assert_persisted_secret(R, Kind) ->
+assert_persisted_secret(S, R, Kind) ->
     ?assertEqual(200, maps:get(status, R)),
     Json = jsone:decode(maps:get(body, R)),
     case Kind of
         secret ->
-            Secret = maps:get(<<"secret">>, Json),
-            ?assert(enterprise_webhook_repo:get_secret(995014) =:= {ok, Secret});
+            Secret = secret_of(Json),
+            ?assertEqual({ok, Secret}, persisted_secret(S));
         config ->
-            ?assertNot(maps:is_key(<<"secret">>, Json))
+            ?assertNot(maps:is_key(<<"secret_once">>, Json))
+    end.
+
+persisted_secret(S) ->
+    Enc = cs_pg_test_fixture:scalar(
+        <<"SELECT signing_secret_enc FROM enterprise_webhook_config WHERE organization_id=995101 AND integration_system_id=$1 AND deleted_at IS NULL LIMIT 1">>,
+        [system_id(S)],
+        <<>>
+    ),
+    case Enc of
+        Bin when is_binary(Bin), Bin =/= <<>> ->
+            enterprise_webhook_config_repo:decrypt_secret(Bin);
+        _ ->
+            {error, missing_secret}
     end.
 
 request(S, Input, Key) ->
     intbe02_http_support:with_public_dns(fun() ->
-        intbe02_http_support:http(
-            maps:get(port, S),
+        intbe02_sso_support:sys_http(
+            S,
             <<"PUT">>,
-            <<"/api/internal/v1/webhook">>,
+            <<"/api/internal/v1/integration/webhook">>,
             Input,
-            maps:merge(
-                intbe02_http_support:auth(maps:get(cred_a, S)),
-                intbe02_http_support:idem(Key)
-            )
+            intbe02_http_support:idem(Key)
         )
     end).
 
 install_failure(Kind, Mode) ->
     Field =
         case Kind of
-            secret -> <<"verify_token_enc">>;
-            config -> <<"webhook_url">>
+            secret -> <<"signing_secret_enc">>;
+            config -> <<"url">>
         end,
     Failure =
         case Mode of
@@ -231,23 +262,27 @@ install_failure(Kind, Mode) ->
         []
     ),
     cs_pg_test_fixture:exec(
-        <<"CREATE TRIGGER gate_skip_webhook_write BEFORE UPDATE ON bot FOR EACH ROW EXECUTE FUNCTION gate_skip_webhook_write()">>,
+        <<"CREATE TRIGGER gate_skip_webhook_write BEFORE UPDATE ON enterprise_webhook_config FOR EACH ROW EXECUTE FUNCTION gate_skip_webhook_write()">>,
         []
     ).
 
 remove_failure() ->
-    ok = cs_pg_test_fixture:exec(<<"DROP TRIGGER gate_skip_webhook_write ON bot">>, []),
+    ok = cs_pg_test_fixture:exec(
+        <<"DROP TRIGGER gate_skip_webhook_write ON enterprise_webhook_config">>, []
+    ),
     cs_pg_test_fixture:exec(<<"DROP FUNCTION gate_skip_webhook_write()">>, []).
 
-snapshot(_S) ->
+snapshot(S) ->
     cs_pg_test_fixture:scalar(
-        <<"SELECT md5(to_jsonb(b)::text) FROM bot b WHERE user_id=995014">>, [], undefined
+        <<"SELECT md5(to_jsonb(c)::text) FROM enterprise_webhook_config c WHERE c.organization_id=995101 AND c.integration_system_id=$1">>,
+        [system_id(S)],
+        undefined
     ).
 
 audit_count(S) ->
     cs_pg_test_fixture:scalar(
         <<"SELECT count(*) FROM enterprise_audit_event WHERE organization_id=995101 AND resource_id=$1 AND action='webhook.configured'">>,
-        [maps:get(app_a, S)],
+        [system_id(S)],
         -1
     ).
 
@@ -256,3 +291,35 @@ assert_key_rejection(R) ->
     ?assertEqual(401, maps:get(status, R)),
     #{<<"error">> := #{<<"code">> := <<"invalid_credential">>}} = jsone:decode(maps:get(body, R)),
     ok.
+
+system_id(S) ->
+    maps:get(system_id, maps:get(sso, S)).
+
+secret_of(Json) ->
+    maps:get(<<"secret">>, maps:get(<<"secret_once">>, Json)).
+
+secret_from_result(#{<<"secret_once">> := #{<<"secret">> := Secret}}) ->
+    {ok, Secret};
+secret_from_result(#{<<"secret">> := Secret}) ->
+    {ok, Secret};
+secret_from_result(_) ->
+    error.
+
+error_code(Json) ->
+    maps:get(<<"code">>, maps:get(<<"error">>, Json)).
+
+write_gate_file(Name, Bin) ->
+    case os:getenv("IMBOY_GATE_RUN_DIR") of
+        false ->
+            ok;
+        Dir ->
+            file:write_file(filename:join(Dir, Name), Bin)
+    end.
+
+append_gate_file(Name, Bin) ->
+    case os:getenv("IMBOY_GATE_RUN_DIR") of
+        false ->
+            ok;
+        Dir ->
+            file:write_file(filename:join(Dir, Name), Bin, [append])
+    end.

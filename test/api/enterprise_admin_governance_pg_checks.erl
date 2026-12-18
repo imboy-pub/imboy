@@ -6,8 +6,11 @@
 -export([run/0]).
 -include_lib("eunit/include/eunit.hrl").
 
+admin_governance_pg_test_() ->
+    {timeout, 900, fun run/0}.
+
 run() ->
-    H = intbe02_http_support:setup_all(),
+    H = intbe02_sso_support:setup_all(),
     try
         Cases = [status],
         Evidence = [audit_failure(K, Mode) || K <- Cases, Mode <- [drop, raise]],
@@ -17,8 +20,11 @@ run() ->
         ok = enterprise_app_credential_lifecycle_http_pg_tests:run(H),
         write_evidence(Evidence)
     after
-        intbe02_http_support:teardown_all(H),
-        inttest_marker_db:release(H)
+        try
+            intbe02_sso_support:teardown_all(H)
+        after
+            inttest_marker_db:release(H)
+        end
     end.
 
 audit_failure(Kind, Mode) ->
@@ -180,12 +186,17 @@ tenant_denial() ->
     ?assertEqual(0, audit_count(S)).
 
 write_evidence(Evidence) ->
-    file:write_file(
-        filename:join(os:getenv("IMBOY_GATE_RUN_DIR"), "governance-audit-checks.json"),
-        jsone:encode(#{
-            audit_failures => Evidence,
-            concurrent_cas_one_winner => true,
-            tenant_denial => true,
-            application_credential_lifecycle_verified => true
-        })
-    ).
+    case os:getenv("IMBOY_GATE_RUN_DIR") of
+        false ->
+            ok;
+        Dir ->
+            file:write_file(
+                filename:join(Dir, "governance-audit-checks.json"),
+                jsone:encode(#{
+                    audit_failures => Evidence,
+                    concurrent_cas_one_winner => true,
+                    tenant_denial => true,
+                    application_credential_lifecycle_verified => true
+                })
+            )
+    end.

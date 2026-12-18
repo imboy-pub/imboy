@@ -18,6 +18,7 @@
 %%%
 %%% 数据全部为合成 fixture（随机 TSID / eb03- 前缀），零 PII。
 -module(eb_purge_orphan_asset_pg_tests).
+-export([cases/1]).
 
 -include_lib("eunit/include/eunit.hrl").
 -include_lib("epgsql/include/epgsql.hrl").

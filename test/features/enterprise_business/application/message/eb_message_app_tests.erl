@@ -11,6 +11,7 @@
 %%%   EB-06-A08 canonical/audit 提交失败时无 accepted、无 realtime、无输入丢失，
 %%%             恢复重试**恰好一条**。
 -module(eb_message_app_tests).
+-export([cases/1]).
 
 -include_lib("eunit/include/eunit.hrl").
 

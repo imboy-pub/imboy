@@ -2,6 +2,14 @@
 -export([run/0]).
 -include_lib("eunit/include/eunit.hrl").
 
+internal_file_garage_test_() ->
+    case missing_garage_env() of
+        none ->
+            {timeout, 900, fun run/0};
+        Name ->
+            fun() -> error({missing_garage_env, Name}) end
+    end.
+
 run() ->
     {ok, _} = application:ensure_all_started(inets),
     %% V3-14 S3-only 直传：真 Garage env 必须先于 setup_all 声明——
@@ -291,3 +299,21 @@ pending_count(C, Key) ->
     ).
 count(C, Sql, Params) -> maps:get(<<"n">>, intbe02_http_support:one(C, Sql, Params)).
 env(Name) -> list_to_binary(os:getenv(Name)).
+
+missing_garage_env() ->
+    missing_garage_env(["IMBOY_TEST_ENDPOINT", "IMBOY_TEST_ACCESS", "IMBOY_TEST_SECRET"]).
+
+missing_garage_env([]) ->
+    none;
+missing_garage_env([Name | Rest]) ->
+    case present_env(Name) of
+        true -> missing_garage_env(Rest);
+        false -> Name
+    end.
+
+present_env(Name) ->
+    case os:getenv(Name) of
+        false -> false;
+        "" -> false;
+        _ -> true
+    end.

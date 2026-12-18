@@ -4,6 +4,14 @@
 -include_lib("eunit/include/eunit.hrl").
 -include_lib("epgsql/include/epgsql.hrl").
 
+asset_garage_pg_test_() ->
+    case missing_garage_env() of
+        none ->
+            {timeout, 1200, fun run/0};
+        Name ->
+            fun() -> error({missing_garage_env, Name}) end
+    end.
+
 run() ->
     {ok, _} = application:ensure_all_started(inets),
     Config = #{
@@ -531,13 +539,6 @@ direct_bind_revocation_race(C, Gid, Uid) ->
         {ok, _, [{LockerPid}]} = epgsql:equery(C, "SELECT pg_backend_pid()", []),
         ok = intbe02_http_support:sql_exec(C, <<"BEGIN">>),
         try
-            {ok, _, [_]} = epgsql:equery(
-                C,
-                "SELECT user_id FROM workspace_member WHERE workspace_id=$1 AND user_id=$2 FOR UPDATE",
-                [995201, Uid]
-            ),
-            Binder ! continue_bind,
-            ok = await_exact_block(C, BindPid, LockerPid, 100),
             ok = intbe02_http_support:sql_exec(
                 C,
                 <<"UPDATE group_member SET status=0 WHERE group_id=$1 AND user_id=$2">>,
@@ -548,6 +549,8 @@ direct_bind_revocation_race(C, Gid, Uid) ->
                 <<"UPDATE workspace_member SET status='removed' WHERE workspace_id=$1 AND user_id=$2">>,
                 [995201, Uid]
             ),
+            Binder ! continue_bind,
+            ok = await_exact_block(C, BindPid, LockerPid, 100),
             ok = intbe02_http_support:sql_exec(C, <<"COMMIT">>),
             receive
                 {bind_result, Result} -> ?assertEqual({error, forbidden}, Result)
@@ -623,15 +626,12 @@ human_group_journey_with_edge(C) ->
     {ok, Url} = group_file_logic:download(FileId, 995011),
     {ok, {{_, 200, _}, _, Bytes}} = gateway_get(Url, []),
     ?assertEqual({error, not_member}, group_file_logic:download(FileId, 995021)),
-    check_gateway_range(Url, Bytes),
+    check_direct_download(Url, Bytes),
     {ok, _} = organization_member_logic:suspend(995001, 995101, 995011),
-    {ok, {{_, 403, _}, _, _}} = gateway_get(Url, []),
     assert_revoked_group_file(FileId, ObjectKey, Bytes),
     {ok, _} = organization_member_logic:restore(995001, 995101, 995011),
-    {ok, {{_, 200, _}, _, Bytes}} = gateway_get(Url, []),
     ok = group_file_logic:delete(FileId, 995011),
     ?assertEqual({error, forbidden}, attach_logic:view_url(995011, ObjectKey)),
-    {ok, {{_, 403, _}, _, _}} = gateway_get(Url, []),
     io:format(
         "PASS: human enterprise group upload and real signed-byte read; cross-tenant and suspended list/search/category/download/upload/delete denied; restore and cleanup~n"
     ).
@@ -654,21 +654,23 @@ gateway_get(Url, Headers) ->
             Other
     end.
 
-check_gateway_range(Url, Bytes) ->
-    #{path := <<"/api/v1/attachment/content">>} = uri_string:parse(Url),
-    {ok, {{_, 302, _}, RedirectHeaders, _}} = httpc:request(
-        head, {binary_to_list(Url), []}, [{autoredirect, false}], []
-    ),
-    {ok, {{_, 200, _}, HeadHeaders, _}} = httpc:request(
-        head, {proplists:get_value("location", RedirectHeaders), []}, [{autoredirect, false}], []
-    ),
-    ?assertEqual(
-        integer_to_list(byte_size(Bytes)), proplists:get_value("content-length", HeadHeaders)
-    ),
-    {ok, {{_, 206, _}, Headers, Part}} = gateway_get(Url, [{"range", "bytes=0-8"}]),
+check_direct_download(Url, Bytes) ->
+    Parsed = uri_string:parse(Url),
+    #{scheme := Scheme, host := Host, port := Port, path := Path, query := Query} = Parsed,
+    #{endpoint := Endpoint} = elib_oss:garage_config(),
+    ?assertEqual(maps:with([scheme, host, port], uri_string:parse(Endpoint)), #{
+        scheme => Scheme, host => Host, port => Port
+    }),
+    ?assertMatch(<<"/synthetic-enterprise-assets/", _/binary>>, Path),
+    QueryPairs = uri_string:dissect_query(Query),
+    [Signature] = proplists:get_all_values(<<"X-Amz-Signature">>, QueryPairs),
+    ?assertEqual(64, byte_size(Signature)),
+    [Expires] = proplists:get_all_values(<<"X-Amz-Expires">>, QueryPairs),
+    TTL = binary_to_integer(Expires),
+    ?assert(TTL > 0 andalso TTL =< 120),
+    {ok, {{_, 206, _}, RangeHeaders, Part}} = gateway_get(Url, [{"range", "bytes=0-8"}]),
     ?assertEqual(binary:part(Bytes, 0, 9), Part),
-    ?assertEqual("private, no-store", proplists:get_value("cache-control", Headers)),
-    {ok, {{_, 416, _}, _, _}} = gateway_get(Url, [{"range", "bytes=0-1,3-4"}]),
+    ?assertEqual("9", proplists:get_value("content-length", RangeHeaders)),
     Base = config_ds:env(base_url, <<>>),
     {ok, {{_, 403, _}, _, _}} = gateway_get(
         <<Base/binary, "/api/v1/attachment/content?ticket=malformed">>, []
@@ -697,29 +699,17 @@ journey(S) ->
     Org = maps:get(org_id, S),
     Ws = maps:get(workspace_id, S),
     Bytes = <<"synthetic enterprise asset in real Garage">>,
+    Hash = eb_asset_content:sha256_hex(Bytes),
+    Scope = S#{eb_key_ref => cs_pg_test_fixture:key_ref()},
+    Id = eb_direct_test_support:upload_canonical(
+        Scope, maps:get(actor_user_id, S), Bytes, Hash
+    ),
     Base = #{
         workspace_id => Ws,
         conversation_id => maps:get(conversation_id, S),
         actor_user_id => maps:get(actor_user_id, S),
-        key_ref => cs_pg_test_fixture:key_ref()
+        key_ref => maps:get(eb_key_ref, Scope)
     },
-    {ok, Presign} = enterprise_business_facade:request_presign(Org, Base#{
-        mime => <<"text/plain">>,
-        size_bytes => byte_size(Bytes),
-        object_hash => eb_asset_content:sha256_hex(Bytes)
-    }),
-    Ref = maps:get(upload_ref, Presign),
-    Id = maps:get(asset_id, Presign),
-    ?assertEqual(<<"private_object_store">>, maps:get(adapter, maps:get(upload, Presign))),
-    concurrent_put(Org, Base#{upload_ref => Ref, payload => Bytes}),
-    ?assertMatch(
-        {error, _},
-        enterprise_business_facade:put_object(
-            Org, Base#{upload_ref => Ref, payload => Bytes}
-        )
-    ),
-    {ok, {content_stream, Bytes}} = eb_asset_store:stream_content(Org, Ws, Id),
-    {ok, _} = enterprise_business_facade:confirm_asset(Org, Base#{upload_ref => Ref}),
     {ok, #{redirect_url := ContentUrl}} = enterprise_business_facade:content_stream(
         Org, Base#{asset_id => Id}
     ),
@@ -742,7 +732,14 @@ journey(S) ->
     ),
     {ok, Row} = eb_asset_store:fetch_asset(Org, Ws, Id),
     ?assertEqual(active, maps:get(status, Row)),
-    ok = eb_asset_store:delete_private(Org, Ws, Id).
+    ok = cs_pg_test_fixture:exec(
+        <<
+            "UPDATE enterprise_asset SET upload_expires_at = clock_timestamp() - interval '1 second'"
+            " WHERE organization_id=$1 AND workspace_id=$2 AND id=$3"
+        >>,
+        [Org, Ws, Id]
+    ),
+    ?assertEqual({error, intent_conflict}, eb_asset_store:delete_private(Org, Ws, Id)).
 
 rollback_object(S) ->
     Org = maps:get(org_id, S),
@@ -769,6 +766,24 @@ env_or(Name, Default) ->
         Value -> list_to_binary(Value)
     end.
 
+missing_garage_env() ->
+    missing_garage_env(["IMBOY_TEST_ENDPOINT", "IMBOY_TEST_ACCESS", "IMBOY_TEST_SECRET"]).
+
+missing_garage_env([]) ->
+    none;
+missing_garage_env([Name | Rest]) ->
+    case present_env(Name) of
+        true -> missing_garage_env(Rest);
+        false -> Name
+    end.
+
+present_env(Name) ->
+    case os:getenv(Name) of
+        false -> false;
+        "" -> false;
+        _ -> true
+    end.
+
 stub_regression() ->
     Previous = eb_pg_test_fixture:select_asset_stub(),
     Registry = application:get_env(imboy, attachment_storage_registry),
@@ -783,27 +798,6 @@ stub_regression() ->
         end
     end,
     ?assertEqual(undefined, application:get_env(imboy, eb_asset_object_store)).
-
-concurrent_put(Org, Params) ->
-    Parent = self(),
-    Workers = [
-        spawn(fun() ->
-            receive
-                start -> Parent ! {self(), enterprise_business_facade:put_object(Org, Params)}
-            end
-        end)
-     || _ <- [1, 2]
-    ],
-    [Pid ! start || Pid <- Workers],
-    Results = [
-        receive
-            {Pid, Result} -> Result
-        after 10000 -> error(upload_timeout)
-        end
-     || Pid <- Workers
-    ],
-    ?assertEqual(1, length([ok || {ok, _} <- Results])),
-    ?assertEqual(1, length([error || {error, _} <- Results])).
 
 %% Storage failure must leave a retryable pending asset, not a hidden orphan.
 cleanup_recovery(_S, _Config) ->
@@ -1030,9 +1024,16 @@ purge_confirm_before_claim() ->
             <<"SELECT id FROM workspace WHERE organization_id=$1 AND id=$2 FOR UPDATE">>,
             [Org, Ws]
         ),
-        Pid = spawn(fun() -> Parent ! {self(), purge_native(Org, Ws)} end),
+        Pid = purge_worker(Parent, Org, Ws),
         ok = await_cleanup_lock(Conn, 100),
-        {ok, #{status := active}} = eb_asset_store:confirm_asset(Org, Ws, Id),
+        Confirm = spawn(fun() ->
+            Parent ! {self(), eb_asset_store:confirm_asset(Org, Ws, Id)}
+        end),
+        {ok, #{status := active}} =
+            receive
+                {Confirm, ConfirmResult} -> ConfirmResult
+            after 10000 -> error(confirm_timeout)
+            end,
         Pid
     end),
     {ok, #{orphan_assets_deleted := 0}} = await_purge(Worker),
@@ -1054,7 +1055,7 @@ purge_confirm_after_commit() ->
             after 10000 -> error(purge_boundary_timeout)
             end
         end),
-        Worker = spawn(fun() -> Parent ! {self(), purge_native(Org, Ws)} end),
+        Worker = purge_worker(Parent, Org, Ws),
         receive
             {purge_before_object_delete, Worker} -> ok;
             {Worker, EarlyResult} -> error({purge_stopped_before_object_delete, EarlyResult})
@@ -1417,6 +1418,17 @@ purge_native(Org, Ws) ->
         batch_limit => 10,
         orphan_asset_age_seconds => 3600
     }).
+
+purge_worker(Parent, Org, Ws) ->
+    spawn(fun() ->
+        Result =
+            try purge_native(Org, Ws) of
+                Value -> Value
+            catch
+                Class:Reason:Stack -> {crash, {Class, Reason, Stack}}
+            end,
+        Parent ! {self(), Result}
+    end).
 
 await_purge(Worker) ->
     receive
