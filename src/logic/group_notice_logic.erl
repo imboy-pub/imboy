@@ -73,6 +73,11 @@ detail(CurrentUid, NoticeId) ->
                 _ ->
                     {error, ?ERR_NOT_GROUP_MEMBER}
             end;
+        {error, not_found} ->
+            %% BUG-010（API 验收 2026-12-19）：repo/DS 层返回原子 not_found，
+            %% handler 按 ?ERR_NOT_FOUND(=404) 整数宏匹配——原子落到兜底分支
+            %% 变 500「服务器内部错误」。logic 边界归一为宏值。
+            {error, ?ERR_NOT_FOUND};
         {error, Reason} ->
             {error, Reason}
     end.
@@ -161,6 +166,11 @@ mark_as_read(CurrentUid, NoticeId) ->
                 _ ->
                     {error, ?ERR_NOT_GROUP_MEMBER}
             end;
+        {error, not_found} ->
+            %% BUG-010（API 验收 2026-12-19）：repo/DS 层返回原子 not_found，
+            %% handler 按 ?ERR_NOT_FOUND(=404) 整数宏匹配——原子落到兜底分支
+            %% 变 500「服务器内部错误」。logic 边界归一为宏值。
+            {error, ?ERR_NOT_FOUND};
         {error, Reason} ->
             {error, Reason}
     end.
