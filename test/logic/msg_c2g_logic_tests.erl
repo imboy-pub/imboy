@@ -4,72 +4,100 @@
 -include("chat.hrl").
 
 c2g_success_sends_server_ack_and_dispatch_test_() ->
-    c2g_sender_sync_case(<<"native-a">>, 1).
-
-c2g_unbound_sender_never_echoes_test_() ->
-    [c2g_sender_sync_case(Did, 0) || Did <- [undefined, <<>>, 42]].
-
-c2g_sender_sync_case(SenderDid, ExpectedEchoes) ->
+    MsgId = <<"msg_c2g_ok_001">>,
+    Event = #{event_id => <<"evt-1">>, recipient_uids => [1002]},
     ?WITH_MECKS(
-        [
-            {group_member_logic, [
-                {'send_precheck', 2, fun(100, 1001) -> member end}
-            ]},
-            {group_ds, [
-                %% B4 群级 fail-closed 门默认关（{ok,0}），门行为专测见 group_e2ee_logic_tests
-                {'e2ee_mode', 1, fun(_) -> {ok, 0} end},
-                {'is_member', 2, fun(1001, 100) -> true end},
-                {'member_uids', 1, fun(100) -> [1001, 1002, 1003] end},
-                %% 投递路径已改用 fail-closed 版本，返回 {ok, _}
-                {'member_uids_strict', 1, fun(100) -> {ok, [1001, 1002, 1003]} end}
-            ]},
-            {group_member_ds, [
-                {'check_admin', 2, fun(1001, 100) -> true end}
-            ]},
-            {elib_dt, [
-                {'now', 0, fun() -> <<"2026-02-24T10:00:00Z">> end},
-                {'rfc3339_to', 2, fun(<<"2026-02-24T10:00:00Z">>, millisecond) -> 1708768800000 end},
-                {'to_rfc3339', 1, fun(1708768700000) -> <<"2026-02-24T09:58:20Z">> end}
-            ]},
-            {msg_store_ds, [
-                {'stage', 13, fun(
-                    _, _, _, _, _, _, FromId, 100, _, _, _, 3, {delivery, null, undefined, _}
-                ) ->
-                    {ok, new, 7, [FromId, 1002, 1003]}
-                end},
-                {'enqueue', 3, fun(_, _, _) -> ok end}
-            ]},
-            {elib_retry_config, [
-                {'intervals', 1, fun(<<"c2g">>) -> [0, 200] end}
-            ]},
-            {message_ds, [
-                {'send_group_next', 4, fun([1002, 1003], _, _, [0, 200]) -> ok end},
-                {'send_next', 6, fun(_, _, _, _, _, _) -> ok end}
-            ]},
-            {mention_logic, [
-                {'create_mentions', 4, fun(_, 100, Mentions, 1001) ->
-                    ?assertEqual([<<"1001">>, <<"1002">>, <<"1003">>], Mentions),
-                    ok
-                end}
-            ]},
-            {push_notification_logic, [
-                {'maybe_push_for_c2g', 4, fun(_, _, _, _) -> ok end}
-            ]}
-        ],
+        wal_send_mecks(#{
+            async => fun(Work) -> Work() end,
+            get_event => fun(<<"evt-1">>, _Timeout) ->
+                {ok, {ok, Event}, leader}
+            end,
+            syn => fun(_Uid) -> [{self(), #{}}] end
+        }),
         fun() ->
-            MsgId = <<"msg_c2g_ok_001">>,
-            CurrentUid = 1001,
-            InputData = #{
+            %% Client-spoofed sender_did at top-level and payload level is ignored;
+            %% Body sender_did must come from the verified WAL proof.
+            Data = #{
                 <<"to">> => <<"100">>,
                 <<"payload">> => #{
-                    <<"content">> => <<"hello group">>, <<"mentions">> => [<<"all">>]
+                    <<"content">> => <<"hello group">>,
+                    <<"sender_did">> => <<"client-spoof">>
                 },
+                <<"sender_did">> => <<"client-spoof">>,
                 <<"created_at">> => 1708768700000,
                 <<"msg_type">> => <<"text">>,
                 <<"action">> => <<>>,
                 <<"e2ee">> => null
             },
+            ok = msg_c2g_logic:c2g(MsgId, 1001, Data),
 
+            Ack = receive_commit_ack(),
+            ?assertMatch(
+                #{
+                    <<"id">> := MsgId,
+                    <<"type">> := <<"C2G_SERVER_ACK">>,
+                    <<"in_reply_to">> := MsgId,
+                    <<"conv_seq">> := 41
+                },
+                Ack
+            ),
+            ?assert(is_integer(maps:get(<<"server_ts">>, Ack))),
+
+            Body = meck:capture(first, msg_journal_writer, append_group_text, 4, 1),
+            Mapping = meck:capture(first, msg_journal_writer, append_group_text, 4, 2),
+            Proof = meck:capture(first, msg_journal_writer, append_group_text, 4, 3),
+            ?assertEqual(
+                #{
+                    group_id => 100,
+                    from_id => 1001,
+                    sender_did => <<"native-a">>,
+                    msg_id => MsgId,
+                    text => <<"hello group">>,
+                    created_at => 1708768700000
+                },
+                Body
+            ),
+            ?assertEqual(wal_mapping(), Mapping),
+            ?assertEqual(#{actor => 1001, device => <<"native-a">>}, Proof),
+            ?assertEqual(
+                <<"c2g:100">>,
+                meck:capture(first, imboy_journal, partition_cutover, 2, 1)
+            ),
+            ?assertEqual(
+                #{},
+                meck:capture(first, msg_journal_ws_session, group_text_proof, 1, 1)
+            ),
+            ?assertEqual(1, meck:num_calls(msg_journal_writer, append_group_text, 4)),
+            ?assertEqual(1, meck:num_calls(imboy_journal, get_event, 2)),
+            ?assertEqual(1, meck:num_calls(elib_async, async, 1)),
+            ?assertEqual(1002, meck:capture(first, imboy_syn, list_by_uid, 1, 1)),
+            receive
+                {journal_c2g_delivery, 100, 7, Delivered} ->
+                    ?assertEqual(Event, Delivered)
+            after 1000 ->
+                ?assert(false)
+            end,
+            assert_no_reply_message(),
+            assert_no_legacy_send()
+        end
+    ).
+
+c2g_unbound_sender_never_echoes_test_() ->
+    [c2g_unbound_sender_case(Did) || Did <- [undefined, <<>>, 42]].
+
+c2g_unbound_sender_case(SenderDid) ->
+    ?WITH_MECKS(
+        wal_send_mecks(#{proof => {error, invalid_lease}}),
+        fun() ->
+            MsgId = <<"msg_c2g_unbound_001">>,
+            InputData = #{
+                <<"to">> => <<"100">>,
+                <<"payload">> => #{<<"content">> => <<"hello group">>},
+                <<"created_at">> => 1708768700000,
+                <<"msg_type">> => <<"text">>,
+                <<"action">> => <<>>,
+                <<"e2ee">> => null
+            },
             Data =
                 case SenderDid of
                     undefined ->
@@ -80,188 +108,140 @@ c2g_sender_sync_case(SenderDid, ExpectedEchoes) ->
                             #{did => SenderDid, dtype => <<"macos">>}
                         )
                 end,
-            ok = msg_c2g_logic:c2g(MsgId, CurrentUid, Data),
 
-            Reply =
-                receive
-                    {reply, Msg} -> Msg
-                after 1000 ->
-                    timeout
-                end,
-
-            ?assertNotEqual(timeout, Reply),
-            ?assertEqual(MsgId, maps:get(<<"id">>, Reply)),
-            ?assertEqual(<<"C2G_SERVER_ACK">>, maps:get(<<"type">>, Reply)),
-            ?assertEqual(1, meck:num_calls(msg_store_ds, stage, 13)),
-            ?assertEqual(1, meck:num_calls(msg_store_ds, enqueue, 3)),
-            ?assertEqual(1, meck:num_calls(message_ds, send_group_next, 4)),
-            ?assertEqual(1, meck:num_calls(mention_logic, create_mentions, 4)),
-            ?assertEqual(0, meck:num_calls(group_ds, member_uids, 1)),
-            ?assertEqual(0, meck:num_calls(group_ds, member_uids_strict, 1)),
-
-            %% S0-1: C2G 独立信封路径带当前版本 ver（解码投递出的 JSON 断言）
-            SentMsg = meck:capture(first, message_ds, send_group_next, ['_', '_', '_', '_'], 3),
-            Decoded = jsone:decode(SentMsg),
-            ?assertEqual(?CUR_MSG_VER, maps:get(<<"ver">>, Decoded)),
-            ?assertEqual(7, maps:get(<<"conv_seq">>, Decoded)),
-            ?assertEqual(ExpectedEchoes, meck:num_calls(message_ds, send_next, 6)),
-            case ExpectedEchoes of
-                1 -> assert_sender_echo(1001, <<"native-a">>, SentMsg);
-                0 -> ok
-            end
+            {reply, Reply} = msg_c2g_logic:c2g(MsgId, 1001, Data),
+            ?assertMatch(
+                #{
+                    <<"id">> := MsgId,
+                    <<"type">> := <<"S2C">>,
+                    <<"action">> := <<"service_unavailable">>
+                },
+                Reply
+            ),
+            ?assertEqual(
+                #{},
+                meck:capture(first, msg_journal_ws_session, group_text_proof, 1, 1)
+            ),
+            ?assertEqual(0, meck:num_calls(msg_journal_writer, append_group_text, 4)),
+            ?assertEqual(0, meck:num_calls(imboy_journal, get_event, 2)),
+            ?assertEqual(0, meck:num_calls(elib_async, async, 1)),
+            assert_no_commit_ack(),
+            assert_no_legacy_send()
         end
     ).
 
 c2g_duplicate_only_acks_without_downstream_side_effects_test_() ->
     ?WITH_MECKS(
-        [
-            {group_member_logic, [
-                {'send_precheck', 2, fun(100, 1001) -> member end}
-            ]},
-            {group_ds, [
-                {'e2ee_mode', 1, fun(100) -> {ok, 0} end},
-                {'is_member', 2, fun(1001, 100) -> true end}
-            ]},
-            {elib_dt, [
-                {'now', 0, fun() -> <<"2026-09-11T10:00:00Z">> end},
-                {'millisecond', 0, fun() -> 1789092000000 end},
-                {'to_rfc3339', 1, fun(1789091900000) -> <<"2026-09-11T09:58:20Z">> end},
-                {'to_rfc3339', 3, fun
-                    (1789092000000, millisecond, "Z") -> <<"2026-09-11T10:00:00Z">>;
-                    (1789092060000, millisecond, "Z") -> <<"2026-09-11T10:01:00Z">>
-                end},
-                {'rfc3339_to', 2, fun(<<"2026-09-11T10:00:00Z">>, millisecond) ->
-                    1789092000000
-                end}
-            ]},
-            {msg_store_ds, [
-                {'stage', 13, fun(
-                    _,
-                    _,
-                    _,
-                    _,
-                    _,
-                    _,
-                    1001,
-                    100,
-                    _,
-                    _,
-                    _,
-                    1,
-                    {
-                        delivery,
-                        <<"2026-09-11T10:01:00Z">>,
-                        {<<"original_msg_001">>, 1002, <<"original">>},
-                        _
-                    }
-                ) ->
-                    {ok, duplicate}
-                end},
-                {'enqueue', 3, fun(_, _, _) -> ok end}
-            ]},
-            {msg_c2g_ds, [
-                {'find_msg_by_id', 1, fun(<<"original_msg_001">>) ->
-                    {ok, #{<<"payload">> => <<"{\"content\":\"original\"}">>}}
-                end},
-                {'write_msg_with_reply', 13, fun(_, _, _, _, _, _, _, _, _, _, _, _, _) -> ok end},
-                {'set_expire_at', 2, fun(_, _) -> {ok, 0} end}
-            ]},
-            {message_ds, [
-                {'send_group_next', 4, fun(_, _, _, _) ->
-                    erlang:error(duplicate_group_delivery)
-                end},
-                {'send_next', 6, fun(_, _, _, _, _, _) ->
-                    erlang:error(sender_echo_must_not_run)
-                end}
-            ]},
-            {push_notification_logic, [
-                {'maybe_push_for_c2g', 4, fun(_, _, _, _) -> ok end}
-            ]},
-            {mention_logic, [
-                {'create_mentions', 4, fun(_, _, _, _) -> ok end}
-            ]},
-            {ai_agent_group_reply, [
-                {'maybe_dispatch', 4, fun(_, _, _, _) -> ok end}
-            ]},
-            {bot_webhook_logic, [
-                {'dispatch_group_mention', 5, fun(_, _, _, _, _) -> ok end}
-            ]}
-        ],
+        wal_send_mecks(#{
+            append => {ok, duplicate, 41, #{event_id => <<"evt-dup">>}}
+        }) ++
+            [
+                {msg_c2g_ds, [
+                    {'find_msg_by_id', 1, fun(_) -> erlang:error(legacy_find_msg) end},
+                    {'write_msg_with_reply', 13, fun(
+                        _, _, _, _, _, _, _, _, _, _, _, _, _
+                    ) ->
+                        erlang:error(legacy_write_msg_with_reply)
+                    end},
+                    {'set_expire_at', 2, fun(_, _) -> erlang:error(legacy_set_expire_at) end}
+                ]}
+            ],
         fun() ->
             MsgId = <<"msg_c2g_duplicate_001">>,
+            %% reply_to.from_id is an integer in the WAL reply contract.
             Data = #{
                 <<"sender_did">> => <<"native-a">>,
                 <<"to">> => <<"100">>,
-                <<"payload">> => #{
-                    <<"content">> => <<"duplicate">>,
-                    <<"mentions">> => [1002]
-                },
-                <<"created_at">> => 1789091900000,
+                <<"payload">> => #{<<"content">> => <<"duplicate">>},
+                <<"created_at">> => 1708768700000,
                 <<"msg_type">> => <<"text">>,
                 <<"action">> => <<>>,
                 <<"e2ee">> => null,
                 <<"reply_to">> => #{
-                    <<"msg_id">> => <<"original_msg_001">>, <<"from_id">> => <<"1002">>
+                    <<"msg_id">> => <<"original_msg_001">>, <<"from_id">> => 1002
                 },
                 <<"expire_secs">> => 60
             },
 
             ok = msg_c2g_logic:c2g(MsgId, 1001, Data),
-
-            receive
-                {reply, Reply} ->
-                    ?assertEqual(MsgId, maps:get(<<"id">>, Reply)),
-                    ?assertEqual(MsgId, maps:get(<<"in_reply_to">>, Reply)),
-                    ?assertEqual(<<"C2G_SERVER_ACK">>, maps:get(<<"type">>, Reply))
-            after 1000 ->
-                ?assert(false)
-            end,
-            ?assertEqual(1, meck:num_calls(msg_store_ds, stage, 13)),
-            ?assertEqual(0, meck:num_calls(msg_store_ds, enqueue, 3)),
+            Ack = receive_commit_ack(),
+            ?assertMatch(
+                #{
+                    <<"id">> := MsgId,
+                    <<"type">> := <<"C2G_SERVER_ACK">>,
+                    <<"conv_seq">> := 41
+                },
+                Ack
+            ),
+            Body = meck:capture(first, msg_journal_writer, append_group_text, 4, 1),
+            ?assertEqual(60, maps:get(expire_secs, Body)),
+            ?assertEqual(
+                #{msg_id => <<"original_msg_001">>, from_id => 1002},
+                maps:get(reply_to, Body)
+            ),
+            ?assertEqual(1, meck:num_calls(msg_journal_writer, append_group_text, 4)),
+            ?assertEqual(0, meck:num_calls(elib_async, async, 1)),
+            ?assertEqual(0, meck:num_calls(imboy_journal, get_event, 2)),
+            ?assertEqual(0, meck:num_calls(msg_c2g_ds, find_msg_by_id, 1)),
             ?assertEqual(0, meck:num_calls(msg_c2g_ds, write_msg_with_reply, 13)),
             ?assertEqual(0, meck:num_calls(msg_c2g_ds, set_expire_at, 2)),
-            ?assertEqual(0, meck:num_calls(message_ds, send_group_next, 4)),
-            ?assertEqual(0, meck:num_calls(push_notification_logic, maybe_push_for_c2g, 4)),
-            ?assertEqual(0, meck:num_calls(mention_logic, create_mentions, 4)),
-            ?assertEqual(0, meck:num_calls(ai_agent_group_reply, maybe_dispatch, 4)),
-            ?assertEqual(0, meck:num_calls(bot_webhook_logic, dispatch_group_mention, 5)),
-            ?assertEqual(0, meck:num_calls(message_ds, send_next, 6))
+            assert_no_reply_message(),
+            assert_no_legacy_send()
         end
     ).
 
 c2g_muted_user_gets_error_reply_test_() ->
     ?WITH_MECKS(
-        [
-            {group_member_logic, [
-                {'send_precheck', 2, fun(100, 1001) -> muted end}
-            ]}
-        ],
+        wal_send_mecks(#{append => {error, group_member_muted}}),
         fun() ->
             MsgId = <<"msg_c2g_muted_001">>,
             Data = #{
                 <<"to">> => <<"100">>,
                 <<"payload">> => #{<<"content">> => <<"hello">>},
-                <<"created_at">> => 1708768700000
+                <<"created_at">> => 1708768700000,
+                <<"msg_type">> => <<"text">>,
+                <<"action">> => <<>>,
+                <<"e2ee">> => null
             },
 
-            ok = msg_c2g_logic:c2g(MsgId, 1001, Data),
-
-            Reply =
-                receive
-                    {reply, Msg} -> Msg
-                after 1000 ->
-                    timeout
-                end,
-
-            ?assertNotEqual(timeout, Reply),
-            ?assertEqual(<<"C2G_ERROR">>, maps:get(<<"type">>, Reply)),
-            ?assertEqual(403, maps:get(<<"code">>, Reply))
+            %% Membership/mute authority is enforced inside Journal
+            %% group_send_context/check_send; WAL append failure fails closed.
+            {reply, Reply} = msg_c2g_logic:c2g(MsgId, 1001, Data),
+            ?assertMatch(
+                #{
+                    <<"id">> := MsgId,
+                    <<"type">> := <<"S2C">>,
+                    <<"action">> := <<"service_unavailable">>
+                },
+                Reply
+            ),
+            ?assertEqual(1, meck:num_calls(msg_journal_writer, append_group_text, 4)),
+            ?assertEqual(0, meck:num_calls(elib_async, async, 1)),
+            ?assertEqual(0, meck:num_calls(imboy_journal, get_event, 2)),
+            assert_no_commit_ack(),
+            assert_no_legacy_send()
         end
     ).
 
 c2g_one_joined_precheck_test_() ->
-    {setup, fun() -> meck:new(group_member_ds, [passthrough, no_link]) end,
-        fun(_) -> meck:unload(group_member_ds) end, fun() ->
+    ?WITH_MECKS(
+        [
+            {group_member_logic, []},
+            {group_member_ds, [
+                {'get_member_info', 3, fun(100, 1001, <<"gm.id, gm.mute_until">>) ->
+                    {ok, #{<<"id">> => 7, <<"mute_until">> => null}}
+                end}
+            ]},
+            {msg_rate_logic, [
+                {'check_and_record', 1, fun(_) -> ok end}
+            ]},
+            {imboy_journal, [
+                {'partition_cutover', 2, fun(<<"c2g:100">>, _Timeout) ->
+                    {ok, {ok, unowned}, leader}
+                end}
+            ]}
+        ],
+        fun() ->
             ?assertEqual(
                 member,
                 precheck_with_member_read(
@@ -286,41 +266,37 @@ c2g_one_joined_precheck_test_() ->
                     }}
                 )
             ),
-            assert_c2g_precheck_denied({error, not_found}),
-            install_precheck_member_read({error, connection_unavailable}),
-            Id = <<"c2g-membership-unavailable">>,
-            ?assertMatch(
-                {reply, #{<<"action">> := <<"service_unavailable">>}},
-                msg_c2g_logic:c2g(Id, 1001, #{<<"to">> => <<"100">>})
+            ?assertEqual(
+                not_member,
+                precheck_with_member_read({error, not_found})
             ),
-            assert_single_member_read()
-        end}.
+            install_precheck_member_read({error, connection_unavailable}),
+            ?assertEqual(unavailable, group_member_logic:send_precheck(100, 1001)),
+            assert_single_member_read(),
+
+            %% WAL send path never calls legacy send_precheck/get_member_info;
+            %% unowned group owner fence fails closed as service_unavailable.
+            ok = meck:reset([group_member_logic, group_member_ds]),
+            Id = <<"c2g-membership-unavailable">>,
+            {reply, Reply} = msg_c2g_logic:c2g(Id, 1001, #{<<"to">> => <<"100">>}),
+            ?assertMatch(
+                #{
+                    <<"id">> := Id,
+                    <<"type">> := <<"S2C">>,
+                    <<"action">> := <<"service_unavailable">>
+                },
+                Reply
+            ),
+            ?assertEqual(0, meck:num_calls(group_member_logic, send_precheck, 2)),
+            ?assertEqual(0, meck:num_calls(group_member_ds, get_member_info, 3))
+        end
+    ).
 
 precheck_with_member_read(Result) ->
     install_precheck_member_read(Result),
     Reply = group_member_logic:send_precheck(100, 1001),
     assert_single_member_read(),
     Reply.
-
-assert_c2g_precheck_denied(Result) ->
-    install_precheck_member_read(Result),
-    Id = <<"msg_c2g_precheck_denied">>,
-    ok = msg_c2g_logic:c2g(Id, 1001, #{<<"to">> => <<"100">>}),
-    receive
-        {reply, Reply} ->
-            ?assertMatch(
-                #{
-                    <<"id">> := Id,
-                    <<"type">> := <<"C2G_ERROR">>,
-                    <<"code">> := 403,
-                    <<"error">> := <<"Not a group member">>
-                },
-                Reply
-            )
-    after 1000 ->
-        ?assert(false)
-    end,
-    assert_single_member_read().
 
 install_precheck_member_read(Result) ->
     ok = meck:expect(
@@ -343,272 +319,226 @@ assert_single_member_read() ->
 
 c2g_non_member_gets_error_reply_test_() ->
     ?WITH_MECKS(
-        [
-            {group_member_logic, [
-                {'send_precheck', 2, fun(100, 1001) -> not_member end}
-            ]},
-            {group_ds, [
-                %% B4 群级 fail-closed 门默认关（{ok,0}），门行为专测见 group_e2ee_logic_tests
-                {'e2ee_mode', 1, fun(_) -> {ok, 0} end},
-                {'is_member', 2, fun(1001, 100) -> false end}
-            ]}
-        ],
+        wal_send_mecks(#{append => {error, group_member_version_mismatch}}),
         fun() ->
             MsgId = <<"msg_c2g_non_member_001">>,
             Data = #{
                 <<"to">> => <<"100">>,
                 <<"payload">> => #{<<"content">> => <<"hello">>},
-                <<"created_at">> => 1708768700000
+                <<"created_at">> => 1708768700000,
+                <<"msg_type">> => <<"text">>,
+                <<"action">> => <<>>,
+                <<"e2ee">> => null
             },
 
-            ok = msg_c2g_logic:c2g(MsgId, 1001, Data),
-
-            Reply =
-                receive
-                    {reply, Msg} -> Msg
-                after 1000 ->
-                    timeout
-                end,
-
-            ?assertNotEqual(timeout, Reply),
-            ?assertEqual(<<"C2G_ERROR">>, maps:get(<<"type">>, Reply)),
-            ?assertEqual(403, maps:get(<<"code">>, Reply))
+            %% Journal group_send_context/check_send owns membership authority;
+            %% non-member failure surfaces as fail-closed service_unavailable.
+            {reply, Reply} = msg_c2g_logic:c2g(MsgId, 1001, Data),
+            ?assertMatch(
+                #{
+                    <<"id">> := MsgId,
+                    <<"type">> := <<"S2C">>,
+                    <<"action">> := <<"service_unavailable">>
+                },
+                Reply
+            ),
+            ?assertEqual(1, meck:num_calls(msg_journal_writer, append_group_text, 4)),
+            ?assertEqual(0, meck:num_calls(elib_async, async, 1)),
+            ?assertEqual(0, meck:num_calls(imboy_journal, get_event, 2)),
+            assert_no_commit_ack(),
+            assert_no_legacy_send()
         end
     ).
 
 c2g_mention_all_requires_admin_role_test_() ->
     ?WITH_MECKS(
-        [
-            {group_member_logic, [
-                {'send_precheck', 2, fun(100, 1001) -> member end}
-            ]},
-            {group_ds, [
-                %% B4 群级 fail-closed 门默认关（{ok,0}），门行为专测见 group_e2ee_logic_tests
-                {'e2ee_mode', 1, fun(_) -> {ok, 0} end},
-                {'is_member', 2, fun(1001, 100) -> true end}
-            ]},
-            {group_member_ds, [
-                {'check_admin', 2, fun(1001, 100) -> false end}
-            ]}
-        ],
+        wal_send_mecks(#{}),
         fun() ->
             MsgId = <<"msg_c2g_all_001">>,
             Data = #{
                 <<"to">> => <<"100">>,
-                <<"payload">> => #{<<"content">> => <<"hello">>, <<"mentions">> => [<<"all">>]},
-                <<"created_at">> => 1708768700000
+                <<"payload">> => #{
+                    <<"content">> => <<"hello">>, <<"mentions">> => [<<"all">>]
+                },
+                <<"created_at">> => 1708768700000,
+                <<"msg_type">> => <<"text">>,
+                <<"action">> => <<>>,
+                <<"e2ee">> => null
             },
 
-            ok = msg_c2g_logic:c2g(MsgId, 1001, Data),
-
-            Reply =
-                receive
-                    {reply, Msg} -> Msg
-                after 1000 ->
-                    timeout
-                end,
-
-            ?assertNotEqual(timeout, Reply),
-            ?assertEqual(<<"C2G_ERROR">>, maps:get(<<"type">>, Reply)),
-            ?assertEqual(403, maps:get(<<"code">>, Reply))
+            %% WAL plaintext admits exactly one content/text key; mentions/@all
+            %% is rejected fail-closed with no legacy admin bypass.
+            {reply, Reply} = msg_c2g_logic:c2g(MsgId, 1001, Data),
+            ?assertMatch(
+                #{
+                    <<"id">> := MsgId,
+                    <<"type">> := <<"S2C">>,
+                    <<"action">> := <<"service_unavailable">>
+                },
+                Reply
+            ),
+            ?assertEqual(0, meck:num_calls(msg_journal_writer, append_group_text, 4)),
+            ?assertEqual(0, meck:num_calls(msg_journal_ws_session, group_text_proof, 1)),
+            ?assertEqual(0, meck:num_calls(group_member_ds, check_admin, 2)),
+            ?assertEqual(0, meck:num_calls(mention_logic, create_mentions, 4)),
+            assert_no_commit_ack(),
+            assert_no_legacy_send()
         end
     ).
 
 c2g_mention_all_rechecks_admin_in_staging_transaction_test_() ->
     ?WITH_MECKS(
-        [
-            {group_member_logic, [
-                {'send_precheck', 2, fun(100, 1001) -> member end}
-            ]},
-            {group_ds, [
-                {'e2ee_mode', 1, fun(100) -> {ok, 0} end},
-                {'is_member', 2, fun(1001, 100) -> true end}
-            ]},
-            {group_member_ds, [
-                {'check_admin', 2, fun(1001, 100) -> true end}
-            ]},
-            {elib_dt, [
-                {'now', 0, fun() -> <<"2026-02-24T10:00:00Z">> end},
-                {'millisecond', 0, fun() -> 1708768800000 end},
-                {'to_rfc3339', 1, fun(1708768700000) -> <<"2026-02-24T09:58:20Z">> end}
-            ]},
-            {msg_store_ds, [
-                {'stage', 13, fun(_, _, _, _, _, _, 1001, 100, _, _, _, 3, _) ->
-                    {error, forbidden}
-                end}
-            ]}
-        ],
+        wal_send_mecks(#{append => {error, group_member_version_mismatch}}),
         fun() ->
             MsgId = <<"msg_c2g_all_role_race_001">>,
             Data = #{
                 <<"to">> => <<"100">>,
-                <<"payload">> => #{<<"content">> => <<"hello">>, <<"mentions">> => [<<"all">>]},
+                <<"payload">> => #{<<"content">> => <<"hello">>},
                 <<"created_at">> => 1708768700000,
                 <<"msg_type">> => <<"text">>,
                 <<"action">> => <<>>,
                 <<"e2ee">> => null
             },
 
-            ok = msg_c2g_logic:c2g(MsgId, 1001, Data),
-            receive
-                {reply, Reply} ->
-                    ?assertEqual(<<"C2G_ERROR">>, maps:get(<<"type">>, Reply)),
-                    ?assertEqual(403, maps:get(<<"code">>, Reply))
-            after 1000 ->
-                ?assert(false)
-            end,
-            ?assertEqual(1, meck:num_calls(msg_store_ds, stage, 13))
+            %% Commit-time authority recheck lives inside Journal append; group
+            %% member version mismatch fails closed with no downstream effects.
+            {reply, Reply} = msg_c2g_logic:c2g(MsgId, 1001, Data),
+            ?assertMatch(
+                #{
+                    <<"id">> := MsgId,
+                    <<"type">> := <<"S2C">>,
+                    <<"action">> := <<"service_unavailable">>
+                },
+                Reply
+            ),
+            ?assertEqual(1, meck:num_calls(msg_journal_writer, append_group_text, 4)),
+            ?assertEqual(0, meck:num_calls(elib_async, async, 1)),
+            ?assertEqual(0, meck:num_calls(imboy_journal, get_event, 2)),
+            assert_no_commit_ack(),
+            assert_no_legacy_send()
         end
     ).
 
 c2g_staging_failure_returns_retryable_error_test_() ->
     ?WITH_MECKS(
-        [
-            {group_member_logic, [
-                {'send_precheck', 2, fun(100, 1001) -> member end}
-            ]},
-            {group_ds, [
-                {'e2ee_mode', 1, fun(100) -> {ok, 0} end},
-                {'is_member', 2, fun(1001, 100) -> true end}
-            ]},
-            {elib_dt, [
-                {'now', 0, fun() -> <<"2026-02-24T10:00:00Z">> end},
-                {'millisecond', 0, fun() -> 1708768800000 end},
-                {'to_rfc3339', 1, fun(1708768700000) -> <<"2026-02-24T09:58:20Z">> end}
-            ]},
-            {msg_store_ds, [
-                {'stage', 13, fun(_, _, _, _, _, _, 1001, 100, _, _, _, 1, _) ->
-                    {error, unavailable}
-                end}
-            ]}
-        ],
+        wal_send_mecks(#{append => {error, outcome_unknown}}),
         fun() ->
             MsgId = <<"msg_c2g_stage_unavailable_001">>,
             Data = #{
                 <<"to">> => <<"100">>,
-                <<"payload">> => #{<<"content">> => <<"hello">>, <<"mentions">> => []},
+                <<"payload">> => #{<<"content">> => <<"hello">>},
                 <<"created_at">> => 1708768700000,
                 <<"msg_type">> => <<"text">>,
                 <<"action">> => <<>>,
                 <<"e2ee">> => null
             },
 
-            ok = msg_c2g_logic:c2g(MsgId, 1001, Data),
-            receive
-                {reply, Reply} ->
-                    ?assertEqual(<<"C2G_ERROR">>, maps:get(<<"type">>, Reply)),
-                    ?assertEqual(503, maps:get(<<"code">>, Reply))
-            after 1000 ->
-                ?assert(false)
-            end
+            %% Uncertain Journal outcome fails closed: synchronous
+            %% service_unavailable with no commit ack or downstream delivery.
+            {reply, Reply} = msg_c2g_logic:c2g(MsgId, 1001, Data),
+            ?assertMatch(
+                #{
+                    <<"id">> := MsgId,
+                    <<"type">> := <<"S2C">>,
+                    <<"action">> := <<"service_unavailable">>
+                },
+                Reply
+            ),
+            ?assertEqual(1, meck:num_calls(msg_journal_writer, append_group_text, 4)),
+            ?assertEqual(0, meck:num_calls(elib_async, async, 1)),
+            ?assertEqual(0, meck:num_calls(imboy_journal, get_event, 2)),
+            assert_no_commit_ack(),
+            assert_no_legacy_send()
         end
     ).
 
 c2g_session_conflict_reply_identifies_group_for_rotation_test_() ->
     ?WITH_MECKS(
-        [
-            {group_member_logic, [
-                {'send_precheck', 2, fun(100, 1001) -> member end}
-            ]},
-            {group_ds, [
-                {'e2ee_mode', 1, fun(100) -> {ok, 0} end},
-                {'is_member', 2, fun(1001, 100) -> true end}
-            ]},
-            {elib_dt, [
-                {'now', 0, fun() -> <<"2026-02-24T10:00:00Z">> end},
-                {'millisecond', 0, fun() -> 1708768800000 end},
-                {'to_rfc3339', 1, fun(1708768700000) -> <<"2026-02-24T09:58:20Z">> end}
-            ]},
-            {imboy_policy, [
-                {'validate_message_write', 5, fun(_, _, _, _, _) -> ok end}
-            ]},
-            {msg_store_ds, [
-                {'stage', 13, fun(_, _, _, _, _, _, 1001, 100, _, _, _, 1, _) ->
-                    {error, e2ee_session_conflict}
-                end}
-            ]}
-        ],
+        wal_send_mecks(#{}),
         fun() ->
             MsgId = <<"msg_c2g_session_conflict_001">>,
             Data = #{
                 <<"to">> => <<"100">>,
-                <<"payload">> => <<"ciphertext">>,
+                <<"payload">> => #{<<"content">> => <<"ciphertext">>},
                 <<"created_at">> => 1708768700000,
                 <<"msg_type">> => <<"text">>,
                 <<"action">> => <<>>,
                 <<"e2ee">> => #{<<"meta_version">> => 3}
             },
 
-            ok = msg_c2g_logic:c2g(MsgId, 1001, Data),
-            receive
-                {reply, Reply} ->
-                    ?assertEqual(<<"policy_violation">>, maps:get(<<"action">>, Reply)),
-                    Payload = maps:get(<<"payload">>, Reply),
-                    ?assertEqual(<<"e2ee_session_conflict">>, maps:get(<<"reason">>, Payload)),
-                    ?assertEqual(100, maps:get(<<"gid">>, Payload))
-            after 1000 ->
-                ?assert(false)
-            end
+            %% E-P0-2: E2EE envelopes are not admitted by WAL plaintext
+            %% (plain_text requires e2ee=null); fail closed before append without
+            %% the legacy gid-bearing rotation reply.
+            {reply, Reply} = msg_c2g_logic:c2g(MsgId, 1001, Data),
+            ReplyPayload = maps:get(<<"payload">>, Reply),
+            ?assertMatch(
+                #{
+                    <<"id">> := MsgId,
+                    <<"type">> := <<"S2C">>,
+                    <<"action">> := <<"service_unavailable">>,
+                    <<"payload">> := ReplyPayload
+                },
+                Reply
+            ),
+            ?assertEqual(#{}, ReplyPayload),
+            ?assertNot(maps:is_key(<<"gid">>, ReplyPayload)),
+            ?assertEqual(0, meck:num_calls(msg_journal_writer, append_group_text, 4)),
+            ?assertEqual(0, meck:num_calls(msg_journal_ws_session, group_text_proof, 1)),
+            ?assertEqual(0, meck:num_calls(elib_async, async, 1)),
+            assert_no_commit_ack(),
+            assert_no_legacy_send()
         end
     ).
 
 c2g_reply_to_missing_message_emits_msg_not_found_reply_test_() ->
     ?WITH_MECKS(
-        [
-            {group_member_logic, [
-                {'send_precheck', 2, fun(100, 1001) -> member end}
-            ]},
-            {group_ds, [
-                %% B4 群级 fail-closed 门默认关（{ok,0}），门行为专测见 group_e2ee_logic_tests
-                {'e2ee_mode', 1, fun(_) -> {ok, 0} end},
-                {'is_member', 2, fun(1001, 100) -> true end},
-                {'member_uids', 1, fun(100) -> [1001, 1002] end},
-                %% 投递路径已改用 fail-closed 版本，返回 {ok, _}
-                {'member_uids_strict', 1, fun(100) -> {ok, [1001, 1002]} end}
-            ]},
-            {elib_dt, [
-                {'now', 0, fun() -> <<"2026-02-24T10:00:00Z">> end},
-                {'rfc3339_to', 2, fun(<<"2026-02-24T10:00:00Z">>, millisecond) -> 1708768800000 end},
-                {'to_rfc3339', 1, fun(1708768700000) -> <<"2026-02-24T09:58:20Z">> end}
-            ]},
-            {msg_c2g_repo, [
-                {'find_msg_by_id', 1, fun(<<"missing_group_reply_msg">>) -> {error, not_found} end}
-            ]},
-            {message_ds, [
-                {'assemble_s2c', 3, fun(MsgId, <<"msg_not_found">>, <<"100">>) ->
-                    #{<<"id">> => MsgId, <<"type">> => <<"MSG_NOT_FOUND">>}
-                end}
-            ]},
-            {msg_store_ds, [
-                {'stage', 13, fun(_, _, _, _, _, _, FromId, 100, _, _, _, 1, _) ->
-                    {ok, new, 8, [FromId, 1002, 1003]}
-                end}
-            ]}
-        ],
+        wal_send_mecks(#{}) ++
+            [
+                {msg_c2g_repo, [
+                    {'find_msg_by_id', 1, fun(_) -> erlang:error(legacy_reply_lookup) end}
+                ]},
+                {msg_c2g_ds, [
+                    {'find_msg_by_id', 1, fun(_) -> erlang:error(legacy_reply_lookup) end}
+                ]}
+            ],
         fun() ->
             MsgId = <<"msg_c2g_reply_missing_001">>,
             Data = #{
                 <<"to">> => <<"100">>,
-                <<"payload">> => #{<<"content">> => <<"reply">>, <<"mentions">> => []},
+                <<"payload">> => #{<<"content">> => <<"reply">>},
                 <<"created_at">> => 1708768700000,
+                <<"msg_type">> => <<"text">>,
+                <<"action">> => <<>>,
+                <<"e2ee">> => null,
                 <<"reply_to">> => #{
                     <<"msg_id">> => <<"missing_group_reply_msg">>,
-                    <<"from_id">> => <<"1001">>
+                    <<"from_id">> => 1001
                 }
             },
 
+            %% Journal admits reply_to without a PG lookup; a missing target is
+            %% not resolved at accept time (read/projection side owns pairing).
             ok = msg_c2g_logic:c2g(MsgId, 1001, Data),
-
-            Reply =
-                receive
-                    {reply, Msg} -> Msg
-                after 1000 ->
-                    timeout
-                end,
-
-            ?assertNotEqual(timeout, Reply),
-            ?assertEqual(<<"MSG_NOT_FOUND">>, maps:get(<<"type">>, Reply)),
-            ?assertEqual(0, meck:num_calls(msg_store_ds, stage, 13))
+            Ack = receive_commit_ack(),
+            ?assertMatch(
+                #{
+                    <<"id">> := MsgId,
+                    <<"type">> := <<"C2G_SERVER_ACK">>,
+                    <<"conv_seq">> := 41
+                },
+                Ack
+            ),
+            Body = meck:capture(first, msg_journal_writer, append_group_text, 4, 1),
+            ?assertEqual(
+                #{msg_id => <<"missing_group_reply_msg">>, from_id => 1001},
+                maps:get(reply_to, Body)
+            ),
+            ?assertEqual(0, meck:num_calls(msg_c2g_repo, find_msg_by_id, 1)),
+            ?assertEqual(0, meck:num_calls(msg_c2g_ds, find_msg_by_id, 1)),
+            ?assertEqual(1, meck:num_calls(msg_journal_writer, append_group_text, 4)),
+            ?assertEqual(1, meck:num_calls(elib_async, async, 1)),
+            assert_no_reply_message(),
+            assert_no_legacy_send()
         end
     ).
 
@@ -1264,91 +1194,43 @@ c2g_edit_rejected_when_window_expired_test_() ->
 
 c2g_plaintext_blocked_when_encryption_required_test_() ->
     ?WITH_MECKS(
-        [
-            {group_member_logic, [
-                {'send_precheck', 2, fun(100, 1001) -> member end}
-            ]},
-            {group_ds, [
-                %% B4 群级 fail-closed 门默认关（{ok,0}），门行为专测见 group_e2ee_logic_tests
-                {'e2ee_mode', 1, fun(_) -> {ok, 0} end},
-                {'is_member', 2, fun(1001, 100) -> true end},
-                {'member_uids', 1, fun(100) -> [1001, 1002, 1003] end},
-                %% 投递路径已改用 fail-closed 版本，返回 {ok, _}
-                {'member_uids_strict', 1, fun(100) -> {ok, [1001, 1002, 1003]} end}
-            ]},
-            {imboy_policy, [
-                {'validate_message_write', 5, fun(_, _, _, _, _) ->
-                    {error, <<"encrypted_message_required">>}
-                end}
-            ]},
-            {msg_store_ds, [
-                {'stage', 13, fun(_, _, _, _, _, _, FromId, _, _, _, _, 1, _) ->
-                    {ok, new, 11, [FromId]}
-                end},
-                {'enqueue', 3, fun(_, _, _) -> ok end}
-            ]}
-        ],
+        wal_send_mecks(#{proof => {error, plaintext_forbidden}}),
         fun() ->
             MsgId = <<"msg_c2g_plaintext_blocked_001">>,
             Data = #{
                 <<"to">> => <<"100">>,
-                <<"payload">> => #{<<"content">> => <<"hello group">>, <<"mentions">> => []},
+                <<"payload">> => #{<<"content">> => <<"hello group">>},
                 <<"created_at">> => 1708768700000,
                 <<"msg_type">> => <<"text">>,
                 <<"action">> => <<>>,
                 <<"e2ee">> => null
             },
 
+            %% Real ordinary_group_text lease/policy coverage lives in
+            %% msg_journal_auth_lease_tests; proof denial maps to the documented
+            %% policy_violation contract.
             {reply, Reply} = msg_c2g_logic:c2g(MsgId, 1001, Data),
-            ?assertEqual(<<"S2C">>, maps:get(<<"type">>, Reply)),
-            ?assertEqual(<<"policy_violation">>, maps:get(<<"action">>, Reply)),
-            ?assertEqual(
-                <<"encrypted_message_required">>,
-                maps:get(<<"reason">>, maps:get(<<"payload">>, Reply))
+            ?assertMatch(
+                #{
+                    <<"id">> := MsgId,
+                    <<"type">> := <<"S2C">>,
+                    <<"action">> := <<"policy_violation">>,
+                    <<"payload">> := #{<<"reason">> := <<"encrypted_message_required">>}
+                },
+                Reply
             ),
-            ?assertEqual(0, meck:num_calls(msg_store_ds, stage, 13)),
-            ?assertEqual(0, meck:num_calls(msg_store_ds, enqueue, 3))
+            ?assert(is_integer(maps:get(<<"server_ts">>, Reply))),
+            ?assertEqual(1, meck:num_calls(msg_journal_ws_session, group_text_proof, 1)),
+            ?assertEqual(0, meck:num_calls(msg_journal_writer, append_group_text, 4)),
+            ?assertEqual(0, meck:num_calls(elib_async, async, 1)),
+            assert_no_commit_ack(),
+            assert_no_legacy_send()
         end
     ).
 
 c2g_e2ee_message_allowed_when_encryption_required_test_() ->
     ?WITH_MECKS(
-        [
-            {group_member_logic, [
-                {'send_precheck', 2, fun(100, 1001) -> member end}
-            ]},
-            {group_ds, [
-                %% B4 群级 fail-closed 门默认关（{ok,0}），门行为专测见 group_e2ee_logic_tests
-                {'e2ee_mode', 1, fun(_) -> {ok, 0} end},
-                {'is_member', 2, fun(1001, 100) -> true end},
-                {'member_uids', 1, fun(100) -> [1001, 1002, 1003] end},
-                %% 投递路径已改用 fail-closed 版本，返回 {ok, _}
-                {'member_uids_strict', 1, fun(100) -> {ok, [1001, 1002, 1003]} end}
-            ]},
-            {elib_dt, [
-                {'now', 0, fun() -> <<"2026-02-24T10:00:00Z">> end},
-                {'rfc3339_to', 2, fun(<<"2026-02-24T10:00:00Z">>, millisecond) -> 1708768800000 end},
-                {'to_rfc3339', 1, fun(1708768700000) -> <<"2026-02-24T09:58:20Z">> end}
-            ]},
-            {imboy_policy, [
-                {'validate_message_write', 5, fun(_, _, _, _, _) -> ok end}
-            ]},
-            {msg_store_ds, [
-                {'stage', 13, fun(_, _, _, _, _, _, FromId, 100, _, _, _, 1, _) ->
-                    {ok, new, 12, [FromId]}
-                end},
-                {'enqueue', 3, fun(_, _, _) -> ok end}
-            ]},
-            {elib_retry_config, [
-                {'intervals', 1, fun(<<"c2g">>) -> [0, 200] end}
-            ]},
-            {message_ds, [
-                {'send_next', 4, fun(_, _, _, _) -> ok end}
-            ]},
-            {mention_logic, [
-                {'create_mentions', 4, fun(_, _, _, _) -> ok end}
-            ]}
-        ],
+        wal_send_mecks(#{}),
         fun() ->
             MsgId = <<"msg_c2g_e2ee_allowed_001">>,
             Data = #{
@@ -1360,9 +1242,22 @@ c2g_e2ee_message_allowed_when_encryption_required_test_() ->
                 <<"e2ee">> => #{<<"e2ee">> => true}
             },
 
-            ok = msg_c2g_logic:c2g(MsgId, 1001, Data),
-            ?assertEqual(1, meck:num_calls(msg_store_ds, stage, 13)),
-            ?assertEqual(1, meck:num_calls(msg_store_ds, enqueue, 3))
+            %% E-P0-2: E2EE content is not admitted by WAL plaintext; fail
+            %% closed before proof/append until E2EE WAL support exists.
+            {reply, Reply} = msg_c2g_logic:c2g(MsgId, 1001, Data),
+            ?assertMatch(
+                #{
+                    <<"id">> := MsgId,
+                    <<"type">> := <<"S2C">>,
+                    <<"action">> := <<"service_unavailable">>
+                },
+                Reply
+            ),
+            ?assertEqual(0, meck:num_calls(msg_journal_ws_session, group_text_proof, 1)),
+            ?assertEqual(0, meck:num_calls(msg_journal_writer, append_group_text, 4)),
+            ?assertEqual(0, meck:num_calls(elib_async, async, 1)),
+            assert_no_commit_ack(),
+            assert_no_legacy_send()
         end
     ).
 
@@ -1563,60 +1458,19 @@ c2g_edit_e2ee_payload_is_opaque_and_relayed_test_() ->
         end
     ).
 
-%% P0-B B4 零信任守护线：e2ee_room_key 群密钥分发消息
-%% ① 具名 action 不触群级门（零查库）②密钥密文 payload 存储/入队/投递逐字节透传
+%% E-P0-1 (Issue #238): e2ee_room_key is not admitted by the WAL plaintext
+%% contract; fail closed with no legacy e2ee_mode gate/opaque relay path.
 c2g_e2ee_room_key_relayed_opaque_and_skips_gate_test_() ->
     ?WITH_MECKS(
-        [
-            {group_member_logic, [
-                {'send_precheck', 2, fun(100, 1001) -> member end}
-            ]},
-            {group_ds, [
-                {'e2ee_mode', 1, fun(_) -> {ok, 1} end},
-                {'is_member', 2, fun(1001, 100) -> true end},
-                {'member_uids', 1, fun(100) -> [1001, 1002, 1003] end},
-                %% 投递路径已改用 fail-closed 版本，返回 {ok, _}
-                {'member_uids_strict', 1, fun(100) -> {ok, [1001, 1002, 1003]} end}
-            ]},
-            {elib_dt, [
-                {'now', 0, fun() -> <<"2026-02-24T10:00:00Z">> end},
-                {'rfc3339_to', 2, fun(<<"2026-02-24T10:00:00Z">>, millisecond) -> 1708768800000 end},
-                {'to_rfc3339', 1, fun(1708768700000) -> <<"2026-02-24T09:58:20Z">> end}
-            ]},
-            {msg_store_ds, [
-                {'stage', 13, fun(_, _, _, _, _, _, FromId, 100, _, _, _, 1, _) ->
-                    {ok, new, 14, [FromId, 1002, 1003]}
-                end},
-                {'enqueue', 3, fun(_, _, _) -> ok end}
-            ]},
-            {elib_retry_config, [
-                {'intervals', 1, fun(<<"c2g">>) -> [0, 200] end}
-            ]},
-            {message_ds, [
-                {'send_group_next', 4, fun([1002, 1003], _, _, [0, 200]) -> ok end}
-            ]},
-            {mention_logic, [
-                {'create_mentions', 4, fun(_, _, _, _) -> ok end}
-            ]},
-            {push_notification_logic, [
-                {'maybe_push_for_c2g', 4, fun(_, _, _, _) -> ok end}
-            ]}
-        ],
+        wal_send_mecks(#{}),
         fun() ->
             MsgId = <<"msg_c2g_room_key_001">>,
-            %% 不透明密钥材料：RSA-OAEP 包裹的 Megolm session key（服务端不可解读）
             OpaqueKeys = [
                 #{
                     <<"uid">> => 1002,
                     <<"did">> => <<"did_b1">>,
                     <<"kid">> => <<"kid_b1">>,
                     <<"ek">> => base64:encode(<<"opaque-wrapped-megolm-key-bytes-1">>)
-                },
-                #{
-                    <<"uid">> => 1003,
-                    <<"did">> => <<"did_c1">>,
-                    <<"kid">> => <<"kid_c1">>,
-                    <<"ek">> => base64:encode(<<"opaque-wrapped-megolm-key-bytes-2">>)
                 }
             ],
             Payload = #{
@@ -1635,43 +1489,21 @@ c2g_e2ee_room_key_relayed_opaque_and_skips_gate_test_() ->
                 <<"e2ee">> => null
             },
 
-            ok = msg_c2g_logic:c2g(MsgId, 1001, Data),
-
-            Reply =
-                receive
-                    {reply, Msg} -> Msg
-                after 1000 ->
-                    timeout
-                end,
-            ?assertNotEqual(timeout, Reply),
-            ?assertEqual(<<"C2G_SERVER_ACK">>, maps:get(<<"type">>, Reply)),
-
-            %% ① 具名 action 短路 content_bearing 判定：群级门零查库，
-            %%    即便 e2ee_mode=1（本 mock 特意返回 {ok,1}）也不拦密钥分发
-            ?assertEqual(0, meck:num_calls(group_ds, e2ee_mode, 1)),
-
-            %% ② staging 保持客户端信封；入队/实时投递只增加事务提交后返回的
-            %%    服务端权威 conv_seq，密钥 payload 不变。
-            StagedMsg = meck:capture(
-                first,
-                msg_store_ds,
-                stage,
-                ['_', '_', '_', '_', '_', '_', '_', '_', '_', '_', '_', '_', '_'],
-                6
+            {reply, Reply} = msg_c2g_logic:c2g(MsgId, 1001, Data),
+            ?assertMatch(
+                #{
+                    <<"id">> := MsgId,
+                    <<"type">> := <<"S2C">>,
+                    <<"action">> := <<"service_unavailable">>
+                },
+                Reply
             ),
-            EnqueuedMap = meck:capture(first, msg_store_ds, enqueue, ['_', '_', '_'], 3),
-            SentMsg = meck:capture(first, message_ds, send_group_next, ['_', '_', '_', '_'], 3),
-            ?assertEqual(SentMsg, maps:get(payload, EnqueuedMap)),
-
-            %% ③ 密钥材料逐字段透传：解码后 payload 与入参完全一致
-            Staged = jsone:decode(StagedMsg),
-            Delivered = jsone:decode(SentMsg),
-            ?assertNot(maps:is_key(<<"conv_seq">>, Staged)),
-            ?assertEqual(14, maps:get(<<"conv_seq">>, Delivered)),
-            ?assertEqual(Payload, maps:get(<<"payload">>, Delivered)),
-            ?assertEqual(<<"e2ee_room_key">>, maps:get(<<"action">>, Delivered)),
-            ?assertEqual(<<"e2ee_room_key">>, maps:get(<<"msg_type">>, Delivered)),
-            ?assertNot(maps:is_key(<<"e2ee">>, Delivered))
+            ?assertEqual(0, meck:num_calls(group_ds, e2ee_mode, 1)),
+            ?assertEqual(0, meck:num_calls(msg_journal_ws_session, group_text_proof, 1)),
+            ?assertEqual(0, meck:num_calls(msg_journal_writer, append_group_text, 4)),
+            ?assertEqual(0, meck:num_calls(elib_async, async, 1)),
+            assert_no_commit_ack(),
+            assert_no_legacy_send()
         end
     ).
 
@@ -1910,3 +1742,120 @@ assert_sender_echo(SenderUid, SenderDid, ExpectedBytes) ->
     ?assertEqual(ExpectedBytes, meck:capture(1, message_ds, send_next, 6, 3)),
     ?assertEqual([SenderDid], meck:capture(1, message_ds, send_next, 6, 5)),
     ?assertEqual(false, meck:capture(1, message_ds, send_next, 6, 6)).
+
+wal_mapping() ->
+    #{cutover_epoch => 7, journal_start_seq => 1, conv_start_seq => 41}.
+
+wal_send_mecks(Opts) ->
+    Proof = maps:get(proof, Opts, {ok, #{actor => 1001, device => <<"native-a">>}}),
+    Append = maps:get(append, Opts, {ok, new, 41, #{event_id => <<"evt-1">>}}),
+    Cutover = maps:get(cutover, Opts, {ok, {ok, wal_mapping()}, leader}),
+    Async = maps:get(async, Opts, fun(_) -> ok end),
+    GetEvent = maps:get(get_event, Opts, fun(_, _) -> {error, not_found} end),
+    Syn = maps:get(syn, Opts, fun(_) -> [] end),
+    [
+        {msg_rate_logic, [
+            {'check_and_record', 1, fun(_) -> ok end}
+        ]},
+        {imboy_journal, [
+            {'partition_cutover', 2, fun(_Partition, _Timeout) -> Cutover end},
+            {'get_event', 2, GetEvent}
+        ]},
+        {msg_journal_ws_session, [
+            {'group_text_proof', 1, fun(_Auth) -> Proof end}
+        ]},
+        {msg_journal_writer, [
+            {'append_group_text', 4, fun(_Body, _Mapping, _Proof, _Timeout) -> Append end}
+        ]},
+        {imboy_syn, [
+            {'list_by_uid', 1, Syn}
+        ]},
+        {elib_async, [
+            {'async', 1, Async}
+        ]}
+    ] ++
+        legacy_send_mecks().
+
+legacy_send_mecks() ->
+    [
+        {group_member_logic, [
+            {'send_precheck', 2, fun(_, _) -> erlang:error(legacy_send_precheck) end}
+        ]},
+        {group_ds, [
+            {'e2ee_mode', 1, fun(_) -> erlang:error(legacy_e2ee_mode) end},
+            {'is_member', 2, fun(_, _) -> erlang:error(legacy_is_member) end},
+            {'member_uids', 1, fun(_) -> erlang:error(legacy_member_uids) end},
+            {'member_uids_strict', 1, fun(_) -> erlang:error(legacy_member_uids_strict) end}
+        ]},
+        {group_member_ds, [
+            {'check_admin', 2, fun(_, _) -> erlang:error(legacy_check_admin) end},
+            {'get_member_info', 3, fun(_, _, _) -> erlang:error(legacy_get_member_info) end}
+        ]},
+        {msg_store_ds, [
+            {'stage', 13, fun(_, _, _, _, _, _, _, _, _, _, _, _, _) ->
+                erlang:error(legacy_stage)
+            end},
+            {'enqueue', 3, fun(_, _, _) -> erlang:error(legacy_enqueue) end}
+        ]},
+        {mention_logic, [
+            {'create_mentions', 4, fun(_, _, _, _) -> erlang:error(legacy_create_mentions) end}
+        ]},
+        {ai_agent_group_reply, [
+            {'maybe_dispatch', 4, fun(_, _, _, _) -> erlang:error(legacy_agent_dispatch) end}
+        ]},
+        {bot_webhook_logic, [
+            {'dispatch_group_mention', 5, fun(_, _, _, _, _) ->
+                erlang:error(legacy_bot_dispatch)
+            end}
+        ]},
+        {push_notification_logic, [
+            {'maybe_push_for_c2g', 4, fun(_, _, _, _) -> erlang:error(legacy_push) end}
+        ]},
+        {message_ds, [
+            {'send_group_next', 4, fun(_, _, _, _) ->
+                erlang:error(legacy_send_group_next)
+            end},
+            {'send_next', 6, fun(_, _, _, _, _, _) -> erlang:error(legacy_send_next) end},
+            {'send_next', 4, fun(_, _, _, _) -> erlang:error(legacy_send_next) end}
+        ]}
+    ].
+
+assert_no_legacy_send() ->
+    ?assertEqual(0, meck:num_calls(group_member_logic, send_precheck, 2)),
+    ?assertEqual(0, meck:num_calls(group_member_ds, get_member_info, 3)),
+    ?assertEqual(0, meck:num_calls(group_member_ds, check_admin, 2)),
+    ?assertEqual(0, meck:num_calls(group_ds, is_member, 2)),
+    ?assertEqual(0, meck:num_calls(group_ds, e2ee_mode, 1)),
+    ?assertEqual(0, meck:num_calls(group_ds, member_uids, 1)),
+    ?assertEqual(0, meck:num_calls(group_ds, member_uids_strict, 1)),
+    ?assertEqual(0, meck:num_calls(msg_store_ds, stage, 13)),
+    ?assertEqual(0, meck:num_calls(msg_store_ds, enqueue, 3)),
+    ?assertEqual(0, meck:num_calls(mention_logic, create_mentions, 4)),
+    ?assertEqual(0, meck:num_calls(ai_agent_group_reply, maybe_dispatch, 4)),
+    ?assertEqual(0, meck:num_calls(bot_webhook_logic, dispatch_group_mention, 5)),
+    ?assertEqual(0, meck:num_calls(push_notification_logic, maybe_push_for_c2g, 4)),
+    ?assertEqual(0, meck:num_calls(message_ds, send_group_next, 4)),
+    ?assertEqual(0, meck:num_calls(message_ds, send_next, 6)),
+    ?assertEqual(0, meck:num_calls(message_ds, send_next, 4)),
+    ok.
+
+receive_commit_ack() ->
+    receive
+        {journal_commit_ack, Ack} -> Ack
+    after 1000 ->
+        erlang:error(missing_commit_ack)
+    end.
+
+assert_no_commit_ack() ->
+    receive
+        {journal_commit_ack, Ack} -> erlang:error({unexpected_commit_ack, Ack})
+    after 0 ->
+        ok
+    end.
+
+assert_no_reply_message() ->
+    receive
+        {reply, Reply} -> erlang:error({unexpected_reply, Reply})
+    after 0 ->
+        ok
+    end.

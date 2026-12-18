@@ -38,119 +38,6 @@ required_config_meck() ->
         end}
     ]}.
 
-%% C2C 走通投递管道所需的周边桩（不含 imboy_policy，不含 lager）
-c2c_pipeline_mecks() ->
-    [
-        {friend_ds, [
-            {'check_relationship_result', 2, fun(456, 123) -> {true, false} end}
-        ]},
-        {ai_agent_ds, [
-            {'is_agent', 1, fun(_) -> false end}
-        ]},
-        {bot_ds, [
-            {'is_bot', 1, fun(_) -> false end}
-        ]},
-        {elib_dt, [
-            {'now', 0, fun() -> <<"2026-09-07T10:00:00Z">> end},
-            {'rfc3339_to', 2, fun
-                (<<"2026-09-07T10:00:00Z">>, millisecond) ->
-                    1708768800000;
-                (<<"2026-09-07T10:00:00Z">>, microsecond) ->
-                    1708768800000000;
-                (<<"2026-09-07T09:58:20Z">>, microsecond) ->
-                    1708768700000000
-            end},
-            {'to_rfc3339', 1, fun(1708768700000) -> <<"2026-09-07T09:58:20Z">> end},
-            {'millisecond', 0, fun() -> 1708768800000 end}
-        ]},
-        {msg_store_ds, [
-            {'stage_with_sequence', 13, fun(_, _, _, _, _, _, _, _, _, _, _, _, _) ->
-                {ok, new, 1}
-            end},
-            {'stage', 11, fun(_, _, _, _, _, _, _, _, _, _, _) -> {ok, new} end},
-            {'enqueue', 3, fun(_, _, _) -> ok end}
-        ]},
-        {elib_async, [
-            {'async_retry', 3, fun(Fun, 3, 1000) ->
-                Fun(),
-                ok
-            end},
-            {'async', 1, fun(Fun) ->
-                Fun(),
-                self()
-            end}
-        ]},
-        {push_notification_logic, [
-            {'maybe_push_for_c2c', 4, fun(_, _, _, _) -> ok end}
-        ]},
-        {message_ds, [
-            {'assemble_msg', 8, fun(_, _, _, _, MsgId, _, _, _) -> #{<<"id">> => MsgId} end}
-        ]},
-        {imboy_message_helper, [
-            {'encode_and_send', 4, fun(_, _, _, _) -> ok end}
-        ]},
-        {ai_agent_reply, [
-            {'maybe_dispatch', 3, fun(_, _, _) -> ok end}
-        ]},
-        {billing_meter, [
-            {'meter', 2, fun(_, _) -> ok end}
-        ]}
-    ].
-
-%% C2G 周边桩（不含 imboy_policy，不含 lager）
-c2g_pipeline_mecks() ->
-    [
-        {group_member_logic, [
-            {'send_precheck', 2, fun(100, 1001) -> member end}
-        ]},
-        {group_ds, [
-            %% 群级 fail-closed 门默认关；部署级 required 门由真实 imboy_policy 承担
-            {'e2ee_mode', 1, fun(_) -> {ok, 0} end},
-            {'is_member', 2, fun(1001, 100) -> true end},
-            {'member_uids', 1, fun(100) -> [1001, 1002, 1003] end},
-            {'member_uids_strict', 1, fun(100) -> {ok, [1001, 1002, 1003]} end}
-        ]},
-        {elib_dt, [
-            {'now', 0, fun() -> <<"2026-09-07T10:00:00Z">> end},
-            {'rfc3339_to', 2, fun
-                (<<"2026-09-07T10:00:00Z">>, millisecond) ->
-                    1708768800000;
-                (<<"2026-09-07T10:00:00Z">>, microsecond) ->
-                    1708768800000000;
-                (<<"2026-09-07T09:58:20Z">>, microsecond) ->
-                    1708768700000000
-            end},
-            {'to_rfc3339', 1, fun(1708768700000) -> <<"2026-09-07T09:58:20Z">> end},
-            {'millisecond', 0, fun() -> 1708768800000 end}
-        ]},
-        {msg_store_ds, [
-            {'stage', 11, fun(_, _, _, _, _, _, _, _, _, _, _) -> {ok, new} end},
-            {'enqueue', 3, fun(_, _, _) -> ok end}
-        ]},
-        {elib_async, [
-            {'async_retry', 3, fun(Fun, 3, 1000) ->
-                Fun(),
-                ok
-            end},
-            {'async', 1, fun(Fun) ->
-                Fun(),
-                self()
-            end}
-        ]},
-        {push_notification_logic, [
-            {'maybe_push_for_c2g', 4, fun(_, _, _, _) -> ok end}
-        ]},
-        {message_ds, [
-            {'send_next', 4, fun(_, _, _, _) -> ok end}
-        ]},
-        {mention_logic, [
-            {'create_mentions', 4, fun(_, _, _, _) -> ok end}
-        ]},
-        {user_logic, [
-            {'is_online', 1, fun(_Uid) -> true end}
-        ]}
-    ].
-
 %% lager 捕获桩：所有级别日志收进 meck history，供全文哨兵扫描
 lager_meck() ->
     {lager, [
@@ -166,19 +53,73 @@ captured_log_text() ->
 %% 用例
 %% ===================================================================
 
-%% 验收·日志面（C2C）：required 部署下明文哨兵消息被真实 policy 门拒收，
+%% 验收·日志面（C2C）：required 部署下明文哨兵消息被真实 policy 判定拒收，
 %% 全程日志无哨兵、无落库、无投递，S2C 错误回执不回显内容。
+%% WAL-only 受理链的拒绝点是租约/证明策略校验（plaintext_forbidden）；此处
+%% 固定该拒绝并保留 imboy_policy 真值断言与日志扫描，生产租约路径由
+%% msg_journal_auth_lease_tests 覆盖。
 c2c_required_plaintext_never_reaches_logs_test_() ->
     ?WITH_MECKS(
-        [required_config_meck(), lager_meck() | c2c_pipeline_mecks()],
+        [
+            required_config_meck(),
+            lager_meck(),
+            {msg_rate_logic, [{'check_and_record', 1, fun(_) -> ok end}]},
+            {imboy_journal, [
+                {'partition_cutover', 2, fun
+                    (<<"c2c:123:456">>, _) ->
+                        {ok,
+                            {ok, #{
+                                cutover_epoch => 7, journal_start_seq => 1, conv_start_seq => 91
+                            }},
+                            leader};
+                    (_, _) ->
+                        {error, unavailable}
+                end}
+            ]},
+            {msg_journal_c2c_lease_cache, [
+                {'get', 3, fun(_, _, _) -> {error, plaintext_forbidden} end}
+            ]},
+            {msg_journal_writer, [
+                {'append_context_with_lease', 4, fun(_, _, _, _) ->
+                    error(unexpected_append)
+                end}
+            ]},
+            {msg_journal_c2c_delivery, [
+                {'after_append', 3, fun(_, _, _) -> error(unexpected_delivery) end}
+            ]},
+            {billing_meter, [
+                {'meter', 2, fun(_, _) -> error(unexpected_billing) end}
+            ]},
+            {msg_store_ds, [
+                {'stage_with_sequence', 13, fun(_, _, _, _, _, _, _, _, _, _, _, _, _) ->
+                    {ok, new, 1}
+                end},
+                {'stage', 11, fun(_, _, _, _, _, _, _, _, _, _, _) -> {ok, new} end},
+                {'enqueue', 3, fun(_, _, _) -> ok end}
+            ]},
+            {imboy_message_helper, [
+                {'encode_and_send', 4, fun(_, _, _, _) -> ok end}
+            ]}
+        ],
         fun() ->
+            ?assertNot(
+                imboy_policy:lease_allows_plaintext(
+                    imboy_policy:lease_encryption_modes(standard, #{e2ee_mode => required})
+                )
+            ),
+            ?assert(
+                imboy_policy:lease_allows_plaintext(
+                    imboy_policy:lease_encryption_modes(standard, #{e2ee_mode => optional})
+                )
+            ),
             Data = #{
                 <<"to">> => <<"456">>,
                 <<"payload">> => #{<<"content">> => ?SENTINEL},
                 <<"created_at">> => 1708768700000,
                 <<"msg_type">> => <<"text">>,
                 <<"action">> => <<>>,
-                <<"e2ee">> => null
+                <<"e2ee">> => null,
+                <<"sender_did">> => <<"device-a">>
             },
             {reply, Reply} = msg_c2c_logic:c2c(
                 <<"msg_e01_c2c_plain_001">>, 123, Data
@@ -196,24 +137,61 @@ c2c_required_plaintext_never_reaches_logs_test_() ->
                     ?SENTINEL
                 ])
             ),
-            %% 零落库、零入队、零投递
+            %% 零落库、零入队、零投递、零追加
             ?assertEqual(0, meck:num_calls(msg_store_ds, stage_with_sequence, 13)),
             ?assertEqual(0, meck:num_calls(msg_store_ds, stage, 11)),
             ?assertEqual(0, meck:num_calls(msg_store_ds, enqueue, 3)),
             ?assertEqual(0, meck:num_calls(imboy_message_helper, encode_and_send, 4)),
+            ?assertEqual(0, meck:num_calls(msg_journal_writer, append_context_with_lease, 4)),
+            ?assertEqual(0, meck:num_calls(msg_journal_c2c_delivery, after_append, 3)),
+            ?assertEqual(0, meck:num_calls(billing_meter, meter, 2)),
             %% 验收核心：日志系统全程未见过明文哨兵
             ?assertEqual(nomatch, binary:match(captured_log_text(), [?SENTINEL]))
         end
     ).
 
-%% 验收·日志面（C2G）：同上，群聊路径。
+%% 验收·日志面（C2G）：同上，群聊路径（WAL proof 策略拒绝 plaintext_forbidden）。
 c2g_required_plaintext_never_reaches_logs_test_() ->
     ?WITH_MECKS(
-        [required_config_meck(), lager_meck() | c2g_pipeline_mecks()],
+        [
+            required_config_meck(),
+            lager_meck(),
+            {msg_rate_logic, [{'check_and_record', 1, fun(_) -> ok end}]},
+            {imboy_journal, [
+                {'partition_cutover', 2, fun
+                    (<<"c2g:100">>, _) ->
+                        {ok,
+                            {ok, #{
+                                cutover_epoch => 7, journal_start_seq => 1, conv_start_seq => 41
+                            }},
+                            leader};
+                    (_, _) ->
+                        {error, unavailable}
+                end}
+            ]},
+            {msg_journal_ws_session, [
+                {'group_text_proof', 1, fun(_) -> {error, plaintext_forbidden} end}
+            ]},
+            {msg_journal_writer, [
+                {'append_group_text', 4, fun(_, _, _, _) -> error(unexpected_append) end}
+            ]},
+            {group_member_logic, [
+                {'send_precheck', 2, fun(_, _) -> error(unexpected_precheck) end}
+            ]},
+            {msg_store_ds, [
+                {'stage', 11, fun(_, _, _, _, _, _, _, _, _, _, _) -> {ok, new} end},
+                {'enqueue', 3, fun(_, _, _) -> ok end}
+            ]}
+        ],
         fun() ->
+            ?assertNot(
+                imboy_policy:lease_allows_plaintext(
+                    imboy_policy:lease_encryption_modes(standard, #{e2ee_mode => required})
+                )
+            ),
             Data = #{
                 <<"to">> => <<"100">>,
-                <<"payload">> => #{<<"content">> => ?SENTINEL, <<"mentions">> => []},
+                <<"payload">> => #{<<"content">> => ?SENTINEL},
                 <<"created_at">> => 1708768700000,
                 <<"msg_type">> => <<"text">>,
                 <<"action">> => <<>>,
@@ -222,18 +200,61 @@ c2g_required_plaintext_never_reaches_logs_test_() ->
             {reply, Reply} = msg_c2g_logic:c2g(<<"msg_e01_c2g_plain_001">>, 1001, Data),
             ?assertEqual(<<"S2C">>, maps:get(<<"type">>, Reply)),
             ?assertEqual(<<"policy_violation">>, maps:get(<<"action">>, Reply)),
+            ?assertEqual(
+                <<"encrypted_message_required">>,
+                maps:get(<<"reason">>, maps:get(<<"payload">>, Reply))
+            ),
             ?assertEqual(0, meck:num_calls(msg_store_ds, stage, 11)),
             ?assertEqual(0, meck:num_calls(msg_store_ds, enqueue, 3)),
+            ?assertEqual(0, meck:num_calls(msg_journal_writer, append_group_text, 4)),
+            ?assertEqual(0, meck:num_calls(group_member_logic, send_precheck, 2)),
             ?assertEqual(nomatch, binary:match(captured_log_text(), [?SENTINEL]))
         end
     ).
 
-%% PFv3 Olm 信封形态（payload 恒空串 + e2ee.devices 逐设备密文）此前无真实
-%% 判定覆盖：required 部署下必须放行（否则全站 Olm 消息被误判明文拒收），
-%% 且走通后日志同样无明文哨兵。
-c2c_required_olm_envelope_accepted_and_log_clean_test_() ->
+%% PFv3 Olm 信封形态（payload 恒空串 + e2ee.devices 逐设备密文）在 WAL-only
+%% 当前合同下 fail-closed（E-P0-2 / Issue #238 E2EE-in-WAL 延后项）：不得
+%% 落库、不得投递、不得在日志出现明文哨兵。required 部署下加密信封的受理
+%% 属于已记录的产品缺口，恢复由 E2EE-in-WAL 立项推进，测试不伪造放行。
+c2c_required_olm_envelope_fails_closed_without_plaintext_leak_test_() ->
     ?WITH_MECKS(
-        [required_config_meck(), lager_meck() | c2c_pipeline_mecks()],
+        [
+            required_config_meck(),
+            lager_meck(),
+            {msg_rate_logic, [{'check_and_record', 1, fun(_) -> ok end}]},
+            {imboy_journal, [
+                {'partition_cutover', 2, fun(_, _) ->
+                    {ok,
+                        {ok, #{
+                            cutover_epoch => 7, journal_start_seq => 1, conv_start_seq => 91
+                        }},
+                        leader}
+                end}
+            ]},
+            {msg_journal_c2c_lease_cache, [
+                {'get', 3, fun(_, _, _) -> error(unexpected_lease) end}
+            ]},
+            {msg_journal_writer, [
+                {'append_context_with_lease', 4, fun(_, _, _, _) ->
+                    error(unexpected_append)
+                end}
+            ]},
+            {msg_journal_c2c_delivery, [
+                {'after_append', 3, fun(_, _, _) -> error(unexpected_delivery) end}
+            ]},
+            {billing_meter, [
+                {'meter', 2, fun(_, _) -> error(unexpected_billing) end}
+            ]},
+            {msg_store_ds, [
+                {'stage_with_sequence', 13, fun(_, _, _, _, _, _, _, _, _, _, _, _, _) ->
+                    {ok, new, 1}
+                end},
+                {'enqueue', 3, fun(_, _, _) -> ok end}
+            ]},
+            {imboy_message_helper, [
+                {'encode_and_send', 4, fun(_, _, _, _) -> ok end}
+            ]}
+        ],
         fun() ->
             Data = #{
                 <<"to">> => <<"456">>,
@@ -242,6 +263,7 @@ c2c_required_olm_envelope_accepted_and_log_clean_test_() ->
                 <<"created_at">> => 1708768700000,
                 <<"msg_type">> => <<"text">>,
                 <<"action">> => <<>>,
+                <<"sender_did">> => <<"device-a">>,
                 <<"e2ee">> => #{
                     <<"e2ee">> => true,
                     <<"e2ee_ver">> => 3,
@@ -250,9 +272,14 @@ c2c_required_olm_envelope_accepted_and_log_clean_test_() ->
                     }
                 }
             },
-            ok = msg_c2c_logic:c2c(<<"msg_e01_olm_001">>, 123, Data),
-            ?assertEqual(1, meck:num_calls(msg_store_ds, stage_with_sequence, 13)),
-            ?assertEqual(1, meck:num_calls(imboy_message_helper, encode_and_send, 4)),
+            {reply, Reply} = msg_c2c_logic:c2c(<<"msg_e01_olm_001">>, 123, Data),
+            ?assertEqual(<<"S2C">>, maps:get(<<"type">>, Reply)),
+            ?assertEqual(<<"service_unavailable">>, maps:get(<<"action">>, Reply)),
+            ?assertEqual(0, meck:num_calls(msg_store_ds, stage_with_sequence, 13)),
+            ?assertEqual(0, meck:num_calls(imboy_message_helper, encode_and_send, 4)),
+            ?assertEqual(0, meck:num_calls(msg_journal_writer, append_context_with_lease, 4)),
+            ?assertEqual(0, meck:num_calls(msg_journal_c2c_delivery, after_append, 3)),
+            ?assertEqual(0, meck:num_calls(billing_meter, meter, 2)),
             ?assertEqual(nomatch, binary:match(captured_log_text(), [?SENTINEL]))
         end
     ).

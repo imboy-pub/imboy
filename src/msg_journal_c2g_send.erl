@@ -21,31 +21,40 @@ route(Id, Uid, To, Group, Data) ->
 
 append(Id, Uid, To, Group, Data, Mapping, Epoch, Timeout) ->
     Auth = maps:get(journal_auth_context, Data, #{}),
-    case {plain_text(Group, Data), msg_journal_ws_session:group_text_proof(Auth)} of
-        {{ok, Text, Created, Extra}, {ok, #{actor := Uid, device := Device} = Proof}} ->
-            Body = maps:merge(
-                #{
-                    group_id => Group,
-                    from_id => Uid,
-                    sender_did => Device,
-                    msg_id => Id,
-                    text => Text,
-                    created_at => Created
-                },
-                Extra
-            ),
-            case msg_journal_writer:append_group_text(Body, Mapping, Proof, Timeout) of
-                {ok, Kind, Seq, #{event_id := EventId}} ->
-                    Ack = message_policy:build_server_ack(Id, elib_dt:millisecond()),
-                    self() !
-                        {journal_commit_ack, Ack#{
-                            <<"type">> => <<"C2G_SERVER_ACK">>, <<"conv_seq">> => Seq
-                        }},
-                    notify(Kind, Group, Epoch, EventId, Timeout);
+    case plain_text(Group, Data) of
+        {ok, Text, Created, Extra} ->
+            case msg_journal_ws_session:group_text_proof(Auth) of
+                {ok, #{actor := Uid, device := Device} = Proof} ->
+                    Body = maps:merge(
+                        #{
+                            group_id => Group,
+                            from_id => Uid,
+                            sender_did => Device,
+                            msg_id => Id,
+                            text => Text,
+                            created_at => Created
+                        },
+                        Extra
+                    ),
+                    case msg_journal_writer:append_group_text(Body, Mapping, Proof, Timeout) of
+                        {ok, Kind, Seq, #{event_id := EventId}} ->
+                            Ack = message_policy:build_server_ack(Id, elib_dt:millisecond()),
+                            self() !
+                                {journal_commit_ack, Ack#{
+                                    <<"type">> => <<"C2G_SERVER_ACK">>, <<"conv_seq">> => Seq
+                                }},
+                            notify(Kind, Group, Epoch, EventId, Timeout);
+                        {error, _} ->
+                            unavailable(Id, To)
+                    end;
+                {error, plaintext_forbidden} ->
+                    msg_journal_send_reply:policy_violation(
+                        Id, <<"encrypted_message_required">>
+                    );
                 {error, _} ->
                     unavailable(Id, To)
             end;
-        _ ->
+        unsupported ->
             unavailable(Id, To)
     end.
 

@@ -19,8 +19,7 @@
 -export([extract_reply_info/1]).
 %% 透明 AI 豁免明文门（导出供 EUnit 直测）
 -export([validate_agent_peer_c2c_write/5]).
-%% BE-04:LOCAL:03 服务端可信时间窗规则的唯一判定点；导出供真库测试
-%% 直接约束边界语义（== 窗口在窗内，> 窗口过期）与低可信回退行为。
+%% BE-04:LOCAL:03 服务端可信时间窗唯一判定点；== 窗内，> 过期；含低可信回退。
 -export([trusted_window_decision/2]).
 -export([journal_cutover_route/2]).
 -export([journal_text_context/4]).
@@ -52,8 +51,7 @@ c2c(MsgId, CurrentUid, Data) ->
     To = maps:get(<<"to">>, Data),
     ToId = ec_cnv:to_integer(To),
 
-    %% 消息级限流（金钱 DoS/刷屏兜底）：超限自动禁言 → 拒发该条，不崩连接。
-    %% is_muted/auto-mute/管理员 unmute 语义均由 check_and_record 内聚承载。
+    %% 消息级限流（金钱 DoS/刷屏兜底）：超限自动禁言 → 拒发该条；语义由 check_and_record 内聚承载。
     case msg_rate_logic:check_and_record(CurrentUid) of
         {error, muted} ->
             {reply, message_ds:assemble_s2c(MsgId, <<"rate_limited">>, To)};
@@ -202,8 +200,8 @@ send_personal_with_new_cutover(MsgId, Uid, To, Peer, Data) ->
                         {error, _} ->
                             journal_c2c_unavailable(MsgId, To)
                     end;
-                {error, _} ->
-                    journal_c2c_unavailable(MsgId, To)
+                {error, Reason} ->
+                    msg_journal_send_reply:lease_unavailable(MsgId, To, Reason)
             end;
         _ ->
             journal_c2c_unavailable(MsgId, To)
@@ -304,8 +302,7 @@ journal_owned_c2c_send(MsgId, CurrentUid, To, ToId, Data, Mapping) ->
                             journal_c2c_unavailable(MsgId, To)
                     end;
                 {error, Reason} ->
-                    logger:warning("Journal C2C lease unavailable: ~p", [Reason]),
-                    journal_c2c_unavailable(MsgId, To)
+                    msg_journal_send_reply:lease_unavailable(MsgId, To, Reason)
             end;
         {error, Reason} ->
             logger:warning("Journal C2C message class rejected: ~p", [Reason]),
