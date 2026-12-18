@@ -137,7 +137,10 @@ test_c2g_send_performance() ->
     ),
 
     {Times, MsgIds} = lists:unzip(Measurements),
-    lists:foreach(fun(Id) -> wait_for_group_msg(Id, 100) end, MsgIds),
+    %% msg_store_worker 为异步批量投影（批事务 deadline 5s，见
+    %% msg_journal_projector:timeout_ms）；联合全量下批尾消息可能超过
+    %% 1s 才落库，等待窗须覆盖一个完整批周期（6s），未落库仍 fail-closed。
+    lists:foreach(fun(Id) -> wait_for_group_msg(Id, 600) end, MsgIds),
 
     % 计算统计数据
     AvgTime = lists:sum(Times) / length(Times),

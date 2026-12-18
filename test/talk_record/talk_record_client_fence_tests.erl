@@ -513,21 +513,29 @@ ancestor_variant(empty_plan_with_parts, First, Second, Part) ->
     {[First, Second], #{101 => [Part], 102 => [Part]}}.
 
 ancestor_storage(Run, History, OldParts, Hash) ->
-    meck:expect(elib_pg, query, fun(conn, Sql, [31, ChildId]) ->
-        [Child] = [Row || Row <- [Run | History], maps:get(<<"id">>, Row) =:= ChildId],
-        Earlier = binary:match(Sql, <<"AND attempt<">>) =/= nomatch,
-        Rows = [
-            Row
-         || Row <- [Run | History],
-            maps:get(<<"job_id">>, Row) =:= 31,
-            maps:get(<<"id">>, Row) =/= ChildId,
-            not Earlier orelse maps:get(<<"attempt">>, Row) < maps:get(<<"attempt">>, Child)
-        ],
-        Sorted = lists:sort(
-            fun(Left, Right) -> maps:get(<<"attempt">>, Left) > maps:get(<<"attempt">>, Right) end,
-            Rows
-        ),
-        {ok, lists:sublist(Sorted, 1)}
+    meck:expect(elib_pg, query, fun
+        (Conn, Sql, Args) when is_pid(Conn) ->
+            %% 投影批走 transaction_with_actions 的真实连接（e255500d0 起
+            %% set_batch_deadline 的 set_config 等批内查询首参为 pid）；
+            %% 探针只拦截测试自有 conn 原子连接，真实连接交还原实现。
+            meck:passthrough([Conn, Sql, Args]);
+        (conn, Sql, [31, ChildId]) ->
+            [Child] = [Row || Row <- [Run | History], maps:get(<<"id">>, Row) =:= ChildId],
+            Earlier = binary:match(Sql, <<"AND attempt<">>) =/= nomatch,
+            Rows = [
+                Row
+             || Row <- [Run | History],
+                maps:get(<<"job_id">>, Row) =:= 31,
+                maps:get(<<"id">>, Row) =/= ChildId,
+                not Earlier orelse maps:get(<<"attempt">>, Row) < maps:get(<<"attempt">>, Child)
+            ],
+            Sorted = lists:sort(
+                fun(Left, Right) ->
+                    maps:get(<<"attempt">>, Left) > maps:get(<<"attempt">>, Right)
+                end,
+                Rows
+            ),
+            {ok, lists:sublist(Sorted, 1)}
     end),
     meck:expect(talk_record_client_repo, freeze_plan_tx, fun(conn, 103, HashValue) ->
         ?assertEqual(Hash, HashValue),
@@ -696,7 +704,13 @@ context_probe(Scenario, Expected) ->
             put(client_fix_locked, true),
             {ok, Locked}
         end),
-        meck:expect(elib_pg, query, fun(conn, Sql, Args) -> context_query(Scenario, Sql, Args) end),
+        meck:expect(elib_pg, query, fun
+            (Conn, Sql, PArgs) when is_pid(Conn) ->
+                %% 同 ancestor_storage：真实连接上的投影批查询交还原实现。
+                meck:passthrough([Conn, Sql, PArgs]);
+            (conn, Sql, PArgs) ->
+                context_query(Scenario, Sql, PArgs)
+        end),
         case Expected of
             ok ->
                 ?assertEqual(
