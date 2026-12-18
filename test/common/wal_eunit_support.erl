@@ -177,7 +177,20 @@ delete_device(#{id := DeviceId, uid := Uid, did := <<"wal-eunit-", _:24/binary>>
         [DeviceId, Uid, Did]
     ).
 
+%% 联合全量 VM 中场景套件按设计注入连接失败/终止写，Journal 租约机器会
+%% 出现瞬态降级窗口（757301a58 run 实证：add_device 的 PG 写成功后 attach
+%% 立即 {error, unavailable}，三个压力/性能套件连续 11 例取消，~15s 后自愈）。
+%% 默认附加器对 unavailable 在截止时限内退避重试并每次重建全新 session id；
+%% 生命周期测试经 install_with 注入的 Attach 不走本默认器，快败语义不变；
+%% 持续故障仍以原 {error, unavailable} 失败，fail-closed 语义不变。
+-define(ATTACH_RETRY_DEADLINE_MS, 10000).
+-define(ATTACH_RETRY_INTERVAL_MS, 250).
+
 attach(Uid, #{did := Did}) ->
+    Deadline = erlang:monotonic_time(millisecond) + ?ATTACH_RETRY_DEADLINE_MS,
+    attach_until(Uid, Did, Deadline, 1).
+
+attach_until(Uid, Did, Deadline, Attempt) ->
     State = #{
         current_uid => Uid,
         auth_did => Did,
@@ -186,7 +199,24 @@ attach(Uid, #{did := Did}) ->
         journal_session_id => binary:encode_hex(crypto:strong_rand_bytes(32), lowercase),
         token_expire_at => erlang:system_time(second) + 3600
     },
-    msg_journal_ws_session:attach(State).
+    case msg_journal_ws_session:attach(State) of
+        {ok, _} = Ok ->
+            Ok;
+        {error, unavailable} ->
+            case erlang:monotonic_time(millisecond) < Deadline of
+                true ->
+                    logger:warning(
+                        "wal_eunit_support attach retry ~p uid=~p (transient journal lease unavailability)",
+                        [Attempt, Uid]
+                    ),
+                    timer:sleep(?ATTACH_RETRY_INTERVAL_MS),
+                    attach_until(Uid, Did, Deadline, Attempt + 1);
+                false ->
+                    {error, unavailable}
+            end;
+        {error, Reason} ->
+            {error, Reason}
+    end.
 
 require_lease(_Uid, {ok, #{journal_session_lease := _} = Auth}) ->
     Auth;
