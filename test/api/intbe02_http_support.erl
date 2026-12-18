@@ -495,7 +495,8 @@ teardown_existing(State) ->
                     undefined -> application:unset_env(throttle, rates)
                 end
             end,
-            fun() -> release_owned_pool(State) end
+            fun() -> release_owned_pool(State) end,
+            fun() -> inttest_marker_db:release(State) end
         ]
     ],
     case [E || {error, _, _, _} = E <- Results] of
