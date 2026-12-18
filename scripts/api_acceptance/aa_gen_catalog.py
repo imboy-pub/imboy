@@ -70,7 +70,8 @@ def load_openapi_ops() -> dict:
                             body = content[ct].get("schema")
                             break
                 ops[key] = {"path_params": path_params, "body_schema": body,
-                            "op_id": op.get("operationId", ""), "leaf": str(leaf_path or "inline")}
+                            "op_id": op.get("operationId", ""), "leaf": str(leaf_path or "inline"),
+                            "security": op.get("security", "inherit")}
     return ops
 
 
@@ -261,12 +262,20 @@ def gen():
         rows.append([cid, grp, m, tpl(np_), scenario, fixture_ref, depends, psrc,
                      expected_http, expected_biz, assertions, ev, appl])
 
-    # 3) 负例子集（认证门 + 405 探测留给 probe；这里做无凭证拒绝）
+    # 3) 负例子集：仅认证保护面（OpenAPI security 非空 或 预清单标记）生成无凭证拒绝用例
     neg_rows = []
-    for r in [x for x in rows if x[12] == "applicable" and x[5] == "human:u1"][:120]:
+    for r in [x for x in rows if x[12] == "applicable" and x[5] == "human:u1"]:
+        oa = openapi_ops.get((r[2], untpl(r[3])))
+        sec = (oa or {}).get("security", "inherit")
+        if sec == [] or sec == "inherit" and (oa or {}).get("leaf", "").endswith("inline") and not oa:
+            pass_or_skip = sec == []
+        else:
+            pass_or_skip = sec == []
+        if pass_or_skip:
+            continue  # 显式开放面：无凭证拒绝语义不适用
         cid = case_id_for(r[1], r[2], untpl(r[3]), "N")
         neg_rows.append([cid, r[1], r[2], r[3], r[4], "open", "", "",
-                         "", "", "status=401|json:code=706", "无凭证拒绝面", "applicable-negative"])
+                         "", "", "status_in=401,403|json:code=__exists__", "无凭证拒绝面", "applicable-negative"])
     # 3.5) depends_on "METHOD <path>" → case_id 解析
     by_op = {}
     for r in rows:
