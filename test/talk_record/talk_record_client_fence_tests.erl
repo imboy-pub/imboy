@@ -593,7 +593,12 @@ ancestor_storage(Run, History, OldParts, Hash) ->
         put(client_fix_parts, Updated),
         {ok, 1}
     end),
-    meck:expect(elib_tsid, generate, fun(attachment) -> 502 end),
+    %% 同 elib_pg 探针：投影批 insert_staging 会对真实连接 generate(msg_store)，
+    %% 单子句 attachment 探针之外的全部变体交还原实现。
+    meck:expect(elib_tsid, generate, fun
+        (attachment) -> 502;
+        (Other) -> meck:passthrough([Other])
+    end),
     meck:expect(talk_record_client_repo, dispatch_tx, fun(conn, 103, 0, 502, RequestHash) ->
         [First | Rest] = get(client_fix_parts),
         put(client_fix_parts, [
