@@ -35,7 +35,7 @@
 
 **操作要求**：
 
-- 用 `IMBOY_PG_*` env 覆盖指向一次性测试库（容器 `imboy/pg18:3.7.0-1`，12 扩展按 `test/common/inttest_marker_db.erl` 顺序安装）。
+- 用 `IMBOY_PG_*` env 覆盖指向一次性测试库（容器 `imboy/pg18:3.7.0-2`，12 扩展按 `test/common/inttest_marker_db.erl` 顺序安装）。
 - 分支自有覆盖须 `EUNIT_MODS=<mod>` 聚焦跑 + CT 定向跑；不要把"全量没跑过它"误读成"全量过了它"。
 - 失败集比对：与上一次 triage 清单逐项 `comm` 比对再下"零新增"结论；CI 基线红灯逐 job 双侧取证（PR 侧 + main 侧各跑一次同 job）。
 

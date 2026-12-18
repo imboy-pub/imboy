@@ -54,7 +54,7 @@ x-logging: &logging
   options: {max-size: "10m", max-file: "10"}
 
 x-dev-pg: &dev_pg
-  image: ${PG_IMAGE:-imboy/pg18:3.7.0-1}
+  image: ${PG_IMAGE:-imboy/pg18:3.7.0-2}
   hostname: pg.docker.imboy.pub
   restart: unless-stopped
   environment:

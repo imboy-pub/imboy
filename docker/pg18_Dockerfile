@@ -55,7 +55,7 @@ RUN set -ex \
         libboost-graph-dev libboost-system-dev libboost-thread-dev \
         libboost-program-options-dev libboost-date-time-dev libboost-atomic-dev \
         # PostgreSQL 扩展依赖
-        postgresql-${PG_MAJOR}-pgvector \
+        postgresql-${PG_MAJOR}-pgvector=1.0.0-1.pgdg13+1 \
         postgresql-${PG_MAJOR}-postgis-${POSTGIS_MAJOR}=${POSTGIS_VERSION} \
         postgresql-${PG_MAJOR}-postgis-${POSTGIS_MAJOR}-scripts=${POSTGIS_VERSION} \
     && rm -rf /var/lib/apt/lists/*
@@ -119,7 +119,7 @@ RUN set -ex \
     && apt-get install -y --no-install-recommends \
         ca-certificates \
         # PostGIS / pgVector (Runtime)
-        postgresql-${PG_MAJOR}-pgvector \
+        postgresql-${PG_MAJOR}-pgvector=1.0.0-1.pgdg13+1 \
         postgresql-${PG_MAJOR}-postgis-${POSTGIS_MAJOR}=${POSTGIS_VERSION} \
         postgresql-${PG_MAJOR}-postgis-${POSTGIS_MAJOR}-scripts=${POSTGIS_VERSION} \
         # ICU 运行时库 (pg_jieba 依赖)

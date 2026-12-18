@@ -33,7 +33,7 @@
           "cap_drop": [],
           "container_name": "imboy_pg18",
           "healthcheck": true,
-          "image": "imboy/pg18:3.7.0-1",
+          "image": "imboy/pg18:3.7.0-2",
           "mem_limit": "4294967296",
           "pid": null,
           "ports": [
@@ -392,7 +392,7 @@
           "cap_drop": [],
           "container_name": "imboy_pg18",
           "healthcheck": true,
-          "image": "imboy/pg18:3.7.0-1",
+          "image": "imboy/pg18:3.7.0-2",
           "mem_limit": "4294967296",
           "pid": null,
           "ports": [
@@ -2840,7 +2840,7 @@
           "cap_drop": [],
           "container_name": null,
           "healthcheck": true,
-          "image": "imboy/pg18:3.7.0-1",
+          "image": "imboy/pg18:3.7.0-2",
           "mem_limit": "4294967296",
           "pid": null,
           "ports": [],

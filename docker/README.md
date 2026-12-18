@@ -17,11 +17,11 @@
 - `pg-initdb-imboy.sh`
   PostgreSQL 首次初始化时执行，负责加载和升级核心扩展。
 - `pg-update-imboy.sh`
-  PostgreSQL 启动后用于补充扩展安装和升级。
+  新数据目录初始化时补装扩展，不会自动升级既有数据卷。
 - `pg_jieba_userdict.txt.big`
   `pg_jieba` 使用的自定义词典。
 
-## 当前版本基线（imboy/pg18:3.7.0-1）
+## 当前版本基线（imboy/pg18:3.7.0-2）
 
 对齐上游 [postgis/docker-postgis 18-3.7](https://github.com/postgis/docker-postgis/tree/master/18-3.7)：
 
@@ -29,16 +29,31 @@
 |---|---|
 | PostgreSQL | 18.7（Trixie，pgdg `18.7-1.pgdg13+2`） |
 | PostGIS | 3.7.0（pgdg `3.7.0+dfsg-1.pgdg13+2`） |
-| TimescaleDB | 2.32.0 |
+| TimescaleDB | 2.32.3 |
 | pgRouting | 4.0.2 |
 | pg_roaringbitmap | 1.3.0 |
-| pgvector | 0.8.7（pgdg 包） |
-| pg_jieba | master（上游 2022 年后无发布，v2.0.1 tag 早于 master） |
+| pgvector | 1.0.0（扩展名 `vector`，pgdg `1.0.0-1.pgdg13+1`） |
+| pg_jieba | 1.1.1（已发布镜像中的扩展版本） |
 
-以上 PostgreSQL 版本来自已发布镜像的 amd64/arm64 配置；`3.7.0-1` 是 PostGIS 标签，不是 PostgreSQL 小版本。
-已核对的多架构摘要为 `sha256:367c1affeee9afc2d46705d65bee5af8294cbda2159b2be96c0393fdec6c41bb`。
-Dockerfile 仍从浮动的 `postgres:18-trixie` 构建；重建的镜像须重新核验版本和摘要，不能沿用本次证据。
+已发布镜像支持 `linux/amd64` 和 `linux/arm64`，多架构摘要为 `sha256:db8ca52532f116ee61d5dfd019abb6e0c0a62df12ed59eb7a0488aab5d5c992a`。
+`3.7.0-2` 中的 `3.7.0` 是 PostGIS 版本，不是 PostgreSQL 小版本。
+上一版 `imboy/pg18:3.7.0-1` 使用 TimescaleDB 2.32.0 和 pgvector 0.8.7，其多架构摘要为
+`sha256:367c1affeee9afc2d46705d65bee5af8294cbda2159b2be96c0393fdec6c41bb`，不用于新版。
+`3.7.0-2` 按平台使用上述前一版摘要指向的原始镜像层，只追加一层扩展更新：
+TimescaleDB 及其 loader 来自 Timescale 的签名 Debian 13 软件包索引，pgvector 来自
+PGDG 的签名索引；镜像内 PostgreSQL 和 PostGIS 版本保持不变。
+
+| 平台 | `3.7.0-2` 平台清单摘要 |
+|---|---|
+| `linux/amd64` | `sha256:5be547127e779515c434e987c9be5a3d0c32d6e9a8a12adf3ed20ddf95580d72` |
+| `linux/arm64` | `sha256:d0ca69a77ca10e9b481679a7413bf04bf1659d33c2aaa2a930488086a3b99371` |
+
+常规 Dockerfile 从浮动的 `postgres:18-trixie` 重新构建，钉住 TimescaleDB 2.32.3
+源码和 pgvector `1.0.0-1.pgdg13+1` 包，但不是上述发布的分层方式，也不能复用发布摘要或验证凭据。
 原生源码构建使用独立的 [版本及校验和锁](../scripts/ci/native-eunit-pins.json)，不等同于镜像扩展组合。
+
+换镜像不会自动更新既有数据卷中的 TimescaleDB 或 pgvector 扩展版本。切换前先备份，
+在数据副本上按当前版本与上游支持的顺序验证扩展升级和重启。不要通过重新初始化数据卷解决扩展版本不一致。
 
 PostGIS 3.7.0 破坏性变更：`postgis_tiger_geocoder`（NEWS #6052）与
 `address_standardizer`（NEWS #6053）被移出核心发行版，pgdg 不再打包，
@@ -93,16 +108,16 @@ cd /path/to/imboy            # 仓根，不是 docker/ 子目录
 # 1. 登录（账号须有 imboy org 的 push 权限；仓不存在时首次 push 自动建仓）
 docker login
 
-# 2. 双架构一次构建+推送（本机 arm64 命中缓存，amd64 走 Rosetta 模拟编译，
-#    首次约 1-2 小时；建议先用单架构 --load 预热再推，见下方"预热"）
+# 2. 指定尚未发布的标签；两个平台均已验证后再推送，不覆盖现有标签
+PG18_NEW_TAG='<未发布的 PostGIS 版本-序号>'
 docker buildx build \
   --platform linux/amd64,linux/arm64 \
   -f docker/pg18_Dockerfile \
-  -t imboy/pg18:3.7.0-1 \
+  -t "imboy/pg18:${PG18_NEW_TAG}" \
   --push .
 
 # 3. 校验 Hub 上的 manifest（审计留档：记录 digest 与平台清单）
-docker buildx imagetools inspect imboy/pg18:3.7.0-1
+docker buildx imagetools inspect "imboy/pg18:${PG18_NEW_TAG}"
 ```
 
 多架构构建耗时过长时，可先预热 amd64 再推（构建缓存共享）：
@@ -114,37 +129,17 @@ docker buildx build --platform linux/amd64 \
 # 登录后正式推：双平台均命中缓存，分钟级完成
 ```
 
-**docker driver 限制的实测替代配方（2026-11-19 首发实证）**：Docker Desktop
-默认 `desktop-linux` builder（docker driver）不支持 `--platform a,b` 多平台
-（开启 containerd image store 可解，但需重启 Docker）。替代：单平台分推 +
-manifest 合并：
-
-```bash
-CTX='--build-context postgres:18-trixie=docker-image://docker.1ms.run/library/postgres:18-trixie'
-# 1) arm64 推送（记录 digest_A）
-docker buildx build --platform linux/arm64 $CTX \
-  -f docker/pg18_Dockerfile -t imboy/pg18:3.7.0-1 --push .
-docker buildx imagetools inspect imboy/pg18:3.7.0-1   # 记下 Digest
-# 2) amd64 推送（同 tag 覆盖，记录 digest_B）
-docker buildx build --platform linux/amd64 $CTX \
-  -f docker/pg18_Dockerfile -t imboy/pg18:3.7.0-1 --push .
-docker buildx imagetools inspect imboy/pg18:3.7.0-1   # 记下 Digest
-# 3) 合并为 manifest list（tag 指向 list，双平台齐备）
-docker buildx imagetools create -t imboy/pg18:3.7.0-1 \
-  imboy/pg18@sha256:<digest_A> imboy/pg18@sha256:<digest_B>
-```
-
-`$CTX` 重定向基础镜像解析到可用 mirror：Docker Desktop 的 registry-mirrors
-配置（如 docker.zhai.cm）失效时 BuildKit 元数据解析会整体超时，`--build-context`
-可绕开。匿名拉取验证（模拟 prod）：`curl auth.docker.io/token...` 换 token 后
-GET `registry-1.docker.io/v2/imboy/pg18/manifests/3.7.0-1` 应返回
-manifest list 且含双平台。
+默认 `docker` driver 若不支持多架构导出，改用已有支持多架构的 builder（如
+`docker-container` driver）。2026-11-19 首发曾使用单平台先后覆盖再合并；该方法
+会短暂暴露单平台正式标签，不再使用。两种架构均须先验证。
+推送后用 `docker buildx imagetools inspect imboy/pg18:3.7.0-2` 确认同一摘要下
+同时包含 `linux/amd64` 和 `linux/arm64`。
 
 发布纪律：
 
-- tag 沿用 `<PostGIS 版本>-<序号>` 惯例（如 `3.7.0-1`），与 compose 引用一致
+- tag 沿用 `<PostGIS 版本>-<序号>` 惯例（如 `3.7.0-2`），与开发和测试 Compose 默认值一致
 - **禁止推 `latest` 等浮动 tag**（镜像审计红线：不可复现、无法钉 digest）
-- prod 部署侧可用 digest 钉扎：`imboy/pg18:3.7.0-1@sha256:<digest>`
+- prod 部署侧可用 digest 钉扎：`imboy/pg18:3.7.0-2@sha256:db8ca52532f116ee61d5dfd019abb6e0c0a62df12ed59eb7a0488aab5d5c992a`（如需使用 Docker Hub 镜像）
 - 与 release CI（tag 触发构建 `ghcr.io/imboy-pub/imboy-pg18`，仅 amd64）
   是既有独立通道；历史 PG18 专用标签继续保留，四镜像组合分发见下一节
 
@@ -223,8 +218,8 @@ bash docker/build_images.sh publish --apply "$(cat VERSION)" "$BACKEND_REF" "$PG
 不得绕过完整验收门。使用 skopeo --all --preserve-digests 跨仓复制所有平台及
 manifest，不重新编译。目标已存在且摘要不同则拒绝写入。所有发布写者需串行；
 跨 registry 不能原子提交，失败后仅用同一组摘要重试，四个目标全部核验后才宣布发布完成。
-现有 `imboy/pg18:3.7.0-1` 标签与其独立发布流程保持不变；
-四镜像组合使用 IMBoy 的 VERSION 标签，不覆盖数据库历史标签。
+`imboy/pg18:3.7.0-2` 属于独立的数据库镜像发布；四镜像组合仍使用 IMBoy 的
+VERSION 标签，生产 Compose 默认仍走 GHCR，不覆盖数据库历史标签。
 
 发布复制完成后，可手动运行 GitHub Actions `Verify Docker Hub mirror` workflow，输入已发布 VERSION。需配置 `DOCKERHUB_USERNAME`、`DOCKERHUB_TOKEN` secrets。该工作流只读比较四个正式 tag 的 manifest digest，全部一致才生成并上传 `dual-registry-receipt.json`；它不推送、不覆盖任何标签。
 
