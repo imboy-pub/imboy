@@ -73,6 +73,10 @@ generator_test_() -> ?_assertEqual(ok, ok).
 -export([entry/1]).
 entry(Module) -> Module.
 ''')
+        self.write(
+            "test/eunit_nonempty_guard.erl",
+            (ROOT / "test/common/eunit_nonempty_guard.erl").read_text(),
+        )
 
     def release_probe(self):
         self.write("src/make_probe.erl", "-module(make_probe).\n-export([value/0]).\nvalue() -> ok.\n")
@@ -330,6 +334,11 @@ exit "${SMOKE_EXIT:-0}"
 fails_test() -> ?assert(false).
 ''')
         self.make("eunit", "t=make_probe_tests", success=False)
+        self.write("test/empty_probe_tests.erl", '''-module(empty_probe_tests).
+-export([helper/0]).
+helper() -> ok.
+''')
+        self.make("eunit", "IMBOYENV=" + environment, "t=empty_probe_tests", success=False)
 
     def test_legacy_aliases_forward_parameters_and_missing_config_fails(self):
         self.pure_tests()

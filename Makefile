@@ -153,6 +153,14 @@ endif
 # 保留命令行 ERL 指定的工具链和参数 / Respect caller-selected ERL and flags.
 ERL := erl -noinput -boot no_dot_erlang +P 32768 +Q 1024
 
+# 显式 t= 选择零测试时 EUnit 返回 ok；report listener 将其失败化（不修改 vendored erlang.mk）。
+ifneq ($(strip $(t)),)
+ifneq ($(strip $(EUNIT_OPTS)),)
+override EUNIT_OPTS += ,
+endif
+override EUNIT_OPTS += {report, {eunit_nonempty_guard, []}}
+endif
+
 # GNU Make 4 写完整清单，xargs 限制参数长度；任一编译失败不写构建戳。
 TEST_COMPILE_JOBS ?= 4
 define compile_test_erl
