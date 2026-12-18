@@ -131,6 +131,12 @@ bot_cutover(BotId, Peer, Timeout) ->
 commit_bot_wal(MsgId, To, Context, Event, Mapping, Proof, Timeout) ->
     case append_owned_c2c(Context, Mapping, Proof, Timeout) of
         {ok, new, Partition, JournalSeq} ->
+            push_notification_logic:maybe_push_for_c2c(
+                maps:get(from_id, Context),
+                maps:get(to_id, Context),
+                maps:get(msg_type, Context),
+                maps:get(payload_json, Context)
+            ),
             journal_c2c_committed(new, MsgId, To, Partition, JournalSeq, Event, Mapping);
         {ok, duplicate, Partition, JournalSeq} ->
             %% Ra returns the original receipt for a duplicate. Recheck authority
@@ -279,6 +285,12 @@ journal_owned_c2c_send(MsgId, CurrentUid, To, ToId, Data, Mapping) ->
                 {ok, _Lease, Proof} ->
                     case append_owned_c2c(Context, Mapping, Proof, Timeout) of
                         {ok, new, Partition, JournalSeq} ->
+                            push_notification_logic:maybe_push_for_c2c(
+                                CurrentUid,
+                                ToId,
+                                maps:get(<<"msg_type">>, Data, <<>>),
+                                maps:get(<<"payload">>, Data, <<>>)
+                            ),
                             journal_c2c_committed(
                                 new, MsgId, To, Partition, JournalSeq, Event, Mapping
                             );

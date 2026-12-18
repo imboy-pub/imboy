@@ -176,7 +176,7 @@ decode_payload(protobuf, MsgType, PayloadBin) when
             #{<<"raw">> => PayloadBin};
         _ ->
             try
-                imboy_pb:decode_msg(PayloadBin, PbType)
+                payload_pb_to_json(MsgType, imboy_pb:decode_msg(PayloadBin, PbType))
             catch
                 Class:Reason ->
                     ok = ?WARN_LOG({codec_pb_decode_payload_error, Class, Reason, MsgType}),
@@ -185,6 +185,51 @@ decode_payload(protobuf, MsgType, PayloadBin) when
     end;
 decode_payload(_Protocol, _MsgType, _Payload) ->
     #{}.
+
+%% Protobuf submessage maps use atom field names; route through the same
+%% binary-key JSON payload contract as the JSON protocol.
+payload_pb_to_json(<<"text">>, Payload) when is_map(Payload) ->
+    Body = maps:get(body, Payload, <<>>),
+    Base = #{<<"text">> => Body},
+    Base1 =
+        case maps:get(mentions, Payload, []) of
+            [] -> Base;
+            Mentions when is_list(Mentions) -> Base#{<<"mentions">> => Mentions};
+            _ -> Base
+        end,
+    case maps:get(reply_to, Payload, undefined) of
+        ReplyTo when is_map(ReplyTo) ->
+            Base1#{<<"reply_to">> => pb_json_value(ReplyTo)};
+        _ ->
+            Base1
+    end;
+payload_pb_to_json(_MsgType, Payload) ->
+    pb_json_value(Payload).
+
+pb_json_value(Map) when is_map(Map) ->
+    maps:from_list([
+        {pb_json_key(Key), pb_json_value(Value)}
+     || {Key, Value} <- maps:to_list(Map)
+    ]);
+pb_json_value(List) when is_list(List) ->
+    [pb_json_value(Value) || Value <- List];
+pb_json_value(true) ->
+    true;
+pb_json_value(false) ->
+    false;
+pb_json_value(null) ->
+    null;
+pb_json_value(Atom) when is_atom(Atom) ->
+    atom_to_binary(Atom, utf8);
+pb_json_value(Value) ->
+    Value.
+
+pb_json_key(Key) when is_atom(Key) ->
+    atom_to_binary(Key, utf8);
+pb_json_key(Key) when is_binary(Key) ->
+    Key;
+pb_json_key(Key) ->
+    iolist_to_binary(io_lib:format("~p", [Key])).
 
 %% @doc 将编码后的消息包装为 WebSocket 帧
 %%

@@ -179,8 +179,19 @@ notify(new, Group, Epoch, EventId, Timeout) ->
 notify_group(Group, Epoch, EventId, Timeout) ->
     case imboy_journal:get_event(EventId, Timeout) of
         {ok, {ok, #{recipient_uids := Recipients} = Event}, _} ->
+            push_group_new(Group, Event, Recipients),
             lists:foreach(
                 fun(Uid) -> notify_user(Uid, Group, Epoch, Event) end, Recipients
+            );
+        _ ->
+            ok
+    end.
+
+push_group_new(Group, Event, Recipients) ->
+    case msg_journal_c2g_event:decode_event(Event) of
+        {ok, #{from_id := FromId, msg_type := MsgType}} ->
+            push_notification_logic:maybe_push_for_c2g(
+                FromId, Group, MsgType, Recipients
             );
         _ ->
             ok
