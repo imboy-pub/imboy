@@ -105,11 +105,28 @@ run_with_edge(H, Config) ->
 
 %% Governance and deletion must serialize even for a legacy row without EAR.
 governance_intent_race(C) ->
-    #{<<"organization_id">> := Org, <<"id">> := App} = intbe02_http_support:one(
+    #{<<"organization_id">> := Org} = intbe02_http_support:one(
         C, <<"SELECT organization_id,id FROM enterprise_application ORDER BY id LIMIT 1">>, []
     ),
-    Ctx = #{organization_id => Org, application_id => App},
-    {Key, Id} = governance_seed(C, Org, App),
+    SysName = iolist_to_binary([
+        <<"intbe02-governance-race-">>, integer_to_binary(erlang:unique_integer([positive]))
+    ]),
+    {ok, #{<<"id">> := SysId}} = elib_pg:with_tx(fun(Conn) ->
+        {ok, Row} = enterprise_integration_system_repo:create_tx(
+            Conn, SysName, <<"INTBE02 governance race system">>, null
+        ),
+        %% fk_ear_integration_system 要求 (system, org) 绑定行存在
+        %% （00000390：binding 表为 retention 外键权威）。
+        ok = enterprise_integration_org_binding_repo:create_auto_tx(
+            Conn,
+            maps:get(<<"id">>, Row),
+            <<"intbe02-governance-race-ext">>,
+            Org
+        ),
+        {ok, Row}
+    end),
+    Ctx = #{organization_id => Org, source_kind => integration_system, source_id => SysId},
+    {Key, Id} = governance_seed(C, Org, SysId),
     ok = intbe02_http_support:sql_exec(C, <<"BEGIN">>),
     {ok, _, _} = epgsql:equery(C, "SELECT fn_v5_intent_ordinary_delete($1,'governance race')", [Key]),
     {ok, _, [{Locker}]} = epgsql:equery(C, "SELECT pg_backend_pid()", []),
@@ -146,7 +163,7 @@ governance_intent_race(C) ->
         <<"SELECT count(*) AS count FROM enterprise_audit_event WHERE resource_type='attachment' AND action='file.governance.op' AND resource_id=$1">>,
         [Id]
     ),
-    {HeldKey, HeldId} = governance_seed(C, Org, App),
+    {HeldKey, HeldId} = governance_seed(C, Org, SysId),
     ok = intbe02_http_support:sql_exec(C, <<"BEGIN">>),
     {ok, _} = enterprise_asset_retention_logic:governance_tx(C, Ctx, #{
         object_key => HeldKey, op => <<"hold">>, reason => <<"synthetic hold first">>
@@ -190,17 +207,17 @@ governance_intent_race(C) ->
     ),
     io:format("PASS: real governance hold and ordinary delete intent serialize in both orders~n").
 
-governance_seed(C, Org, App) ->
+governance_seed(C, Org, Sys) ->
     Id = cs_pg_test_fixture:id(),
     Key = iolist_to_binary([
-        "eoa/",
+        "eis/",
         integer_to_binary(Org),
         "/",
-        integer_to_binary(App),
+        integer_to_binary(Sys),
         "/synthetic-governance-race/",
         integer_to_binary(Id)
     ]),
-    Scope = iolist_to_binary(["org:", integer_to_binary(Org), "/app:", integer_to_binary(App)]),
+    Scope = iolist_to_binary(["org:", integer_to_binary(Org), "/sys:", integer_to_binary(Sys)]),
     ok = intbe02_http_support:sql_exec(
         C,
         <<
