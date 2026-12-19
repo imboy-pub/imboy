@@ -174,6 +174,11 @@ def check_assertion(spec: str, status: int, body: Any,
     return (False, f"unknown assertion spec: {spec}")
 
 
+def route_shape(key: str) -> str:
+    """Match declared placeholders by segment, preserving method and static segments."""
+    return re.sub(r"(?<=/)<[A-Za-z0-9_]+>(?=/|$)", "<p>", key)
+
+
 class Executor:
     def __init__(self, base_url: str, outdir: Path, run_id: str, round_no: int,
                  candidate_sha: str, catalog_path: str, routes_path: str,
@@ -187,7 +192,7 @@ class Executor:
         self.auth_mod = auth_mod
         self.cases = load_catalog(catalog_path)
         with open(routes_path, encoding="utf-8") as fh:
-            self.routes = {r["key"]: r for r in json.load(fh)["routes"]}
+            self.routes = {route_shape(r["key"]): r for r in json.load(fh)["routes"]}
         self.ctx = Context(seeds)
         self.requests_fp = (self.outdir / "requests.jsonl").open("a", encoding="utf-8")
         self.results_fp = (self.outdir / "results.jsonl").open("a", encoding="utf-8")
@@ -336,7 +341,7 @@ class Executor:
                "sha": self.sha, "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                "duration_ms": dur, "method": method, "req_url": url,
                "req_headers": headers,
-               "req_body": json.dumps(body, ensure_ascii=False) if body else None,
+               "req_body": json.dumps(body, ensure_ascii=False) if body is not None else None,
                "status": status, "resp_headers": resp_headers, "resp_text": resp_text,
                "error": err}
         self.log_request(rec)
@@ -380,7 +385,7 @@ class Executor:
             return "DEPENDENCY_BLOCKED"
         key_path = re.sub(r"\{\{([A-Za-z0-9_]+)\}\}", r"<\1>", case["path"])
         key = f"{case['method'].upper()} {key_path}"
-        if key not in self.routes and case["applicability"] != "evidence-only":
+        if route_shape(key) not in self.routes and case["applicability"] != "evidence-only":
             self.record_result(case_id, "ROUTE_MISSING", f"{key} not in runtime routes", 0, 0)
             return "ROUTE_MISSING"
         attempts = 0
@@ -404,6 +409,10 @@ class Executor:
                 or [f"status={case['expected_http'] or '200'}"]
             fails = []
             for spec in specs:
+                spec = self.ctx.render(spec)
+                if "\x00" in spec:
+                    fails.append("assertion variable missing")
+                    continue
                 if spec.startswith("md5_eq:"):
                     expect_var = spec[len("md5_eq:"):]
                     expect = self.ctx.vars.get(expect_var)

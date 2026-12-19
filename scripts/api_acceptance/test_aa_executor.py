@@ -37,3 +37,9 @@ class StrictAssertions(unittest.TestCase):
         for path, spec in [("/{{id}}", ""), ("/", "query:id={{id}}"), ("/", "hdr:X={{id}}")]:
             result = runner.do_attempt(dict(method="GET", path=path, scenario=spec))
             self.assertEqual(result["error"], "PARAM_UNRESOLVED")
+
+    def test_route_shape_preserves_method_and_literals(self):
+        from aa_executor import route_shape
+        self.assertEqual(route_shape("GET /item/<source>"), route_shape("GET /item/<id>"))
+        self.assertNotEqual(route_shape("POST /item/<id>"), route_shape("GET /item/<id>"))
+        self.assertNotEqual(route_shape("GET /item/list"), route_shape("GET /item/<id>"))
