@@ -10,6 +10,8 @@
 
 ## [Unreleased]
 
+> 以下为已合入的未发布变更，不代表已投产或完成 PostgreSQL 停库验收。
+
 ### Added
 
 **运维可观测 / Operations**
@@ -21,12 +23,37 @@
 - **OA 免人工接入批量开通（Zero-Touch V2 / INT-57）**：新增 `POST /api/internal/v1/directory/persons/provision`——仅 `ibs_` 集成系统域（HMAC 认证、`Idempotency-Key` 幂等重放）、整批单事务（崩溃全回滚零残留）；逐人确定性判定链覆盖已关联幂等（A）、手机号冲突/歧义、C 态待本人验证关联、B 策略自动建号（随机不可登录初始密码、`source=directory_provision`）；手机号统一 +86 归一，不修改任何既有账号 `mobile`；同手机号并发开通收敛为明确冲突结果，不再 500、不产生重复账号。
 - **组织成员角色来源模型（P06）**：新增迁移 00000320 `organization_member_role_source`，目录同步的成员角色带来源归属——`ibs_` 集成源可授 `admin`（缺省 `member`），application 源授 `admin` 显式拒绝（400），任何 OA 输入不可写入 `owner`（不触碰 `organization.owner_id` 与 Owner Claim 流程）。
 - **企业用户通知**：新增迁移 00000321、`GET /api/v1/user/enterprise_notices` 与 `POST /api/v1/user/enterprise_notices/confirm`——登录通知下发、用户确认后回执、存量管理员补偿与 P10 监控规则。
+- **企业默认工作区**：可信属主完成认领时建立默认工作区、通用群和公告频道；符合条件的活跃成员首次通过 OA 进入时加入默认工作区，不会自动入群或订阅公告。（`e12fb894f`、`04939fb8a`）
+- **部门管理员与企业公告**：支持核对和审计部门管理员任命；企业公告按目标投递，提供逐目标回执、已读记录与离线提醒。（`701be451a`、`b8d8e4912`、`f9695a7e1`、`ee2fe87f2`）
+- **企业空间单聊**：新增组织内会话列表、历史、支持的消息搜索及撤回功能，与个人单聊的会话和消息视图分开。（`67e7e6190`、`182f77eba`、`e33f9409d`）
+
+**发布与运维 / Deployment and Operations**
+
+- **Journal 恢复与对账**：补齐断线重连后的单聊投递与耐久通知恢复对账；更新 Journal 固定版本。不代表停库或跨节点联验已通过。（`3c8712082`、`4ce7f79d0`）
+- **Journal 离线节点重签**：支持在符合条件的离线部署中原地更新 Journal 节点身份元数据；升级按需备份并校验，回滚先核对发布和数据身份。使用条件见[部署脚本指南](docs/guides/operations/deployment/deploy-script.md)。（`8ec559c8f`、`81c80301a`）
 
 ### Changed
+
+**企业集成与 OA / Enterprise Integration**
+
+- **Internal API 凭据变更（需要迁移）**：统一使用新签发的 `ibs_` 系统凭据，移除旧版应用凭据及其兼容入口。现有集成需按[凭据迁移契约](docs/architecture/internal-api-ibs-root-contract.md)重新签发并轮换；已有凭据不会自动获得新权限。（`5fe7456d9`、`6a5636e4f`）
+- **企业 Webhook**：统一系统集成下的事件投递查询、分页和审计行为。（`d9b87743b`）
+
+**发布与运维 / Deployment and Operations**
+
+- **蓝绿发布身份**：生产节点名由发布提交的前九位派生（`prod_<sha9>`），发布前核对完整提交与候选节点，回滚时校验目标槽位。全套本地构建发布命令 `all -l` 纳入 Flutter Web。（`abd25ceab`、`e6f46badc`）
+- **开发与测试数据库镜像**：Compose 默认改用 [`imboy/pg18:3.7.0-2`](docker/README.md)，包含 PostgreSQL 18.7、TimescaleDB 2.32.3 和 pgvector 1.0.0。生产默认值未改；更换镜像不会自动升级已有数据卷中的扩展。（`6b7a0ac39`）
 
 **运行时支持口径 / Runtime Support**
 
 - **Erlang/OTP 27 停止支持（2026-12-11 宣布）**：支持面收敛为 **OTP 28、29 及后续新版本**。CI 阻塞编译门为 OTP 29.2（精确版）+ OTP 28 兼容门，原 OTP 27.3 experimental 观察门移除；全部 67 个依赖已在 29.2/28 双门下从零重编并通过编译、核心 EUnit、Dialyzer（OTP 28 递减基线）与真实 release Compose 冒烟，高风险上游口径已核（ra v3.3.0 官方支持 27/28/29，逐库盘点见 `docs/plans/2026-12-10-imboy-otp-29-2-upgrade-v1.md` §15）；生产宿主机已同步升级至 OTP 29.2（在跑节点为自包含 release 不受宿主机切换影响，下一次部署起 release 打包 ERTS 17.x）。仍运行在 OTP 27 的存量环境请升级至 28+（安装与切换见 `docs/guides/operations/erlang-otp29-installation.md`）。
+
+### Fixed
+
+- **消息投递**：恢复 Journal 已受理单聊、群聊消息的推送通知，并让 Protobuf 与 JSON 的消息负载走一致的字段约定。（`a7a732324`）
+- **Web 接口**：补齐设备管理、申诉、反馈和朋友圈的后端路由，使 Web 客户端可调用既有功能。（`2e202743f`、`edee19332`、`dbd5dda17`）
+- **企业成员管理**：调整组织加入、邀请处理及成员变更的数据库锁顺序，修复并发操作时的锁升级死锁。（`02368b5fa`、`856cb9132`）
+- **群组与好友**：修复群备注更新和好友分组删除的错误处理；创建群投票兼容文本选项；不存在的群公告在查询和标记已读时返回未找到。（`25fe9b014`、`c3efdad45`、`e44bee914`）
 
 ---
 
