@@ -257,10 +257,13 @@ governance_cases(C) ->
                 govern(1, detail, #{business_identity_id => 1})
             ),
             ?assertEqual(1, count(C, <<"SELECT count(*) FROM customer_service_event">>)),
-            {ok, _, [{<<"application">>, null, <<"77">>, <<"synthetic-governance-request">>}]} =
+            {ok, _, [
+                {<<"integration_system">>, null, <<"integration_system">>, <<"77">>,
+                    <<"synthetic-governance-request">>}
+            ]} =
                 epgsql:equery(
                     C,
-                    <<"SELECT actor_kind,actor_user_id,detail->>'application_id',detail->>'correlation_id' FROM customer_service_event">>,
+                    <<"SELECT actor_kind,actor_user_id,detail->>'source_kind',detail->>'source_id',detail->>'correlation_id' FROM customer_service_event">>,
                     []
                 )
         end},
@@ -376,7 +379,7 @@ governance_params(Conn, Operation, Params) ->
     Params#{
         connection => Conn,
         operation => Operation,
-        application_id => 77,
+        integration_system_id => 77,
         correlation_id => <<"synthetic-governance-request">>
     }.
 
