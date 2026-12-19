@@ -64,6 +64,11 @@ create_persists_user_admin_and_webhook_rows_test_() ->
         ?assertEqual(BotUid, maps:get(<<"bot_uid">>, Wh)),
         ?assertEqual(1, maps:get(<<"status">>, Wh)),
         ?assertEqual(ChannelId, maps:get(<<"channel_id">>, Wh)),
+        {ok, #{<<"id">> := WhId, <<"token">> := Rotated, <<"grace_secs">> := 600}} =
+            channel_webhook_ds:rotate(ChannelId, WhId, <<>>, 600),
+        ?assertNotEqual(Token, Rotated),
+        ?assertMatch({ok, #{<<"id">> := WhId}}, channel_webhook_ds:find_by_token(Rotated)),
+        ?assertMatch({ok, #{<<"id">> := WhId}}, channel_webhook_ds:find_by_token(Token)),
         fixture_cleanup(ChannelId)
     end).
 

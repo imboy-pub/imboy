@@ -188,14 +188,23 @@ digest_hex(Token) when is_binary(Token) ->
 %% 频道管理员校验由调用方（Logic with_manage_role）完成。
 -spec rotate(integer(), integer(), binary(), non_neg_integer()) ->
     {ok, map()} | {error, binary()}.
-rotate(_ChannelId, WebhookId, _Name, GraceSecs) ->
+rotate(ChannelId, WebhookId, _Name, GraceSecs) ->
     NewToken = gen_token(),
     NewDigest = digest_hex(NewToken),
     NewPrefix = binary:part(NewToken, 0, 8),
     GraceUntil = elib_dt:to_rfc3339(os:system_time(second) + GraceSecs),
-    case channel_webhook_repo:rotate(WebhookId, NewDigest, NewPrefix, <<>>, GraceUntil) of
-        {ok, _} ->
-            {ok, #{<<"token">> => NewToken, <<"grace_secs">> => GraceSecs}};
+    case
+        workspace_guard:write_tx({channel, ChannelId}, fun(Conn) ->
+            channel_webhook_repo:rotate(
+                Conn, ChannelId, WebhookId, {NewDigest, NewPrefix}, GraceUntil
+            )
+        end)
+    of
+        {ok, 1} ->
+            {ok, #{<<"id">> => WebhookId, <<"token">> => NewToken, <<"grace_secs">> => GraceSecs}};
+        {ok, 0} ->
+            {error, <<"webhook 不存在"/utf8>>};
+        {error, {Code, Msg}} when is_integer(Code), is_binary(Msg) -> {error, Msg};
         {error, Reason} ->
             {error, elib_cnv:safe_to_binary(Reason)}
     end.

@@ -29,7 +29,9 @@ rotate_grace_window_test_() ->
             [Id, ChannelId, OldDigest, uid(), uid()]
         ),
         Future = elib_dt:to_rfc3339(os:system_time(second) + 600),
-        {ok, _} = channel_webhook_repo:rotate(Id, NewDigest, <<"newpre">>, OldDigest, Future),
+        {ok, 1} = elib_pg:with_conn(fun(Conn) ->
+            channel_webhook_repo:rotate(Conn, ChannelId, Id, {NewDigest, <<"newpre">>}, Future)
+        end),
         %% 新摘要命中
         {ok, New} = channel_webhook_repo:find_by_digest(NewDigest),
         ?assertEqual(Id, maps:get(<<"id">>, New)),
