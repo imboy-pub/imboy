@@ -80,6 +80,36 @@ atom_and_case_keys_test() ->
     ?assertEqual(<<"[REDACTED]">>, maps:get(password, Out)),
     ?assertEqual(<<"[REDACTED]">>, maps:get(<<"Token">>, Out)).
 
+%% 安全词干包含层：命名空间键形（内部 API 凭据/签名头、jwt secret、
+%% bucket token）由词干兜住；design/assignment 仍不得误伤。
+credential_stem_keys_test() ->
+    In = #{
+        <<"x-imboy-credential">> => <<"locator.secret">>,
+        <<"X-Imboy-Signature">> => <<"sha256abc">>,
+        <<"jwt_secret">> => <<"s">>,
+        <<"bucket_token">> => <<"t">>,
+        <<"design">> => <<"ok">>,
+        <<"assignment">> => 1
+    },
+    Out = log_redact:term(In),
+    ?assertEqual(<<"[REDACTED]">>, maps:get(<<"x-imboy-credential">>, Out)),
+    ?assertEqual(<<"[REDACTED]">>, maps:get(<<"X-Imboy-Signature">>, Out)),
+    ?assertEqual(<<"[REDACTED]">>, maps:get(<<"jwt_secret">>, Out)),
+    ?assertEqual(<<"[REDACTED]">>, maps:get(<<"bucket_token">>, Out)),
+    ?assertEqual(<<"ok">>, maps:get(<<"design">>, Out)),
+    ?assertEqual(1, maps:get(<<"assignment">>, Out)).
+
+%% text 层凭据形状兜底：<prefix>_<digits>.<secret>（含退役凭据历史形态）
+credential_shape_text_test() ->
+    In = <<"request used credential ib_int_9876543.topsecretvalue and ibs_123456.ab0123456789cd">>,
+    Out = log_redact:text(In),
+    ?assertEqual(nomatch, binary:match(Out, <<"topsecretvalue">>)),
+    ?assertEqual(nomatch, binary:match(Out, <<"ab0123456789cd">>)),
+    ?assert(nomatch =/= binary:match(Out, <<"[REDACTED]">>)),
+    %% 非凭据形状不受影响（版本号/普通词）
+    Keep = log_redact:text(<<"version 1.2.3 and hello-world ok">>),
+    ?assertEqual(<<"version 1.2.3 and hello-world ok">>, Keep).
+
 %%%===================================================================
 %%% text/1 —— 值模式兜底
 %%%===================================================================

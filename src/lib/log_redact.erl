@@ -7,13 +7,17 @@
 %%% 做「键 + 值」两轮脱敏，全仓调用点无需改动。
 %%%
 %%% 两轮语义：
-%%%   term/1 —— 键脱敏（精确键名匹配，map/proplist 递归）+ binary 值
-%%%             的模式脱敏；在字符串化之前跑，键值关系还在。
+%%%   term/1 —— 键脱敏（精确键名集 + 安全词干包含层，map/proplist 递归）
+%%%             + binary 值的模式脱敏；在字符串化之前跑，键值关系还在。
 %%%   text/1 —— 字符串上的值模式兜底（JWT/Bearer/手机号/邮箱/URL 敏感
-%%%             参数）；兜住 term 轮抓不住的字符串内嵌秘密。
+%%%             参数/凭据形状串）；兜住 term 轮抓不住的字符串内嵌秘密。
 %%%
 %%% 判定口径与 user_export_logic:sensitive_key/1 对齐（宁可多剥不可
-%%% 漏剥）；键采用精确匹配而非子串，避免 design/assignment 这类误伤。
+%%% 漏剥）；键判定两层：精确集覆盖裸键名；安全词干（credential/secret/
+%%% token/signature/authorization 等不会作为普通英文词出现在无关键名里）
+%%% 做包含匹配，覆盖命名空间键形（x-imboy-credential、jwt_secret、
+%%% bucket_token…）。sign/auth 这类有子串陷阱（design/assignment）的
+%%% 词干只保留精确匹配，不做包含层。
 %%% 裸 code 键不脱敏（error_code/http code 误伤面太广），验证码用
 %%% verify_code/sms_code/verification_code 精确键覆盖，调用点纪律为
 %%% 「验证码不进日志」的最后防线仍是 code review。
@@ -35,6 +39,7 @@
 -define(MOBILE_MP, log_redact_mobile_mp).
 -define(EMAIL_MP, log_redact_email_mp).
 -define(URL_SECRET_MP, log_redact_url_secret_mp).
+-define(CRED_SHAPE_MP, log_redact_cred_shape_mp).
 
 -define(REDACTED, <<"[REDACTED]">>).
 
@@ -100,11 +105,20 @@ text(B) when is_binary(B) ->
         <<"[REDACTED]">>
     ),
     %% URL 敏感参数：保留参数名，只清参数值（\1 是参数名捕获组）
-    re_replace(
+    S5 = re_replace(
         S4,
         ?URL_SECRET_MP,
         "(?i)([?&](?:token|access_token|refresh_token|sign|signature|ticket|auth)=)[^&[:space:]]+",
         "\\1[REDACTED]"
+    ),
+    %% 凭据形状串兜底：<prefix>_<digits>.<secret>（含已退役的 application
+    %% 凭据历史形态与现役系统凭证 locator 形态）；语义与键层一致——按形状
+    %% 通用处理，不点名任何具体前缀字面量。
+    re_replace(
+        S5,
+        ?CRED_SHAPE_MP,
+        "(?i)\\b[a-z][a-z0-9_]*_[0-9]{3,}\\.[a-z0-9]{12,}\\b",
+        <<"[REDACTED]">>
     );
 text(T) ->
     T.
@@ -119,6 +133,13 @@ text(T) ->
 -spec forbidden_key(term()) -> boolean().
 forbidden_key(K) when is_atom(K); is_binary(K); is_list(K) ->
     Lower = lower(K),
+    exact_key(Lower) orelse credential_stem_key(Lower);
+forbidden_key(_) ->
+    false.
+
+%% 精确匹配集合：与 user_export_logic 的子串口径不同——日志键来自代码
+%% 与协议字段，精确集足以覆盖裸键名且不会把 design/assignment 误判为 sign。
+exact_key(Lower) ->
     lists:member(
         Lower,
         [
@@ -161,9 +182,30 @@ forbidden_key(K) when is_atom(K); is_binary(K); is_list(K) ->
             <<"password_hash">>,
             <<"passhash">>
         ]
-    );
-forbidden_key(_) ->
-    false.
+    ).
+
+%% 安全词干包含层：这些词干不会作为普通英文词出现在无关键名里，命名
+%% 空间键形（x-imboy-credential、jwt_secret、bucket_token、x-imboy-signature）
+%% 由本层兜住。sign/auth 有子串陷阱（assignment/design），不进本层。
+credential_stem_key(Lower) ->
+    lists:any(
+        fun(Stem) -> binary:match(Lower, Stem) =/= nomatch end,
+        [
+            <<"credential">>,
+            <<"secret">>,
+            <<"token">>,
+            <<"signature">>,
+            <<"password">>,
+            <<"passwd">>,
+            <<"private_key">>,
+            <<"api_key">>,
+            <<"access_key">>,
+            <<"session_key">>,
+            <<"authorization">>,
+            <<"cookie">>,
+            <<"passhash">>
+        ]
+    ).
 
 is_key_like(K) when is_atom(K); is_binary(K); is_list(K) -> true;
 is_key_like(_) -> false.
