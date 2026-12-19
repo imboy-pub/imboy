@@ -179,13 +179,14 @@ t_b_create(State) ->
         elib_pg:query(
             Conn,
             <<
-                "SELECT projected_user_id FROM enterprise_directory_membership_source"
+                "SELECT projected_user_id, managed FROM enterprise_directory_membership_source"
                 " WHERE source_kind='integration_system' AND source_id=$1"
                 " AND external_user_id=$2 AND organization_id=$3"
             >>,
             [?SYS_ID, Ext, Org]
         ),
     ?assertEqual(Uid, maps:get(<<"projected_user_id">>, Ms)),
+    ?assertEqual(true, maps:get(<<"managed">>, Ms)),
     ok.
 
 t_a_idempotent(State) ->

@@ -399,7 +399,8 @@ project_source(Conn, Scope, ExtId, Person, Source) ->
     %% 回写用 payload Spec 由行重建（含/不含 role 的形态按存储 digest 选择，
     %% P06 前写入的行 digest 不含 role 键——见 membership_spec/1）。
     Spec = must(enterprise_directory_source_repo:membership_spec(Source)),
-    _ =
+    %% Only a newly projected membership becomes managed. Preserve local membership ownership.
+    ProjectedManaged =
         must(
             enterprise_directory_source_repo:project_member_tx(
                 Conn,
@@ -421,7 +422,7 @@ project_source(Conn, Scope, ExtId, Person, Source) ->
     _ =
         must(
             enterprise_directory_source_repo:save_membership_tx(
-                Conn, Scope, OrgId, ExtId, Managed, UserId, Spec
+                Conn, Scope, OrgId, ExtId, ProjectedManaged, UserId, Spec
             )
         ),
     _ =
