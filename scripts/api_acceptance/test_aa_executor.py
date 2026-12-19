@@ -1,10 +1,33 @@
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import io
+import json
+from pathlib import Path
+import tempfile
 from threading import Thread
 import unittest
 from unittest.mock import Mock
 
-from aa_executor import Context, Executor, check_assertion
+from aa_executor import Context, Executor, check_assertion, load_binary_fixtures
+
+
+class BinaryFixtures(unittest.TestCase):
+    def test_load_upload_body_and_reject_shadowing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "photo.jpg"
+            path.write_bytes(b"\xff\xd8\x00\xff")
+            spec = json.dumps({"photo": str(path)})
+            seeds = {}
+            load_binary_fixtures(spec, seeds)
+            self.assertEqual(seeds, {"photo": b"\xff\xd8\x00\xff"})
+            with self.assertRaisesRegex(ValueError, "duplicate"):
+                load_binary_fixtures(spec, seeds)
+
+    def test_empty_binary_fixture_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "empty"
+            path.touch()
+            with self.assertRaisesRegex(ValueError, "empty"):
+                load_binary_fixtures(json.dumps({"photo": str(path)}), {})
 
 
 class StrictAssertions(unittest.TestCase):

@@ -585,6 +585,22 @@ def topo_sort(cases: list[dict]) -> list[dict]:
     return out
 
 
+def load_binary_fixtures(value: str, seeds: dict[str, Any]) -> None:
+    """Read explicit local fixture files for bytes: upload scenarios."""
+    manifest = json.loads(value)
+    if not isinstance(manifest, dict):
+        raise ValueError("AA_BINARY_FIXTURES must be a JSON object")
+    for name, filename in manifest.items():
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) or name in seeds:
+            raise ValueError(f"Invalid or duplicate binary fixture name: {name}")
+        if not isinstance(filename, str) or not Path(filename).is_file():
+            raise ValueError(f"Binary fixture unavailable: {name}")
+        content = Path(filename).read_bytes()
+        if not content:
+            raise ValueError(f"Binary fixture is empty: {name}")
+        seeds[name] = content
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -617,6 +633,7 @@ def main() -> int:
                 seeds[f"rtk_{actor}"] = info["refreshtoken"]
         if creds._data.get("owner_user_id"):
             seeds["owner_user_id"] = creds._data["owner_user_id"]
+    load_binary_fixtures(os.environ.get("AA_BINARY_FIXTURES", "{}"), seeds)
     ex = Executor(args.base_url, Path(args.outdir), os.environ.get("AA_RUN_ID", "fhaa-dev"),
                   args.round, args.sha, args.catalog, args.routes,
                   auth_mod=auth_mod, fresh=args.fresh, seeds=seeds)
