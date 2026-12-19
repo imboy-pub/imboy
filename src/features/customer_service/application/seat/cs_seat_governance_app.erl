@@ -42,17 +42,9 @@ mutation(P) ->
         cs_app_support:pos_int(maps:get(at, P, undefined)) andalso
         cs_app_support:non_empty_binary(maps:get(correlation_id, P, undefined)).
 
-%% R05 家族（IMBOY_Internal_API_ROOT）：操作者源双槽位——App 腿 application_id
-%% （逐字不变）；ibs_ 腿 integration_system_id；两槽互斥、恒有其一。
+%% 操作者源 = ibs_ 集成系统（integration_system_id 由认证链注入，须为合法 id）。
 actor_id(P) ->
-    AppId = maps:get(application_id, P, undefined),
-    SysId = maps:get(integration_system_id, P, undefined),
-    case {AppId, SysId} of
-        {undefined, undefined} -> false;
-        {_, undefined} -> id(AppId);
-        {undefined, _} -> id(SysId);
-        {_, _} -> false
-    end.
+    id(maps:get(integration_system_id, P, undefined)).
 
 optional(Key, P, Check) ->
     case maps:find(Key, P) of

@@ -47,7 +47,6 @@
     sign/2,
     verify/4,
     verify_within/5,
-    configure_tx/3,
     configure_system_tx/3,
     replay_tx/3,
     admin_replay_tx/2,
@@ -64,13 +63,11 @@
     origin_resource_type/1,
     emit_cs_session_changed/2,
     execute_delivery/1,
-    deliveries_tx/4,
     deliveries_system_tx/4,
     delivery_stats_tx/2,
     purgeable_tx/3,
     retention_days/0,
     metric_names/0,
-    with_principal_tx/2,
     delivery_ctx_tx/2
 ]).
 
@@ -161,7 +158,7 @@ events_whitelist() ->
     ?EVENTS_WHITELIST.
 
 %% @doc 信封键集（封闭；测试逐键断言）。BE11：版本化 envelope_keys(1)/(2)；
-%% 无参形态保留（App 腿兼容=v1）。
+%% 无参形态 = v1 信封键集。
 -spec envelope_keys() -> {[binary()], [binary()]}.
 envelope_keys() ->
     {?ENVELOPE_KEYS, ?ENVELOPE_RESOURCE_KEYS}.
@@ -293,153 +290,6 @@ constant_time_eq(_, _) ->
 
 lower_hex(Bin) ->
     list_to_binary(string:lowercase(binary_to_list(Bin))).
-
-%%%===================================================================
-%%% INT-12 配置 / 轮换 / 停用
-%%%===================================================================
-
-%% @doc 配置本 Application endpoint + 订阅（upsert）。
-%% Input（atom 键）：
-%%   url      必填 binary（生产 HTTPS；guard 仅在 local/dev/test 允许 HTTP loopback）
-%%   events   必填 [binary]（⊆ 事件白名单；空列表 = 只停用订阅）
-%%   status   可填 enabled | disabled（缺省 enabled）
-%%   rotate   可填 boolean（true = 轮换 secret，响应返回新明文一次）
-%% 返回 {ok, #{url, events, status, rotated, secret?}}。
--spec configure_tx(any(), map(), map()) -> {ok, map()} | {error, {binary(), term()}}.
-configure_tx(Conn, Ctx, Input) when is_map(Input) ->
-    case maps:get(source_kind, Ctx, application) of
-        integration_system ->
-            %% R05 家族（IMBOY_Internal_API_ROOT）：R04 删 App 腿后 INT-12 在
-            %% ibs_ 域 = system 自服务配置（INT-52 同语义镜像；政策账本
-            %% webhook.configured=REQUIRED_AUDIT，configure_system_tx 内
-            %% audit_system_configure 同事务落审计）。App 域路径逐字不变。
-            configure_system_tx(Conn, Ctx, Input);
-        application ->
-            configure_application_tx(Conn, Ctx, Input)
-    end.
-
-%% App 域 configure（原 configure_tx 主体逐字保留）。
-configure_application_tx(Conn, Ctx, Input) when is_map(Input) ->
-    Url = maps:get(url, Input, undefined),
-    Events = maps:get(events, Input, undefined),
-    Status = status_of(maps:get(status, Input, enabled)),
-    Rotate = maps:get(rotate, Input, false) =:= true,
-    case Status =/= invalid andalso valid_url(Url) andalso valid_events(Events) of
-        true ->
-            %% SSRF 守卫即时跑（DNS pin 结果不在此持久化——入箱时重新 pin
-            %% 快照；此处只做拒绝性校验）。
-            case bot_webhook_guard:validate_and_pin(Url) of
-                {ok, _Pin} ->
-                    %% INT-BE-03 冻结政策 INT-12=REQUIRED_AUDIT：配置审计与
-                    %% upsert/secret/代际回填同事务（审计失败 → error → 调用方
-                    %% 整体回滚，绝不出现「配置生效但无审计」）。
-                    case configure_principal(Conn, Ctx, Url, Events, Status, Rotate) of
-                        {ok, Result} ->
-                            case audit_configure(Conn, Ctx, Url, Events, Status, Rotate) of
-                                ok -> {ok, Result};
-                                {error, Reason} -> {error, {<<"internal_error">>, {audit, Reason}}}
-                            end;
-                        {error, _} = Err ->
-                            Err
-                    end;
-                {error, Reason} ->
-                    {error, {<<"invalid_request">>, {ssrf_or_invalid_url, Reason}}}
-            end;
-        false ->
-            {error, {<<"invalid_request">>, invalid_webhook_config}}
-    end.
-
-configure_principal(Conn, Ctx, Url, Events, Status, Rotate) ->
-    Principal = maps:get(principal_user_id, Ctx, undefined),
-    case is_integer(Principal) andalso Principal > 0 of
-        true ->
-            case application_of(Conn, Ctx, Principal) of
-                {ok, App} ->
-                    Username = enterprise_webhook_repo:bot_username(
-                        maps:get(<<"application_key">>, App)
-                    ),
-                    StatusInt =
-                        case Status of
-                            enabled -> 1;
-                            disabled -> 0
-                        end,
-                    case
-                        enterprise_webhook_repo:upsert_config_tx(
-                            Conn,
-                            Principal,
-                            #{
-                                name => maps:get(<<"name">>, App, <<"application">>),
-                                username => Username,
-                                webhook_url => Url
-                            },
-                            Events,
-                            StatusInt
-                        )
-                    of
-                        {ok, _} ->
-                            maybe_rotate(Conn, Principal, Rotate, Url, Events, Status);
-                        {error, Reason} ->
-                            {error, {<<"internal_error">>, Reason}}
-                    end;
-                {error, not_found} ->
-                    {error, {<<"invalid_request">>, application_principal_required}};
-                {error, Reason} ->
-                    {error, {<<"internal_error">>, Reason}}
-            end;
-        false ->
-            {error, {<<"invalid_request">>, application_principal_required}}
-    end.
-
-maybe_rotate(Conn, Principal, Rotate, Url, Events, Status) ->
-    NeedSecret = Rotate orelse first_time(Conn, Principal),
-    case NeedSecret of
-        true ->
-            Secret = new_secret(),
-            case enterprise_webhook_repo:set_secret_tx(Conn, Principal, Secret) of
-                {ok, updated} ->
-                    configured_reply(
-                        Conn,
-                        Principal,
-                        result(Url, Events, Status, true, #{
-                            <<"secret">> => Secret
-                        })
-                    );
-                {error, no_key} ->
-                    {error, {<<"security_gate_closed">>, webhook_secret_key_missing}};
-                {error, Reason} ->
-                    {error, {<<"internal_error">>, Reason}}
-            end;
-        false ->
-            configured_reply(Conn, Principal, result(Url, Events, Status, false, #{}))
-    end.
-
-%% @doc 配置成功统一出口：endpoint_generation 回填成功 → {ok, Result}；
-%% 代际持久化失败 → {error, internal_error}（§15.1：不得 2xx 缺字段返回成功，
-%% 让整个配置事务回滚）。
-configured_reply(Conn, Principal, Result) ->
-    case enterprise_webhook_repo:bump_generation_tx(Conn, Principal) of
-        {ok, Gen} -> {ok, Result#{<<"endpoint_generation">> => Gen}};
-        {error, Reason} -> {error, {<<"internal_error">>, {generation_bump_failed, Reason}}}
-    end.
-
-first_time(Conn, Principal) ->
-    case enterprise_webhook_repo:find_bot_config_tx(Conn, Principal) of
-        {ok, Row} ->
-            maps:get(<<"verify_token_enc">>, Row, <<>>) =:= <<>>;
-        {error, not_found} ->
-            true
-    end.
-
-result(Url, Events, Status, Rotated, Extra) ->
-    maps:merge(
-        #{
-            <<"url">> => Url,
-            <<"events">> => Events,
-            <<"status">> => Status,
-            <<"rotated">> => Rotated
-        },
-        Extra
-    ).
 
 %%%===================================================================
 %%% 事件入箱（durable outbox）
@@ -1524,80 +1374,6 @@ metric_replay(Result) ->
 %%% FULL-03 只读面：投递列表 / 统计 / 保留窗口
 %%%===================================================================
 
-%% @doc 本 Application 的投递列表一页 + 健康度摘要（CP-CON-02 / DEC-INT23-COMPAT：
-%% CURSOR-V2 签名游标 keyset 分页，排序冻结 created_at DESC, delivery_id DESC）。
-%% 响应**不含 payload**（无正文/无 secret/无签名 URL），只有元数据 + 计数。
-%%
-%% Params（atom 键）：
-%%   cursor    :: binary() | undefined（上一页 next_cursor）
-%%   page_size :: integer() | undefined（缺省 DefaultSize；[1,?MAX_PAGE_SIZE]，
-%%                越界/非整数一律 400 invalid_request，拒绝不静默截断）
-%%   status    :: binary() | undefined（参与 SQL 过滤与游标 filter 绑定）
-%% 旧 offset 参数 page / size 任一出现 → {error, {cursor_required_v1, _}}
-%% （versioned 400：DEC-INT23-COMPAT——不存在「带着 page 用游标」的过渡形态）。
-%%
-%% 游标为 CURSOR-V2 签名形态（§10.1；签名/验签本体在 src/lib/
-%% enterprise_cursor_v2.erl）：malformed / tampered / foreign-family /
-%% foreign 绑定（org/app/status filter）/ expired（>24h）一律 400
-%% invalid_request（不回显原因）；签名密钥缺失/非法 → 503
-%% security_gate_closed（has_more 页签不出下一页同样 503，绝不伪装成末页）。
-%% 游标只含排序键（created_at/delivery_id），不含任何 PII/正文。
--spec deliveries_tx(any(), map(), map(), pos_integer()) ->
-    {ok, map()} | {error, {binary(), term()}}.
-deliveries_tx(Conn, Ctx, Params, DefaultSize) when is_map(Params) ->
-    case maps:get(source_kind, Ctx, application) of
-        integration_system ->
-            %% R05 家族：R04 删 App 腿后 INT-23 在 ibs_ 域 = system 投递列表
-            %% （INT-53 同语义；CURSOR-V2 分族防串页）。
-            deliveries_system_tx(Conn, Ctx, Params, DefaultSize);
-        application ->
-            deliveries_application_tx(Conn, Ctx, Params, DefaultSize)
-    end.
-
-%% App 域投递列表（原 deliveries_tx 主体逐字保留）。
-deliveries_application_tx(Conn, Ctx, Params, DefaultSize) when is_map(Params) ->
-    case legacy_offset_params(Params) of
-        true ->
-            {error, {?CURSOR_REQUIRED_V1, legacy_offset_params_removed}};
-        false ->
-            OrgId = maps:get(organization_id, Ctx),
-            AppId = maps:get(application_id, Ctx),
-            case status_filter_strict(maps:get(status, Params, undefined)) of
-                {error, invalid_status} ->
-                    {error, {<<"invalid_request">>, invalid_status}};
-                {ok, Status} ->
-                    case page_size_opts(Params, DefaultSize) of
-                        {ok, PageSize} ->
-                            case resolve_cursor(maps:get(cursor, Params, undefined), Ctx, Status) of
-                                {ok, After} ->
-                                    case
-                                        enterprise_webhook_repo:page_deliveries_tx(
-                                            Conn, OrgId, AppId, Status, After, PageSize + 1
-                                        )
-                                    of
-                                        {ok, Rows} when length(Rows) > PageSize ->
-                                            {Items, _Extra} = lists:split(PageSize, Rows),
-                                            reply_deliveries_page(
-                                                Conn, Ctx, Status, Items, PageSize, true
-                                            );
-                                        {ok, Rows} ->
-                                            reply_deliveries_page(
-                                                Conn, Ctx, Status, Rows, PageSize, false
-                                            );
-                                        {error, Reason} ->
-                                            {error, {<<"internal_error">>, Reason}}
-                                    end;
-                                {error, {<<"security_gate_closed">>, _}} = Gate ->
-                                    Gate;
-                                {error, Detail} ->
-                                    {error, {<<"invalid_request">>, Detail}}
-                            end;
-                        {error, Detail} ->
-                            {error, {<<"invalid_request">>, Detail}}
-                    end
-            end
-    end.
-
 %% 旧 offset 参数门（DEC-INT23-COMPAT）：page/size 任一出现即拒——
 %% versioned 400 提示迁移到 cursor/page_size（handler 与 logic 双侧守门）。
 -spec legacy_offset_params(map()) -> boolean().
@@ -1835,21 +1611,10 @@ current_url(Conn, Principal) ->
             <<>>
     end.
 
-application_of(Conn, Ctx, Principal) ->
-    enterprise_webhook_repo:find_application_by_principal_tx(
-        Conn, maps:get(organization_id, Ctx), Principal
-    ).
-
-%% 协议、主机与 IP 统一交给 configure_tx 中的 SSRF guard；此处只限制输入大小。
+%% 协议、主机与 IP 统一交给配置入口的 SSRF guard；此处只限制输入大小。
 valid_url(Url) when is_binary(Url) ->
     byte_size(Url) =< 2048;
 valid_url(_) ->
-    false.
-
-valid_events(Events) when is_list(Events) ->
-    length(Events) =< length(?EVENTS_WHITELIST) andalso
-        lists:all(fun(E) -> lists:member(E, ?EVENTS_WHITELIST) end, Events);
-valid_events(_) ->
     false.
 
 status_of(enabled) -> enabled;
@@ -1901,35 +1666,6 @@ occurred_at() ->
 %% ===================================================================
 %% INT-BE-03 冻结政策审计接线（REQUIRED_AUDIT 条目统一入口）
 %% ===================================================================
-
-%% @doc INT-12 配置审计（webhook.configured）：调用
-%% enterprise_audit_event_repo:append_tx/3（append-only 真源的唯一 repo 入口）
-%% 在调用方事务内落审计行；actor_role 恒为 enterprise_application；resource_id
-%% 恒 null（配置锚在 principal bot 行，resource_id 用 detail.application_id）；
-%% detail 只放结构化摘要，无 secret / 无 verify_token / 无 Authorization。
--spec audit_configure(any(), map(), binary(), term(), atom(), boolean()) ->
-    ok | {error, term()}.
-audit_configure(Conn, Ctx, Url, Events, Status, Rotate) ->
-    Detail = #{
-        <<"url">> => Url,
-        <<"events">> => Events,
-        <<"status">> => atom_to_binary(Status, utf8),
-        <<"rotated">> => Rotate,
-        <<"correlation_id">> => maps:get(correlation_id, Ctx, null)
-    },
-    case
-        enterprise_audit_event_repo:append_tx(Conn, maps:get(organization_id, Ctx), #{
-            resource_type => <<"enterprise_webhook_config">>,
-            resource_id => maps:get(application_id, Ctx, null),
-            action => <<"webhook.configured">>,
-            actor_user_id => maps:get(principal_user_id, Ctx, undefined),
-            actor_role => enterprise_internal_auth:audit_actor_role(Ctx),
-            detail => maps:merge(Detail, enterprise_internal_auth:audit_detail(Ctx))
-        })
-    of
-        {ok, _AuditId} -> ok;
-        {error, Reason} -> {error, Reason}
-    end.
 
 %% @doc INT-13 重放审计（webhook.delivery.replayed）：detail 放原投递
 %% delivery_id / 新投递 delivery_id / event_type；resource_id 恒 null
@@ -1983,13 +1719,9 @@ audit_test_delivery(Conn, Ctx, DeliveryId, Generation) ->
         {error, Reason} -> {error, Reason}
     end.
 
-%% principal 预取（webhook 配置归属判定在 handler 编排，此处只补 ctx；
-%% 宽松降级：查不到不注入、不报错）。须在事务连接上调用（Conn 由调用方
-%% 传入，不自建连接不开新事务）。
--spec with_principal_tx(any(), map()) -> map().
-%% BE05（FP-05-4 emit 行）：ibs_ Ctx 禁预取 App principal（函数体硬取
-%% application_id 会 badarg——BE08 F-2 message_logic 同款 guard 先例）；
-%% system/ibs_ 侧 principal 语义缺省，Ctx 原样返回，emit 旁路判定照旧。
+%% App principal 预取：仅 origin_ctx（App 归属的 origin 行 → emit Ctx）使用，
+%% 此处只补 ctx；宽松降级：查不到不注入、不报错。ibs_ Ctx 原样返回（system
+%% 侧 principal 语义缺省）。须在事务连接上调用。
 with_principal_tx(_Conn, #{source_kind := integration_system} = Ctx) ->
     Ctx;
 with_principal_tx(Conn, Ctx) ->
@@ -2005,14 +1737,14 @@ with_principal_tx(Conn, Ctx) ->
             Ctx
     end.
 
-%% @doc 读面 ctx：与 configure 同源的 principal 链路解析（无 principal →
-%% 明确错误，不给存在性 oracle）。硬失败三元组：{ok, Ctx} |
-%% {error, invalid_request | resource_not_found}。须在事务连接上调用。
+%% @doc 读面 ctx：以活配置行存在性解析（未配置 → 明确错误，不给存在性
+%% oracle）。硬失败二元组：{ok, Ctx} | {error, resource_not_found |
+%% internal_error}。须在事务连接上调用。
 -spec delivery_ctx_tx(any(), map()) ->
     {ok, map()} | {error, binary()}.
-%% BE11 system 腿分支（PREP-15 §C.3）：ibs_ 认证域注入 Ctx（org+system）→
-%% 以活配置行存在性解析；无行 → resource_not_found（与 App 腿同一「不给
-%% 存在性 oracle」纪律——404 语义不区分未配置与越权）。
+%% ibs_ 认证域注入 Ctx（org+system）→ 以活配置行存在性解析；无行 →
+%% resource_not_found（「不给存在性 oracle」纪律——404 语义不区分未配置
+%% 与越权）。
 delivery_ctx_tx(Conn, #{source_kind := integration_system} = Ctx0) ->
     case
         config_row(
@@ -2026,28 +1758,6 @@ delivery_ctx_tx(Conn, #{source_kind := integration_system} = Ctx0) ->
         {ok, _} -> {ok, Ctx0};
         {error, not_found} -> {error, <<"resource_not_found">>};
         {error, _Reason} -> {error, <<"internal_error">>}
-    end;
-delivery_ctx_tx(Conn, Ctx0) ->
-    AppId = maps:get(application_id, Ctx0, undefined),
-    case is_integer(AppId) of
-        true ->
-            %% find_tx/3 以 (organization_id, id) 定位（Org 边界在 SQL 内强制，
-            %% F2 修复：原 arity-2 调用运行时 undef → INT-23 真实 500）。
-            case
-                enterprise_application_repo:find_tx(
-                    Conn, maps:get(organization_id, Ctx0), AppId
-                )
-            of
-                {ok, App} ->
-                    case maps:get(<<"principal_user_id">>, App, null) of
-                        P when is_integer(P), P > 0 -> {ok, Ctx0#{principal_user_id => P}};
-                        _ -> {error, <<"invalid_request">>}
-                    end;
-                _ ->
-                    {error, <<"resource_not_found">>}
-            end;
-        false ->
-            {error, <<"invalid_request">>}
     end.
 
 %%%===================================================================
@@ -2055,10 +1765,9 @@ delivery_ctx_tx(Conn, Ctx0) ->
 %%% INT-53 system 投递列表）
 %%%===================================================================
 
-%% @doc INT-52（INT01-FROZEN）：system 腿自服务
-%% webhook 配置（upsert 语义保留——INT-12 冻结合同镜像）。与 App configure_tx
-%% 两点有意差异：(a) 首建/rotate 响应含 secret_once（App 域现行 `secret` 裸键
-%% 逻辑不改——PRD §7 零回归）；(b) 无 App-principal 依赖（新配置表路径）。
+%% @doc INT-52（INT01-FROZEN）：ibs_ 集成系统自服务
+%% webhook 配置（upsert 语义）：首建/rotate 响应含 secret_once；无
+%% App-principal 依赖（配置表路径）。
 %% Ctx = ibs_ 认证域注入 #{organization_id, source_kind => integration_system,
 %% integration_system_id}（SD-01 X-Imboy-Organization 已解析内部 org）。
 %% Input（atom 键，INT-12 同形）：url 必填 / events 必填非空 ⊆ 8 值白名单 /
@@ -2207,7 +1916,7 @@ finish_system_configure(Conn, Ctx, Row, Url, Events, Status, Rotate, Secret) ->
     end.
 
 %% secret_once 外壳（PREP-15 §A.1.1）：明文仅首建/rotate 写响应出现一次；
-%% rotate=false 的更新响应不携带 secret 键（App 域 `secret` 裸键合同不动）。
+%% rotate=false 的更新响应不携带 secret 键。
 system_configure_result(Row, Events, Status, Rotated, Secret) ->
     Base = #{
         <<"url">> => maps:get(<<"url">>, Row, null),
@@ -2324,9 +2033,26 @@ ledger_ctx_of(#{<<"ewh_owner_organization_id">> := OrgId} = Delivery) when is_in
 ledger_ctx_of(_) ->
     {error, unowned_delivery}.
 
-%% @doc INT-53（INT01-FROZEN）：system 腿投递列表（CURSOR-V2 keyset，
-%% 新页族 webhook_deliveries_system——与 App 族物理分族防串页；绑定
-%% family/org/system/filter 逐字段对照 App binds_current 同构）。
+%% @doc INT-53（INT01-FROZEN）：system 投递列表一页 + 健康度摘要
+%% （CP-CON-02 / DEC-INT23-COMPAT：CURSOR-V2 签名游标 keyset 分页，排序冻结
+%% created_at DESC, delivery_id DESC）。响应**不含 payload**（无正文/无 secret/
+%% 无签名 URL），只有元数据 + 计数。
+%%
+%% Params（atom 键）：
+%%   cursor    :: binary() | undefined（上一页 next_cursor）
+%%   page_size :: integer() | undefined（缺省 DefaultSize；[1,?MAX_PAGE_SIZE]，
+%%                越界/非整数一律 400 invalid_request，拒绝不静默截断）
+%%   status    :: binary() | undefined（参与 SQL 过滤与游标 filter 绑定）
+%% 旧 offset 参数 page / size 任一出现 → {error, {cursor_required_v1, _}}
+%% （versioned 400：DEC-INT23-COMPAT——不存在「带着 page 用游标」的过渡形态）。
+%%
+%% 游标为 CURSOR-V2 签名形态（签名/验签本体在 src/lib/
+%% enterprise_cursor_v2.erl）：malformed / tampered / foreign-family /
+%% foreign 绑定（org/system/status filter）/ expired（>24h）一律 400
+%% invalid_request（不回显原因）；签名密钥缺失/非法 → 503
+%% security_gate_closed（has_more 页签不出下一页同样 503，绝不伪装成末页）。
+%% 游标只含排序键（created_at/delivery_id），不含任何 PII/正文。
+%% 新页族 webhook_deliveries_system（绑定 family/org/system/filter）。
 -spec deliveries_system_tx(any(), map(), map(), pos_integer()) ->
     {ok, map()} | {error, {binary(), term()}}.
 deliveries_system_tx(Conn, Ctx, Params, DefaultSize) when is_map(Params) ->

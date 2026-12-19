@@ -1,11 +1,11 @@
 -module(enterprise_directory_source_read_repo).
--moduledoc "Parameterized source reconciliation queries. Every statement checks live source, application and credential"
+-moduledoc "Parameterized source reconciliation queries. Every statement checks live integration-system and access-key"
 " authority; no write permission is required.".
 -export([organization_tx/3, page_tx/6]).
 
-%% Scope values are derived from authenticated context. App queries retain
-%% their reconciliation authority, including instance-wide listing.
-authority(#{source_kind := integration_system}) ->
+%% Scope values are derived from the authenticated ibs_ context. A context
+%% without a system source binds NULL identity and matches no row.
+authority(_) ->
     <<
         " o.integration_system_id=$1 AND o.organization_id=$3"
         " AND EXISTS(SELECT 1 FROM organization org WHERE org.id=o.organization_id AND org.status='active')"
@@ -13,15 +13,6 @@ authority(#{source_kind := integration_system}) ->
         " JOIN enterprise_integration_access_key c ON c.integration_system_id=s.id"
         " WHERE s.id=$1 AND c.id=$2 AND s.status='active' AND c.status='active'"
         " AND (c.expires_at IS NULL OR c.expires_at>clock_timestamp()))"
-    >>;
-authority(_) ->
-    <<
-        " o.application_id=$1 AND $3::bigint IS NULL AND o.enabled"
-        " AND o.authorization_expires_at>clock_timestamp()"
-        " AND EXISTS(SELECT 1 FROM organization org WHERE org.id=o.organization_id AND org.status='active')"
-        " AND EXISTS(SELECT 1 FROM enterprise_application a JOIN enterprise_application_credential c "
-        "ON c.application_id=a.id WHERE a.id=o.application_id AND c.id=$2 AND a.status='active' "
-        "AND c.status='active' AND (c.expires_at IS NULL OR c.expires_at>clock_timestamp()))"
     >>.
 
 organization_tx(Conn, Ctx, External) ->
@@ -131,8 +122,8 @@ identity(#{
     organization_id := Org
 }) ->
     [Sys, Cred, Org];
-identity(Ctx) ->
-    [maps:get(application_id, Ctx), maps:get(credential_id, Ctx), null].
+identity(_) ->
+    [null, null, null].
 value(Key, Filter) -> maps:get(Key, Filter, null).
 query_params(Ctx, Filter, After, Limit) ->
     identity(Ctx) ++ [maps:get(<<"external_organization_id">>, Filter), After, Limit].

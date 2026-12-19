@@ -37,10 +37,9 @@ assert_read_tx(_Conn, _OrgId, _Gid, _Scope) ->
     ok.
 
 %% @doc INT-27 前置门（cursor resolve 之后、成员分页之前调用）：
-%% 仅 ibs_ 域做 locate_group + assert_read_tx（不存在/跨 org/无权统一
-%% resource_not_found/group_not_found，不泄露存在性）；App 域 ok 直通
-%%（现状：无 locate、无断言）。Locator 注入群定位（见模块注释；
-%% enterprise_group_logic:locate_group/3 同形）。
+%% locate_group + assert_read_tx（不存在/跨 org/无权统一
+%% resource_not_found/group_not_found，不泄露存在性）。Locator 注入群定位
+%%（见模块注释；enterprise_group_logic:locate_group/3 同形）。
 -spec members_gate_tx(
     any(),
     map(),

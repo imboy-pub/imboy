@@ -52,25 +52,9 @@
 %% application_id 不充当默认身份）。
 -spec content_policy_tx(any(), map(), map()) ->
     {ok, map()} | {error, {binary(), term()}}.
-content_policy_tx(Conn, Ctx, _Input) when is_map(Ctx) ->
-    OrgId = maps:get(organization_id, Ctx),
-    case enterprise_internal_auth:audit_source(Ctx) of
-        #{source_kind := application, source_id := AppId} when is_integer(AppId) ->
-            case enterprise_application_repo:policy_tx(Conn, OrgId, AppId) of
-                {ok, Policy} ->
-                    {ok, Policy};
-                {error, not_found} ->
-                    {error, {<<"internal_error">>, application_missing}};
-                {error, Reason} ->
-                    {error, {<<"internal_error">>, Reason}}
-            end;
-        #{source_kind := integration_system} ->
-            {ok, #{allowed_mime_types => [], max_file_size_bytes => undefined}};
-        _ ->
-            %% application 域缺 application_id（认证门 INV-9 应已拦）——
-            %% fail-closed 不放行。
-            {error, {<<"internal_error">>, application_missing}}
-    end.
+content_policy_tx(_Conn, #{source_kind := integration_system}, _Input) ->
+    %% 系统来源不绑定应用内容策略（application_id 不充当默认身份）。
+    {ok, #{allowed_mime_types => [], max_file_size_bytes => undefined}}.
 
 %% @doc 有效单文件上限 = min(全局 elib_oss:max_file_size(), 应用配置)。
 %% 应用策略只可**收紧**全局上限，不可放大（plan-full §7 安全硬门：不放宽）。
@@ -202,7 +186,7 @@ resolve_attachment(_Conn, _Ctx, _ObjectKey) ->
     {error, {<<"invalid_request">>, object_key_required}}.
 
 %% R05b：源身份唯一读点（audit_source 单点，与 asset_logic 同口径）。
--spec subject(map()) -> {application | integration_system, integer()}.
+-spec subject(map()) -> {integration_system, integer()}.
 subject(Ctx) ->
     #{source_kind := Kind, source_id := SubjId} = enterprise_internal_auth:audit_source(Ctx),
     {Kind, SubjId}.
@@ -299,7 +283,7 @@ do_release_hold(Conn, AttId, Att) ->
 %% DELETE（02 §4，W4-01 入口收口）。整事务原子：任一步失败全部回滚，绝不
 %% 出现「治理行 purged 但无删除意图」的半成品状态。
 -spec do_purge(any(), map(), pos_integer(), map()) -> {ok, map()} | {error, {binary(), term()}}.
-do_purge(Conn, Ctx, AttId, Att) ->
+do_purge(Conn, _Ctx, AttId, Att) ->
     case enterprise_attachment_retention_repo:is_purgeable_tx(Conn, AttId) of
         {ok, false} ->
             {error, {<<"invalid_request">>, purge_precondition_failed}};
@@ -312,21 +296,6 @@ do_purge(Conn, Ctx, AttId, Att) ->
                         )
                     of
                         ok ->
-                            %% R05b：应用计量仅 application 槽位（系统腿无应用
-                            %% 行可计量，旁路跳过——与 confirm_side_effects 同口径）。
-                            %% 保留既有尽力计量，不改变 purge/audit 的事务口径。
-                            _ =
-                                case subject(Ctx) of
-                                    {application, AppId} ->
-                                        _ = enterprise_application_usage_repo:bump_tx(
-                                            Conn,
-                                            maps:get(organization_id, Ctx),
-                                            AppId,
-                                            <<"file.confirmed">>
-                                        );
-                                    {integration_system, _SysId} ->
-                                        ok
-                                end,
                             Base = base_reply(AttId, Att, PurgedAt),
                             {ok, Base#{<<"purged">> => true, <<"held">> => false}};
                         {error, Reason} ->

@@ -181,7 +181,7 @@ with_idempotency(Req0, Ctx0, ResourceType, IdemKey, Digest, MsgTable, BoundaryFu
                 enterprise_internal_idempotency:begin_tx(Conn, Ctx0, ResourceType, IdemKey, Digest)
             of
                 {ok, inserted} ->
-                    Ctx = enterprise_message_logic:with_principal_tx(Conn, Ctx0),
+                    Ctx = Ctx0,
                     case with_boundary(BoundaryFun, Ctx, Conn) of
                         ok ->
                             run_logic(Conn, Ctx0, Ctx, ResourceType, IdemKey, MsgTable, LogicFun);

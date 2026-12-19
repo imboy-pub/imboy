@@ -18,10 +18,9 @@ present(Headers) ->
 %% Nonces are opaque single-use values. Wall-clock validation is repeated in
 %% the database when reserving a nonce; parsing alone never authenticates.
 %%
-%% Prefix dispatch is single-domain: only newly issued ibs_ system Root
-%% credentials are parsed. ib_int_ (retired application credentials) and any
-%% other prefix fail closed here with invalid_credential; there is no
-%% compatibility prefix, dual-domain fallback or silent downgrade.
+%% Prefix dispatch is single-domain: only ibs_ system Root credentials are
+%% parsed. Any other prefix fails closed here with invalid_credential; there
+%% is no compatibility prefix, dual-domain fallback or silent downgrade.
 parse(Headers, Now) when is_map(Headers), is_integer(Now) ->
     try
         Prefix = maps:get(<<"x-imboy-credential">>, Headers),

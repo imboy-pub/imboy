@@ -133,35 +133,29 @@ encode(Ctx, Family, Filter, {CreatedAt, Id}) when
 encode(_Ctx, _Family, _Filter, _Tuple) ->
     {error, invalid_sort_tuple}.
 
-%% BE06 FP-06-7：payload 追加 source 双键（source_kind/source_id），不删不改
-%% application_id 旧键。App 域签发 source_kind='application'、source_id=AppId
-%% （与 application_id 同值冗余一版）；ibs_ 域签发 source_kind=
-%% 'integration_system'、source_id=SystemId，payload 不含 application_id 键
-%% （缺省——系统无 App 归属可写，禁止伪造 null App 语义）。
+%% BE06 FP-06-7：payload 携带 source 双键（source_kind/source_id）。认证产物
+%% 恒为 ibs_ 系统：source_kind='integration_system'、source_id=SystemId；
+%% payload 不含 application_id 键（系统无 App 归属可写，禁止伪造 null App
+%% 语义）。
 -spec bound_payload(map(), binary(), map(), [term()], integer()) -> map().
-bound_payload(Ctx, Family, Filter, SortTuple, IssuedAt) ->
+bound_payload(
+    #{source_kind := integration_system, source_id := SystemId} = Ctx,
+    Family,
+    Filter,
+    SortTuple,
+    IssuedAt
+) ->
     OrgId = maps:get(organization_id, Ctx),
-    case maps:get(source_kind, Ctx, application) of
-        application ->
-            AppId = maps:get(application_id, Ctx),
-            (enterprise_cursor_v2:build_payload(
-                Family, OrgId, AppId, Filter, SortTuple, IssuedAt
-            ))#{
-                <<"source_kind">> => <<"application">>,
-                <<"source_id">> => AppId
-            };
-        integration_system ->
-            #{
-                <<"v">> => 2,
-                <<"family">> => Family,
-                <<"organization_id">> => OrgId,
-                <<"filter">> => Filter,
-                <<"sort_tuple">> => SortTuple,
-                <<"issued_at">> => IssuedAt,
-                <<"source_kind">> => <<"integration_system">>,
-                <<"source_id">> => maps:get(source_id, Ctx)
-            }
-    end.
+    #{
+        <<"v">> => 2,
+        <<"family">> => Family,
+        <<"organization_id">> => OrgId,
+        <<"filter">> => Filter,
+        <<"sort_tuple">> => SortTuple,
+        <<"issued_at">> => IssuedAt,
+        <<"source_kind">> => <<"integration_system">>,
+        <<"source_id">> => SystemId
+    }.
 
 -spec default_limit() -> pos_integer().
 default_limit() ->
@@ -195,25 +189,17 @@ binds_current(Payload, Ctx, Family, Filter) ->
             {error, invalid_request}
     end.
 
-%% BE06 FP-06-7 绑定矩阵：App Ctx ⇔ 旧键 application_id + source 双键全比对
-%% （同 org 双系统/跨域游标重放全落 invalid_request）；ibs_ Ctx ⇔ source
-%% 双键比对且 payload application_id 键必须缺省（ibs_ 签发行=无 App 归属）。
-%% 同 org 两系统 A/B 游标互不可重放（source_id 失配）；App 游标→ibs_ 请求与
-%% ibs_ 游标→App 请求均失配拒绝。
+%% BE06 FP-06-7 绑定矩阵：ibs_ Ctx ⇔ source 双键比对且 payload application_id
+%% 键必须缺省（ibs_ 签发行=无 App 归属）。同 org 两系统 A/B 游标互不可重放
+%% （source_id 失配）；非 integration_system 签发的游标一律失配拒绝。
 -spec source_binds(map(), map()) -> boolean().
-source_binds(Payload, Ctx) ->
-    case maps:get(source_kind, Ctx, application) of
-        application ->
-            AppId = maps:get(application_id, Ctx, undefined),
-            maps:get(<<"application_id">>, Payload, undefined) =:= AppId andalso
-                maps:get(<<"source_kind">>, Payload, undefined) =:= <<"application">> andalso
-                maps:get(<<"source_id">>, Payload, undefined) =:= AppId;
-        integration_system ->
-            SystemId = maps:get(source_id, Ctx, undefined),
-            maps:get(<<"application_id">>, Payload, undefined) =:= undefined andalso
-                maps:get(<<"source_kind">>, Payload, undefined) =:= <<"integration_system">> andalso
-                maps:get(<<"source_id">>, Payload, undefined) =:= SystemId
-    end.
+source_binds(Payload, #{source_kind := integration_system} = Ctx) ->
+    SystemId = maps:get(source_id, Ctx, undefined),
+    maps:get(<<"application_id">>, Payload, undefined) =:= undefined andalso
+        maps:get(<<"source_kind">>, Payload, undefined) =:= <<"integration_system">> andalso
+        maps:get(<<"source_id">>, Payload, undefined) =:= SystemId;
+source_binds(_Payload, _Ctx) ->
+    false.
 
 -spec pivot_of(term()) -> {ok, {binary(), integer()}} | {error, invalid_request}.
 pivot_of([CreatedAt, Id]) when is_binary(CreatedAt), is_integer(Id) ->

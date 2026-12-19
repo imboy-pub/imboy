@@ -1,7 +1,6 @@
 -module(enterprise_directory_source_repo).
 -export([
     sync_binding_projection_tx/5,
-    bootstrap_tx/4,
     integration_bootstrap_tx/4,
     claim_evidence_tx/3,
     pending_projections_tx/3,
@@ -42,23 +41,6 @@ sync_binding_projection_tx(Conn, Sys, ExternalId, OrgId, AdmId) ->
     >>,
     write(elib_pg:execute(Conn, Sql, [Sys, ExternalId, OrgId, AdmId])).
 
-lock_source_tx(Conn, #{application_id := AppId, credential_id := CredId}) when
-    is_integer(AppId), AppId > 0, is_integer(CredId), CredId > 0
-->
-    one(
-        elib_pg:query(
-            Conn,
-            <<
-                "SELECT a.id FROM enterprise_application a "
-                "JOIN enterprise_application_credential c ON c.application_id=a.id "
-                "WHERE a.id=$1 AND c.id=$2 AND a.status='active' AND c.status='active' "
-                "AND (c.expires_at IS NULL OR c.expires_at>clock_timestamp()) "
-                "FOR UPDATE OF a FOR SHARE OF c"
-            >>,
-            [AppId, CredId]
-        ),
-        invalid_credential
-    );
 lock_source_tx(Conn, #{source_kind := integration_system, organization_id := OrgId} = Ctx) when
     is_integer(OrgId), OrgId > 0
 ->
@@ -187,85 +169,6 @@ confirmed_owner_tx(Conn, Owner) ->
         ),
         confirmed_human_owner_required
     ).
-
-bootstrap_tx(Conn, Ctx, Source, Spec) ->
-    case lock_source_tx(Conn, Ctx) of
-        {ok, _} -> bootstrap_authorized_tx(Conn, Ctx, Source, Spec);
-        Error -> Error
-    end.
-
-bootstrap_authorized_tx(Conn, Ctx, _Source, Spec) ->
-    AppId = maps:get(application_id, Ctx),
-    ExternalId = maps:get(<<"external_id">>, Spec),
-    case
-        elib_pg:query(
-            Conn,
-            <<
-                "SELECT authorization_expires_at,confirmed_owner_user_id FROM enterprise_directory_organization_source"
-                " WHERE application_id=$1 AND external_organization_id=$2 AND organization_id IS NULL"
-                " AND enabled AND authorization_expires_at>clock_timestamp() FOR UPDATE"
-            >>,
-            [AppId, ExternalId]
-        )
-    of
-        {ok, [#{<<"confirmed_owner_user_id">> := Owner}]} ->
-            bootstrap_create_tx(Conn, Ctx, AppId, ExternalId, Owner, Spec);
-        {ok, []} ->
-            {error, directory_bootstrap_not_authorized};
-        Error ->
-            Error
-    end.
-
-bootstrap_create_tx(Conn, Ctx, AppId, ExternalId, Owner, Spec) ->
-    Bootstrap = fun
-        ({ok, Value}) -> Value;
-        ({error, Reason}) -> throw({abort_tx, Reason})
-    end,
-    _ = Bootstrap(confirmed_owner_tx(Conn, Owner)),
-    _ = Bootstrap(lock_source_tx(Conn, Ctx)),
-    case
-        Bootstrap(
-            elib_pg:query(
-                Conn,
-                <<
-                    "SELECT authorization_expires_at,confirmed_owner_user_id"
-                    " FROM enterprise_directory_organization_source WHERE application_id=$1"
-                    " AND external_organization_id=$2 AND organization_id IS NULL AND enabled"
-                    " AND authorization_expires_at>clock_timestamp() FOR UPDATE"
-                >>,
-                [AppId, ExternalId]
-            )
-        )
-    of
-        [_] -> ok;
-        _ -> throw({abort_tx, directory_bootstrap_not_authorized})
-    end,
-    Org = Bootstrap(
-        organization_repo:create_tx(Conn, Owner, maps:get(<<"name">>, Spec), <<"active">>)
-    ),
-    OrgId = maps:get(<<"id">>, Org),
-    case organization_member_repo:upsert_active_tx(Conn, OrgId, Owner, <<"owner">>, null) of
-        {ok, changed, _} -> ok;
-        {ok, unchanged, _} -> ok;
-        {error, Reason} -> throw({abort_tx, Reason});
-        _ -> throw({abort_tx, owner_membership_not_created})
-    end,
-    case
-        write(
-            elib_pg:execute(
-                Conn,
-                <<
-                    "UPDATE enterprise_directory_organization_source"
-                    " SET organization_id=$3 WHERE application_id=$1 AND external_organization_id=$2"
-                    " AND organization_id IS NULL"
-                >>,
-                [AppId, ExternalId, OrgId]
-            )
-        )
-    of
-        ok -> {ok, Org};
-        {error, WriteReason} -> throw({abort_tx, WriteReason})
-    end.
 
 archive_department_tx(Conn, OrgId, DeptId) ->
     case

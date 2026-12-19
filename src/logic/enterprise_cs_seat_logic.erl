@@ -133,22 +133,16 @@ boundary(Conn, Ctx, Route) ->
     end.
 
 -ifdef(IMBOY_FEATURE_CUSTOMER_SERVICE).
-invoke(Conn, Ctx, Operation, Params) ->
-    %% R05 家族：操作者按认证源槽位注入（App 腿 application_id 逐字不变；
-    %% ibs_ 腿 integration_system_id——不伪造 App 归属）。
-    Base = Params#{
-        connection => Conn,
-        operation => Operation,
-        correlation_id => maps:get(correlation_id, Ctx),
-        at => os:system_time(second)
-    },
+invoke(Conn, #{source_kind := integration_system, source_id := SysId} = Ctx, Operation, Params) ->
+    %% 操作者按认证源注入：ibs_ 腿 integration_system_id（不伪造 App 归属）。
     Trusted =
-        case maps:get(source_kind, Ctx, application) of
-            integration_system ->
-                Base#{integration_system_id => maps:get(source_id, Ctx)};
-            application ->
-                Base#{application_id => maps:get(application_id, Ctx)}
-        end,
+        Params#{
+            connection => Conn,
+            operation => Operation,
+            correlation_id => maps:get(correlation_id, Ctx),
+            at => os:system_time(second),
+            integration_system_id => SysId
+        },
     Result =
         try
             customer_service_facade:govern_seat(maps:get(organization_id, Ctx), Trusted)
@@ -163,24 +157,9 @@ invoke(Conn, Ctx, Operation, Params) ->
 invoke(_, _, _, _) -> fail(security_gate_closed).
 -endif.
 
-usage(Conn, Ctx) ->
-    %% R05 家族：App 用量计量仅 application 槽位（ibs_ 腿无 App 行可计量）。
-    case maps:get(source_kind, Ctx, application) of
-        application ->
-            case
-                enterprise_application_usage_repo:bump_tx(
-                    Conn,
-                    maps:get(organization_id, Ctx),
-                    maps:get(application_id, Ctx),
-                    <<"seat.read">>
-                )
-            of
-                ok -> ok;
-                _ -> fail(internal_error)
-            end;
-        integration_system ->
-            ok
-    end.
+usage(_Conn, #{source_kind := integration_system}) ->
+    %% ibs_ 域不写 App 专属计量表（以审计事件 detail 为准）。
+    ok.
 view(Row) -> maps:from_list([{atom_to_binary(K, utf8), V} || {K, V} <- maps:to_list(Row)]).
 code({invalid_argument, _}) -> invalid_request;
 code(not_found) -> resource_not_found;

@@ -41,24 +41,14 @@ build_payload(Conn, Ctx, Input, SenderKind, SenderUid, Extra) ->
     end.
 
 %% BE08（surgery A.2 :309 改法，F-6）：附件定位按认证来源作用域分支。
-%% system 模式附件必须由**同一来源系统** confirm（防跨来源资源引用）；
-%% 失败语义两分支同形（not_found → resource_not_found，不泄露存在性）。
-%% R08（IMBOY_Internal_API_ROOT）：application_id 只在 application 分支内读取
-%% —— ibs_ Ctx 没有该键（R04 后唯一认证域），无条件读取会 badarg → 500，
-%% 令系统腿 file/image 消息不可用。
+%% 附件必须由**同一来源系统** confirm（防跨来源资源引用）；
+%% not_found → resource_not_found（不泄露存在性）。
 -spec find_confirmed_source_tx(any(), map(), integer(), binary()) ->
     {ok, map()} | {error, not_found}.
-find_confirmed_source_tx(Conn, Ctx, OrgId, ObjectKey) ->
-    case maps:get(source_kind, Ctx, application) of
-        integration_system ->
-            enterprise_asset_repo:find_confirmed_system_tx(
-                Conn, OrgId, maps:get(source_id, Ctx), ObjectKey
-            );
-        _ ->
-            enterprise_asset_repo:find_confirmed_tx(
-                Conn, OrgId, maps:get(application_id, Ctx), ObjectKey
-            )
-    end.
+find_confirmed_source_tx(
+    Conn, #{source_kind := integration_system, source_id := SystemId}, OrgId, ObjectKey
+) ->
+    enterprise_asset_repo:find_confirmed_system_tx(Conn, OrgId, SystemId, ObjectKey).
 
 with_confirmed_attachment(Conn, Ctx, Input, SenderKind, SenderUid, Key, Extra) ->
     ObjectKey = maps:get(object_key, Input, undefined),

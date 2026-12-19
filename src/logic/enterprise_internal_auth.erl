@@ -143,15 +143,14 @@ with_direct_wal_authority_tx(
 with_direct_wal_authority_tx(_, _, _, _) ->
     {error, invalid_credential}.
 
-signed_authority_tx(Conn, Method, Path, Query, Body, Signed) ->
-    case maps:get(credential_domain, Signed, application) of
-        integration_system ->
-            authenticate_integration_system_tx(Conn, Method, Path, Query, Body, Signed);
-        _LegacyOrUnknownDomain ->
-            %% 唯一凭证域 = ibs_ 系统 Root 密钥；解析层已拒绝其他前缀，
-            %% 此处保留 fail-closed 防御（无回退、无 oracle）。
-            {error, invalid_credential}
-    end.
+signed_authority_tx(
+    Conn, Method, Path, Query, Body, #{credential_domain := integration_system} = Signed
+) ->
+    authenticate_integration_system_tx(Conn, Method, Path, Query, Body, Signed);
+signed_authority_tx(_, _, _, _, _, _) ->
+    %% 唯一凭证域 = ibs_ 系统 Root 密钥；解析层已拒绝其他前缀，
+    %% 此处保留 fail-closed 防御（无回退、无 oracle）。
+    {error, invalid_credential}.
 
 %% Integration system (ibs_) Root domain: same HMAC algorithm, its own
 %% credential table (enterprise_integration_access_key, AEAD signing_secret),
@@ -325,7 +324,7 @@ reserve_signed_nonce_tx(Conn, Ctx, Signed) ->
     case
         enterprise_internal_signature_repo:reserve_tx(
             Conn,
-            maps:get(source_kind, Ctx, application),
+            maps:get(source_kind, Ctx),
             maps:get(credential_id, Ctx),
             maps:get(nonce, Signed),
             maps:get(seconds, Signed)
@@ -333,9 +332,8 @@ reserve_signed_nonce_tx(Conn, Ctx, Signed) ->
     of
         ok ->
             %% Resolve and lock the credential's attribution before touching it,
-            %% matching the application -> credential order used by
-            %% rotation/revocation. Touch dispatches on the credential domain
-            %% (BE03 A7); both tables carry their own last_used_at.
+            %% matching the integration system -> credential order used by
+            %% rotation/revocation.
             _ = touch_last_used(Conn, Ctx),
             {ok, Ctx};
         Error ->
@@ -411,15 +409,15 @@ chain(Route, Headers, AuthFun) ->
                     %% Cross-domain route access fails closed as "route does
                     %% not exist for this credential domain" (no oracle: the
                     %% same code an unmatched path returns). Routes without an
-                    %% explicit domain field are application-domain (the 31
-                    %% pre-BE03 INT routes are untouched).
+                    %% explicit domain field default to the single registered
+                    %% domain, integration_system.
                     log_reject(route_domain_mismatch, resource_not_found),
                     {error, resource_not_found}
             end
     end.
 
-%% Route registry carries domain => integration_system on integration routes
-%% (BE02+); every route without the field is application-domain. The Ctx
+%% Route registry carries domain => integration_system on every internal
+%% route; routes without the field default to the same single domain. The Ctx
 %% source_kind is a server-side authentication product — request-controlled
 %% fields can never influence this gate.
 route_domain_allows(Route, Ctx) ->
@@ -427,7 +425,7 @@ route_domain_allows(Route, Ctx) ->
     %% （source_kind 恒 integration_system；此值是服务端认证产物，
     %% 请求可控字段进不了键空间）。路由表 62 条已全表显式
     %% domain => integration_system；缺省值收敛为唯一域（新路由漏声明
-    %% 不再形成 application 假域）。
+    %% 不再形成假域）。
     SourceKind = maps:get(source_kind, Ctx, integration_system),
     case maps:get(domain, Route, integration_system) of
         Domain ->
@@ -466,12 +464,11 @@ rate_limited(RetryAfterMs) ->
 %% per_minute 间隔），键至多活一个窗口——「窗口过期回收」形态，无界桶被
 %% 结构性排除；enterprise_internal_rate 模块零改动（Key 本就是 term()）。
 %%
-%% 缺维 fail-closed（对齐 INV-9）：application 域缺 application_id/org、
-%% integration 域 binding 路由缺 org（认证链 org 解析后恒有值，此为双保险）
-%% ——一律 security_gate_closed，不再落缺省 0 号桶（GAP-04 结构性消灭）。
-%% App 实例级路由在解析明确返回 null 时保持单维限流。目录端点会
-%% 在业务事务中通过可信目录源解析组织，初次 App 建企时组织尚不存在。
-%% 第三方系统仅在路由声明 org_policy=none 时使用单维限流。
+%% 缺维 fail-closed（对齐 INV-9）：integration 域 binding 路由缺 org
+%% （认证链 org 解析后恒有值，此为双保险）——一律 security_gate_closed，
+%% 不再落缺省 0 号桶（GAP-04 结构性消灭）。
+%% 第三方系统仅在路由声明 org_policy=none/bootstrap 时使用单维限流
+%% （org 尚不存在或语义性缺席，如目录首次建企）。
 -spec rate_key(map(), atom(), map()) -> {ok, term()} | {error, atom()}.
 %% R04：internal 面 ibs_-only——限流桶键恒走 integration 维
 %% （(来源身份, org) 双维；org-less/bootstrap 路由单维）。
@@ -589,7 +586,7 @@ check_integration_system(Conn, Row) ->
             {error, integration_system_disabled};
         {error, not_found} ->
             %% FK guarantees existence; missing is an invariant breach:
-            %% fail-closed, no oracle (mirrors check_application discipline)
+            %% fail-closed, no oracle
             log_reject(integration_system_missing, invalid_credential),
             {error, invalid_credential};
         {error, Reason} ->
@@ -635,51 +632,34 @@ ceil_seconds(Ms) when is_integer(Ms), Ms >= 0 ->
 %%%===================================================================
 
 %% @doc 审计来源身份（ADR-08/PRD §6.5「审计可回答哪个系统」）。
-%% App 行：actor_role 保持 'enterprise_application'、origin_application_id
-%% 逐字保留（历史 App 审计事实不得改写，PRD §7.4）；integration 行：新值
-%% 'enterprise_integration_system'，不产 origin_application_id 键（不伪造
-%% null App 归属）。两侧恒写 source_kind/source_id 双键。
+%% 认证产物恒为 integration_system：actor_role 取
+%% 'enterprise_integration_system'，恒写 source_kind/source_id 双键，
+%% 不产 origin_application_id 键（不伪造 null App 归属）。历史 App 审计行
+%% 是不可变事实，只读不改写（PRD §7.4）。
 -spec audit_source(map()) ->
     #{
-        source_kind := application | integration_system,
+        source_kind := integration_system,
         source_id := integer() | null,
-        actor_role := binary(),
-        origin_application_id => integer() | null
+        actor_role := binary()
     }.
 audit_source(Ctx) when is_map(Ctx) ->
-    case maps:get(source_kind, Ctx, application) of
-        application ->
-            AppId = maps:get(application_id, Ctx, null),
-            #{
-                source_kind => application,
-                source_id => AppId,
-                actor_role => <<"enterprise_application">>,
-                origin_application_id => AppId
-            };
-        integration_system ->
-            #{
-                source_kind => integration_system,
-                source_id => maps:get(source_id, Ctx, null),
-                actor_role => <<"enterprise_integration_system">>
-            }
-    end.
+    #{
+        source_kind => integration_system,
+        source_id => maps:get(source_id, Ctx, null),
+        actor_role => <<"enterprise_integration_system">>
+    }.
 
 %% @doc 审计 actor_role（七字段口径之一，BE12 §D.2 扩展值域）。
 -spec audit_actor_role(map()) -> binary().
 audit_actor_role(Ctx) ->
     maps:get(actor_role, audit_source(Ctx)).
 
-%% @doc 审计 detail 来源片断（binary 键，调用方 merge 进 Event detail）。
-%% App 行含 origin_application_id（逐字保留）+ source 双键（jsonb 追加，
-%% 零迁移）；integration 行仅 source 双键。
+%% @doc 审计 detail 来源片断（binary 键，调用方 merge 进 Event detail）：
+%% 仅 source 双键。
 -spec audit_detail(map()) -> map().
 audit_detail(Ctx) ->
     Src = audit_source(Ctx),
-    Base = #{
+    #{
         <<"source_kind">> => atom_to_binary(maps:get(source_kind, Src), utf8),
         <<"source_id">> => maps:get(source_id, Src)
-    },
-    case maps:find(origin_application_id, Src) of
-        {ok, AppId} -> Base#{<<"origin_application_id">> => AppId};
-        error -> Base
-    end.
+    }.

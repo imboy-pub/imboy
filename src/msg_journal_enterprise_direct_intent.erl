@@ -493,19 +493,15 @@ require_result({error, Reason}) -> throw({resource_authority, Reason}).
 same_authority(
     #{
         authentication := hmac,
-        source_kind := Domain,
+        source_kind := integration_system,
         source_id := Source,
         credential_id := Credential,
         organization_id := Org
-    } = Ctx,
-    #{credential_domain := Domain, credential_id := Credential, organization_id := Org},
+    },
+    #{credential_domain := integration_system, credential_id := Credential, organization_id := Org},
     #{source_id := Source}
 ) ->
-    case Domain of
-        application -> maps:get(application_id, Ctx, undefined) =:= Source;
-        integration_system -> true;
-        _ -> false
-    end;
+    true;
 same_authority(_, _, _) ->
     false.
 
@@ -529,22 +525,6 @@ prepare_authorized(
             {error, {enterprise_internal_boundary:error_code(Code), resource_attribution}}
     end.
 
-%% A platform application may address an organization other than its own.
-resolve_principal(
-    Conn,
-    #{source_kind := application, application_id := App} = Ctx,
-    #{application_organization_id := OwnerOrg, principal_user_id := Principal}
-) ->
-    case enterprise_application_repo:find_by_id_tx(Conn, App) of
-        {ok, #{<<"organization_id">> := OwnerOrg, <<"principal_user_id">> := Principal}} ->
-            {ok, Ctx#{principal_user_id => Principal}};
-        {ok, _} ->
-            {error, invalid_credential};
-        {error, not_found} ->
-            {error, invalid_credential};
-        {error, _} ->
-            {error, security_gate_closed}
-    end;
 resolve_principal(_, #{source_kind := integration_system} = Ctx, #{principal_user_id := null}) ->
     {ok, maps:remove(principal_user_id, Ctx)};
 resolve_principal(_, _, _) ->

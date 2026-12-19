@@ -6,10 +6,9 @@
 %%   GET  /api/internal/v1/integration/webhook/deliveries                -> deliveries
 %%   POST /api/internal/v1/integration/webhook/deliveries/:id/replay     -> replay
 %%   POST /api/internal/v1/integration/webhook/test-delivery             -> test_delivery
-%% —— 与 App 域 INT-12/13/23/32 同 path 形态不同族（manifest actor 单值语义
-%% 不破、确定性路由、App 旧路由零改写）；同理由不经 feature 门，ctx 由
-%% enterprise_internal_middleware 注入（ibs_ HMAC 域，domain=integration_system）。
-%% App handler（enterprise_webhook_handler）零触碰——App 投递链红线（ADR-10）。
+%% —— 与 /api/internal/v1/webhook* 旧路径同实现（enterprise_webhook_handler
+%% 委托本模块）；不经 feature 门，ctx 由 enterprise_internal_middleware 注入
+%% （ibs_ HMAC 域，domain=integration_system）。
 %%
 %% 错误信封：新码（webhook_config_conflict / system_not_found /
 %% version_conflict）不在 enterprise_internal_error:?STABLE_CODES——本地直构

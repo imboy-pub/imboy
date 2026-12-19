@@ -127,19 +127,14 @@ require_row(Conn, Sql, Args, Resource) ->
     end.
 
 audit(Conn, OrgId, P, Action, Before, After) ->
-    %% R05 家族：审计 actor 按操作者源槽位——App 行 application_id（逐字），
-    %% ibs_ 行 actor_kind=integration_system + source 双键（BE12 口径，
-    %% 不产伪造 application_id）。
+    %% 审计 actor = 操作者集成系统（actor_kind=integration_system + source 双键，
+    %% BE12 口径，不产伪造 application_id）。
+    SysId = maps:get(integration_system_id, P),
     {ActorKind, ActorDetail} =
-        case maps:get(integration_system_id, P, undefined) of
-            undefined ->
-                {<<"application">>, #{<<"application_id">> => maps:get(application_id, P)}};
-            SysId ->
-                {<<"integration_system">>, #{
-                    <<"source_kind">> => <<"integration_system">>,
-                    <<"source_id">> => SysId
-                }}
-        end,
+        {<<"integration_system">>, #{
+            <<"source_kind">> => <<"integration_system">>,
+            <<"source_id">> => SysId
+        }},
     Event = #{
         workspace_id => maps:get(workspace_id, P),
         business_identity_id => maps:get(business_identity_id, P),

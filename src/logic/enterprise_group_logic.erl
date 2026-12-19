@@ -156,10 +156,9 @@ emit_group_member_changed(Conn, Ctx, GroupId, Ok) ->
     Removed = maps:get(<<"removed">>, Ok, 0),
     case is_integer(Added) andalso is_integer(Removed) andalso Added + Removed > 0 of
         true ->
-            CtxW = enterprise_webhook_logic:with_principal_tx(Conn, Ctx),
             _ = enterprise_webhook_logic:emit_event_tx(
                 Conn,
-                CtxW,
+                Ctx,
                 <<"group.member.changed">>,
                 #{resource_type => <<"enterprise_group">>, resource_id => GroupId}
             ),
@@ -189,13 +188,12 @@ member_audit_detail(Ok) ->
     {ok, map()} | {error, {binary(), term()}}.
 group_detail_tx(Conn, Ctx, GroupId) ->
     OrgId = maps:get(organization_id, Ctx),
-    %% BE06 FP-06-5：归属视图取数按来源分支（系统调用方 origin=null）。
+    %% 归属视图取数按来源作用域（ibs_ 调用方 origin=null）。
     Scope = enterprise_source_scope:from_context(Ctx),
     case locate_group(Conn, OrgId, GroupId) of
         {ok, Group} ->
-            %% T06（AC-I3-2）：ibs_ 来源读门（creator|manage active 现查）；
-            %% App 域现状保持（D-C-01）。判定原语见
-            %% enterprise_group_source_read_guard。
+            %% T06（AC-I3-2）：来源读门（creator|manage active 现查）；
+            %% 判定原语见 enterprise_group_source_read_guard。
             Gid = maps:get(<<"id">>, Group),
             ok = enterprise_group_source_read_guard:assert_read_tx(Conn, OrgId, Gid, Scope),
             group_detail_checked(Conn, Ctx, Scope, Group);
@@ -384,8 +382,8 @@ set_member_roles_tx(Conn, Ctx, GroupId, Roles) ->
             case locate_group(Conn, OrgId, GroupId) of
                 {ok, Group} ->
                     Gid = maps:get(<<"id">>, Group),
-                    %% T04：ibs_ 来源管理权收紧（creator|manage active 现查；
-                    %% App 域行为现状保持）。无权与不存在同响应（不泄露存在性）。
+                    %% T04：来源管理权收紧（creator|manage active 现查）。
+                    %% 无权与不存在同响应（不泄露存在性）。
                     ok = assert_source_manage_tx(Conn, OrgId, Gid, Scope),
                     set_member_roles_checked(Conn, Ctx, Scope, Group, Gid, Wanted);
                 {error, _} = Err ->
@@ -412,43 +410,19 @@ member_view(R) ->
 %% BE06 FP-06-5 §5：App 调用方返回形态逐字不变；系统调用方恒 null
 %% （与人类自建群同形——不可区分性是特性不是缺陷，避免暴露归属信息；
 %% origin_kind 词表跟随 BE08 合同，BE06 不占迁移号）。
--spec origin_view(any(), pos_integer(), integer(), integer() | {binary(), integer()}) ->
+-spec origin_view(any(), pos_integer(), integer(), {binary(), integer()}) ->
     {ok, null | map()} | {error, term()}.
 origin_view(_Conn, _Gid, _OrgId, {<<"integration_system">>, _SystemId}) ->
-    {ok, null};
-origin_view(Conn, Gid, _OrgId, AppId) when is_integer(AppId) ->
-    case enterprise_group_origin_repo:find_tx(Conn, Gid) of
-        {ok, Row} ->
-            OwnerApp = maps:get(<<"application_id">>, Row),
-            {ok, #{
-                <<"application_id">> => OwnerApp,
-                <<"workspace_id">> => maps:get(<<"workspace_id">>, Row),
-                <<"status">> => maps:get(<<"status">>, Row),
-                <<"mine">> => OwnerApp =:= AppId
-            }};
-        {error, not_found} ->
-            {ok, null};
-        {error, Reason} ->
-            {error, {<<"internal_error">>, Reason}}
-    end.
+    {ok, null}.
 
--spec own_origin(any(), pos_integer(), integer(), integer() | {binary(), integer()}) ->
+-spec own_origin(any(), pos_integer(), integer(), {binary(), integer()}) ->
     ok | {error, {binary(), term()}}.
 %% R06（IMBOY_Internal_API_ROOT）：显式授权依赖删除（契约 §5）。系统来源治理
 %% 归属 = org 绑定 + 目标一致性（调用方决定业务授权；locate_group 已保证目标
 %% 落在绑定 org 内，跨来源可操作）。「恢复」仍冻结为不存在（归档终态，无恢复
 %% 端点=现状合同）。
 own_origin(_Conn, _Gid, _OrgId, {<<"integration_system">>, _SystemId}) ->
-    ok;
-own_origin(Conn, Gid, OrgId, AppId) when is_integer(AppId) ->
-    case enterprise_group_origin_repo:owns_tx(Conn, Gid, OrgId, AppId) of
-        {ok, true} ->
-            ok;
-        {ok, false} ->
-            {error, {<<"invalid_request">>, not_group_owner_application}};
-        {error, Reason} ->
-            {error, {<<"internal_error">>, Reason}}
-    end.
+    ok.
 
 -spec default(undefined | T, T) -> T.
 default(undefined, Default) ->
@@ -538,10 +512,9 @@ boundary_workspace_tx(Conn, Ctx, GroupId) ->
 %% INT-04 internals
 %% ===================================================================
 
-%% BE06 FP-06-5：Scope 为来源作用域（integer AppId | ibs_ 二元组）；
-%% App 分支行为逐字不变，系统来源分支点在 resolve_all_mapped/4 与
-%% register_origin_tx/5（origin 行仅 App 来源登记）。
--spec create_in_workspace(any(), integer(), integer() | {binary(), integer()}, map()) ->
+%% Scope 为来源作用域（ibs_ 二元组）；系统来源不登记 origin 行
+%% （register_origin_tx/5 → no_origin_row）。
+-spec create_in_workspace(any(), integer(), {binary(), integer()}, map()) ->
     {ok, map()} | {error, {binary(), term()}}.
 create_in_workspace(Conn, OrgId, Scope, #{
     introduction := Intro,
@@ -621,17 +594,16 @@ insert_group_with_members(Conn, OrgId, Scope, WsId, Title, Intro, Members, Owner
             {error, {<<"internal_error">>, Reason}}
     end.
 
-%% T04（D-T04-1）：建群同事务登记来源归属并组装响应。
-%%   * Application membership（FULL-02，逐字不变）：App 来源登记 origin 行
-%%     （migration 00000140 触发器：行禁止物理删除、归档单向）；ibs_ 来源无
-%%     origin 行（no_origin_row，既有语义）。
+%% T04（D-T04-1）：建群同事务组装来源响应。
+%%   * 来源归属：ibs_ 来源不登记 origin 行（no_origin_row）；既有 App 来源
+%%     origin 行保留为历史归属数据（migration 00000140 触发器：行禁止物理
+%%     删除、归档单向）。
 %%   * R06（IMBOY_Internal_API_ROOT）：来源 creator 授权行写入已删除（契约
 %%     §5 显式授权依赖删除；migration 00000380 表随迁移 392 落幕）——
 %%     INT-05/06/20 管理与 T06 读面改判 org 绑定 + 目标一致性；INT-26 行集
-%%     改 org 域 keyset；App 分支**不写镜像行**（origin 表已承载 App 归属）。
-%%   * 响应：App 既有键不变（origin_application_id=AppId）；ibs_ 分支追加
-%%     origin_source（kind/id，纯回显），origin_application_id=null 既有键
-%%     保留（合同样例 ibs_int04_create_ok wire）。
+%%     改 org 域 keyset。
+%%   * 响应：追加 origin_source（kind/id，纯回显），origin_application_id=null
+%%     既有键保留（合同样例 ibs_int04_create_ok wire）。
 -spec register_source_and_reply(
     any(),
     pos_integer(),
@@ -652,7 +624,7 @@ register_source_and_reply(Conn, Gid, OrgId, Scope, WsId, OwnerUid, UidRoles) ->
                         <<"workspace_id">> => WsId,
                         <<"owner_user_id">> => OwnerUid,
                         <<"member_count">> => length(UidRoles),
-                        <<"origin_application_id">> => origin_app_id(Scope)
+                        <<"origin_application_id">> => null
                     },
                     source_creation_reply(Scope)
                 )};
@@ -660,38 +632,24 @@ register_source_and_reply(Conn, Gid, OrgId, Scope, WsId, OwnerUid, UidRoles) ->
             {error, {<<"internal_error">>, {group_origin, Reason}}}
     end.
 
-%% App 域：不写 grant 行、响应无 origin_source 键（D-T04-1：App 建群路径
-%% 逐字不变，不写镜像行）。R06（IMBOY_Internal_API_ROOT）：ibs_ 域不再写
-%% creator 授权行（显式授权依赖删除，契约 §5）——origin_source 响应键由
-%% 调用来源 scope 直接派生（纯回显，无归属行、无 DB 写）。
--spec source_creation_reply(integer() | {binary(), integer()}) -> map().
-source_creation_reply(AppId) when is_integer(AppId) ->
-    #{};
+%% R06（IMBOY_Internal_API_ROOT）：不写 creator 授权行（显式授权依赖删除，
+%% 契约 §5）——origin_source 响应键由调用来源 scope 直接派生（纯回显，
+%% 无归属行、无 DB 写）。
+-spec source_creation_reply({binary(), integer()}) -> map().
 source_creation_reply({<<"integration_system">>, SystemId}) ->
     #{
         <<"origin_source">> =>
             #{<<"kind">> => <<"integration_system">>, <<"id">> => SystemId}
     }.
 
-%% BE06 FP-06-5：App 归属行仅 App 来源登记（insert_tx 仅 App 分支调用，禁止
-%% system 行伪装，pack §B 红线）；系统来源不建归属行——origin 留 NULL（无行），
-%% 归属表示经审计 detail source 双键承载。origin_kind='integration_system'
-%% 词表跟随 BE08 合同（BE16 回填迁移承接），BE06 不占迁移号（INT-20 ibs_ 行
-%% 同批注：DEFERRED-BE05）。
+%% 系统来源不建归属行——origin 留 NULL（无行），归属表示经审计 detail
+%% source 双键承载（pack §B 红线：禁止 system 行伪装 App 归属）。
 -spec register_origin_tx(
-    any(), pos_integer(), integer(), integer() | {binary(), integer()}, integer()
+    any(), pos_integer(), integer(), {binary(), integer()}, integer()
 ) ->
     {ok, term()} | {error, term()}.
-register_origin_tx(Conn, Gid, OrgId, AppId, WsId) when is_integer(AppId) ->
-    enterprise_group_origin_repo:insert_tx(Conn, Gid, OrgId, AppId, WsId);
 register_origin_tx(_Conn, _Gid, _OrgId, {<<"integration_system">>, _SystemId}, _WsId) ->
     {ok, no_origin_row}.
-
--spec origin_app_id(integer() | {binary(), integer()}) -> integer() | null.
-origin_app_id(AppId) when is_integer(AppId) ->
-    AppId;
-origin_app_id({<<"integration_system">>, _SystemId}) ->
-    null.
 
 %% @doc 顺序激活（owner 先行）；任一失败返回错误（调用方回滚整个事务）。
 -spec activate_one_by_one(any(), pos_integer(), [{integer(), integer()}], ok | {error, term()}) ->
@@ -720,8 +678,8 @@ mutate_members(Conn, Ctx, GroupId, ExternalIds, Op) ->
     Scope = enterprise_source_scope:from_context(Ctx),
     case locate_group(Conn, OrgId, GroupId) of
         {ok, Group} ->
-            %% T04：ibs_ 来源管理权收紧（creator|manage active 现查；
-            %% App 域行为现状保持）。无权与不存在同响应（不泄露存在性）。
+            %% T04：来源管理权收紧（creator|manage active 现查）。
+            %% 无权与不存在同响应（不泄露存在性）。
             ok = assert_source_manage_tx(Conn, OrgId, maps:get(<<"id">>, Group), Scope),
             case enterprise_group_input:parse_member_list(ExternalIds) of
                 {ok, Members} ->
@@ -942,32 +900,10 @@ count_removing_owners(Conn, Gid, RemoveUids) ->
     ).
 
 %% @doc 批量解析 external -> uid；任一未映射即 identity_not_mapped（列出全部缺失）。
-%% BE05：App (org, app) 与 ibs_ (org, integration_system) 双作用域（FP-05-1
-%% 来源内自治；resolve_active_human/active_human_fact 四重校验逐字保持）。
-%% BE06 FP-06-5：App 分支 (org, app) 作用域逐字不变；ibs_ 分支 fail-closed——
-%% source-scoped resolve 待 BE05 eei repo 扩展后接线（FP-06-5 §3 / 执行序注记），
-%% 落地前系统来源成员解析恒 identity_not_mapped（稳定码，不触碰 App 域语义）。
-%% 核对表注记：INT-04/05/06/20 的 ibs_ 行 = DEFERRED-BE05，BE05 落地后补验。
--spec resolve_all_mapped(any(), integer(), integer() | {binary(), integer()}, [binary()]) ->
+%% 批量解析 external -> uid：按 (org, integration_system) 本系统映射作用域
+%% （FP-05-1 来源内自治；active_human_fact 校验不变）。
+-spec resolve_all_mapped(any(), integer(), {binary(), integer()}, [binary()]) ->
     {ok, map()} | {error, {binary(), term()}}.
-resolve_all_mapped(Conn, OrgId, AppId, Members) when is_integer(AppId) ->
-    case enterprise_external_identity_repo:resolve_tx(Conn, OrgId, AppId, Members) of
-        {ok, Rows} ->
-            Mapped =
-                #{
-                    maps:get(<<"external_user_id">>, Row) => maps:get(<<"user_id">>, Row)
-                 || Row <- Rows
-                },
-            Missing = [M || M <- Members, not maps:is_key(M, Mapped)],
-            case Missing of
-                [] ->
-                    {ok, Mapped};
-                _ ->
-                    {error, {<<"identity_not_mapped">>, Missing}}
-            end;
-        {error, Reason} ->
-            {error, {<<"internal_error">>, Reason}}
-    end;
 %% BE05 DEFERRED 回填（BE06 收据遗留）：source-scoped resolve 已落地
 %% （enterprise_external_identity_repo:resolve_system_tx），ibs_ 分支改为
 %% 本系统映射作用域真解析；identity_not_mapped 语义/稳定码保持（未映射
@@ -1035,8 +971,8 @@ list_members_tx(Conn, Ctx, GroupId, Opts) when
     Filter = #{<<"group_id">> => GroupId},
     case enterprise_internal_read_page:resolve(Cursor, Ctx, <<"group_members">>, Filter) of
         {ok, Pivot} ->
-            %% T06（AC-I3-2）：仅 ibs_ 域在分页前做 locate + 来源读门
-            %%（不存在/无权同 404，不泄露存在性）；App 域现状保持（D-C-01）。
+            %% T06（AC-I3-2）：分页前做 locate + 来源读门
+            %%（不存在/无权同 404，不泄露存在性）。
             %% 门与分页组装见 enterprise_group_source_read_guard（locate 注入）。
             case
                 enterprise_group_source_read_guard:members_gate_tx(

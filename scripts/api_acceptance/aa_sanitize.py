@@ -58,7 +58,7 @@ def _is_credentialish(value: str) -> bool:
         return False
     if re.fullmatch(r"[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+", value):
         return True  # JWT 形态
-    if re.fullmatch(r"(ib_int_|ibs_)[A-Za-z0-9_-]{12,}", value):
+    if re.fullmatch(r"ibs_[A-Za-z0-9_-]{12,}", value):
         return True
     if re.fullmatch(r"[A-Za-z0-9+/_=-]{48,}", value):
         return True
@@ -104,7 +104,7 @@ def sanitize_url(url: str, alias_by_value: dict[str, str]) -> str:
             return f"{m.group(1)}{k}={_alias(v, alias_by_value, 'q')}"
         return m.group(0)
     out = re.sub(r"([?&])([A-Za-z0-9_.%-]+)=([^&\s]+)", _redact_query, out)
-    out = re.sub(r"/(?:ib_int_|ibs_)[A-Za-z0-9_-]{12,}",
+    out = re.sub(r"/ibs_[A-Za-z0-9_-]{12,}",
                  lambda m: "/" + _alias(m.group(0)[1:], alias_by_value, "cred"), out)
     return out
 
@@ -128,7 +128,7 @@ def sanitize_text(text: str, alias_by_value: dict[str, str]) -> str:
         out = pat.sub(lambda m: _alias(m.group(0), alias_by_value, kind), out)
     out = re.sub(r"[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+",
                  lambda m: _alias(m.group(0), alias_by_value, "jwt"), out)
-    out = re.sub(r"(?:ib_int_|ibs_)[A-Za-z0-9_-]{12,}",
+    out = re.sub(r"ibs_[A-Za-z0-9_-]{12,}",
                  lambda m: _alias(m.group(0), alias_by_value, "cred"), out)
     return out
 

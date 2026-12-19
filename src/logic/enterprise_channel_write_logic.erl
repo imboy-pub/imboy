@@ -171,15 +171,8 @@ audit(Conn, Ctx, Id, Op) ->
 
 -spec audit_detail(map()) -> map().
 audit_detail(Ctx) ->
-    Base =
-        case maps:get(source_kind, Ctx, application) of
-            application ->
-                #{application_id => maps:get(application_id, Ctx, null)};
-            integration_system ->
-                #{}
-        end,
     maps:merge(
-        Base#{correlation_id => maps:get(correlation_id, Ctx, null)},
+        #{correlation_id => maps:get(correlation_id, Ctx, null)},
         enterprise_internal_auth:audit_detail(Ctx)
     ).
 

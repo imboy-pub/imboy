@@ -2862,8 +2862,8 @@ enterprise_internal_routes() ->
         }},
         %% INT-11 代 Human 发起好友申请（只发起，无自动接受/确认）
         {"/api/internal/v1/friend-requests", enterprise_friend_request_handler, #{action => create}},
-        %% INT-12/13/23/32（R09 语义清理：与 INT-52..55 共用
-        %% enterprise_webhook_system_handler 单一实现；旧 App 域配置语义已删）
+        %% INT-12/13/23/32（与 INT-52..55 共用
+        %% enterprise_webhook_system_handler 单一实现）
         {"/api/internal/v1/webhook", enterprise_webhook_system_handler, #{action => configure}},
         {"/api/internal/v1/webhook/deliveries/:delivery_id/replay",
             enterprise_webhook_system_handler, #{action => replay}},
@@ -2897,7 +2897,7 @@ enterprise_internal_routes() ->
         {"/api/internal/v1/identity-mappings", enterprise_identity_handler, #{action => mappings}},
         %% BE10 GI-31（INT01-FROZEN）：SSO 登录
         %% ticket 签发（ibs_ 域 HMAC 提交身份断言；幂等 not_required=单次
-        %% 工件自幂等 INT-44 同款；domain 双域=App/ibs_ 均可提交）
+        %% 工件自幂等 INT-44 同款）
         {"/api/internal/v1/sso/login/tickets", enterprise_sso_issue_handler, #{action => issue}},
         %% INT-16 映射受限游标目录（无全量导出形态）
         {"/api/internal/v1/identity-mappings/directory", enterprise_directory_handler, #{

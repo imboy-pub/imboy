@@ -82,13 +82,12 @@ v5_snapshot(Ctx, Input) ->
     }.
 
 %% R05b：源身份唯一读点（audit_source 单点，设计钉点）——
-%% application → {application, AppId}；integration_system → {integration_system, SysId}。
--spec subject(map()) -> {application | integration_system, integer()}.
+%% integration_system → {integration_system, SysId}。
+-spec subject(map()) -> {integration_system, integer()}.
 subject(Ctx) ->
     #{source_kind := Kind, source_id := SubjId} = enterprise_internal_auth:audit_source(Ctx),
     {Kind, SubjId}.
 
-subject_kind_bin(application) -> <<"application">>;
 subject_kind_bin(integration_system) -> <<"integration_system">>.
 
 subject_declaration_key(application, AppId) ->
@@ -887,27 +886,8 @@ confirm_side_effects(Conn, Ctx, AttId) ->
         <<"file.confirmed">>,
         #{resource_type => <<"attachment">>, resource_id => AttId}
     ),
-    case subject(Ctx) of
-        {application, AppId} ->
-            case
-                enterprise_application_usage_repo:bump_tx(
-                    Conn,
-                    maps:get(organization_id, Ctx),
-                    AppId,
-                    <<"file.confirmed">>
-                )
-            of
-                ok ->
-                    ok;
-                {error, Reason} ->
-                    ?ERROR_LOG(["enterprise_asset confirm usage bump failed: ", Reason]),
-                    ok
-            end;
-        {integration_system, _SysId} ->
-            %% R05b：系统腿无应用计量（application_id 不充当默认身份/占位，
-            %% PRD §7.4；系统腿无应用行可计量）——旁路计量跳过，事件链不受影响。
-            ok
-    end.
+    %% ibs_ 域不写 App 专属计量表（以审计事件 detail 为准）。
+    ok.
 
 %%%===================================================================
 %%% Internal

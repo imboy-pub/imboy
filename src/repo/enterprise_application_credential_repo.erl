@@ -5,11 +5,9 @@
 -export([
     tablename/0,
     next_id/0,
-    authority_for_share_tx/4,
     find_tx/3,
     find_by_id_tx/2,
-    lock_tx/3,
-    expired_tx/2
+    lock_tx/3
 ]).
 
 -define(COLUMNS, <<
@@ -28,49 +26,6 @@ tablename() ->
 -spec next_id() -> pos_integer().
 next_id() ->
     elib_tsid:generate(enterprise_application_credential).
-
-%% 已认证上下文的事务内事实；锁序为组织、应用、凭证，锁持有到提交。
-authority_for_share_tx(Conn, null, AppId, CredId) ->
-    Sql = <<
-        "SELECT a.status AS application_status, c.status AS credential_status "
-        "FROM enterprise_application a JOIN enterprise_application_credential c "
-        "ON c.application_id=a.id WHERE a.organization_id IS NULL "
-        "AND c.organization_id IS NULL AND a.id=$1 AND c.id=$2 FOR SHARE OF a,c"
-    >>,
-    case elib_pg:query(Conn, Sql, [AppId, CredId]) of
-        {ok, [Row]} -> {ok, Row};
-        {ok, []} -> {error, not_found};
-        {error, Reason} -> {error, Reason}
-    end;
-authority_for_share_tx(Conn, OrgId, AppId, CredId) ->
-    Sql = <<
-        "SELECT o.status AS organization_status, a.status AS application_status,"
-        " c.status AS credential_status FROM organization o"
-        " JOIN enterprise_application a ON a.organization_id=o.id"
-        " JOIN enterprise_application_credential c ON c.organization_id=o.id AND c.application_id=a.id"
-        " WHERE o.id=$1 AND a.id=$2 AND c.id=$3 FOR SHARE OF o, a, c"
-    >>,
-    case elib_pg:query(Conn, Sql, [OrgId, AppId, CredId]) of
-        {ok, [Row]} -> {ok, Row};
-        {ok, []} -> {error, not_found};
-        {error, Reason} -> {error, Reason}
-    end.
-
-%% 必须在取得权限行锁后调用，避免等锁前的投影/事务开始时间判断过期。
-expired_tx(Conn, CredId) ->
-    case
-        elib_pg:query(
-            Conn,
-            <<
-                "SELECT COALESCE(expires_at<=clock_timestamp(),"
-                " false) AS expired FROM enterprise_application_credential WHERE id=$1"
-            >>,
-            [CredId]
-        )
-    of
-        {ok, [#{<<"expired">> := Expired}]} -> {ok, Expired};
-        _ -> {error, expiry_read_failed}
-    end.
 
 %% ===================================================================
 %% Internal Functions

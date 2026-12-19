@@ -325,20 +325,10 @@ source_kind_bin(#{source_kind := Kind}) when is_binary(Kind) ->
 source_kind_bin(_) ->
     <<"unknown">>.
 
-%% V3-24 G-3：成员停启用（active<->suspended）改变映射可用性 → 与审计同
-%% 事务 emit user.mapping.changed（resource_type=enterprise_member）。旁路
-%% 语义不变：guard 拒/未订阅/无 principal 一律 skipped，不阻断主链。
+%% V3-24 G-3 挂点：成员停启用（active<->suspended）的 user.mapping.changed
+%% （resource_type=enterprise_member）不在 System Webhook 订阅面内——ibs_ 域
+%% 成员状态变更不发事件（System Webhook routing is owned by BE11）。
 emit_member_changed(_, #{source_kind := integration_system}, _) ->
-    %% System Webhook routing is owned by BE11.
-    ok;
-emit_member_changed(C, Ctx, User) ->
-    CtxW = enterprise_webhook_logic:with_principal_tx(C, Ctx),
-    _ = enterprise_webhook_logic:emit_event_tx(
-        C,
-        CtxW,
-        <<"user.mapping.changed">>,
-        #{resource_type => <<"enterprise_member">>, resource_id => User}
-    ),
     ok.
 
 validate(Mode, Input) when is_map(Input) ->

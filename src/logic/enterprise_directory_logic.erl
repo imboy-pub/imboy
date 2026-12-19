@@ -79,31 +79,18 @@ page_users_tx(_Conn, _Ctx, _Opts) ->
 -spec user_page(any(), map(), undefined | integer(), undefined | integer(), pos_integer()) ->
     {ok, [map()]} | {error, term()}.
 user_page(Conn, Ctx, WsId, After, Limit) ->
-    %% R05 家族：成员分页按认证源域取映射 scope（mapping_source 同口径）。
+    %% 成员分页按认证源域取映射 scope（mapping_source 同口径；ibs_ 唯一域）。
+    {integration_system, SysId} = mapping_source(Ctx),
     Fetched =
-        case mapping_source(Ctx) of
-            {integration_system, SysId} when is_integer(SysId) ->
-                case WsId of
-                    undefined ->
-                        enterprise_directory_repo:page_members_system_tx(
-                            Conn, org_id(Ctx), SysId, After, Limit
-                        );
-                    Ws ->
-                        enterprise_directory_repo:page_members_in_workspace_system_tx(
-                            Conn, org_id(Ctx), SysId, Ws, After, Limit
-                        )
-                end;
-            AppId when is_integer(AppId) ->
-                case WsId of
-                    undefined ->
-                        enterprise_directory_repo:page_members_tx(
-                            Conn, org_id(Ctx), AppId, After, Limit
-                        );
-                    Ws ->
-                        enterprise_directory_repo:page_members_in_workspace_tx(
-                            Conn, org_id(Ctx), AppId, Ws, After, Limit
-                        )
-                end
+        case WsId of
+            undefined ->
+                enterprise_directory_repo:page_members_system_tx(
+                    Conn, org_id(Ctx), SysId, After, Limit
+                );
+            Ws ->
+                enterprise_directory_repo:page_members_in_workspace_system_tx(
+                    Conn, org_id(Ctx), SysId, Ws, After, Limit
+                )
         end,
     fetch_users(Fetched).
 
@@ -178,14 +165,11 @@ reply_page(Conn, Ctx, Filter, Family, Items, PageSize, HasMore) ->
     end.
 
 mapping_source(#{source_kind := integration_system, source_id := Id}) when is_integer(Id) ->
-    {integration_system, Id};
-mapping_source(Ctx) ->
-    app_id(Ctx).
+    {integration_system, Id}.
 
-record_page(_, #{source_kind := integration_system}) ->
-    ok;
-record_page(Conn, Ctx) ->
-    enterprise_application_usage_repo:bump_tx(Conn, org_id(Ctx), app_id(Ctx), <<"directory.page">>).
+%% ibs_ 域不写 App 专属计量表（以审计事件 detail 为准）。
+record_page(_, _) ->
+    ok.
 
 %% @doc 下一页 keyset sort_tuple（§10.2 族标签不同 → 键列不同；只含键不含 PII）。
 -spec sort_tuple(binary(), [map()]) -> [term()].
@@ -235,9 +219,9 @@ resolve_cursor(Cursor, Family, Ctx, Filter) when is_binary(Cursor) ->
 resolve_cursor(_Cursor, _Family, _Ctx, _Filter) ->
     {error, invalid_cursor}.
 
-%% 绑定比对（§10.1 handler 义务）：family / organization_id / application_id /
-%% filter（整 map 相等——任何漂移键/漂移值都拒绝，杜绝「旧 filter 游标翻新
-%% filter 行集」）。
+%% 绑定比对（§10.1 handler 义务）：family / organization_id / source
+%% （source_kind/source_id）/ filter（整 map 相等——任何漂移键/漂移值都拒绝，
+%% 杜绝「旧 filter 游标翻新 filter 行集」）。
 -spec binds_current(map(), binary(), map(), map()) ->
     {ok, binary() | integer()} | {error, term()}.
 binds_current(Payload, Family, Ctx, Filter) ->
@@ -326,11 +310,5 @@ workspace_boundary(Conn, Ctx, WsId) ->
 org_id(Ctx) ->
     maps:get(organization_id, Ctx).
 
--spec app_id(map()) -> integer().
-app_id(Ctx) ->
-    maps:get(application_id, Ctx).
-
 cursor_source(#{source_kind := integration_system, source_id := Id}) ->
-    #{<<"source_kind">> => <<"integration_system">>, <<"source_id">> => Id};
-cursor_source(Ctx) ->
-    #{<<"application_id">> => app_id(Ctx)}.
+    #{<<"source_kind">> => <<"integration_system">>, <<"source_id">> => Id}.

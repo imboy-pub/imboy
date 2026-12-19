@@ -7,23 +7,6 @@ issue(Ctx, P) ->
         ok ->
             transaction(fun(C) ->
                 case source(Ctx) of
-                    {application, App} ->
-                        Cred = maps:get(credential_id, Ctx),
-                        _ = must(authority(C, Ctx)),
-                        Ticket = random_token(),
-                        _ = must(
-                            enterprise_oa_login_repo:issue_tx(
-                                C,
-                                digest(Ticket),
-                                App,
-                                Cred,
-                                maps:get(<<"external_user_id">>, P),
-                                {maps:get(<<"intent">>, P), maps:get(<<"code_challenge">>, P)}
-                            )
-                        ),
-                        audit(C, App, <<"oa.login_ticket_issued">>, #{}),
-                        _ = must(authority(C, Ctx)),
-                        {ok, #{<<"ticket">> => Ticket, <<"expires_in">> => 60}};
                     {integration_system, SysId} ->
                         %% IMBOY_Internal_API_ROOT R05b/R07：INT-44 系统臂——
                         %% binding 决议 org 在签发时冻结进票据行；审计按
@@ -67,12 +50,9 @@ issue(Ctx, P) ->
             Error
     end.
 
-%% IMBOY_Internal_API_ROOT R05b/R07：认证源唯一读点（audit_source 单点）。
-source(Ctx) when is_map(Ctx) ->
-    case maps:get(source_kind, Ctx, application) of
-        application -> {application, maps:get(application_id, Ctx)};
-        integration_system -> {integration_system, maps:get(source_id, Ctx)}
-    end.
+%% 认证源唯一读点：ibs_ 认证链产物 #{source_kind, source_id}。
+source(#{source_kind := integration_system} = Ctx) ->
+    {integration_system, maps:get(source_id, Ctx)}.
 
 exchange(P) ->
     transaction(fun(C) ->
@@ -193,62 +173,42 @@ lock_source(C, Row) ->
     ).
 
 %% IMBOY_Internal_API_ROOT R05b/R07：ticket 行源感知 person 解析。
-person_for(C, Row, External) ->
-    case maps:get(<<"integration_system_id">>, Row, null) of
-        null ->
-            enterprise_oa_login_repo:person_tx(
-                C, maps:get(<<"application_id">>, Row), External
-            );
-        SysId ->
-            enterprise_oa_login_repo:person_system_tx(C, SysId, External)
-    end.
+person_for(C, #{<<"integration_system_id">> := SysId}, External) ->
+    enterprise_oa_login_repo:person_system_tx(C, SysId, External).
 
-%% IMBOY_Internal_API_ROOT R05b/R07：审计源分派（BE12 audit_source）。
-%% App 臂逐字保留；系统臂按 source 双键落 enterprise_integration_system。
-audit_source(C, Row, Action, Detail) ->
-    case maps:get(<<"integration_system_id">>, Row, null) of
-        null ->
-            audit(C, maps:get(<<"application_id">>, Row), Action, Detail);
-        SysId ->
-            _ = must(
-                enterprise_audit_event_repo:append_tx(
-                    C, maps:get(<<"organization_id">>, Row), #{
-                        resource_type => <<"enterprise_integration_system">>,
-                        resource_id => SysId,
-                        action => Action,
-                        actor_role => <<"enterprise_integration_system">>,
-                        detail => Detail#{<<"integration_system_id">> => SysId}
-                    }
-                )
-            ),
-            ok
-    end.
-context(Row) ->
-    %% IMBOY_Internal_API_ROOT R05b/R07：票据行携带签发源（生成列
-    %% source_kind 旁的原始双列）；系统臂凭 (system, key, org) 重校。
-    case maps:get(<<"integration_system_id">>, Row, null) of
-        null ->
-            #{
-                application_id => maps:get(<<"application_id">>, Row),
-                credential_id => maps:get(<<"credential_id">>, Row),
-                authentication => hmac
-            };
-        SysId ->
-            #{
-                source_kind => integration_system,
-                source_id => SysId,
-                credential_id => maps:get(<<"integration_key_id">>, Row),
-                organization_id => maps:get(<<"organization_id">>, Row),
-                authentication => hmac
+%% 审计源：按票据行的系统签发源落 enterprise_integration_system（BE12 audit_source）。
+audit_source(C, #{<<"integration_system_id">> := SysId} = Row, Action, Detail) ->
+    _ = must(
+        enterprise_audit_event_repo:append_tx(
+            C, maps:get(<<"organization_id">>, Row), #{
+                resource_type => <<"enterprise_integration_system">>,
+                resource_id => SysId,
+                action => Action,
+                actor_role => <<"enterprise_integration_system">>,
+                detail => Detail#{<<"integration_system_id">> => SysId}
             }
-    end.
+        )
+    ),
+    ok.
+context(#{<<"integration_system_id">> := SysId} = Row) ->
+    %% 票据行携带签发源（生成列 source_kind 旁的原始列）；凭 (system, key, org) 重校。
+    #{
+        source_kind => integration_system,
+        source_id => SysId,
+        credential_id => maps:get(<<"integration_key_id">>, Row),
+        organization_id => maps:get(<<"organization_id">>, Row),
+        authentication => hmac
+    };
+context(_LegacyRow) ->
+    %% 退役应用凭证签发的历史票据行：无系统签发源，一律按无效凭证拒绝。
+    #{source_kind => retired}.
 
-authority(C, #{application_id := App, credential_id := Cred}) ->
-    enterprise_oa_login_repo:authority_tx(C, App, Cred);
 authority(C, #{source_kind := integration_system, source_id := SysId} = Ctx) ->
     enterprise_oa_login_repo:authority_system_tx(
         C, SysId, maps:get(credential_id, Ctx), maps:get(organization_id, Ctx)
-    ).
+    );
+authority(_, #{source_kind := retired}) ->
+    {error, invalid_credential}.
 
 pending(C, Row, Digest, Did) ->
     Token = random_token(),
@@ -343,18 +303,6 @@ require_device(C, Uid, Did) ->
         {ok, [_]} -> Result;
         _ -> fail(invalid_session)
     end.
-
-audit(C, App, Action, Detail) ->
-    _ = must(
-        enterprise_audit_event_repo:append_tx(C, null, #{
-            resource_type => <<"enterprise_application">>,
-            resource_id => App,
-            action => Action,
-            actor_role => <<"application">>,
-            detail => Detail#{<<"application_id">> => App}
-        })
-    ),
-    ok.
 
 validate_issue(P) when is_map(P) ->
     Ext = maps:get(<<"external_user_id">>, P, <<>>),

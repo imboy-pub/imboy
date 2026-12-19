@@ -1,17 +1,5 @@
 -module(enterprise_internal_access_repo).
 -moduledoc "HMAC authenticated OA integration with live business attribution checks.".
-%% Historical Application-domain concern remains for Application business
-%% entities and legacy admission tests; the internal HTTP surface itself only
-%% authenticates ibs_ system Root credentials.
--define(APP_ORGANIZATION_SQL, <<
-    "SELECT o.id FROM organization o,enterprise_application a,"
-    "enterprise_application_credential c WHERE o.id=$1 AND a.id=$2 AND c.id=$3 "
-    "AND c.application_id=a.id AND o.status='active' AND a.status='active' "
-    "AND c.status='active' AND (c.expires_at IS NULL OR c.expires_at>clock_timestamp()) "
-    "AND (a.organization_id=o.id OR EXISTS(SELECT 1 FROM enterprise_directory_organization_source s "
-    "WHERE s.application_id=a.id AND s.organization_id=o.id AND s.enabled "
-    "AND s.authorization_expires_at>clock_timestamp())) FOR SHARE OF o,a,c"
->>).
 -define(INTEGRATION_SYSTEM_ORGANIZATION_SQL, <<
     "SELECT o.id FROM organization o,enterprise_integration_system s,"
     "enterprise_integration_access_key c "
@@ -29,8 +17,8 @@
     resolve_or_unbound_tx/3
 ]).
 
-%% Keep domain-specific SQL and guards in the selector; execute both through
-%% one shared query/result path so the fail-closed contract cannot drift.
+%% Keep the SQL and guards in the selector; execute through one shared
+%% query/result path so the fail-closed contract cannot drift.
 organization_tx(Conn, Ctx) ->
     case organization_query(Ctx) of
         {ok, Sql, Params} -> allowed_query(Conn, Sql, Params);
@@ -51,17 +39,6 @@ organization_query(#{
     is_integer(Org), Org > 0, is_integer(SysId), SysId > 0, is_integer(Cred), Cred > 0
 ->
     {ok, ?INTEGRATION_SYSTEM_ORGANIZATION_SQL, [Org, SysId, Cred]};
-%% Historical Application branch (not reachable via the internal HTTP auth
-%% chain; retained for Application-domain legacy admission tests).
-organization_query(#{
-    authentication := hmac,
-    organization_id := Org,
-    application_id := App,
-    credential_id := Cred
-}) when
-    is_integer(Org), Org > 0, is_integer(App), App > 0, is_integer(Cred), Cred > 0
-->
-    {ok, ?APP_ORGANIZATION_SQL, [Org, App, Cred]};
 organization_query(_) ->
     error.
 

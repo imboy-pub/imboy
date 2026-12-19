@@ -251,9 +251,8 @@ expired_tx(Conn, Id) ->
         _ -> {error, expiry_read_failed}
     end.
 
-%% R05 家族（IMBOY_Internal_API_ROOT）：事务内 FOR SHARE 行锁复核（镜像
-%% App 臂 authority_for_share_tx 的「撤销先取锁时在途请求等待并按最新行
-%% 判定」语义）：revoked/disabled → invalid_credential；过期 → credential_expired；
+%% 事务内 FOR SHARE 行锁复核（「撤销先取锁时在途请求等待并按最新行判定」
+%% 语义）：revoked/disabled → invalid_credential；过期 → credential_expired；
 %% active 未过期 → ok；行缺失 fail-closed invalid_credential。
 -spec current_locked_tx(any(), integer()) ->
     ok | {error, invalid_credential | credential_expired | internal_error}.

@@ -180,14 +180,12 @@ pg_source_kind(<<"application">>) -> {ok, application};
 pg_source_kind(<<"integration_system">>) -> {ok, integration_system};
 pg_source_kind(_) -> error.
 
-scope(#{organization_id := Org} = Ctx) when is_integer(Org), Org > 0, Org =< ?MAX_INT ->
+scope(#{organization_id := Org, source_kind := integration_system} = Ctx) when
+    is_integer(Org), Org > 0, Org =< ?MAX_INT
+->
     %% Same domain split as the PostgreSQL primary key. Do not key by the
     %% actor, credential, endpoint, or resource. The latter two affect digest.
-    case maps:get(source_kind, Ctx, application) of
-        application -> source(Org, application, maps:get(application_id, Ctx, undefined));
-        integration_system -> source(Org, integration_system, maps:get(source_id, Ctx, undefined));
-        _ -> {error, invalid_request}
-    end;
+    source(Org, integration_system, maps:get(source_id, Ctx, undefined));
 scope(_) ->
     {error, invalid_request}.
 
