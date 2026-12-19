@@ -171,21 +171,21 @@ seed(Conn) ->
         end,
         [983001, 983002, 983003, 983004, 983005, 983007, 983008, 983010, 983011, 983012]
     ),
-    {App1, Cred1} = create_source(Conn, <<"dep-dir-1">>, <<"dep-fixture">>),
-    {App2, Cred2} = create_source(Conn, <<"dep-dir-2">>, <<"dep-fixture-2">>),
+    {Sys1, Cred1} = create_source(Conn, 983301, 983401, <<"dep-dir-1">>, <<"dep-fixture">>),
+    {Sys2, Cred2} = create_source(Conn, 983302, 983402, <<"dep-dir-2">>, <<"dep-fixture-2">>),
     Ctx1 = #{
-        application_id => App1,
+        source_kind => integration_system,
+        source_id => Sys1,
         credential_id => Cred1,
         organization_id => ?ORG,
-        authentication => hmac,
-        application_organization_id => ?ORG
+        authentication => hmac
     },
     Ctx2 = #{
-        application_id => App2,
+        source_kind => integration_system,
+        source_id => Sys2,
         credential_id => Cred2,
         organization_id => ?ORG,
-        authentication => hmac,
-        application_organization_id => ?ORG
+        authentication => hmac
     },
     Body = body(1, [
         person(<<"owner_ext">>, <<"owner">>, 1, <<"active">>, <<"member">>),
@@ -240,23 +240,36 @@ seed(Conn) ->
     ),
     {Ctx1, Ctx2}.
 
-create_source(Conn, Key, ExternalOrg) ->
-    {ok, App} = enterprise_application_repo:create_tx(Conn, ?ORG, Key, Key, null),
-    AppId = maps:get(<<"id">>, App),
-    {ok, #{credential_id := CredId}} = legacy_app_credential_fixture:issue_tx(
-        Conn, ?ORG, AppId, <<"synthetic-fixture-secret">>
+create_source(Conn, SysId, KeyId, Name, ExternalOrg) ->
+    Prefix = <<"ibs_", (integer_to_binary(KeyId))/binary>>,
+    exec(
+        Conn,
+        <<
+            "INSERT INTO enterprise_integration_system"
+            " (id, name, display_name, status) VALUES ($1, $2, $3, 'active')"
+        >>,
+        [SysId, Name, Name]
+    ),
+    exec(
+        Conn,
+        <<
+            "INSERT INTO enterprise_integration_access_key"
+            " (id, integration_system_id, credential_prefix, signing_secret_enc, status)"
+            " VALUES ($1, $2, $3, $4, 'active')"
+        >>,
+        [KeyId, SysId, Prefix, crypto:strong_rand_bytes(32)]
     ),
     exec(
         Conn,
         <<
             "INSERT INTO enterprise_directory_organization_source"
-            " (application_id,external_organization_id,organization_id,enabled,"
+            " (integration_system_id,external_organization_id,organization_id,enabled,"
             "  authorization_expires_at)"
             " VALUES ($1,$2,983100,true,clock_timestamp()+interval '1 day')"
         >>,
-        [AppId, ExternalOrg]
+        [SysId, ExternalOrg]
     ),
-    {AppId, CredId}.
+    {SysId, KeyId}.
 
 body(Version, Persons) ->
     #{
@@ -354,12 +367,12 @@ non_managed_rejection(Conn, Ctx1, Ctx2) ->
     exec(
         Conn,
         <<
-            "UPDATE enterprise_application_credential SET status='revoked',"
+            "UPDATE enterprise_integration_access_key SET status='revoked',"
             " revoked_at=clock_timestamp() WHERE id=$1"
         >>,
         [maps:get(credential_id, Ctx2)]
     ),
-    ?assertEqual({error, invalid_credential}, direct_remove(Ctx2, 983003)),
+    ?assertEqual({error, organization_boundary_violation}, direct_remove(Ctx2, 983003)),
     ?assertEqual(BeforeMember, snapshot(Conn, 983003)),
     ok.
 
@@ -376,7 +389,7 @@ direct_member_removal(Conn, Ctx1) ->
     assert_fence_inactive(983003),
     assert_access_revoked(983003),
     Event = removal_event(983003),
-    assert_directory_audit(Event, 983003, maps:get(application_id, Ctx1)),
+    assert_directory_audit(Event, 983003, maps:get(source_id, Ctx1)),
     _ = Conn,
     ok.
 
@@ -387,7 +400,7 @@ direct_admin_removal(Conn, Ctx1) ->
     assert_removed_state(Conn, 983002),
     assert_fence_inactive(983002),
     assert_access_revoked(983002),
-    assert_directory_audit(removal_event(983002), 983002, maps:get(application_id, Ctx1)),
+    assert_directory_audit(removal_event(983002), 983002, maps:get(source_id, Ctx1)),
     ok.
 
 sync_member_removal_and_idempotency(Conn, Ctx1) ->
@@ -399,7 +412,7 @@ sync_member_removal_and_idempotency(Conn, Ctx1) ->
     assert_fence_inactive(983005),
     assert_access_revoked(983005),
     ?assertEqual(BeforeAudits + 1, removal_audit_count(Conn, 983005)),
-    assert_directory_audit(removal_event(983005), 983005, maps:get(application_id, Ctx1)),
+    assert_directory_audit(removal_event(983005), 983005, maps:get(source_id, Ctx1)),
     Offboard = offboarding_ts(Conn, <<"member_sync_ext">>),
     ?assert(is_binary(Offboard)),
 
@@ -433,7 +446,7 @@ sync_admin_removal(Conn, Ctx1) ->
     assert_fence_inactive(983004),
     assert_access_revoked(983004),
     ?assertEqual(BeforeAudits + 1, removal_audit_count(Conn, 983004)),
-    assert_directory_audit(removal_event(983004), 983004, maps:get(application_id, Ctx1)),
+    assert_directory_audit(removal_event(983004), 983004, maps:get(source_id, Ctx1)),
     ok.
 
 primary_owner_rejected(Conn, Ctx1) ->
@@ -526,9 +539,9 @@ audit_attribution(Conn) ->
     ?assert(length(Directory) >= 6),
     lists:foreach(
         fun(E) ->
-            ?assertEqual(<<"enterprise_application">>, maps:get(<<"actor_role">>, E)),
+            ?assertEqual(<<"enterprise_integration_system">>, maps:get(<<"actor_role">>, E)),
             Detail = maps:get(<<"detail">>, E),
-            ?assertEqual(<<"application">>, maps:get(<<"source_kind">>, Detail)),
+            ?assertEqual(<<"integration_system">>, maps:get(<<"source_kind">>, Detail)),
             ?assert(is_integer(maps:get(<<"source_id">>, Detail))),
             ?assertEqual(<<"ok">>, maps:get(<<"result">>, Detail)),
             ?assertEqual(<<"removed">>, maps:get(<<"to_status">>, Detail))
@@ -655,9 +668,9 @@ assert_access_revoked(Uid) ->
     ?assertEqual({error, revoked}, ?ACCESS:deliver(?ORG, Uid, os:system_time(millisecond))),
     ?assertEqual({error, revoked}, ?ACCESS:attachment_member(?ORG, Uid)).
 
-assert_directory_audit(Event, TargetUid, AppId) ->
+assert_directory_audit(Event, TargetUid, SysId) ->
     ?assertEqual(null, maps:get(<<"actor_user_id">>, Event)),
-    ?assertEqual(<<"enterprise_application">>, maps:get(<<"actor_role">>, Event)),
+    ?assertEqual(<<"enterprise_integration_system">>, maps:get(<<"actor_role">>, Event)),
     Detail = maps:get(<<"detail">>, Event),
     ?assertEqual(TargetUid, maps:get(<<"target_user_id">>, Detail)),
     ?assertEqual(TargetUid, maps:get(<<"peer_user_id">>, Detail)),
@@ -665,8 +678,8 @@ assert_directory_audit(Event, TargetUid, AppId) ->
     ?assertEqual(<<"ok">>, maps:get(<<"result">>, Detail)),
     ?assertEqual(<<"active">>, maps:get(<<"from_status">>, Detail)),
     ?assertEqual(<<"removed">>, maps:get(<<"to_status">>, Detail)),
-    ?assertEqual(<<"application">>, maps:get(<<"source_kind">>, Detail)),
-    ?assertEqual(AppId, maps:get(<<"source_id">>, Detail)),
+    ?assertEqual(<<"integration_system">>, maps:get(<<"source_kind">>, Detail)),
+    ?assertEqual(SysId, maps:get(<<"source_id">>, Detail)),
     ok.
 
 removal_event(TargetUid) ->
