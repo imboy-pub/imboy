@@ -69,7 +69,7 @@ send(MsgId, CurrentUid, To, ToId, Data) when
                         ),
                         ok
                     end),
-                    reply(MsgId, To, <<"organization_boundary_violation">>);
+                    boundary_denied_reply(MsgId, To);
                 {error, unavailable} ->
                     unavailable(MsgId, To)
             end;
@@ -352,8 +352,9 @@ log_delivery_result(_) ->
 unavailable(MsgId, To) ->
     {reply, message_ds:assemble_s2c(MsgId, <<"service_unavailable">>, reply_target(To))}.
 
-reply(MsgId, To, Action) ->
-    {reply, message_ds:assemble_s2c(MsgId, Action, reply_target(To))}.
+boundary_denied_reply(MsgId, To) ->
+    {reply,
+        message_ds:assemble_s2c(MsgId, <<"organization_boundary_violation">>, reply_target(To))}.
 
 policy_violation_reply(MsgId, Reason) ->
     {reply, #{

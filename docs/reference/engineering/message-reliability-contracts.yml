@@ -243,6 +243,8 @@ contracts:
       - {action: "peer_offline", class: request_reply, source: "src/logic/webrtc_ws_logic.erl"}
       - {action: "permission_denied", class: request_reply, source: "src/logic/msg_c2c_logic.erl; src/logic/msg_c2g_logic.erl"}
       - {action: "rate_limited", class: request_reply, source: "src/logic/msg_c2c_logic.erl"}
+      - {action: "schedule_invalidate", class: durable, source: "src/ds/group_schedule_ds.erl"}
+      - {action: "organization_boundary_violation", class: request_reply, source: "src/logic/organization_direct_conversation_message_logic.erl"}
       - {action: "service_unavailable", class: request_reply, source: "src/api/websocket_handler.erl; src/logic/message_router_logic.erl"}
       - {action: "unknown_action", class: request_reply, source: "src/logic/message_router_logic.erl; src/logic/msg_s2c_logic.erl"}
       - {action: "apply_friend", class: durable, source: "src/logic/friend_logic.erl; src/logic/enterprise_friend_request_logic.erl"}
