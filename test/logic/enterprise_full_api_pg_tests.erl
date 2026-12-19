@@ -101,7 +101,8 @@ setup_conn() ->
             {true, #{<<"id">> := _}} -> ok;
             _ -> seed_matrix(C)
         end,
-        ok = exec(C, <<"COMMIT">>)
+        ok = exec(C, <<"COMMIT">>),
+        _ = erase(elib_pg_commit_actions)
     catch
         Class:Reason:Stack ->
             _ = erase(elib_pg_commit_actions),
@@ -2228,15 +2229,18 @@ usage_meter(C, State) ->
 attachment_fixture_database(Default) ->
     Prior = application:get_env(imboy, attachment_storage_registry),
     Ns = <<"attachment-internal-fixture">>,
+    Cfg = elib_oss:garage_config(),
+    Endpoint = maps:get(endpoint, Cfg, <<"http://127.0.0.1:3900">>),
+    Bucket = maps:get(bucket, Cfg, <<"imboy">>),
     application:set_env(imboy, attachment_storage_registry, #{
         version => 1,
         upload_namespaces => #{<<"enterprise">> => Ns},
         roots => #{
             Ns => #{
-                driver => <<"disk">>,
+                driver => <<"garage">>,
                 namespace => Ns,
-                endpoint => <<"file:///private/tmp/attachment-internal-policy-fixture">>,
-                container => <<"fixture">>
+                endpoint => Endpoint,
+                container => Bucket
             }
         }
     }),
