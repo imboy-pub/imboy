@@ -265,7 +265,8 @@ def gen():
         grp = inv.get((m, np_), guess_group(np_))
         ov_list = overrides.get((m, norm(np_))) or []
         # Preserve historical case IDs while testing the native method contract.
-        allowed = {"/api/v1/conversation/manual_pending": "POST",
+        allowed = {"/api/v1/channel/order/confirm": "POST",
+                   "/api/v1/conversation/manual_pending": "POST",
                    "/api/v1/conversation/manual_pending/list": "GET"}.get(np_)
         if allowed and m != allowed:
             ov_list = [dict(path=np_, auth_domain="human", actor="u1", scenario="{}",
