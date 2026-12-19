@@ -26,3 +26,14 @@ class CoverageTest(unittest.TestCase):
         del results["b"]
         self.assertFalse(check(requests))
         self.assertFalse(assess(catalog, results, [], {op}, 1)[2])
+
+    def test_error_envelope_and_mixed_candidate(self):
+        op = "GET /api/v1/page"
+        case = dict(method="GET", path="/api/v1/page", applicability="applicable")
+        record = dict(case_id="a", status=200, sha="s", round=1, method="GET",
+                      req_url=case["path"], resp_text={"code": 400})
+        result = dict(outcome="PASS", sha="s", round=1)
+        self.assertFalse(assess({"a": case}, {"a": result}, [record], {op}, 1)[1])
+        rows = [dict(record, resp_text={"code": 0}), dict(record, case_id="b", sha="t")]
+        results = {"a": result, "b": dict(result, sha="t")}
+        self.assertFalse(assess(dict(a=case, b=case), results, rows, {op}, 1)[1])

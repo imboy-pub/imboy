@@ -41,6 +41,8 @@ def assess(catalog, results, requests, scope_ops, round_no):
     shapes = {re.sub(r"<[^>]+>", "<p>", op): op for op in scope_ops}
     if len(shapes) != len(scope_ops):
         raise ValueError("ambiguous route shapes")
+    bindings = {(r.get("run_id"), r.get("sha"), r.get("round"))
+                for r in [*requests, *results.values()]}
     grouped = defaultdict(list)
     for row in requests:
         grouped[row["case_id"]].append(row)
@@ -62,12 +64,18 @@ def assess(catalog, results, requests, scope_ops, round_no):
             attempted.add(op)
             executed.add(cid)
         if outcome == "PASS":
-            if (not rows or result.get("round") != round_no or not result.get("sha")
+            if (len(bindings) != 1 or not rows or result.get("round") != round_no or not result.get("sha")
                     or any(r["sha"] != result["sha"] or not 100 <= r["status"] < 500 for r in rows)):
                 outcome = "INVALID_EVIDENCE"
-            elif (case["applicability"] != "applicable-negative"
-                  and 200 <= rows[-1]["status"] < 300):
-                positive.add(op)
+            else:
+                response = rows[-1].get("resp_text")
+                success = not isinstance(response, dict) or (
+                    response.get("code", 0) in (0, "0") and not response.get("error"))
+                if (case["applicability"] in ("applicable", "ready")
+                        and 200 <= rows[-1]["status"] < 300 and success):
+                    positive.add(op)
+            if outcome == "INVALID_EVIDENCE":
+                results[cid] = dict(result, outcome=outcome)
         counts[op][outcome] += 1
     covered = {op for op in positive & scope_ops if set(counts[op]) == {"PASS"}}
     return counts, covered, attempted & scope_ops, executed
@@ -91,6 +99,8 @@ def main():
     hdr, data = rows[0], rows[1:]
     for r in data:
         r = (r + [""] * len(hdr))[:len(hdr)]
+        if r[0] in catalog:
+            raise ValueError(f"duplicate case ID: {r[0]}")
         catalog[r[0]] = dict(zip(hdr, r))
     denominator = json.loads(Path(args.denominator).read_text())
     scope_ops = {f"{o['method']} {o['path']}" for o in denominator
@@ -123,17 +133,23 @@ def main():
     }
     (run_dir / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1))
 
+    case_map = defaultdict(list)
+    for cid, case in catalog.items():
+        shape = re.sub(r"\{\{[^}]+\}\}|<[^>]+>|\{[^}]+\}", "<p>", case["path"])
+        case_map[case["method"] + " " + shape].append(cid)
+
     # COVERAGE.tsv（操作级）
     with (run_dir / "COVERAGE.tsv").open("w", encoding="utf-8") as fh:
         fh.write("operation\tstatus\toutcomes\tcase_ids\n")
         for op in sorted(scope_ops):
             c = op_status.get(op)
+            case_ids = "|".join(case_map[re.sub(r"<[^>]+>", "<p>", op)])
             if op not in ops_attempted:
-                fh.write(f"{op}\tNOT_EXECUTED\t-\t-\n")
+                fh.write(f"{op}\tNOT_EXECUTED\t-\t{case_ids}\n")
             elif op in ops_covered:
-                fh.write(f"{op}\tPASS\t{dict(c)}\t-\n")
+                fh.write(f"{op}\tPASS\t{dict(c)}\t{case_ids}\n")
             else:
-                fh.write(f"{op}\tFAIL\t{dict(c)}\t-\n")
+                fh.write(f"{op}\tFAIL\t{dict(c)}\t{case_ids}\n")
 
     # report.html（中文离线，无外链）
     html = build_html(args, run_dir, summary, results, catalog, requests, op_status, scope_ops, ops_covered, ops_attempted)
@@ -142,10 +158,15 @@ def main():
     # xlsx
     sheets = [
         {"name": "汇总", "rows": [["指标", "值"]] + [[k, str(v)] for k, v in summary.items()]},
-        {"name": "用例结果", "rows": [["case_id", "任务", "操作", "结果", "详情", "断言失败"]]
+        {"name": "用例结果", "rows": [["case_id", "轮次", "结果", "详情", "断言失败"]]
          + [[r.get("case_id", ""), r.get("round", ""), r.get("outcome", ""),
              excel_safe(r.get("detail", "")[:150]), excel_safe(r.get("assertion_fail", "")[:150])]
             for r in sorted(results.values(), key=lambda x: x["case_id"])]},
+        {"name": "请求响应", "rows": [["轮次", "用例", "方法", "URL", "请求参数", "HTTP", "响应", "耗时(ms)", "SHA"]]
+         + [[r["round"], r["case_id"], r["method"], r["req_url"],
+             json.dumps(r.get("req_body"), ensure_ascii=False), r["status"],
+             json.dumps(r.get("resp_text"), ensure_ascii=False), r.get("duration_ms"), r["sha"]]
+            for r in requests]},
         {"name": "操作覆盖", "rows": [["操作", "状态", "结果分布"]]
          + [[op, ("PASS" if op in ops_covered
                   else ("FAIL" if op in ops_attempted else "NOT_EXECUTED")),
@@ -185,16 +206,21 @@ pre{{background:#f6f8fa;padding:8px;border-radius:6px;overflow:auto;max-width:90
     for k, v in summary.items():
         parts.append(f"<tr><td>{labels.get(k, k)}</td><td>{html_escape(str(v))}</td></tr>")
     parts.append("</table>")
-    # 失败明细（可展开脱敏请求/响应）
-    fails = [r for r in results.values() if r["outcome"] not in
-             ("PASS", "NA_JUSTIFIED", "DEPENDENCY_BLOCKED", "EXTERNAL_BLOCKED", "doc-only")]
-    parts.append(f"<h2>二、失败与异常明细（{len(fails)} 条）</h2>")
-    for r in sorted(fails, key=lambda x: x["case_id"]):
-        cid = r["case_id"]
-        c = catalog.get(cid, {})
-        parts.append(f"<details><summary><span class='FAILS'>{r['outcome']}</span> "
-                     f"<b>{html_escape(cid)}</b> — {html_escape(c.get('method', ''))} "
-                     f"{html_escape(c.get('path', ''))} · {html_escape(r['detail'][:180])}</summary>")
+    parts.append("<h2>二、用例与请求响应</h2>")
+    parts.append('<input id="filter" placeholder="筛选方法、路径、状态、用例、错误码或参数" style="width:65%">')
+    parts.append("""<script>
+document.getElementById('filter').oninput = function () {
+  const query = this.value.toLowerCase().trim().split(/\\s+/);
+  document.querySelectorAll('details').forEach(function (item) {
+    const text = item.textContent.toLowerCase();
+    item.hidden = !query.every(word => text.includes(word));
+  });
+};
+</script>""")
+    for cid, c in sorted(catalog.items()):
+        r = results.get(cid, {"outcome": "MISSING", "detail": ""})
+        label = " ".join([r["outcome"], cid, c["method"], c["path"], r.get("detail", "")])
+        parts.append("<details><summary>" + html_escape(label) + "</summary>")
         for req in reqs_by_case.get(cid, []):
             parts.append("<pre>" + html_escape(json.dumps(req, ensure_ascii=False, indent=1)) + "</pre>")
         parts.append("</details>")
