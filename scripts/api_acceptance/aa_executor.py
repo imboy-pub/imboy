@@ -18,6 +18,7 @@ import os
 import re
 import sys
 import time
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -201,6 +202,22 @@ def route_shape(key: str) -> str:
     return re.sub(r"(?<=/)<[A-Za-z0-9_]+>(?=/|$)", "<p>", key)
 
 
+def first_sse_data(stream) -> bytes:
+    """Read one complete SSE data event, excluding keep-alive comments."""
+    remaining = 65536
+    data = []
+    while remaining:
+        line = stream.readline(remaining)
+        if not line:
+            break
+        remaining -= len(line)
+        if line in (b"\n", b"\r\n") and data:
+            return b"\n".join(data)
+        if line.startswith(b"data:"):
+            data.append(line[5:].removeprefix(b" ").rstrip(b"\r\n"))
+    raise ValueError("missing complete SSE event within 64 KiB")
+
+
 class Executor:
     def __init__(self, base_url: str, outdir: Path, run_id: str, round_no: int,
                  candidate_sha: str, catalog_path: str, routes_path: str,
@@ -220,6 +237,7 @@ class Executor:
         binding = [run_id, round_no, candidate_sha, self.base_url,
                    hashlib.sha256(Path(catalog_path).read_bytes()).hexdigest(),
                    hashlib.sha256(Path(routes_path).read_bytes()).hexdigest()]
+        self.receipt_lock = threading.RLock()
         self.state = {"done": [], "results": {}, "binding": binding}
         if self.state_path.exists():
             self.state = json.loads(self.state_path.read_text(encoding="utf-8"))
@@ -256,30 +274,32 @@ class Executor:
 
     def record_result(self, case_id: str, outcome: str, detail: str,
                       attempts: int, duration_ms: int, assertion_fail: str = "") -> None:
-        res = {"run_id": self.run_id, "round": self.round, "case_id": case_id,
-               "outcome": outcome, "detail": sanitize_text(detail, self.alias_abv)[:400],
-               "attempts": attempts, "duration_ms": duration_ms,
-               "assertion_fail": sanitize_text(assertion_fail, self.alias_abv)[:400],
-               "sha": self.sha, "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
-        self.results_fp.write(json.dumps(res, ensure_ascii=False) + "\n")
-        self.results_fp.flush()
-        self.state["results"][case_id] = {"outcome": outcome, "detail": res["detail"]}
-        if self.state.get("pending_write") == case_id:
-            self.state.pop("pending_write")
-            if outcome in ("NO_RESPONSE", "EXECUTOR_ERROR"):
-                self.state.setdefault("unknown_writes", []).append(case_id)
-        self.state["done"].append(case_id)
-        if outcome not in ("PASS", "NA_JUSTIFIED", "DOC_ONLY_LEDGER"):
-            self.failures.append(res)
-            with (self.outdir / "failures.tsv").open("a", encoding="utf-8") as fp:
-                fp.write("\t".join([self.run_id, str(self.round), case_id, outcome,
-                                    res["detail"], res["assertion_fail"], self.sha]) + "\n")
-        self._save_state()
+        with self.receipt_lock:
+            res = {"run_id": self.run_id, "round": self.round, "case_id": case_id,
+                   "outcome": outcome, "detail": sanitize_text(detail, self.alias_abv)[:400],
+                   "attempts": attempts, "duration_ms": duration_ms,
+                   "assertion_fail": sanitize_text(assertion_fail, self.alias_abv)[:400],
+                   "sha": self.sha, "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+            self.results_fp.write(json.dumps(res, ensure_ascii=False) + "\n")
+            self.results_fp.flush()
+            self.state["results"][case_id] = {"outcome": outcome, "detail": res["detail"]}
+            if self.state.get("pending_write") == case_id:
+                self.state.pop("pending_write")
+                if outcome in ("NO_RESPONSE", "EXECUTOR_ERROR"):
+                    self.state.setdefault("unknown_writes", []).append(case_id)
+            self.state["done"].append(case_id)
+            if outcome not in ("PASS", "NA_JUSTIFIED", "DOC_ONLY_LEDGER"):
+                self.failures.append(res)
+                with (self.outdir / "failures.tsv").open("a", encoding="utf-8") as fp:
+                    fp.write("\t".join([self.run_id, str(self.round), case_id, outcome,
+                                        res["detail"], res["assertion_fail"], self.sha]) + "\n")
+            self._save_state()
 
     def _save_state(self) -> None:
-        tmp = self.state_path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.state, ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp, self.state_path)
+        with self.receipt_lock:
+            tmp = self.state_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self.state, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, self.state_path)
 
     # ---- HTTP ----
 
@@ -404,7 +424,8 @@ class Executor:
             json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None)
         try:
             with urllib.request.urlopen(req, data=data, timeout=30) as resp:
-                payload = resp.read()
+                sse = resp.headers.get_content_type() == "text/event-stream"
+                payload = first_sse_data(resp) if sse else resp.read()
                 return resp.status, dict(resp.headers), payload.decode("utf-8", "replace"), None, payload
         except urllib.error.HTTPError as exc:
             payload = exc.read() or b""

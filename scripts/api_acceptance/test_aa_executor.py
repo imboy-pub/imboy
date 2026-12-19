@@ -1,3 +1,4 @@
+import io
 import unittest
 from unittest.mock import Mock
 
@@ -36,6 +37,37 @@ class StrictAssertions(unittest.TestCase):
         self.assertEqual(ctx.render("v={{value}}&fixed=%2B", query=True),
                          "v=a%2Bb%2Fc%3D%26%20%23%E4%B8%AD%E6%96%87&fixed=%2B")
         self.assertEqual(ctx.render("{{value}}"), "a+b/c=& #中文")
+
+    def test_sse_requires_complete_data_frame(self):
+        from aa_executor import first_sse_data
+        stream = io.BytesIO(b": heartbeat\n\nevent: update\r\ndata: a\r\ndata: b\r\n\r\ndata: c\n\n")
+        self.assertEqual(first_sse_data(stream), b"a\nb")
+        for incomplete in (b": heartbeat\n\n", b"data: incomplete\n", b"data: " + b"x"*65536):
+            with self.assertRaises(ValueError):
+                first_sse_data(io.BytesIO(incomplete))
+
+    def test_concurrent_event_and_cancel_receipts(self):
+        import json
+        import tempfile
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as directory:
+            runner = Executor.__new__(Executor)
+            runner.state_path = Path(directory) / "state.json"
+            runner.receipt_lock = threading.RLock()
+            runner.results_fp = io.StringIO()
+            runner.run_id, runner.sha, runner.round = "case", "abc", 1
+            runner.alias_abv = {}
+            runner.state = {"done": [], "results": {}, "pending_write": "cancel"}
+            with ThreadPoolExecutor(2) as pool:
+                list(pool.map(lambda cid: runner.record_result(cid, "PASS", "", 1, 1),
+                              ("event", "cancel")))
+            state = json.loads(runner.state_path.read_text())
+            self.assertCountEqual(state["done"], ["event", "cancel"])
+            self.assertNotIn("pending_write", state)
+            self.assertEqual(len(runner.results_fp.getvalue().splitlines()), 2)
 
     def test_decimal_string_id(self):
         for value in (None, 1, True, "0", "01", "-1", "１", "9223372036854775808", "42"):
