@@ -4,6 +4,10 @@ from aa_sanitize import sanitize_headers, sanitize_request, sanitize_tree, sanit
 
 
 class FixturePrivacy(unittest.TestCase):
+    def test_alipay_authinfo(self):
+        data = {"payload": {"authinfo": "app_id=fixture&sign=private-proof"}}
+        self.assertNotIn("private-proof", str(sanitize_tree(data, {})))
+
     def test_oidc_redirects_keep_safe_binding(self):
         aliases = {}
         url = "imboy://oidc/callback?otc=private-proof"
