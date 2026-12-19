@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import json
 import sys
+import re
+from urllib.parse import urlsplit
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -32,6 +34,43 @@ def load_results(run_dir: Path, round_no: int) -> dict:
 
 def load_requests(run_dir: Path) -> list[dict]:
     return [json.loads(l) for l in (run_dir / "requests.jsonl").open(encoding="utf-8")]
+
+
+def assess(catalog, results, requests, scope_ops, round_no):
+    """Only credit actual requests; negative assertions cannot replace a positive."""
+    shapes = {re.sub(r"<[^>]+>", "<p>", op): op for op in scope_ops}
+    if len(shapes) != len(scope_ops):
+        raise ValueError("ambiguous route shapes")
+    grouped = defaultdict(list)
+    for row in requests:
+        grouped[row["case_id"]].append(row)
+    counts = defaultdict(Counter)
+    positive, attempted, executed = set(), set(), set()
+    for cid, case in catalog.items():
+        if case["applicability"] in ("doc-only", "explicit-na"):
+            continue
+        path = re.sub(r"\{\{[^}]+\}\}|<[^>]+>|\{[^}]+\}", "<p>", case["path"])
+        key = case["method"] + " " + path
+        op = shapes.get(key, key)
+        pattern = "[^/]+".join(map(re.escape, path.split("<p>")))
+        result = results.get(cid, {})
+        rows = [r for r in grouped[cid] if r["round"] == round_no
+                and r["method"] == case["method"]
+                and re.fullmatch(pattern, urlsplit(r["req_url"]).path)]
+        outcome = result.get("outcome", "MISSING")
+        if rows:
+            attempted.add(op)
+            executed.add(cid)
+        if outcome == "PASS":
+            if (not rows or result.get("round") != round_no or not result.get("sha")
+                    or any(r["sha"] != result["sha"] or not 100 <= r["status"] < 500 for r in rows)):
+                outcome = "INVALID_EVIDENCE"
+            elif (case["applicability"] != "applicable-negative"
+                  and 200 <= rows[-1]["status"] < 300):
+                positive.add(op)
+        counts[op][outcome] += 1
+    covered = {op for op in positive & scope_ops if set(counts[op]) == {"PASS"}}
+    return counts, covered, attempted & scope_ops, executed
 
 
 def main():
@@ -58,25 +97,20 @@ def main():
                  if o["path"].startswith("/api/v1") or o["path"].startswith("/api/internal")}
 
     # 分母对账（操作与用例两套）
-    op_status: dict[str, Counter] = defaultdict(Counter)
-    for cid, r in results.items():
-        c = catalog.get(cid, {})
-        key = f"{c.get('method', '?')} {c.get('path', '?').replace('{{', '<').replace('}}', '>')}"
-        op_status[key][r["outcome"]] += 1
-    ops_covered = {k for k, c in op_status.items() if c.get("PASS") or c.get("NA_JUSTIFIED")}
-    ops_attempted = set(op_status.keys())
-
+    op_status, ops_covered, ops_attempted, executed = assess(
+        catalog, results, requests, scope_ops, args.round)
     by_outcome = Counter(r["outcome"] for r in results.values())
-    applicable_cases = [cid for cid, c in catalog.items() if c.get("applicability") == "applicable"]
-    applicable_results = {cid: results[cid]["outcome"] for cid in applicable_cases if cid in results}
+    applicable_cases = [cid for cid, c in catalog.items()
+                        if c["applicability"] not in ("doc-only", "explicit-na")]
+    applicable_results = {cid: results[cid]["outcome"] for cid in executed if cid in results}
 
     summary = {
         "round": args.round,
         "denominator_ops_total": len(scope_ops),
         "ops_attempted": len(ops_attempted & scope_ops),
-        "ops_passed_or_na": len(ops_covered & scope_ops),
-        "ops_failed": len([k for k, c in op_status.items()
-                           if k in scope_ops and not (c.get("PASS") or c.get("NA_JUSTIFIED"))]),
+        "ops_passed": len(ops_covered & scope_ops),
+        "ops_failed": len(ops_attempted - ops_covered),
+        "ops_not_executed": len(scope_ops - ops_attempted),
         "cases_total_in_catalog": len(catalog),
         "cases_applicable": len(applicable_cases),
         "cases_executed": len(applicable_results),
@@ -94,15 +128,15 @@ def main():
         fh.write("operation\tstatus\toutcomes\tcase_ids\n")
         for op in sorted(scope_ops):
             c = op_status.get(op)
-            if not c:
+            if op not in ops_attempted:
                 fh.write(f"{op}\tNOT_EXECUTED\t-\t-\n")
-            elif c.get("PASS") or c.get("NA_JUSTIFIED"):
+            elif op in ops_covered:
                 fh.write(f"{op}\tPASS\t{dict(c)}\t-\n")
             else:
                 fh.write(f"{op}\tFAIL\t{dict(c)}\t-\n")
 
     # report.html（中文离线，无外链）
-    html = build_html(args, run_dir, summary, results, catalog, requests, op_status, scope_ops)
+    html = build_html(args, run_dir, summary, results, catalog, requests, op_status, scope_ops, ops_covered, ops_attempted)
     (run_dir / "report.html").write_text(html, encoding="utf-8")
 
     # xlsx
@@ -113,8 +147,8 @@ def main():
              excel_safe(r.get("detail", "")[:150]), excel_safe(r.get("assertion_fail", "")[:150])]
             for r in sorted(results.values(), key=lambda x: x["case_id"])]},
         {"name": "操作覆盖", "rows": [["操作", "状态", "结果分布"]]
-         + [[op, ("PASS" if op_status.get(op) and (op_status[op].get("PASS") or op_status[op].get("NA_JUSTIFIED"))
-                  else ("FAIL" if op in op_status else "NOT_EXECUTED")),
+         + [[op, ("PASS" if op in ops_covered
+                  else ("FAIL" if op in ops_attempted else "NOT_EXECUTED")),
              str(dict(op_status.get(op, {})))]
             for op in sorted(scope_ops)]},
     ]
@@ -122,7 +156,7 @@ def main():
     print(json.dumps(summary, ensure_ascii=False))
 
 
-def build_html(args, run_dir, summary, results, catalog, requests, op_status, scope_ops) -> str:
+def build_html(args, run_dir, summary, results, catalog, requests, op_status, scope_ops, ops_covered, ops_attempted) -> str:
     reqs_by_case = defaultdict(list)
     for r in requests:
         reqs_by_case[r["case_id"]].append(r)
@@ -143,7 +177,7 @@ pre{{background:#f6f8fa;padding:8px;border-radius:6px;overflow:auto;max-width:90
         f"<h1>IMBoy 全量 HTTP API 验收报告 — 轮 {args.round}</h1>",
         "<h2>一、总览</h2><table><tr><th>指标</th><th>值</th></tr>"]
     labels = {"denominator_ops_total": "冻结分母（操作）", "ops_attempted": "已尝试操作",
-              "ops_passed_or_na": "通过/NA 操作", "ops_failed": "失败操作",
+              "ops_passed": "通过操作", "ops_failed": "失败操作",
               "cases_total_in_catalog": "目录用例总数", "cases_applicable": "适用用例",
               "cases_executed": "已执行用例", "cases_by_outcome": "用例结果分布",
               "requests_total": "真实 HTTP 请求数", "requests_failed_http": "5xx/无响应请求数",
@@ -168,9 +202,9 @@ pre{{background:#f6f8fa;padding:8px;border-radius:6px;overflow:auto;max-width:90
     parts.append("<h2>三、操作覆盖矩阵（按模块分组）</h2><table><tr><th>操作</th><th>状态</th><th>结果分布</th></tr>")
     for op in sorted(scope_ops):
         c = op_status.get(op)
-        if not c:
+        if op not in ops_attempted:
             st = "<span class='OTHER'>NOT_EXECUTED</span>"
-        elif c.get("PASS") or c.get("NA_JUSTIFIED"):
+        elif op in ops_covered:
             st = "<span class='PASS'>PASS</span>"
         else:
             st = "<span class='FAILS'>FAIL</span>"
