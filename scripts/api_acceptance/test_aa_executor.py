@@ -31,6 +31,15 @@ class StrictAssertions(unittest.TestCase):
                        "POST", "/api/v1/talk-records", headers, {})
             self.assertEqual(headers, {"idempotency-key": key} if key else {})
 
+    def test_positive_ids_and_redacted_mismatch(self):
+        for value in (None, 0, True, -1, "42", 42):
+            ok, _ = check_assertion("json:id=__positive_id__", 200, {"id": value}, {}, "")
+            self.assertEqual(ok, value == 42)
+        ok, msg = check_assertion("json:payload.code=INV123", 200,
+                                  {"payload": {"code": "INV456"}}, {}, "")
+        self.assertFalse(ok)
+        self.assertNotIn("INV", msg)
+
     def test_sources(self):
         ctx = Context()
         ctx.apply_param_sources("x=$resp.id; y=$resp.id|z=$status", {"id": 7}, {}, 201)

@@ -148,6 +148,10 @@ def check_assertion(spec: str, status: int, body: Any,
             got_s = got
         else:
             got_s = "null" if got is None else json.dumps(got, ensure_ascii=False)
+        if want == "__positive_id__":
+            return type(got) is int and got > 0, f"json:{expr} expected positive integer"
+        if expr.endswith(".code") and want != "__exists__":
+            return got_s == want, f"json:{expr} code mismatch"
         if want == "__exists__":
             # 字段在场语义：父对象（或列表）含该键即真（null 值也算在场）
             present = got is not None
