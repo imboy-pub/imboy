@@ -19,6 +19,7 @@ import re
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from pathlib import Path
@@ -75,7 +76,7 @@ class Context:
             elif expr.startswith("$lit:"):
                 self.vars[var] = expr[len("$lit:"):]
 
-    def render(self, template: str) -> str:
+    def render(self, template: str, *, query: bool = False) -> str:
         """{{var}} 替换；未定义变量保留原样并追加 __unresolved__ 标记。"""
         unresolved: list[str] = []
 
@@ -83,7 +84,8 @@ class Context:
             var = m.group(1).strip()
             if var in self.vars and self.vars[var] is not None:
                 v = self.vars[var]
-                return v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
+                value = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
+                return urllib.parse.quote(value, safe="") if query else value
             unresolved.append(var)
             return m.group(0)
         out = re.sub(r"\{\{([^}]+)\}\}", sub, template)
@@ -319,7 +321,7 @@ class Executor:
                     continue
                 seg = rest
             if seg.startswith("query:"):
-                q = self.ctx.render(seg[6:].strip()).split("\x00")[0]
+                q = self.ctx.render(seg[6:].strip(), query=True).split("\x00")[0]
                 raw_path = raw_path + ("&" if "?" in raw_path else "?") + q.lstrip("?")
             elif seg.startswith("hdr:"):
                 for kv in seg[4:].split(";"):

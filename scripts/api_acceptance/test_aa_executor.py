@@ -31,6 +31,12 @@ class StrictAssertions(unittest.TestCase):
                        "POST", "/api/v1/talk-records", headers, {})
             self.assertEqual(headers, {"idempotency-key": key} if key else {})
 
+    def test_query_encodes_only_dynamic_values(self):
+        ctx = Context({"value": "a+b/c=& #中文"})
+        self.assertEqual(ctx.render("v={{value}}&fixed=%2B", query=True),
+                         "v=a%2Bb%2Fc%3D%26%20%23%E4%B8%AD%E6%96%87&fixed=%2B")
+        self.assertEqual(ctx.render("{{value}}"), "a+b/c=& #中文")
+
     def test_decimal_string_id(self):
         for value in (None, 1, True, "0", "01", "-1", "１", "9223372036854775808", "42"):
             ok, _ = check_assertion("json:id=__decimal_id__", 200, {"id": value}, {}, "")
