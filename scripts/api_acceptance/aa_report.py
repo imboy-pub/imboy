@@ -7,6 +7,8 @@
 """
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import sys
 import re
@@ -59,6 +61,25 @@ def transfer_matches(row, key, transfers):
     return (row["method"] == "PUT" and isinstance(meta, dict)
             and type(meta.get("size")) is int and meta["size"] > 0
             and re.fullmatch("[0-9a-f]{64}", str(meta.get("sha256"))) is not None)
+
+
+def verified_upgrade(row):
+    """Verify the RFC 6455 response and negotiated IMBoy protocol."""
+    if (row["status"] != 101 or row["method"] != "GET"
+            or urlsplit(row["req_url"]).path not in ("/api/v1/ws", "/api/v1/web/ws")):
+        return False
+    req = {k.lower(): v for k, v in row.get("req_headers", {}).items()}
+    res = {k.lower(): v for k, v in row.get("resp_headers", {}).items()}
+    key = req.get("sec-websocket-key", "")
+    if not re.fullmatch(r"[A-Za-z0-9+/]{22}==", key):
+        return False
+    challenge = (key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode("ascii")
+    expected = base64.b64encode(hashlib.sha1(challenge, usedforsecurity=False).digest()).decode()
+    return (res.get("sec-websocket-accept") == expected
+            and res.get("upgrade", "").lower() == "websocket"
+            and "upgrade" in map(str.strip, res.get("connection", "").lower().split(","))
+            and "imboy.v2" in map(str.strip, req.get("sec-websocket-protocol", "").split(","))
+            and res.get("sec-websocket-protocol") == "imboy.v2")
 
 
 def assess(catalog, results, requests, scope_ops, round_no):
@@ -114,8 +135,13 @@ def assess(catalog, results, requests, scope_ops, round_no):
                 response = rows[-1].get("resp_text")
                 success = not isinstance(response, dict) or (
                     response.get("code", 0) in (0, "0") and not response.get("error"))
-                if (case["applicability"] in ("applicable", "ready")
-                        and 200 <= rows[-1]["status"] < 300 and success):
+                if key in ("GET /api/v1/ws", "GET /api/v1/web/ws"):
+                    success = verified_upgrade(rows[-1])
+                    if rows[-1]["status"] < 400 and not success:
+                        outcome = "INVALID_EVIDENCE"
+                else:
+                    success = success and 200 <= rows[-1]["status"] < 300
+                if case["applicability"] in ("applicable", "ready") and success:
                     positive.add(op)
             if outcome == "INVALID_EVIDENCE":
                 results[cid] = dict(result, outcome=outcome)

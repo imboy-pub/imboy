@@ -28,6 +28,23 @@ class CoverageTest(unittest.TestCase):
                      [grant, dict(put, req_url="/s3/upload")], [grant, dict(put, req_url=url+"x")]):
             self.assertEqual(outcome(rows), "INVALID_EVIDENCE")
 
+    def test_websocket_requires_verified_upgrade(self):
+        from aa_sanitize import sanitize_headers
+        from aa_report import verified_upgrade
+        key = "dGhlIHNhbXBsZSBub25jZQ=="
+        req = {"Sec-WebSocket-Key": key, "Sec-WebSocket-Protocol": "imboy.v2, imboy.auth.private"}
+        clean = sanitize_headers(req, {})
+        self.assertNotIn("private", str(clean))
+        headers = {"Upgrade": "websocket", "Connection": "Upgrade",
+                   "Sec-WebSocket-Protocol": "imboy.v2",
+                   "Sec-WebSocket-Accept": "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="}
+        row = dict(status=101, method="GET", req_url="/api/v1/web/ws",
+                   req_headers=clean, resp_headers=headers)
+        self.assertTrue(verified_upgrade(row))
+        for change in (dict(status=200), dict(req_url="/api/v1/page"), dict(method="POST"),
+                       dict(resp_headers=dict(headers, **{"Sec-WebSocket-Accept": "bad"}))):
+            self.assertFalse(verified_upgrade(dict(row, **change)))
+
     def test_unmatched_evidence_rejected(self):
         with self.assertRaises(ValueError):
             assess({}, {}, [], set(), 1)

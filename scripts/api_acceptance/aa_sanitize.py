@@ -135,7 +135,10 @@ def sanitize_headers(headers: "dict[str, str] | list[tuple[str, str]]",
     out: dict[str, str] = {}
     for k, v in items:
         kk, vv = str(k), str(v)
-        if kk.lower() in HEADER_ALWAYS_REDACT or _is_credentialish(vv):
+        if kk.lower() == "sec-websocket-protocol":
+            out[kk] = ", ".join(x if x == "imboy.v2" else _alias(x, alias_by_value, "hdr")
+                                for x in map(str.strip, vv.split(",")))
+        elif kk.lower() in HEADER_ALWAYS_REDACT or _is_credentialish(vv):
             out[kk] = _alias(vv, alias_by_value, "hdr")
         else:
             out[kk] = sanitize_value(kk, vv, alias_by_value)
