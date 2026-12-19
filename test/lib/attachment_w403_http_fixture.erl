@@ -220,9 +220,13 @@ seed(S) ->
     }),
     Did = <<"w403-device-", (maps:get(run, S))/binary>>,
     own_resource(owned_cache_keys, [{user_device_active, Actor, Did}]),
-    %% web 分支按 -spec 返回 {ok, DeviceRowId}（非 web 平台才归一为 ok）；
-    %% 本调用点 Platform 恒为 <<"web">>，按产品合同解包（run18 实证 {ok, TSID} 被旧断言拒）。
-    {ok, _} = qr_login_logic:log_device_login(Actor, Did, <<"w403">>, <<"web">>),
+    %% seat 令牌走 verify_bound_token→native_status：native 面设备行
+    %% `device_type IS DISTINCT FROM 'web'`（web 会话不进设备绑定校验域），
+    %% seat 凭证设备登录必须用非 web 平台；返回形态按 -spec 双形态解包。
+    case qr_login_logic:log_device_login(Actor, Did, <<"w403">>, <<"android">>) of
+        ok -> ok;
+        {ok, _DeviceRowId} -> ok
+    end,
     SeatToken = token_ds:encrypt_seat_token(Actor, Did),
     Installation = cs_pg_test_fixture:id(),
     Visitor = binary:encode_hex(crypto:strong_rand_bytes(32), lowercase),
@@ -242,20 +246,49 @@ seed(S) ->
         widget_installation_id => Installation
     }),
     application:set_env(imboy, postgre_aes_key, crypto:strong_rand_bytes(32)),
-    {ok, Credential} = elib_pg:with_tx(fun(C) ->
-        {ok, App} = enterprise_application_repo:create_tx(
+    %% R04/R05b：internal 面凭证=ibs_ 系统域（enterprise_internal_signature
+    %% 只分派 integration_system 槽位）。系统 + org 绑定 + 活跃 access key
+    %% （prefix ibs_<id>，secret 用当前 postgre_aes_key 派生密钥 aes-gcm 落库）
+    %% —— 与 enterprise_asset_garage_pg_checks:foreign_system_headers 同形。
+    {ok, InternalCred} = elib_pg:with_tx(fun(C) ->
+        SysId = 995901,
+        KeyId = 995902,
+        KeyPrefix = <<"ibs_995902">>,
+        KeySecret = <<"intapi_w403_secret_0123456789abcdefghij">>,
+        ExtOrg = <<"w403-int-ext-org">>,
+        {ok, [_]} = elib_pg:query(
             C,
-            Org,
-            <<"w403-", (maps:get(run, S))/binary>>,
-            <<"w403 application">>,
-            Actor
+            <<
+                "INSERT INTO enterprise_integration_system (id,name,display_name,status)"
+                " VALUES ($1,'w403-int-sys','w403-int-sys','active')"
+                " ON CONFLICT (name) DO UPDATE SET status = 'active' RETURNING id"
+            >>,
+            [SysId]
         ),
-        AppId = maps:get(<<"id">>, App),
-        {ok, #{credential := Cred}} = legacy_app_credential_fixture:issue_tx(
-            C, Org, AppId, binary:encode_hex(crypto:strong_rand_bytes(32), lowercase), undefined
+        {ok, _} = elib_pg:query(
+            C,
+            <<
+                "INSERT INTO enterprise_integration_org_binding (system_id,"
+                " external_organization_id, organization_id, enabled)"
+                " VALUES ($1,$2,$3,true) ON CONFLICT DO NOTHING"
+            >>,
+            [SysId, ExtOrg, Org]
         ),
-        {ok, Cred}
+        {ok, PageKey} = application:get_env(imboy, postgre_aes_key),
+        {ok, SecretEnc} = elib_cipher:aes_gcm_encrypt(KeySecret, crypto:hash(sha256, PageKey)),
+        {ok, _} = elib_pg:query(
+            C,
+            <<
+                "INSERT INTO enterprise_integration_access_key"
+                " (id, integration_system_id, credential_prefix, status, signing_secret_enc)"
+                " VALUES ($1,$2,$3,'active',$4)"
+                " ON CONFLICT (id) DO UPDATE SET signing_secret_enc = EXCLUDED.signing_secret_enc, status = 'active'"
+            >>,
+            [KeyId, SysId, KeyPrefix, SecretEnc]
+        ),
+        {ok, <<KeyPrefix/binary, ".", KeySecret/binary>>}
     end),
+    Credential = InternalCred,
     SignKey = binary:encode_hex(crypto:strong_rand_bytes(32), lowercase),
     Vsn = binary:part(maps:get(run, S), 0, 12),
     ConfigKey = <<"pub.imboy.w403_android_", Vsn/binary>>,
@@ -288,7 +321,10 @@ seed(S) ->
             <<"authorization">> => bearer(token_ds:encrypt_token(maps:get(uid, S)))
         },
         seat_headers => #{<<"authorization">> => bearer(SeatToken)},
-        internal_headers => #{signed_credential => Credential},
+        internal_headers => #{
+            signed_credential => Credential,
+            <<"x-imboy-organization">> => <<"w403-int-ext-org">>
+        },
         widget_headers => #{<<"x-cs-visit-token">> => Visitor}
     }.
 

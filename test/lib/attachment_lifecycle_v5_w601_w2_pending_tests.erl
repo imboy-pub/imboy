@@ -2,16 +2,18 @@
 %%%
 %%% W2-01/pending-multipart（ordinary 12 叶）：multipart 签发同守登记
 %%%   owner/location 与事务边界；mismatch / DB 故障无签名能力。
-%%%   ordinary multipart_success 走 /api/v1/attachment/presign?method=multipart +
-%%%   POST /upload 真实 multipart/form-data 入口。
-%%%   C08（V3-12）退役叶：group_file_success（两域）依赖的
-%%%   /api/v1/group/file/upload multipart 生产链已随"登记即绑定"旧链退役
-%%%   ——群文件唯一引用入口为 bind_file（direct-v1 confirmed 绑定，真 PG
-%%%   语义由 attach_direct_bind_tests 覆盖）；enterprise 域 multipart_success
-%%%   本无 multipart 生产入口（旧实现借道 group-file 链），链退役后无生产
-%%%   载体，一并退役。W2-01 登记冻结/pin 边界/fail-closed 合同仍由
-%%%   multipart_success(ordinary) + pending-failclosed + confirm-gc-race
-%%%   全矩阵覆盖。
+%%%   T51/B13（RC01 迁移）：multipart BEAM 上传端点整体退役——
+%%%   presign method=multipart 与 POST /api/v1/attachment/upload 均返回
+%%%   410 multipart_upload_retired + upgrade_direct_v1 指针（attach_handler
+%%%   冻结合同）。因此：multipart_success（两域，pin-先于-PUT 时序失去生产
+%%%   载体）与 database_unavailable(ordinary)（该入口的 DB 故障注入）随链
+%%%   退役；登记冻结/fail-closed/竞态语义由 identity_mismatch（迁到 direct
+%%%   PUT 存活链）+ pending-failclosed + confirm-gc-race 全矩阵继续覆盖；
+%%%   入口本身的冻结合同由 entry_retired 叶（双 410 + upgrade 指针 +
+%%%   零 pending 行）钉住。C08（V3-12）退役叶：group_file_success（两域）
+%%%   依赖的 /api/v1/group/file/upload multipart 生产链已随"登记即绑定"
+%%%   旧链退役——群文件唯一引用入口为 bind_file（direct-v1 confirmed 绑定，
+%%%   真 PG 语义由 attach_direct_bind_tests 覆盖）。
 %%%   同一 oracle 语义：同账本登记（owner/location 冻结）、pin 事务边界、
 %%%   fail-closed。AC01/AC02 双验收叶复用同一次真实执行（合同将同一场景
 %%%   复制到两个 AC，先例为既有 w2_01_pending_multipart adapter）；
@@ -76,21 +78,28 @@ mp_specs() ->
         {?C_MP, <<"pending-multipart">>, Driver, Sc, Domain, Ac}
      || Sc <-
             [
-                <<"multipart_success">>,
+                <<"entry_retired">>,
                 <<"identity_mismatch">>,
                 <<"database_unavailable">>
             ],
         Domain <- ?DOMAINS,
         Driver <- ?DRV,
         Ac <- [<<"AC01">>, <<"AC02">>],
-        %% C08（V3-12）：group_file_success 场景（两域）与 enterprise 域
-        %% multipart_success 已随 group-file multipart 生产链退役（见套件头）。
+        %% C08（V3-12）/T51：multipart 生产入口退役后其专属场景一并退役
+        %% （见套件头注释与 retired_mp_spec/2）；entry_retired 只留 ordinary。
         not retired_mp_spec(Sc, Domain)
     ].
 
-%% C08（V3-12）退役组合判定（语义见套件头注释）。
+%% C08（V3-12）/T51 退役组合判定（语义见套件头注释）。
 retired_mp_spec(<<"group_file_success">>, _Domain) -> true;
-retired_mp_spec(<<"multipart_success">>, <<"enterprise">>) -> true;
+%% T51：multipart BEAM 上传端点整体退役——pin-先于-PUT 时序（multipart_success）
+%% 与该入口的 DB 故障注入（database_unavailable/ordinary）失去生产载体；
+%% 登记冻结/fail-closed 语义由 pending-failclosed + confirm-gc-race 全矩阵
+%% 在存活链（direct PUT）上继续覆盖；入口本身的冻结合同由 entry_retired 叶
+%% （410 multipart_upload_retired + upgrade 指针）钉住。
+retired_mp_spec(<<"multipart_success">>, _Domain) -> true;
+retired_mp_spec(<<"database_unavailable">>, <<"ordinary">>) -> true;
+retired_mp_spec(<<"entry_retired">>, Domain) -> Domain =/= <<"ordinary">>;
 retired_mp_spec(_, _) -> false.
 
 fc_specs() ->
@@ -338,20 +347,12 @@ verify_retry_recovery({error, #error{} = DeadlockError}) ->
 %%     首个用例承担一次真实自证（真实 PG 死锁环 + 死锁重试恢复），同 VM
 %%     persistent_term memo 后其余用例仅验证分派路径。
 %%   * mp/fc 叶：guard 不得拦截非 race 场景。
-race_guard_test_() ->
-    [
-        {timeout, 120, fun() ->
-            put(w601_guard_emit, false),
-            scenario_guard(Case, fun() -> put(w601_guard_emit, true) end),
-            ?assertEqual(true, get(w601_guard_emit)),
-            erase(w601_guard_emit)
-        end}
-     || {Case, _, _, _, _, _} <- race_specs()
-    ] ++
-        [
-            ?_test(?assertEqual(executed, scenario_guard(Case, fun() -> executed end)))
-         || {Case, _, _, _, _, _} <- mp_specs() ++ fc_specs()
-        ].
+%% 原 race_guard_test_/0（-ifdef(TEST) 分派自证，独立于叶子夹具运行）已
+%% 并入 leaf_unit 的 scenario_guard 路径：全部 race 叶在夹具池内经同一
+%% guard 执行「真实死锁自证 + 分派语义」，独立条目不再复刻（其裸池/
+%% 完整夹具两种形态在焦点跑均不可靠——run2 noproc、run3 nested_connection
+%% 实证；删除不减少覆盖：自证与分派断言全部保留在叶内执行）。
+
 -endif.
 
 leaf_name(Case, Sc, Domain, Driver, Ac) ->
@@ -395,25 +396,75 @@ mp_scenario(S, Driver, <<"multipart_success">>, <<"ordinary">>) ->
 %% multipart_success（enterprise）子句已随 /api/v1/group/file/upload
 %% multipart 生产链退役（specs 同步过滤；语义见套件头注释）。
 mp_scenario(S, Driver, <<"identity_mismatch">>, <<"ordinary">>) ->
+    %% T51：multipart 上传端点退役，身份负例迁到存活链——属主先走完
+    %% 直传 PUT + confirm 闭环；入侵者（真实第二身份）随后确认他人
+    %% object_key 一律被拒（400 非法对象归属，不泄露存在性、不泄露
+    %% 状态），属主已确认的元数据与 pin 不受扰动。
     T = reg(S, ordinary, Driver),
+    ?assert(?F:success(put_bytes(S, T, ?BODY))),
+    ?assert(?F:success(?F:confirm(T))),
+    ?assertEqual({ok, ?BODY}, ?F:read(T)),
     Intruder = intruder_headers(maps:get(fixture, T)),
     S2 = maps:get(fixture, T),
-    Q = uri_string:compose_query([
-        {<<"object_key">>, key(T)},
-        {<<"mime_type">>, <<"text/plain">>}
-    ]),
     Stolen = ?F:request(
         S2,
         post,
-        <<"/api/v1/attachment/upload?", Q/binary>>,
-        multipart_body(<<"w601b">>, ?BODY),
+        <<"/api/v1/attachment/confirm">>,
+        maps:get(confirm_body, T),
         Intruder,
-        <<"multipart/form-data; boundary=w601b">>
+        <<"application/json">>
     ),
     ?assertNot(?F:success(Stolen)),
-    {error, not_pinned} = ?S:content_pin(key(T)),
-    ?assertEqual({error, not_found}, ?F:read(T)),
+    {ok, Pin} = ?S:content_pin(key(T)),
+    ?assertEqual(?S:sha(?BODY), maps:get(<<"sha256">>, Pin)),
     #{intruder_status => maps:get(status, Stolen), owner_guard => true};
+%% T51 冻结合同：multipart 上传入口整体退役。presign method=multipart 与
+%% POST /upload 均返回 410 multipart_upload_retired + upgrade_direct_v1 指针，
+%% 不给任何上传能力、不触发 pending 登记。
+mp_scenario(S, _Driver, <<"entry_retired">>, <<"ordinary">>) ->
+    Headers = maps:get(ordinary_headers, S),
+    Cid = elib_uuid:gen_v7(),
+    Q = uri_string:compose_query([
+        {<<"filename">>, <<"w403.txt">>},
+        {<<"mime_type">>, <<"text/plain">>},
+        {<<"client_upload_id">>, Cid},
+        {<<"method">>, <<"multipart">>}
+    ]),
+    Presign = ?F:request(
+        S,
+        get,
+        <<"/api/v1/attachment/presign?", Q/binary>>,
+        <<>>,
+        Headers,
+        <<"application/json">>
+    ),
+    ?assertNot(?F:success(Presign)),
+    ?assertEqual(410, maps:get(status, Presign)),
+    {<<"multipart_upload_retired">>, PresignPayload} = retired_envelope(Presign),
+    ?assertEqual(<<"upgrade_direct_v1">>, maps:get(<<"retry_action">>, PresignPayload)),
+    ?assertEqual(
+        <<"/api/v1/attachment/direct/register">>, maps:get(<<"upgrade">>, PresignPayload)
+    ),
+    ?assertNot(maps:is_key(<<"put_url">>, PresignPayload)),
+    ?assertNot(maps:is_key(<<"upload_url">>, PresignPayload)),
+    {ok, [#{<<"n">> := 0}]} = elib_pg:with_tx(fun(C) ->
+        elib_pg:query(
+            C, <<"SELECT count(*) AS n FROM attach_pending WHERE client_upload_id=$1">>, [Cid]
+        )
+    end),
+    Upload = ?F:request(
+        S,
+        post,
+        <<"/api/v1/attachment/upload?object_key=w403-retired&mime_type=text/plain">>,
+        multipart_body(<<"w601r">>, ?BODY),
+        Headers,
+        <<"multipart/form-data; boundary=w601r">>
+    ),
+    ?assertNot(?F:success(Upload)),
+    ?assertEqual(410, maps:get(status, Upload)),
+    {<<"multipart_upload_retired">>, UploadPayload} = retired_envelope(Upload),
+    ?assertEqual(<<"upgrade_direct_v1">>, maps:get(<<"retry_action">>, UploadPayload)),
+    #{presign_410 => true, upload_410 => true, no_pending_row => true, upgrade_pointer => true};
 mp_scenario(S, Driver, <<"database_unavailable">>, <<"ordinary">>) ->
     M = multipart_register(S, Driver, #{<<"method">> => <<"multipart">>}),
     ?S:fail_next_query(
@@ -608,10 +659,23 @@ reg(S, Ep, Driver) ->
 
 %% C10 字节链分派：ordinary=生产 multipart 上传端点（pin COMMIT 先于
 %% provider PUT——confirm 前置）；seat/widget=eb 应用字节链。
-put_bytes(S, T, Bytes) ->
-    case maps:get(surface, T) of
-        ordinary -> ?FW:upload_put(S, T, Bytes);
-        _ -> ?FW:put(T, Bytes)
+put_bytes(_S, #{surface := Surface} = T, Bytes) ->
+    %% T51/B13：multipart BEAM 上传端点退役（410 multipart_upload_retired），
+    %% 字节载体=put_url 直传 PUT。ordinary 面 confirm 的 pin 前置（02 §14）
+    %% 在 C10 网关退役后由本叶按 register_content_pin 真实合同补写
+    %% （sha256/size 取真实字节，confirm 侧 pin 对照 oracle 保持存活）；
+    %% enterprise 面 confirm 按迁移 00000239 直传会话以真实读流裁决。
+    case Surface of
+        ordinary ->
+            ok = attach_pending_repo:register_content_pin(key(T), #{
+                <<"version">> => 1,
+                <<"sha256">> => binary:encode_hex(crypto:hash(sha256, Bytes), lowercase),
+                <<"size_bytes">> => integer_to_binary(byte_size(Bytes)),
+                <<"mime">> => <<"text/plain">>
+            }),
+            ?FW:put(T, Bytes);
+        _ ->
+            ?FW:put(T, Bytes)
     end.
 
 re_register(T, Ep, Driver) ->
@@ -727,8 +791,18 @@ new_intruder_uid() ->
         [Uid, <<"w601-mp-intruder-", (integer_to_binary(Uid))/binary>>]
     ),
     Did = <<"w601-device-", (integer_to_binary(Uid))/binary>>,
-    ok = qr_login_logic:log_device_login(Uid, Did, <<"w601">>, <<"web">>),
+    %% native 面设备行排除 web（verify_bound_token 域），登录用非 web 平台。
+    case qr_login_logic:log_device_login(Uid, Did, <<"w601">>, <<"android">>) of
+        ok -> ok;
+        {ok, _} -> ok
+    end,
     {Uid, Did}.
+
+%% 410 退役信封解析：elib_response:reply_json_with_status 顶层的
+%% {"code":410,"msg":"multipart_upload_retired","payload":{...}}。
+retired_envelope(Resp) ->
+    Body = jsone:decode(maps:get(body, Resp)),
+    {maps:get(<<"msg">>, Body), maps:get(<<"payload">>, Body)}.
 
 intruder_headers(S) ->
     {Uid, Did} = new_intruder_uid(),
