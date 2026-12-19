@@ -5,6 +5,7 @@
 % feedback business logic module
 %%%
 
+-export([write/3]).
 -export([add/10]).
 -export([page/5]).
 -export([page_reply/7]).
@@ -61,3 +62,19 @@ page_reply(CurrentUid, FeedbackId, Column, Where, Order, Page, Size) ->
 %% ===================================================================
 %% EUnit tests.
 %% ===================================================================
+
+write(Op, Uid, #{<<"id">> := Id, <<"content">> := Body}) when
+    (Op =:= change orelse Op =:= reply),
+    is_integer(Uid),
+    Uid > 0,
+    is_integer(Id),
+    Id > 0,
+    Id =< 9223372036854775807,
+    is_binary(Body)
+->
+    case string:trim(Body) of
+        <<>> -> {error, invalid};
+        _ -> feedback_ds:write(Op, Uid, Id, Body)
+    end;
+write(_, _, _) ->
+    {error, invalid}.

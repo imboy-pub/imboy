@@ -1575,6 +1575,8 @@ web_human_routes(Sources) ->
         {"feedback/page", [<<"GET">>], access},
         {"feedback/add", [<<"POST">>], access},
         {"feedback/remove", [<<"POST">>], access},
+        {"feedback/change", [<<"POST">>], access},
+        {"feedback/reply", [<<"POST">>], access},
         {"feedback/page_reply", [<<"GET">>], access},
         {"appeal/actions", [<<"GET">>], access},
         {"appeal/my", [<<"GET">>], access},

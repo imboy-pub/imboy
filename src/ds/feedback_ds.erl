@@ -19,6 +19,7 @@
 %% @param Body 反馈内容
 %% @param Attach 附件信息
 %% @returns ok | {ok, non_neg_integer()}
+-export([write/4]).
 -export([add/10]).
 -export([page/5]).
 -export([page_reply/5]).
@@ -211,3 +212,8 @@ find_owner(FeedbackId) ->
 %% ===================================================================
 %% EUnit tests.
 %% ===================================================================
+
+write(change, Uid, Id, Body) ->
+    feedback_repo:change(Uid, Id, Body);
+write(reply, Uid, Id, Body) ->
+    feedback_repo:reply(Uid, Id, Body, elib_tsid:generate(feedback_reply)).
