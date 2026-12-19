@@ -21,6 +21,7 @@ SENSITIVE_SUBSTRINGS = (
 VERIFY_CODE_KEYS = {"code_sent", "verify_code", "verification_code", "vcode",
                     "captcha", "otp", "sms_code", "email_code", "auth_code"}
 HEADER_ALWAYS_REDACT = {
+    "x-cs-shop-key", "x-cs-visit-token",
     "authorization", "cookie", "set-cookie", "x-auth-token", "x-api-key",
     "x-imboy-token", "x-request-signature", "x-signature", "x-timestamp", "x-nonce",
     "x-client-secret", "proxy-authorization",

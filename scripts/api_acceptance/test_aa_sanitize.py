@@ -1,9 +1,13 @@
 import unittest
 
-from aa_sanitize import sanitize_request, sanitize_tree, sanitize_text, sanitize_url
+from aa_sanitize import sanitize_headers, sanitize_request, sanitize_tree, sanitize_text, sanitize_url
 
 
 class FixturePrivacy(unittest.TestCase):
+    def test_customer_service_headers(self):
+        for key in ("X-CS-Shop-Key", "X-CS-Visit-Token"):
+            self.assertNotIn("private-key", str(sanitize_headers({key: "private-key"}, {})))
+
     def test_login_proofs_are_private(self):
         for key in ("code_verifier", "assertion", "assertion_signature"):
             self.assertNotIn("private-proof", str(sanitize_request({key: "private-proof"}, {})))
