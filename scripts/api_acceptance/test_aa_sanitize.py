@@ -15,7 +15,7 @@ class FixturePrivacy(unittest.TestCase):
             self.assertNotIn("private-key", str(sanitize_headers({key: "private-key"}, {})))
 
     def test_login_proofs_are_private(self):
-        for key in ("code_verifier", "assertion", "assertion_signature"):
+        for key in ("code_verifier", "assertion", "assertion_signature", "stream_key", "upload_key"):
             self.assertNotIn("private-proof", str(sanitize_request({key: "private-proof"}, {})))
 
     def test_report_omits_private_values(self):
