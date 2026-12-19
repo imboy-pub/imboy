@@ -58,7 +58,7 @@ class Context:
     def apply_param_sources(self, param_sources: str, response_body: Any,
                             response_headers: dict[str, str], status: int,
                             md5_hint: dict | None = None) -> None:
-        for rule in split_field(param_sources):
+        for rule in split_field(param_sources.replace(";", "|")):
             if not rule or "=" not in rule:
                 continue
             var, expr = rule.split("=", 1)
@@ -129,7 +129,11 @@ def check_assertion(spec: str, status: int, body: Any,
         wants = spec[len("status_in="):].split(",")
         return (str(status) in wants, f"status want∈{wants} got={status}")
     if spec.startswith("json:"):
-        expr, _, want = spec[len("json:"):].partition("=")
+        predicate = spec[len("json:"):]
+        for suffix in ("__exists__", "__len>=1__"):
+            if predicate.endswith(suffix) and not predicate.endswith("=" + suffix):
+                predicate = predicate[:-len(suffix)] + "=" + suffix
+        expr, _, want = predicate.partition("=")
         expr = expr.strip()
         got = jsonpath(expr, body)
         if isinstance(got, str):
@@ -246,6 +250,10 @@ class Executor:
     def do_attempt(self, case: dict) -> dict:
         """执行一次 HTTP 尝试并脱敏落盘。"""
         method = case["method"].upper()
+        for template in (case["path"], case["scenario"]):
+            rendered = self.ctx.render(template)
+            if "\x00" in rendered:
+                return {"error": "PARAM_UNRESOLVED", "detail": rendered.partition("\x00")[2]}
         raw_path = self._resolve_path(case["path"])
         body: dict | None = None
         headers = {"Accept": "application/json"}
@@ -379,12 +387,15 @@ class Executor:
         t0 = time.monotonic()
         last_fail = ""
         outcome, detail = "FAIL", ""
-        max_attempts = int(os.environ.get("AA_ATTEMPTS", "2"))
+        # A business failure must never replay a write. Retry transport failures only on reads.
+        max_attempts = 2 if case["method"].upper() in ("GET", "HEAD") else 1
         for _ in range(max_attempts):
             attempts += 1
             r = self.do_attempt(case)
-            if attempts > 1 and 200 <= r["status"] < 500:
-                break  # 断言失败不盲重试（写操作重试有副作用：处理锁/幂等键冲突）
+            if (r.get("error") or "").startswith("NO_RESPONSE"):
+                outcome, detail = "NO_RESPONSE", "transport failed"
+                continue
+            detail = ""
             if r.get("error") in ("PARAM_UNRESOLVED", "SCENARIO_BAD_JSON", "AUTH_SETUP_FAILED"):
                 outcome, detail = "FIXTURE_ERROR", f"{r['error']}: {str(r.get('detail', ''))[:200]}"
                 last_fail = detail
@@ -402,20 +413,18 @@ class Executor:
                     ok, m = check_assertion(spec, r["status"], r["body"], r["headers"], r["text"])
                 if not ok:
                     fails.append(m)
-            self.ctx.apply_param_sources(case["param_sources"], r["body"], r["headers"],
-                                         r["status"], md5_hint=r)
-            if not fails:
+            expected = case["expected_business"].strip()
+            if expected.isdecimal() and isinstance(r["body"], dict) and "code" in r["body"]:
+                if str(r["body"]["code"]) != expected:
+                    fails.append(f"business code expected {expected}, got {r['body']['code']}")
+            if fails:
+                last_fail = "; ".join(fails)
+                outcome = "ASSERT_FAIL"
+            else:
+                self.ctx.apply_param_sources(case["param_sources"], r["body"], r["headers"],
+                                             r["status"], md5_hint=r)
                 outcome, detail = "PASS", f"status={r['status']} dur={r['dur']}ms"
-                break
-            last_fail = "; ".join(fails)
-            outcome = "ASSERT_FAIL"
-            eb = case["expected_business"].strip()
-            if eb and isinstance(r["body"], dict):
-                bcode = jsonpath("code", r["body"])
-                if str(bcode) == eb:
-                    outcome = "PASS"
-                    detail = f"status={r['status']} biz={bcode} dur={r['dur']}ms"
-                    break
+            break
         detail = detail or last_fail
         self.record_result(case_id, outcome, detail, attempts,
                            int((time.monotonic() - t0) * 1000),
