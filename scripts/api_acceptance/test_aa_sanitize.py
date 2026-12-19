@@ -4,6 +4,12 @@ from aa_sanitize import sanitize_headers, sanitize_request, sanitize_tree, sanit
 
 
 class FixturePrivacy(unittest.TestCase):
+    def test_channel_qr_proof(self):
+        proof = "a" * 32
+        url = "/api/v1/channel/qrcode?id=42&tk=" + proof
+        self.assertNotIn(proof, sanitize_url(url, {}))
+        self.assertNotIn(proof, sanitize_tree({"tk": proof}, {})["tk"])
+
     def test_relative_playback_url_redacts_ticket(self):
         part = {"url": "/api/v1/talk-records/42/playback/parts/1?ticket=part-proof"}
         clean = sanitize_tree({"parts": [part]}, {})["parts"][0]["url"]

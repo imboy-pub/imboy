@@ -18,7 +18,7 @@ SENSITIVE_SUBSTRINGS = (
     "authorization", "cookie", "apikey", "api_key", "pwd", "mobile", "phone", "ticket",
 )
 # 验证码类 key（不命中业务 code 字段）
-VERIFY_CODE_KEYS = {"code_sent", "verify_code", "verification_code", "vcode",
+VERIFY_CODE_KEYS = {"tk", "code_sent", "verify_code", "verification_code", "vcode",
                     "captcha", "otp", "sms_code", "email_code", "auth_code"}
 HEADER_ALWAYS_REDACT = {
     "x-cs-shop-key", "x-cs-visit-token",
