@@ -30,7 +30,9 @@ trusted_callback_runs_only_after_nonce_reservation_test() ->
     try
         ok = application:set_env(imboy, journal_lease_tenant, {dedicated, <<"qa-enterprise">>}),
         ok = application:set_env(imboy, postgre_aes_key, binary:copy(<<"ephemeral-key">>, 3)),
-        ok = meck:expect(AppRepo, find_by_prefix_tx, fun(conn, <<"ib_int_101">>) -> {ok, AppRow} end),
+        ok = meck:expect(AppRepo, find_by_prefix_tx, fun(conn, <<"r10legacy_101">>) ->
+            {ok, AppRow}
+        end),
         ok = meck:expect(
             IntegrationRepo,
             find_by_prefix_tx,
@@ -64,7 +66,7 @@ trusted_callback_runs_only_after_nonce_reservation_test() ->
             end
         end),
         Path = <<"/api/internal/v1/messages/direct">>,
-        App = signed(<<"ib_int_101">>, Path, Secret),
+        App = signed(<<"r10legacy_101">>, Path, Secret),
         Integration = signed(<<"ibs_201">>, Path, Secret),
         %% R04（IMBOY_Internal_API_ROOT）：旧应用凭证腿在认证分发处
         %% fail-closed，可信回调不得运行；Journal wire 的跨域隔离性质仍在

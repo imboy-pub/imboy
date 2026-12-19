@@ -11,18 +11,18 @@
 | INT-42 | DELETE | `/api/internal/v1/channels/{channel_id}` | `/api/internal/v1/channels/:channel_id` | enterprise_channel_handler | channel | application | binding | required | internal_write | none |  |
 | INT-31 | GET | `/api/internal/v1/channels/{channel_id}` | `/api/internal/v1/channels/:channel_id` | enterprise_channel_handler | channel | application | binding | not_required | internal_read | none |  |
 | INT-41 | PATCH | `/api/internal/v1/channels/{channel_id}` | `/api/internal/v1/channels/:channel_id` | enterprise_channel_handler | channel | application | binding | required | internal_write | none |  |
-| INT-50 | POST | `/api/internal/v1/channels/{channel_id}/messages` | `/api/internal/v1/channels/:channel_id/messages` | enterprise_message_handler | channel | application_and_integration | binding | required | internal_write | application_human |  |
+| INT-50 | POST | `/api/internal/v1/channels/{channel_id}/messages` | `/api/internal/v1/channels/:channel_id/messages` | enterprise_message_handler | channel | integration_system | binding | required | internal_write | application_human |  |
 | INT-56 | POST | `/api/internal/v1/conversations/{conversation_id}/notifications` | `/api/internal/v1/conversations/:conversation_id/notifications` | enterprise_notification_handler | notifications | integration_system | binding | required | internal_write | none |  |
 | INT-33 | GET | `/api/internal/v1/customer-service/seats` | `/api/internal/v1/customer-service/seats` | enterprise_cs_seat_handler | seats | application | binding | not_required | internal_read | none |  |
 | INT-35 | POST | `/api/internal/v1/customer-service/seats` | `/api/internal/v1/customer-service/seats` | enterprise_cs_seat_handler | seats | application | binding | required | internal_write | none |  |
 | INT-34 | GET | `/api/internal/v1/customer-service/seats/{business_identity_id}` | `/api/internal/v1/customer-service/seats/:business_identity_id` | enterprise_cs_seat_handler | seat | application | binding | not_required | internal_read | none |  |
 | INT-36 | PATCH | `/api/internal/v1/customer-service/seats/{business_identity_id}` | `/api/internal/v1/customer-service/seats/:business_identity_id` | enterprise_cs_seat_handler | seat | application | binding | required | internal_write | none |  |
-| INT-46 | GET | `/api/internal/v1/directory/departments` | `/api/internal/v1/directory/departments` | enterprise_directory_handler | departments | application_and_integration | binding | not_required | internal_read | none |  |
-| INT-48 | GET | `/api/internal/v1/directory/memberships` | `/api/internal/v1/directory/memberships` | enterprise_directory_member_handler |  | application_and_integration | binding | not_required | internal_read | none |  |
-| INT-49 | PATCH | `/api/internal/v1/directory/memberships` | `/api/internal/v1/directory/memberships` | enterprise_directory_member_handler |  | application_and_integration | binding | required | internal_write | none |  |
-| INT-45 | GET | `/api/internal/v1/directory/organizations` | `/api/internal/v1/directory/organizations` | enterprise_directory_handler | organizations | application_and_integration | binding | not_required | internal_read | none |  |
-| INT-47 | GET | `/api/internal/v1/directory/persons` | `/api/internal/v1/directory/persons` | enterprise_directory_handler | persons | application_and_integration | binding | not_required | internal_read | none |  |
-| INT-43 | POST | `/api/internal/v1/directory/sync` | `/api/internal/v1/directory/sync` | enterprise_directory_handler | sync | application_and_integration | bootstrap | required | internal_write | none |  |
+| INT-46 | GET | `/api/internal/v1/directory/departments` | `/api/internal/v1/directory/departments` | enterprise_directory_handler | departments | integration_system | binding | not_required | internal_read | none |  |
+| INT-48 | GET | `/api/internal/v1/directory/memberships` | `/api/internal/v1/directory/memberships` | enterprise_directory_member_handler |  | integration_system | binding | not_required | internal_read | none |  |
+| INT-49 | PATCH | `/api/internal/v1/directory/memberships` | `/api/internal/v1/directory/memberships` | enterprise_directory_member_handler |  | integration_system | binding | required | internal_write | none |  |
+| INT-45 | GET | `/api/internal/v1/directory/organizations` | `/api/internal/v1/directory/organizations` | enterprise_directory_handler | organizations | integration_system | binding | not_required | internal_read | none |  |
+| INT-47 | GET | `/api/internal/v1/directory/persons` | `/api/internal/v1/directory/persons` | enterprise_directory_handler | persons | integration_system | binding | not_required | internal_read | none |  |
+| INT-43 | POST | `/api/internal/v1/directory/sync` | `/api/internal/v1/directory/sync` | enterprise_directory_handler | sync | integration_system | bootstrap | required | internal_write | none |  |
 | INT-57 | POST | `/api/internal/v1/directory/persons/provision` | `/api/internal/v1/directory/persons/provision` | enterprise_directory_handler | provision | integration_system | binding | required | internal_write | none | OA zero-touch batch person provisioning (match-or-create iPhone account + claim + projection) |
 | INT-17 | POST | `/api/internal/v1/directory/users` | `/api/internal/v1/directory/users` | enterprise_directory_handler | users | application | binding | not_required | internal_read | none |  |
 | INT-08 | POST | `/api/internal/v1/files/confirm` | `/api/internal/v1/files/confirm` | enterprise_asset_handler | confirm | application | binding | required | internal_write | none |  |
@@ -30,25 +30,25 @@
 | INT-07 | POST | `/api/internal/v1/files/presign` | `/api/internal/v1/files/presign` | enterprise_asset_handler | presign | application | binding | required | internal_write | none |  |
 | INT-11 | POST | `/api/internal/v1/friend-requests` | `/api/internal/v1/friend-requests` | enterprise_friend_request_handler | create | application | binding | required | internal_write | human |  |
 | INT-26 | GET | `/api/internal/v1/groups` | `/api/internal/v1/groups` | enterprise_group_handler | create | application | binding | not_required | internal_read | none |  |
-| INT-04 | POST | `/api/internal/v1/groups` | `/api/internal/v1/groups` | enterprise_group_handler | create | application_and_integration | binding | required | internal_write | none |  |
+| INT-04 | POST | `/api/internal/v1/groups` | `/api/internal/v1/groups` | enterprise_group_handler | create | integration_system | binding | required | internal_write | none |  |
 | INT-21 | DELETE | `/api/internal/v1/groups/{group_id}` | `/api/internal/v1/groups/:group_id` | enterprise_group_handler | group | application | binding | required | internal_write | none |  |
 | INT-18 | GET | `/api/internal/v1/groups/{group_id}` | `/api/internal/v1/groups/:group_id` | enterprise_group_handler | group | application | binding | not_required | internal_read | none |  |
 | INT-19 | PATCH | `/api/internal/v1/groups/{group_id}` | `/api/internal/v1/groups/:group_id` | enterprise_group_handler | group | application | binding | required | internal_write | none |  |
-| INT-06 | DELETE | `/api/internal/v1/groups/{group_id}/members` | `/api/internal/v1/groups/:group_id/members` | enterprise_group_handler | members | application_and_integration | binding | required | internal_write | none |  |
+| INT-06 | DELETE | `/api/internal/v1/groups/{group_id}/members` | `/api/internal/v1/groups/:group_id/members` | enterprise_group_handler | members | integration_system | binding | required | internal_write | none |  |
 | INT-27 | GET | `/api/internal/v1/groups/{group_id}/members` | `/api/internal/v1/groups/:group_id/members` | enterprise_group_handler | members | application | binding | not_required | internal_read | none |  |
-| INT-05 | PUT | `/api/internal/v1/groups/{group_id}/members` | `/api/internal/v1/groups/:group_id/members` | enterprise_group_handler | members | application_and_integration | binding | required | internal_write | none |  |
-| INT-20 | PUT | `/api/internal/v1/groups/{group_id}/members/roles` | `/api/internal/v1/groups/:group_id/members/roles` | enterprise_group_handler | member_roles | application_and_integration | binding | required | internal_write | none |  |
-| INT-10 | POST | `/api/internal/v1/groups/{group_id}/messages` | `/api/internal/v1/groups/:group_id/messages` | enterprise_message_handler | group | application_and_integration | binding | required | internal_write | application_human |  |
-| INT-15 | DELETE | `/api/internal/v1/identity-mappings` | `/api/internal/v1/identity-mappings` | enterprise_identity_handler | mappings | application_and_integration | binding | required | internal_write | none |  |
-| INT-02 | PUT | `/api/internal/v1/identity-mappings` | `/api/internal/v1/identity-mappings` | enterprise_identity_handler | mappings | application_and_integration | binding | required | internal_write | none |  |
-| INT-16 | POST | `/api/internal/v1/identity-mappings/directory` | `/api/internal/v1/identity-mappings/directory` | enterprise_directory_handler | mappings | application_and_integration | binding | not_required | internal_read | none |  |
-| INT-03 | POST | `/api/internal/v1/identity-mappings/resolve` | `/api/internal/v1/identity-mappings/resolve` | enterprise_identity_handler | resolve | application_and_integration | binding | not_required | internal_read | none |  |
+| INT-05 | PUT | `/api/internal/v1/groups/{group_id}/members` | `/api/internal/v1/groups/:group_id/members` | enterprise_group_handler | members | integration_system | binding | required | internal_write | none |  |
+| INT-20 | PUT | `/api/internal/v1/groups/{group_id}/members/roles` | `/api/internal/v1/groups/:group_id/members/roles` | enterprise_group_handler | member_roles | integration_system | binding | required | internal_write | none |  |
+| INT-10 | POST | `/api/internal/v1/groups/{group_id}/messages` | `/api/internal/v1/groups/:group_id/messages` | enterprise_message_handler | group | integration_system | binding | required | internal_write | application_human |  |
+| INT-15 | DELETE | `/api/internal/v1/identity-mappings` | `/api/internal/v1/identity-mappings` | enterprise_identity_handler | mappings | integration_system | binding | required | internal_write | none |  |
+| INT-02 | PUT | `/api/internal/v1/identity-mappings` | `/api/internal/v1/identity-mappings` | enterprise_identity_handler | mappings | integration_system | binding | required | internal_write | none |  |
+| INT-16 | POST | `/api/internal/v1/identity-mappings/directory` | `/api/internal/v1/identity-mappings/directory` | enterprise_directory_handler | mappings | integration_system | binding | not_required | internal_read | none |  |
+| INT-03 | POST | `/api/internal/v1/identity-mappings/resolve` | `/api/internal/v1/identity-mappings/resolve` | enterprise_identity_handler | resolve | integration_system | binding | not_required | internal_read | none |  |
 | INT-51 | POST | `/api/internal/v1/integration/bindings` | `/api/internal/v1/integration/bindings` | enterprise_internal_integration_handler |  | integration_system | none | required | internal_write | none |  |
 | INT-52 | PUT | `/api/internal/v1/integration/webhook` | `/api/internal/v1/integration/webhook` | enterprise_webhook_system_handler | configure | integration_system | binding | required | internal_write | none |  |
 | INT-53 | GET | `/api/internal/v1/integration/webhook/deliveries` | `/api/internal/v1/integration/webhook/deliveries` | enterprise_webhook_system_handler | deliveries | integration_system | binding | not_required | internal_read | none |  |
 | INT-54 | POST | `/api/internal/v1/integration/webhook/deliveries/{delivery_id}/replay` | `/api/internal/v1/integration/webhook/deliveries/:delivery_id/replay` | enterprise_webhook_system_handler | replay | integration_system | binding | required | internal_write | none |  |
 | INT-55 | POST | `/api/internal/v1/integration/webhook/test-delivery` | `/api/internal/v1/integration/webhook/test-delivery` | enterprise_webhook_system_handler | test_delivery | integration_system | binding | required | internal_write | none |  |
-| INT-09 | POST | `/api/internal/v1/messages/direct` | `/api/internal/v1/messages/direct` | enterprise_message_handler | direct | application_and_integration | binding | required | internal_write | application_human |  |
+| INT-09 | POST | `/api/internal/v1/messages/direct` | `/api/internal/v1/messages/direct` | enterprise_message_handler | direct | integration_system | binding | required | internal_write | application_human |  |
 | INT-44 | POST | `/api/internal/v1/oa/login/tickets` | `/api/internal/v1/oa/login/tickets` | enterprise_oa_login_handler | issue | application | binding | not_required | internal_sso | none | inbound login proof, PKCE S256, single use, 60 second TTL
     actor: application
     idempotency: not_required
@@ -618,7 +618,7 @@ mechanical_assertions:  # re-runnable script: control/assert_manifest.sh
 | INT-14 | POST | `/api/internal/v1/oa/sso/exchange` | `/api/internal/v1/oa/sso/exchange` | enterprise_oa_sso_exchange_handler | exchange | application | binding | single_use_code | internal_sso | none |  |
 | INT-28 | GET | `/api/internal/v1/projects` | `/api/internal/v1/projects` | enterprise_project_handler | projects | application | binding | not_required | internal_read | none |  |
 | INT-29 | GET | `/api/internal/v1/projects/{project_id}` | `/api/internal/v1/projects/:project_id` | enterprise_project_handler | project | application | binding | not_required | internal_read | none |  |
-| GI-31 | POST | `/api/internal/v1/sso/login/tickets` | `/api/internal/v1/sso/login/tickets` | enterprise_sso_issue_handler | issue | application_and_integration | binding | not_required | internal_sso | none |  |
+| GI-31 | POST | `/api/internal/v1/sso/login/tickets` | `/api/internal/v1/sso/login/tickets` | enterprise_sso_issue_handler | issue | integration_system | binding | not_required | internal_sso | none |  |
 | INT-12 | PUT | `/api/internal/v1/webhook` | `/api/internal/v1/webhook` | enterprise_webhook_handler | configure | application | binding | required | internal_write | none |  |
 | INT-23 | GET | `/api/internal/v1/webhook/deliveries` | `/api/internal/v1/webhook/deliveries` | enterprise_webhook_handler | deliveries | application | binding | not_required | internal_read | none |  |
 | INT-13 | POST | `/api/internal/v1/webhook/deliveries/{delivery_id}/replay` | `/api/internal/v1/webhook/deliveries/:delivery_id/replay` | enterprise_webhook_handler | replay | application | binding | required | internal_write | none |  |
@@ -636,4 +636,4 @@ mechanical_assertions:  # re-runnable script: control/assert_manifest.sh
 - 单次工件/单次码: INT-44、GI-31(not_required=自幂等)、INT-14(single_use_code)
 - system 腿(domain=integration_system): INT-51..56（BE03/BE11）
 - org_policy=none: INT-51；bootstrap: INT-43
-- 双域(application_and_integration): GI-31、INT-02..06、09、10、15、16、20、43、45..50
+- 单域(integration_system): 全部路由（R04 统一；历史上双域标注曾覆盖 GI-31、INT-02..06、09、10、15、16、20、43、45..50）

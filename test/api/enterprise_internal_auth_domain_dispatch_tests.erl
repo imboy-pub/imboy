@@ -360,7 +360,7 @@ parse_dispatch_test() ->
         %% 旧前缀已彻底退役：不再进入 parse（无兼容解析入口）。
         ?assertEqual(
             {error, invalid_credential},
-            enterprise_internal_signature:parse(H(<<"ib_int_1001">>), Now)
+            enterprise_internal_signature:parse(H(<<"r10legacy_1001">>), Now)
         ),
         {ok, SysSigned} = enterprise_internal_signature:parse(H(<<"ibs_1001">>), Now),
         ?assertEqual(integration_system, maps:get(credential_domain, SysSigned)),
@@ -371,7 +371,7 @@ parse_dispatch_test() ->
                 enterprise_internal_signature:parse(H(Bad), Now)
             )
          || Bad <-
-                [<<"ix_int_1001">>, <<"IB_INT_1001">>, <<"ibs_abc">>, <<"ib_int_">>, <<"ibs_">>]
+                [<<"ix_int_1001">>, <<"IX_INT_1001">>, <<"ibs_abc">>, <<"r10legacy_">>, <<"ibs_">>]
         ],
         %% canonical 绑定 prefix（第 3 行）：同 secret 下不同 prefix 签名必不同
         Sig1 = enterprise_internal_signature:sign(
@@ -380,7 +380,7 @@ parse_dispatch_test() ->
             <<"/p">>,
             <<>>,
             <<>>,
-            SysSigned#{prefix => <<"ib_int_1001">>, headers => H(<<"ib_int_1001">>)}
+            SysSigned#{prefix => <<"r10legacy_1001">>, headers => H(<<"r10legacy_1001">>)}
         ),
         Sig2 = enterprise_internal_signature:sign(
             <<"k">>, <<"GET">>, <<"/p">>, <<>>, <<>>, SysSigned#{headers => H(<<"ibs_1001">>)}
@@ -506,7 +506,7 @@ t_unknown_prefix(C) ->
     ?assertEqual(0, nonce_count_any(C, Nonce)),
     %% App 域回归：旧前缀未知 id 同拒
     Headers2 = signed_headers(
-        <<"ib_int_999999999">>,
+        <<"r10legacy_999999999">>,
         ?APP_SECRET,
         <<"GET">>,
         <<"/api/internal/v1/application">>,
@@ -588,8 +588,8 @@ timestamp_window_test() ->
                 enterprise_internal_signature:parse(H(P, Ts), Now)
             )
          || {P, Ts} <- [
-                {<<"ib_int_1001">>, integer_to_binary(Now - 400)},
-                {<<"ib_int_1001">>, integer_to_binary(Now + 400)},
+                {<<"r10legacy_1001">>, integer_to_binary(Now - 400)},
+                {<<"r10legacy_1001">>, integer_to_binary(Now + 400)},
                 {<<"ibs_1001">>, integer_to_binary(Now - 400)},
                 {<<"ibs_1001">>, integer_to_binary(Now + 400)}
             ]

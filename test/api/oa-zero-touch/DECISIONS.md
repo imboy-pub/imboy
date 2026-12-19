@@ -106,7 +106,7 @@ INT-43、INT-45..49 manifest actor 与路由双域不一致 → 以路由为准�
 
 ## D-17 C 态域桥：pending-link + 本人短信登录消费（E2-R2 FAIL#7 裁决）
 
-**问题**：现有 `/api/v1/oa/login/link` 的 claim 链是 **application 域专属**（INT-44 票据需 ib_int_ 凭证；`claim_login_tx`/`login_projections_tx` 均按 App scope）——纯 ibs_ 客户的存量账号员工（C 态）没有任何通道完成 ibs_ person claim → pending 投影永不落地 → 零触对存量账号员工死锁。同源双 external_id 场景 `uq_eesp_source_user` 亦使任何 link 指路必败（→ D-03 新增 `identity_taken_in_source`）。
+**问题**：现有 `/api/v1/oa/login/link` 的 claim 链是 **application 域专属**（INT-44 票据需 application 域凭证——历史前缀域，字面量已退役；`claim_login_tx`/`login_projections_tx` 均按 App scope）——纯 ibs_ 客户的存量账号员工（C 态）没有任何通道完成 ibs_ person claim → pending 投影永不落地 → 零触对存量账号员工死锁。同源双 external_id 场景 `uq_eesp_source_user` 亦使任何 link 指路必败（→ D-03 新增 `identity_taken_in_source`）。
 
 **裁决（三选一取"域桥接"变体）**：新增 `enterprise_directory_pending_link` 配对账本（D-16）：
 1. Provision C 态写配对行（OA 断言 ext_id↔user；**仅备料，零授权效力**），item 返回 `link_required` + 指引"员工用该手机号登录 IMBoy App 即完成关联"。

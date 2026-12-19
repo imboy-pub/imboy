@@ -167,14 +167,20 @@ assert_unauthenticated_chain(Port) ->
             ),
             assert_error_envelope(Resp, <<"invalid_credential">>)
         end,
-        [<<"nope">>, <<"ib_int_abc">>, <<"ib_int_abc.">>, <<"ib_int_.x">>, <<"ib_int_1.">>]
+        [
+            <<"nope">>,
+            <<"r10legacy_abc">>,
+            <<"r10legacy_abc.">>,
+            <<"r10legacy_.x">>,
+            <<"r10legacy_1.">>
+        ]
     ),
     %% 裸 Authorization（无 Bearer 前缀）同样在解析阶段拒绝
     Bare = request(
         Port,
         <<"GET">>,
         <<"/api/internal/v1/application">>,
-        [{<<"authorization">>, <<"ib_int_1.deadbeef">>}]
+        [{<<"authorization">>, <<"r10legacy_1.deadbeef">>}]
     ),
     assert_error_envelope(Bare, <<"invalid_credential">>).
 

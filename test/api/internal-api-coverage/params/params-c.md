@@ -213,7 +213,7 @@
 - 失败→错误码（handler sync_error/1 :95-129 摘要）: invalid_request/环/状态非法=400；组织边界/源未启用/未授权 bootstrap=403 organization_boundary_violation；各类冲突（membership/name/department/initial_owner/confirmed_owner）=409 resource_conflict；stale/version_conflict=409 version_conflict；digest/pending=409 idempotency_conflict；department/person/parent 不存在=404；security_gate_closed=503
 - DB 副作用: org 行 upsert、`enterprise_directory_source_*`（organization/department/membership/offboarding）、org_department 建/改/归档、成员投影（project_member_tx + directory_remove_tx）、审计 `directory.synced`（actor=directory_source 或 enterprise_integration_system，:264-272, 289-290）、幂等行 `directory_sync`
 - 幂等: required（routes:463-476）；Key 缺失/空=400（:98-101）；digest=canonical(body)
-- 备注: manifest:456-464 actor=application；routes:467 `domain => application_and_integration`, `org_policy => bootstrap`（**manifest 未标注双域/ibs_ —见 DRIFT 清单**）
+- 备注: manifest:456-464 actor=application；routes:467 `domain => integration_system`, `org_policy => bootstrap`（**manifest 未标注双域/ibs_ —见 DRIFT 清单**）
 
 ### INT-45 — GET /api/internal/v1/directory/organizations
 - handler: `enterprise_directory_handler`（action=organizations，router:2901-2903；handler:23, 34-73）→ `enterprise_directory_source_read_logic:page/3`
@@ -231,7 +231,7 @@
 - 失败: 400 invalid_request（键/游标/filter 非法）；503 security_gate_closed（游标密钥缺失，:12）；org 边界=403
 - DB 副作用: 只读分页（repo page_tx）；boundary kind=list（organization_tx，boundary:161-162）
 - 幂等: not_required（routes:478-485）
-- 备注: routes:486-492 domain=application_and_integration
+- 备注: routes:486-492 domain=integration_system（历史双域标注已统一）
 
 ### INT-46 — GET /api/internal/v1/directory/departments
 - handler: 同 INT-45（action=departments，router:2904-2906）
@@ -293,7 +293,7 @@
 - 失败→错误码: 400/403（org 边界）/404 not_found/409 conflict|version_conflict|idempotency_conflict
 - DB 副作用: ensure_unshared → status_tx(active<->suspended) → suspension marker remember_tx → 审计 `directory.member_status_changed`（:223-237）→ **App 域同事务 emit `user.mapping.changed` webhook**（:103-105, 239-253；ibs_ 域 skip 归 BE11）→ 事务末复核活授权（:106-114）；幂等行 `directory_member_status`
 - 幂等: required（routes:514-519）
-- 备注: manifest:501-508 actor=application；routes:520-525 domain=application_and_integration（双域，manifest 未标注 —DRIFT）
+- 备注: manifest:501-508 actor=application；routes:520-525 domain=integration_system（历史双域标注已统一）（双域，manifest 未标注 —DRIFT）
 
 ### INT-50 — POST /api/internal/v1/channels/{channel_id}/messages
 - handler: `enterprise_message_handler`（action=channel，router:2946-2948；handler:100-140）→ `enterprise_channel_message_logic:channel_tx/4`（复用 `enterprise_message_logic` sender/payload 骨架）
@@ -321,7 +321,7 @@
 - 失败→错误码: 400 invalid_request（形状/黑名单/attachment 未 confirm→404 file_not_confirmed）；404 channel_not_found；403 organization_boundary_violation（非订阅者/system sender）；422 identity_not_mapped；409 idempotency_conflict；业务失败另发 `message.enterprise.failed` webhook（handler:197-204）
 - DB 副作用: `msg_channel` 行插入（:73-81）；`enterprise_message_origin` 账本行 kind=channel（finish_accept，msg_logic:749-810）；审计 `message.enterprise.accepted`；App 域 webhook emit + usage bump（system/human-system 跳过，:757-777 注释）；**无离线推送**（push_after_commit_tx 无 msg_channel 子句=no-op，msg_logic:1064-1088；与 channel_message_logic:24-26 注释一致）；幂等行 `enterprise_channel_message`
 - 幂等: required（routes:526-533）；digest=POST /channels/{id}/messages + canonical body（handler:106-110）；**不做 serialize_tx 预锁**（begin_tx 内部自旋，handler:173-190）
-- 备注: routes:534-535 `sender_mode => application_human`、`domain => application_and_integration`（BE08 双域）
+- 备注: routes:534-535 `sender_mode => application_human`、`domain => integration_system`（BE08 双域）
 
 ### INT-51 — POST /api/internal/v1/integration/bindings
 - handler: `enterprise_internal_integration_handler`（router:2949；handler:6-34）→ `enterprise_integration_binding_logic:request/4`
@@ -420,7 +420,7 @@
 2. **INT-52 `status` 字段 HTTP 形态缺陷**：`status_of/1` 只匹配原子 enabled/disabled（wh_logic:1840-1842），HTTP JSON 值为 binary→任何显式 status（含合法枚举）400 invalid_webhook_config；openapi:21238-21242 声明 enum enabled|disabled。INT-12 同构（:310）。
 3. **INT-50 sender_mode 枚举漂移**：openapi:20539-20545 仅 application|human；实现接受 `system`（msg_logic:222-223）供 ibs_ system 代发。
 4. **INT-50 `sender_user_id` application 态语义漂移**：openapi:20546-20548 写「application 模式忽略此字段」；实现为**出现即拒** forbidden_field（BE08 R1-b-B 收紧，msg_logic:190-205）。
-5. **manifest actor 单值未更新双域路由**：INT-43/45/46/47/48/49/50 manifest actor=application（manifest:456-520），冻结表 `domain => application_and_integration`（routes:467, 476, 485, 494, 503, 512, 531-533）——ibs_ 凭证可进但 manifest/契约面未标注。
+5. **manifest actor 单值未更新双域路由**：INT-43/45/46/47/48/49/50 manifest actor=application（manifest:456-520），冻结表 `domain => integration_system`（routes:467, 476, 485, 494, 503, 512, 531-533）——ibs_ 凭证可进但 manifest/契约面未标注。
 6. **INT-43 `organization.owner_external_user_id` 未入 openapi**：实现允许可选键并校验须命中 persons（sync_logic:641-660，BE17 F-4）；bundle organization schema `additionalProperties:false` 只列 external_id/name/version（bundle:4339-4360）。
 7. **INT-34 详情端点对分页 query 参数「校验但忽略」**：实现拒绝未知 query 键并校验 page_size/limit/cursor（cs_seat_handler:24-40 复用 read/4）；bundle:22356+ 未声明 query 参数。
 8. **INT-56 禁字段档位**：moduledoc 称 422（handler:6），实装 400 invalid_request（handler:81 + err:70）；O-04 档位冻结待 INT01 收口。
@@ -435,7 +435,7 @@
 | INT-51 integration/bindings | `none` | 头仅形状校验；Ctx 无 organization_id；头/body 字节相等校验移交 handler（REV-SD01 ii）；限流单维 system 键（auth:442-457） |
 | INT-43 directory/sync | `bootstrap` | 可用绑定照 binding 解析；真未绑定 (system, ext org) 放行 Ctx 带 raw `external_organization_id` 供单事务首同步 bootstrap；已存在但不可用（pending/disabled/revoked/expired）绑定维持拒绝不复活（auth:229-244 + sync_logic:157-190） |
 | INT-52/53/54/55/56 webhook+notifications | `binding`（默认） | X-Imboy-Organization 必填→绑定解析为内部 org_id 注入 Ctx；无绑定=拒绝（业务面表现 403/404 档） |
-| INT-45..49 directory 读/成员 | domain=application_and_integration | 双域；App 域 organizations 列表走 organization_id=0 全量语义（read_logic:100-101）；ibs_ 域一律绑定 org |
-| INT-50 | domain=application_and_integration | 双域 + sender_mode=application_human；system 态 sender 仅 ibs_ Ctx 可用（msg_logic:264-270） |
+| INT-45..49 directory 读/成员 | domain=integration_system（历史双域标注已统一） | 双域；App 域 organizations 列表走 organization_id=0 全量语义（read_logic:100-101）；ibs_ 域一律绑定 org |
+| INT-50 | domain=integration_system（历史双域标注已统一） | 双域 + sender_mode=application_human；system 态 sender 仅 ibs_ Ctx 可用（msg_logic:264-270） |
 
 （其余本批 24 op 中 INT-33..42 为 App 单域：routes 无 domain 字段=application，ibs_ 凭证访问返回 404 resource_not_found，auth:340-351 无 oracle 同码。）

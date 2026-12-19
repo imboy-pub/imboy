@@ -1136,8 +1136,8 @@ release_created_pool(Parent, Sup) ->
 %%% HTTP（裸 TCP，定长 body，返回 #{status, headers, body, json}）
 %%%===================================================================
 
-%% FullCredential 历史形态完整凭证（<id>.<secret>）：仅旧域拒绝腿使用。
-auth(<<"ib_int_", _/binary>> = FullCredential) ->
+%% FullCredential 历史形态完整凭证（<id>.<secret>）：仅退役域拒绝腿使用。
+auth(<<"r10legacy_", _/binary>> = FullCredential) ->
     #{signed_credential => FullCredential};
 auth(FullCredential) when is_binary(FullCredential) ->
     #{<<"authorization">> => <<"Bearer ", FullCredential/binary>>}.

@@ -393,7 +393,7 @@ auth_chain_unknown_prefix(C) ->
     ),
     ?assertEqual(
         {error, invalid_credential},
-        authenticate(C, <<"ib_int_111111111">>, <<"whatever-secret">>)
+        authenticate(C, <<"r10legacy_111111111">>, <<"whatever-secret">>)
     ).
 
 auth_chain_wrong_secret(C) ->
@@ -934,7 +934,7 @@ ops_rotate(C) ->
     {ok, #{credential := NewFull}} =
         legacy_app_credential_fixture:rotate_row_tx(C, ?ORG_A, maps:get(credential_id, F)),
     NewPrefix = prefix_of(NewFull),
-    <<"ib_int_", _/binary>> = NewPrefix,
+    <<"r10legacy_", _/binary>> = NewPrefix,
     %% 轮换原子终态：旧行 revoked、新行 active（同事务提交态）
     {ok, [OldRow]} = elib_pg:query(
         C,

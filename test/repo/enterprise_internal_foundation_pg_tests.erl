@@ -365,7 +365,7 @@ credential_oracle(C) ->
     AppAId = maps:get(<<"id">>, AppA),
     AppBId = maps:get(<<"id">>, AppB),
     Digest = binary:copy(<<"a">>, 64),
-    Prefix = <<"ib_int_cred_a1">>,
+    Prefix = <<"r10legacy_cred_a1">>,
     %% 合法历史行（issuance secret 列为空：历史 digest-only 形态）
     {ok, [CredRow]} = elib_pg:query(
         C,
@@ -404,7 +404,7 @@ credential_oracle(C) ->
                     "(id, organization_id, application_id, credential_prefix, secret_digest, status) "
                     "VALUES (987303, $1, $2, $3, $4, 'active')"
                 >>,
-                [?ORG_B, AppAId, <<"ib_int_cred_cross">>, Digest]
+                [?ORG_B, AppAId, <<"r10legacy_cred_cross">>, Digest]
             )
         end)
     ),
@@ -419,7 +419,7 @@ credential_oracle(C) ->
                     "(id, organization_id, application_id, credential_prefix, secret_digest, status) "
                     "VALUES (987304, $1, $2, $3, $4, 'active')"
                 >>,
-                [?ORG_A, AppBId, <<"ib_int_cred_orphan">>, Digest]
+                [?ORG_A, AppBId, <<"r10legacy_cred_orphan">>, Digest]
             )
         end)
     ),
@@ -434,7 +434,7 @@ credential_oracle(C) ->
                     "(id, organization_id, application_id, credential_prefix, secret_digest, status, revoked_at) "
                     "VALUES (987305, $1, $2, $3, $4, 'revoked', NULL)"
                 >>,
-                [?ORG_A, AppAId, <<"ib_int_cred_bad_revoke">>, Digest]
+                [?ORG_A, AppAId, <<"r10legacy_cred_bad_revoke">>, Digest]
             )
         end)
     ),

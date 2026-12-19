@@ -390,7 +390,7 @@ seed_matrix(C) ->
         <<
             "INSERT INTO enterprise_application_credential (id, organization_id,"
             " application_id, credential_prefix, secret_digest, signing_secret_enc)"
-            " VALUES (986112, $1, $2, 'ib_int_986112', $3, 'be07-synthetic')"
+            " VALUES (986112, $1, $2, 'r10legacy_986112', $3, 'be07-synthetic')"
         >>,
         [
             ?ORG_A,

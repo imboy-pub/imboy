@@ -14,7 +14,7 @@
 ---
 
 ### INT-15 — DELETE /api/internal/v1/identity-mappings（body 指定 external_user_id）
-- handler: `enterprise_identity_handler`（`src/imboy_router.erl:2889` action=mappings；方法分派 `src/api/enterprise_identity_handler.erl:40-46` DELETE→revoke；冻结表 `enterprise_internal_routes.erl:204-214`，rate internal_write，idempotency required，domain application_and_integration）
+- handler: `enterprise_identity_handler`（`src/imboy_router.erl:2889` action=mappings；方法分派 `src/api/enterprise_identity_handler.erl:40-46` DELETE→revoke；冻结表 `enterprise_internal_routes.erl:204-214`，rate internal_write，idempotency required，domain integration_system（历史双域标注已统一））
 - path 参数: 无
 - query 参数: 无
 - body 参数表:
@@ -29,7 +29,7 @@
 - 备注: ibs_ 域可用（domain 双域，:211-213）；`enterprise_identity_handler.erl:216-228` 的 directory 分支为死代码（该 path 由 enterprise_directory_handler 承接）。
 
 ### INT-16 — POST /api/internal/v1/identity-mappings/directory
-- handler: `enterprise_directory_handler`（`src/imboy_router.erl:2895-2897` action=mappings；`enterprise_directory_handler.erl:133-141`；冻结表 :216-226，rate internal_read，idempotency not_required，domain application_and_integration）
+- handler: `enterprise_directory_handler`（`src/imboy_router.erl:2895-2897` action=mappings；`enterprise_directory_handler.erl:133-141`；冻结表 :216-226，rate internal_read，idempotency not_required，domain integration_system（历史双域标注已统一））
 - path 参数: 无
 - query 参数: 无（分页走 POST body，非 query）
 - body 参数表:
@@ -46,7 +46,7 @@
 - 备注/CONTRACT_DRIFT 候选（高价值）:
   1. **workspace_id 过滤是"假的"**：`enterprise_directory_repo:page_mappings_tx/5`（`src/repo/enterprise_directory_repo.erl:50-76`）SQL 只按 (organization_id, application_id, status=active) 过滤，**根本不接收 workspace_id**；logic 只把它用于 cursor filter 绑定（:31-49），行集并未按 W 收窄——openapi 描述"按 workspace 过滤（参与业务归属校验与游标绑定）"（bundle :1623 段 workspace_id description），实际不过滤行集。
   2. **无 per-workspace 边界**：同文件 INT-17 的 page_users_tx 有 `workspace_boundary/3`（:60-65），INT-16 的 page_mappings_tx 没有；INT-16 边界仅 org（`enterprise_internal_boundary.erl:92-93`）。跨 W 语义与文档不符。
-  3. **ibs_ 域必崩**：路由声明 domain=application_and_integration（routes :223-225），但 `page_mappings_tx`/`reply_page` 硬取 `application_id`（:36,152-154 `app_id/1`），ibs_ Ctx 无该键（`enterprise_internal_auth.erl:617-625` 注释明确 "no application_id key"）→ badarg 500。INT-17 无此问题（路由默认 App-only）。
+  3. **ibs_ 域必崩（历史发现，R04 前双域期）**：当时路由声明双域而 `page_mappings_tx`/`reply_page` 硬取 `application_id`（:36,152-154 `app_id/1`），ibs_ Ctx 无该键（`enterprise_internal_auth.erl:617-625` 注释明确 "no application_id key"）→ badarg 500。R04 统一单域后路由冻结表已全部 integration_system，该双域矛盾不再成立。
 
 ### INT-17 — POST /api/internal/v1/directory/users
 - handler: `enterprise_directory_handler`（`src/imboy_router.erl:2908-2910` action=users；`enterprise_directory_handler.erl:144-152`；冻结表 :227-235，rate internal_read，idempotency not_required，无 domain 键=App-only）
@@ -97,7 +97,7 @@
 - 备注: openapi PATCH requestBody required=true 但 title/introduction 均非必须（至少一项语义在 logic）。openapi 只声明 title/introduction 两键，与 handler allowlist（5 键）不完全一致——多余键静默忽略，无 CONTRACT 冲突但值得 A2 关注。
 
 ### INT-20 — PUT /api/internal/v1/groups/{group_id}/members/roles
-- handler: `enterprise_group_handler`（`src/imboy_router.erl:2915-2917` action=member_roles；:136-139；冻结表 :254-264，rate internal_write，idempotency required，domain application_and_integration）
+- handler: `enterprise_group_handler`（`src/imboy_router.erl:2915-2917` action=member_roles；:136-139；冻结表 :254-264，rate internal_write，idempotency required，domain integration_system（历史双域标注已统一））
 - path 参数: group_id — 同 INT-18
 - query 参数: 无
 - body 参数表:
@@ -318,7 +318,7 @@ CURSOR-V2 公共语义：base64url(canonical_json)+"."+base64url(HMAC-SHA256)（
 ## 附：CONTRACT_DRIFT 候选清单（按严重度）
 
 1. **INT-16 workspace_id 不生效**（中高）：body workspace_id 只进游标绑定，repo SQL（`enterprise_directory_repo.erl:50-76`）不过滤行集；openapi/manifest 均宣称"按 workspace 过滤"。且与 INT-17 不同，无 per-workspace 业务归属校验。
-2. **INT-16 ibs_ 域 500**（高）：路由 domain=application_and_integration（routes :223-225）但 logic 硬取 application_id（`enterprise_directory_logic.erl:36,152-154`；ibs_ Ctx 无该键，auth :617-625）→ badarg。ibs_ 走 INT-16 即 500 internal_error（或直接崩溃回滚），与双域声明矛盾。
+2. **INT-16 ibs_ 域 500**（高）：路由 domain=integration_system（历史双域标注已统一）（routes :223-225）但 logic 硬取 application_id（`enterprise_directory_logic.erl:36,152-154`；ibs_ Ctx 无该键，auth :617-625）→ badarg。ibs_ 走 INT-16 即 500 internal_error（或直接崩溃回滚），与双域声明矛盾。
 3. **INT-23 status 非法值静默忽略**（低）：query status 不在 pending/retry/success/dead 内时折成不过滤（`enterprise_webhook_logic.erl:1787-1795`），openapi 声明 enum 未定义该行为；期望 400 的客户端会拿到全量页。
 4. **INT-24 行集收窄口径**（低）：routes 注释"行集被 Grant 覆盖 W 收窄"（`enterprise_internal_routes.erl:300`），实现为 org 级 organization_tx + 全量 active workspaces SQL（`workspace_repo.erl:261-281`），无逐 W grant 谓词；若产品语义=Grant 收窄则文档/注释先行。
 5. **响应信封键不一致**（信息）：INT-16/17/23 用 `page_size`，INT-24/26/27/28/30 用 `limit`；openapi 两侧各自一致，但同一 API 面内两种方言并存（每处均有合同背书，非漂移，留意客户端实现）。

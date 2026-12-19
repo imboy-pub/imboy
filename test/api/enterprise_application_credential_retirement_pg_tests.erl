@@ -124,7 +124,7 @@ seed_legacy_rows(Conn) ->
             (integer_to_binary(?OLD_ORG))/binary,
             ",",
             (integer_to_binary(?OLD_APP))/binary,
-            ",'ib_int_r10_legacy_1','",
+            ",'r10legacy_r10_legacy_1','",
             (binary:copy(<<"a">>, 64))/binary,
             "','active',NULL)"
         >>
@@ -140,7 +140,7 @@ seed_legacy_rows(Conn) ->
             (integer_to_binary(?OLD_ORG))/binary,
             ",",
             (integer_to_binary(?OLD_APP))/binary,
-            ",'ib_int_r10_legacy_2','",
+            ",'r10legacy_r10_legacy_2','",
             (binary:copy(<<"b">>, 64))/binary,
             "','revoked','",
             ?OLD_REVOKED_AT/binary,
@@ -196,7 +196,7 @@ assert_retired(Conn) ->
     ?assertEqual(<<"revoked">>, maps:get(<<"status">>, Row1)),
     ?assertEqual(true, maps:get(<<"has_revoked_at">>, Row1)),
     ?assertEqual(binary:copy(<<"a">>, 64), maps:get(<<"secret_digest">>, Row1)),
-    ?assertEqual(<<"ib_int_r10_legacy_1">>, maps:get(<<"credential_prefix">>, Row1)),
+    ?assertEqual(<<"r10legacy_r10_legacy_1">>, maps:get(<<"credential_prefix">>, Row1)),
     Row2 = one(Conn, <<
         "SELECT status, revoked_at = '",
         ?OLD_REVOKED_AT/binary,
@@ -206,7 +206,7 @@ assert_retired(Conn) ->
     >>),
     ?assertEqual(<<"revoked">>, maps:get(<<"status">>, Row2)),
     ?assertEqual(true, maps:get(<<"kept_at">>, Row2)),
-    ?assertEqual(<<"ib_int_r10_legacy_2">>, maps:get(<<"credential_prefix">>, Row2)),
+    ?assertEqual(<<"r10legacy_r10_legacy_2">>, maps:get(<<"credential_prefix">>, Row2)),
     Ticket = one(Conn, <<
         "SELECT application_id, credential_id, external_user_id"
         " FROM enterprise_oa_login_ticket WHERE digest=digest('",

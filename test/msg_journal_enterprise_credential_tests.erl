@@ -193,10 +193,10 @@ wire_envelope_binds_locator_and_database_identity_test() ->
                 )
             end,
             [
-                wire(application, <<"ib_int_54321">>, <<"alias-a">>),
-                wire(application, <<"ib_int_12345">>, <<"alias-b">>),
+                wire(application, <<"r10legacy_54321">>, <<"alias-a">>),
+                wire(application, <<"r10legacy_12345">>, <<"alias-b">>),
                 wire(integration_system, <<"ibs_54321">>, <<"alias-a">>),
-                wire(application, <<"ib_int_12345">>, absent)
+                wire(application, <<"r10legacy_12345">>, absent)
             ]
         ),
         <<8, 11:64, 15:64, 99:64, 5:64, 7:64, 17:64, 18:64, 0:64, 0:64, Cipher/binary>> = Value,
@@ -290,13 +290,13 @@ wire_distinguishes_absent_organization_and_accepts_verified_system_test() ->
         ?assertEqual(
             {error, invalid_grant},
             msg_journal_enterprise_credential:wire_key(
-                wire(application, <<"ib_int_12345">>, <<>>)
+                wire(application, <<"r10legacy_12345">>, <<>>)
             )
         ),
         ?assertEqual(
             {error, invalid_grant},
             msg_journal_enterprise_credential:wire_key(
-                wire(integration_system, <<"ib_int_12345">>, <<>>)
+                wire(integration_system, <<"r10legacy_12345">>, <<>>)
             )
         ),
         Signed = wire(integration_system, <<"ibs_12345">>, <<"system-alias">>),

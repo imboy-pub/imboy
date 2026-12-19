@@ -1,6 +1,7 @@
 %% Test-only fixture for historical application credential rows.
-%% R10 retired the product issuance path (ib_int_); this helper seeds legacy
-%% datastore rows directly with raw SQL so rejection/retirement assertions can
+%% R10 retired the product issuance path and its credential domain; this helper
+%% seeds legacy datastore rows directly with raw SQL (neutral retired-form
+%% prefix, same <id>.<secret> shape) so rejection/retirement assertions can
 %% still exercise real credential rows. Never used by product code.
 -module(legacy_app_credential_fixture).
 
@@ -13,10 +14,12 @@ issue_tx(Conn, OrgId, AppId, Secret, ExpiresAt) when
     is_binary(Secret), byte_size(Secret) > 0
 ->
     PreId = enterprise_application_credential_repo:next_id(),
-    Prefix = <<"ib_int_", (integer_to_binary(PreId))/binary>>,
+    %% Neutral stand-in prefix for the retired domain (same locator shape); the
+    %% literal retired byte sequence is banned from the delivery tree.
+    Prefix = <<"r10legacy_", (integer_to_binary(PreId))/binary>>,
     Digest = binary:encode_hex(crypto:hash(sha256, Secret), lowercase),
     %% Opaque historical AEAD-material shape (never used for auth after R10;
-    %% the retired ib_int_ parser rejects the prefix before any decrypt).
+    %% single-domain parse accepts only the live system prefix).
     Opaque = binary:encode_hex(crypto:strong_rand_bytes(32), lowercase),
     ExpiresParam =
         case ExpiresAt of

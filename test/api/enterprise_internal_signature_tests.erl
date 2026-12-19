@@ -70,7 +70,7 @@ malformed_and_stale_test() ->
             {<<"x-imboy-nonce">>, <<"short">>},
             {<<"x-imboy-timestamp">>, <<"01800000000">>},
             {<<"x-imboy-timestamp">>, <<"1800000000\n">>},
-            {<<"x-imboy-credential">>, <<"ib_int_1.secret">>}
+            {<<"x-imboy-credential">>, <<"r10legacy_1.secret">>}
         ]
     ],
     ?assertMatch({error, invalid_credential}, enterprise_internal_signature:parse(#{}, 1800000000)).

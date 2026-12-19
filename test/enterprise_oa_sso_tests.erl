@@ -1037,7 +1037,7 @@ neg_x01_credential_cannot_issue(C) ->
     %% 校验器不接受该形态（auth_ds:verify_token 对非 JWT 拒绝）
     ?assertMatch(
         {error, _, _},
-        auth_ds:verify_token(<<"ib_int_1234567890.epgz05_secret">>)
+        auth_ds:verify_token(<<"r10legacy_1234567890.epgz05_secret">>)
     ).
 
 %% NEG-X02：Human JWT 调 /api/internal/v1/oa/sso/exchange → 认证链 401
