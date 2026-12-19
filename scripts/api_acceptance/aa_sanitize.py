@@ -18,7 +18,7 @@ SENSITIVE_SUBSTRINGS = (
     "authorization", "cookie", "apikey", "api_key", "pwd", "mobile", "phone", "ticket",
 )
 # 验证码类 key（不命中业务 code 字段）
-VERIFY_CODE_KEYS = {"tk", "code_sent", "verify_code", "verification_code", "vcode",
+VERIFY_CODE_KEYS = {"otc", "tk", "code_sent", "verify_code", "verification_code", "vcode",
                     "captcha", "otp", "sms_code", "email_code", "auth_code"}
 HEADER_ALWAYS_REDACT = {
     "x-cs-shop-key", "x-cs-visit-token", "mcp-session-id",
@@ -76,7 +76,7 @@ def sanitize_value(key: str, value: Any, alias_by_value: dict[str, str]) -> Any:
             return _alias(out, alias_by_value, "phone")
         if _is_sensitive_key(key) or _is_credentialish(out):
             return _alias(out, alias_by_value, "secret")
-        if out.startswith(("https://", "http://", "/")):
+        if out.startswith(("imboy://", "https://", "http://", "/")):
             return sanitize_url(out, alias_by_value)
         for kind, pat in PERSON_PATTERNS:
             out = pat.sub(lambda m, kd=kind: _alias(m.group(0), alias_by_value, kd), out)
@@ -125,7 +125,7 @@ def sanitize_url(url: str, alias_by_value: dict[str, str]) -> str:
 
     def _redact_query(m: re.Match) -> str:
         k, v = m.group(2), m.group(3)
-        if k.lower() in ("code", "account") or _is_sensitive_key(k) or _is_credentialish(v) or len(v) > 32:
+        if k.lower() in ("code", "account", "state", "nonce") or _is_sensitive_key(k) or _is_credentialish(v) or len(v) > 32:
             return f"{m.group(1)}{k}={_alias(v, alias_by_value, 'q')}"
         return m.group(0)
     out = re.sub(r"([?&])([A-Za-z0-9_.%-]+)=([^&\s]+)", _redact_query, out)

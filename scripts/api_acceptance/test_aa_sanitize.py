@@ -4,6 +4,14 @@ from aa_sanitize import sanitize_headers, sanitize_request, sanitize_tree, sanit
 
 
 class FixturePrivacy(unittest.TestCase):
+    def test_oidc_redirects_keep_safe_binding(self):
+        aliases = {}
+        url = "imboy://oidc/callback?otc=private-proof"
+        clean = sanitize_headers({"location": url}, aliases)["location"]
+        self.assertNotIn("private-proof", clean)
+        self.assertIn(sanitize_request({"otc": "private-proof"}, aliases)["otc"], clean)
+        self.assertNotIn("private", sanitize_url("/login?state=private1&nonce=private2", {}))
+
     def test_channel_qr_proof(self):
         proof = "a" * 32
         url = "/api/v1/channel/qrcode?id=42&tk=" + proof
