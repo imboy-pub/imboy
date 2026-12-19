@@ -228,7 +228,14 @@ runtime_start_test_() ->
 
 check_start(Mode) ->
     Modules = [
-        config_ds, imboy_sup, login_attempt_ds, group_event_handler, enterprise_oa_bootstrap, cowboy
+        config_ds,
+        imboy_sup,
+        login_attempt_ds,
+        group_event_handler,
+        enterprise_oa_bootstrap,
+        cowboy,
+        imboy_feature,
+        imboy_cache_sync
     ],
     [meck:new(M, [passthrough, no_link]) || M <- Modules],
     meck:expect(imboy_sup, start_link, fun() ->
@@ -241,11 +248,21 @@ check_start(Mode) ->
                 {ok, Sup}
         end
     end),
-    meck:expect(config_ds, warm_policy_values, fun() -> ok end),
+    meck:expect(imboy_feature, compiled, fun
+        (customer_service) -> true;
+        (_) -> meck:passthrough()
+    end),
+    meck:sequence(imboy_cache_sync, status, 0, [discovering, ready]),
+    meck:expect(config_ds, warm_policy_values, fun() ->
+        ?assertEqual(ready, imboy_cache_sync:status()),
+        put(policy_warmed, true),
+        ok
+    end),
     meck:expect(login_attempt_ds, activate_empty, fun(_) -> ok end),
     meck:expect(group_event_handler, attach, fun() -> ok end),
     meck:expect(enterprise_oa_bootstrap, maybe_seed, fun() -> ok end),
     meck:expect(cowboy, start_clear, fun(_, _, _) ->
+        ?assertEqual(true, erase(policy_warmed)),
         ?assert(is_pid(get(runtime_sup))),
         ?assertNot(imboy_app:accepting_requests()),
         case Mode of

@@ -370,8 +370,24 @@ start_tls(ProtoOpts, Port) ->
 
 warm_cs_policy_values() ->
     case imboy_feature:compiled(customer_service) of
-        true -> config_ds:warm_policy_values();
-        false -> ok
+        true ->
+            await_policy_cache(erlang:monotonic_time(millisecond) + 2000),
+            config_ds:warm_policy_values();
+        false ->
+            ok
+    end.
+
+%% Cold recovery advances the cache fence on READY. Warming before that
+%% transition discards the snapshot and the first widget send fails closed.
+%% Bound the wait so degraded clusters can still expose their health checks.
+await_policy_cache(Deadline) ->
+    Remaining = Deadline - erlang:monotonic_time(millisecond),
+    case imboy_cache_sync:status() of
+        Status when (Status =:= discovering orelse Status =:= recovering), Remaining > 0 ->
+            timer:sleep(min(100, Remaining)),
+            await_policy_cache(Deadline);
+        _ ->
+            ok
     end.
 
 -spec start_clear(map(), integer()) -> {ok, pid()} | {error, any()}.
