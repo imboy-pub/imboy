@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""FULL-07 §8：企业 internal 面**发布候选**机械断言（12 项，fail-closed）。
+"""FULL-07 §8：企业 internal 面**发布候选**机械断言（15 项，fail-closed）。
 
 把四方真源一次性对齐，任何一侧漂移即 exit 1：
 
@@ -56,6 +56,99 @@ ROUTER_PATH_COUNT = 46
 # 代码类扫描根（§8「含 alias / handler / migration / OpenAPI 全谱」）
 CODE_ROOTS = ("src", "config", "priv")
 CODE_SUFFIXES = {".erl", ".hrl", ".config", ".example", ".json", ".yaml", ".sql"}
+
+# ---------------- ⑮ 旧应用凭据域残留守卫（Q05） ----------------
+# 唯一认证域 = ibs_；旧域（ib_int_ / ibIntHmac）只允许留在明确列举的
+# 历史迁移/归档快照/拒绝负例测试/历史证据/守卫自身。逐文件+用途白名单，
+# 禁止目录前缀或通配豁免。
+LEGACY_TOKEN_FILES = {
+    "scripts/release/validation/check_enterprise_release_manifest.py":
+        "第 15 项防回归守卫自身（需命名被禁旧域 token 并持有白名单）",
+    "docs/architecture/2026-09-21-epgz05-oa-sso-contract.md":
+        "带 SUPERSEDED 横幅的历史合同快照（保留供追溯）",
+    "priv/migrations/00000136_enterprise_internal_foundation.up.sql":
+        "已生效历史迁移 SQL（禁改；保留历史数据读取）",
+    "priv/migrations/00000298_enterprise_integration_access_key.up.sql":
+        "已生效历史迁移 SQL（禁改；保留历史数据读取）",
+    "priv/migrations/00000299_enterprise_integration_org_binding.down.sql":
+        "已生效历史迁移 SQL（禁改；保留历史数据读取）",
+    "priv/migrations/00000300_internal_nonce_credential_domain.down.sql":
+        "已生效历史迁移 SQL（禁改；保留历史数据读取）",
+    "priv/migrations/00000300_internal_nonce_credential_domain.up.sql":
+        "已生效历史迁移 SQL（禁改；保留历史数据读取）",
+    "priv/migrations/00000301_internal_idempotency_source_scope.up.sql":
+        "已生效历史迁移 SQL（禁改；保留历史数据读取）",
+    "priv/migrations/00000380_enterprise_group_source_grant.up.sql":
+        "已生效历史迁移 SQL（禁改；保留历史数据读取）",
+    "priv/migrations/00000393_enterprise_application_credential_retirement.up.sql":
+        "已生效历史迁移 SQL（禁改；R10 退役迁移本体）",
+    "scripts/archive/phase1-w14/phase1_w14_delivery_check.sh":
+        "历史归档脚本（phase1-w14 交付核查），非有效运维脚本",
+    "test/api/enterprise_application_credential_retirement_pg_tests.erl":
+        "专项退役测试：旧前缀 401 拒绝且无业务副作用（历史输入最小保留）",
+    "test/api/enterprise_internal_auth_domain_dispatch_tests.erl":
+        "前缀分派拒绝测试：非 ibs_ 前缀 fail-closed 负例输入",
+    "test/api/enterprise_internal_pg_tests.erl":
+        "旧域拒绝/兼容边界负例输入（前缀拒绝断言）",
+    "test/api/enterprise_internal_signature_tests.erl":
+        "旧域拒绝负例输入（x-imboy-credential 历史头形态拒绝）",
+    "test/api/enterprise_internal_wiring_http_tests.erl":
+        "旧域拒绝负例输入（路由接线鉴权拒绝）",
+    "test/api/enterprise_signed_authority_tests.erl":
+        "旧域拒绝负例测试（signed authority 拒绝路径输入）",
+    "test/api/intbe02_http_support.erl":
+        "测试支持：历史前缀 Bearer/signed_credential 分支，仅供拒绝腿",
+    "test/api/internal-api-coverage/EVIDENCE_INDEX.md":
+        "历史验收证据/决策记录",
+    "test/api/legacy_app_credential_fixture.erl":
+        "退役凭证历史行输入夹具（仅供拒绝/历史语义测试）",
+    "test/api/oa-zero-touch/DECISIONS.md":
+        "历史验收决策记录",
+    "test/e2e/anchor_scan.sh":
+        "既有防回归锚扫描脚本（守卫自身需命名禁字符串）",
+    "test/e2e/e2e12_migration_replay.sh":
+        "历史迁移重放测试：真实历史输入行（ib_int_ 前缀历史表形态）",
+    "test/enterprise_oa_sso_tests.erl":
+        "旧域拒绝负例输入（旧凭证形态非人类 JWT 链拒绝）",
+    "test/logic/enterprise_message_human_sender_pg_tests.erl":
+        "历史表（enterprise_application_credential）行形态输入；业务来源维度测试非认证路径",
+    "test/msg_journal_enterprise_credential_tests.erl":
+        "Journal application 域历史 grant 编解码只读历史证据测试",
+    "test/repo/enterprise_internal_foundation_pg_tests.erl":
+        "历史表（enterprise_application_credential）行形态输入；业务来源维度测试非认证路径",
+    "test/scripts/imboy/test_api_internal_postman_collection.py":
+        "防回归断言：Postman 集合内不得出现旧字面量（守卫自身需命名禁字符串）",
+}
+LEGACY_TOKENS = ("ib_int_", "ibIntHmac")
+LEGACY_SCAN_SKIP_DIRS = {".git", "deps", "_build", "node_modules", "docs-site"}
+LEGACY_SCAN_SKIP_SUFFIXES = {
+    ".beam", ".dump", ".so", ".o", ".a", ".dll", ".exe", ".pyc",
+    ".png", ".jpg", ".jpeg", ".gif", ".ico", ".webp", ".pdf",
+    ".zip", ".gz", ".tgz", ".tar", ".woff", ".woff2", ".ttf", ".otf",
+    ".mp3", ".mp4", ".sqlite", ".db",
+}
+
+
+def legacy_token_hits(repo: Path) -> dict[str, list[str]]:
+    hits: dict[str, list[str]] = {}
+    for root, dirs, files in os.walk(repo):
+        dirs[:] = sorted(d for d in dirs if d not in LEGACY_SCAN_SKIP_DIRS)
+        for name in sorted(files):
+            path = Path(root) / name
+            if path.suffix.lower() in LEGACY_SCAN_SKIP_SUFFIXES:
+                continue
+            try:
+                data = path.read_bytes()
+            except OSError:
+                continue
+            if b"\x00" in data[:4096]:
+                continue
+            text = data.decode("utf-8", errors="ignore")
+            found = [tok for tok in LEGACY_TOKENS if tok in text]
+            if found:
+                hits[str(path.relative_to(repo))] = found
+    return hits
+
 
 failures: list[str] = []
 checks = 0
@@ -420,6 +513,23 @@ def main() -> int:
         )
     except (OSError, KeyError, TypeError, ValueError, IndexError) as error:
         check(False, "14) stable_error_codes 4-source readable", str(error))
+
+    # ---------------- ⑮ 旧应用凭据域（ib_int_ / ibIntHmac）写死残留 = 0 ----------------
+    try:
+        legacy_hits = legacy_token_hits(repo)
+        unlisted = {
+            f: toks for f, toks in legacy_hits.items() if f not in LEGACY_TOKEN_FILES
+        }
+        bad_allow = [
+            f for f in LEGACY_TOKEN_FILES if f.endswith("/") or ".." in Path(f).parts
+        ]
+        check(
+            not unlisted and not bad_allow,
+            f"15) legacy_ib_int_surface=0 (allowlist 外 0 命中; allowlist={len(LEGACY_TOKEN_FILES)} 文件)",
+            f"unlisted={sorted(unlisted)} bad_allow={bad_allow}",
+        )
+    except OSError as error:
+        check(False, "15) legacy_ib_int_surface readable", str(error))
 
     print()
     if failures:
