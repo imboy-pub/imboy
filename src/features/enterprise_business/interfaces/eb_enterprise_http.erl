@@ -840,6 +840,7 @@ enterprise_status({consent_required, _}) -> ?ERR_FORBIDDEN;
 enterprise_status({invalid_transition, _}) -> ?ERR_CONFLICT;
 enterprise_status({assignee_change_requires_offboarding, _}) -> ?ERR_CONFLICT;
 enterprise_status({not_verified, _}) -> ?ERR_CONFLICT;
+enterprise_status({not_default_workspace, _, _}) -> ?ERR_UNPROCESSABLE_ENTITY;
 enterprise_status({self_handover, _}) -> ?ERR_UNPROCESSABLE_ENTITY;
 enterprise_status({synthetic_hold_required, _}) -> ?ERR_UNPROCESSABLE_ENTITY;
 enterprise_status({policy_shrink_forbidden, _}) -> ?ERR_UNPROCESSABLE_ENTITY;

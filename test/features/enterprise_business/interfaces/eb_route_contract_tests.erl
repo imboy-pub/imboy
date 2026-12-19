@@ -485,6 +485,7 @@ a03_status_mapping_covers_required_statuses_test() ->
         {409, {successor_not_active, suspended}},
         {422, {missing_param, subject}},
         {422, missing_workspace_id},
+        {422, {not_default_workspace, 22, 11}},
         %% C5 分页参数门：键集游标 / 页大小非法是显式登记的 422（无兜底）。
         {422, {invalid_after_id, 0}},
         {422, {invalid_limit, 201}},
