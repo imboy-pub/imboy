@@ -320,17 +320,13 @@ change_state(Req0, State) ->
 setting(Req0, State) ->
     CurrentUid = auth_ds:current_uid(State),
     PostVals = elib_param:post(Req0),
-    Li = maps:get(<<"setting">>, PostVals, []),
-    % ?DEBUG_LOG({CurrentUid, Li}),
-    try user_logic:save_settings(CurrentUid, Li) of
-        _ ->
-            elib_response:success(Req0, #{}, "success.")
-    catch
-        error:function_clause ->
-            elib_response:error(Req0, <<"不支持的设置项"/utf8>>);
-        error:Err1 ->
-            ok = ?DEBUG_LOG([err1, Err1]),
-            elib_response:error(Req0, <<"设置保存失败"/utf8>>, ?ERR_OPERATION_FAILED)
+    case user_logic:save_settings(CurrentUid, maps:get(<<"setting">>, PostVals, undefined)) of
+        ok ->
+            elib_response:success(Req0, #{}, "success.");
+        {error, invalid_setting} ->
+            elib_response:error_with_status(Req0, 422, <<"不支持的设置项"/utf8>>, 422);
+        {error, unavailable} ->
+            elib_response:error_with_status(Req0, 503, <<"设置保存失败"/utf8>>, 503)
     end.
 
 %% @doc 修改用户信息

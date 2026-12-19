@@ -594,11 +594,31 @@ change_chat_state(Uid, ChatState) ->
 
 %% @doc 批量保存用户设置
 %% @param Uid 用户ID
-%% @param Settings 设置列表，每个元素为 [{Key, Val} | _]
-%% @return list()
--spec save_settings(integer(), list()) -> list().
-save_settings(Uid, Settings) ->
-    [user_setting_ds:save(Uid, Key, Val) || [{Key, Val} | _] <- Settings].
+%% 校验完整的 JSON 二元组列表后一次写入，避免无效项被跳过或部分保存。
+-spec save_settings(integer(), term()) -> ok | {error, invalid_setting | unavailable}.
+save_settings(Uid, Settings) when is_list(Settings) ->
+    case lists:all(fun valid_setting/1, Settings) of
+        true -> user_setting_ds:save_batch(Uid, maps:from_list([{K, V} || [K, V] <- Settings]));
+        false -> {error, invalid_setting}
+    end;
+save_settings(_, _) ->
+    {error, invalid_setting}.
+
+valid_setting([<<"chat_state">>, V]) ->
+    lists:member(V, [<<"hide">>, <<"online">>, <<"offline">>]);
+valid_setting([<<"font_size">>, V]) ->
+    is_number(V) orelse is_binary(V);
+valid_setting([<<"add_friend_type">>, V]) ->
+    is_list(V) andalso lists:all(fun is_binary/1, V);
+valid_setting([K, V]) when is_boolean(V) ->
+    lists:member(K, [
+        <<"show_online_status">>,
+        <<"allow_add_by_phone">>,
+        <<"allow_add_by_qr">>,
+        <<"people_nearby_visible">>
+    ]);
+valid_setting(_) ->
+    false.
 
 %% @doc 按关键字查找用户（email / mobile / account）并检查搜索权限
 %% @param KwdBin 关键字

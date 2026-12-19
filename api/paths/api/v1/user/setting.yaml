@@ -11,12 +11,11 @@ post:
   summary: 批量保存用户偏好设置
   description: |
     ## 中文
-    批量保存多条 key/value 设置到 user_setting 表。允许的 key 由
-    user_setting_ds:save/3 的模式匹配定义；未知 key 返回 "undefined setting key"。
+    先校验所有二元组，再一次写入。保留其他偏好，重复键取最后一个值。
+    支持 chat_state（hide、online、offline）、font_size、add_friend_type（字符串数组），
+    以及布尔值 people_nearby_visible、show_online_status、allow_add_by_phone、allow_add_by_qr。
     ## English
-    Bulk upsert key/value preferences into the user_setting table. Allowed
-    keys are pattern-matched in `user_setting_ds:save/3`; unknown keys
-    return "undefined setting key".
+    Validate all pairs before saving. Other preferences are preserved. The last value wins for duplicate keys.
   operationId: saveUserSettings
   requestBody:
     required: true
@@ -33,11 +32,12 @@ post:
                 type: array
                 minItems: 2
                 maxItems: 2
-                items:
-                  type: string
+                prefixItems:
+                  - type: string
+                  - type: [string, number, boolean, array]
               example:
                 - ["chat_state", "online"]
-                - ["allow_search", "1"]
+                - ["show_online_status", false]
   responses:
     '200':
       description: 全部成功（payload 为空对象）
@@ -45,8 +45,10 @@ post:
         application/json:
           schema:
             $ref: '../../../../components/schemas/Envelope.yaml'
-    '4XX':
-      description: 存在未知 setting key 或部分保存失败
+    '503':
+      description: 设置存储不可用
+    '422':
+      description: 设置项或格式无效，未写入
       content:
         application/json:
           schema:

@@ -220,16 +220,18 @@ setting_test_() ->
                 {'post', 1, fun(_Req) ->
                     #{
                         <<"setting">> => [
-                            [{<<"theme">>, <<"dark">>}],
-                            [{<<"language">>, <<"zh-CN">>}]
+                            [<<"chat_state">>, <<"hide">>],
+                            [<<"show_online_status">>, false]
                         ]
                     }
                 end}
             ]},
             {user_setting_ds, [
-                {'save', 3, fun
-                    (12345, <<"theme">>, <<"dark">>) -> ok;
-                    (12345, <<"language">>, <<"zh-CN">>) -> ok
+                {'save_batch', 2, fun(12345, Patch) ->
+                    ?assertEqual(
+                        #{<<"chat_state">> => <<"hide">>, <<"show_online_status">> => false}, Patch
+                    ),
+                    ok
                 end}
             ]},
             {elib_response, [
@@ -247,6 +249,7 @@ setting_test_() ->
                 action => setting, current_uid => 12345
             }),
             {StatusCode, _, _Body} = cowboy_req_h:response(Req),
+            ?assertEqual(1, meck:num_calls(user_setting_ds, save_batch, 2)),
             ?assertEqual(200, StatusCode)
         end
     ).

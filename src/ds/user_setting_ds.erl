@@ -7,7 +7,7 @@
 -export([find_by_uid/1, find_web_by_uid/1]).
 -export([chat_state_hide/1]).
 -export([batch_chat_state_hide/1]).
--export([save/3]).
+-export([save/3, save_batch/2]).
 -export([search/1]).
 -export([manual_pending_map/1]).
 -export([set_manual_pending/3]).
@@ -407,3 +407,21 @@ find_web_by_uid(Uid) when is_integer(Uid), Uid > 0 ->
     end;
 find_web_by_uid(_) ->
     {error, unavailable}.
+
+-spec save_batch(integer(), map()) -> ok | {error, unavailable}.
+save_batch(_, Patch) when map_size(Patch) =:= 0 -> ok;
+save_batch(Uid, Patch) ->
+    try
+        elib_pg:with_tx(fun(Conn) ->
+            case user_setting_repo:find_setting_for_update_tx(Conn, Uid) of
+                {ok, absent} -> user_setting_repo:upsert_setting_tx(Conn, Uid, Patch);
+                {ok, Old} -> user_setting_repo:upsert_setting_tx(Conn, Uid, maps:merge(Old, Patch));
+                {error, _} = Error -> Error
+            end
+        end)
+    of
+        ok -> ok;
+        _ -> {error, unavailable}
+    catch
+        error:_ -> {error, unavailable}
+    end.
