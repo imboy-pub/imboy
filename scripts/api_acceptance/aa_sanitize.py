@@ -94,6 +94,10 @@ def sanitize_value(key: str, value: Any, alias_by_value: dict[str, str]) -> Any:
 
 def sanitize_tree(obj: Any, alias_by_value: dict[str, str] | None = None) -> Any:
     abv = alias_by_value if alias_by_value is not None else {}
+    if isinstance(obj, dict) and "payload" in obj:
+        # Payload codes can grant membership. Keep the envelope business code visible.
+        return {k: sanitize_request(v, abv) if k == "payload" and isinstance(v, (list, dict))
+                else sanitize_value(k, v, abv) for k, v in obj.items()}
     return sanitize_value("", obj, abv)
 
 

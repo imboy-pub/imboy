@@ -11,5 +11,10 @@ class FixturePrivacy(unittest.TestCase):
         for value in ("sample-pass", "10000000001", "test-only", "sample-sig"):
             self.assertNotIn(value, clean)
         self.assertEqual(sanitize_tree({"code": 0}), {"code": 0})
+        aliases = {}
+        response = sanitize_tree({"code": 0, "payload": [{"code": "INV123"}]}, aliases)
+        self.assertNotIn("INV123", str(response))
+        self.assertEqual(response["payload"][0], sanitize_request({"code": "INV123"}, aliases))
+        self.assertEqual(sanitize_tree({"error": {"code": "invalid"}})["error"]["code"], "invalid")
         self.assertNotIn("example", sanitize_url("/?account=example%40test.local", {}))
         self.assertNotIn("sample-key", sanitize_text("ibs_123456789012.sample-key", {}))
