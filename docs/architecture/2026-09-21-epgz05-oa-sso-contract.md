@@ -2,7 +2,7 @@
 
 > ⚠️ **SUPERSEDED（2026-12-17，IMBOY_Internal_API_ROOT R2）**：
 > `/api/internal/v1/*` 现为实例级系统 Root 面，仅接受 `ibs_` 系统凭据 HMAC；
-> 本文 §4.1/§7 中 `Authorization: Bearer ib_int_<id>.<secret>`、application credential
+> 本文 §4.1/§7 中历史形态 `Authorization: Bearer <id>.<secret>`（旧 application 凭证域，
 > 认证链与 scope `sso:exchange` 的描述均为历史合同，已不再生效。
 > 现行认证/权限边界以 [`internal-api-ibs-root-contract.md`](internal-api-ibs-root-contract.md)
 > 与 `docs/guides/oa-sso-integration-guide.md` 为准；旧文本保留供历史追溯。
@@ -182,13 +182,13 @@ base64url = 50 字符，熵恰 256-bit。
 ### 4.1 认证与前置
 
 > **现行（2026-12-17）**：INT-14 走 `ibs_` 系统凭据 HMAC（`X-Imboy-Credential`+
-> `X-Imboy-Organization` 等签名头），旧 `Authorization: Bearer ib_int_…` 与
+> `X-Imboy-Organization` 等签名头），旧 `Authorization: Bearer <历史前缀域>…` 与
 > application credential/scope 链已删除；正文为历史合同记录。
 
 - `MUST`：完整经过 A2/EPGZ-02 的 Application Credential 认证链与固定顺序（plan §4.1）：
   credential → credential active/expiry → application active → organization active →
   scope `sso:exchange` → rate bucket `internal_sso`（fail-closed）→ operation → audit。
-- `MUST`：请求头 `Authorization: Bearer ib_int_<credential_id>.<secret>`。
+- `MUST`（历史条文）：请求头 `Authorization: Bearer <credential_id>.<secret>`（旧 application 凭证域，现役唯一域为 ibs_ 系统 Root，该域已退役仅作历史条文）。
 - 路由登记形态（A0 W4 经 Router lease 串行登记；必须经
   `enterprise_internal_middleware` 前置，ctx 注入 `handler_opts.enterprise_internal`）：
 
