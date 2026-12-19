@@ -58,79 +58,37 @@ ROUTER_PATH_COUNT = 46
 CODE_ROOTS = ("src", "config", "priv")
 CODE_SUFFIXES = {".erl", ".hrl", ".config", ".example", ".json", ".yaml", ".sql"}
 
-# ---------------- ⑮ 旧应用凭据域残留守卫（Q05） ----------------
-# 唯一认证域 = ibs_；旧域（ib_int_ / ibIntHmac）只允许留在明确列举的
-# 历史迁移/归档快照/拒绝负例测试/历史证据/守卫自身。逐文件+用途白名单，
-# 禁止目录前缀或通配豁免。
-LEGACY_TOKEN_FILES = {
-    "scripts/release/validation/check_enterprise_release_manifest.py":
-        "第 15 项防回归守卫自身（需命名被禁旧域 token 并持有白名单）",
-    "docs/architecture/2026-09-21-epgz05-oa-sso-contract.md":
-        "带 SUPERSEDED 横幅的历史合同快照（保留供追溯）",
-    "priv/migrations/00000136_enterprise_internal_foundation.up.sql":
-        "已生效历史迁移 SQL（禁改；保留历史数据读取）",
-    "priv/migrations/00000298_enterprise_integration_access_key.up.sql":
-        "已生效历史迁移 SQL（禁改；保留历史数据读取）",
-    "priv/migrations/00000299_enterprise_integration_org_binding.down.sql":
-        "已生效历史迁移 SQL（禁改；保留历史数据读取）",
-    "priv/migrations/00000300_internal_nonce_credential_domain.down.sql":
-        "已生效历史迁移 SQL（禁改；保留历史数据读取）",
-    "priv/migrations/00000300_internal_nonce_credential_domain.up.sql":
-        "已生效历史迁移 SQL（禁改；保留历史数据读取）",
-    "priv/migrations/00000301_internal_idempotency_source_scope.up.sql":
-        "已生效历史迁移 SQL（禁改；保留历史数据读取）",
-    "priv/migrations/00000380_enterprise_group_source_grant.up.sql":
-        "已生效历史迁移 SQL（禁改；保留历史数据读取）",
-    "priv/migrations/00000393_enterprise_application_credential_retirement.up.sql":
-        "已生效历史迁移 SQL（禁改；R10 退役迁移本体）",
-    "scripts/archive/phase1-w14/phase1_w14_delivery_check.sh":
-        "历史归档脚本（phase1-w14 交付核查），非有效运维脚本",
-    "test/api/enterprise_application_credential_retirement_pg_tests.erl":
-        "专项退役测试：旧前缀 401 拒绝且无业务副作用（历史输入最小保留）",
-    "test/api/enterprise_internal_auth_domain_dispatch_tests.erl":
-        "前缀分派拒绝测试：非 ibs_ 前缀 fail-closed 负例输入",
-    "test/api/enterprise_internal_pg_tests.erl":
-        "旧域拒绝/兼容边界负例输入（前缀拒绝断言）",
-    "test/api/enterprise_internal_signature_tests.erl":
-        "旧域拒绝负例输入（x-imboy-credential 历史头形态拒绝）",
-    "test/api/enterprise_internal_wiring_http_tests.erl":
-        "旧域拒绝负例输入（路由接线鉴权拒绝）",
-    "test/api/enterprise_signed_authority_tests.erl":
-        "旧域拒绝负例测试（signed authority 拒绝路径输入）",
-    "test/api/intbe02_http_support.erl":
-        "测试支持：历史前缀 Bearer/signed_credential 分支，仅供拒绝腿",
-    "test/api/internal-api-coverage/EVIDENCE_INDEX.md":
-        "历史验收证据/决策记录",
-    "test/api/legacy_app_credential_fixture.erl":
-        "退役凭证历史行输入夹具（仅供拒绝/历史语义测试）",
-    "test/api/oa-zero-touch/DECISIONS.md":
-        "历史验收决策记录",
-    "test/e2e/anchor_scan.sh":
-        "既有防回归锚扫描脚本（守卫自身需命名禁字符串）",
-    "test/e2e/e2e12_migration_replay.sh":
-        "历史迁移重放测试：真实历史输入行（ib_int_ 前缀历史表形态）",
-    "test/enterprise_oa_sso_tests.erl":
-        "旧域拒绝负例输入（旧凭证形态非人类 JWT 链拒绝）",
-    "test/logic/enterprise_message_human_sender_pg_tests.erl":
-        "历史表（enterprise_application_credential）行形态输入；业务来源维度测试非认证路径",
-    "test/msg_journal_enterprise_credential_tests.erl":
-        "Journal application 域历史 grant 编解码只读历史证据测试",
-    "test/repo/enterprise_internal_foundation_pg_tests.erl":
-        "历史表（enterprise_application_credential）行形态输入；业务来源维度测试非认证路径",
-    "test/scripts/imboy/test_api_internal_postman_collection.py":
-        "防回归断言：Postman 集合内不得出现旧字面量（守卫自身需命名禁字符串）",
-}
-LEGACY_TOKENS = ("ib_int_", "ibIntHmac")
-LEGACY_SCAN_SKIP_DIRS = {".git", "deps", "_build", "node_modules", "docs-site"}
-LEGACY_SCAN_SKIP_SUFFIXES = {
-    ".beam", ".dump", ".so", ".o", ".a", ".dll", ".exe", ".pyc",
-    ".png", ".jpg", ".jpeg", ".gif", ".ico", ".webp", ".pdf",
-    ".zip", ".gz", ".tgz", ".tar", ".woff", ".woff2", ".ttf", ".otf",
-    ".mp3", ".mp4", ".sqlite", ".db",
-}
+# ---------------- ⑮ 退役凭据域全树零命中守卫（Q05 / RC v2） ----------------
+# 唯一认证域 = ibs_。历史凭据域字面量（旧前缀 / 旧 OpenAPI scheme）在交付树
+# 内零命中：无按文件放行名单、无目录豁免。退役词清单外置
+# （IMBOY_RETIRED_TERMS 指向 UTF-8 文本，每行一词，# 注释）；守卫自身不得
+# 内嵌退役字面量（守卫文件也在扫描范围内）。缺失外部规则 = 明确 FAIL。
+RETIRED_TERMS_ENV = "IMBOY_RETIRED_TERMS"
+RETIRED_SCAN_SKIP_DIRS = {".git", "deps", "_build", "node_modules", "docs-site"}
 
 
-def legacy_scan_paths(repo: Path) -> list[Path]:
+def retired_terms() -> list[bytes] | None:
+    """Load the external retired-terms list (env IMBOY_RETIRED_TERMS).
+
+    Returns None when the rule file is absent — callers must treat that as an
+    explicit failure (a delivery gate may not silently skip the residue scan).
+    """
+    ref = os.environ.get(RETIRED_TERMS_ENV, "").strip()
+    if not ref:
+        return None
+    try:
+        raw = Path(ref).read_bytes()
+    except OSError:
+        return None
+    terms = []
+    for line in raw.decode("utf-8", errors="replace").splitlines():
+        s = line.strip()
+        if s and not s.startswith("#"):
+            terms.append(s.lower().encode("utf-8"))
+    return terms or None
+
+
+def retired_scan_paths(repo: Path) -> list[Path]:
     """Tracked files only (git checkout truth); fall back to a bounded walk."""
     try:
         listed = subprocess.run(
@@ -146,26 +104,32 @@ def legacy_scan_paths(repo: Path) -> list[Path]:
     except (OSError, subprocess.CalledProcessError):
         paths: list[Path] = []
         for root, dirs, files in os.walk(repo):
-            dirs[:] = sorted(d for d in dirs if d not in LEGACY_SCAN_SKIP_DIRS)
+            dirs[:] = sorted(d for d in dirs if d not in RETIRED_SCAN_SKIP_DIRS)
             paths.extend(Path(root) / name for name in sorted(files))
         return paths
 
 
-def legacy_token_hits(repo: Path) -> dict[str, list[str]]:
+def retired_token_hits(repo: Path, terms: list[bytes]) -> dict[str, list[str]]:
+    """Case-insensitive raw-byte scan of every tracked file; no allowlist.
+
+    Symlinks (git blob = link-target string) are scanned as their target
+    string; symlinked directories are covered by their real tracked files.
+    """
     hits: dict[str, list[str]] = {}
-    for path in legacy_scan_paths(repo):
-        if path.suffix.lower() in LEGACY_SCAN_SKIP_SUFFIXES:
-            continue
-        try:
-            data = path.read_bytes()
-        except OSError:
-            continue
-        if b"\x00" in data[:4096]:
-            continue
-        text = data.decode("utf-8", errors="ignore")
-        found = [tok for tok in LEGACY_TOKENS if tok in text]
+    for path in retired_scan_paths(repo):
+        rel = str(path.relative_to(repo))
+        if path.is_symlink():
+            data = os.readlink(path).encode("utf-8", "surrogateescape")
+        else:
+            try:
+                data = path.read_bytes()
+            except OSError:
+                hits[rel] = ["<unreadable>"]
+                continue
+        blob = data.lower()
+        found = [t.decode("utf-8", "replace") for t in terms if t in blob]
         if found:
-            hits[str(path.relative_to(repo))] = found
+            hits[rel] = found
     return hits
 
 
@@ -533,22 +497,26 @@ def main() -> int:
     except (OSError, KeyError, TypeError, ValueError, IndexError) as error:
         check(False, "14) stable_error_codes 4-source readable", str(error))
 
-    # ---------------- ⑮ 旧应用凭据域（ib_int_ / ibIntHmac）写死残留 = 0 ----------------
+    # ---------------- ⑮ 退役凭据域（旧前缀 / 旧 scheme）全树零命中 ----------------
     try:
-        legacy_hits = legacy_token_hits(repo)
-        unlisted = {
-            f: toks for f, toks in legacy_hits.items() if f not in LEGACY_TOKEN_FILES
-        }
-        bad_allow = [
-            f for f in LEGACY_TOKEN_FILES if f.endswith("/") or ".." in Path(f).parts
-        ]
-        check(
-            not unlisted and not bad_allow,
-            f"15) legacy_ib_int_surface=0 (allowlist 外 0 命中; allowlist={len(LEGACY_TOKEN_FILES)} 文件)",
-            f"unlisted={sorted(unlisted)} bad_allow={bad_allow}",
-        )
+        terms = retired_terms()
+        if terms is None:
+            check(
+                False,
+                "15) retired_credential_surface=0 (external rules)",
+                f"{RETIRED_TERMS_ENV} 未设置或词表缺失/为空——发布检查不得在缺"
+                "外部规则时放行；请提供退役词清单文件后重试",
+            )
+        else:
+            legacy_hits = retired_token_hits(repo, terms)
+            check(
+                not legacy_hits,
+                "15) retired_credential_surface=0 (全树零命中; "
+                f"无放行名单; 词表={len(terms)} 词)",
+                f"hits={sorted(legacy_hits)}" if legacy_hits else "",
+            )
     except OSError as error:
-        check(False, "15) legacy_ib_int_surface readable", str(error))
+        check(False, "15) retired_credential_surface readable", str(error))
 
     print()
     if failures:

@@ -5,12 +5,32 @@ its ibs_ system-credential HMAC pre-request signing behavior.
 """
 
 import json
+import os
 import re
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 COLLECTION_PATH = ROOT / "api/internal/v1/IMBoy-Internal-API-v1.postman_collection.json"
+
+RETIRED_TERMS_ENV = "IMBOY_RETIRED_TERMS"
+
+
+def retired_terms():
+    """External retired-credential term list; None = rules missing (must fail)."""
+    ref = os.environ.get(RETIRED_TERMS_ENV, "").strip()
+    if not ref:
+        return None
+    try:
+        raw = Path(ref).read_text(encoding="utf-8")
+    except OSError:
+        return None
+    terms = [
+        line.strip().lower()
+        for line in raw.splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    return terms or None
 
 
 def flatten(items):
@@ -88,9 +108,14 @@ class InternalPostmanCollectionContractTests(unittest.TestCase):
                 if event.get("listen") == "prerequest"
             ]
             source = "\n".join(line for script in scripts for line in script)
+            retired = retired_terms()
+            if retired is None:
+                missing.append(f"{item['name']} (RETIRED_TERMS missing — gate requires the external list)")
+                continue
+            residue = [t for t in retired if t in source.lower()]
             if not (
                 "ibs_" in source
-                and "ib_int_" not in source
+                and not residue
                 and "directory_external_organization_id" in source
                 and "X-Imboy-Signature" in source
                 and "crypto.subtle.sign" in source

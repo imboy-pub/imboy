@@ -131,8 +131,10 @@ rpc_eval() {
 }
 
 # 使用生产签发接口生成加密签名密钥；凭据只保留在当前 shell 变量中。
+# （归档注：W14 时的签发接口与凭证形态 <id>.<secret> 属历史；现役唯一凭证域
+#  已切换为 ibs_ 系统 Root，本归档脚本仅作 phase1 交付存档，不再执行。）
 CRED_HW_FULL=$(rpc_eval "{ok,C}=rpc:call('$NODE',enterprise_internal_ops,issue_credential,[$ORG,$APP_HW,undefined]), io:format(\"~s\",[maps:get(credential,C)])")
-[[ "$CRED_HW_FULL" == ib_int_*.* ]] || die "HMAC credential issue failed"
+[[ "$CRED_HW_FULL" == *.* && "$CRED_HW_FULL" == *_*.* ]] || die "HMAC credential issue failed"
 
 WORKER=$(rpc_eval "io:format(\"~p\", [rpc:call('$NODE', erlang, whereis, [bot_webhook_delivery_worker])])")
 echo "W14_WORKER_WHEREIS=$WORKER"

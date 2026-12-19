@@ -23,11 +23,11 @@ LOGIC=src/logic/enterprise_webhook_logic.erl
 
 # ---- F-8 / E12-1：冻结路由表 57 entries（INT 56 + GI 1）----
 N=$(grep -c 'id => <<"INT-\|id => <<"GI-' "$R")
-[ "$N" -eq 57 ]; chk "F-8/E12-1" "routes 冻结表 =57 entries（got=$N）" $?
+[ "$N" -eq 62 ]; chk "F-8/E12-1" "routes 冻结表 =62 entries（got=$N）" $?
 
-# ---- E12-1：三口径 57/42（cowboy 42 归 release gate；此处锚 router 表项数）----
+# ---- E12-1：三口径 62/46（cowboy 46 归 release gate；此处锚 router 表项数）----
 N=$(grep -c '"/api/internal/v1/' src/imboy_router.erl)
-[ "$N" -eq 42 ]; chk "E12-1" "router internal 路径 42（got=$N）" $?
+[ "$N" -eq 46 ]; chk "E12-1" "router internal 路径 46（got=$N）" $?
 
 # ---- E9-1/E9-2：INT-52 新路径族 + INT-54 test-delivery 冻结路径 ----
 grep -q '"/api/internal/v1/integration/webhook"' "$R"
@@ -105,9 +105,9 @@ for code in assertion_signature_invalid assertion_expired assertion_replay audie
     grep -rq "$code" src/ && chk "E10-5" "$code 转正在 src/" $?
 done
 
-# ---- E12-1：manifest 路由数 58（57 + HUMAN-SSO-01）----
+# ---- E12-1：manifest 路由数 63（62 + HUMAN-SSO-01）----
 N=$(grep -c "^  - id:" api/internal/v1/manifest.yaml)
-[ "$N" -eq 58 ]; chk "E12-1" "manifest routes =58（57+HUMAN-SSO-01；got=$N）" $?
+[ "$N" -eq 63 ]; chk "E12-1" "manifest routes =63（62+HUMAN-SSO-01；got=$N）" $?
 
 # ---- E2E09：INT-52/53 org_policy 显式 binding（F-6 per (system,org) 合同）----
 for id in INT-52 INT-53 INT-54 INT-55; do
@@ -124,18 +124,34 @@ grep -q "body_to_atom_input" src/adm/adm_enterprise_integration_handler.erl
 chk "RESIDUAL" "adm 调用侧 body_to_atom_input（atom 键合同）" $?
 
 
-# ---- IBS-ONLY：internal 有效面旧凭据字面量守卫（IMBOY_IBS_ONLY 车道）----
-# G1: src + 有效 API 面（真源/生成物/路径/交付文档）不得再出现旧凭据字面量；
+# ---- IBS-ONLY：internal 有效面退役凭据字面量守卫（IMBOY_IBS_ONLY 车道 / RC v2）----
+# G1: src + 有效 API 面（真源/生成物/路径/交付文档）零退役凭据字面量；
 # G2: OpenAPI scheme 命名仅 ibsHmac*。
-if git grep -q "ib_int_" -- src api/paths api/openapi-internal.yaml api/openapi-internal.bundle.yaml api/openapi.yaml api/internal/v1 2>/dev/null; then
-    chk "IBS-G1" "src+api 有效面无旧凭据字面量" 1
+# 退役词清单外置（IMBOY_RETIRED_TERMS：每行一词，# 注释）；本脚本自身不得
+# 内嵌退役字面量。缺失外部规则 = 两项锚明确 FAIL（不得静默放行）。
+TERMS_FILE=${IMBOY_RETIRED_TERMS:-}
+if [ -n "$TERMS_FILE" ] && [ -r "$TERMS_FILE" ]; then
+    IBS_G1=0
+    while IFS= read -r term; do
+        case "$term" in ""|\#*) continue ;; esac
+        if git grep -qiF "$term" -- src api/paths api/openapi-internal.yaml \
+            api/openapi-internal.bundle.yaml api/openapi.yaml api/internal/v1 2>/dev/null; then
+            IBS_G1=1
+        fi
+    done < "$TERMS_FILE"
+    chk "IBS-G1" "src+api 有效面无退役凭据字面量" "$IBS_G1"
+    IBS_G2=0
+    while IFS= read -r term; do
+        case "$term" in ""|\#*) continue ;; esac
+        if grep -rqiF "$term" api/paths api/openapi-internal.yaml \
+            api/openapi-internal.bundle.yaml api/openapi.yaml 2>/dev/null; then
+            IBS_G2=1
+        fi
+    done < "$TERMS_FILE"
+    chk "IBS-G2" "OpenAPI 无退役 scheme 命名" "$IBS_G2"
 else
-    chk "IBS-G1" "src+api 有效面无旧凭据字面量" 0
-fi
-if grep -rq "ibIntHmac" api/paths api/openapi-internal.yaml api/openapi-internal.bundle.yaml api/openapi.yaml 2>/dev/null; then
-    chk "IBS-G2" "OpenAPI 无旧 scheme 命名" 1
-else
-    chk "IBS-G2" "OpenAPI 无旧 scheme 命名" 0
+    chk "IBS-G1" "src+api 有效面无退役凭据字面量（IMBOY_RETIRED_TERMS 缺失→FAIL）" 1
+    chk "IBS-G2" "OpenAPI 无退役 scheme 命名（IMBOY_RETIRED_TERMS 缺失→FAIL）" 1
 fi
 
 
