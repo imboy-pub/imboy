@@ -148,6 +148,13 @@ def check_assertion(spec: str, status: int, body: Any,
             got_s = got
         else:
             got_s = "null" if got is None else json.dumps(got, ensure_ascii=False)
+        if want in ("true", "false", "null"):
+            if got is None:
+                parent, _, name = expr.rpartition(".")
+                obj = jsonpath(parent, body) if parent else body
+                if not isinstance(obj, dict) or name not in obj:
+                    return False, f"json:{expr} missing"
+            return got is json.loads(want), f"json:{expr} expected JSON {want}"
         if want == "__positive_id__":
             return type(got) is int and got > 0, f"json:{expr} expected positive integer"
         if expr.endswith(".code") and want != "__exists__":

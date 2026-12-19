@@ -62,6 +62,12 @@ class StrictAssertions(unittest.TestCase):
         self.assertEqual(runner.log_request.call_args.args[0]["req_body"],
                          dict(size=3, type="audio/aac", sha256=hashlib.sha256(data).hexdigest()))
 
+    def test_boolean_and_null_require_json_types(self):
+        for token, value in [("true", True), ("false", False), ("null", None)]:
+            for body, expected in [({"x": value}, True), ({"x": token}, False), ({}, False)]:
+                ok, _ = check_assertion("json:x=" + token, 200, body, {}, "")
+                self.assertEqual(ok, expected)
+
     def test_sources(self):
         ctx = Context()
         ctx.apply_param_sources("x=$resp.id; y=$resp.id|z=$status", {"id": 7}, {}, 201)
