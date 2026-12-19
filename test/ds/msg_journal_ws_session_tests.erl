@@ -361,3 +361,32 @@ cold_node_reconnect_degrades_to_restricted_session_from_ra_fences_test() ->
         lists:foreach(fun meck:unload/1, Modules),
         restore_tenant(PreviousTenant)
     end.
+
+group_send_renews_stale_policy_snapshot_once_test() ->
+    PreviousTenant = application:get_env(imboy, journal_lease_tenant),
+    application:set_env(imboy, journal_lease_tenant, {dedicated, <<"tenant-test">>}),
+    Stored = {#{proof => #{stored => true}}, <<0:256>>},
+    Renewed = {#{proof => #{renewed => true}}, <<1:256>>},
+    State = #{journal_session_lease => Stored},
+    meck:new(msg_journal_auth_lease, [non_strict]),
+    try
+        meck:expect(msg_journal_auth_lease, issue_heartbeat, 3, {ok, Renewed}),
+        lists:foreach(
+            fun({Attempt, Expected}) ->
+                meck:expect(msg_journal_auth_lease, verify, fun
+                    (Lease, _, ordinary_group_text) when Lease =:= Stored ->
+                        {error, plaintext_policy_unavailable};
+                    (Lease, #{journal_session_lease := Lease}, ordinary_group_text) when
+                        Lease =:= Renewed
+                    ->
+                        Expected
+                end),
+                ?assertEqual(Expected, msg_journal_ws_session:group_text_proof(State)),
+                ?assertEqual(Attempt, meck:num_calls(msg_journal_auth_lease, issue_heartbeat, '_'))
+            end,
+            [{1, {ok, renewed_proof}}, {2, {error, plaintext_policy_unavailable}}]
+        )
+    after
+        meck:unload(msg_journal_auth_lease),
+        restore_tenant(PreviousTenant)
+    end.
