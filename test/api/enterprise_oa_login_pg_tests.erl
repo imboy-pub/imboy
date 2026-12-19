@@ -4,17 +4,17 @@
 
 oa_login_pg_test_() ->
     {timeout, 600, fun() ->
-        S = intbe02_http_support:setup_all(),
+        S = intbe02_sso_support:setup_all(),
         try
             run(S)
         after
-            intbe02_http_support:teardown_all(S),
+            intbe02_sso_support:teardown_all(S),
             inttest_marker_db:release(S)
         end
     end}.
 
 run(S) ->
-    migration_roundtrip(),
+    migration_roundtrip(S),
     %% Match production startup: the marker database has no runtime account sequence.
     ok = account_ds:init(),
     [#{<<"exists">> := true}] = rows(
@@ -42,20 +42,14 @@ run(S) ->
     end.
 
 run_checks(S) ->
-    C = maps:get(conn, S),
-    App = maps:get(app_sso, S),
-    [#{<<"id">> := Cred}] = rows(
-        C,
-        <<
-            "SELECT id FROM enterprise_application_credential "
-            "WHERE application_id=$1 AND status='active'"
-        >>,
-        [App]
-    ),
-    Ctx = #{application_id => App, credential_id => Cred},
-    exec(C, <<"UPDATE enterprise_application_credential SET organization_id=NULL WHERE id=$1">>, [
-        Cred
-    ]),
+    Sso = maps:get(sso, S),
+    Ctx = #{
+        authentication => hmac,
+        source_kind => integration_system,
+        source_id => maps:get(system_id, Sso),
+        credential_id => maps:get(key_id, Sso),
+        organization_id => intbe02_http_support:fixture(org_a, S)
+    },
     source_mixup(S, Ctx),
     pending_authority_expiry(S, Ctx),
     deadlines(S, Ctx),
@@ -68,10 +62,14 @@ run_checks(S) ->
     migration_preserves_data(S),
     ok.
 
-migration_roundtrip() ->
+migration_roundtrip(S) ->
+    C = maps:get(conn, S),
     {ok, Down} = file:read_file("priv/migrations/00000181_enterprise_oa_login.down.sql"),
     {ok, Up} = file:read_file("priv/migrations/00000181_enterprise_oa_login.up.sql"),
-    ok = elib_pg:with_tx(fun(C) ->
+    %% 181 down/up 重建票据表会丢失后续迁移（391 系统源列）的列；回滚事务
+    %% 保持库结构与测试后段（系统票据签发/exchange）所需 schema 一致。
+    exec(C, <<"BEGIN">>, []),
+    try
         exec(
             C,
             <<"ALTER TABLE enterprise_application ADD COLUMN allowed_scopes jsonb NOT NULL DEFAULT '[]'">>,
@@ -81,7 +79,9 @@ migration_roundtrip() ->
         [?assertEqual(ok, element(1, Result)) || Result <- epgsql:squery(C, Up)],
         exec(C, <<"ALTER TABLE enterprise_application DROP COLUMN allowed_scopes">>, []),
         ok
-    end).
+    after
+        exec(C, <<"ROLLBACK">>, [])
+    end.
 
 migration_preserves_data(S) ->
     C = maps:get(conn, S),
@@ -132,7 +132,7 @@ pending_authority_expiry(S, Ctx) ->
     exec(
         C,
         <<
-            "UPDATE enterprise_application_credential "
+            "UPDATE enterprise_integration_access_key "
             "SET expires_at=clock_timestamp()+interval '1 second' WHERE id=$1"
         >>,
         [Cred]
@@ -164,19 +164,19 @@ pending_authority_expiry(S, Ctx) ->
     after
         exec(C, <<"DROP TRIGGER oa_pending_delay ON enterprise_audit_event">>, []),
         exec(C, <<"DROP FUNCTION oa_pending_delay()">>, []),
-        exec(C, <<"UPDATE enterprise_application_credential SET expires_at=NULL WHERE id=$1">>, [
+        exec(C, <<"UPDATE enterprise_integration_access_key SET expires_at=NULL WHERE id=$1">>, [
             Cred
         ])
     end.
 
 login_existing(S, Ctx) ->
-    Ext = intbe02_http_support:fixture(ext_alice, S),
+    Ext = maps:get(ext_sub, maps:get(sso, S)),
     P = ticket(Ctx, Ext, <<"login">>, <<"oa-device-login">>),
     ?assertMatch(
         {error, _}, enterprise_oa_login_logic:exchange(P#{<<"code_verifier">> => verifier_bad()})
     ),
     {ok, Session} = enterprise_oa_login_logic:exchange(P),
-    Uid = intbe02_http_support:fixture(alice, S),
+    Uid = intbe02_http_support:fixture(h_a1, S),
     ?assertEqual(Uid, maps:get(<<"user_id">>, Session)),
     ?assertMatch(
         {ok, Uid, _, <<"tk">>, <<"oa-device-login">>, _},
@@ -206,14 +206,15 @@ login_existing(S, Ctx) ->
                     "SELECT id FROM enterprise_audit_event WHERE resource_id=$1 "
                     "AND action='oa.login_completed'"
                 >>,
-                [maps:get(application_id, Ctx)]
+                [maps:get(source_id, Ctx)]
             )
         )
     ).
 
 explicit_link(S, Ctx) ->
     C = maps:get(conn, S),
-    Uid = intbe02_http_support:fixture(h_a1, S),
+    %% h_a1 已被 sso_seed 播种的系统源映射占用（ext_sub↔h_a1）——用未占用 human。
+    Uid = intbe02_http_support:fixture(fr_a, S),
     {ok, _} = elib_pg:with_tx(fun(Tx) ->
         enterprise_oa_login_repo:device_tx(Tx, Uid, <<"oa-link-device">>, #{})
     end),
@@ -248,9 +249,9 @@ explicit_link(S, Ctx) ->
         C,
         <<
             "SELECT user_id FROM enterprise_source_person "
-            "WHERE application_id=$1 AND external_user_id='new-link'"
+            "WHERE integration_system_id=$1 AND external_user_id='new-link'"
         >>,
-        [maps:get(application_id, Ctx)]
+        [maps:get(source_id, Ctx)]
     ),
     Conflict = ticket(Ctx, <<"new-link">>, <<"link">>, <<"oa-device-login">>),
     {ok, Pending2} = enterprise_oa_login_logic:exchange(Conflict),
@@ -301,9 +302,9 @@ explicit_register(S, Ctx) ->
                 C,
                 <<
                     "SELECT user_id FROM enterprise_source_person "
-                    "WHERE application_id=$1 AND external_user_id='new-register'"
+                    "WHERE integration_system_id=$1 AND external_user_id='new-register'"
                 >>,
-                [maps:get(application_id, Ctx)]
+                [maps:get(source_id, Ctx)]
             )
         )
     after
@@ -331,16 +332,18 @@ issuer_revocation(S, Ctx) ->
         Ctx, intbe02_http_support:fixture(ext_alice, S), <<"login">>, <<"oa-revoked-device">>
     ),
     C = maps:get(conn, S),
-    App = maps:get(application_id, Ctx),
+    SysId = maps:get(source_id, Ctx),
     exec(
         C,
         <<
-            "UPDATE enterprise_application SET status='disabled' WHERE id=$1"
+            "UPDATE enterprise_integration_system SET status='disabled' WHERE id=$1"
         >>,
-        [App]
+        [SysId]
     ),
     ?assertMatch({error, _}, enterprise_oa_login_logic:exchange(P)),
-    exec(C, <<"UPDATE enterprise_application SET status='active' WHERE id=$1">>, [App]),
+    exec(C, <<"UPDATE enterprise_integration_system SET status='active' WHERE id=$1">>, [
+        SysId
+    ]),
     Expired = ticket(
         Ctx, intbe02_http_support:fixture(ext_alice, S), <<"login">>, <<"oa-expired-device">>
     ),
@@ -353,8 +356,8 @@ issuer_revocation(S, Ctx) ->
         [crypto:hash(sha256, maps:get(<<"ticket">>, Expired))]
     ),
     ?assertMatch({error, _}, enterprise_oa_login_logic:exchange(Expired)),
-    exec(C, <<"UPDATE enterprise_application SET status='disabled' WHERE id=$1">>, [
-        maps:get(application_id, Ctx)
+    exec(C, <<"UPDATE enterprise_integration_system SET status='disabled' WHERE id=$1">>, [
+        maps:get(source_id, Ctx)
     ]),
     ?assertMatch({error, _}, enterprise_oa_login_logic:exchange(P)),
     ?assertEqual(
@@ -363,15 +366,11 @@ issuer_revocation(S, Ctx) ->
 
 ticket(Ctx, Ext, Intent, Did) ->
     {ok, #{<<"ticket">> := Ticket}} = enterprise_oa_login_logic:issue(Ctx, params(Ext, Intent)),
-    {ok, [#{<<"application_key">> := Key}]} = elib_pg:query(
-        <<"SELECT application_key FROM enterprise_application WHERE id=$1">>,
-        [maps:get(application_id, Ctx)]
-    ),
+    %% 系统源票据不带 application_key（verified_ticket 重校默认 undefined）。
     #{
         <<"ticket">> => Ticket,
         <<"code_verifier">> => verifier(),
-        <<"did">> => Did,
-        <<"application_key">> => Key
+        <<"did">> => Did
     }.
 params(Ext, Intent) ->
     #{
@@ -396,9 +395,10 @@ user_count(C) ->
 
 seed_pending(S, Ctx) ->
     C = maps:get(conn, S),
-    App = maps:get(application_id, Ctx),
+    SysId = maps:get(source_id, Ctx),
+    Source = {<<"integration_system">>, SysId},
     {ok, _} = enterprise_source_person_repo:sync_tx(
-        C, App, <<"new-link">>, <<"Synthetic">>, <<"active">>, 1
+        C, Source, <<"new-link">>, <<"Synthetic">>, <<"active">>, 1
     ),
     lists:foreach(
         fun(Org) ->
@@ -406,14 +406,14 @@ seed_pending(S, Ctx) ->
                 C,
                 <<
                     "INSERT INTO enterprise_directory_organization_source "
-                    "(application_id,external_organization_id,organization_id,enabled,authorization_expires_at) "
+                    "(integration_system_id,external_organization_id,organization_id,enabled,authorization_expires_at) "
                     "VALUES($1,$2,$3,true,'2099-01-01')"
                 >>,
-                [App, integer_to_binary(Org), Org]
+                [SysId, integer_to_binary(Org), Org]
             ),
             ok = enterprise_directory_source_repo:save_membership_tx(
                 C,
-                App,
+                Source,
                 Org,
                 <<"new-link">>,
                 false,
@@ -430,7 +430,7 @@ seed_pending(S, Ctx) ->
 
 projected_after_authorization(S, Ctx) ->
     C = maps:get(conn, S),
-    App = maps:get(application_id, Ctx),
+    SysId = maps:get(source_id, Ctx),
     Before = user_count(C),
     {ok, Session} = enterprise_oa_login_logic:exchange(
         ticket(Ctx, <<"new-link">>, <<"login">>, <<"oa-link-device">>)
@@ -441,12 +441,12 @@ projected_after_authorization(S, Ctx) ->
         C,
         <<
             "SELECT organization_id,projected_user_id FROM enterprise_directory_membership_source "
-            "WHERE application_id=$1 AND external_user_id='new-link' ORDER BY organization_id"
+            "WHERE integration_system_id=$1 AND external_user_id='new-link' ORDER BY organization_id"
         >>,
-        [App]
+        [SysId]
     ),
-    ?assertEqual(intbe02_http_support:fixture(h_a1, S), maps:get(<<"projected_user_id">>, A)),
-    ?assertEqual(intbe02_http_support:fixture(h_a1, S), maps:get(<<"projected_user_id">>, B)).
+    ?assertEqual(intbe02_http_support:fixture(fr_a, S), maps:get(<<"projected_user_id">>, A)),
+    ?assertEqual(intbe02_http_support:fixture(fr_a, S), maps:get(<<"projected_user_id">>, B)).
 
 concurrent_register(S, Ctx) ->
     C = maps:get(conn, S),
@@ -533,35 +533,23 @@ deadlines(S, Ctx) ->
         C, <<"SELECT stage FROM enterprise_oa_login_ticket WHERE digest=$1">>, [ED]
     ).
 
-source_mixup(S, CtxA) ->
+source_mixup(S, Ctx) ->
     C = maps:get(conn, S),
-    AppB = maps:get(app_ro, S),
-    [#{<<"id">> := CredB}] = rows(
-        C,
-        <<"SELECT id FROM enterprise_application_credential WHERE application_id=$1 AND status='active'">>,
-        [AppB]
-    ),
-    PA = ticket(CtxA, <<"same-source-person">>, <<"login">>, <<"mixup-device">>),
-    PB = ticket(
-        #{application_id => AppB, credential_id => CredB},
-        <<"same-source-person">>,
-        <<"login">>,
-        <<"mixup-device">>
-    ),
+    _ = C,
+    P = ticket(Ctx, <<"same-source-person">>, <<"login">>, <<"mixup-device">>),
+    %% 系统源票据不带 application_key：请求夹带异己 application_key → invalid_request
     ?assertEqual(
         {error, invalid_request},
-        enterprise_oa_login_logic:exchange(
-            PB#{<<"application_key">> => maps:get(<<"application_key">>, PA)}
-        )
+        enterprise_oa_login_logic:exchange(P#{<<"application_key">> => <<"foreign-source-key">>})
     ),
-    {ok, PendingB} = enterprise_oa_login_logic:exchange(PB),
-    ?assert(maps:is_key(<<"pending_token">>, PendingB)),
+    {ok, Pending} = enterprise_oa_login_logic:exchange(P),
+    ?assert(maps:is_key(<<"pending_token">>, Pending)),
     ?assertEqual(
         {error, invalid_request},
         enterprise_oa_login_logic:register(
-            (maps:merge(PB, PendingB))#{
+            (maps:merge(P, Pending))#{
                 <<"confirm_create">> => true,
-                <<"application_key">> => maps:get(<<"application_key">>, PA)
+                <<"application_key">> => <<"foreign-source-key">>
             }
         )
     ).
@@ -601,18 +589,4 @@ oa_login_three_gap_fixture() ->
                             enterprise_oa_login_three_gap_pg_checks:session_deadline(S, Ticket)
                         end}}
                 ]}
-            end}}.
-
-%% Explicit source removal is distinct from organization exit/account tombstones.
-source_retirement_test_() ->
-    isolated_pg_fixture:test(fun source_retirement_fixture/0).
-
-source_retirement_fixture() ->
-    {timeout, 900,
-        {setup, fun enterprise_oa_login_source_retirement_pg_checks:setup/0,
-            fun enterprise_oa_login_source_retirement_pg_checks:cleanup/1, fun(H) ->
-                Ticket = fun(Ctx, Ext, Did) -> ticket(Ctx, Ext, <<"login">>, Did) end,
-                {timeout, 900, fun() ->
-                    enterprise_oa_login_source_retirement_pg_checks:run(H, Ticket)
-                end}
             end}}.

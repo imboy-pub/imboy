@@ -366,7 +366,7 @@ journey_steps_1_4(State, J) ->
         ),
     ?assertEqual(200, maps:get(status, RPersons), {persons, RPersons}),
     ?assertEqual(4, length(maps:get(<<"items">>, json(RPersons))), {r, RPersons}),
-    %% ④ (A) 域隔离：ib_int_ 应用凭证已退役，parse 层即 invalid_credential(401)；
+    %% ④ (A) 域隔离：旧应用凭证已退役，parse 层即 invalid_credential(401)；
     %% 只有 ibs_ 系统凭证可开通（无兼容、无回退）。
     AppHeaders = maps:merge(
         intbe02_http_support:auth(maps:get(cred_a, State)),

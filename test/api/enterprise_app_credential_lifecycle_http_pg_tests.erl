@@ -11,7 +11,7 @@
 -define(SECRET, <<"intbe05_retired_domain_secret_0123456789">>).
 
 %% R10（IMBOY_Internal_API_ROOT）：原应用凭证生命周期 HTTP 套件（签发/轮换/
-%% 撤销后 ib_int_ 可调用 internal 面）已被 R01 冻结契约取代：
+%% 撤销后以旧应用凭证调用 internal 面）已被 R01 冻结契约取代：
 %%   * internal 面 ibs_-only；历史 active 应用凭证行一律 401 invalid_credential
 %%     （无兼容、无回退）；
 %%   * 管理端应用凭证签发/轮换/撤销入口已删除，路由表不再注册

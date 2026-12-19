@@ -13,7 +13,7 @@ hmac_only_admission_test_() ->
                     R = hd(enterprise_internal_routes:routes()),
                     M = maps:get(method, R),
                     P = maps:get(path, R),
-                    %% R04：ib_int_ 域退役，decide 注入用 ibs_ 认证产物 Ctx
+                    %% R04：旧域退役，decide 注入用 ibs_ 认证产物 Ctx
                     Auth = fun() ->
                         {ok, #{
                             authentication => hmac,

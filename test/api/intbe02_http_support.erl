@@ -1136,7 +1136,7 @@ release_created_pool(Parent, Sup) ->
 %%% HTTP（裸 TCP，定长 body，返回 #{status, headers, body, json}）
 %%%===================================================================
 
-%% FullCredential 是 issue_credential_tx 返回的完整凭证（ib_int_<id>.<secret>）。
+%% FullCredential 历史形态完整凭证（<id>.<secret>）：仅旧域拒绝腿使用。
 auth(<<"ib_int_", _/binary>> = FullCredential) ->
     #{signed_credential => FullCredential};
 auth(FullCredential) when is_binary(FullCredential) ->

@@ -54,7 +54,7 @@ t_rate_dual_dim() ->
         H = intbe02_http_support:signed_headers(
             <<"ibs_1.synthetic-secret">>, Method, Path, <<>>, #{}, sha256
         ),
-        %% R04：ib_int_ 域退役——App Ctx 在域门即 resource_not_found；
+        %% R04：旧应用凭证域退役——App Ctx 在域门即 resource_not_found；
         %% 限流键唯一维度 = integration_system（同 org 不再区分来源键）。
         AppCtx = #{
             authentication => hmac,
@@ -176,20 +176,17 @@ t_bucket_lifecycle() ->
     end.
 
 t_audit_source() ->
+    %% 退役应用凭证域：App 形态 Ctx 不再产出 application 源——audit_source
+    %% 恒为 integration_system（无 source_id 时落 null，不产 origin_application_id）。
     AppCtx = #{source_kind => application, application_id => 983555, correlation_id => <<"c1">>},
     App = enterprise_internal_auth:audit_source(AppCtx),
-    ?assertEqual(application, maps:get(source_kind, App)),
-    ?assertEqual(983555, maps:get(source_id, App)),
-    ?assertEqual(983555, maps:get(origin_application_id, App)),
-    ?assertEqual(<<"enterprise_application">>, maps:get(actor_role, App)),
+    ?assertEqual(integration_system, maps:get(source_kind, App)),
+    ?assertEqual(null, maps:get(source_id, App)),
+    ?assertEqual(<<"enterprise_integration_system">>, maps:get(actor_role, App)),
+    ?assertNot(maps:is_key(origin_application_id, App)),
     AppDetail = enterprise_internal_auth:audit_detail(AppCtx),
-    %% App 行：origin 逐字保留 + source 双键追加（jsonb 追加零迁移）
     ?assertEqual(
-        #{
-            <<"origin_application_id">> => 983555,
-            <<"source_kind">> => <<"application">>,
-            <<"source_id">> => 983555
-        },
+        #{<<"source_kind">> => <<"integration_system">>, <<"source_id">> => null},
         AppDetail
     ),
     SysCtx = #{source_kind => integration_system, source_id => 983777},

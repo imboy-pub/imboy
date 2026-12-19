@@ -72,9 +72,9 @@ setup() ->
     end),
     ok = exec(C, <<"BEGIN">>),
     try
-        AppId = seed_matrix(C),
+        ok = seed_matrix(C),
         ok = exec(C, <<"COMMIT">>),
-        State#{app_id => AppId}
+        State
     catch
         Class:Reason:Stack ->
             _ = exec_quiet(C, <<"ROLLBACK">>),
@@ -90,7 +90,6 @@ cleanup(State) ->
 
 cases(State) ->
     [
-        {"app_bind_resolve_revoke_regression", with_tx(State, fun a01_app_regression/1)},
         {"ibs_bind_resolve_revoke_faces", with_tx(State, fun a02_ibs_four_faces/1)},
         {"neg11_dual_source_coexist_and_isolation", with_tx(State, fun a03_neg11_isolation/1)},
         {"be06_deferred_group_ops_backfill", with_tx(State, fun a04_be06_backfill/1)},
@@ -132,56 +131,6 @@ neg_sp(C, Fun) ->
     R.
 
 conn(State) -> maps:get(conn, State).
-
-%%%===================================================================
-%%% ① App 回归（行为逐字）
-%%%===================================================================
-
-a01_app_regression(State) ->
-    C = conn(State),
-    Ctx = app_ctx(State),
-    AppId = maps:get(app_id, State),
-    {ok, Bound} = enterprise_identity_logic:bind_mapping_tx(C, Ctx, ?EXT_A1, ?H_A1),
-    ?assertEqual(<<"active">>, maps:get(<<"status">>, Bound)),
-    %% 幂等恢复同 user
-    {ok, _} = enterprise_identity_logic:bind_mapping_tx(C, Ctx, ?EXT_A1, ?H_A1),
-    %% usage 计量保留（identity.bound ×2）
-    {ok, _, [{Usage}]} =
-        epgsql:equery(
-            C,
-            "SELECT COALESCE(SUM(counter),0)::int FROM enterprise_application_usage"
-            " WHERE application_id=$1 AND metric='identity.bound'",
-            [AppId]
-        ),
-    ?assertEqual(2, Usage),
-    %% resolve 命中
-    {ok, Pairs1} = enterprise_identity_logic:resolve_mappings_tx(C, Ctx, [?EXT_A1]),
-    ?assertEqual(?H_A1, maps:get(<<"user_id">>, hd(Pairs1))),
-    %% 换绑其他 user → resource_conflict（23505 腿 SAVEPOINT 隔离）
-    {error, {<<"resource_conflict">>, identity_already_mapped}} =
-        neg_sp(
-            C,
-            fun() ->
-                enterprise_identity_logic:bind_mapping_tx(C, Ctx, ?EXT_A1, ?H_A2)
-            end
-        ),
-    %% user 已绑他 ext → invalid_request（23505 腿同上）
-    {error, {<<"invalid_request">>, user_already_mapped}} =
-        neg_sp(
-            C,
-            fun() ->
-                enterprise_identity_logic:bind_mapping_tx(C, Ctx, ?EXT_A2, ?H_A1)
-            end
-        ),
-    %% revoke：usage revoked + resolve 缺席
-    {ok, Revoked} = enterprise_identity_logic:revoke_mapping_tx(C, Ctx, ?EXT_A1),
-    ?assertEqual(true, maps:get(<<"revoked">>, Revoked)),
-    {ok, []} = enterprise_identity_logic:resolve_mappings_tx(C, Ctx, [?EXT_A1]),
-    %% 二次撤销：repo not_active → mapping_not_active（行存在但已软删；
-    %% 不存在的新 ext 才是 mapping_not_found——两 detail 原子区分存在性）
-    {error, {<<"resource_not_found">>, mapping_not_active}} =
-        enterprise_identity_logic:revoke_mapping_tx(C, Ctx, ?EXT_A1),
-    ok.
 
 %%%===================================================================
 %%% ② FP-05-4 ibs_ 四面
@@ -226,14 +175,12 @@ a02_ibs_four_faces(State) ->
 
 a03_neg11_isolation(State) ->
     C = conn(State),
-    %% 同 ext=A1 双来源并存：App 域 + SYS_A 域（不同 user 亦可，NEG-11 只断言
+    %% 同 ext=A1 双系统并存：SYS_A 域 + SYS_B 域（不同 user 亦可，NEG-11 只断言
     %% 两行独立不合并）
     {ok, _} =
-        enterprise_identity_logic:bind_mapping_tx(
-            C, app_ctx(State), ?EXT_A1, ?H_A1
-        ),
+        enterprise_identity_logic:bind_mapping_tx(C, sys_ctx(?SYS_A), ?EXT_A1, ?H_A1),
     {ok, _} =
-        enterprise_identity_logic:bind_mapping_tx(C, sys_ctx(?SYS_A), ?EXT_A1, ?H_A2),
+        enterprise_identity_logic:bind_mapping_tx(C, sys_ctx(?SYS_B), ?EXT_A1, ?H_A2),
     {ok, _, [{2}]} =
         epgsql:equery(
             C,
@@ -241,17 +188,15 @@ a03_neg11_isolation(State) ->
             " WHERE external_user_id=$1 AND status='active'",
             [?EXT_A1]
         ),
-    %% 跨来源 resolve 隔离：App 只见自己的 user_id，ibs_ 只见自己的
-    {ok, AppPairs} = enterprise_identity_logic:resolve_mappings_tx(
-        C, app_ctx(State), [?EXT_A1]
-    ),
-    ?assertEqual(?H_A1, maps:get(<<"user_id">>, hd(AppPairs))),
-    {ok, SysPairs} = enterprise_identity_logic:resolve_mappings_tx(
+    %% 跨来源 resolve 隔离：各只见自己的 user_id
+    {ok, APairs} = enterprise_identity_logic:resolve_mappings_tx(
         C, sys_ctx(?SYS_A), [?EXT_A1]
     ),
-    ?assertEqual(?H_A2, maps:get(<<"user_id">>, hd(SysPairs))),
-    %% 双来源 B 域 resolve 同 ext=缺席（来源内自治，B 无该映射）
-    {ok, []} = enterprise_identity_logic:resolve_mappings_tx(C, sys_ctx(?SYS_B), [?EXT_A1]),
+    ?assertEqual(?H_A1, maps:get(<<"user_id">>, hd(APairs))),
+    {ok, BPairs} = enterprise_identity_logic:resolve_mappings_tx(
+        C, sys_ctx(?SYS_B), [?EXT_A1]
+    ),
+    ?assertEqual(?H_A2, maps:get(<<"user_id">>, hd(BPairs))),
     %% NEG-12 结构佐证：映射层无任何按姓名/手机/邮箱合并写路径（bind 仅按
     %% external_user_id 键；此处机械断言 repo 导出面无 merge 形态）
     Exports = enterprise_external_identity_repo:module_info(exports),
@@ -376,17 +321,6 @@ b02_guard_readonly(State) ->
 %%% Ctx / Seed / Helpers
 %%%===================================================================
 
-app_ctx(State) ->
-    #{
-        authentication => hmac,
-        organization_id => ?ORG_A,
-        application_organization_id => ?ORG_A,
-        application_id => maps:get(app_id, State),
-        credential_id => 985112,
-        principal_user_id => null,
-        correlation_id => <<"be05-corr-app">>
-    }.
-
 sys_ctx(SystemId) ->
     #{
         authentication => hmac,
@@ -410,26 +344,7 @@ seed_matrix(C) ->
     lists:foreach(fun(S) -> seed_system(C, S) end, [?SYS_A, ?SYS_B]),
     seed_binding(C, ?SYS_A),
     seed_binding(C, ?SYS_B),
-    %% App 夹具（eei.application_id 复合 FK 需要）
-    {ok, App} =
-        enterprise_internal_ops:create_application_tx(
-            C, ?ORG_A, <<"be05-oa-a">>, <<"BE05 source scoped oa">>
-        ),
-    AppId = maps:get(<<"id">>, App),
-    exec_params(
-        C,
-        <<
-            "INSERT INTO enterprise_application_credential (id, organization_id,"
-            " application_id, credential_prefix, secret_digest, signing_secret_enc)"
-            " VALUES (985112, $1, $2, 'ib_int_985112', $3, 'be05-synthetic')"
-        >>,
-        [
-            ?ORG_A,
-            AppId,
-            binary:encode_hex(crypto:hash(sha256, <<"be05-synthetic">>))
-        ]
-    ),
-    AppId.
+    ok.
 
 seed_user(C, Uid) ->
     exec_params(

@@ -1,6 +1,8 @@
 -module(enterprise_directory_sync_admission_tests).
 -include_lib("eunit/include/eunit.hrl").
 
+-define(SRC, {<<"integration_system">>, 1}).
+
 transaction_wrapper_rolls_back_on_audit_failure_test() ->
     enterprise_directory_sync_logic_tests:with_sync_mocks(fun() ->
         meck:new(elib_pg, [non_strict, no_link]),
@@ -23,7 +25,7 @@ transaction_wrapper_rolls_back_on_audit_failure_test() ->
                 {ok, #{}}
             end),
             meck:expect(enterprise_directory_source_repo, save_organization_tx, fun(
-                conn, 1, _, 10, _
+                conn, ?SRC, _, 10, _
             ) ->
                 put(directory_test_writes, [source | get(directory_test_writes)]),
                 ok
@@ -125,25 +127,20 @@ human_governance_is_separate_test() ->
 initial_owner_cannot_come_from_body_test() ->
     enterprise_directory_sync_logic_tests:with_sync_mocks(fun() ->
         enterprise_directory_sync_logic_tests:prepare_person(),
-        meck:expect(enterprise_directory_source_repo, organization_tx, fun(conn, 1, _) ->
+        %% ibs_ 域：binding 已解析的 org 与 directory source 行不一致（未绑定 org）
+        %% → fail-closed organization_boundary_violation，绝不自建组织。
+        meck:expect(enterprise_directory_source_repo, organization_tx, fun(conn, ?SRC, _) ->
             {ok, #{
                 <<"organization_id">> => null,
                 <<"confirmed_owner_user_id">> => 99,
                 <<"source_version">> => 0
             }}
         end),
-        meck:expect(
-            enterprise_directory_source_repo,
-            bootstrap_tx,
-            fun(conn, _, #{<<"confirmed_owner_user_id">> := 99}, _) ->
-                {error, confirmed_human_owner_required}
-            end
-        ),
         meck:expect(organization_repo, create_tx, fun(conn, 99, <<"Org">>, <<"active">>) ->
             {ok, #{<<"id">> => 10, <<"status">> => <<"active">>}}
         end),
         ?assertThrow(
-            {abort_tx, confirmed_human_owner_required},
+            {abort_tx, organization_boundary_violation},
             enterprise_directory_sync_logic:sync_tx(
                 conn,
                 enterprise_directory_sync_logic_tests:ctx(),
@@ -166,29 +163,52 @@ initial_owner_cannot_come_from_body_test() ->
 bootstrap_continues_sync_and_audits_same_transaction_test() ->
     enterprise_directory_sync_logic_tests:with_sync_mocks(fun() ->
         enterprise_directory_sync_logic_tests:prepare_person(),
+        %% ibs_ 域 bootstrap：Ctx.org-less（external_organization_id 与 body 同值）
+        %% → admit 走 integration_bootstrap_tx（同事务）→ 继续普通同步 + 审计。
+        Ctx = (enterprise_directory_sync_logic_tests:ctx())#{
+            organization_id => null,
+            external_organization_id => <<"org">>
+        },
         meck:expect(
-            enterprise_directory_source_repo,
-            organization_tx,
-            fun(conn, 1, _) -> {ok, #{<<"organization_id">> => null, <<"source_version">> => 0}} end
+            enterprise_integration_org_binding_repo,
+            lock_live_credential_tx,
+            fun(conn, _, _) -> {ok, #{}} end
         ),
+        meck:expect(enterprise_directory_source_repo, organization_tx, fun(conn, ?SRC, _) ->
+            case get(dir_org_once) of
+                undefined ->
+                    put(dir_org_once, true),
+                    {error, directory_source_not_configured};
+                _ ->
+                    {ok, #{
+                        <<"id">> => 10,
+                        <<"organization_id">> => 10,
+                        <<"source_version">> => 0
+                    }}
+            end
+        end),
         meck:expect(
             enterprise_directory_source_repo,
-            bootstrap_tx,
-            fun(conn, _, _, #{<<"name">> := <<"Org">>}) ->
+            integration_bootstrap_tx,
+            fun(conn, _, #{<<"name">> := <<"Org">>}, _) ->
                 {ok, #{<<"id">> => 10, <<"owner_id">> => 99, <<"status">> => <<"active">>}}
             end
         ),
-        ?assertMatch(
-            {ok, applied, _},
-            enterprise_directory_sync_logic:sync_tx(
-                conn,
-                enterprise_directory_sync_logic_tests:ctx(),
-                <<"key">>,
-                enterprise_directory_sync_logic_tests:body()
-            )
-        ),
-        ?assertEqual(2, meck:num_calls(enterprise_audit_event_repo, append_tx, '_')),
-        ?assertEqual(1, meck:num_calls(enterprise_internal_idempotency, complete_tx, '_'))
+        try
+            ?assertMatch(
+                {ok, applied, _},
+                enterprise_directory_sync_logic:sync_tx(
+                    conn,
+                    Ctx,
+                    <<"key">>,
+                    enterprise_directory_sync_logic_tests:body()
+                )
+            ),
+            ?assertEqual(2, meck:num_calls(enterprise_audit_event_repo, append_tx, '_')),
+            ?assertEqual(1, meck:num_calls(enterprise_internal_idempotency, complete_tx, '_'))
+        after
+            erase(dir_org_once)
+        end
     end).
 
 child_before_parent_input_is_ordered_test() ->
@@ -200,12 +220,12 @@ child_before_parent_input_is_ordered_test() ->
                 enterprise_directory_source_repo,
                 department_tx,
                 fun
-                    (conn, 1, 10, <<"dept">>) ->
+                    (conn, ?SRC, 10, <<"dept">>) ->
                         case get(directory_parent_created) of
                             true -> {ok, #{<<"department_id">> => 20}};
                             _ -> {error, not_found}
                         end;
-                    (conn, 1, 10, <<"child">>) ->
+                    (conn, ?SRC, 10, <<"child">>) ->
                         {error, not_found}
                 end
             ),
@@ -226,10 +246,10 @@ child_before_parent_input_is_ordered_test() ->
                 enterprise_directory_source_repo,
                 save_department_tx,
                 fun
-                    (conn, 1, 10, <<"dept">>, 20, _) ->
+                    (conn, ?SRC, 10, <<"dept">>, 20, _) ->
                         put(directory_parent_created, true),
                         ok;
-                    (conn, 1, 10, <<"child">>, 21, _) ->
+                    (conn, ?SRC, 10, <<"child">>, 21, _) ->
                         ok
                 end
             ),

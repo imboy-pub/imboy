@@ -5,7 +5,7 @@
 %%
 %% oracle 覆盖（手术图 §A + PLAN §10 负例 #1-#6 + PREP-09 fixture）：
 %%   ⓪ 空库全量 up 到 >= 00000299 且 dirty=false（绑定表随链落地）
-%%   ① parse 双前缀分派（纯）：ib_int_→application / ibs_→integration_system /
+%%   ① parse 前缀分派（纯）：仅 ibs_→integration_system（其余前缀拒绝）/
 %%      未知前缀与非法字符集 → invalid_credential；两域 canonical 隔离
 %%      （同 secret 同请求，不同前缀签名必然不同——prefix 是 canonical 第 3 行）
 %%   ② App 域回归钉（ADR-10）：App credential 认证 Ctx = 七历史键逐字不动
@@ -251,7 +251,7 @@ signed_headers(CredentialPrefix, Secret, Method, Path, Query, Body, Extra, Times
             ),
             Headers0#{<<"x-imboy-signature">> => <<"sha256=", Hex/binary>>};
         {error, _} ->
-            %% 已退役前缀（ib_int_ 等）不再进入签名解析；保留原头用于
+            %% 已退役前缀不再进入签名解析；保留原头用于
             %% “拒绝且零副作用”断言。
             Headers0
     end.
@@ -357,7 +357,7 @@ parse_dispatch_test() ->
                     <<"sha256=", (binary:copy(<<"0">>, 64))/binary>>
             }
         end,
-        %% ib_int_ 前缀已彻底退役：不再进入 parse（无兼容解析入口）。
+        %% 旧前缀已彻底退役：不再进入 parse（无兼容解析入口）。
         ?assertEqual(
             {error, invalid_credential},
             enterprise_internal_signature:parse(H(<<"ib_int_1001">>), Now)
@@ -393,7 +393,7 @@ parse_dispatch_test() ->
 %%% ② App 域回归钉（ADR-10：七历史键逐字 + 追加双键）
 %%%===================================================================
 
-%% R04（IMBOY_Internal_API_ROOT）：ib_int_ 无兼容、无回退——即使是
+%% R04（IMBOY_Internal_API_ROOT）：旧前缀无兼容、无回退——即使是
 %% 真实存在且 active 的应用凭证行也在认证分发处 fail-closed（invalid_credential
 %% + 0NONCE + 不触 last_used）。取代原 App 域 Ctx 回归钉（其键集已不存在）。
 t_app_ctx_regression(C) ->
@@ -504,7 +504,7 @@ t_unknown_prefix(C) ->
     ),
     Nonce = maps:get(<<"x-imboy-nonce">>, Headers),
     ?assertEqual(0, nonce_count_any(C, Nonce)),
-    %% App 域回归：ib_int_ 未知 id 同拒
+    %% App 域回归：旧前缀未知 id 同拒
     Headers2 = signed_headers(
         <<"ib_int_999999999">>,
         ?APP_SECRET,
@@ -822,7 +822,7 @@ route_domain_gate_test() ->
             <<"ibs_1.synthetic-secret">>, Method, Path, <<>>, #{}, sha256
         ),
         %% 路由域门仍在：服务端认证产物 Ctx.source_kind=application 打任何已注册
-        %% 路由 → resource_not_found（fail-closed 无 oracle）。真实 ib_int_ 请求
+        %% 路由 → resource_not_found（fail-closed 无 oracle）。真实历史前缀请求
         %% 已在 parse 阶段 invalid_credential，不能到达该门。
         AppCtx = #{
             authentication => hmac,
@@ -928,13 +928,16 @@ t_route_domain_flip_be15c1(C) ->
 %%%===================================================================
 
 t_serialize_lock(C) ->
+    SysCtx = #{organization_id => ?ORG_A, source_kind => integration_system, source_id => 984556},
+    ?assertEqual(ok, enterprise_internal_idempotency:serialize_tx(C, SysCtx, <<"be03-key">>)),
+    %% 退役 application 域 Ctx 不再被接受（source_dims 仅 integration_system）。
     AppCtx = #{
         organization_id => ?ORG_A,
         application_id => 984555,
         source_kind => application,
         source_id => 984555
     },
-    SysCtx = #{organization_id => ?ORG_A, source_kind => integration_system, source_id => 984556},
-    ?assertEqual(ok, enterprise_internal_idempotency:serialize_tx(C, AppCtx, <<"be03-key">>)),
-    ?assertEqual(ok, enterprise_internal_idempotency:serialize_tx(C, SysCtx, <<"be03-key">>)),
+    ?assertError(
+        function_clause, enterprise_internal_idempotency:serialize_tx(C, AppCtx, <<"be03-key">>)
+    ),
     ok.

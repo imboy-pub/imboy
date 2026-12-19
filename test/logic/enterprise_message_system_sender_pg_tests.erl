@@ -16,7 +16,7 @@
 %%%      NULL、wire origin 四键（system_display_name=注册值快照）、审计
 %%%      Detail 双键（integration_system_id/display_name）+actor_user_id null、
 %%%      usage bump 跳过、响应 integration_system_id 新键。
-%%%   ④ fail-closed：ib_int_ 凭证携 sender_mode=system →
+%%%   ④ fail-closed：旧前缀凭证携 sender_mode=system →
 %%%      system_source_required；禁用系统 → system_not_active；group/channel
 %%%      目标 → system_group_scope_denied（OPEN-2 白名单空=拒缺省）零写行。
 %%%   ⑤ GI-15 CAS：display_name 修改 version+1 + 审计
@@ -374,7 +374,7 @@ a02_neg17_and_sender_user_id(State) ->
 
 a03_source_required_and_not_active(State) ->
     C = conn(State),
-    %% App 凭证（ib_int_ 域）误用 system 态 → system_source_required
+    %% 旧应用凭证误用 system 态 → system_source_required
     AppCtx = app_ctx(State),
     {error, {<<"invalid_request">>, system_source_required}} =
         enterprise_message_logic:direct_tx(C, AppCtx, #{

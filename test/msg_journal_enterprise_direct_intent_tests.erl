@@ -4,8 +4,7 @@
 direct_intent_is_tied_to_signed_request_scope_and_policy_test() ->
     Ctx = #{
         authentication => hmac,
-        source_kind => application,
-        application_id => 7,
+        source_kind => integration_system,
         source_id => 7,
         credential_id => 8,
         organization_id => 9
@@ -21,18 +20,16 @@ direct_intent_is_tied_to_signed_request_scope_and_policy_test() ->
         headers => #{<<"idempotency-key">> => <<"a">>, <<"x-imboy-organization">> => <<"org">>}
     },
     {ok, Fingerprint} = enterprise_internal_request:signed_message_fingerprint(Request),
-    Binding = #{credential_domain => application, credential_id => 8, organization_id => 9},
+    Binding = #{credential_domain => integration_system, credential_id => 8, organization_id => 9},
     Grant = #{
         source_id => 7,
-        principal_user_id => 100,
-        application_organization_id => null,
+        principal_user_id => null,
         expires_at_ms => erlang:system_time(millisecond) + 60000
     },
     Witness = #{message_fingerprint => Fingerprint, binding => Binding, grant => Grant},
     Mods = [
         enterprise_message_logic,
         enterprise_internal_boundary,
-        enterprise_application_repo,
         msg_journal_enterprise_account_revision,
         msg_journal_enterprise_identity_revision,
         msg_journal_organization_member_revision,
@@ -45,16 +42,9 @@ direct_intent_is_tied_to_signed_request_scope_and_policy_test() ->
             enforce,
             fun(conn, TestedCtx, <<"INT-09">>, undefined) when TestedCtx =:= Ctx -> ok end
         ),
-        meck:expect(
-            enterprise_application_repo,
-            find_by_id_tx,
-            fun(conn, 7) ->
-                {ok, #{<<"organization_id">> => null, <<"principal_user_id">> => 100}}
-            end
-        ),
         meck:expect(enterprise_message_logic, prepare_direct_tx, fun(
             conn,
-            #{principal_user_id := 100},
+            #{source_kind := integration_system, source_id := 7},
             #{
                 recipient_user_id := <<"to">>,
                 content := <<"body">>,
@@ -62,18 +52,16 @@ direct_intent_is_tied_to_signed_request_scope_and_policy_test() ->
             }
         ) ->
             {ok, #{
-                sender_kind => <<"application">>,
+                sender_kind => <<"system">>,
                 sender_uid => 100,
                 recipient_uid => 101,
                 msg_type => <<"text">>,
                 payload => #{}
             }}
         end),
-        meck:expect(
-            enterprise_message_logic,
-            direct_resource_scope,
-            fun(_) -> {ok, {<<"application">>, undefined, <<"to">>, inline}} end
-        ),
+        meck:expect(enterprise_message_logic, direct_resource_scope, fun(_) ->
+            {ok, {<<"system">>, undefined, <<"to">>, inline}}
+        end),
         ?assertMatch(
             {ok, #{
                 message_fingerprint := Fingerprint, receipt := #{key := _}, recipient_uid := 101
@@ -120,7 +108,7 @@ direct_intent_is_tied_to_signed_request_scope_and_policy_test() ->
         meck:expect(
             msg_journal_enterprise_identity_revision,
             verified_tx,
-            fun(conn, 9, application, 7) -> {ok, {<<"mapping">>, 3, <<"mapping">>}} end
+            fun(conn, 9, integration_system, 7) -> {ok, {<<"mapping">>, 3, <<"mapping">>}} end
         ),
         meck:expect(
             msg_journal_organization_member_revision,
@@ -130,7 +118,7 @@ direct_intent_is_tied_to_signed_request_scope_and_policy_test() ->
         meck:expect(
             enterprise_external_identity_repo,
             active_human_snapshot_tx,
-            fun(conn, 9, application, 7, <<"to">>) -> {ok, 101} end
+            fun(conn, 9, integration_system, 7, <<"to">>) -> {ok, 101} end
         ),
         ?assertMatch(
             {ok, #{
@@ -146,7 +134,7 @@ direct_intent_is_tied_to_signed_request_scope_and_policy_test() ->
         meck:expect(
             enterprise_external_identity_repo,
             active_human_snapshot_tx,
-            fun(conn, 9, application, 7, <<"to">>) -> {ok, 102} end
+            fun(conn, 9, integration_system, 7, <<"to">>) -> {ok, 102} end
         ),
         ?assertEqual(
             {error, identity_not_mapped},
@@ -277,22 +265,24 @@ enterprise_intent_wal_event_preserves_payload_and_origin_test() ->
     ).
 
 resource_grant_rebuilds_fresh_inline_payload_and_rejects_scope_change_test() ->
-    Binding = #{credential_domain => application, organization_id => 9, credential_id => 8},
+    Binding = #{credential_domain => integration_system, organization_id => 9, credential_id => 8},
     Expiry = erlang:system_time(millisecond) + 60000,
+    Scope = {<<"human">>, <<"employee">>, <<"to">>, inline},
     Resource = #{
         credential_binding => Binding,
-        resource_scope => {<<"application">>, undefined, <<"to">>, inline},
-        sender_kind => <<"application">>,
+        resource_scope => Scope,
+        sender_kind => <<"human">>,
         sender_uid => 100,
         recipient_uid => 101,
-        source_kind => application,
+        source_kind => integration_system,
         source_id => 7,
         organization_id => 9,
         origin_extra => undefined,
         expires_at_ms => Expiry
     },
     Input = #{
-        <<"sender_mode">> => <<"application">>,
+        <<"sender_mode">> => <<"human">>,
+        <<"sender_user_id">> => <<"employee">>,
         <<"recipient_user_id">> => <<"to">>,
         <<"msg_type">> => <<"text">>,
         <<"content">> => <<"new message">>
@@ -331,10 +321,10 @@ resource_grant_rebuilds_fresh_inline_payload_and_rejects_scope_change_test() ->
     ).
 
 replicated_resource_grant_roundtrip_and_tamper_test() ->
-    Binding = #{credential_domain => application, organization_id => 9, credential_id => 8},
+    Binding = #{credential_domain => integration_system, organization_id => 9, credential_id => 8},
     Expiry = erlang:system_time(millisecond) + 60000,
     Rules = [
-        {<<"enterprise-external-identities:9:application:7">>, 3,
+        {<<"enterprise-external-identities:9:integration_system:7">>, 3,
             <<"external-identity-bindings-v1">>},
         {<<"enterprise-account:101">>, 4, <<"active:0">>},
         {<<"organization-member:9:101">>, 5, <<"member">>}
@@ -354,7 +344,7 @@ replicated_resource_grant_roundtrip_and_tamper_test() ->
     },
     Resource = #{
         credential_binding => Binding,
-        resource_scope => {<<"application">>, undefined, <<"to">>, inline},
+        resource_scope => {<<"human">>, <<"employee">>, <<"to">>, inline},
         sender_uid => 100,
         recipient_uid => 101,
         source_id => 7,
@@ -369,7 +359,8 @@ replicated_resource_grant_roundtrip_and_tamper_test() ->
             path => <<"/api/internal/v1/messages/direct">>,
             query => <<>>,
             body => jsone:encode(#{
-                <<"sender_mode">> => <<"application">>,
+                <<"sender_mode">> => <<"human">>,
+                <<"sender_user_id">> => <<"employee">>,
                 <<"recipient_user_id">> => <<"to">>,
                 <<"msg_type">> => <<"text">>,
                 <<"content">> => Content
@@ -383,7 +374,9 @@ replicated_resource_grant_roundtrip_and_tamper_test() ->
             binding => Binding,
             message_fingerprint => Fingerprint,
             grant => #{source_id => 7, expires_at_ms => Expiry},
-            authority_revisions => [{<<"enterprise-credential-authority:application:8">>, 1, <<1>>}]
+            authority_revisions => [
+                {<<"enterprise-credential-authority:integration_system:8">>, 1, <<1>>}
+            ]
         }
     end,
     Env = application:get_env(imboy, journal_lease_tenant),
@@ -1631,9 +1624,8 @@ enterprise_group_intent_requires_exact_signed_workspace_scope_test_() ->
 enterprise_group_intent_requires_exact_signed_workspace_scope() ->
     Ctx = #{
         organization_id => 9,
-        source_kind => application,
+        source_kind => integration_system,
         source_id => 7,
-        application_id => 7,
         credential_id => 8,
         authentication => hmac
     },
@@ -1651,7 +1643,9 @@ enterprise_group_intent_requires_exact_signed_workspace_scope() ->
     },
     {ok, Fingerprint} = enterprise_internal_request:signed_message_fingerprint(Request),
     Witness = #{
-        binding => #{credential_domain => application, organization_id => 9, credential_id => 8},
+        binding => #{
+            credential_domain => integration_system, organization_id => 9, credential_id => 8
+        },
         message_fingerprint => Fingerprint,
         grant => #{
             source_id => 7,

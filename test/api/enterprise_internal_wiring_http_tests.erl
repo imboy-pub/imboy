@@ -153,7 +153,7 @@ assert_unauthenticated_chain(Port) ->
     ?assertNotMatch(<<"HTTP/1.1 902", _/binary>>, NoAuth),
     assert_error_envelope(NoAuth, <<"invalid_credential">>),
 
-    %% 形态畸形（非 ib_int_ 前缀 / 无 .secret / 空 secret）→ 同一 stable 码。
+    %% 形态畸形（非 ibs_ 前缀 / 无 .secret / 空 secret）→ 同一 stable 码。
     %% 这些都在 parse_bearer 阶段拒绝，**不触碰 PG 池**，故可在无 app 的 eunit
     %% VM 内断言。形状合法但 locator 不存在的凭证必须过 DB，归 EPGZ-09 真节点
     %% E2E（本套件刻意不起 pool，不得用 mock 伪造该分支）。

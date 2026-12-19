@@ -16,7 +16,7 @@
 %%%   * R06（IMBOY_Internal_API_ROOT，契约 §5 显式授权依赖删除）：读权 =
 %%%     org 绑定定位（跨 org 404 掩蔽保持）；INT-26 ibs_ 行集=org 域全量
 %%%     active workspace-scope 群（与 INT-28 projects 同判）；
-%%%   * App（ib_int_）凭证在 internal 面 = 认证拒绝（R04 语义，必要拒绝
+%%%   * 旧应用（App）凭证在 internal 面 = 认证拒绝（R04 语义，必要拒绝
 %%%     测试；contract §5 允许保留）。
 %%%
 %%% 载体：复用 intbe02_sso_support 基座（disposable marker PG
@@ -316,7 +316,7 @@ page_all_members(_State, _Path, _Qs, _Acc, _N) ->
 t_app_credential_rejected(State) ->
     {Gid, _Ws} = sys_create_group(State, s1(), <<"t06-app-quo">>, [s1_ext()]),
     GidBin = integer_to_binary(Gid),
-    %% ib_int_ 凭证无兼容、无回退：internal 面唯一凭证域 = ibs_
+    %% 旧前缀凭证无兼容、无回退：internal 面唯一凭证域 = ibs_
     lists:foreach(
         fun({Path, Qs}) ->
             RA = app_req(State, <<"GET">>, Path, Qs),

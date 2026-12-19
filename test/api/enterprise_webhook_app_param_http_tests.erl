@@ -1,7 +1,7 @@
 %%% @doc R09：INT-12 PUT /webhook + INT-13 POST /webhook/deliveries/{id}/replay
 %%% 参数级真实 HTTP 集成测试（统一 system 语义腿）。
 %%%
-%%% 历史：本套件原为 P04h「INT-12/13 App 域」参数矩阵；R04 删 ib_int_ 域、
+%%% 历史：本套件原为 P04h「INT-12/13 App 域」参数矩阵；R04 删旧应用凭证域、
 %%% R09 清理重复 webhook 配置语义后，/webhook 旧路径族与 /integration/webhook
 %%% 新路径族共用 enterprise_webhook_system_handler 单一实现——配置落
 %%% enterprise_webhook_config（(org, system) 唯一活行）、首建/rotate 响应

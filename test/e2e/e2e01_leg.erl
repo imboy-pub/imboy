@@ -3,7 +3,7 @@
 %% 预置：栈已起（start_stack.sh，HTTP 9800；沙箱 imboy_v1 迁移全链 up）。
 %% 本模块独立 erl 进程直连沙箱 DB 种子（fixtures 99072 段），经
 %% e2e_http_driver 以 ibs_ HMAC 真签打 INT-04（BE15-c1 已翻转
-%% application_and_integration）：
+%% integration_system 单域）：
 %%   正：ibs_ 凭据 + X-Imboy-Organization（绑定外部 org）+ 幂等键 →
 %%       200 envelope payload.group_id + 群行 + org_binding oracle（E1-1 新锚：
 %%       WHERE system_id=? AND external_organization_id=?）

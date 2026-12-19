@@ -17,7 +17,7 @@
 |---|---|---|---|---|---|
 | CD-004 | OPEN(重大) | GI-31 | OpenAPI body 为结构化对象 `{iss,ext_org,ext_sub,iat,exp,nonce,aud,signature,code_challenge}`，handler 实际读平面字段 `assertion/assertion_signature/code_challenge/code_challenge_method`（9 行文本断言）——字段名整体错位 | `enterprise_sso_issue_handler.erl:26-29` vs `openapi-internal.bundle.yaml:21343+` | 测试按 handler 真值断言；OpenAPI 修订呈属主拍板 |
 | CD-005 | OPEN | GI-31 | OpenAPI `code_challenge` 43..128 vs handler 硬限恰 43 字节 | params-a.md §GI-31 | 同上 |
-| CD-006 | OPEN | GI-31 | OpenAPI `X-Imboy-Organization` required=true，但冻结表 GI-31 双域（ib_int_ 腿该头可选） | routes 表 domain=application_and_integration | 测试按双域语义 |
+| CD-006 | OBSOLETE（R04 旧域退役后失效） | GI-31 | OpenAPI `X-Imboy-Organization` required=true；GI-31 现为 integration_system 单域，旧 App 腿已删除 | routes 表 domain=integration_system | 测试按单域语义 |
 | CD-007 | OPEN | GI-31 | 六个错误码（assertion_*/audience_mismatch/organization_mismatch）不在 manifest stable 码表，且用独立信封（message=code） | params-a.md §GI-31 | 登记；README 15/16 计数（CD-001）一并核对 |
 | CD-008 | OPEN | INT-12 | manifest events_whitelist 4 值 vs 代码 8 值（+delivered/read/user.mapping.changed/cs.session.changed） | `enterprise_webhook_logic.erl:77-91`；OpenAPI 与代码一致 | manifest 落后，建议更新 manifest（属主拍板） |
 | CD-009 | OPEN | INT-09/10 | OpenAPI msg_type enum `[text,file]` vs handler 支持 `text/file/image/link_card/business_action_card`（V3-23） | `enterprise_message_*`（params-a.md） | 测试覆盖 5 值全谱 |

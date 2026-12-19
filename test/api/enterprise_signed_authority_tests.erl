@@ -66,7 +66,7 @@ trusted_callback_runs_only_after_nonce_reservation_test() ->
         Path = <<"/api/internal/v1/messages/direct">>,
         App = signed(<<"ib_int_101">>, Path, Secret),
         Integration = signed(<<"ibs_201">>, Path, Secret),
-        %% R04（IMBOY_Internal_API_ROOT）：App（ib_int_）腿在认证分发处
+        %% R04（IMBOY_Internal_API_ROOT）：旧应用凭证腿在认证分发处
         %% fail-closed，可信回调不得运行；Journal wire 的跨域隔离性质仍在
         %% ibs_ 腿内以 App wire 为"他域"样本验证（机器级性质，非认证面）。
         Use = fun(#{source_kind := integration_system} = Ctx, Value, Exp) ->
@@ -105,7 +105,7 @@ trusted_callback_runs_only_after_nonce_reservation_test() ->
             {ok, Ctx}
         end,
         MustNotRun = fun(_, _, _) -> error(callback_after_rejection) end,
-        %% R04：ib_int_ 凭证（即使真实存在且 active）→ invalid_credential
+        %% R04：旧前缀凭证（即使真实存在且 active）→ invalid_credential
         ?assertEqual(
             {error, invalid_credential},
             enterprise_internal_auth:with_signed_authority_tx(
@@ -164,7 +164,7 @@ signed(Prefix, Path, Secret) ->
             {ok, Ok} ->
                 Ok;
             {error, _} ->
-                %% Retired ib_int_ prefix no longer parses; build the historical
+                %% Retired legacy prefix no longer parses; build the historical
                 %% Signed shape directly so the rejection/non-interference
                 %% assertions can still feed it into the authority helper.
                 #{

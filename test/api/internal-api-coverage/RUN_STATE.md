@@ -24,7 +24,7 @@
 | 唯一 cowboy path | 42（同 path 多方法） | `enterprise_internal_wiring_http_tests.erl` route_table 断言 |
 | 幂等 required | 29 条写/双侧路由 | routes 注册表 idempotency 字段 |
 | 特殊幂等语义 | INT-14=single_use_code；INT-44/GI-31=not_required（单次票据工件自幂等） | manifest.yaml |
-| 凭证域 | application(ib_int_) / integration_system(ibs_) / 双域 application_and_integration | routes 注册表 domain 字段 |
+| 凭证域 | integration_system(ibs_)（唯一域；application/双域行已随 R04 退役） | routes 注册表 domain 字段 |
 | 稳定错误码 | 16 个（invalid_request..cs_session_required） | manifest.yaml:582-587 |
 | 现有 REST 契约门禁 | `test/rest/contracts.tsv` 仅 9 行人类面；**internal 57 条未入契约台账** | test/rest/contracts.tsv |
 | 既有测试基架 | `intbe02_http_support`（真节点+独占 scratch PG+真 HTTP）；`enterprise_internal_wiring_http_tests`（路由接线黑盒）；`enterprise_internal_pg_tests` | test/api/ |

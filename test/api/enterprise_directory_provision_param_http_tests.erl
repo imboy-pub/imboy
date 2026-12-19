@@ -374,7 +374,7 @@ t_over_100(State) ->
     ok.
 
 t_app_credential_401(State) ->
-    %% R04 腿迁移：App（ib_int_）凭证已整体退役 → 认证层即拒
+    %% R04 腿迁移：旧应用（App）凭证已整体退役 → 认证层即拒
     %% invalid_credential（401），原域门 404 不可达；负例意图不变
     %% （App 腿不可达本域面），断言前移到认证层。
     Headers = maps:merge(
@@ -815,11 +815,11 @@ pending_count(Conn, Ext, Predicate) ->
 %%%===================================================================
 
 post(State, Body, Key) ->
-    %% ibs_ 域必须走 sys_http（auth/1 只认 ib_int_ 前缀；ibs_ 走 Bearer 分支
+    %% ibs_ 域必须走 sys_http（auth/1 仅对历史前缀走 signed_credential；ibs_ 走 Bearer 分支
     %% 不签名 → 401）。sys_http 内置 org 头 + signed_credential。
     intbe02_sso_support:sys_http(State, <<"POST">>, ?PATH, Body, intbe02_http_support:idem(Key)).
 
-%% ibs_ 域请求一律经 intbe02_sso_support:sys_http/5（auth/1 只认 ib_int_
+%% ibs_ 域请求一律经 intbe02_sso_support:sys_http/5（auth/1 仅对历史前缀走
 %% 前缀；ibs_ 前缀走 Bearer 分支不签名 → 401）。
 
 persons(Pairs) ->

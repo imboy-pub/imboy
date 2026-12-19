@@ -41,8 +41,8 @@ chk "E1-3" "INT-51 绑定回执冻结路径在注册表" $?
 
 # ---- BE15-c1：INT-04/05/06/20 四面翻转（domain 键直钉）----
 for id in INT-04 INT-05 INT-06 INT-20; do
-    grep -A9 "id => <<\"$id\">>" "$R" | head -10 | grep -q "domain => application_and_integration"
-    chk "BE15-c1" "$id domain=application_and_integration（翻转在注册表）" $?
+    grep -A9 "id => <<\"$id\">>" "$R" | head -10 | grep -q "domain => integration_system"
+    chk "BE15-c1" "$id domain=integration_system（单域在注册表）" $?
 done
 
 # ---- GI-22=INT-53 编号钉死（本 RUN BE15-c1 处置）----
@@ -122,6 +122,22 @@ grep -q "admin_rotate_webhook_tx/2" "$LOGIC"
 chk "RESIDUAL" "logic 导出 admin_rotate_webhook_tx/2" $?
 grep -q "body_to_atom_input" src/adm/adm_enterprise_integration_handler.erl
 chk "RESIDUAL" "adm 调用侧 body_to_atom_input（atom 键合同）" $?
+
+
+# ---- IBS-ONLY：internal 有效面旧凭据字面量守卫（IMBOY_IBS_ONLY 车道）----
+# G1: src + 有效 API 面（真源/生成物/路径/交付文档）不得再出现旧凭据字面量；
+# G2: OpenAPI scheme 命名仅 ibsHmac*。
+if git grep -q "ib_int_" -- src api/paths api/openapi-internal.yaml api/openapi-internal.bundle.yaml api/openapi.yaml api/internal/v1 2>/dev/null; then
+    chk "IBS-G1" "src+api 有效面无旧凭据字面量" 1
+else
+    chk "IBS-G1" "src+api 有效面无旧凭据字面量" 0
+fi
+if grep -rq "ibIntHmac" api/paths api/openapi-internal.yaml api/openapi-internal.bundle.yaml api/openapi.yaml 2>/dev/null; then
+    chk "IBS-G2" "OpenAPI 无旧 scheme 命名" 1
+else
+    chk "IBS-G2" "OpenAPI 无旧 scheme 命名" 0
+fi
+
 
 echo "----"
 echo "anchor_scan: PASS=$PASS FAIL=$FAIL"

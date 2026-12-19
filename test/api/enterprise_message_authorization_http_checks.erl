@@ -220,7 +220,7 @@ confirmed(C, Kind, Org, Subj) ->
     ok =
         case Kind of
             application ->
-                {ok, _} = enterprise_asset_repo:find_confirmed_tx(C, Org, Subj, Key),
+                {ok, _} = enterprise_asset_repo:find_confirmed_kind_tx(C, Kind, Org, Subj, Key),
                 ok;
             integration_system ->
                 {ok, _} = enterprise_asset_repo:find_confirmed_system_tx(C, Org, Subj, Key),

@@ -141,7 +141,7 @@ collect_dir_pages(Page, Opts, Left, Acc) ->
     end.
 
 t_app_foreign_ws(State) ->
-    %% R04：旧应用凭证域退役——ib_int_ 调 internal 面一律 401 invalid_credential
+    %% R04：旧应用凭证域退役——历史前缀调 internal 面一律 401 invalid_credential
     WsB = intbe02_http_support:fixture(ws_b1, State),
     R = post_dir(State, #{<<"workspace_id">> => WsB}, <<"intapi-p10-k1">>),
     ?assertEqual(401, maps:get(status, R), {case_id, <<"P10-APP-003">>, r, R}),

@@ -199,7 +199,7 @@ seed_app_fixture(C) ->
         credential => Full
     }.
 
-%% R04（IMBOY_Internal_API_ROOT）：ib_int_ 域退役——internal 面唯一凭证域
+%% R04（IMBOY_Internal_API_ROOT）：旧域退役——internal 面唯一凭证域
 %% = 新签发 ibs_ 系统密钥。建 org + integration system（draft→active）+
 %% 密钥（固定 secret）+ confirmed 绑定，返回
 %% #{org, ext_org, sys_id, credential_id, prefix, secret, credential}。
@@ -265,7 +265,7 @@ configuration_version_of(C, SysId) ->
     ),
     maps:get(<<"configuration_version">>, Row).
 
-%% 从完整凭证（ib_int_<locator>.<secret>）解析定位前缀。
+%% 从完整凭证（<locator>.<secret> 形态）解析定位前缀。
 %% locator 数字与行 id 独立（repo create_tx 内部生成行 id，prefix 由调用方
 %% 传入——repo API 缺口已记录 EPGZ-02 checkpoint），故必须从返回值解析。
 prefix_of(Full) ->
@@ -377,7 +377,7 @@ error_envelope_body_shape_test() ->
     end).
 
 %%%===================================================================
-%%% ③ credential 解析（格式 ib_int_<credential_id>.<secret>）
+%%% ③ credential 解析（形态 <credential_id>.<secret>）
 %%%===================================================================
 
 %%%===================================================================
@@ -386,7 +386,7 @@ error_envelope_body_shape_test() ->
 
 auth_chain_unknown_prefix(C) ->
     _F = seed_system_fixture(C),
-    %% ibs_ 未注册前缀与退役 ib_int_ 前缀同罚 invalid_credential
+    %% ibs_ 未注册前缀与已退役历史前缀同罚 invalid_credential
     ?assertEqual(
         {error, invalid_credential},
         authenticate(C, <<"ibs_111111111">>, <<"whatever-secret">>)
@@ -741,12 +741,13 @@ middleware_forbidden_prefixes(C) ->
 idem_ctx(F) ->
     #{
         organization_id => ?ORG_A,
-        application_id => maps:get(app_id, F),
+        source_kind => integration_system,
+        source_id => maps:get(sys_id, F),
         credential_id => maps:get(credential_id, F)
     }.
 
 idempotency_three_states(C) ->
-    F = seed_app_fixture(C),
+    F = seed_system_fixture(C),
     Ctx = idem_ctx(F),
     Key = <<"epgz02-idem-key-1">>,
     {ok, D1} = enterprise_internal_idempotency:request_digest(
@@ -782,7 +783,7 @@ idempotency_three_states(C) ->
     ).
 
 idempotency_claim_single(C) ->
-    F = seed_app_fixture(C),
+    F = seed_system_fixture(C),
     Ctx = idem_ctx(F),
     Key = <<"epgz02-idem-key-claim">>,
     {ok, D} = enterprise_internal_idempotency:request_digest(
@@ -816,7 +817,7 @@ idempotency_claim_single(C) ->
 
 %% §11 TTL：记录过期后，下一请求在同事务内原子重置并作为新请求执行。
 idempotency_expired_atomic_reset(C) ->
-    F = seed_app_fixture(C),
+    F = seed_system_fixture(C),
     Ctx = idem_ctx(F),
     Key = <<"epgz02-idem-key-ttl">>,
     {ok, D} = enterprise_internal_idempotency:request_digest(
@@ -906,7 +907,7 @@ idempotency_digest_canonical_test() ->
 ops_credential_plaintext_once(C) ->
     F = seed_app_fixture(C),
     Full = maps:get(credential, F),
-    %% 明文形态 ib_int_<id>.<secret> 且只在此处出现：库里只有 AEAD 密文
+    %% 明文完整凭证只在此处出现：库里只有 AEAD 密文
     ?assertEqual(
         <<(maps:get(prefix, F))/binary, ".", (maps:get(secret, F))/binary>>, Full
     ),
@@ -922,7 +923,7 @@ ops_credential_plaintext_once(C) ->
     ?assert(byte_size(Digest) > 32),
     ?assertEqual(false, binary:match(Digest, maps:get(secret, F)) =/= nomatch),
     %% R04：即使真实 active 的应用凭证也在 internal 面 fail-closed
-    %% （ib_int_ 无兼容、无回退；应用凭证治理仅存 /api/adm 面）
+    %% （历史前缀无兼容、无回退；应用凭证治理仅存 /api/adm 面）
     ?assertEqual(
         {error, invalid_credential},
         authenticate(C, maps:get(prefix, F), maps:get(secret, F))
@@ -1100,7 +1101,7 @@ middleware_route_and_flow(C) ->
             <<"GET">>, <<"/api/internal/v1/nope">>, headers(F), auth_fun(C, F)
         )
     ),
-    %% 退役 ib_int_ 凭证的 invalid_credential 已由 authenticate_signed_tx
+    %% 已退役凭证的 invalid_credential 已由 authenticate_signed_tx
     %% 直证（auth_chain_unknown_prefix）；chain 先跑 AuthFun 后过域门，
     %% decide 层不再重复该负例。
     ok.

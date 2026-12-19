@@ -162,7 +162,7 @@ execute(<<"app-confirm-reject">>, Fault, Conn, Key) ->
         entry_point_call => <<"attach_pending_repo:intent_pending_delete_tx/4">>
     };
 execute(<<"app-retention-purge">>, Fault, Conn, Key) ->
-    ok = meck:expect(enterprise_asset_repo, find_confirmed_tx, fun(_C, _O, _A, _K) ->
+    ok = meck:expect(enterprise_asset_repo, find_confirmed_kind_tx, fun(_C, _K, _O, _S, _Key) ->
         {ok, #{
             <<"id">> => 42,
             <<"path">> => Key,
@@ -189,7 +189,7 @@ execute(<<"app-retention-purge">>, Fault, Conn, Key) ->
     {error, {<<"internal_error">>, {purge_intent_failed, _}}} =
         enterprise_asset_retention_logic:governance_tx(
             Conn,
-            #{organization_id => 9101, application_id => 9103},
+            #{organization_id => 9101, source_kind => integration_system, source_id => 9103},
             #{op => <<"purge">>, object_key => Key}
         ),
     #{

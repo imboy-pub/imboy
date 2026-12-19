@@ -18,7 +18,8 @@ setup() ->
 setup_with_cache(CachePid) ->
     S = intbe02_http_support:setup_all(),
     try
-        S#{oa_gap_context => authorize(S), oa_gap_cache_owner => CachePid}
+        Seeded = intbe02_sso_support:ensure_seeded(S),
+        Seeded#{oa_gap_context => gap_context(Seeded), oa_gap_cache_owner => CachePid}
     catch
         Class:Reason:Stack ->
             intbe02_http_support:teardown_all(S),
@@ -32,20 +33,14 @@ teardown(#{oa_gap_cache_owner := CachePid} = S) ->
         gen_server:stop(CachePid)
     end.
 
-authorize(S) ->
-    C = maps:get(conn, S),
-    App = maps:get(app_sso, S),
-    [#{<<"id">> := Cred}] = rows(
-        C,
-        <<"SELECT id FROM enterprise_application_credential WHERE application_id=$1 AND status='active'">>,
-        [App]
-    ),
-    [#{<<"id">> := Cred}] = rows(
-        C,
-        <<"UPDATE enterprise_application_credential SET organization_id=NULL WHERE id=$1 RETURNING id">>,
-        [Cred]
-    ),
-    #{application_id => App, credential_id => Cred}.
+gap_context(#{sso := #{system_id := SysId, key_id := KeyId}} = S) ->
+    #{
+        authentication => hmac,
+        source_kind => integration_system,
+        source_id => SysId,
+        credential_id => KeyId,
+        organization_id => intbe02_http_support:fixture(org_a, S)
+    }.
 
 %% Exact committed business rows, including device login_count/epoch and audit.
 snapshot(S) ->
@@ -73,7 +68,8 @@ snapshot(S) ->
     ].
 
 link_wrong_key(S, Ticket) ->
-    Uid = intbe02_http_support:fixture(h_a1, S),
+    %% h_a1 已被 sso_seed 系统源映射占用 → 用未占用 human（同 http 套件配方）。
+    Uid = intbe02_http_support:fixture(fr_a, S),
     Did = <<"oa-three-gap-link">>,
     {ok, _} = elib_pg:with_tx(fun(C) -> enterprise_oa_login_repo:device_tx(C, Uid, Did, #{}) end),
     {ok, #{<<"epoch">> := Epoch}} = elib_pg:with_tx(fun(C) ->
@@ -82,12 +78,10 @@ link_wrong_key(S, Ticket) ->
     P = Ticket(<<"three-gap-link-person">>, <<"link">>, Did),
     {ok, Pending} = enterprise_oa_login_logic:exchange(P),
     Complete = maps:merge(P, Pending),
-    [#{<<"application_key">> := Wrong}] = rows(
-        maps:get(conn, S),
-        <<"SELECT application_key FROM enterprise_application WHERE id=$1 AND status='active'">>,
-        [maps:get(app_a, S)]
-    ),
-    ?assertNotEqual(maps:get(<<"application_key">>, P), Wrong),
+    %% 系统源票据缺省不带 application_key（undefined）；夹带任意 application_key
+    %% 与 Authority(无该键) 不等 → 同一 invalid_request 拒绝。
+    Wrong = <<"foreign-source-key">>,
+    ?assertNotEqual(maps:get(<<"application_key">>, P, undefined), Wrong),
     Before = snapshot(S),
     Result = enterprise_oa_login_logic:link(
         Uid,
@@ -118,29 +112,29 @@ issue_deadline(S, Issue) ->
             maps:get(conn, S),
             <<
                 "SELECT digest FROM enterprise_oa_login_ticket WHERE digest=$1 AND stage='issued' "
-                "AND application_id=$2 AND credential_id=$3"
+                "AND integration_system_id=$2 AND integration_key_id=$3"
             >>,
             [
                 crypto:hash(sha256, Ticket),
-                maps:get(application_id, Ctx),
+                maps:get(source_id, Ctx),
                 maps:get(credential_id, Ctx)
             ]
         )
     ).
 
 session_deadline(S, Ticket) ->
-    Ext = intbe02_http_support:fixture(ext_alice, S),
-    Uid = intbe02_http_support:fixture(alice, S),
-    %% Original mapping seed reaches source_person through migration 176 trigger.
+    Seeded = intbe02_sso_support:ensure_seeded(S),
+    #{system_id := SysId, ext_sub := Ext} = maps:get(sso, Seeded),
+    Uid = intbe02_http_support:fixture(h_a1, S),
     ?assertEqual(
         [#{<<"user_id">> => Uid, <<"status">> => <<"active">>, <<"binding_retired">> => false}],
         rows(
             maps:get(conn, S),
             <<
                 "SELECT user_id,status,binding_retired FROM enterprise_source_person "
-                "WHERE application_id=$1 AND external_user_id=$2"
+                "WHERE integration_system_id=$1 AND external_user_id=$2"
             >>,
-            [maps:get(app_sso, S), Ext]
+            [SysId, Ext]
         )
     ),
     P = Ticket(Ext, <<"login">>, <<"oa-three-gap-session">>),
@@ -165,20 +159,20 @@ with_deadline(S, Phase, Call) ->
     Cred = maps:get(credential_id, maps:get(oa_gap_context, S)),
     [#{<<"expires_at">> := Original}] = rows(
         C,
-        <<"SELECT expires_at FROM enterprise_application_credential WHERE id=$1">>,
+        <<"SELECT expires_at FROM enterprise_integration_access_key WHERE id=$1">>,
         [Cred]
     ),
     try
         install_delay(C, Phase),
         exec(
             C,
-            <<"UPDATE enterprise_application_credential SET expires_at=clock_timestamp()+interval '5 seconds' WHERE id=$1">>,
+            <<"UPDATE enterprise_integration_access_key SET expires_at=clock_timestamp()+interval '5 seconds' WHERE id=$1">>,
             [Cred]
         ),
         Before = snapshot(S),
         [#{<<"valid">> := true}] = rows(
             C,
-            <<"SELECT expires_at>clock_timestamp() AS valid FROM enterprise_application_credential WHERE id=$1">>,
+            <<"SELECT expires_at>clock_timestamp() AS valid FROM enterprise_integration_access_key WHERE id=$1">>,
             [Cred]
         ),
         Result = Call(),
@@ -189,14 +183,14 @@ with_deadline(S, Phase, Call) ->
         ),
         [#{<<"expired">> := true}] = rows(
             C,
-            <<"SELECT expires_at<=clock_timestamp() AS expired FROM enterprise_application_credential WHERE id=$1">>,
+            <<"SELECT expires_at<=clock_timestamp() AS expired FROM enterprise_integration_access_key WHERE id=$1">>,
             [Cred]
         ),
-        ?assertEqual({error, invalid_ticket}, safe_result(Result)),
+        ?assertEqual({error, invalid_credential}, safe_result(Result)),
         ?assertEqual(Before, snapshot(S))
     after
         remove_delay(C),
-        exec(C, <<"UPDATE enterprise_application_credential SET expires_at=$2 WHERE id=$1">>, [
+        exec(C, <<"UPDATE enterprise_integration_access_key SET expires_at=$2 WHERE id=$1">>, [
             Cred, Original
         ])
     end.

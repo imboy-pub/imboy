@@ -244,7 +244,7 @@ t_domain_guard(#{conn := C, s4 := #{cred := IbsCred, org := IbsOrg}} = S) ->
             [AppId, Ext, OrgId]
         )
     end),
-    %% R05b/Root cutover：ib_int_ 应用域凭证整体退役，必须 401 invalid_credential
+    %% R05b/Root cutover：旧应用域凭证整体退役，必须 401 invalid_credential
     %% （不再进入域校验/业务 400 分支）；directory source 行存在也不得恢复旧域。
     R1 = app_post(S, app_sync_body(Ext, <<"admin">>), <<"role-app-admin">>),
     ?assertEqual(401, maps:get(status, R1), {app_admin, R1}),

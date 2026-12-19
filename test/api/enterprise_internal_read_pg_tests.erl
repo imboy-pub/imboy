@@ -54,6 +54,8 @@
 -define(KEY_A, 993811).
 -define(KEY_B, 993812).
 -define(KEY_C, 993813).
+-define(SYS_D, 993804).
+-define(KEY_D, 993814).
 
 -define(FAR_FUTURE, <<"2099-01-01T00:00:00Z">>).
 -define(CURSOR_KEY_CFG, enterprise_internal_cursor_signing_key).
@@ -105,9 +107,11 @@ setup_conn() ->
         sys_a => ?SYS_A,
         sys_b => ?SYS_B,
         sys_c => ?SYS_C,
+        sys_d => ?SYS_D,
         key_a => ?KEY_A,
         key_b => ?KEY_B,
-        key_c => ?KEY_C
+        key_c => ?KEY_C,
+        key_d => ?KEY_D
     }.
 
 close_conn(State) ->
@@ -234,6 +238,10 @@ seed_matrix(C) ->
     ok = seed_binding(C, ?SYS_A, <<"eov21a2-ext-org-a">>, ?ORG_A),
     ok = seed_binding(C, ?SYS_B, <<"eov21a2-ext-org-b">>, ?ORG_B),
     ok = seed_binding(C, ?SYS_C, <<"eov21a2-ext-org-c">>, ?ORG_C),
+    %% 同 org 第二系统（原 app_c 同 org 对照位）
+    seed_system(C, ?SYS_D, <<"eov21a2-sys-d">>),
+    seed_access_key(C, ?KEY_D, ?SYS_D),
+    ok = seed_binding(C, ?SYS_D, <<"eov21a2-ext-org-d">>, ?ORG_A),
     ok.
 
 app_c_id(C) ->
@@ -510,8 +518,12 @@ workspace_count(C, OrgId) ->
 
 %% ---- ctx 构造（真链路 context_tx 求值；与 handler 从认证链拿到的同形状） ----
 
-ctx_of(C, State, AppKey) ->
-    enterprise_hmac_test_support:context_tx(C, ?ORG_A, maps:get(AppKey, State)).
+ctx_of(_C, State, app_a) ->
+    sys_ctx(State, sys_a, key_a, ?ORG_A);
+ctx_of(_C, State, app_b) ->
+    sys_ctx(State, sys_b, key_b, ?ORG_B);
+ctx_of(_C, State, app_c) ->
+    sys_ctx(State, sys_d, key_d, ?ORG_A).
 
 %%%===================================================================
 %%% Tests
@@ -704,7 +716,7 @@ signed_foreign_family(Ctx, MyFamily) ->
     Cursor.
 
 signed_foreign_app(State, Family) ->
-    ForeignCtx = #{organization_id => ?ORG_A, application_id => maps:get(app_c, State)},
+    ForeignCtx = ctx_of(none, State, app_c),
     {ok, Cursor} = sign_cursor(ForeignCtx, Family, #{}, [<<"2026-01-01T00:00:00Z">>, 1]),
     Cursor.
 
@@ -718,14 +730,16 @@ sign_cursor(Ctx, Family, Filter, Tuple) ->
     sign_cursor_at(Ctx, Family, Filter, Tuple, os:system_time(second)).
 
 sign_cursor_at(Ctx, Family, Filter, Tuple, IssuedAt) ->
-    Payload = enterprise_cursor_v2:build_payload(
-        Family,
-        maps:get(organization_id, Ctx),
-        maps:get(application_id, Ctx),
-        Filter,
-        Tuple,
-        IssuedAt
-    ),
+    Payload = #{
+        <<"v">> => 2,
+        <<"family">> => Family,
+        <<"organization_id">> => maps:get(organization_id, Ctx),
+        <<"filter">> => Filter,
+        <<"sort_tuple">> => Tuple,
+        <<"issued_at">> => IssuedAt,
+        <<"source_kind">> => <<"integration_system">>,
+        <<"source_id">> => maps:get(source_id, Ctx)
+    },
     enterprise_cursor_v2:sign(Payload, ?CURSOR_SECRET).
 
 %%%===================================================================
@@ -792,17 +806,16 @@ int26(C, State) ->
     Ctx = ctx_of(C, State, app_a),
     {ok, Page} = enterprise_group_logic:list_groups_tx(C, Ctx, #{limit => 50}),
     Ids = [maps:get(<<"group_id">>, I) || I <- maps:get(<<"items">>, Page)],
-    %% app A origin 的 active 群（created_at DESC：100/200/300 秒前 → id 升序）：
-    %% 人类群（993505 无 origin）、archived 群（993504，origin archived）、
-    %% app C 的 origin 群（993506/993507，origin app 过滤排除）、他域不可见
-    ?assertEqual([993501, 993502, 993503], Ids),
-    %% app C（显式 Grant 仅 WS_A1）：自己的 origin 群中 993507（WS_A2）被
-    %% 行级「Grant 覆盖 W」收窄排除，只剩 993506
-    CtxC = ctx_of(C, State, app_c),
-    {ok, PageC} = enterprise_group_logic:list_groups_tx(C, CtxC, #{limit => 50}),
+    %% ibs_ 域：行集 = 绑定 org 内 active workspace 群（org 域 keyset，
+    %% created_at DESC；无 per-app origin 过滤，含全部来源）：archived 群
+    %% （993504）与他域不可见。
+    ?assertEqual([993501, 993506, 993502, 993507, 993503], Ids),
+    %% 同 org 第二系统（SYS_D）可见同一 org 域行集
+    CtxD = ctx_of(C, State, app_c),
+    {ok, PageD} = enterprise_group_logic:list_groups_tx(C, CtxD, #{limit => 50}),
     ?assertEqual(
-        [993506, 993507],
-        [maps:get(<<"group_id">>, I) || I <- maps:get(<<"items">>, PageC)]
+        [993501, 993506, 993502, 993507, 993503],
+        [maps:get(<<"group_id">>, I) || I <- maps:get(<<"items">>, PageD)]
     ).
 
 %%%===================================================================

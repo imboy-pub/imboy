@@ -10,9 +10,9 @@
     - 路径绑定 TSID 收敛: `middleware:168-186`（group_id/workspace_id/project_id/channel_id/business_identity_id → `elib_tsid:from_binary`, 失败=`invalid_tsid` → `invalid_request`, `middleware:82-84`）; **delivery_id 不在白名单, 保持 binary**
     - correlation_id = Idempotency-Key（缺失时随机 128-bit hex）, `middleware:144-153`, 仅进审计 detail
   - HMAC 签名（全部 operation）: `src/api/enterprise_internal_signature.erl`
-    - 必带 header: `X-Imboy-Credential`（`ib_int_`/`ibs_` + 1..24 数字, `:59-60`）、`X-Imboy-Timestamp`（1..12 位数字, |now|≤300s, `:34-38`）、`X-Imboy-Nonce`（16..128, `[0-9a-zA-Z_-]`, `:39-40`）、`X-Imboy-Signature`（`sha256=`+64 小写 hex, `:99-101`）
+    - 必带 header: `X-Imboy-Credential`（`ibs_` + 1..24 数字, `:59-60`）、`X-Imboy-Timestamp`（1..12 位数字, |now|≤300s, `:34-38`）、`X-Imboy-Nonce`（16..128, `[0-9a-zA-Z_-]`, `:39-40`）、`X-Imboy-Signature`（`sha256=`+64 小写 hex, `:99-101`）
     - canonical 参与签名的可选业务 header: `X-Imboy-Organization`、`Content-Type`、`Idempotency-Key`（`:64-80`）
-    - `X-Imboy-Organization`: ibs_ 域**必带**（1..255 字节、无控制字符, `src/logic/enterprise_internal_auth.erl:189-203`）; ib_int_ 域可选（缺失时服务端绑定解析, `auth:146-156`）
+    - `X-Imboy-Organization`: ibs_ 域**必带**（1..255 字节、无控制字符, `src/logic/enterprise_internal_auth.erl:189-203`）
   - Idempotency-Key gate（INV-7）: idempotency=required 的路由必带, 1..128 可打印 ASCII, 违例 400 `invalid_request`（`src/logic/enterprise_internal_auth.erl:472-487`; `src/logic/enterprise_internal_idempotency.erl:175-181`）
   - body JSON 解析: `src/api/enterprise_internal_request.erl:10-20`（jsone:decode; 非法/非 map → `#{}` 空参 → 各 handler 的 required 校验拒绝）
   - 幂等 digest 公式: SHA-256(method ++ 具体路径 ++ "\n" ++ canonical_json(body))，同 key 异 body → `idempotency_conflict`(409)（`enterprise_internal_idempotency.erl:55-74,166-168`; replay 附 `Idempotent-Replayed` 头, 各 handler `replay_json_body`）
@@ -367,7 +367,7 @@
 - handler: `enterprise_sso_issue_handler`（接线证据 `src/imboy_router.erl:2893`; 冻结表 `routes.erl:65-73`: POST, rate=internal_sso, idempotency=not_required, sender_mode=none, **domain=application_and_integration**）
 - path 参数: 无
 - query 参数: 无
-- header 参数: `X-Imboy-Organization` —— ibs_ 域必带（1..255 字节无控制字符, `auth:189-203`）; ib_int_ 域可选（绑定解析, `auth:146-156`）
+- header 参数: `X-Imboy-Organization` —— ibs_ 域必带（1..255 字节无控制字符, `auth:189-203`）
 - body 参数表（handler `enterprise_sso_issue_handler.erl:26-29` 平面四键）:
 
 | 字段 | 必填 | 类型 | 枚举 | 长度/数值界 | 默认 | null 语义 | 验证证据 |
@@ -392,7 +392,7 @@
 - 备注/CONTRACT_DRIFT 候选:
   - **DRIFT-31a（重大）**: OpenAPI（integrationSsoLoginTicketIssue, `api/openapi-internal.bundle.yaml:21343+`）body schema 声明**结构化对象** `{iss, ext_org, ext_sub, iat, exp, nonce, aud, signature, code_challenge}`; handler 实际读取**平面字段** `assertion / assertion_signature / code_challenge / code_challenge_method`（`enterprise_sso_issue_handler.erl:26-29`——断言为 9 行 \n 文本）——契约与实现字段名完全不一致
   - **DRIFT-31b**: OpenAPI `code_challenge` 描述 "43..128"; handler 硬限恰 43 字节（handler `:35`）
-  - **DRIFT-31c**: OpenAPI 将 `X-Imboy-Organization` 标为 required=true; 冻结表 GI-31 `domain=application_and_integration`——ib_int_（App 域）调用腿该头可选（`auth:146-156` App 分支无此硬门）
+  - **DRIFT-31c**: OpenAPI 将 `X-Imboy-Organization` 标为 required=true; GI-31 现为 integration_system 单域，旧 App 调用腿已随 R04 退役删除（本 DRIFT 项失效）
   - **DRIFT-31d**: GI-31 错误码族（assertion_format_invalid / assertion_replay / assertion_expired / assertion_signature_invalid / audience_mismatch / organization_mismatch）不在 manifest `stable_error_codes` 17 码表（`manifest.yaml:582-587`; `enterprise_internal_error.erl:37-56`）, 且使用独立信封形态——错误面未收口进冻结码表
 
 ---

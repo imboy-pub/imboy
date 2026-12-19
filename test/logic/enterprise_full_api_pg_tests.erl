@@ -55,6 +55,11 @@
 -define(EXT_A4, <<"f02-ext-a4">>).
 -define(EXT_B1, <<"f02-ext-b1">>).
 
+-define(SYS_A, 992601).
+-define(SYS_B, 992602).
+-define(KEY_A, 992611).
+-define(KEY_B, 992612).
+
 -define(FAR_FUTURE, <<"2099-01-01T00:00:00Z">>).
 
 %% CP-CON-01：INT-16/17 游标迁移 CURSOR-V2（§10.1）——真库链路的签名密钥。
@@ -87,9 +92,7 @@ setup_conn() ->
         case
             {
                 maps:get(owned_connection, State, false),
-                one(C, <<"SELECT id FROM enterprise_application WHERE application_key = $1">>, [
-                    <<"f02-oa-a">>
-                ])
+                one(C, <<"SELECT id FROM enterprise_integration_system WHERE id = $1">>, [?SYS_A])
             }
         of
             {true, #{<<"id">> := _}} -> ok;
@@ -104,7 +107,6 @@ setup_conn() ->
             erlang:raise(Class, {fixture_seed_failed, Reason}, Stack)
     end,
     {AppA, AppB} = app_ids(C),
-    {PrinAppA, PrinAppB} = prin_app_ids(C),
     %% T05：create_group_tx / add_members_tx 经 group_member_admission_ds 走
     %% workspace_guard:ensure_writable_tx 的 autocommit 归属解析（elib_pg:one →
     %% query_ro seam）；本套件直连 marker 连接、eunit VM 无 app PG 池（EPGZ03
@@ -115,7 +117,7 @@ setup_conn() ->
         ({workspace, WsId}) -> {ok, WsId};
         (Target) -> meck:passthrough([Target])
     end),
-    State#{conn => C, app_a => AppA, app_b => AppB, prin_a => PrinAppA, prin_b => PrinAppB}.
+    State#{conn => C, app_a => AppA, app_b => AppB}.
 
 close_conn(State) ->
     catch meck:unload(workspace_resolver),
@@ -236,24 +238,60 @@ seed_matrix(C) ->
     {ok, AppB} = enterprise_internal_ops:create_application_tx(
         C, ?ORG_B, <<"f02-oa-b">>, <<"f02 org B oa"/utf8>>
     ),
-    AppAId = maps:get(<<"id">>, AppA),
-    AppBId = maps:get(<<"id">>, AppB),
-    ok = seed_mapping(C, ?ORG_A, AppAId, ?EXT_A1, ?H_A1),
-    ok = seed_mapping(C, ?ORG_A, AppAId, ?EXT_A2, ?H_A2),
-    ok = seed_mapping(C, ?ORG_A, AppAId, ?EXT_A3, ?H_A3),
-    ok = seed_mapping(C, ?ORG_A, AppAId, ?EXT_A4, ?H_A4),
-    ok = seed_mapping(C, ?ORG_B, AppBId, ?EXT_B1, ?H_B1),
-    %% principal 绑定（application 模式发送主体）
-    ok = bind_principal(C, ?ORG_A, AppAId, ?PRIN_A),
-    ok = bind_principal(C, ?ORG_B, AppBId, ?PRIN_A),
+    _AppAId = maps:get(<<"id">>, AppA),
+    _AppBId = maps:get(<<"id">>, AppB),
+    ok = seed_system(C, ?SYS_A, <<"f02-sys-a">>, <<"f02 system A"/utf8>>),
+    ok = seed_system(C, ?SYS_B, <<"f02-sys-b">>, <<"f02 system B"/utf8>>),
+    ok = seed_access_key(C, ?KEY_A, ?SYS_A, <<"ibs_992611">>),
+    ok = seed_access_key(C, ?KEY_B, ?SYS_B, <<"ibs_992612">>),
+    ok = seed_binding(C, ?SYS_A, <<"f02-ext-org-a">>, ?ORG_A),
+    ok = seed_binding(C, ?SYS_B, <<"f02-ext-org-b">>, ?ORG_B),
+    ok = seed_mapping(C, ?ORG_A, ?SYS_A, ?EXT_A1, ?H_A1),
+    ok = seed_mapping(C, ?ORG_A, ?SYS_A, ?EXT_A2, ?H_A2),
+    ok = seed_mapping(C, ?ORG_A, ?SYS_A, ?EXT_A3, ?H_A3),
+    ok = seed_mapping(C, ?ORG_A, ?SYS_A, ?EXT_A4, ?H_A4),
+    ok = seed_mapping(C, ?ORG_B, ?SYS_B, ?EXT_B1, ?H_B1),
     ok.
 
-bind_principal(C, _OrgId, AppId, Uid) ->
-    exec_params(
-        C,
-        <<"UPDATE enterprise_application SET principal_user_id = $1 WHERE id = $2">>,
-        [Uid, AppId]
-    ).
+seed_system(C, SysId, Name, DisplayName) ->
+    exec(C, [
+        <<"INSERT INTO enterprise_integration_system (id, name, display_name, status) VALUES (">>,
+        integer_to_binary(SysId),
+        ", '",
+        Name,
+        "', '",
+        DisplayName,
+        "', 'active')"
+    ]).
+
+seed_access_key(C, KeyId, SysId, Prefix) ->
+    exec(C, [
+        <<
+            "INSERT INTO enterprise_integration_access_key"
+            " (id, integration_system_id, credential_prefix, status, signing_secret_enc)"
+            " VALUES ("
+        >>,
+        integer_to_binary(KeyId),
+        ", ",
+        integer_to_binary(SysId),
+        ", '",
+        Prefix,
+        <<"', 'active', 'synthetic-dummy-enc'::bytea)">>
+    ]).
+
+seed_binding(C, SysId, ExternalOrgId, OrgId) ->
+    exec(C, [
+        <<
+            "INSERT INTO enterprise_integration_org_binding"
+            " (system_id, external_organization_id, organization_id, enabled) VALUES ("
+        >>,
+        integer_to_binary(SysId),
+        ", '",
+        ExternalOrgId,
+        "', ",
+        integer_to_binary(OrgId),
+        ", true)"
+    ]).
 
 seed_user(C, Uid, AccountType, Status) ->
     exec(C, [
@@ -318,8 +356,8 @@ seed_ws_member(C, WsId, Uid, Role) ->
         <<"', 'active', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)">>
     ]).
 
-seed_mapping(C, OrgId, AppId, Ext, Uid) ->
-    case enterprise_external_identity_repo:bind_tx(C, OrgId, AppId, Ext, Uid) of
+seed_mapping(C, OrgId, SysId, Ext, Uid) ->
+    case enterprise_external_identity_repo:bind_system_tx(C, OrgId, SysId, Ext, Uid) of
         {ok, _} -> ok;
         {error, Reason} -> erlang:error({seed_mapping_failed, Ext, Reason})
     end.
@@ -328,17 +366,6 @@ app_ids(C) ->
     A = one(C, <<"SELECT id FROM enterprise_application WHERE organization_id = $1">>, [?ORG_A]),
     B = one(C, <<"SELECT id FROM enterprise_application WHERE organization_id = $1">>, [?ORG_B]),
     {maps:get(<<"id">>, A), maps:get(<<"id">>, B)}.
-
-prin_app_ids(C) ->
-    Rows = elib_pg:query(
-        C,
-        <<"SELECT id, organization_id FROM enterprise_application WHERE principal_user_id = $1">>,
-        [?PRIN_A]
-    ),
-    {ok, R} = Rows,
-    A = [maps:get(<<"id">>, X) || X <- R, maps:get(<<"organization_id">>, X) =:= ?ORG_A],
-    B = [maps:get(<<"id">>, X) || X <- R, maps:get(<<"organization_id">>, X) =:= ?ORG_B],
-    {hd(A), hd(B)}.
 
 %% ---- ctx 构造 ----
 
@@ -359,10 +386,9 @@ create_group(C, State, WsId, Members) ->
 insert_attachment_row(C, State, ObjectKey) ->
     insert_attachment_row_at(C, State, ObjectKey, elib_tsid:generate(attachment)).
 
-insert_attachment_row_at(C, State, ObjectKey, AttId) ->
+insert_attachment_row_at(C, _State, ObjectKey, AttId) ->
     OrgId = ?ORG_A,
-    AppId = maps:get(app_a, State),
-    ScopeRef = enterprise_asset_repo:scope_ref(OrgId, AppId),
+    ScopeRef = enterprise_asset_repo:scope_ref(integration_system, OrgId, ?SYS_A),
     %% locator 64-hex 小写必填：active 删除 job 与 gc 资格要求 digest 匹配
     %% ^[0-9a-f]{64}$（03）
     Locator = binary:encode_hex(crypto:hash(sha256, ObjectKey), lowercase),
@@ -519,16 +545,17 @@ id_revoke_rebind(C, State) ->
             [?EXT_A2]
         )
     ),
-    %% 撤销计量（聚合计数 +1）
+    %% 撤销审计同事务落库（ibs_ 来源域以审计事件为准，不写 App 专属计量表）
     ?assertEqual(
         1,
         scalar(
             C,
             <<
-                "SELECT counter FROM enterprise_application_usage"
-                " WHERE organization_id = $1 AND application_id = $2 AND metric = 'identity.revoked'"
+                "SELECT COUNT(*) FROM enterprise_audit_event"
+                " WHERE organization_id = $1 AND action = 'identity.mapping.revoked'"
+                " AND detail->>'external_user_id' = $2"
             >>,
-            [?ORG_A, maps:get(app_a, State)]
+            [?ORG_A, ?EXT_A2]
         )
     ).
 
@@ -590,9 +617,9 @@ dir_walk(C, State) ->
         C,
         <<
             "SELECT COUNT(*) FROM enterprise_external_identity"
-            " WHERE organization_id = $1 AND application_id = $2 AND status = 'active'"
+            " WHERE organization_id = $1 AND integration_system_id = $2 AND status = 'active'"
         >>,
-        [?ORG_A, maps:get(app_a, State)]
+        [?ORG_A, ?SYS_A]
     ),
     ?assertEqual(Expected, length(Ids)),
     ?assertEqual(Expected, length(lists:usort(Ids))).
@@ -696,14 +723,16 @@ dir_bad_cursor(C, State) ->
     %% ⑤ expired：issued_at 早于 24h 窗口的真签游标（同族同绑定，仅时间过期）
     Now = os:system_time(second),
     {ok, Key} = enterprise_cursor_v2:signing_key(),
-    ExpiredPayload = enterprise_cursor_v2:build_payload(
-        <<"identity_mappings">>,
-        ?ORG_A,
-        maps:get(app_a, State),
-        #{},
-        [<<"f02-ext-a1">>],
-        Now - enterprise_cursor_v2:ttl_seconds() - 1
-    ),
+    ExpiredPayload = #{
+        <<"v">> => 2,
+        <<"family">> => <<"identity_mappings">>,
+        <<"organization_id">> => ?ORG_A,
+        <<"source_kind">> => <<"integration_system">>,
+        <<"source_id">> => ?SYS_A,
+        <<"filter">> => #{},
+        <<"sort_tuple">> => [<<"f02-ext-a1">>],
+        <<"issued_at">> => Now - enterprise_cursor_v2:ttl_seconds() - 1
+    },
     {ok, Expired} = enterprise_cursor_v2:sign(ExpiredPayload, Key),
     ?assertMatch(
         {error, {<<"invalid_request">>, _}},
@@ -724,14 +753,16 @@ dir_bad_cursor(C, State) ->
         ]
     ),
     %% ⑦ 绑定：真签名但换 Org 的游标 → 拒（跨 Org 重放不构成越权）
-    ForeignOrgPayload = enterprise_cursor_v2:build_payload(
-        <<"identity_mappings">>,
-        ?ORG_B,
-        maps:get(app_a, State),
-        #{},
-        [<<"f02-ext-a1">>],
-        Now
-    ),
+    ForeignOrgPayload = #{
+        <<"v">> => 2,
+        <<"family">> => <<"identity_mappings">>,
+        <<"organization_id">> => ?ORG_B,
+        <<"source_kind">> => <<"integration_system">>,
+        <<"source_id">> => ?SYS_A,
+        <<"filter">> => #{},
+        <<"sort_tuple">> => [<<"f02-ext-a1">>],
+        <<"issued_at">> => Now
+    },
     {ok, ForeignOrg} = enterprise_cursor_v2:sign(ForeignOrgPayload, Key),
     ?assertMatch(
         {error, {<<"invalid_request">>, _}},
@@ -766,7 +797,7 @@ dir_repo_ceiling(C, State) ->
     OrgId = ?ORG_A,
     AppId = maps:get(app_a, State),
     {ok, HugeMapping} = enterprise_directory_repo:page_mappings_tx(
-        C, OrgId, AppId, undefined, 100000
+        C, OrgId, {integration_system, ?SYS_A}, undefined, 100000
     ),
     ?assert(length(HugeMapping) =< enterprise_directory_repo:max_page() + 1),
     {ok, HugeMembers} = enterprise_directory_repo:page_members_tx(
@@ -841,26 +872,30 @@ dir_users(C, State) ->
 
 grp_origin(C, State) ->
     Gid = create_group(C, State, ?WS_A1, [?EXT_A1, ?EXT_A2]),
-    Origin = one(
+    %% 系统来源不建 App 归属行（PRD §7.4）：origin 表零行，详情 origin=null。
+    ?assertEqual(
+        0,
+        scalar(C, <<"SELECT COUNT(*) FROM enterprise_group_origin WHERE group_id = $1">>, [Gid])
+    ),
+    {ok, Detail} = enterprise_group_logic:group_detail_tx(C, ctx(State), Gid),
+    ?assertEqual(null, maps:get(<<"origin">>, Detail)),
+    ?assertEqual(2, maps:get(<<"member_count">>, Detail)),
+    %% 建群审计带来源双键与业务摘要
+    Audit = one(
         C,
         <<
-            "SELECT organization_id, application_id, workspace_id, status FROM enterprise_group_origin"
-            " WHERE group_id = $1"
+            "SELECT detail::text AS detail FROM enterprise_audit_event"
+            " WHERE action = 'group.created' AND resource_id = $1"
         >>,
         [Gid]
     ),
-    ?assertEqual(?ORG_A, maps:get(<<"organization_id">>, Origin)),
-    ?assertEqual(maps:get(app_a, State), maps:get(<<"application_id">>, Origin)),
-    ?assertEqual(?WS_A1, maps:get(<<"workspace_id">>, Origin)),
-    ?assertEqual(<<"active">>, maps:get(<<"status">>, Origin)),
-    %% 详情带归属视图 + mine=true
-    {ok, Detail} = enterprise_group_logic:group_detail_tx(C, ctx(State), Gid),
-    ?assertMatch(
-        #{<<"mine">> := true, <<"status">> := <<"active">>},
-        maps:get(<<"origin">>, Detail)
-    ),
-    ?assertEqual(2, maps:get(<<"member_count">>, Detail)),
-    %% 直接建群（不经 INT-04）没有归属行 -> origin = null
+    ADetail = jsone:decode(maps:get(<<"detail">>, Audit)),
+    ?assertEqual(<<"integration_system">>, maps:get(<<"source_kind">>, ADetail)),
+    ?assertEqual(?SYS_A, maps:get(<<"source_id">>, ADetail)),
+    ?assertEqual(?WS_A1, maps:get(<<"workspace_id">>, ADetail)),
+    ?assertEqual(?H_A1, maps:get(<<"owner_user_id">>, ADetail)),
+    ?assertEqual(2, maps:get(<<"member_count">>, ADetail)),
+    %% 直接建群（无归属行）详情 origin=null；系统来源治理可归档（org 边界内）。
     Raw = ?WS_A1 + 90000,
     exec_params(
         C,
@@ -873,9 +908,8 @@ grp_origin(C, State) ->
     ),
     {ok, RawDetail} = enterprise_group_logic:group_detail_tx(C, ctx(State), Raw),
     ?assertEqual(null, maps:get(<<"origin">>, RawDetail)),
-    %% 无归属行的群不可被 OA 归档（Application membership 边界）
     ?assertMatch(
-        {error, {<<"invalid_request">>, _}},
+        {ok, #{<<"archived">> := true}},
         enterprise_group_logic:archive_group_tx(C, ctx(State), Raw)
     ).
 
@@ -986,11 +1020,11 @@ grp_archive(C, State) ->
     Gid = create_group(C, State, ?WS_A1, [?EXT_A1, ?EXT_A2]),
     {ok, A1} = enterprise_group_logic:archive_group_tx(C, Ctx, Gid),
     ?assertMatch(#{<<"archived">> := true, <<"already">> := false}, A1),
-    %% 群状态 0（禁用）+ 归属 archived
+    %% 群状态 0（禁用）；系统来源不建归属行（无 origin 行可归档）
     ?assertEqual(0, scalar(C, <<"SELECT status FROM \"group\" WHERE id = $1">>, [Gid])),
     ?assertEqual(
-        <<"archived">>,
-        scalar(C, <<"SELECT status FROM enterprise_group_origin WHERE group_id = $1">>, [Gid])
+        0,
+        scalar(C, <<"SELECT COUNT(*) FROM enterprise_group_origin WHERE group_id = $1">>, [Gid])
     ),
     %% 归档后：详情/成员增删/角色/消息发送全部 fail-closed（resource_not_found）
     ?assertMatch(
@@ -1036,6 +1070,16 @@ create_group_b(C, State) ->
 %% 跨 Org 复合 FK 拒绝。
 grp_origin_db(C, State) ->
     Gid = create_group(C, State, ?WS_A1, [?EXT_A1]),
+    %% 历史 App 归属行直写（系统来源不建 origin 行）：测试 DB 层不变量本身。
+    ok = exec_params(
+        C,
+        <<
+            "INSERT INTO enterprise_group_origin"
+            " (group_id, organization_id, application_id, workspace_id)"
+            " VALUES ($1, $2, $3, $4)"
+        >>,
+        [Gid, ?ORG_A, maps:get(app_a, State), ?WS_A1]
+    ),
     ?assertEqual(
         <<"23514">>,
         rejected_code(
@@ -1586,8 +1630,9 @@ asset_confirm(C, State) ->
     FileName = <<"atomic.pdf">>,
     %% Historical confirmation fixture; real V5 two-driver confirmation has its own suite.
     ObjectKey = enterprise_asset_repo:build_object_key(
+        integration_system,
         maps:get(organization_id, Ctx),
-        maps:get(application_id, Ctx),
+        maps:get(source_id, Ctx),
         FileName
     ),
     {ok, inserted} = enterprise_asset_repo:pending_add_tx(
@@ -1625,16 +1670,17 @@ asset_confirm(C, State) ->
                 scalar(C, <<"SELECT scope FROM attachment WHERE id = $1">>, [AttId])
             ),
             %% 聚合计量 +1（不含正文）
+            %% 确认审计同事务落库（ibs_ 来源域以审计事件为准，不写 App 专属计量表）
             ?assertEqual(
                 1,
                 scalar(
                     C,
                     <<
-                        "SELECT counter FROM enterprise_application_usage"
-                        " WHERE organization_id = $1 AND application_id = $2"
-                        " AND metric = 'file.confirmed'"
+                        "SELECT COUNT(*) FROM enterprise_audit_event"
+                        " WHERE organization_id = $1 AND action = 'file.confirmed'"
+                        " AND resource_id = $2"
                     >>,
-                    [?ORG_A, maps:get(app_a, State)]
+                    [?ORG_A, AttId]
                 )
             )
         end
@@ -1693,7 +1739,6 @@ msg_file_binding(C, State) ->
 
 msg_origin(C, State) ->
     Ctx = ctx(State),
-    AppId = maps:get(app_a, State),
     %% direct + human sender
     {ok, D} = enterprise_message_logic:direct_tx(C, Ctx, #{
         sender_mode => <<"human">>,
@@ -1706,34 +1751,41 @@ msg_origin(C, State) ->
     Origin = one(
         C,
         <<
-            "SELECT conversation_kind, organization_id, application_id, sender_kind,"
-            " sender_user_id, non_e2ee FROM enterprise_message_origin WHERE msg_id = $1"
+            "SELECT conversation_kind, organization_id, application_id, integration_system_id,"
+            " origin_kind, sender_kind, sender_user_id, non_e2ee"
+            " FROM enterprise_message_origin WHERE msg_id = $1"
         >>,
         [MsgId]
     ),
-    %% 双痕迹：Application origin（非空）+ Human sender 同时存在
+    %% 双痕迹：系统来源 origin（integration_system）+ Human sender 同时存在
     ?assertEqual(<<"direct">>, maps:get(<<"conversation_kind">>, Origin)),
     ?assertEqual(?ORG_A, maps:get(<<"organization_id">>, Origin)),
-    ?assertEqual(AppId, maps:get(<<"application_id">>, Origin)),
+    ?assertEqual(null, maps:get(<<"application_id">>, Origin)),
+    ?assertEqual(?SYS_A, maps:get(<<"integration_system_id">>, Origin)),
+    ?assertEqual(<<"integration_system">>, maps:get(<<"origin_kind">>, Origin)),
     ?assertEqual(<<"human">>, maps:get(<<"sender_kind">>, Origin)),
     ?assertEqual(?H_A1, maps:get(<<"sender_user_id">>, Origin)),
     ?assertEqual(true, maps:get(<<"non_e2ee">>, Origin)),
-    %% 消息主体非 E2EE + 审计 actor 是 Application
+    %% 消息主体非 E2EE + 审计 detail 来源归因
     ?assertEqual(
         null,
         scalar(C, <<"SELECT e2ee FROM msg_c2c WHERE msg_id = $1">>, [MsgId])
     ),
-    ?assertEqual(
-        AppId,
+    AuditDetail = jsone:decode(
         scalar(
             C,
             <<
-                "SELECT (detail->>'origin_application_id')::bigint FROM enterprise_audit_event"
+                "SELECT detail::text FROM enterprise_audit_event"
                 " WHERE action = 'message.enterprise.accepted' AND detail->>'msg_id' = $1"
             >>,
             [MsgId]
         )
     ),
+    ?assertEqual(<<"integration_system">>, maps:get(<<"origin_kind">>, AuditDetail)),
+    ?assertEqual(null, maps:get(<<"origin_application_id">>, AuditDetail)),
+    ?assertEqual(?SYS_A, maps:get(<<"integration_system_id">>, AuditDetail)),
+    ?assertEqual(?H_A1, maps:get(<<"sender_user_id">>, AuditDetail)),
+    ?assertEqual(<<"human">>, maps:get(<<"sender_kind">>, AuditDetail)),
     %% group + human sender
     Gid = create_group(C, State, ?WS_A1, [?EXT_A1, ?EXT_A2]),
     {ok, G} = enterprise_message_logic:group_tx(C, Ctx, Gid, #{
@@ -1746,49 +1798,32 @@ msg_origin(C, State) ->
     GOrigin = one(
         C,
         <<
-            "SELECT conversation_kind, application_id, sender_kind, sender_user_id"
-            " FROM enterprise_message_origin WHERE msg_id = $1"
+            "SELECT conversation_kind, application_id, integration_system_id, origin_kind,"
+            " sender_kind, sender_user_id FROM enterprise_message_origin WHERE msg_id = $1"
         >>,
         [GMsgId]
     ),
     ?assertEqual(<<"group">>, maps:get(<<"conversation_kind">>, GOrigin)),
-    ?assertEqual(AppId, maps:get(<<"application_id">>, GOrigin)),
+    ?assertEqual(null, maps:get(<<"application_id">>, GOrigin)),
+    ?assertEqual(?SYS_A, maps:get(<<"integration_system_id">>, GOrigin)),
+    ?assertEqual(<<"integration_system">>, maps:get(<<"origin_kind">>, GOrigin)),
     ?assertEqual(<<"human">>, maps:get(<<"sender_kind">>, GOrigin)),
     ?assertEqual(?H_A2, maps:get(<<"sender_user_id">>, GOrigin)),
     ?assertEqual(
         null,
         scalar(C, <<"SELECT e2ee FROM msg_c2g WHERE msg_id = $1">>, [GMsgId])
     ),
-    %% application 模式：无 Human sender，但 Application origin 仍在
-    {ok, A} = enterprise_message_logic:direct_tx(C, Ctx, #{
-        sender_mode => <<"application">>,
-        recipient_user_id => ?EXT_A3,
-        msg_type => <<"text">>,
-        content => <<"app hi"/utf8>>
-    }),
-    AMsgId = maps:get(<<"msg_id">>, A),
-    AOrigin = one(
-        C,
-        <<
-            "SELECT application_id, sender_kind, sender_user_id FROM enterprise_message_origin"
-            " WHERE msg_id = $1"
-        >>,
-        [AMsgId]
-    ),
-    ?assertEqual(AppId, maps:get(<<"application_id">>, AOrigin)),
-    ?assertEqual(<<"application">>, maps:get(<<"sender_kind">>, AOrigin)),
-    ?assertEqual(null, maps:get(<<"sender_user_id">>, AOrigin)),
-    %% 计量：message.accepted 计 3
+    %% 审计：direct/group 双受理事件均带来源归因
     ?assertEqual(
-        3,
+        2,
         scalar(
             C,
             <<
-                "SELECT counter FROM enterprise_application_usage"
-                " WHERE organization_id = $1 AND application_id = $2"
-                " AND metric = 'message.accepted'"
+                "SELECT COUNT(*) FROM enterprise_audit_event"
+                " WHERE action = 'message.enterprise.accepted'"
+                " AND organization_id = $1 AND detail->>'source_id' = $2"
             >>,
-            [?ORG_A, AppId]
+            [?ORG_A, integer_to_binary(?SYS_A)]
         )
     ).
 
@@ -2204,10 +2239,22 @@ attachment_contract_suite() ->
             ]
         end}}.
 
-ctx(State) ->
-    enterprise_hmac_test_support:context_tx(maps:get(conn, State), ?ORG_A, maps:get(app_a, State)).
-context_b(State) ->
-    enterprise_hmac_test_support:context_tx(maps:get(conn, State), ?ORG_B, maps:get(app_b, State)).
+ctx(_State) ->
+    sys_ctx(?ORG_A, ?SYS_A, ?KEY_A).
+context_b(_State) ->
+    sys_ctx(?ORG_B, ?SYS_B, ?KEY_B).
+
+sys_ctx(OrgId, SysId, KeyId) ->
+    #{
+        authentication => hmac,
+        source_kind => integration_system,
+        source_id => SysId,
+        integration_system_id => SysId,
+        credential_id => KeyId,
+        organization_id => OrgId,
+        principal_user_id => null,
+        correlation_id => <<"full02-corr">>
+    }.
 
 bnd_fail_closed(C, State) ->
     ?assertEqual(
