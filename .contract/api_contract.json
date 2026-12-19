@@ -6490,6 +6490,12 @@
         ]
       },
       {
+        "action": "organization_boundary_violation",
+        "sources": [
+          "src/logic/organization_direct_conversation_message_logic.erl:357"
+        ]
+      },
+      {
         "action": "peer_offline",
         "sources": [
           "src/logic/webrtc_ws_logic.erl:57",
