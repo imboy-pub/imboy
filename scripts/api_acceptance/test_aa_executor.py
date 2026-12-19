@@ -51,3 +51,47 @@ class StrictAssertions(unittest.TestCase):
             ("items=__len=0__", None, False),
         ]:
             self.assertEqual(check_assertion("json:" + spec, 200, {"items": items}, {}, "")[0], ok)
+
+    def test_no_selection_or_cycle(self):
+        from aa_executor import topo_sort
+        runner = Executor.__new__(Executor)
+        runner.cases = [{"case_id": "a"}]
+        for selection in ([], ["b"]):
+            with self.assertRaises(ValueError):
+                runner.run_all(selection)
+        with self.assertRaises(ValueError):
+            topo_sort([dict(case_id="a", depends_on="a")])
+
+    def test_unknown_write_does_not_replay(self):
+        import tempfile
+        from pathlib import Path
+        from aa_executor import CATALOG_COLUMNS
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            catalog = root / "cases.tsv"
+            routes = root / "routes.json"
+            catalog.write_text("\t".join(CATALOG_COLUMNS) + "\n" +
+                               "c\tx\tPOST\t/item\t{}\topen\t\t\t200\t0\tstatus=200\t\tapplicable\n")
+            routes.write_text('{"routes":[{"key":"POST /item"}]}')
+
+            def runner(sha):
+                ex = Executor("http://127.0.0.1", root, "test", 1, sha, catalog, routes)
+                self.addCleanup(ex.requests_fp.close)
+                self.addCleanup(ex.results_fp.close)
+                ex._http = Mock(return_value=(0, {}, "", "NO_RESPONSE timeout", b""))
+                return ex
+
+            first = runner("abc")
+            self.assertEqual(first.run_all(), {"NO_RESPONSE": 1})
+            first._http.assert_called_once()
+            retry = runner("abc")
+            self.assertEqual(retry.run_all(), {"NO_RESPONSE": 1})
+            retry._http.assert_not_called()
+            self.assertEqual(retry.state["unknown_writes"], ["c"])
+            with self.assertRaises(ValueError):
+                runner("def")
+            retry.state["pending_write"] = "c"
+            retry._save_state()
+            with self.assertRaises(ValueError):
+                runner("abc")

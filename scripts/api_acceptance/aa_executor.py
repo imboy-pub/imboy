@@ -12,6 +12,7 @@ DEPENDENCY_BLOCKED 独立记录、断点续跑、写盘前递归脱敏。
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -198,13 +199,22 @@ class Executor:
         with open(routes_path, encoding="utf-8") as fh:
             self.routes = {route_shape(r["key"]): r for r in json.load(fh)["routes"]}
         self.ctx = Context(seeds)
+        self.state_path = self.outdir / f"state-round{round_no}.json"
+        binding = [run_id, round_no, candidate_sha, self.base_url,
+                   hashlib.sha256(Path(catalog_path).read_bytes()).hexdigest(),
+                   hashlib.sha256(Path(routes_path).read_bytes()).hexdigest()]
+        self.state = {"done": [], "results": {}, "binding": binding}
+        if self.state_path.exists():
+            self.state = json.loads(self.state_path.read_text(encoding="utf-8"))
+            if fresh or self.state.get("binding") != binding:
+                raise ValueError("different run or candidate: use a new output directory")
+            if self.state.get("pending_write"):
+                raise ValueError("unresolved write: " + self.state["pending_write"])
+        elif any((self.outdir / file).exists() for file in ("requests.jsonl", "results.jsonl")):
+            raise ValueError("unbound evidence: use a new output directory")
         self.requests_fp = (self.outdir / "requests.jsonl").open("a", encoding="utf-8")
         self.results_fp = (self.outdir / "results.jsonl").open("a", encoding="utf-8")
         self.failures: list[dict] = []
-        self.state_path = self.outdir / f"state-round{round_no}.json"
-        self.state = {"done": [], "results": {}}
-        if not fresh and self.state_path.exists():
-            self.state = json.loads(self.state_path.read_text(encoding="utf-8"))
         self.alias_abv: dict[str, str] = {}
 
     # ---- 记录 ----
@@ -237,9 +247,12 @@ class Executor:
         self.results_fp.write(json.dumps(res, ensure_ascii=False) + "\n")
         self.results_fp.flush()
         self.state["results"][case_id] = {"outcome": outcome, "detail": res["detail"]}
-        if outcome in ("PASS", "NA_JUSTIFIED", "DEPENDENCY_BLOCKED", "EXTERNAL_BLOCKED"):
-            self.state["done"].append(case_id)
-        else:
+        if self.state.get("pending_write") == case_id:
+            self.state.pop("pending_write")
+            if outcome in ("NO_RESPONSE", "EXECUTOR_ERROR"):
+                self.state.setdefault("unknown_writes", []).append(case_id)
+        self.state["done"].append(case_id)
+        if outcome not in ("PASS", "NA_JUSTIFIED", "DOC_ONLY_LEDGER"):
             self.failures.append(res)
             with (self.outdir / "failures.tsv").open("a", encoding="utf-8") as fp:
                 fp.write("\t".join([self.run_id, str(self.round), case_id, outcome,
@@ -334,6 +347,9 @@ class Executor:
             body = None
         attempt_id = uuid.uuid4().hex[:12]
         t0 = time.monotonic()
+        if method not in ("GET", "HEAD"):
+            self.state["pending_write"] = case["case_id"]
+            self._save_state()
         status, resp_headers, resp_text, err, resp_bytes = self._http(method, url, headers, body, raw=sent_raw)
         dur = int((time.monotonic() - t0) * 1000)
         resp_md5 = _h.md5(resp_bytes).hexdigest() if resp_bytes else ""
@@ -447,15 +463,19 @@ class Executor:
 
     def run_all(self, only: list[str] | None = None) -> dict:
         order = topo_sort(self.cases)
+        if not order or (only is not None and (not only or set(only) - {c["case_id"] for c in order})):
+            raise ValueError("empty or unknown case selection")
         stats: dict[str, int] = {}
         for case in order:
             if only and case["case_id"] not in only:
                 continue
+            if case["case_id"] in self.state["results"]:
+                oc = self.state["results"][case["case_id"]]["outcome"]
+                stats[oc] = stats.get(oc, 0) + 1
+                continue
             if case["applicability"] == "explicit-na":
-                # C2/D2 车道约定：explicit-na 行一律 NA_JUSTIFIED（理由在
-                # scenario 列），不再按断言是否为空分流（轮 3 实证带断言的
-                # explicit-na 行被当真执行 → SCENARIO_BAD_JSON 噪声）。
-                self.record_result(case["case_id"], "NA_JUSTIFIED", case["scenario"][:200], 0, 0)
+                self.record_result(case["case_id"], "NA_REVIEW", case["scenario"][:200], 0, 0)
+                stats["NA_REVIEW"] = stats.get("NA_REVIEW", 0) + 1
                 continue
             try:
                 oc = self.run_case(case)
@@ -469,16 +489,23 @@ class Executor:
 
 def topo_sort(cases: list[dict]) -> list[dict]:
     by_id = {c["case_id"]: c for c in cases}
+    if len(by_id) != len(cases):
+        raise ValueError("duplicate case IDs")
+    visiting = set()
     seen: set[str] = set()
     out: list[dict] = []
 
     def visit(c: dict) -> None:
         if c["case_id"] in seen:
             return
-        seen.add(c["case_id"])
+        if c["case_id"] in visiting:
+            raise ValueError("cyclic dependency: " + c["case_id"])
+        visiting.add(c["case_id"])
         for dep in split_field(c.get("depends_on", "")):
             if dep in by_id:
                 visit(by_id[dep])
+        visiting.remove(c["case_id"])
+        seen.add(c["case_id"])
         out.append(c)
     for c in cases:
         visit(c)
@@ -497,7 +524,7 @@ def main() -> int:
     run.add_argument("--outdir", required=True)
     run.add_argument("--base-url", default=os.environ.get("AA_BASE_URL", "http://127.0.0.1:9080"))
     run.add_argument("--sha", default=os.environ.get("AA_SHA", "unknown"))
-    run.add_argument("--only", default="")
+    run.add_argument("--only")
     run.add_argument("--fresh", action="store_true")
     args = ap.parse_args()
     if args.cmd == "selftest":
@@ -520,11 +547,10 @@ def main() -> int:
     ex = Executor(args.base_url, Path(args.outdir), os.environ.get("AA_RUN_ID", "fhaa-dev"),
                   args.round, args.sha, args.catalog, args.routes,
                   auth_mod=auth_mod, fresh=args.fresh, seeds=seeds)
-    only = [s for s in args.only.split(",") if s]
-    stats = ex.run_all(only or None)
+    only = [s.strip() for s in args.only.split(",") if s.strip()] if args.only is not None else None
+    stats = ex.run_all(only)
     print(json.dumps({"round": args.round, "stats": stats}, ensure_ascii=False))
-    bad = stats.get("ASSERT_FAIL", 0) + stats.get("EXECUTOR_ERROR", 0) + stats.get("ROUTE_MISSING", 0)
-    return 3 if bad else 0
+    return 0 if stats.get("PASS") and set(stats) == {"PASS"} else 3
 
 
 def selftest(outdir: str) -> int:

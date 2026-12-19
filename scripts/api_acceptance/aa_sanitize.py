@@ -70,6 +70,8 @@ def sanitize_value(key: str, value: Any, alias_by_value: dict[str, str]) -> Any:
         return None
     if isinstance(value, str):
         out = value
+        if key.lower() in ("phone", "mobile"):
+            return _alias(out, alias_by_value, "phone")
         if _is_sensitive_key(key) or _is_credentialish(out):
             return _alias(out, alias_by_value, "secret")
         if out.startswith(("https://", "http://")):
