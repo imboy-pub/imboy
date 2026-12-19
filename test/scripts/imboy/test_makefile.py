@@ -141,6 +141,31 @@ get_tarball(#{offline_fixture := true} = Config, <<"fixture">>, <<"1.0.0">>) ->
             ["erlc", "-Werror", "-o", "fixtures", "fixtures/hex_core.erl", "fixtures/hex_repo.erl"],
             cwd=self.root, env=self.environment, check=True, capture_output=True, timeout=20,
         )
+        bin_dir = self.root / "bin"
+        bin_dir.mkdir(exist_ok=True)
+        real_tar = shutil.which("tar")
+        tar = bin_dir / "tar"
+        tar.write_text(
+            "#!/bin/sh\n"
+            "for arg in \"$@\"; do\n"
+            "  if [ \"$arg\" = \"-\" ]; then\n"
+            "    data=$(mktemp)\n"
+            "    cat > \"$data\"\n"
+            "    if [ ! -s \"$data\" ]; then\n"
+            "      rm -f \"$data\"\n"
+            "      echo \"tar: empty archive\" >&2\n"
+            "      exit 2\n"
+            "    fi\n"
+            f"    {real_tar} \"$@\" < \"$data\"\n"
+            "    rc=$?\n"
+            "    rm -f \"$data\"\n"
+            "    exit $rc\n"
+            "  fi\n"
+            "done\n"
+            f"exec {real_tar} \"$@\"\n"
+        )
+        tar.chmod(0o755)
+        self.environment["PATH"] = str(bin_dir) + os.pathsep + self.environment["PATH"]
         payload = b"verified local Hex payload\n"
         contents = io.BytesIO()
         with tarfile.open(fileobj=contents, mode="w:gz") as archive:
@@ -152,7 +177,7 @@ get_tarball(#{offline_fixture := true} = Config, <<"fixture">>, <<"1.0.0">>) ->
             member.size = len(contents.getvalue())
             archive.addfile(member, io.BytesIO(contents.getvalue()))
         return (
-            str(self.root / "deps/fixture"), "DEPS=fixture", "dep_fixture=hex 1.0.0",
+            os.path.realpath(self.root / "deps/fixture"), "DEPS=fixture", "dep_fixture=hex 1.0.0",
             "NO_AUTOPATCH=fixture", "ERL=erl -noshell -pa fixtures",
             "CACHE_DIR=" + str(self.root / "cache"),
         ), payload
@@ -309,6 +334,10 @@ exit "${SMOKE_EXIT:-0}"
                         self.assertIn("route=[" + route + "]", self.make(*arguments).stdout)
 
     def test_quality_aliases_do_not_run_native_tests(self):
+        quality_ctrl = self.root / "quality-ctrl"
+        quality_ctrl.mkdir()
+        (quality_ctrl / "STATE.json").write_text("{}\n")
+        self.environment["IMBOY_QUALITY_CTRL"] = str(quality_ctrl)
         self.write("src/broken.erl", "invalid Erlang\n")
         for target in ("eunit", "eunit-local", "eunit-all", "quality-full", "quality-group"):
             with self.subTest(target=target):
