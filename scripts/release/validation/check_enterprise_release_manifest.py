@@ -27,6 +27,7 @@ import argparse
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -129,24 +130,42 @@ LEGACY_SCAN_SKIP_SUFFIXES = {
 }
 
 
+def legacy_scan_paths(repo: Path) -> list[Path]:
+    """Tracked files only (git checkout truth); fall back to a bounded walk."""
+    try:
+        listed = subprocess.run(
+            ["git", "-C", str(repo), "ls-files", "-z"],
+            check=True,
+            capture_output=True,
+        ).stdout
+        return [
+            repo / rel.decode("utf-8", errors="surrogateescape")
+            for rel in listed.split(b"\x00")
+            if rel
+        ]
+    except (OSError, subprocess.CalledProcessError):
+        paths: list[Path] = []
+        for root, dirs, files in os.walk(repo):
+            dirs[:] = sorted(d for d in dirs if d not in LEGACY_SCAN_SKIP_DIRS)
+            paths.extend(Path(root) / name for name in sorted(files))
+        return paths
+
+
 def legacy_token_hits(repo: Path) -> dict[str, list[str]]:
     hits: dict[str, list[str]] = {}
-    for root, dirs, files in os.walk(repo):
-        dirs[:] = sorted(d for d in dirs if d not in LEGACY_SCAN_SKIP_DIRS)
-        for name in sorted(files):
-            path = Path(root) / name
-            if path.suffix.lower() in LEGACY_SCAN_SKIP_SUFFIXES:
-                continue
-            try:
-                data = path.read_bytes()
-            except OSError:
-                continue
-            if b"\x00" in data[:4096]:
-                continue
-            text = data.decode("utf-8", errors="ignore")
-            found = [tok for tok in LEGACY_TOKENS if tok in text]
-            if found:
-                hits[str(path.relative_to(repo))] = found
+    for path in legacy_scan_paths(repo):
+        if path.suffix.lower() in LEGACY_SCAN_SKIP_SUFFIXES:
+            continue
+        try:
+            data = path.read_bytes()
+        except OSError:
+            continue
+        if b"\x00" in data[:4096]:
+            continue
+        text = data.decode("utf-8", errors="ignore")
+        found = [tok for tok in LEGACY_TOKENS if tok in text]
+        if found:
+            hits[str(path.relative_to(repo))] = found
     return hits
 
 
