@@ -151,11 +151,10 @@ insert(C, Sql, Params) ->
     end.
 
 foreign_object(C, Bytes) ->
-    {ok, ForeignApp} = enterprise_application_repo:create_tx(
-        C, 995102, <<"real-file-foreign-app">>, <<"synthetic foreign storage app">>, null
-    ),
+    %% R05b：他域 key 用 ibs_ 系统槽位形（与 foreign_system_headers 的
+    %% 995951 系统种子同 (org, sys) 对，v3-14 同体不可见负例保持原语义）。
     Foreign = enterprise_asset_repo:build_object_key(
-        995102, maps:get(<<"id">>, ForeignApp), <<"foreign.txt">>
+        integration_system, 995102, 995951, <<"foreign.txt">>
     ),
     Bucket = elib_oss:get_bucket(<<"enterprise">>),
     {ok, inserted} = enterprise_asset_repo:pending_add_tx(C, Foreign, Bucket, <<"enterprise">>),
