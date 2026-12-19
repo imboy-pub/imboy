@@ -79,17 +79,29 @@ dnd_delete_error_does_not_invalidate() ->
 %% 协作者（围栏准备、Bot 对轮转、提交后的关系轮转）打桩，错误只在 execute/3 注入。
 denylist_add_error_does_not_invalidate() ->
     denylist_tx(write_failure),
-    ?assertError(denylist_write_failed, user_denylist_logic:add(1, 2)),
+    ?assertMatch(
+        {error, {denylist_write_failed, _}},
+        user_denylist_logic:add(1, 2)
+    ),
     not_invalidated().
 denylist_remove_error_does_not_invalidate() ->
     denylist_tx(write_failure),
-    ?assertError(denylist_write_failed, user_denylist_logic:remove(1, 2)),
+    ?assertMatch(
+        {error, {denylist_write_failed, _}},
+        user_denylist_logic:remove(1, 2)
+    ),
     not_invalidated().
 denylist_tx_unavailable_does_not_invalidate() ->
     %% 取不到连接时 with_tx/1 直接返回 {error, _}，写未发生，不得失效缓存。
     meck:expect(elib_pg, with_tx, fun(_TxFun) -> {error, no_connection} end),
-    ?assertError(denylist_write_failed, user_denylist_logic:add(1, 2)),
-    ?assertError(denylist_write_failed, user_denylist_logic:remove(1, 2)),
+    ?assertMatch(
+        {error, {denylist_write_failed, _}},
+        user_denylist_logic:add(1, 2)
+    ),
+    ?assertMatch(
+        {error, {denylist_write_failed, _}},
+        user_denylist_logic:remove(1, 2)
+    ),
     not_invalidated().
 denylist_tx(Outcome) ->
     [
