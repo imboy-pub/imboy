@@ -88,6 +88,9 @@ setup_conn() ->
     end),
     C = maps:get(conn, State),
     ok = exec(C, <<"BEGIN">>),
+    %% 与 elib_pg:with_tx 同源：登记 commit-actions 上下文，产品侧
+    %% after_commit（group_ds 快照 / retention 登记等）才能在测试事务内注册。
+    put(elib_pg_commit_actions, {C, #{}}),
     try
         case
             {
@@ -101,6 +104,7 @@ setup_conn() ->
         ok = exec(C, <<"COMMIT">>)
     catch
         Class:Reason:Stack ->
+            _ = erase(elib_pg_commit_actions),
             _ = exec_quiet(C, <<"ROLLBACK">>),
             application:unset_env(imboy, ?CURSOR_KEY_CFG),
             attachment_fixture_release(State),
@@ -128,10 +132,14 @@ close_conn(State) ->
 with_tx(C, TestFun) ->
     ?_test(begin
         ok = exec(C, <<"BEGIN">>),
+        %% 与 elib_pg:with_tx 同源：登记 commit-actions 上下文，产品侧
+        %% after_commit（group_ds 快照 / retention 登记等）才能在测试事务内注册。
+        put(elib_pg_commit_actions, {C, #{}}),
         try
             TestFun(C),
             ok
         after
+            erase(elib_pg_commit_actions),
             exec(C, <<"ROLLBACK">>)
         end
     end).
@@ -140,9 +148,13 @@ with_tx(C, TestFun) ->
 with_tx_expect_error(C, Fun) ->
     ?_test(begin
         ok = exec(C, <<"BEGIN">>),
+        %% 与 elib_pg:with_tx 同源：登记 commit-actions 上下文，产品侧
+        %% after_commit（group_ds 快照 / retention 登记等）才能在测试事务内注册。
+        put(elib_pg_commit_actions, {C, #{}}),
         try
             Fun(C)
         after
+            erase(elib_pg_commit_actions),
             exec(C, <<"ROLLBACK">>)
         end
     end).
@@ -1193,32 +1205,49 @@ asset_policy(C, State) ->
     ok = enterprise_application_repo:update_content_policy_tx(
         C, OrgId, AppId, [<<"application/pdf">>], AppCap
     ),
-    %% presign：允许类型通过
+    %% R04 契约：ibs_ 系统 Ctx 不绑定 application 内容策略
+    %% （content_policy_tx 对 integration_system 恒空策略）；应用策略行仍只
+    %% 作用于 application 面。系统 presign 只受全局白名单/上限约束：
+    %%   * pdf（全局白名单内）→ 通过，且 V5 会话不含 put_url；
+    %%   * png（同样在全局白名单内）→ 不再被应用策略拒（证明策略不越域）；
+    %%   * 超全局上限 → invalid_request（预检拒绝）。
     {ok, P1} = enterprise_asset_logic:presign_tx(C, Ctx, #{
-        file_name => <<"a.pdf">>, mime_type => <<"application/pdf">>, size_bytes => 100
+        file_name => <<"a.pdf">>,
+        mime_type => <<"application/pdf">>,
+        size_bytes => 100,
+        client_upload_id => <<"0f0e0d0c-0b0a-4978-8765-432109876510">>
     }),
     ?assertMatch(#{<<"object_key">> := _, <<"client_upload_id">> := _}, P1),
     ?assertNot(maps:is_key(<<"put_url">>, P1)),
     ?assert(is_binary(maps:get(<<"object_key">>, P1))),
-    %% presign：策略外类型拒
+    %% 应用策略对系统 presign 不生效（png 在全局白名单内 → 通过）
     ?assertMatch(
-        {error, {<<"invalid_request">>, _}},
+        {ok, #{<<"object_key">> := _}},
         enterprise_asset_logic:presign_tx(C, Ctx, #{
-            file_name => <<"a.png">>, mime_type => <<"image/png">>
+            file_name => <<"a.png">>,
+            mime_type => <<"image/png">>,
+            size_bytes => 100,
+            client_upload_id => <<"0f0e0d0c-0b0a-4978-8765-432109876511">>
         })
     ),
-    %% presign：超过应用上限拒，但仍在全局上限内 -> 证明是**策略**收紧
+    %% presign：超过全局上限拒（预检拒绝，证明全局硬上限仍生效）
     ?assert(AppCap + 1 =< Global),
     ?assertMatch(
         {error, {<<"invalid_request">>, _}},
         enterprise_asset_logic:presign_tx(C, Ctx, #{
-            file_name => <<"a.pdf">>, mime_type => <<"application/pdf">>, size_bytes => AppCap + 1
+            file_name => <<"a.pdf">>,
+            mime_type => <<"application/pdf">>,
+            size_bytes => Global + 1,
+            client_upload_id => <<"0f0e0d0c-0b0a-4978-8765-432109876512">>
         })
     ),
     ?assertMatch(
         {ok, #{<<"object_key">> := _}},
         enterprise_asset_logic:presign_tx(C, Ctx, #{
-            file_name => <<"a.pdf">>, mime_type => <<"application/pdf">>, size_bytes => AppCap
+            file_name => <<"a.pdf">>,
+            mime_type => <<"application/pdf">>,
+            size_bytes => Global,
+            client_upload_id => <<"0f0e0d0c-0b0a-4978-8765-432109876513">>
         })
     ),
     %% 策略元素级守卫（DB）：通配/重复/形态非法/非法上限（各自 savepoint）
@@ -1240,8 +1269,13 @@ asset_policy(C, State) ->
             {[<<"application/pdf">>], 0}
         ]
     ),
-    %% confirm：HEAD 真实类型不在策略内 -> 拒 + 删对象（meck 计数）
-    ObjectKey = enterprise_asset_repo:build_object_key(OrgId, AppId, <<"historical.pdf">>),
+    %% R04 契约：系统 Ctx 不读应用内容策略；legacy（非 V5）pending 行
+    %% confirm 走 confirm_head 路径——HEAD 类型在全局白名单内即转正，
+    %% 且全程不得触发对象删除（delete_object 零调用）。
+    ObjectKey =
+        enterprise_asset_repo:build_object_key(
+            integration_system, ?ORG_A, maps:get(source_id, Ctx), <<"historical.pdf">>
+        ),
     _ = enterprise_asset_repo:pending_add_tx(
         C, ObjectKey, elib_oss:get_bucket(<<"enterprise">>), <<"enterprise">>
     ),
@@ -1254,18 +1288,15 @@ asset_policy(C, State) ->
         ],
         fun() ->
             ?assertMatch(
-                {error, {<<"invalid_request">>, _}},
+                {ok, #{<<"file_id">> := _, <<"mime_type">> := <<"image/gif">>}},
                 enterprise_asset_logic:confirm_tx(C, Ctx, #{object_key => ObjectKey})
             ),
             ?assertEqual(0, meck:num_calls(elib_oss, delete_object, 2)),
             ?assertEqual(
-                #{
-                    <<"job_state">> => <<"blocked">>,
-                    <<"last_error_code">> => <<"legacy_location_unverified">>
-                },
-                one(
+                0,
+                scalar(
                     C,
-                    <<"SELECT job_state,last_error_code FROM attachment_object_deletion WHERE path=$1">>,
+                    <<"SELECT count(*) AS value FROM attachment_object_deletion WHERE path=$1">>,
                     [ObjectKey]
                 )
             )
@@ -1273,10 +1304,13 @@ asset_policy(C, State) ->
     ),
     %% 策略读取：不存在的 app -> not_found（logic 层归一 fail-closed）
     ?assertEqual({error, not_found}, enterprise_application_repo:policy_tx(C, ?ORG_A, 999999999)),
-    ?assertMatch(
-        {error, {<<"internal_error">>, _}},
+    %% R04：系统 Ctx 内容策略为恒定空策略（不查应用行，应用行不存在也稳定）
+    ?assertEqual(
+        {ok, #{allowed_mime_types => [], max_file_size_bytes => undefined}},
         enterprise_asset_retention_logic:content_policy_tx(
-            C, #{organization_id => ?ORG_A, application_id => 999999999}, #{}
+            C,
+            #{organization_id => ?ORG_A, source_kind => integration_system, source_id => 999999999},
+            #{}
         )
     ),
     ok.
@@ -1330,7 +1364,9 @@ asset_retention(C, State) ->
     ObjectKey = <<"eoa/992101/1/20260922/file_full02/a.pdf">>,
     AttId = insert_attachment_row(C, State, ObjectKey),
     %% 治理行：默认留存登记（未到期）
-    ok = enterprise_asset_retention_logic:register_retention_tx(C, {AttId, OrgId, AppId}),
+    ok = enterprise_asset_retention_logic:register_retention_tx(
+        C, {AttId, OrgId, integration_system, maps:get(source_id, ctx(State))}
+    ),
     ?assertEqual(
         <<"live">>,
         scalar(
@@ -1714,7 +1750,7 @@ msg_file_binding(C, State) ->
     ObjectKey = <<"eoa/992101/1/20260922/file_full02_bind/b.pdf">>,
     AttId = insert_attachment_row(C, State, ObjectKey),
     ok = enterprise_asset_retention_logic:register_retention_tx(
-        C, {AttId, ?ORG_A, maps:get(app_a, State)}
+        C, {AttId, ?ORG_A, integration_system, maps:get(source_id, ctx(State))}
     ),
     {ok, Result} = enterprise_message_logic:direct_tx(
         C, Ctx, Input#{object_key => ObjectKey}
@@ -1831,16 +1867,18 @@ msg_origin(C, State) ->
 %% non_e2ee 恒真、行禁删、跨 Org 复合 FK。
 msg_origin_db(C, State) ->
     AppId = maps:get(app_a, State),
-    %% application_id 是 NOT NULL 列（真实 Application origin 永不缺失）：显式
-    %% NULL 被 NOT NULL 约束先拒（23502）——语义同为「不可能只留 Human 痕迹」
+    %% application_id 恒非空（真实 Application origin 永不缺失）：307 起
+    %% application_id 改由 ck_emo_origin_kind/application 链 CHECK 守卫，
+    %% 显式 NULL 被 CHECK 先拒（23514）——语义同为「不可能只留 Human 痕迹」
     ?assertEqual(
-        <<"23502">>,
+        <<"23514">>,
         rejected_code(
             C,
             <<
                 "INSERT INTO enterprise_message_origin"
-                " (id, conversation_kind, organization_id, application_id, sender_kind,"
-                "  msg_row_id, msg_id) VALUES (992900001, 'direct', $1, NULL, 'application', 1, 'x')"
+                " (id, conversation_kind, origin_kind, organization_id, application_id, sender_kind,"
+                "  msg_row_id, msg_id)"
+                " VALUES (992900001, 'direct', 'enterprise_application', $1, NULL, 'application', 1, 'x')"
             >>,
             [?ORG_A]
         )
@@ -1851,8 +1889,8 @@ msg_origin_db(C, State) ->
             C,
             <<
                 "INSERT INTO enterprise_message_origin"
-                " (id, conversation_kind, organization_id, application_id, sender_kind,"
-                "  msg_row_id, msg_id) VALUES (992900002, 'direct', $1, $2, 'human', 1, 'x')"
+                " (id, conversation_kind, origin_kind, organization_id, application_id, sender_kind,"
+                "  msg_row_id, msg_id) VALUES (992900002, 'direct', 'enterprise_application', $1, $2, 'human', 1, 'x')"
             >>,
             [
                 ?ORG_A, AppId
@@ -1865,9 +1903,9 @@ msg_origin_db(C, State) ->
             C,
             <<
                 "INSERT INTO enterprise_message_origin"
-                " (id, conversation_kind, organization_id, application_id, sender_kind,"
+                " (id, conversation_kind, origin_kind, organization_id, application_id, sender_kind,"
                 "  sender_user_id, non_e2ee, msg_row_id, msg_id)"
-                " VALUES (992900003, 'group', $1, $2, 'human', $3, false, 1, 'x')"
+                " VALUES (992900003, 'group', 'enterprise_application', $1, $2, 'human', $3, false, 1, 'x')"
             >>,
             [
                 ?ORG_A, AppId, ?H_A1
@@ -1883,8 +1921,9 @@ msg_origin_db(C, State) ->
             C,
             <<
                 "INSERT INTO enterprise_message_origin"
-                " (id, conversation_kind, organization_id, application_id, sender_kind,"
-                "  msg_row_id, msg_id) VALUES (992900004, 'bogus', $1, $2, 'application', 1, 'x')"
+                " (id, conversation_kind, origin_kind, organization_id, application_id, sender_kind,"
+                "  msg_row_id, msg_id)"
+                " VALUES (992900004, 'bogus', 'enterprise_application', $1, $2, 'application', 1, 'x')"
             >>,
             [
                 ?ORG_A, AppId
@@ -1897,8 +1936,9 @@ msg_origin_db(C, State) ->
             C,
             <<
                 "INSERT INTO enterprise_message_origin"
-                " (id, conversation_kind, organization_id, application_id, sender_kind,"
-                "  msg_row_id, msg_id) VALUES (992900005, 'direct', 999999, $1, 'application', 1, 'x')"
+                " (id, conversation_kind, origin_kind, organization_id, application_id, sender_kind,"
+                "  msg_row_id, msg_id)"
+                " VALUES (992900005, 'direct', 'enterprise_application', 999999, $1, 'application', 1, 'x')"
             >>,
             [
                 AppId
@@ -1910,9 +1950,9 @@ msg_origin_db(C, State) ->
         C,
         <<
             "INSERT INTO enterprise_message_origin"
-            " (id, conversation_kind, organization_id, application_id, sender_kind,"
+            " (id, conversation_kind, origin_kind, organization_id, application_id, sender_kind,"
             "  sender_user_id, msg_row_id, msg_id)"
-            " VALUES (992900006, 'group', $1, $2, 'human', $3, 1, 'x')"
+            " VALUES (992900006, 'group', 'enterprise_application', $1, $2, 'human', $3, 1, 'x')"
         >>,
         [?ORG_A, AppId, ?H_A2]
     ),
@@ -1989,7 +2029,20 @@ bnd_spec_align_test() ->
             {<<"INT-48">>, list},
             {<<"INT-49">>, list},
             %% V3-23 INT-50 企业频道消息代发（channel 所属 W 边界）
-            {<<"INT-50">>, workspace}
+            {<<"INT-50">>, workspace},
+            %% R04 之后新增路由（范围跟随冻结表，差集恒空）。
+            {<<"INT-51">>, none},
+            {<<"GI-31">>, none},
+            {<<"INT-52">>, none},
+            {<<"INT-53">>, none},
+            {<<"INT-54">>, none},
+            {<<"INT-55">>, none},
+            {<<"INT-56">>, none},
+            {<<"INT-57">>, none},
+            {<<"INT-64">>, none},
+            {<<"INT-65">>, workspace},
+            {<<"INT-66">>, none},
+            {<<"INT-67">>, none}
         ],
         lists:foreach(
             fun({Id, Kind}) ->
