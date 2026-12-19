@@ -407,13 +407,19 @@ class Executor:
                "req_body": json.dumps(body, ensure_ascii=False) if body is not None else None,
                "status": status, "resp_headers": resp_headers, "resp_text": resp_text,
                "error": err}
+        digest = _h.sha256(resp_bytes).hexdigest()
+        mime = next((v for k, v in resp_headers.items() if k.lower() == "content-type"), "")
+        media = mime.partition(";")[0].strip().lower()
+        if resp_bytes and (media.startswith(("audio/", "video/", "image/")) or
+                           media in ("application/octet-stream", "application/zip", "application/pdf")):
+            rec["resp_text"] = {"size": len(resp_bytes), "type": media, "sha256": digest}
         if sent_raw is not None:
             rec["req_body"] = {"size": len(sent_raw), "sha256": _h.sha256(sent_raw).hexdigest(),
                                "type": headers["Content-Type"]}
         self.log_request(rec)
         return {"status": status, "headers": {k.lower(): v for k, v in resp_headers.items()},
                 "body": resp_json, "text": resp_text, "dur": dur, "error": err,
-                "sent_md5": sent_md5, "resp_md5": resp_md5}
+                "sent_md5": sent_md5, "resp_md5": resp_md5, "resp_sha256": digest}
 
     def _http(self, method: str, url: str, headers: dict, body: dict | None,
               raw: bytes | None = None):
@@ -480,7 +486,11 @@ class Executor:
                 if "\x00" in spec:
                     fails.append("assertion variable missing")
                     continue
-                if spec.startswith("md5_eq:"):
+                if spec.startswith("sha256="):
+                    expected_hash = spec.partition("=")[2]
+                    ok = bool(re.fullmatch("[0-9a-f]{64}", expected_hash)) and expected_hash == r.get("resp_sha256")
+                    m = "response SHA-256 mismatch"
+                elif spec.startswith("md5_eq:"):
                     expect_var = spec[len("md5_eq:"):]
                     expect = self.ctx.vars.get(expect_var)
                     ok = expect is not None and expect == r.get("resp_md5")

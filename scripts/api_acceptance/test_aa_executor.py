@@ -22,6 +22,20 @@ class StrictAssertions(unittest.TestCase):
         runner.do_attempt.assert_called_once()
         self.assertNotIn("item", runner.ctx.vars)
 
+    def test_download_digest_is_mandatory_when_declared(self):
+        runner = Executor.__new__(Executor)
+        runner.state = {"done": [], "results": {}}
+        runner.routes = {"GET /play": {}}
+        runner.ctx = Context()
+        runner.record_result = Mock()
+        runner.do_attempt = Mock(return_value=dict(
+            status=200, body=None, text="", headers={}, dur=1, resp_sha256="a" * 64))
+        for expected, outcome in [("b" * 64, "ASSERT_FAIL"), ("a" * 64, "PASS")]:
+            self.assertEqual(runner.run_case(dict(
+                case_id=expected, method="GET", path="/play", applicability="applicable",
+                depends_on="", param_sources="", expected_business="",
+                assertions="status=200|sha256=" + expected)), outcome)
+
     def test_human_idempotency_key(self):
         from aa_auth import AuthManager
         auth = AuthManager.__new__(AuthManager)
@@ -104,6 +118,13 @@ class StrictAssertions(unittest.TestCase):
         self.assertEqual(runner._http.call_args.kwargs["raw"], data)
         self.assertEqual(runner.log_request.call_args.args[0]["req_body"],
                          dict(size=3, type="audio/aac", sha256=hashlib.sha256(data).hexdigest()))
+
+        runner._http.return_value = (200, {"Content-Type": "audio/aac"}, "lossy", None, data)
+        result = runner.do_attempt(dict(case_id="play", method="GET", path="/play", scenario=""))
+        digest = hashlib.sha256(data).hexdigest()
+        self.assertEqual(result["resp_sha256"], digest)
+        self.assertEqual(runner.log_request.call_args.args[0]["resp_text"],
+                         dict(size=3, type="audio/aac", sha256=digest))
 
     def test_boolean_and_null_require_json_types(self):
         for token, value in [("true", True), ("false", False), ("null", None)]:
