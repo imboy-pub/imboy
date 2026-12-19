@@ -31,6 +31,11 @@ class StrictAssertions(unittest.TestCase):
                        "POST", "/api/v1/talk-records", headers, {})
             self.assertEqual(headers, {"idempotency-key": key} if key else {})
 
+    def test_decimal_string_id(self):
+        for value in (None, 1, True, "0", "01", "-1", "１", "9223372036854775808", "42"):
+            ok, _ = check_assertion("json:id=__decimal_id__", 200, {"id": value}, {}, "")
+            self.assertEqual(ok, value == "42")
+
     def test_positive_ids_and_redacted_mismatch(self):
         for value in (None, 0, True, -1, "42", 42):
             ok, _ = check_assertion("json:id=__positive_id__", 200, {"id": value}, {}, "")

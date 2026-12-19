@@ -155,6 +155,10 @@ def check_assertion(spec: str, status: int, body: Any,
                 if not isinstance(obj, dict) or name not in obj:
                     return False, f"json:{expr} missing"
             return got is json.loads(want), f"json:{expr} expected JSON {want}"
+        if want == "__decimal_id__":
+            valid = (isinstance(got, str) and re.fullmatch(r"[1-9][0-9]{0,18}", got) is not None
+                     and int(got) <= 2**63 - 1)
+            return valid, f"json:{expr} expected positive int64 string"
         if want == "__positive_id__":
             return type(got) is int and got > 0, f"json:{expr} expected positive integer"
         if expr.endswith(".code") and want != "__exists__":
