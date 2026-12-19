@@ -14,6 +14,7 @@ bootstrap_test_() -> {timeout, 180, fun run/0}.
 run_fixture() ->
     H = intbe02_sso_support:setup_all(),
     try
+        ok = seed_mobile_workspace_defaults(H),
         NativeGovernance = prepare_native_governance(H),
         configure_native(H),
         Port = maps:get(port, H),
@@ -79,6 +80,20 @@ configure_native(H) ->
     ),
     assert_init(Port, headers()),
     assert_login(Port, headers()).
+
+%% Mobile native gate fixture: real orgs created via app/admin always have an
+%% explicit default workspace row; align org-A/org-B fixtures so invite-code
+%% join can land the member on the org default workspace.
+seed_mobile_workspace_defaults(#{conn := C}) ->
+    ok = ?HTTP:sql_exec(
+        C,
+        <<
+            "INSERT INTO organization_default_workspace(organization_id, workspace_id) "
+            "VALUES (995101, 995201), (995102, 995211) "
+            "ON CONFLICT (organization_id) DO NOTHING"
+        >>
+    ),
+    ok.
 
 prepare_native_governance(_) ->
     case os:getenv("IMBOY_NATIVE_ORG_GOVERNANCE") of
