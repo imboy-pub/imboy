@@ -1,30 +1,67 @@
 #!/usr/bin/env bash
-# 完整轮次执行器：fresh 数据前缀 -> executor 全轮 -> 报告冻结
-# 用法: aa_round.sh <round_no> <data_prefix>   例: aa_round.sh 1 r1
+# Run one complete round with credentials and fixtures from an owned environment.
 set -euo pipefail
-ROUND="${1:?round no}"
-PREFIX="${2:?prefix rN}"
-DATA=/private/tmp/imboy-full-http-api-acceptance/data
-RUN_DIR="$DATA/round-$(printf '%03d' "$ROUND")"
-HERE="$(cd "$(dirname "$0")" && pwd)"
-SHA=$(git -C /private/tmp/imboy-full-http-api-acceptance/imboy rev-parse HEAD)
-RUN_ID="fhaa-20261218T1458Z"
 
-# 1) 引导独立数据（幂等；已存在则续）
-python3 "$HERE/aa_bootstrap.py" --prefix "$PREFIX" 2>&1 | tail -1
+round="${1:?usage: aa_round.sh <round-number> <fixture-directory>}"
+fixtures="${2:?fixture directory required}"
+: "${AA_BASE_URL:?isolated loopback HTTP endpoint required}"
+: "${AA_RUN_ID:?run identifier required}"
+: "${AA_CRED_FILE:?credentials for this round required}"
 
-mkdir -p "$RUN_DIR"
-export AA_BASE_URL=http://127.0.0.1:25980
-export AA_RUN_ID="$RUN_ID"
-export AA_CRED_FILE="$DATA/aa_cred.json"
-export AA_SHA="$SHA"
+if [[ ! "$round" =~ ^[1-9][0-9]*$ || ! "$AA_BASE_URL" =~ ^http://127\.0\.0\.1:[1-9][0-9]{0,4}$ ]]; then
+  echo "Expected a positive round number and an HTTP endpoint on 127.0.0.1" >&2
+  exit 2
+fi
 
-# 2) 全轮执行（executor 内部断点续跑）
-python3 "$HERE/aa_executor.py" run --round "$ROUND" \
-  --catalog "$DATA/CASE_CATALOG.tsv" \
-  --routes "$DATA/routes_for_executor.json" \
-  --outdir "$RUN_DIR" --sha "$SHA" || true
+here="$(cd "$(dirname "$0")" && pwd)"
+sha="$(git -C "$here" rev-parse HEAD)"
+catalog="$fixtures/CASE_CATALOG.tsv"
+routes="$fixtures/routes_for_executor.json"
+denominator="$fixtures/ops_denominator.json"
+for input in "$catalog" "$routes" "$denominator" "$AA_CRED_FILE"; do
+  test -r "$input" || { printf 'Missing input %s\n' "$input" >&2; exit 2; }
+done
 
-# 3) 报告冻结
-python3 "$HERE/aa_report.py" "$RUN_DIR" "$ROUND" "$DATA/CASE_CATALOG.tsv" "$DATA/ops_denominator.json"
-echo "ROUND $ROUND DONE -> $RUN_DIR"
+umask 077
+run_dir="$fixtures/round-$(printf '%03d' "$round")"
+mkdir "$run_dir"
+cp "$catalog" "$routes" "$denominator" "$run_dir/"
+printf '%s\n' "$sha" > "$run_dir/candidate.sha"
+
+executor_status=0
+python3 "$here/aa_executor.py" run --round "$round" \
+  --catalog "$run_dir/CASE_CATALOG.tsv" \
+  --routes "$run_dir/routes_for_executor.json" \
+  --outdir "$run_dir" --sha "$sha" --fresh || executor_status=$?
+printf '%s\n' "$executor_status" > "$run_dir/executor.exit"
+
+report_status=0
+python3 "$here/aa_report.py" "$run_dir" "$round" \
+  "$run_dir/CASE_CATALOG.tsv" "$run_dir/ops_denominator.json" || report_status=$?
+printf '%s\n' "$report_status" > "$run_dir/report.exit"
+
+if (( executor_status != 0 )); then
+  exit "$executor_status"
+fi
+if (( report_status != 0 )); then
+  exit "$report_status"
+fi
+
+python3 - "$run_dir/summary.json" <<'PYTHON'
+import json
+import sys
+from pathlib import Path
+
+summary = json.loads(Path(sys.argv[1]).read_text())
+expected_ops = summary["denominator_ops_total"]
+expected_cases = summary["cases_applicable"]
+if not (
+    expected_ops > 0
+    and expected_cases > 0
+    and summary["ops_passed"] == summary["ops_attempted"] == expected_ops
+    and summary["cases_executed"] == expected_cases
+    and summary["cases_by_outcome"] == {"PASS": expected_cases}
+    and summary["requests_failed_http"] == 0
+):
+    raise SystemExit("Round lacks complete verified positive-operation and mandatory-case coverage")
+PYTHON
