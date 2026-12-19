@@ -82,13 +82,18 @@ assert_retired_binding(Conn, Ctx, DeleteBody, History) ->
     ?assertMatch(
         {error, _},
         enterprise_source_person_repo:claim_tx(
-            Conn, maps:get(application_id, Ctx), <<"delete-person">>, 977002
+            Conn, {<<"integration_system">>, maps:get(source_id, Ctx)}, <<"delete-person">>, 977002
         )
     ),
     ?assertEqual(
         {error, identity_conflict},
         enterprise_source_person_repo:sync_tx(
-            Conn, maps:get(application_id, Ctx), <<"delete-person">>, <<"Pending">>, <<"active">>, 2
+            Conn,
+            {<<"integration_system">>, maps:get(source_id, Ctx)},
+            <<"delete-person">>,
+            <<"Pending">>,
+            <<"active">>,
+            2
         )
     ),
     ?assertEqual(

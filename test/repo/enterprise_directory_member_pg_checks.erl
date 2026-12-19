@@ -6,7 +6,7 @@
 exercise(C, Ctx0) ->
     {ok, _, _} = epgsql:squery(C, "BEGIN"),
     try
-        App = maps:get(application_id, Ctx0),
+        App = {<<"integration_system">>, maps:get(source_id, Ctx0)},
         Ctx = Ctx0#{correlation_id => <<"synthetic-member-lifecycle">>},
         pending(C, Ctx),
         read_only(C, Ctx),
@@ -19,14 +19,14 @@ exercise(C, Ctx0) ->
     end.
 
 pending(C, Ctx) ->
-    App = maps:get(application_id, Ctx),
+    App = {<<"integration_system">>, maps:get(source_id, Ctx)},
     {ok, _} = enterprise_source_person_repo:sync_tx(
         C, App, <<"unclaimed-member">>, <<"Synthetic pending">>, <<"active">>, 1
     ),
     exec(
         C,
-        <<"INSERT INTO enterprise_directory_membership_source(application_id,organization_id,external_user_id,department_external_ids,source_version,payload_digest,status) VALUES($1,977101,'unclaimed-member','[]',1,repeat('c',64),'active')">>,
-        [App]
+        <<"INSERT INTO enterprise_directory_membership_source(integration_system_id,organization_id,external_user_id,department_external_ids,source_version,payload_digest,status) VALUES($1,977101,'unclaimed-member','[]',1,repeat('c',64),'active')">>,
+        [element(2, App)]
     ),
     {ok, R} = enterprise_directory_member_logic:read_tx(C, Ctx, (query())#{
         <<"external_user_id">> => <<"unclaimed-member">>
@@ -128,13 +128,18 @@ authority(C, Ctx) ->
         ),
         exec(
             C,
-            <<"UPDATE enterprise_application_credential SET status='revoked',revoked_at=clock_timestamp() WHERE id=$1">>,
+            <<
+                "UPDATE enterprise_integration_access_key"
+                " SET status='revoked',revoked_at=clock_timestamp() WHERE id=$1"
+            >>,
             [maps:get(credential_id, Ctx)]
         ),
+        %% R05 凭据生命周期门：吊销 key 的写经 organization 门统一报
+        %% organization_boundary_violation（不再是 app 域 invalid_credential）。
         error_unchanged(
             C,
             fun() -> write(C, Ctx, <<"independent-write">>, body(<<"suspended">>, V)) end,
-            <<"invalid_credential">>
+            <<"organization_boundary_violation">>
         )
     after
         {ok, _, _} = epgsql:squery(C, "ROLLBACK TO SAVEPOINT auth")
@@ -164,7 +169,7 @@ removal(C, Ctx) ->
         {ok, applied, _}, enterprise_directory_sync_logic:sync_tx(C, Ctx, <<"paused-departure">>, B)
     ),
     {ok, Row} = enterprise_directory_member_repo:target_tx(
-        C, maps:get(application_id, Ctx), 977101, <<"pending">>
+        C, {<<"integration_system">>, maps:get(source_id, Ctx)}, 977101, <<"pending">>
     ),
     ?assertEqual(<<"removed">>, maps:get(<<"member_status">>, Row)),
     ?assertEqual(null, maps:get(<<"suspension_member_version">>, Row)),
