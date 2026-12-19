@@ -1,4 +1,6 @@
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import io
+from threading import Thread
 import unittest
 from unittest.mock import Mock
 
@@ -6,6 +8,35 @@ from aa_executor import Context, Executor, check_assertion
 
 
 class StrictAssertions(unittest.TestCase):
+    def test_redirect_is_observed_without_following(self):
+        visited = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                visited.append(self.path)
+                if self.path == "/download":
+                    self.send_response(302)
+                    self.send_header("Location", "/object")
+                else:
+                    self.send_response(200)
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        with HTTPServer(("127.0.0.1", 0), Handler) as server:
+            thread = Thread(target=server.serve_forever, args=(0.02,))
+            thread.start()
+            try:
+                url = f"http://127.0.0.1:{server.server_port}/download"
+                response = Executor.__new__(Executor)._http("GET", url, {}, None)
+            finally:
+                server.shutdown()
+                thread.join()
+        self.assertEqual(visited, ["/download"])
+        self.assertEqual(response[0], 302)
+        self.assertEqual(response[1]["Location"], "/object")
+
     def test_business_code_cannot_override_missing_data(self):
         runner = Executor.__new__(Executor)
         runner.state = {"done": [], "results": {}}

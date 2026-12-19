@@ -220,6 +220,13 @@ def first_sse_data(stream) -> bytes:
     raise ValueError("missing complete SSE event within 64 KiB")
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Record the endpoint response. A download must be a separate request."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 class Executor:
     def __init__(self, base_url: str, outdir: Path, run_id: str, round_no: int,
                  candidate_sha: str, catalog_path: str, routes_path: str,
@@ -431,12 +438,14 @@ class Executor:
         data = raw if raw is not None else (
             json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None)
         try:
-            with urllib.request.urlopen(req, data=data, timeout=30) as resp:
+            opener = urllib.request.build_opener(_NoRedirect)
+            with opener.open(req, data=data, timeout=30) as resp:
                 sse = resp.headers.get_content_type() == "text/event-stream"
                 payload = first_sse_data(resp) if sse else resp.read()
                 return resp.status, dict(resp.headers), payload.decode("utf-8", "replace"), None, payload
         except urllib.error.HTTPError as exc:
-            payload = exc.read() or b""
+            with exc:
+                payload = exc.read() or b""
             return exc.code, dict(exc.headers or {}), payload.decode("utf-8", "replace"), None, payload
         except Exception as exc:
             return 0, {}, "", f"NO_RESPONSE {type(exc).__name__}: {exc}", b""
