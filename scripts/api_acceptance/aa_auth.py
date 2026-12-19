@@ -192,6 +192,8 @@ class AuthManager:
             domain = "human"
         body_bytes = json.dumps(body, ensure_ascii=False).encode() if body is not None else None
         if domain == "human":
+            if case.get("idem_key"):
+                headers["idempotency-key"] = case["idem_key"]
             actor = ref.split(":", 1)[1] if ":" in ref else "u1"
             if path.startswith("/api/v1/web/"):
                 self.apply_web(actor, headers)

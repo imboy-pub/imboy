@@ -21,6 +21,16 @@ class StrictAssertions(unittest.TestCase):
         runner.do_attempt.assert_called_once()
         self.assertNotIn("item", runner.ctx.vars)
 
+    def test_human_idempotency_key(self):
+        from aa_auth import AuthManager
+        auth = AuthManager.__new__(AuthManager)
+        auth.apply_human = Mock()
+        for key in ("record-1", None):
+            headers = {}
+            auth.apply(dict(fixture_ref="human:u1", idem_key=key),
+                       "POST", "/api/v1/talk-records", headers, {})
+            self.assertEqual(headers, {"idempotency-key": key} if key else {})
+
     def test_sources(self):
         ctx = Context()
         ctx.apply_param_sources("x=$resp.id; y=$resp.id|z=$status", {"id": 7}, {}, 201)
