@@ -1,14 +1,13 @@
--module (group_random_code_repo).
+-module(group_random_code_repo).
 %%%
 % group_random_code 相关操作都放到该模块，存储库模块
 % group_random_code related operations are put in this module, repository module
 % 群随机码数据仓库层，提供群随机码信息的基础数据库操作
 %%%
 
--export ([tablename/0]).
--export ([find_by_gid/2]).
--export ([add/2]).
-
+-export([tablename/0]).
+-export([find_by_gid/2]).
+-export([add/2]).
 
 -include_lib("eunit/include/eunit.hrl").
 -include("log.hrl").
@@ -30,11 +29,12 @@ tablename() ->
 %% @param Column 要查询的列名，支持多个列用逗号分隔
 %% @return Map 查询成功返回群随机码信息map，未找到返回空map
 -spec find_by_gid(binary() | list() | integer(), binary()) -> map().
-find_by_gid(Gid, Column) when is_binary(Gid);is_list(Gid) ->
+find_by_gid(Gid, Column) when is_binary(Gid); is_list(Gid) ->
     find_by_gid(ec_cnv:to_integer(Gid), Column);
 find_by_gid(Gid, Column) ->
     Tb = tablename(),
-    Sql = <<"SELECT ", Column/binary, " FROM ", Tb/binary, " WHERE group_id = $1 ORDER BY id DESC">>,
+    Sql =
+        <<"SELECT ", Column/binary, " FROM ", Tb/binary, " WHERE group_id = $1 ORDER BY id DESC">>,
     case elib_pg:one(Sql, [Gid]) of
         {ok, Row} -> Row;
         _ -> #{}
@@ -64,4 +64,3 @@ add(Conn, Data) ->
 %% ===================================================================
 %% EUnit tests.
 %% ===================================================================
-

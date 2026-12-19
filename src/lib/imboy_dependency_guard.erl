@@ -413,7 +413,8 @@ valid_name(Name) when is_atom(Name) ->
     byte_size(atom_to_binary(Name, utf8)) =< 220;
 valid_name({llm, Name}) when is_binary(Name), byte_size(Name) > 0, byte_size(Name) =< 128 ->
     true;
-valid_name(_) -> false.
+valid_name(_) ->
+    false.
 
 max_option(Key, Config) ->
     lists:max([0 | [maps:get(Key, P) || P <- maps:values(Config)]]).

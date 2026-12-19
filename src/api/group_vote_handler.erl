@@ -369,8 +369,11 @@ my_vote(Req0, State) ->
 
 %% Keep the HTTP 200 envelope contract while distinguishing state conflicts.
 write_error(Req, Reason) when
-    Reason =:= vote_is_closed_or_expired; Reason =:= vote_state_conflict;
-    Reason =:= vote_is_closed; Reason =:= vote_is_cancelled; Reason =:= vote_is_expired
+    Reason =:= vote_is_closed_or_expired;
+    Reason =:= vote_state_conflict;
+    Reason =:= vote_is_closed;
+    Reason =:= vote_is_cancelled;
+    Reason =:= vote_is_expired
 ->
     elib_response:error(Req, fmt_reason(Reason), 409);
 write_error(Req, invalid_vote_end_at) ->

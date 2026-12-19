@@ -68,8 +68,8 @@
 %% 不得阻塞超过 5 秒；I/O 操作应放到独立 worker。
 %% MUST NOT block > 5s; I/O should be deferred to separate workers.
 -callback start(StartArgs :: map()) ->
-    {ok, State :: term()} |
-    {error, Reason :: term()}.
+    {ok, State :: term()}
+    | {error, Reason :: term()}.
 
 %% @doc 停止钩子 / Stop hook.
 %% 插件 disable 或 uninstall 时调用，应清理 ETS / 注销 syn / 关闭外部连接。

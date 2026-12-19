@@ -11,10 +11,14 @@ authority and its corresponding next legacy conversation sequence.
 -export([map/3, validate/2]).
 
 -spec map(pos_integer(), pos_integer(), pos_integer()) -> {ok, pos_integer()} | {error, term()}.
-map(JournalSeq, JournalStartSeq, ConvStartSeq)
-    when is_integer(JournalSeq), JournalSeq > 0,
-         is_integer(JournalStartSeq), JournalStartSeq > 0,
-         is_integer(ConvStartSeq), ConvStartSeq > 0 ->
+map(JournalSeq, JournalStartSeq, ConvStartSeq) when
+    is_integer(JournalSeq),
+    JournalSeq > 0,
+    is_integer(JournalStartSeq),
+    JournalStartSeq > 0,
+    is_integer(ConvStartSeq),
+    ConvStartSeq > 0
+->
     case JournalSeq >= JournalStartSeq of
         true -> {ok, ConvStartSeq + JournalSeq - JournalStartSeq};
         false -> {error, journal_sequence_before_cutover}
@@ -23,9 +27,12 @@ map(_, _, _) ->
     {error, invalid_sequence_mapping}.
 
 -spec validate(pos_integer(), pos_integer()) -> ok | {error, term()}.
-validate(JournalStartSeq, ConvStartSeq)
-    when is_integer(JournalStartSeq), JournalStartSeq > 0,
-         is_integer(ConvStartSeq), ConvStartSeq > 0 ->
+validate(JournalStartSeq, ConvStartSeq) when
+    is_integer(JournalStartSeq),
+    JournalStartSeq > 0,
+    is_integer(ConvStartSeq),
+    ConvStartSeq > 0
+->
     ok;
 validate(_, _) ->
     {error, invalid_sequence_mapping}.

@@ -383,7 +383,6 @@ avatar_preview_(ObjectKey, AgentRef) ->
             Error
     end.
 
-
 %% V3：未发布预览 = 60s 直签（alias/state 每次重验，fail-closed 非 garage）。
 avatar_preview_result(Row, ObjectKey, AgentRef) ->
     case attachment_storage:frozen_location(ObjectKey, Row) of

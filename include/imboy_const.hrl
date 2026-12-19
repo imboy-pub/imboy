@@ -30,7 +30,6 @@
 -define(HTTP_NOT_FOUND, 404).
 -define(HTTP_INTERNAL_ERROR, 500).
 
-
 %% ===================================================================
 %% 分页相关常量
 %% ===================================================================
@@ -48,7 +47,6 @@
 -define(PAGE_SIZE_MIN, 1).
 -define(PAGE_SIZE_DEFAULT, 20).
 -define(PAGE_SIZE_MAX, 100).
-
 
 %% ===================================================================
 %% 缓存相关常量
@@ -69,7 +67,6 @@
 %% @doc 验证码缓存 TTL（10 分钟）
 -define(CACHE_TTL_VERIFICATION, 600).
 
-
 %% ===================================================================
 %% WebSocket 相关常量
 %% ===================================================================
@@ -78,8 +75,9 @@
 -define(WS_IDLE_TIMEOUT, 128000).
 
 %% @doc WebSocket 消息最大大小（字节）
--define(WS_MAX_FRAME_SIZE, 16#100000).  % 16MB
 
+% 16MB
+-define(WS_MAX_FRAME_SIZE, 16#100000).
 
 %% ===================================================================
 %% 异步执行相关常量
@@ -93,7 +91,6 @@
 
 %% @doc 默认重试次数
 -define(DEFAULT_RETRY_COUNT, 3).
-
 
 %% ===================================================================
 %% 时间相关常量
@@ -109,12 +106,16 @@
 -define(MILLISECONDS_PER_SECOND, 1000).
 
 %% @doc 消息重试间隔（毫秒）
--define(MSG_RETRY_INTERVAL_1, 2000).  % 2秒
--define(MSG_RETRY_INTERVAL_2, 5000).  % 5秒
--define(MSG_RETRY_INTERVAL_3, 7000).  % 7秒
--define(MSG_RETRY_INTERVAL_4, 11000). % 11秒
--define(MSG_RETRY_MAX_TIMES, 4).
 
+% 2秒
+-define(MSG_RETRY_INTERVAL_1, 2000).
+% 5秒
+-define(MSG_RETRY_INTERVAL_2, 5000).
+% 7秒
+-define(MSG_RETRY_INTERVAL_3, 7000).
+% 11秒
+-define(MSG_RETRY_INTERVAL_4, 11000).
+-define(MSG_RETRY_MAX_TIMES, 4).
 
 %% ===================================================================
 %% 认证相关常量
@@ -134,18 +135,21 @@
 %% 注意：TOKEN_VALID 和 REFRESHTOKEN_VALID 已在 common.hrl 中定义
 %% 这里定义的是不同值，使用 -ifndef 防止重定义
 -ifndef(TOKEN_VALID).
--define(TOKEN_VALID, 86400).           % 访问令牌：1 天
+% 访问令牌：1 天
+-define(TOKEN_VALID, 86400).
 -endif.
 -ifndef(REFRESHTOKEN_VALID).
--define(REFRESHTOKEN_VALID, 2592000).  % 刷新令牌：30 天
+% 刷新令牌：30 天
+-define(REFRESHTOKEN_VALID, 2592000).
 -endif.
 
 %% @doc Token 时钟偏差容错（秒）
--define(TOKEN_LEEWAY, 300).  % 5 分钟
+
+% 5 分钟
+-define(TOKEN_LEEWAY, 300).
 
 %% @doc Token 刷新时间（秒）
 -define(TOKEN_REFRESH_DEADLINE, 8).
-
 
 %% ===================================================================
 %% 验证码相关常量
@@ -158,20 +162,25 @@
 -define(SCENE_BIND_MOBILE, <<"bind_mobile">>).
 
 %% @doc 验证码有效期（秒）
--define(VERIFICATION_CODE_VALID, 300).  % 5 分钟
+
+% 5 分钟
+-define(VERIFICATION_CODE_VALID, 300).
 
 %% @doc 验证码长度
 -define(VERIFICATION_CODE_LENGTH, 6).
-
 
 %% ===================================================================
 %% 用户相关常量
 %% ===================================================================
 
 %% @doc 用户状态
--define(USER_STATUS_DELETED, -1).   % 已删除
--define(USER_STATUS_DISABLED, 0).   % 已禁用
--define(USER_STATUS_ACTIVE, 1).     % 正常
+
+% 已删除
+-define(USER_STATUS_DELETED, -1).
+% 已禁用
+-define(USER_STATUS_DISABLED, 0).
+% 正常
+-define(USER_STATUS_ACTIVE, 1).
 
 %% @doc 用户在线状态（整数）
 -define(USER_STATUS_ONLINE, 1).
@@ -192,35 +201,49 @@
 -define(PASSWORD_MIN_LENGTH, 6).
 -define(PASSWORD_MAX_LENGTH, 50).
 
-
 %% ===================================================================
 %% 好友相关常量
 %% ===================================================================
 
 %% @doc 好友状态
--define(FRIEND_STATUS_PENDING, 0).   % 待确认
--define(FRIEND_STATUS_ACCEPTED, 1).  % 已接受
--define(FRIEND_STATUS_BLOCKED, 2).   % 已拉黑
 
+% 待确认
+-define(FRIEND_STATUS_PENDING, 0).
+% 已接受
+-define(FRIEND_STATUS_ACCEPTED, 1).
+% 已拉黑
+-define(FRIEND_STATUS_BLOCKED, 2).
 
 %% ===================================================================
 %% 群组相关常量
 %% ===================================================================
 
 %% @doc 群组类型
--define(GROUP_TYPE_PUBLIC, 1).      % 公开群组
--define(GROUP_TYPE_PRIVATE, 2).     % 私有群组
+
+% 公开群组
+-define(GROUP_TYPE_PUBLIC, 1).
+% 私有群组
+-define(GROUP_TYPE_PRIVATE, 2).
 
 %% @doc 群组加入限制
--define(GROUP_JOIN_LIMIT_ANYONE, 1).      % 任何人可加入
--define(GROUP_JOIN_LIMIT_APPROVAL, 2).    % 需要审批
--define(GROUP_JOIN_LIMIT_INVITE_ONLY, 3). % 仅邀请可加入
+
+% 任何人可加入
+-define(GROUP_JOIN_LIMIT_ANYONE, 1).
+% 需要审批
+-define(GROUP_JOIN_LIMIT_APPROVAL, 2).
+% 仅邀请可加入
+-define(GROUP_JOIN_LIMIT_INVITE_ONLY, 3).
 
 %% @doc 群成员角色（整数 - 用于数据库存储）
--define(GROUP_ROLE_MEMBER_INT, 1).    % 普通成员
--define(GROUP_ROLE_GUEST_INT, 2).     % 嘉宾
--define(GROUP_ROLE_ADMIN_INT, 3).     % 管理员
--define(GROUP_ROLE_OWNER_INT, 4).     % 群主
+
+% 普通成员
+-define(GROUP_ROLE_MEMBER_INT, 1).
+% 嘉宾
+-define(GROUP_ROLE_GUEST_INT, 2).
+% 管理员
+-define(GROUP_ROLE_ADMIN_INT, 3).
+% 群主
+-define(GROUP_ROLE_OWNER_INT, 4).
 
 %% @doc 群成员角色（字符串 - 用于 API 和消息）
 -define(GROUP_ROLE_MEMBER, <<"member">>).
@@ -236,28 +259,36 @@
 -define(GROUP_MAX_MEMBERS, 500).
 -define(GROUP_MAX_MEMBERS_LARGE, 5000).
 
-
 %% ===================================================================
 %% 消息相关常量
 %% ===================================================================
 
 %% @doc 消息方向
--define(MSG_TYPE_C2C, <<"C2C">>).     % 单聊
--define(MSG_TYPE_C2G, <<"C2G">>).     % 群聊
--define(MSG_TYPE_S2C, <<"S2C">>).     % 系统消息
+
+% 单聊
+-define(MSG_TYPE_C2C, <<"C2C">>).
+% 群聊
+-define(MSG_TYPE_C2G, <<"C2G">>).
+% 系统消息
+-define(MSG_TYPE_S2C, <<"S2C">>).
 
 %% @doc 消息状态
--define(MSG_STATUS_SENDING, 0).     % 发送中
--define(MSG_STATUS_SENT, 1).        % 已发送
--define(MSG_STATUS_DELIVERED, 2).   % 已送达
--define(MSG_STATUS_READ, 3).        % 已读
--define(MSG_STATUS_FAILED, 4).      % 发送失败
+
+% 发送中
+-define(MSG_STATUS_SENDING, 0).
+% 已发送
+-define(MSG_STATUS_SENT, 1).
+% 已送达
+-define(MSG_STATUS_DELIVERED, 2).
+% 已读
+-define(MSG_STATUS_READ, 3).
+% 发送失败
+-define(MSG_STATUS_FAILED, 4).
 
 %% @doc 系统消息类型
 -define(MSG_SYSTEM_GROUP_EDIT, <<"group_eidt">>).
 -define(MSG_SYSTEM_GROUP_DISSOLVE, <<"group_dissolve">>).
 -define(MSG_SYSTEM_FRIEND_ADD, <<"friend_add">>).
-
 
 %% ===================================================================
 %% 文件相关常量
@@ -271,15 +302,22 @@
 -define(FILE_TYPE_OTHER, <<"other">>).
 
 %% @doc 文件大小限制（字节）
--define(FILE_SIZE_MAX, 100 * 1024 * 1024).  % 100MB
--define(IMAGE_SIZE_MAX, 10 * 1024 * 1024).  % 10MB
+
+% 100MB
+-define(FILE_SIZE_MAX, 100 * 1024 * 1024).
+% 10MB
+-define(IMAGE_SIZE_MAX, 10 * 1024 * 1024).
 
 %% @doc 头像和各类型文件大小限制
--define(MAX_FILE_SIZE_AVATAR, 5 * 1024 * 1024).      % 头像：5MB
--define(MAX_FILE_SIZE_IMAGE, 10 * 1024 * 1024).      % 图片：10MB
--define(MAX_FILE_SIZE_VIDEO, 100 * 1024 * 1024).     % 视频：100MB
--define(MAX_FILE_SIZE_DOCUMENT, 50 * 1024 * 1024).   % 文档：50MB
 
+% 头像：5MB
+-define(MAX_FILE_SIZE_AVATAR, 5 * 1024 * 1024).
+% 图片：10MB
+-define(MAX_FILE_SIZE_IMAGE, 10 * 1024 * 1024).
+% 视频：100MB
+-define(MAX_FILE_SIZE_VIDEO, 100 * 1024 * 1024).
+% 文档：50MB
+-define(MAX_FILE_SIZE_DOCUMENT, 50 * 1024 * 1024).
 
 %% ===================================================================
 %% 限流相关常量
@@ -291,7 +329,6 @@
 -define(THROTTLE_ONE_HOUR_HUNDRED, one_hour_hundred).
 -define(THROTTLE_PER_MINUTE, per_minute_once).
 -define(THROTTLE_PER_HOUR, per_hour_once).
-
 
 %% ===================================================================
 %% 位置服务相关常量
@@ -305,7 +342,6 @@
 
 %% @doc 地球半径（米）
 -define(EARTH_RADIUS, 6371000).
-
 
 %% ===================================================================
 %% 其他常量

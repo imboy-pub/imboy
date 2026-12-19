@@ -47,9 +47,7 @@ post_until_guarded(Url, Headers, Body, Deadline) ->
 
 await_response(ConnPid, StreamRef, Host, Deadline, HttpTimeout, BodyTimeout) ->
     try
-        case
-            gun:await(ConnPid, StreamRef, imboy_dependency_http:timeout(Deadline, HttpTimeout))
-        of
+        case gun:await(ConnPid, StreamRef, imboy_dependency_http:timeout(Deadline, HttpTimeout)) of
             {response, fin, Status, _RespHeaders} ->
                 {ok, Status, <<>>};
             {response, nofin, Status, _RespHeaders} ->
@@ -145,16 +143,22 @@ close_cached_conn(Host) ->
 %% OTP 29-compatible best-effort cleanup helpers. Preserve the adapter's
 %% previous behavior: cleanup errors must not replace the primary result.
 cancel_stream_safely(ConnPid, StreamRef) ->
-    try gun:cancel(ConnPid, StreamRef)
-    catch Class:Reason -> {error, {Class, Reason}}
+    try
+        gun:cancel(ConnPid, StreamRef)
+    catch
+        Class:Reason -> {error, {Class, Reason}}
     end.
 
 flush_stream_safely(StreamRef) ->
-    try gun:flush(StreamRef)
-    catch Class:Reason -> {error, {Class, Reason}}
+    try
+        gun:flush(StreamRef)
+    catch
+        Class:Reason -> {error, {Class, Reason}}
     end.
 
 close_connection_safely(ConnPid) ->
-    try gun:close(ConnPid)
-    catch Class:Reason -> {error, {Class, Reason}}
+    try
+        gun:close(ConnPid)
+    catch
+        Class:Reason -> {error, {Class, Reason}}
     end.

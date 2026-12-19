@@ -1,12 +1,12 @@
--module (app_ddl_repo).
+-module(app_ddl_repo).
 %%%
 % app_ddl 相关操作都放到该模块，存储库模块
 % app_ddl related operations are put in this module, repository module
 % 应用DDL数据仓库层，提供应用DDL信息的基础数据库操作
 %%%
 
--export ([tablename/0]).
--export ([add/1]).
+-export([tablename/0]).
+-export([add/1]).
 
 -include_lib("eunit/include/eunit.hrl").
 -include("log.hrl").
@@ -46,4 +46,3 @@ add(Data) ->
 %% ===================================================================
 %% EUnit tests.
 %% ===================================================================
-

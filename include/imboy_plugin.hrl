@@ -23,7 +23,8 @@
 %% ===================================================================
 
 -type plugin_name() :: atom().
--type plugin_version() :: binary().     %% e.g., <<"1.0.0">>
+%% e.g., <<"1.0.0">>
+-type plugin_version() :: binary().
 -type contract_version() :: {Major :: pos_integer(), Minor :: non_neg_integer()}.
 
 %% ===================================================================
@@ -54,9 +55,9 @@
 %% ===================================================================
 
 -type audience_spec() ::
-    #{kind := all} |
-    #{kind := tenant, tenant_ids := [binary()]} |
-    #{kind := uid_hash, buckets := [0..99]}.
+    #{kind := all}
+    | #{kind := tenant, tenant_ids := [binary()]}
+    | #{kind := uid_hash, buckets := [0..99]}.
 
 -type feature_spec() :: #{
     default := boolean(),
@@ -153,4 +154,5 @@
     meta := map()
 }.
 
--endif.  %% IMBOY_PLUGIN_HRL
+%% IMBOY_PLUGIN_HRL
+-endif.

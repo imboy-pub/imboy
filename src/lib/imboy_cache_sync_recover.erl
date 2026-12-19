@@ -533,8 +533,7 @@ sources_current(#{peers := Peers} = R) ->
         lists:all(
             fun(Pid) -> node(Pid) =:= node() orelse maps:is_key(node(Pid), Peers) end,
             V2Peers
-        )
-        andalso
+        ) andalso
         lists:all(
             fun({Origin, P}) ->
                 case maps:get(authority, P) of

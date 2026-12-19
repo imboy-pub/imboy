@@ -199,7 +199,6 @@ assign(TaskId, [_ | _] = UserIds, CurrentUid) when
     is_integer(TaskId), TaskId > 0, is_list(UserIds), is_integer(CurrentUid), CurrentUid > 0
 ->
     assign_loaded_task(group_task_ds:find_by_id(TaskId), UserIds, CurrentUid);
-
 assign(_TaskId, _UserIds, _CurrentUid) ->
     {error, imboy_error:error_msg(?ERR_BAD_REQUEST), ?ERR_BAD_REQUEST}.
 
@@ -208,7 +207,8 @@ assign_loaded_task({ok, Task}, UserIds, CurrentUid) ->
     GroupId = maps:get(<<"group_id">>, Task, 0),
     case CreatorId =:= CurrentUid of
         false ->
-            {error, imboy_error:error_msg(?ERR_TASK_PERMISSION_DENIED), ?ERR_TASK_PERMISSION_DENIED};
+            {error, imboy_error:error_msg(?ERR_TASK_PERMISSION_DENIED),
+                ?ERR_TASK_PERMISSION_DENIED};
         true ->
             assign_validated_task(Task, GroupId, UserIds)
     end;
@@ -228,10 +228,14 @@ assign_validated_task(Task, GroupId, UserIds) ->
 
 -spec validate_assignees(integer(), [integer()]) -> ok | {error, term()}.
 validate_assignees(GroupId, UserIds) when is_integer(GroupId), GroupId > 0 ->
-    case lists:all(
-        fun(Uid) -> is_integer(Uid) andalso Uid > 0 andalso group_ds:is_member(Uid, GroupId) end,
-        UserIds
-    ) of
+    case
+        lists:all(
+            fun(Uid) ->
+                is_integer(Uid) andalso Uid > 0 andalso group_ds:is_member(Uid, GroupId)
+            end,
+            UserIds
+        )
+    of
         true -> ok;
         false -> {error, assignee_not_group_member}
     end;

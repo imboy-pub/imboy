@@ -15,16 +15,26 @@
 
 %% 支持的 emoji 白名单（可选）
 -define(SUPPORTED_EMOJIS, [
-    <<"👍"/utf8>>,  % 点赞
-    <<"👎"/utf8>>,  % 踩
-    <<"❤️"/utf8>>,  % 爱心
-    <<"😄"/utf8>>,  % 微笑
-    <<"🎉"/utf8>>,  % 庆祝
-    <<"😢"/utf8>>,  % 难过
-    <<"😮"/utf8>>,  % 惊讶
-    <<"🔥"/utf8>>,  % 火焰
-    <<"👏"/utf8>>,  % 鼓掌
-    <<"🙏"/utf8>>   % 祈祷
+    % 点赞
+    <<"👍"/utf8>>,
+    % 踩
+    <<"👎"/utf8>>,
+    % 爱心
+    <<"❤️"/utf8>>,
+    % 微笑
+    <<"😄"/utf8>>,
+    % 庆祝
+    <<"🎉"/utf8>>,
+    % 难过
+    <<"😢"/utf8>>,
+    % 惊讶
+    <<"😮"/utf8>>,
+    % 火焰
+    <<"🔥"/utf8>>,
+    % 鼓掌
+    <<"👏"/utf8>>,
+    % 祈祷
+    <<"🙏"/utf8>>
 ]).
 
 %% ===================================================================
@@ -103,9 +113,13 @@ remove(MsgId, MsgType, CurrentUid, Emoji) ->
 list(MsgId, MsgType) ->
     case msg_reaction_ds:get_reactions(MsgId, MsgType) of
         {ok, Reactions} ->
-            TotalCount = lists:foldl(fun({_, Data}, Acc) ->
-                Acc + maps:get(<<"count">>, Data, 0)
-            end, 0, Reactions),
+            TotalCount = lists:foldl(
+                fun({_, Data}, Acc) ->
+                    Acc + maps:get(<<"count">>, Data, 0)
+                end,
+                0,
+                Reactions
+            ),
             {ok, #{
                 <<"msg_id">> => MsgId,
                 <<"reactions">> => Reactions,
@@ -131,9 +145,13 @@ list(MsgId, MsgType) ->
 stats(MsgId, MsgType) ->
     case msg_reaction_ds:get_reaction_stats(MsgId, MsgType) of
         {ok, Stats} ->
-            TotalCount = lists:foldl(fun(Stat, Acc) ->
-                Acc + maps:get(<<"count">>, Stat, 0)
-            end, 0, Stats),
+            TotalCount = lists:foldl(
+                fun(Stat, Acc) ->
+                    Acc + maps:get(<<"count">>, Stat, 0)
+                end,
+                0,
+                Stats
+            ),
             {ok, #{
                 <<"msg_id">> => MsgId,
                 <<"reactions">> => Stats,
@@ -238,11 +256,12 @@ notify_reaction_added(MsgId, <<"c2c">>, CurrentUid, Emoji) ->
     case msg_c2c_ds:find_msg_by_id(MsgId) of
         {ok, #{<<"from_id">> := FromId, <<"to_id">> := ToId}} ->
             % 确定接收者
-            ToNotify = case CurrentUid of
-                FromId -> ToId;
-                ToId -> FromId;
-                _ -> undefined
-            end,
+            ToNotify =
+                case CurrentUid of
+                    FromId -> ToId;
+                    ToId -> FromId;
+                    _ -> undefined
+                end,
             case ToNotify of
                 undefined ->
                     ok;
@@ -297,11 +316,12 @@ notify_reaction_removed(MsgId, <<"c2c">>, CurrentUid, Emoji) ->
     case msg_c2c_ds:find_msg_by_id(MsgId) of
         {ok, #{<<"from_id">> := FromId, <<"to_id">> := ToId}} ->
             % 确定接收者
-            ToNotify = case CurrentUid of
-                FromId -> ToId;
-                ToId -> FromId;
-                _ -> undefined
-            end,
+            ToNotify =
+                case CurrentUid of
+                    FromId -> ToId;
+                    ToId -> FromId;
+                    _ -> undefined
+                end,
             case ToNotify of
                 undefined ->
                     ok;

@@ -2,30 +2,54 @@
 %%% 上传使用私有、立即 unlink 的文件；校验和转存始终复用同一打开的文件描述符。
 -module(attachment_upload_spool).
 
--export([new/0, new/1, append/2, seal/1, close/1, size/1, sha256/1,
-         read/2, read_at/3, copy_to/2, copy_to/3, with_source/2]).
+-export([
+    new/0, new/1,
+    append/2,
+    seal/1,
+    close/1,
+    size/1,
+    sha256/1,
+    read/2,
+    read_at/3,
+    copy_to/2, copy_to/3,
+    with_source/2
+]).
 -include_lib("kernel/include/file.hrl").
 -define(CHUNK, 65536).
 
 new() ->
-    new(case os:getenv("TMPDIR") of false -> "/tmp"; Dir -> Dir end).
+    new(
+        case os:getenv("TMPDIR") of
+            false -> "/tmp";
+            Dir -> Dir
+        end
+    ).
 
 new(Base) ->
     case filelib:ensure_dir(filename:join(Base, "placeholder")) of
         ok ->
-            Dir = filename:join(Base, "imboy-upload-" ++
-                binary_to_list(binary:encode_hex(crypto:strong_rand_bytes(16), lowercase))),
+            Dir = filename:join(
+                Base,
+                "imboy-upload-" ++
+                    binary_to_list(binary:encode_hex(crypto:strong_rand_bytes(16), lowercase))
+            ),
             case file:make_dir(Dir) of
                 ok -> prepare_private_directory(Base, Dir);
                 PrepareError -> PrepareError
             end;
-        Error -> Error
+        Error ->
+            Error
     end.
 
 prepare_private_directory(Base, Dir) ->
     Probe = filename:join(Dir, "probe"),
     open_exclusive(Probe, fun(Fh) ->
-        Prepared = try prepare_probe(Base, Dir, Fh) after file:close(Fh) end,
+        Prepared =
+            try
+                prepare_probe(Base, Dir, Fh)
+            after
+                file:close(Fh)
+            end,
         case Prepared of
             {ok, ProbeInfo, PrivateInfo} ->
                 try
@@ -37,7 +61,8 @@ prepare_private_directory(Base, Dir) ->
                 after
                     remove_owned_path(Dir, {ok, PrivateInfo}, fun file:del_dir/1)
                 end;
-            PrepareError -> PrepareError
+            PrepareError ->
+                PrepareError
         end
     end).
 
@@ -51,7 +76,8 @@ prepare_probe(Base, Dir, Fh) ->
                 {ok, DirInfo} -> {ok, Info, DirInfo};
                 Error -> Error
             end;
-        Error -> Error
+        Error ->
+            Error
     end.
 
 protect_directory(Dir, Uid) ->
@@ -61,7 +87,8 @@ protect_directory(Dir, Uid) ->
                 ok -> {ok, DirInfo};
                 Error -> Error
             end;
-        _ -> {error, insecure_temporary_directory}
+        _ ->
+            {error, insecure_temporary_directory}
     end.
 
 open_private(Dir) ->
@@ -98,13 +125,18 @@ open_exclusive(Path, Fun) ->
 trusted_path(Path, Uid, LinksLeft) ->
     trusted_parts(filename:split(filename:absname(Path)), "", Uid, LinksLeft).
 
-trusted_parts([], _, _, _) -> ok;
+trusted_parts([], _, _, _) ->
+    ok;
 trusted_parts([Part | Rest], Prefix, Uid, LinksLeft) ->
-    Current = case Prefix of "" -> Part; _ -> filename:join(Prefix, Part) end,
+    Current =
+        case Prefix of
+            "" -> Part;
+            _ -> filename:join(Prefix, Part)
+        end,
     case file:read_link_info(Current) of
         {ok, #file_info{type = directory, uid = Owner, mode = Mode}} when
             (Owner =:= Uid orelse Owner =:= 0) andalso
-            (Mode band 8#022 =:= 0 orelse Mode band 8#1000 =/= 0)
+                (Mode band 8#022 =:= 0 orelse Mode band 8#1000 =/= 0)
         ->
             trusted_parts(Rest, Current, Uid, LinksLeft);
         {ok, #file_info{type = symlink, uid = Owner}} when
@@ -114,10 +146,13 @@ trusted_parts([Part | Rest], Prefix, Uid, LinksLeft) ->
                 {ok, Target} ->
                     Absolute = filename:absname(Target, filename:dirname(Current)),
                     trusted_path(filename:join([Absolute | Rest]), Uid, LinksLeft - 1);
-                Error -> Error
+                Error ->
+                    Error
             end;
-        {error, _} = Error -> Error;
-        _ -> {error, insecure_temporary_directory}
+        {error, _} = Error ->
+            Error;
+        _ ->
+            {error, insecure_temporary_directory}
     end.
 
 remove_owned_path(Path, {ok, #file_info{inode = Inode, major_device = Device}}, Remove) ->
@@ -125,7 +160,8 @@ remove_owned_path(Path, {ok, #file_info{inode = Inode, major_device = Device}}, 
         {ok, #file_info{inode = Inode, major_device = Device}} -> Remove(Path);
         _ -> ok
     end;
-remove_owned_path(_, _, _) -> ok.
+remove_owned_path(_, _, _) ->
+    ok.
 
 append({upload_spool_writer, Fh} = Writer, Bytes) when is_binary(Bytes) ->
     case write_chunks(Fh, Bytes) of
@@ -145,11 +181,13 @@ seal({upload_spool_writer, Fh}) ->
 
 hash(Fh, Offset, Hash) ->
     case file:pread(Fh, Offset, ?CHUNK) of
-        {ok, Bytes} -> hash(Fh, Offset + byte_size(Bytes), crypto:hash_update(Hash, Bytes));
+        {ok, Bytes} ->
+            hash(Fh, Offset + byte_size(Bytes), crypto:hash_update(Hash, Bytes));
         eof ->
             Sha = binary:encode_hex(crypto:hash_final(Hash), lowercase),
             {ok, {upload_spool, Fh, Offset, Sha}};
-        Error -> Error
+        Error ->
+            Error
     end.
 
 size({upload_spool, _, Size, _}) -> Size.
@@ -164,7 +202,8 @@ read_at({upload_spool, Fh, Size, _}, Offset, Max) when
     is_integer(Offset), Offset >= 0, is_integer(Max), Max > 0
 ->
     case Offset >= Size of
-        true -> eof;
+        true ->
+            eof;
         false ->
             Count = min(min(Max, ?CHUNK), Size - Offset),
             case file:pread(Fh, Offset, Count) of
@@ -188,13 +227,16 @@ copy_chunk(Source, Fh, Check, Offset) ->
                 ok -> copy_to(Source, Fh, Check, Offset + byte_size(Bytes));
                 Error -> Error
             end;
-        eof -> ok;
-        Error -> Error
+        eof ->
+            ok;
+        Error ->
+            Error
     end.
 
 %% Caller-owned sealed sources stay open; temporary copies close on every exit.
 %% 调用方的已校验句柄不由 driver 关闭；兼容输入的私有副本在所有退出路径关闭。
-with_source({upload_spool, _, _, _} = Source, Fun) -> Fun(Source);
+with_source({upload_spool, _, _, _} = Source, Fun) ->
+    Fun(Source);
 with_source(Body, Fun) when is_binary(Body); element(1, Body) =:= file ->
     case new() of
         {ok, Writer} ->
@@ -205,24 +247,36 @@ with_source(Body, Fun) when is_binary(Body); element(1, Body) =:= file ->
                             {ok, Source} -> Fun(Source);
                             Error -> Error
                         end;
-                    Error -> Error
+                    Error ->
+                        Error
                 end
             after
                 close(Writer)
             end;
-        Error -> Error
+        Error ->
+            Error
     end;
-with_source(_, _) -> {error, invalid_payload}.
+with_source(_, _) ->
+    {error, invalid_payload}.
 
 populate(Writer, Bytes) when is_binary(Bytes) ->
-    case append(Writer, Bytes) of {ok, _} -> ok; Error -> Error end;
+    case append(Writer, Bytes) of
+        {ok, _} -> ok;
+        Error -> Error
+    end;
 populate(Writer, {file, Path}) ->
     case file:open(Path, [read, raw, binary]) of
         {ok, Input} ->
-            try copy_input(Input, Writer) after file:close(Input) end;
-        Error -> Error
+            try
+                copy_input(Input, Writer)
+            after
+                file:close(Input)
+            end;
+        Error ->
+            Error
     end;
-populate(_, _) -> {error, invalid_payload}.
+populate(_, _) ->
+    {error, invalid_payload}.
 
 copy_input(Input, Writer) ->
     case file:read(Input, ?CHUNK) of
@@ -231,6 +285,8 @@ copy_input(Input, Writer) ->
                 {ok, _} -> copy_input(Input, Writer);
                 Error -> Error
             end;
-        eof -> ok;
-        Error -> Error
+        eof ->
+            ok;
+        Error ->
+            Error
     end.
