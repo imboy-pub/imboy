@@ -94,9 +94,27 @@ def assess(catalog, results, requests, scope_ops, round_no):
                 for r in [*requests, *results.values()]}
     grouped = defaultdict(list)
     issued, transfers = set(), set()
+    redirects, downloaded = {}, set()
     for row in requests:
+        cid = row["case_id"]
+        case = catalog[cid]
+        passed = row["round"] == round_no and results.get(cid, {}).get("outcome") == "PASS"
+        if (passed and row["status"] == 302 and row["method"] == "GET"
+                and case["path"] == urlsplit(row["req_url"]).path == "/api/v1/group/file/download"
+                and case.get("expected_http") == "302"):
+            for url in grant_urls({"url": row.get("resp_headers", {}).get("location")}):
+                redirects[url] = cid
+                issued.add(url)
         if row["req_url"] in issued:
             transfers.add(id(row))
+            parent = redirects.get(row["req_url"])
+            body = row.get("resp_text")
+            if (parent and passed and row["status"] == 200 and row["method"] == "GET"
+                    and case["path"] == "/s3/download" and case.get("depends_on") == parent
+                    and transfer_matches(row, "GET /s3/download", transfers)
+                    and isinstance(body, dict) and re.fullmatch("[0-9a-f]{64}", str(body.get("sha256")))
+                    and "sha256=" + body["sha256"] in case.get("assertions", "").split("|")):
+                downloaded.add(parent)
         response = row.get("resp_text")
         if (row["round"] == round_no and 200 <= row["status"] < 300
                 and results.get(row["case_id"], {}).get("outcome") == "PASS"
@@ -139,6 +157,8 @@ def assess(catalog, results, requests, scope_ops, round_no):
                     success = verified_upgrade(rows[-1])
                     if rows[-1]["status"] < 400 and not success:
                         outcome = "INVALID_EVIDENCE"
+                elif rows[-1]["status"] == 302:
+                    success = cid in downloaded
                 else:
                     success = success and 200 <= rows[-1]["status"] < 300
                 if case["applicability"] in ("applicable", "ready") and success:
