@@ -36,15 +36,51 @@ def load_requests(run_dir: Path) -> list[dict]:
     return [json.loads(l) for l in (run_dir / "requests.jsonl").open(encoding="utf-8")]
 
 
+def grant_urls(value):
+    if isinstance(value, list):
+        for item in value:
+            yield from grant_urls(item)
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            if key in ("url", "put_url", "download_url") and isinstance(item, str):
+                parsed = urlsplit(item)
+                if parsed.hostname in ("127.0.0.1", "localhost", "::1") and "X-Amz-Signature=" in parsed.query:
+                    yield item
+            elif isinstance(item, (dict, list)):
+                yield from grant_urls(item)
+
+
+def transfer_matches(row, key, transfers):
+    if id(row) not in transfers or row.get("operation") != key:
+        return False
+    if row["method"] == "GET":
+        return bool(row.get("resp_text"))
+    meta = row.get("req_body")
+    return (row["method"] == "PUT" and isinstance(meta, dict)
+            and type(meta.get("size")) is int and meta["size"] > 0
+            and re.fullmatch("[0-9a-f]{64}", str(meta.get("sha256"))) is not None)
+
+
 def assess(catalog, results, requests, scope_ops, round_no):
     """Only credit actual requests; negative assertions cannot replace a positive."""
+    unknown = (set(results) | {r["case_id"] for r in requests}) - set(catalog)
+    if not catalog or unknown:
+        raise ValueError(f"empty catalog or unmatched evidence: {len(unknown)}")
     shapes = {re.sub(r"<[^>]+>", "<p>", op): op for op in scope_ops}
     if len(shapes) != len(scope_ops):
         raise ValueError("ambiguous route shapes")
     bindings = {(r.get("run_id"), r.get("sha"), r.get("round"))
                 for r in [*requests, *results.values()]}
     grouped = defaultdict(list)
+    issued, transfers = set(), set()
     for row in requests:
+        if row["req_url"] in issued:
+            transfers.add(id(row))
+        response = row.get("resp_text")
+        if (row["round"] == round_no and 200 <= row["status"] < 300
+                and results.get(row["case_id"], {}).get("outcome") == "PASS"
+                and isinstance(response, dict) and response.get("code") == 0):
+            issued.update(grant_urls(response.get("payload")))
         grouped[row["case_id"]].append(row)
     counts = defaultdict(Counter)
     positive, attempted, executed = set(), set(), set()
@@ -56,9 +92,11 @@ def assess(catalog, results, requests, scope_ops, round_no):
         op = shapes.get(key, key)
         pattern = "[^/]+".join(map(re.escape, path.split("<p>")))
         result = results.get(cid, {})
+        transfer = case["applicability"] == "evidence-only" and path.startswith("/s3/")
         rows = [r for r in grouped[cid] if r["round"] == round_no
                 and r["method"] == case["method"]
-                and re.fullmatch(pattern, urlsplit(r["req_url"]).path)]
+                and (transfer_matches(r, key, transfers) if transfer else
+                     re.fullmatch(pattern, urlsplit(r["req_url"]).path))]
         outcome = result.get("outcome", "MISSING")
         if rows:
             attempted.add(op)

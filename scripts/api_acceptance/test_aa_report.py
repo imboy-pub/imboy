@@ -4,6 +4,30 @@ from aa_report import assess
 
 
 class CoverageTest(unittest.TestCase):
+    def test_direct_transfer_needs_prior_grant_and_receipt(self):
+        url = "http://127.0.0.1:25903/bucket/part?X-Amz-Signature=masked"
+        case = dict(method="PUT", path="/s3/upload", applicability="evidence-only")
+        grant = dict(case_id="grant", status=200, method="POST", req_url="/api/v1/grant",
+                     sha="s", round=1, resp_text={"code": 0, "payload": {"grant": {"url": url}}})
+        put = dict(case_id="put", status=200, method="PUT", req_url=url, round=1, sha="s",
+                   req_body={"size": 2, "sha256": "a" * 64}, operation="PUT /s3/upload")
+        def outcome(rows):
+            results = {k: dict(outcome="PASS", round=1, sha="s") for k in ("grant", "put")}
+            catalog = {"put": case, "grant": dict(method="POST", path="/api/v1/grant", applicability="applicable")}
+            _, covered, _, _ = assess(catalog, results, rows, set(), 1)
+            self.assertFalse(covered)
+            return results["put"]["outcome"]
+        self.assertEqual(outcome([grant, put]), "PASS")
+        for rows in ([put, grant], [grant, dict(put, req_body=None)],
+                     [grant, dict(put, req_url="/s3/upload")], [grant, dict(put, req_url=url+"x")]):
+            self.assertEqual(outcome(rows), "INVALID_EVIDENCE")
+
+    def test_unmatched_evidence_rejected(self):
+        with self.assertRaises(ValueError):
+            assess({}, {}, [], set(), 1)
+        with self.assertRaises(ValueError):
+            assess({"one": {}}, {"unknown": {}}, [], set(), 1)
+
     def test_operation_requires_positive_and_all_cases(self):
         op = "GET /api/v1/items/<id>"
         case = dict(method="GET", path="/api/v1/items/{{id}}", applicability="applicable")
