@@ -23,7 +23,7 @@ VERIFY_CODE_KEYS = {"code_sent", "verify_code", "verification_code", "vcode",
 HEADER_ALWAYS_REDACT = {
     "x-cs-shop-key", "x-cs-visit-token",
     "authorization", "cookie", "set-cookie", "x-auth-token", "x-api-key",
-    "x-imboy-token", "x-request-signature", "x-signature", "x-timestamp", "x-nonce",
+    "sign", "x-imboy-token", "x-request-signature", "x-signature", "x-timestamp", "x-nonce",
     "x-client-secret", "proxy-authorization",
 }
 

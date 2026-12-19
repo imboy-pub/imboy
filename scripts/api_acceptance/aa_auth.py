@@ -118,6 +118,11 @@ class AuthManager:
         headers.setdefault("cos", "ios")
         headers.setdefault("vsn", "4.9.9")
         headers.setdefault("pkg", "pub.imboy")
+        key = self.creds.get("native_test_sign_key")
+        if key and not any(k.lower() == "sign" for k in headers):
+            plain = "|".join(headers[k] for k in ("did", "vsn", "cos", "pkg"))
+            signature = hmac.digest(key.encode(), plain.encode(), "sha256")
+            headers.update(sign=base64.b64encode(signature).decode(), method="sha256")
 
     # ---------- internal HMAC ----------
 

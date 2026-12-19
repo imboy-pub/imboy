@@ -36,6 +36,28 @@ class StrictAssertions(unittest.TestCase):
                 depends_on="", param_sources="", expected_business="",
                 assertions="status=200|sha256=" + expected)), outcome)
 
+    def test_native_fixture_signature(self):
+        import base64
+        import hmac
+        from aa_auth import AuthManager
+        from aa_sanitize import sanitize_headers
+
+        creds = Mock()
+        creds.get.return_value = "t" * 32
+        auth = AuthManager("http://127.0.0.1", creds)
+        auth.tokens = {"u1": {"did": "test-device", "token": "test-token"}}
+        headers = {}
+        auth.apply_human("u1", headers)
+        raw = b"test-device|4.9.9|ios|pub.imboy"
+        signature = base64.b64encode(hmac.digest(b"t" * 32, raw, "sha256")).decode()
+        self.assertEqual(headers["sign"], signature)
+        self.assertEqual(headers["method"], "sha256")
+        self.assertNotIn("short", str(sanitize_headers({"Sign": "short"}, {})))
+        creds.get.return_value = None
+        unsigned = {}
+        auth.apply_human("u1", unsigned)
+        self.assertNotIn("sign", unsigned)
+
     def test_human_idempotency_key(self):
         from aa_auth import AuthManager
         auth = AuthManager.__new__(AuthManager)
