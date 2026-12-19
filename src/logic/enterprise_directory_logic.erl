@@ -147,13 +147,18 @@ reply_page(Conn, Ctx, Filter, Family, Items, PageSize, HasMore) ->
             false -> null;
             true -> sign_page_cursor(Ctx, Filter, Family, sort_tuple(Family, Items))
         end,
-    ok = record_page(Conn, Ctx),
-    {ok, #{
-        <<"items">> => Items,
-        <<"page_size">> => PageSize,
-        <<"has_more">> => HasMore,
-        <<"next_cursor">> => Next
-    }}.
+    case Next of
+        {error, _} = Err ->
+            Err;
+        _ ->
+            ok = record_page(Conn, Ctx),
+            {ok, #{
+                <<"items">> => Items,
+                <<"page_size">> => PageSize,
+                <<"has_more">> => HasMore,
+                <<"next_cursor">> => Next
+            }}
+    end.
 
 mapping_source(#{source_kind := integration_system, source_id := Id}) when is_integer(Id) ->
     {integration_system, Id}.
