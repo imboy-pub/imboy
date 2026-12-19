@@ -193,7 +193,11 @@ run(S, D, Fault) when Fault =:= no_uuid_registration; Fault =:= registration_una
     Result = elib_pg:with_tx(fun(C) ->
         enterprise_asset_logic:presign_tx(
             C,
-            #{organization_id => 19101, application_id => 19102},
+            #{
+                organization_id => 19101,
+                source_kind => integration_system,
+                source_id => 19102
+            },
             Input
         )
     end),
@@ -212,7 +216,7 @@ run(S, D, Fault) when Fault =:= no_uuid_registration; Fault =:= registration_una
 run(S, D, Fault) ->
     Registry = maps:get(registry, S),
     application:set_env(imboy, attachment_storage_registry, Registry),
-    Key = <<"eoa/19101/19102/fixture/", (elib_uuid:gen_v7())/binary>>,
+    Key = <<"eis/19101/19102/fixture/", (elib_uuid:gen_v7())/binary>>,
     Ns = <<"internal-", (atom_to_binary(D))/binary>>,
     Container =
         case D of
@@ -222,14 +226,14 @@ run(S, D, Fault) ->
     {ok, I} = attachment_storage:identity(Ns, Container, Key),
     Reg = #{
         <<"subject">> => #{
-            <<"kind">> => <<"application">>,
+            <<"kind">> => <<"integration_system">>,
             <<"principal">> => <<"19102">>,
             <<"org_id">> => <<"19101">>
         },
         <<"declaration">> => #{
             <<"scope">> => <<"enterprise">>,
             <<"org_id">> => 19101,
-            <<"application_id">> => 19102,
+            <<"integration_system_id">> => 19102,
             <<"mime">> => <<"text/plain">>
         }
     },
@@ -344,7 +348,11 @@ confirm(Key) ->
     elib_pg:with_tx(fun(C) ->
         enterprise_asset_logic:confirm_tx(
             C,
-            #{organization_id => 19101, application_id => 19102},
+            #{
+                organization_id => 19101,
+                source_kind => integration_system,
+                source_id => 19102
+            },
             #{object_key => Key}
         )
     end).
