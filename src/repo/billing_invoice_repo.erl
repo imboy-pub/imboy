@@ -53,16 +53,21 @@ create(Data) ->
     Currency = maps:get(currency, Data, <<"CNY">>),
     PeriodStart = maps:get(period_start, Data),
     PeriodEnd = maps:get(period_end, Data),
+    %% 老版本按整秒写入。已有旧账单时禁止同一周期再次出账，续费仍严格按毫秒核对。
     Sql =
         <<"INSERT INTO ", Tb/binary, " (id, invoice_no, subscription_id, amount, currency, status,",
-            " period_start, period_end, created_at)", " VALUES ($1, $2, $3, $4, $5, $6,",
-            " to_timestamp($7::bigint/1000), to_timestamp($8::bigint/1000), NOW())",
-            " RETURNING id">>,
+            " period_start, period_end, created_at)", " SELECT $1, $2, $3, $4, $5, $6,",
+            " to_timestamp($7::bigint/1000.0), to_timestamp($8::bigint/1000.0), NOW()",
+            " WHERE NOT EXISTS (SELECT 1 FROM ", Tb/binary,
+            " WHERE subscription_id=$3 AND period_start=to_timestamp($7::bigint/1000)",
+            " AND period_end=to_timestamp($8::bigint/1000))", " RETURNING id">>,
     case
         elib_pg:execute(Sql, [
             Id, InvoiceNo, SubId, Amount, Currency, ?STATUS_UNPAID, PeriodStart, PeriodEnd
         ])
     of
+        {ok, 0, []} ->
+            {error, duplicate};
         {ok, 1, [{Id}]} ->
             {ok, Id};
         {error, {pgsql_error, #{code := <<"23505">>}}} ->

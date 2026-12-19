@@ -202,7 +202,7 @@ subscribe(TenantId, PlanId, Opts) ->
                 <<"owner_uid">> => maps:get(owner_uid, Opts, 0),
                 <<"plan_id">> => PlanId,
                 <<"status">> => Status,
-                <<"current_period_start">> => {raw, <<"NOW()">>},
+                <<"current_period_start">> => {raw, ts_ms_to_sql(NowMs)},
                 <<"current_period_end">> =>
                     {raw, ts_ms_to_sql(EndMs)},
                 %% [DEAD-CODE][G-B04] auto_renew 仅写不读（无自动扣款消费方），保留字段
@@ -749,7 +749,7 @@ period_field_ms(Sub, Key) ->
 -spec ts_ms_to_sql(integer()) -> binary().
 ts_ms_to_sql(Ms) ->
     MsBin = integer_to_binary(Ms),
-    <<"to_timestamp(", MsBin/binary, "::bigint/1000)">>.
+    <<"to_timestamp(", MsBin/binary, "::bigint/1000.0)">>.
 
 %% @doc 解析计费周期标识：undefined -> 当前年月 <<"YYYY-MM">>
 -spec resolve_period(binary() | undefined) -> binary().

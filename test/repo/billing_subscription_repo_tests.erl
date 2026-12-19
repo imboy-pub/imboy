@@ -13,7 +13,7 @@
 
 %% 毫秒时间戳 → timestamptz SQL 字面量（与 repo renew 同一换算口径）
 period_ts_sql(Ms) ->
-    <<"to_timestamp(", (integer_to_binary(Ms))/binary, "::bigint/1000)">>.
+    <<"to_timestamp(", (integer_to_binary(Ms))/binary, "::bigint/1000.0)">>.
 
 %% 每次运行唯一的 tenant_id：unique_integer 只在单 VM 内单调，一次性库会
 %% 跨运行残留行，叠加 system_time 保证跨运行不撞 uniq_billing_sub_active。
@@ -31,6 +31,50 @@ create_sub(TenantId, OwnerUid, StartMs, EndMs) ->
         <<"current_period_end">> => {raw, period_ts_sql(EndMs)},
         <<"auto_renew">> => true
     }).
+
+legacy_invoice_not_reissued_test_() ->
+    ?TEST_WITH_DB_TIMEOUT(60, fun() ->
+        Start = 1800000000000,
+        End = Start + 86400000,
+        Tenant = unique_tenant_id(),
+        {ok, SubId} = create_sub(Tenant, 1, Start + 744, End),
+        Legacy = #{
+            invoice_no => integer_to_binary(Tenant),
+            subscription_id => SubId,
+            amount => 100,
+            period_start => Start,
+            period_end => End
+        },
+        {ok, _} = billing_invoice_repo:create(Legacy),
+        Next = Legacy#{
+            invoice_no => integer_to_binary(unique_tenant_id()), period_start => Start + 744
+        },
+        ?assertEqual({error, duplicate}, billing_invoice_repo:create(Next)),
+        ?assertEqual(1, length(billing_invoice_repo:list_by_subscription(SubId)))
+    end).
+
+period_precision_test_() ->
+    ?TEST_WITH_DB_TIMEOUT(60, fun() ->
+        Start = 1800000000744,
+        End = Start + 86400000,
+        Tenant = unique_tenant_id(),
+        {ok, SubId} = create_sub(Tenant, 1, Start, End),
+        {ok, 1} = billing_subscription_repo:renew(SubId, Start, End),
+        Sub = billing_subscription_repo:find_by_id(SubId),
+        Invoice = #{
+            invoice_no => integer_to_binary(Tenant),
+            subscription_id => SubId,
+            amount => 100,
+            period_start => Start,
+            period_end => End
+        },
+        {ok, Id} = billing_invoice_repo:create(Invoice),
+        Row = billing_invoice_repo:find_by_id(Id),
+        ?assertEqual(Start, elib_dt:rfc3339_to(maps:get(<<"period_start">>, Row), millisecond)),
+        ?assertEqual(End, elib_dt:rfc3339_to(maps:get(<<"period_end">>, Row), millisecond)),
+        ?assertEqual(maps:get(<<"period_end">>, Row), maps:get(<<"current_period_end">>, Sub)),
+        ?assertEqual(maps:get(<<"period_start">>, Row), maps:get(<<"current_period_start">>, Sub))
+    end).
 
 find_active_by_tenant_excludes_expired_test_() ->
     ?TEST_WITH_DB_TIMEOUT(60, fun() ->
