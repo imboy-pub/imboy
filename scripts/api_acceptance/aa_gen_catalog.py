@@ -264,6 +264,13 @@ def gen():
         np_ = shape_to_raw.get((m, shape), shape)
         grp = inv.get((m, np_), guess_group(np_))
         ov_list = overrides.get((m, norm(np_))) or []
+        # Preserve historical case IDs while testing the native method contract.
+        allowed = {"/api/v1/conversation/manual_pending": "POST",
+                   "/api/v1/conversation/manual_pending/list": "GET"}.get(np_)
+        if allowed and m != allowed:
+            ov_list = [dict(path=np_, auth_domain="human", actor="u1", scenario="{}",
+                            expected_http="405", assertions="status=405",
+                            applicability="applicable-negative") for _ in ov_list or [None]]
         ov = ov_list[0] if ov_list else None
         oa = openapi_ops.get((m, np_))
         cid = case_id_for(grp, m, np_)

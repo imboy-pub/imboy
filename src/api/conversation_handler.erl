@@ -21,6 +21,14 @@
 %% @return {ok, Req1, State} 处理后的请求对象和状态
 %% @end
 -spec init(cowboy_req:req(), map()) -> {ok, cowboy_req:req(), map()}.
+init(#{method := Method} = Req, #{action := set_manual_pending} = State) when
+    Method =/= <<"POST">>
+->
+    {ok, cowboy_req:reply(405, #{<<"allow">> => <<"POST">>}, Req), maps:remove(action, State)};
+init(#{method := Method} = Req, #{action := manual_pending_list} = State) when
+    Method =/= <<"GET">>
+->
+    {ok, cowboy_req:reply(405, #{<<"allow">> => <<"GET">>}, Req), maps:remove(action, State)};
 init(Req0, State0) ->
     % ?DEBUG_LOG(State),
     Action = maps:get(action, State0),
