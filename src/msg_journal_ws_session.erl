@@ -302,19 +302,34 @@ group_text_proof(State) ->
 %% the caller still runs its ordered Journal check on the returned proof. The
 %% stored lease is left to the handler. Receive paths keep proof/1: they
 %% re-verify one unchanged lease around a quorum wait and must not mint one.
+%%
+%% OBS-001（v2.1 RELEASE-02）：租约 claims 里的 policy 是**签发时刻**的 PG 快照
+%% （msg_journal_auth_lease:verify 校验 check_policy(Purpose, claims.policy)）。
+%% 处女库首启时 msg_journal_c2g_policy_fence.frozen 尚为 false（迁移 317 种子），
+%% 首个 cutover prepare 经触发器才翻 true——此窗口前 attach 的会话租约永远缺
+%% group_policy_frozen=true，群文本首发被拒 plaintext_policy_unavailable，且
+%% 同 boot 内不会自愈（二连 boot 全绿即此因）。该错误类与 expired 同属「租约
+%% 快照落后于 PG 现值」，同走单次心跳续租：issue_heartbeat 从 PG 现值重签
+%% （fence 已翻 true 则新 claims 带上 frozen），重验一次；fence 仍 false 则
+%% 续租后同样拒绝，fail-closed 语义不变、无副作用、不循环。
 renewing_proof(#{journal_session_lease := {#{}, _}} = State, Purpose) ->
     case verify_proof(State, Purpose) of
         {error, expired} ->
-            Ttl = application:get_env(imboy, journal_lease_ttl_seconds, 2040),
-            case msg_journal_auth_lease:issue_heartbeat(State, Ttl, timeout()) of
-                {ok, Renewed} -> verify_proof(State#{journal_session_lease => Renewed}, Purpose);
-                {error, _} = Error -> Error
-            end;
+            renew_from_pg_facts(State, Purpose);
+        {error, plaintext_policy_unavailable} ->
+            renew_from_pg_facts(State, Purpose);
         Result ->
             Result
     end;
 renewing_proof(State, Purpose) ->
     verify_proof(State, Purpose).
+
+renew_from_pg_facts(State, Purpose) ->
+    Ttl = application:get_env(imboy, journal_lease_ttl_seconds, 2040),
+    case msg_journal_auth_lease:issue_heartbeat(State, Ttl, timeout()) of
+        {ok, Renewed} -> verify_proof(State#{journal_session_lease => Renewed}, Purpose);
+        {error, _} = Error -> Error
+    end.
 
 %% A successful issuance proves PostgreSQL is readable right now, so the same
 %% facts keep cached per-peer C2C leases fresh inside their lead window
