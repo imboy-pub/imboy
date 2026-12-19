@@ -10,6 +10,16 @@ class FixturePrivacy(unittest.TestCase):
         self.assertNotIn("part-proof", clean)
         self.assertIn("/parts/1?ticket=", clean)
 
+    def test_incoming_webhook_path_is_a_credential(self):
+        path = "/api/v1/webhook/channel/local-test-proof?mode=test"
+        aliases = {}
+        for value in (sanitize_url("http://localhost" + path, aliases),
+                      sanitize_tree({"url": path}, aliases)["url"],
+                      sanitize_text("POST " + path + " HTTP/1.1", aliases)):
+            self.assertNotIn("local-test-proof", value)
+            self.assertIn("/webhook/channel/", value)
+            self.assertIn("?mode=test", value)
+
     def test_customer_service_headers(self):
         for key in ("X-CS-Shop-Key", "X-CS-Visit-Token"):
             self.assertNotIn("private-key", str(sanitize_headers({key: "private-key"}, {})))

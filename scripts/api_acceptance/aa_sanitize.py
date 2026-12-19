@@ -113,8 +113,13 @@ def sanitize_request(obj: Any, aliases: dict[str, str]) -> Any:
     return sanitize_tree(obj, aliases)
 
 
+def _mask_webhook_path(value: str, aliases: dict[str, str]) -> str:
+    return re.sub(r"(/api/v1/webhook/channel/)([^/?#\s]+)",
+                  lambda m: m[1] + _alias(m[2], aliases, "secret"), value)
+
+
 def sanitize_url(url: str, alias_by_value: dict[str, str]) -> str:
-    out = url
+    out = _mask_webhook_path(url, alias_by_value)
     for kind, pat in PERSON_PATTERNS:
         out = pat.sub(lambda m: _alias(m.group(0), alias_by_value, kind), out)
 
@@ -146,7 +151,7 @@ def sanitize_headers(headers: "dict[str, str] | list[tuple[str, str]]",
 
 
 def sanitize_text(text: str, alias_by_value: dict[str, str]) -> str:
-    out = text
+    out = _mask_webhook_path(text, alias_by_value)
     for kind, pat in PERSON_PATTERNS:
         out = pat.sub(lambda m: _alias(m.group(0), alias_by_value, kind), out)
     out = re.sub(r"[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+",
