@@ -40,6 +40,28 @@ class StrictAssertions(unittest.TestCase):
         self.assertFalse(ok)
         self.assertNotIn("INV", msg)
 
+    def test_binary_upload_preserves_bytes_and_signed_mime(self):
+        import hashlib
+        runner = Executor.__new__(Executor)
+        runner.ctx = Context()
+        runner.auth_mod = None
+        runner.base_url = "http://127.0.0.1"
+        runner.run_id, runner.round, runner.sha = "local", 1, "test"
+        runner.state = {}
+        runner._save_state = Mock()
+        runner.log_request = Mock()
+        runner._http = Mock(return_value=(200, {}, "", None, b""))
+        case = dict(case_id="part", method="PUT", path="/s3/upload",
+                    scenario="hdr:Content-Type=audio/aac|s3put:http://127.0.0.1/part|bytes:aac")
+        self.assertEqual(runner.do_attempt(case)["error"], "PARAM_UNRESOLVED")
+        runner._http.assert_not_called()
+        data = bytes([0, 255, 1])
+        runner.ctx.vars["aac"] = data
+        runner.do_attempt(case)
+        self.assertEqual(runner._http.call_args.kwargs["raw"], data)
+        self.assertEqual(runner.log_request.call_args.args[0]["req_body"],
+                         dict(size=3, type="audio/aac", sha256=hashlib.sha256(data).hexdigest()))
+
     def test_sources(self):
         ctx = Context()
         ctx.apply_param_sources("x=$resp.id; y=$resp.id|z=$status", {"id": 7}, {}, 201)

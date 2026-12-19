@@ -344,9 +344,14 @@ class Executor:
             # S3 直传：scenario "s3put:{{presigned_url}}|<正文文本>"
             url_part, _, raw_body = scenario[6:].partition("|")
             url = self.ctx.render(url_part.strip()).split("\x00")[0]
-            sent_raw = raw_body.encode("utf-8")
+            if raw_body.startswith("bytes:"):
+                sent_raw = self.ctx.vars.get(raw_body[6:])
+                if not isinstance(sent_raw, bytes) or not sent_raw:
+                    return {"error": "PARAM_UNRESOLVED", "detail": "binary fixture unavailable"}
+            else:
+                sent_raw = raw_body.encode("utf-8")
             sent_md5 = _h.md5(sent_raw).hexdigest()
-            headers["Content-Type"] = "application/octet-stream"
+            headers.setdefault("Content-Type", "application/octet-stream")
             method = "PUT"
             body = None
         attempt_id = uuid.uuid4().hex[:12]
@@ -369,6 +374,9 @@ class Executor:
                "req_body": json.dumps(body, ensure_ascii=False) if body is not None else None,
                "status": status, "resp_headers": resp_headers, "resp_text": resp_text,
                "error": err}
+        if sent_raw is not None:
+            rec["req_body"] = {"size": len(sent_raw), "sha256": _h.sha256(sent_raw).hexdigest(),
+                               "type": headers["Content-Type"]}
         self.log_request(rec)
         return {"status": status, "headers": {k.lower(): v for k, v in resp_headers.items()},
                 "body": resp_json, "text": resp_text, "dur": dur, "error": err,
