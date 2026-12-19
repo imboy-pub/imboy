@@ -6,7 +6,16 @@ get:
   description: |
     获取 Garage S3 预签名 URL 用于客户端直传。
   operationId: attachmentPresign
+    使用 confirm 的直传需在申请上传地址时同时提交 sha256 和 size，确认时服务端回读对象核对。
   parameters:
+    - in: query
+      name: sha256
+      schema: { type: string, pattern: '^[0-9a-f]{64}$' }
+      description: 上传字节的 SHA-256 小写十六进制摘要
+    - in: query
+      name: size
+      schema: { type: integer, minimum: 1, maximum: 104857600 }
+      description: 上传字节数，须与 sha256 同时提供
     - in: query
       name: filename
       required: true

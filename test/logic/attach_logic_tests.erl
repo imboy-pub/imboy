@@ -1219,6 +1219,23 @@ soft_deleted_group_and_channel_downloads_are_denied_test_() ->
 presign_v5_session_issues_gateway_capability_test_() ->
     ?WITH_MECKS(
         [
+            {attachment_ds, [
+                {register_content_pin, 2, fun
+                    (
+                        <<"u789/file/original.png">>,
+                        #{
+                            <<"version">> := 1,
+                            <<"sha256">> := Sha,
+                            <<"size_bytes">> := <<"30">>,
+                            <<"mime">> := <<"image/png">>
+                        }
+                    ) ->
+                        ?assertEqual(binary:copy(<<"a">>, 64), Sha),
+                        ok;
+                    (_, _) ->
+                        {error, content_mismatch}
+                end}
+            ]},
             {attach_pending_repo, [
                 {'register_v5', 6, fun(_K, _B, _S, _U, _C, _R) ->
                     {ok, #{
@@ -1268,6 +1285,18 @@ presign_v5_gateway_body() ->
     ?assertEqual(Cid, maps:get(<<"client_upload_id">>, Data)),
     ?assertEqual(<<"u789/file/original.png">>, maps:get(<<"object_key">>, Data)),
     ?assertEqual(false, maps:is_key(<<"gateway">>, Data)),
+    Declare = fun(Sha, Size) ->
+        attach_logic:presign(
+            789, <<"a.png">>, <<"image/png">>, <<"private">>, undefined, Cid, Sha, Size
+        )
+    end,
+    Digest = binary:copy(<<"a">>, 64),
+    ?assertMatch({ok, _}, Declare(Digest, <<"30">>)),
+    ?assertEqual({error, receipt_conflict}, Declare(Digest, <<"31">>)),
+    ?assertEqual({error, invalid_receipt}, Declare(Digest, undefined)),
+    ?assertEqual({error, invalid_receipt}, Declare(<<"broken">>, <<"30">>)),
+    ?assertEqual({error, invalid_receipt}, Declare(Digest, <<"9999999999">>)),
+    ?assertEqual(2, meck:num_calls(attachment_storage, presign_put_snapshot, '_')),
     %% expires_at 是登记冻结值，不是底层重新计时
     ?assertEqual(1893456000, maps:get(<<"expires_at">>, Data)),
     ?assertEqual(false, maps:is_key(<<"upload_capability">>, Data)).

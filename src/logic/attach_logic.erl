@@ -15,7 +15,14 @@
 % 详见 docs/architecture/resource-access-control.md。
 %%%
 
--export([presign/5, presign/6, confirm/5, view_url/2, web_view_url/2, download/1, web_download/1]).
+-export([
+    presign/5, presign/6, presign/8,
+    confirm/5,
+    view_url/2,
+    web_view_url/2,
+    download/1,
+    web_download/1
+]).
 -export([view_url_with_expiry/2, web_view_url_with_expiry/2, download_mint/1]).
 -export([reauthorize_upload_session/2, recheck_content_pin/3]).
 -export([authorize/2]).
@@ -50,6 +57,33 @@ presign(Uid, FileName, MimeType, Scope, ScopeRef) ->
     presign(Uid, FileName, MimeType, Scope, ScopeRef, undefined).
 
 presign(Uid, FileName, MimeType, Scope, ScopeRef, ClientUploadId) ->
+    register_put(Uid, FileName, MimeType, Scope, ScopeRef, ClientUploadId, undefined).
+
+%% Direct PUT has no gateway spool. Bind the declaration before returning a URL.
+%% Confirm still hashes the actual stored bytes and rechecks the locked session.
+presign(Uid, File, Mime, Scope, Ref, ClientId, Sha, Size) when
+    is_binary(Sha), byte_size(Sha) =:= 64, is_binary(Size), byte_size(Size) =< 10
+->
+    case
+        re:run(Sha, <<"^[0-9a-f]{64}$">>, [{capture, none}]) =:= match andalso
+            re:run(Size, <<"^[1-9][0-9]*\\z">>, [{capture, none}]) =:= match andalso
+            binary_to_integer(Size) =< elib_oss:max_file_size()
+    of
+        true ->
+            Receipt = #{
+                <<"version">> => 1,
+                <<"sha256">> => Sha,
+                <<"size_bytes">> => Size,
+                <<"mime">> => Mime
+            },
+            register_put(Uid, File, Mime, Scope, Ref, ClientId, Receipt);
+        false ->
+            {error, invalid_receipt}
+    end;
+presign(_, _, _, _, _, _, _, _) ->
+    {error, invalid_receipt}.
+
+register_put(Uid, FileName, MimeType, Scope, ScopeRef, ClientUploadId, Receipt) ->
     case elib_oss:validate_file_type(MimeType) of
         false ->
             {error, invalid_file_type};
@@ -60,7 +94,9 @@ presign(Uid, FileName, MimeType, Scope, ScopeRef, ClientUploadId) ->
             %% 连锁 503）。入口 fail-closed：非 UUID 一律 400，不触 PG。
             case valid_client_upload_id(ClientUploadId) of
                 true ->
-                    presign_authorized(Uid, FileName, MimeType, Scope, ScopeRef, ClientUploadId);
+                    presign_authorized(
+                        Uid, FileName, MimeType, Scope, ScopeRef, ClientUploadId, Receipt
+                    );
                 false ->
                     {error, invalid_client_upload_id}
             end
@@ -89,10 +125,11 @@ valid_client_upload_id(_) ->
     binary(),
     binary(),
     binary() | undefined,
-    undefined | binary()
+    undefined | binary(),
+    undefined | map()
 ) ->
     {ok, map()} | {error, term()}.
-presign_authorized(Uid, FileName, MimeType, Scope, ScopeRef, ClientUploadId) ->
+presign_authorized(Uid, FileName, MimeType, Scope, ScopeRef, ClientUploadId, Receipt) ->
     case can_upload(Uid, Scope, ScopeRef) of
         ok ->
             ObjectKey = elib_oss:build_object_key(Uid, Scope, ScopeRef, FileName),
@@ -127,7 +164,10 @@ presign_authorized(Uid, FileName, MimeType, Scope, ScopeRef, ClientUploadId) ->
                 end,
             case RegResult of
                 {ok, Session} ->
-                    presign_session(Session, ObjectKey, Bucket, MimeType, Scope);
+                    case pin_put(Session, ObjectKey, Receipt) of
+                        ok -> presign_session(Session, ObjectKey, Bucket, MimeType, Scope);
+                        Error -> Error
+                    end;
                 {error, RegReason2} ->
                     %% fail-closed：无登记对象、无 URL；客户端同 ID 重试恢复。
                     ?ERROR_LOG([
@@ -140,6 +180,18 @@ presign_authorized(Uid, FileName, MimeType, Scope, ScopeRef, ClientUploadId) ->
         {error, _} = E ->
             E
     end.
+
+pin_put(_, _, undefined) ->
+    ok;
+pin_put(#{session_state := <<"registered">>} = Session, Proposed, Receipt) ->
+    Key = maps:get(object_key, Session, Proposed),
+    case attachment_ds:register_content_pin(Key, Receipt) of
+        ok -> ok;
+        {error, content_mismatch} -> {error, receipt_conflict};
+        {error, _} -> {error, registration_failed}
+    end;
+pin_put(_, _, _) ->
+    ok.
 
 presign_session(#{client_upload_id := undefined}, ObjectKey, Bucket, MimeType, Scope) ->
     case elib_oss:presign_put_for_key(Bucket, ObjectKey, MimeType, ?PUT_EXPIRES) of

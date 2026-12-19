@@ -188,7 +188,22 @@ do_presign_register_(Uid, Qs, Req0) ->
     Scope = proplists:get_value(<<"scope">>, Qs, <<"private">>),
     ScopeRef = proplists:get_value(<<"scope_ref">>, Qs, undefined),
     ClientUploadId = proplists:get_value(<<"client_upload_id">>, Qs, undefined),
-    case attach_logic:presign(Uid, FileName, MimeType, Scope, ScopeRef, ClientUploadId) of
+    Result =
+        case {proplists:get_value(<<"sha256">>, Qs), proplists:get_value(<<"size">>, Qs)} of
+            {undefined, undefined} ->
+                attach_logic:presign(Uid, FileName, MimeType, Scope, ScopeRef, ClientUploadId);
+            {Sha, Size} ->
+                attach_logic:presign(
+                    Uid, FileName, MimeType, Scope, ScopeRef, ClientUploadId, Sha, Size
+                )
+        end,
+    case Result of
+        {error, invalid_receipt} ->
+            elib_response:error(Req0, <<"invalid sha256 or size">>, ?ERR_BAD_REQUEST);
+        {error, receipt_conflict} ->
+            elib_response:error_with_status(
+                Req0, 409, <<"upload receipt conflict">>, ?ERR_CONFLICT
+            );
         {ok, Data0} ->
             elib_response:success(Req0, Data0, "success.");
         {error, invalid_file_type} ->
@@ -401,10 +416,12 @@ confirm(<<"POST">>, Req0, State) ->
             %% fail-closed：宁可拒绝 confirm，也不把密文对象落成「明文」
             elib_response:error(Req0, <<"不支持的附件加密套件"/utf8>>, ?ERR_BAD_REQUEST);
         {error, content_not_pinned} ->
-            %% V5 会话要求网关 pin 先行（02 §14）：未固定内容不得确认
-            elib_response:error(Req0, <<"上传内容未固定，请先完成网关上传"/utf8>>, ?ERR_BAD_REQUEST);
+            %% 未登记内容摘要的会话不能确认。
+            elib_response:error(
+                Req0, <<"请先通过 presign 登记 sha256 和 size 后重新上传"/utf8>>, ?ERR_BAD_REQUEST
+            );
         {error, content_hash_mismatch} ->
-            %% 真实字节与登记 pin 快照不一致：拒绝确认（重试需重新网关上传）
+            %% 真实字节与登记 pin 快照不一致：拒绝确认
             elib_response:error(Req0, <<"对象内容与登记快照不一致"/utf8>>, ?ERR_BAD_REQUEST);
         {error, scope_conflict} ->
             elib_response:error(Req0, <<"确认请求与既有附件范围冲突"/utf8>>, ?ERR_FORBIDDEN);
