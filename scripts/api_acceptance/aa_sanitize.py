@@ -76,7 +76,7 @@ def sanitize_value(key: str, value: Any, alias_by_value: dict[str, str]) -> Any:
             return _alias(out, alias_by_value, "phone")
         if _is_sensitive_key(key) or _is_credentialish(out):
             return _alias(out, alias_by_value, "secret")
-        if out.startswith(("https://", "http://")):
+        if out.startswith(("https://", "http://", "/")):
             return sanitize_url(out, alias_by_value)
         for kind, pat in PERSON_PATTERNS:
             out = pat.sub(lambda m, kd=kind: _alias(m.group(0), alias_by_value, kd), out)

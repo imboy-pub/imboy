@@ -4,6 +4,12 @@ from aa_sanitize import sanitize_headers, sanitize_request, sanitize_tree, sanit
 
 
 class FixturePrivacy(unittest.TestCase):
+    def test_relative_playback_url_redacts_ticket(self):
+        part = {"url": "/api/v1/talk-records/42/playback/parts/1?ticket=part-proof"}
+        clean = sanitize_tree({"parts": [part]}, {})["parts"][0]["url"]
+        self.assertNotIn("part-proof", clean)
+        self.assertIn("/parts/1?ticket=", clean)
+
     def test_customer_service_headers(self):
         for key in ("X-CS-Shop-Key", "X-CS-Visit-Token"):
             self.assertNotIn("private-key", str(sanitize_headers({key: "private-key"}, {})))
