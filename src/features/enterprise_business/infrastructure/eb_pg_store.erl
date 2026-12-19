@@ -1272,16 +1272,34 @@ truthy(<<"t">>) -> true;
 truthy(<<"true">>) -> true;
 truthy(_Other) -> false.
 
-%% V3（B01 §4 / BEAM=0）：WINNER attempt proof receipt 复核（基础设施域）——
-%% attachment_repo:verify_direct_winner_tx 校验 winner pin + proof_sha256==
-%% file_hash256 + frozen 映射一致；ObjectKey 为企业资产的存储引用。
+%% V3（B01 §4 / BEAM=0）+ RC01-DEF-001（v2.1 RELEASE-01）：EB 面 confirm 完整性
+%% 第二证据=**同一企业会话的 durable 内容 pin 收据**（`sql(asset_upload_receipt_ok)`）。
+%% V5 EB 会话（upload_ref 链）的收据在 PUT 准入时由 `fn_v5_pin_eb_content` 以
+%% 服务端重算 sha256/size/mime 三方比对后落 `enterprise_asset.upload_content`，
+%% garage 路径 provider PUT 前再经 `fn_v5_recheck_eb_content` 对照冻结位置复核；
+%% 与 store 侧有界 HEAD（`head_content`）合起来等价于旧注释里的「对象存储侧完整性」。
+%% 旧实现路由 `attachment_repo:verify_direct_winner_tx`（dv1 winner 链），该链
+%% 在 EB 键上结构性不存在：EB 会话住 `enterprise_asset`，且 `fn_v5_eb_content_gate`
+%% 以 identity-tombstone 门禁止同键进入 attach_pending/attachment —— EB 正向
+%% confirm 因此不可达（object_proof_required），即 DEF-001。direct-v1 EB 面
+%% （object_key 链）不受影响：其 winner+scan-proof 链由 `fn_eb_direct_reserve`/
+%% `fn_eb_direct_bind` 自带。收据缺失或不一致仍 fail-closed 返回 not_confirmed。
 %% application 层经本 callback 取证，不直连持久化（铁律 5）。
 -spec winner_proof_ok(integer(), integer(), binary()) -> ok | {error, term()}.
-winner_proof_ok(_OrgId, _WorkspaceId, ObjectKey) when
-    is_binary(ObjectKey), byte_size(ObjectKey) > 0
+winner_proof_ok(OrgId, WorkspaceId, ObjectKey) when
+    is_integer(OrgId),
+    is_integer(WorkspaceId),
+    is_binary(ObjectKey),
+    byte_size(ObjectKey) > 0
 ->
-    elib_pg:with_conn(fun(Conn) ->
-        attachment_repo:verify_direct_winner_tx(Conn, ObjectKey)
-    end);
+    case
+        elib_pg:query(eb_pg_store_sql:sql(asset_upload_receipt_ok), [
+            OrgId, WorkspaceId, ObjectKey
+        ])
+    of
+        {ok, [#{<<"verified">> := true}]} -> ok;
+        {ok, _} -> {error, not_confirmed};
+        {error, Reason} -> {error, Reason}
+    end;
 winner_proof_ok(_OrgId, _WorkspaceId, _ObjectKey) ->
     {error, object_proof_required}.

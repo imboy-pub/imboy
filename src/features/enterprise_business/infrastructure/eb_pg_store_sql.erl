@@ -275,6 +275,29 @@ sql(lock_asset_identity) ->
         "SELECT pg_advisory_xact_lock(hashtextextended("
         " jsonb_build_array($1::text, $2::text, $3::text, $4::text)::text, 1685))"
     >>;
+%% RC01-DEF-001（v2.1 RELEASE-01）：V5 EB 面 confirm 完整性第二证据——同一
+%% 企业会话的 durable 内容 pin 收据复核。收据由 `fn_v5_pin_eb_content` 在 PUT
+%% 准入时以服务端重算 sha256/size/mime 三方比对（声明/主行/收据）后落
+%% `enterprise_asset.upload_content`，garage 路径 provider PUT 前再经
+%% `fn_v5_recheck_eb_content` 对照冻结位置复核。dv1 winner 链
+%% （attachment+attach_pending+attach_direct_attempt）在 EB 键上结构性不存在
+%% （fn_v5_eb_content_gate 反以 identity-tombstone 门禁止 EB 键进入
+%% attach_pending/attachment），故 V5 EB confirm 不路由
+%% attachment_repo:verify_direct_winner_tx。收据缺失、非 '1' 版本形状或
+%% 与主行 object_hash/size_bytes/mime 任一不一致 → 行被过滤 → not_confirmed
+%% （fail-closed 语义与既有拒绝行为一致，调用方归一 object_proof_required）。
+sql(asset_upload_receipt_ok) ->
+    <<
+        "SELECT EXISTS (SELECT 1 FROM enterprise_asset a"
+        " WHERE a.organization_id = $1 AND a.workspace_id = $2 AND a.object_key = $3"
+        "   AND a.lifecycle_state = 'live'"
+        "   AND a.upload_content IS NOT NULL"
+        "   AND a.upload_content->>'version' = '1'"
+        "   AND a.upload_content->>'sha256' = a.object_hash"
+        "   AND a.upload_content->>'size_bytes' = a.size_bytes::text"
+        "   AND a.upload_content->>'mime' = a.mime"
+        ") AS verified"
+    >>;
 %% BE-PATCH-01：绑定（写 message_id）。只接 active+unbound；retain_until 取
 %% 「资产现有值与消息保留期的较大者」（只能后移；NULL 资产继承消息保留期——
 %% 迁移 118 触发器在 message_id 非空时要求 retain 非空且 >= 消息值，此处预满足）。
@@ -469,6 +492,7 @@ statements() ->
         sql(lock_assets_by_ids),
         sql(lock_assets_identity),
         sql(lock_asset_identity),
+        sql(asset_upload_receipt_ok),
         sql(bind_asset_message),
         sql(fetch_asset_ids_by_message),
         %% CS-BE-01：POST 回显的资产白名单投影（canonical 事务内）。
