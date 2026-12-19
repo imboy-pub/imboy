@@ -178,11 +178,11 @@ register_created_reminders(Id, _, Result) ->
 -spec update_schedule(
     binary(),
     integer(),
-    binary(),
-    binary(),
-    binary(),
-    binary(),
-    binary()
+    binary() | undefined,
+    binary() | undefined,
+    binary() | undefined,
+    binary() | undefined,
+    binary() | undefined
 ) -> ok | {error, term()}.
 update_schedule(
     ScheduleId,
@@ -219,7 +219,7 @@ update_schedule(
 
 %% @doc 内部更新日程实现
 do_update_schedule(ScheduleId, Title, Description, Location, StartAt, EndAt) ->
-    UpdateData = #{
+    Fields = #{
         title => Title,
         description => Description,
         location => Location,
@@ -227,6 +227,7 @@ do_update_schedule(ScheduleId, Title, Description, Location, StartAt, EndAt) ->
         end_at => EndAt
     },
 
+    UpdateData = maps:filter(fun(_, V) -> V =/= undefined end, Fields),
     case group_schedule_ds:find_by_schedule_id(ScheduleId) of
         #{<<"id">> := ScheduleDbId} ->
             case

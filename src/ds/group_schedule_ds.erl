@@ -348,6 +348,11 @@ resolve_reminder_hold(RemindId, UserId, Resolve) ->
 update_with_reminders(ScheduleId, Id, Data, StartAt) ->
     workspace_guard:write_tx({group_schedule, Id}, fun(Conn) ->
         case locked_schedule(Conn, ScheduleId) of
+            #{<<"id">> := Id, <<"status">> := Status} when Status =/= 4, StartAt =:= undefined ->
+                %% Editing metadata does not change reminder deadlines or require a journal hold.
+                1 = tx_value(group_schedule_repo:update_tx(Conn, Id, Data)),
+                ok = stage_schedule_invalidate_tx(Conn, ScheduleId, <<"update">>),
+                {ok, 1};
             #{<<"id">> := Id, <<"status">> := Status} = Schedule when Status =/= 4 ->
                 ok = hold_reserved_reminders(Conn, ScheduleId),
                 1 = tx_value(group_schedule_repo:update_tx(Conn, Id, Data)),

@@ -208,8 +208,8 @@ update(Req0, State) ->
     ScheduleId0 = maps_get(<<"schedule_id">>, PostVals),
     ScheduleId = normalize_schedule_id(ScheduleId0),
     Title = maps_get(<<"title">>, PostVals),
-    Description = maps:get(<<"description">>, PostVals, <<>>),
-    Location = maps:get(<<"location">>, PostVals, <<>>),
+    Description = maps:get(<<"description">>, PostVals, undefined),
+    Location = maps:get(<<"location">>, PostVals, undefined),
     StartAt = normalize_time_value(maps_get(<<"start_at">>, PostVals)),
     EndAt = normalize_time_value(maps_get(<<"end_at">>, PostVals)),
 
