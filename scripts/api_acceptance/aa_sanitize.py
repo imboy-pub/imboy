@@ -13,6 +13,7 @@ from typing import Any
 
 # 命中这些 key（不区分大小写）的值整体替换。
 SENSITIVE_SUBSTRINGS = (
+    "code_verifier", "assertion",
     "password", "passwd", "secret", "token", "signature", "credential",
     "authorization", "cookie", "apikey", "api_key", "pwd", "mobile", "phone", "ticket",
 )

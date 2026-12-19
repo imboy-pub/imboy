@@ -4,6 +4,10 @@ from aa_sanitize import sanitize_request, sanitize_tree, sanitize_text, sanitize
 
 
 class FixturePrivacy(unittest.TestCase):
+    def test_login_proofs_are_private(self):
+        for key in ("code_verifier", "assertion", "assertion_signature"):
+            self.assertNotIn("private-proof", str(sanitize_request({key: "private-proof"}, {})))
+
     def test_report_omits_private_values(self):
         fields = dict(pwd="sample-pass", mobile="+8610000000001", code="test-only",
                       url="http://localhost/file?X-Amz-Signature=sample-sig")
