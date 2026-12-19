@@ -444,8 +444,7 @@ directory_remove_authorized_tx(Conn, Ctx, OrgId, TargetUid) when
 directory_remove_authorized_tx(_, _, _, _) ->
     throw({abort_tx, invalid_source_context}).
 
-directory_member_org_tx(Conn, Scope, OrgId) when is_integer(Scope) ->
-    organization_repo:find_for_update_tx(Conn, OrgId);
+%% scope 实参恒为 {Type, Id} 二元组（integer 守卫在 ibs_-only 契约下不可达）。
 directory_member_org_tx(Conn, _, OrgId) ->
     organization_repo:find_for_no_key_update_tx(Conn, OrgId).
 

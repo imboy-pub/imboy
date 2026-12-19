@@ -220,9 +220,7 @@ group_detail_checked(Conn, Ctx, Scope, Group) ->
                         <<"status">> => maps:get(<<"status">>, Group),
                         <<"members">> => [member_view(R) || R <- Rows],
                         <<"origin">> => Origin
-                    }};
-                {error, _} = Err ->
-                    Err
+                    }}
             end;
         {ok, _TooMany} ->
             {error, {<<"invalid_request">>, members_over_limit}};
@@ -321,9 +319,7 @@ archive_group_tx(Conn, Ctx, GroupId) ->
                             end;
                         {error, _} = Err ->
                             Err
-                    end;
-                {error, _} = Err ->
-                    Err
+                    end
             end;
         {error, not_found} ->
             {error, {<<"resource_not_found">>, group_not_found}};
@@ -615,22 +611,18 @@ insert_group_with_members(Conn, OrgId, Scope, WsId, Title, Intro, Members, Owner
 ) ->
     {ok, map()} | {error, {binary(), term()}}.
 register_source_and_reply(Conn, Gid, OrgId, Scope, WsId, OwnerUid, UidRoles) ->
-    case register_origin_tx(Conn, Gid, OrgId, Scope, WsId) of
-        {ok, _} ->
-            {ok,
-                maps:merge(
-                    #{
-                        <<"group_id">> => Gid,
-                        <<"workspace_id">> => WsId,
-                        <<"owner_user_id">> => OwnerUid,
-                        <<"member_count">> => length(UidRoles),
-                        <<"origin_application_id">> => null
-                    },
-                    source_creation_reply(Scope)
-                )};
-        {error, Reason} ->
-            {error, {<<"internal_error">>, {group_origin, Reason}}}
-    end.
+    {ok, _} = register_origin_tx(Conn, Gid, OrgId, Scope, WsId),
+    {ok,
+        maps:merge(
+            #{
+                <<"group_id">> => Gid,
+                <<"workspace_id">> => WsId,
+                <<"owner_user_id">> => OwnerUid,
+                <<"member_count">> => length(UidRoles),
+                <<"origin_application_id">> => null
+            },
+            source_creation_reply(Scope)
+        )}.
 
 %% R06（IMBOY_Internal_API_ROOT）：不写 creator 授权行（显式授权依赖删除，
 %% 契约 §5）——origin_source 响应键由调用来源 scope 直接派生（纯回显，
@@ -768,18 +760,18 @@ locate_group(Conn, OrgId, GroupId) when is_integer(GroupId), GroupId > 0 ->
 locate_group(_Conn, _OrgId, _GroupId) ->
     {error, {<<"invalid_request">>, invalid_group_id}}.
 
--spec mutate_checked(any(), integer(), integer(), map(), [binary()], add | remove) ->
+-spec mutate_checked(any(), integer(), {binary(), pos_integer()}, map(), [binary()], add | remove) ->
     {ok, map()} | {error, {binary(), term()}}.
-mutate_checked(Conn, OrgId, AppId, Group, Members, add) ->
+mutate_checked(Conn, OrgId, Scope, Group, Members, add) ->
     Gid = maps:get(<<"id">>, Group),
-    case resolve_all_mapped(Conn, OrgId, AppId, Members) of
+    case resolve_all_mapped(Conn, OrgId, Scope, Members) of
         {ok, ExtToUid} ->
             Uids = [maps:get(M, ExtToUid) || M <- Members],
             %% T05（T05-contract v1_5）：INT-05 加人先走共享准入原语
             %% （Gid 给定时含频道绑定 → 群行容量预检锁序）；成功则同事务补齐
             %% 缺失的工作区成员，并在回执追加 backfilled_workspace_members。
             WsId = maps:get(<<"workspace_id">>, Group),
-            case enterprise_group_admission:add_admit_tx(Conn, WsId, Gid, Uids, AppId) of
+            case enterprise_group_admission:add_admit_tx(Conn, WsId, Gid, Uids, Scope) of
                 {ok, Backfilled} ->
                     case fold_one_by_one(Conn, Gid, Members, ExtToUid, add, {0, 0}) of
                         {ok, Result} ->
@@ -795,9 +787,9 @@ mutate_checked(Conn, OrgId, AppId, Group, Members, add) ->
         {error, _} = Err ->
             Err
     end;
-mutate_checked(Conn, OrgId, AppId, Group, Members, remove) ->
+mutate_checked(Conn, OrgId, Scope, Group, Members, remove) ->
     Gid = maps:get(<<"id">>, Group),
-    case resolve_all_mapped(Conn, OrgId, AppId, Members) of
+    case resolve_all_mapped(Conn, OrgId, Scope, Members) of
         {ok, ExtToUid} ->
             RemoveUids = [maps:get(M, ExtToUid) || M <- Members],
             case owner_invariant(Conn, Group, RemoveUids) of

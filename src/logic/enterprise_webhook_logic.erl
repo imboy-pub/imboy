@@ -1393,94 +1393,6 @@ page_size_opts(Params, DefaultSize) ->
             {error, {page_size_out_of_range, ?MAX_PAGE_SIZE}}
     end.
 
-%% @doc 投递页组装：has_more 时先签下一页游标（密钥缺失 → 503，不伪装成
-%% 末页），再取健康度摘要。Limit+1 的额外行只用于 has_more 判定，不进 items。
--spec reply_deliveries_page(
-    any(), map(), undefined | binary(), [map()], pos_integer(), boolean()
-) ->
-    {ok, map()} | {error, {binary(), term()}}.
-reply_deliveries_page(Conn, Ctx, Status, Items, PageSize, HasMore) ->
-    Next =
-        case HasMore of
-            false -> null;
-            true -> sign_page_cursor(Ctx, Status, sort_tuple(Items))
-        end,
-    case Next of
-        {error, _} = Err ->
-            Err;
-        _ ->
-            case delivery_stats_tx(Conn, Ctx) of
-                {ok, Summary} ->
-                    {ok, #{
-                        <<"items">> => Items,
-                        <<"page_size">> => PageSize,
-                        <<"has_more">> => HasMore,
-                        <<"next_cursor">> => Next,
-                        <<"summary">> => Summary
-                    }};
-                {error, Reason} ->
-                    {error, {<<"internal_error">>, Reason}}
-            end
-    end.
-
-%% @doc 下一页 keyset sort_tuple（§10.2 页族 webhook_deliveries；只含排序键
-%% 不含 PII）：[末行 created_at, 末行 delivery_id]——delivery_id 兜底保证
-%% 重复 created_at 的稳定翻页（无重无漏）。
--spec sort_tuple([map()]) -> [binary(), ...].
-sort_tuple(Items) ->
-    Last = lists:last(Items),
-    [maps:get(<<"created_at">>, Last), maps:get(<<"delivery_id">>, Last)].
-
-%% ===================================================================
-%% CURSOR-V2（§10.1）：验签 + 绑定 → keyset pivot；签发下一页游标
-%% ===================================================================
-
-%% @doc 游标求值：verify → family/org/app/filter(status) 逐字段绑定 →
-%% sort_tuple 形状。无游标 → {ok, undefined}（首页）。
-%% malformed / tampered / foreign-family / foreign 绑定 / expired → invalid；
-%% 签名密钥缺失 → security_gate_closed（调用方 503）。
--spec resolve_cursor(undefined | binary(), map(), undefined | binary()) ->
-    {ok, undefined | {binary(), binary()}} | {error, term()}.
-resolve_cursor(undefined, _Ctx, _Status) ->
-    {ok, undefined};
-resolve_cursor(Cursor, Ctx, Status) when is_binary(Cursor) ->
-    case enterprise_cursor_v2:signing_key() of
-        {ok, Key} ->
-            case enterprise_cursor_v2:verify(Cursor, Key) of
-                {ok, Payload} ->
-                    binds_current(Payload, Ctx, Status);
-                {error, _InvalidOrExpired} ->
-                    %% 不回显原因（§10.1）；expired 与 invalid 同为 400。
-                    {error, invalid_cursor}
-            end;
-        {error, key_unavailable} ->
-            {error, {<<"security_gate_closed">>, cursor_signing_key_unavailable}}
-    end;
-resolve_cursor(_Cursor, _Ctx, _Status) ->
-    {error, invalid_cursor}.
-
-%% 绑定比对（§10.1 handler 义务）：family / organization_id / application_id /
-%% filter（status 整 map 相等——换 status 的旧游标不得翻新过滤行集）。
--spec binds_current(map(), map(), undefined | binary()) ->
-    {ok, {binary(), binary()}} | {error, term()}.
-binds_current(Payload, Ctx, Status) ->
-    Filter = status_filter_map(Status),
-    Binds =
-        maps:get(<<"family">>, Payload, undefined) =:= ?CURSOR_FAMILY andalso
-            maps:get(<<"organization_id">>, Payload, undefined) =:=
-                maps:get(organization_id, Ctx, undefined) andalso
-            maps:get(<<"application_id">>, Payload, undefined) =:=
-                maps:get(application_id, Ctx, undefined) andalso
-            maps:get(<<"filter">>, Payload, undefined) =:= Filter,
-    case Binds of
-        true ->
-            pivot_of(maps:get(<<"sort_tuple">>, Payload, undefined));
-        false ->
-            {error, invalid_cursor}
-    end.
-
-%% sort_tuple 形状冻结：[created_at, delivery_id] 双 binary（RFC3339 时间串 +
-%% delivery id）；形状不符（跨族形状/缺键/非 binary）一律拒。
 -spec pivot_of(term()) -> {ok, {binary(), binary()}} | {error, term()}.
 pivot_of([CreatedAt, DeliveryId]) when
     is_binary(CreatedAt),
@@ -1492,31 +1404,11 @@ pivot_of([CreatedAt, DeliveryId]) when
 pivot_of(_SortTuple) ->
     {error, invalid_cursor}.
 
-%% @doc 下一页游标签发（build_payload 规范形态）。密钥缺失 → 503
-%% security_gate_closed（has_more 页不得伪装成末页）；payload 不可规范化 →
-%% internal_error。
--spec sign_page_cursor(map(), undefined | binary(), [binary()]) ->
-    binary() | {error, {binary(), term()}}.
-sign_page_cursor(Ctx, Status, SortTuple) ->
-    case enterprise_cursor_v2:signing_key() of
-        {ok, Key} ->
-            Payload = enterprise_cursor_v2:build_payload(
-                ?CURSOR_FAMILY,
-                maps:get(organization_id, Ctx, undefined),
-                maps:get(application_id, Ctx, undefined),
-                status_filter_map(Status),
-                SortTuple,
-                os:system_time(second)
-            ),
-            case enterprise_cursor_v2:sign(Payload, Key) of
-                {ok, Cursor} when is_binary(Cursor) ->
-                    Cursor;
-                {error, Reason} ->
-                    {error, {<<"internal_error">>, Reason}}
-            end;
-        {error, key_unavailable} ->
-            {error, {<<"security_gate_closed">>, cursor_signing_key_unavailable}}
-    end.
+%% 投递页排序元组（keyset pivot 与下一页游标共用；与 system 变体同形）。
+-spec sort_tuple([map()]) -> [binary(), ...].
+sort_tuple(Items) ->
+    Last = lists:last(Items),
+    [maps:get(<<"created_at">>, Last), maps:get(<<"delivery_id">>, Last)].
 
 %% 游标 filter 的冻结表示：无 status 过滤 → #{}；有 → 整值绑定（换 status
 %% 的旧游标一律拒）。
@@ -1722,8 +1614,8 @@ audit_test_delivery(Conn, Ctx, DeliveryId, Generation) ->
 %% App principal 预取：仅 origin_ctx（App 归属的 origin 行 → emit Ctx）使用，
 %% 此处只补 ctx；宽松降级：查不到不注入、不报错。ibs_ Ctx 原样返回（system
 %% 侧 principal 语义缺省）。须在事务连接上调用。
-with_principal_tx(_Conn, #{source_kind := integration_system} = Ctx) ->
-    Ctx;
+%% ibs_-only 起点契约后本函数仅被 App-ctx 分支调用（system 分支直返，
+%% 不经 principal 预取）——单一子句。
 with_principal_tx(Conn, Ctx) ->
     AppId = maps:get(application_id, Ctx),
     OrgId = maps:get(organization_id, Ctx),
@@ -1756,8 +1648,7 @@ delivery_ctx_tx(Conn, #{source_kind := integration_system} = Ctx0) ->
         )
     of
         {ok, _} -> {ok, Ctx0};
-        {error, not_found} -> {error, <<"resource_not_found">>};
-        {error, _Reason} -> {error, <<"internal_error">>}
+        {error, not_found} -> {error, <<"resource_not_found">>}
     end.
 
 %%%===================================================================
@@ -1827,10 +1718,8 @@ configure_system_guarded(Conn, Ctx, Url, Events, Status, Rotate) ->
                                     finish_system_configure(
                                         Conn, Ctx, Row, Url, Events, Status, true, Secret
                                     );
-                                {error, {Code, _}} = Err when is_binary(Code) ->
-                                    Err;
-                                {error, Reason} ->
-                                    {error, {<<"internal_error">>, Reason}}
+                                {error, _} = Err ->
+                                    Err
                             end;
                         false ->
                             finish_system_configure(
@@ -2263,12 +2152,8 @@ admin_create_guarded(Conn, SystemId, OrgId, Url, Events, Status) ->
                             {error, {<<"system_not_found">>, system_not_found}};
                         {error, Reason} ->
                             {error, {<<"internal_error">>, Reason}}
-                    end;
-                {error, Reason} ->
-                    {error, {<<"internal_error">>, Reason}}
-            end;
-        {error, Reason} ->
-            {error, {<<"internal_error">>, Reason}}
+                    end
+            end
     end.
 
 %% GI-16 前置校验 1/2：system status=active + 绑定行 binding_state=confirmed
@@ -2324,8 +2209,6 @@ admin_rotate_webhook_tx(Conn, WebhookId) when is_integer(WebhookId) ->
     case enterprise_webhook_config_repo:find_by_id_tx(Conn, WebhookId) of
         {error, not_found} ->
             {error, {<<"resource_not_found">>, webhook_config_not_found}};
-        {error, Reason} ->
-            {error, {<<"internal_error">>, Reason}};
         {ok, Row} ->
             Secret = new_secret(),
             case enterprise_webhook_config_repo:encrypt_secret(Secret) of

@@ -90,18 +90,11 @@ subject(Ctx) ->
 
 subject_kind_bin(integration_system) -> <<"integration_system">>.
 
-subject_declaration_key(application, AppId) ->
-    #{<<"application_id">> => AppId};
 subject_declaration_key(integration_system, SysId) ->
     #{<<"integration_system_id">> => SysId}.
 
-%% attachment.info origin 元数据按源槽位（audit_source 同口径）：App 行逐字
-%% 保留 origin_application_id；系统行不产该键（不伪造 null App 归属）。
-origin_info(application, AppId) ->
-    #{
-        origin_kind => <<"enterprise_application">>,
-        origin_application_id => AppId
-    };
+%% attachment.info origin 元数据按源槽位（audit_source 同口径，R04 起唯一
+%% 槽位 = integration_system；App 行审计事实只存于历史行，代码不产该形态）。
 origin_info(integration_system, SysId) ->
     #{
         origin_kind => <<"enterprise_integration_system">>,
@@ -155,9 +148,7 @@ presign_register_v5_tx(Conn, Ctx, Input) ->
                     end;
                 false ->
                     {error, {<<"invalid_request">>, invalid_presign_input}}
-            end;
-        {error, _} = Err ->
-            Err
+            end
     end.
 
 %% 只读回查：无能力、跨主体不泄露存在性（02 §137）。
@@ -400,8 +391,7 @@ unix_of(Bin) when is_binary(Bin) ->
             _:_ -> 0
         end
     of
-        N when is_integer(N) -> N;
-        _ -> 0
+        N when is_integer(N) -> N
     end.
 
 %% 稳定登记结果（无能力）：handler COMMIT 后据此签发。
@@ -564,9 +554,7 @@ confirm_head_v5(Conn, Ctx, ObjectKey, Hash, Pending) ->
                                         Pending,
                                         Sha256,
                                         StatCtx
-                                    );
-                                {error, _} = Err ->
-                                    Err
+                                    )
                             end;
                         {error, not_found} ->
                             {error, {<<"invalid_request">>, object_not_found}};
@@ -745,9 +733,7 @@ confirm_head(Conn, Ctx, ObjectKey, Hash) ->
                     ),
                     confirm_policy(
                         Conn, Ctx, ObjectKey, Hash, RealSize, RealType, Policy, MaxBytes
-                    );
-                {error, _} = Err ->
-                    Err
+                    )
             end
     end.
 

@@ -15,8 +15,6 @@ recheck_read_scope(C, #{source_kind := integration_system} = Ctx, Query) ->
             C, Ctx, maps:get(<<"external_organization_id">>, Query)
         )
     ),
-    ok;
-recheck_read_scope(_, _, _) ->
     ok.
 
 write(Ctx, update, Key, Digest, Id, Body) ->
@@ -133,11 +131,9 @@ lock_target(C, Ctx, ExtOrg, External) ->
             fail(resource_conflict)
     end.
 
+%% ibs_-only：ctx source_kind 恒为 integration_system；系统源锁已持有
+%% non-key update 锁，无需再锁 org 行。
 lock_org_for_app(_, #{source_kind := integration_system}, _) ->
-    %% The system source lock already owns the non-key update lock.
-    ok;
-lock_org_for_app(C, _, Org) ->
-    _ = must(organization_repo:find_for_update_tx(C, Org)),
     ok.
 
 change(C, Ctx, Row, Key, Body) ->
@@ -319,11 +315,7 @@ audit(C, Ctx, User, From, To) ->
     end.
 
 source_kind_bin(#{source_kind := Kind}) when is_atom(Kind) ->
-    atom_to_binary(Kind, utf8);
-source_kind_bin(#{source_kind := Kind}) when is_binary(Kind) ->
-    Kind;
-source_kind_bin(_) ->
-    <<"unknown">>.
+    atom_to_binary(Kind, utf8).
 
 %% V3-24 G-3 挂点：成员停启用（active<->suspended）的 user.mapping.changed
 %% （resource_type=enterprise_member）不在 System Webhook 订阅面内——ibs_ 域
