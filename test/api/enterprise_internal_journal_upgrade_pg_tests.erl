@@ -67,10 +67,13 @@ run_scenario() ->
         NewPrefix = maps:get(prefix, NewKey),
         NewSecret = maps:get(secret_once, NewKey),
         NewKeyId = maps:get(key_id, NewKey),
+        %% 动态核实链头（PLAN §3.4）：从 395 起一步升到当前 head，末步再 up 一次
+        %% 验证 head 处 no-op 幂等、不误伤升级后新密钥。
+        Head = inttest_marker_db:migration_head(),
+        ok = erlang_migrate:up(Config, Head - 394),
+        ?assertEqual({ok, Head, false}, erlang_migrate:version(Config)),
         ok = erlang_migrate:up(Config, 1),
-        ?assertEqual({ok, 395, false}, erlang_migrate:version(Config)),
-        ok = erlang_migrate:up(Config, 1),
-        ?assertEqual({ok, 395, false}, erlang_migrate:version(Config)),
+        ?assertEqual({ok, Head, false}, erlang_migrate:version(Config)),
         ?assertEqual({error, invalid_credential}, authenticate(Conn, OldRequest, OldSigned)),
         ?assertEqual(<<"active">>, key_status(Conn, NewKeyId)),
         assert_grant(?TENANT, OldWireKey, GrantExpires, <<7, 0>>),
