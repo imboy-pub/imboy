@@ -134,6 +134,8 @@ route_feature(admin, adm_admin_handler, Action) when
     e2ee;
 route_feature(api, channel_discovery_handler, _Action) ->
     channel_discover;
+route_feature(api, channel_handler_order_confirm, _Action) ->
+    channel_order;
 route_feature(api, channel_handler_order, _Action) ->
     channel_order;
 route_feature(api, channel_handler_admin, Action) when

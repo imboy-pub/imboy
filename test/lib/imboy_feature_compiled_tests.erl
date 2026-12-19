@@ -58,6 +58,7 @@ route_feature_covers_split_handlers_test() ->
         {api, channel_handler_admin, create_invitation, channel_invitation},
         {api, channel_handler_admin, admins, channel},
         {api, channel_handler_order, pay_order, channel_order},
+        {api, channel_handler_order_confirm, confirm_order, channel_order},
         {api, channel_handler_comment, create_comment, channel},
         {api, channel_webhook_handler, incoming, channel},
         {api, group_vote_handler, create, group_vote},
