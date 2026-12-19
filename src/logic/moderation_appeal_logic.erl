@@ -52,7 +52,7 @@ do_submit(AppellantUid, ActionId, Reason0) ->
             {error, <<"申诉理由不能为空"/utf8>>};
         true ->
             case moderation_action_repo:find_by_id(ActionId) of
-                {ok, Action} ->
+                {ok, Action} when is_map(Action) ->
                     case eligible(AppellantUid, Action) of
                         ok ->
                             create_appeal(AppellantUid, Action, Reason);
@@ -193,7 +193,7 @@ review(_, _, _, _) ->
 do_review(ReviewerId, Appeal, Verdict, ReviewReason) ->
     ActionId = row_int(maps:get(<<"action_id">>, Appeal, 0)),
     case moderation_action_repo:find_by_id(ActionId) of
-        {ok, Action} ->
+        {ok, Action} when is_map(Action) ->
             ActorId = row_int(maps:get(<<"actor_id">>, Action, 0)),
             case ActorId =:= ReviewerId of
                 true ->
@@ -243,7 +243,7 @@ finish_review(ReviewerId, Appeal, Action, Verdict, ReviewReason) ->
 
 lookup_action(Row) ->
     case moderation_action_repo:find_by_id(row_int(maps:get(<<"action_id">>, Row, 0))) of
-        {ok, Action} -> Action;
+        {ok, Action} when is_map(Action) -> Action;
         _ -> #{}
     end.
 
