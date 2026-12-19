@@ -1139,3 +1139,71 @@ organization_direct_message_is_not_forwardable_test_() ->
             )
         end
     ).
+
+forward_http_uses_authenticated_device_test_() ->
+    ?WITH_MECKS(
+        [
+            {msg_c2c_ds, [
+                {'find_msg_by_id', 1, fun(_MsgId) ->
+                    {ok, #{
+                        <<"from_id">> => 123,
+                        <<"to_id">> => 456,
+                        <<"msg_type">> => <<"text">>,
+                        <<"payload">> => #{
+                            <<"text">> => <<"hello">>,
+                            <<"content">> => <<"hello">>,
+                            <<"sender_did">> => <<"old">>,
+                            <<"peer_id">> => 456
+                        }
+                    }}
+                end}
+            ]},
+            {msg_c2c_logic, [
+                {'c2c', 3, fun(_MsgId, _FromUid, Data) ->
+                    ?assertMatch(
+                        #{
+                            <<"to">> := 789,
+                            <<"sender_did">> := <<"new">>,
+                            journal_auth_context := #{current_uid := 123},
+                            server_forward := true
+                        },
+                        Data
+                    ),
+                    Payload = maps:get(<<"payload">>, Data),
+                    ?assertMatch(
+                        #{
+                            <<"forwarded">> := true,
+                            <<"text">> := <<"hello">>,
+                            <<"original_msg_id">> := <<"msg_123">>
+                        },
+                        Payload
+                    ),
+                    ?assertNot(maps:is_key(<<"sender_did">>, Payload)),
+                    ?assertNot(maps:is_key(<<"peer_id">>, Payload)),
+                    ?assertNot(maps:is_key(<<"content">>, Payload)),
+                    ok
+                end}
+            ]},
+            {friend_ds, [
+                {'check_relationship', 2, fun(_ToId, _FromUid) -> {true, false} end}
+            ]},
+            {elib_uuid, [{'gen_v7', 0, fun() -> <<"018f0000-0000-7000-8000-000987654321">> end}]},
+            {elib_dt, [
+                {'millisecond', 0, fun() -> 1700000000000 end}
+            ]},
+            {msg_forward_ds, [
+                {'save_forward_record', 8, fun(_, _, _, _, _, _, _, _) -> ok end}
+            ]}
+        ],
+        fun() ->
+            MsgIds = [<<"msg_123">>],
+            FromUid = 123,
+            ToId = 789,
+            ToType = <<"c2c">>,
+
+            Result = msg_forward_logic:forward_http(MsgIds, FromUid, ToId, ToType, #{
+                current_uid => FromUid, auth_did => <<"new">>
+            }),
+            ?assertMatch({ok, [_]}, Result)
+        end
+    ).

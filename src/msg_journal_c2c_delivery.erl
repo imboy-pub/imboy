@@ -692,6 +692,15 @@ enterprise_text(_, _) ->
 %% Flutter carries the recipient in peer_id and websocket_handler stamps
 %% sender_did/sender_dtype. A nested action, burn, quote or AI directive is
 %% outside this narrowly admitted payload even if its outer msg_type is text.
+ordinary_text(
+    #{<<"forwarded">> := true, <<"original_type">> := Type, <<"original_msg_id">> := Id} = Body,
+    To,
+    Did
+) when
+    (Type =:= <<"c2c">> orelse Type =:= <<"c2g">>), is_binary(Id), byte_size(Id) > 0
+->
+    Text = maps:without([<<"forwarded">>, <<"original_type">>, <<"original_msg_id">>], Body),
+    eligible_text(Text, To, Did, [<<"text">>, <<"content">>], []);
 ordinary_text(Body, To, Did) ->
     eligible_text(Body, To, Did, [<<"text">>, <<"content">>], []).
 

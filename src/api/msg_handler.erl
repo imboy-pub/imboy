@@ -874,7 +874,13 @@ forward(Req0, State) ->
                     Result =
                         case maps:find(<<"request_id">>, Body) of
                             error ->
-                                msg_forward_logic:forward(MsgIds, CurrentUid, ToId, ToType);
+                                msg_forward_logic:forward_http(
+                                    MsgIds,
+                                    CurrentUid,
+                                    ToId,
+                                    ToType,
+                                    maps:get(journal_http_auth, State, #{})
+                                );
                             {ok, Token} ->
                                 msg_forward_logic:forward(MsgIds, CurrentUid, ToId, ToType, Token)
                         end,
