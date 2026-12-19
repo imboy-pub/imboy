@@ -85,13 +85,17 @@ capture_create_parsed(Req0, Uid, Id, IdemKey, ExpectedRevision) ->
 respond_capture_create(Req0, Uid, Id, Validated, IdemKey, ExpectedRevision, Digest) ->
     case talk_record_ds:create_capture(Uid, Id, ExpectedRevision, Validated, IdemKey, Digest) of
         {ok, created, Payload} ->
-            talk_record_http:reply_created(Req0, Payload);
+            talk_record_http:reply_created(with_capture_etag(Req0, Payload), Payload);
         {ok, replay, Payload} ->
             Req1 = cowboy_req:set_resp_header(<<"idempotent-replayed">>, <<"true">>, Req0),
-            talk_record_http:reply_created(Req1, Payload);
+            talk_record_http:reply_created(with_capture_etag(Req1, Payload), Payload);
         {error, Reason} ->
             talk_record_http:respond_error(Req0, Reason)
     end.
+
+-spec with_capture_etag(cowboy_req:req(), map()) -> cowboy_req:req().
+with_capture_etag(Req, #{<<"etag">> := ETag}) ->
+    cowboy_req:set_resp_header(<<"etag">>, talk_record_http:quote_etag(ETag), Req).
 
 %% POST /api/v1/talk-records/:id/captures/:cid/events（§4）
 -spec capture_event(cowboy_req:req(), map()) -> cowboy_req:req().
@@ -102,9 +106,12 @@ capture_event(Req0, State) ->
             Body = elib_param:post(Req0),
             case talk_record_logic:parse_event(Body) of
                 {ok, Validated} ->
-                    talk_record_http:respond_ok(
-                        Req0, talk_record_ds:append_event(Uid, Id, Cid, Validated)
-                    );
+                    case talk_record_ds:append_event(Uid, Id, Cid, Validated) of
+                        {ok, Payload} = Result ->
+                            talk_record_http:respond_ok(with_capture_etag(Req0, Payload), Result);
+                        {error, Reason} ->
+                            talk_record_http:respond_error(Req0, Reason)
+                    end;
                 {error, Reason} ->
                     talk_record_http:respond_error(Req0, Reason)
             end;
