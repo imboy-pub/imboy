@@ -14,7 +14,7 @@ B、C 只以既有合同为准。没有前端的工具可凭依赖证据将对�
 
 - 每次执行使用案例内指定的绝对路径、档位分支与各仓最新 main。只给写入或隔离测试所需的仓创建工作树，完成后保留。不要为阅读案例预建 399 棵树。
 - Skills 保留源案例的专项能力并按档位补充实施、复审和测试能力。以本机 ECC 2.2.3 的 skills 目录核对名称，运行时重新确认可用性和授权。历史别名 flutter-dart-patterns 对应 dart-flutter-patterns。
-- 只在 Backend 本目录维护统一版本。历史长文保留作来源，执行以独立文件为准。已合并的 [#267](https://github.com/imboy-pub/imboy/pull/267) 是历史版本。后续会话在 [固定分支的 PR 列表](https://github.com/imboy-pub/imboy/pulls?q=is%3Apr+head%3Adocs%2Fecc-case-library-complete) 核对唯一后续 PR 和最新 HEAD，继续使用 `docs/ecc-case-library-complete`。每次写入前复核分支、路径、WIP 和文件归属，不并写、不强推、不另开 PR、不自动合并。
+- 只在 Backend 本目录维护统一版本。历史长文保留作来源，执行以独立文件为准。已合并的 [#267](https://github.com/imboy-pub/imboy/pull/267) 是历史版本。后续会话只使用 [PR #304](https://github.com/imboy-pub/imboy/pull/304)，先核对其状态和最新 HEAD，继续使用 `docs/ecc-case-library-complete`。每次写入前复核分支、路径、WIP 和文件归属，不并写、不强推、不另开 PR、不自动合并。
 - 复核每个代码块的业务场景、状态与权限、真实消费者、专项反例、命令与独立验收条件。案例结构检查不代表任何产品功能已测试通过。
 
 ## 校准基线
