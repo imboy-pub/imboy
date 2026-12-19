@@ -79,8 +79,13 @@ def assess(catalog, results, requests, scope_ops, round_no):
         response = row.get("resp_text")
         if (row["round"] == round_no and 200 <= row["status"] < 300
                 and results.get(row["case_id"], {}).get("outcome") == "PASS"
-                and isinstance(response, dict) and response.get("code") == 0):
-            issued.update(grant_urls(response.get("payload")))
+                and isinstance(response, dict)):
+            if response.get("code") == 0:
+                issued.update(grant_urls(response.get("payload")))
+            elif ("code" not in response and row["method"] == "POST"
+                  and urlsplit(row["req_url"]).path == "/api/internal/v1/files/presign"
+                  and response.get("session_state") == "registered"):
+                issued.update(grant_urls({"put_url": response.get("put_url")}))
         grouped[row["case_id"]].append(row)
     counts = defaultdict(Counter)
     positive, attempted, executed = set(), set(), set()

@@ -18,6 +18,12 @@ class CoverageTest(unittest.TestCase):
             self.assertFalse(covered)
             return results["put"]["outcome"]
         self.assertEqual(outcome([grant, put]), "PASS")
+        raw = dict(grant, req_url="/api/internal/v1/files/presign",
+                   resp_text={"session_state": "registered", "put_url": url})
+        self.assertEqual(outcome([raw, put]), "PASS")
+        for bad in (dict(raw, status=403), dict(raw, method="GET"), dict(raw, req_url="/other"),
+                    dict(raw, resp_text={"session_state": "expired", "put_url": url})):
+            self.assertEqual(outcome([bad, put]), "INVALID_EVIDENCE")
         for rows in ([put, grant], [grant, dict(put, req_body=None)],
                      [grant, dict(put, req_url="/s3/upload")], [grant, dict(put, req_url=url+"x")]):
             self.assertEqual(outcome(rows), "INVALID_EVIDENCE")
