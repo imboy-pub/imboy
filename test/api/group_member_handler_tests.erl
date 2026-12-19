@@ -372,6 +372,10 @@ invite_scope_failure_stops_join_test() ->
     pure_mock_fixture:run(fun() -> invite_scope_failure_stops_join() end).
 
 invite_scope_failure_stops_join() ->
+    %% This peer inherits the production code path in a warm build.
+    Source = "src/api/group_member_handler.erl",
+    {ok, group_member_handler, Beam} = compile:file(Source, [binary, {d, 'TEST'}, {i, "include"}]),
+    {module, group_member_handler} = code:load_binary(group_member_handler, Source, Beam),
     pure_mock_fixture:with_mocks(
         [
             {group_member_logic, [
