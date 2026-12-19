@@ -51,6 +51,7 @@ class AuthManager:
         self.base_url = base_url.rstrip("/")
         self.creds = creds
         self.tokens: dict[str, dict] = {}  # actor -> {token, uid, did, refreshtoken}
+        self.web_tokens: dict[str, dict] = {}
         self.adm_cookies: dict[str, str] = {}
 
     # ---------- human JWT ----------
@@ -87,6 +88,26 @@ class AuthManager:
                 "account": account}
         self.tokens[actor] = info
         return info
+
+    def apply_web(self, actor: str, headers: dict) -> None:
+        """Use the Web login contract and a separate device for the same fixture."""
+        info = self.tokens.get(actor)
+        if not info:
+            raise RuntimeError(f"missing Web actor {actor}")
+        device = {"did": f"fhaa-web-{actor}", "cos": "web", "dname": "FHAA Web",
+                  "Origin": "http://localhost:8082"}
+        if actor not in self.web_tokens:
+            reply = self._post_form("/api/v1/web/passport/login", {
+                "type": "email", "account": info["account"], "pwd": info["password"],
+                "rsa_encrypt": "0", "cos": "web",
+            }, extra_headers=device)
+            data = reply.get("payload") or {}
+            if (reply.get("code") != 0 or not data.get("token") or not info.get("uid")
+                    or str(data.get("uid")) != str(info["uid"])):
+                raise RuntimeError(f"Web fixture login failed for {actor}: {reply.get('code')}")
+            self.web_tokens[actor] = data
+        headers.update(device)
+        headers["Authorization"] = "Bearer " + self.web_tokens[actor]["token"]
 
     def apply_human(self, actor: str, headers: dict) -> None:
         info = self.tokens.get(actor)
@@ -172,7 +193,10 @@ class AuthManager:
         body_bytes = json.dumps(body, ensure_ascii=False).encode() if body is not None else None
         if domain == "human":
             actor = ref.split(":", 1)[1] if ":" in ref else "u1"
-            self.apply_human(actor, headers)
+            if path.startswith("/api/v1/web/"):
+                self.apply_web(actor, headers)
+            else:
+                self.apply_human(actor, headers)
         elif domain == "internal":
             is_mutation = method.upper() not in ("GET", "HEAD")
             idem = None
