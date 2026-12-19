@@ -14,7 +14,7 @@ from typing import Any
 # 命中这些 key（不区分大小写）的值整体替换。
 SENSITIVE_SUBSTRINGS = (
     "password", "passwd", "secret", "token", "signature", "credential",
-    "authorization", "cookie", "apikey", "api_key",
+    "authorization", "cookie", "apikey", "api_key", "pwd", "mobile", "phone", "ticket",
 )
 # 验证码类 key（不命中业务 code 字段）
 VERIFY_CODE_KEYS = {"code_sent", "verify_code", "verification_code", "vcode",
@@ -26,7 +26,7 @@ HEADER_ALWAYS_REDACT = {
 }
 
 PERSON_PATTERNS = [
-    ("phone", re.compile(r"(?<!\d)1[3-9]\d{9}(?!\d)")),
+    ("phone", re.compile(r"(?<!\d)1[0-9]\d{9}(?!\d)")),
     ("email", re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")),
     ("idcard", re.compile(r"(?<!\d)\d{17}[\dXx](?!\d)")),
 ]
@@ -58,7 +58,7 @@ def _is_credentialish(value: str) -> bool:
         return False
     if re.fullmatch(r"[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+", value):
         return True  # JWT 形态
-    if re.fullmatch(r"ibs_[A-Za-z0-9_-]{12,}", value):
+    if re.fullmatch(r"ibs_[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?", value):
         return True
     if re.fullmatch(r"[A-Za-z0-9+/_=-]{48,}", value):
         return True
@@ -72,13 +72,15 @@ def sanitize_value(key: str, value: Any, alias_by_value: dict[str, str]) -> Any:
         out = value
         if _is_sensitive_key(key) or _is_credentialish(out):
             return _alias(out, alias_by_value, "secret")
+        if out.startswith(("https://", "http://")):
+            return sanitize_url(out, alias_by_value)
         for kind, pat in PERSON_PATTERNS:
             out = pat.sub(lambda m, kd=kind: _alias(m.group(0), alias_by_value, kd), out)
         return out
     if isinstance(value, (int, float, bool)):
         if isinstance(value, int) and key in ID_KEY_PATTERNS and value > 100000:
             return _alias(str(value), alias_by_value, "id")
-        if isinstance(value, int) and 13000000000 <= value <= 19999999999:
+        if isinstance(value, int) and 10000000000 <= value <= 19999999999:
             return _alias(str(value), alias_by_value, "phone")
         return value
     if isinstance(value, dict):
@@ -93,6 +95,16 @@ def sanitize_tree(obj: Any, alias_by_value: dict[str, str] | None = None) -> Any
     return sanitize_value("", obj, abv)
 
 
+def sanitize_request(obj: Any, aliases: dict[str, str]) -> Any:
+    if isinstance(obj, dict):
+        return {k: (_alias(str(v), aliases, "code") if k == "code" else
+                    sanitize_request(v, aliases) if isinstance(v, (list, dict)) else
+                    sanitize_value(k, v, aliases)) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [sanitize_request(v, aliases) for v in obj]
+    return sanitize_tree(obj, aliases)
+
+
 def sanitize_url(url: str, alias_by_value: dict[str, str]) -> str:
     out = url
     for kind, pat in PERSON_PATTERNS:
@@ -100,7 +112,7 @@ def sanitize_url(url: str, alias_by_value: dict[str, str]) -> str:
 
     def _redact_query(m: re.Match) -> str:
         k, v = m.group(2), m.group(3)
-        if _is_sensitive_key(k) or _is_credentialish(v) or len(v) > 32:
+        if k.lower() in ("code", "account") or _is_sensitive_key(k) or _is_credentialish(v) or len(v) > 32:
             return f"{m.group(1)}{k}={_alias(v, alias_by_value, 'q')}"
         return m.group(0)
     out = re.sub(r"([?&])([A-Za-z0-9_.%-]+)=([^&\s]+)", _redact_query, out)
@@ -128,7 +140,7 @@ def sanitize_text(text: str, alias_by_value: dict[str, str]) -> str:
         out = pat.sub(lambda m: _alias(m.group(0), alias_by_value, kind), out)
     out = re.sub(r"[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+",
                  lambda m: _alias(m.group(0), alias_by_value, "jwt"), out)
-    out = re.sub(r"ibs_[A-Za-z0-9_-]{12,}",
+    out = re.sub(r"ibs_[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?",
                  lambda m: _alias(m.group(0), alias_by_value, "cred"), out)
     return out
 

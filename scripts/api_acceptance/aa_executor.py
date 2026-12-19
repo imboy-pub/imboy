@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).parent))
-from aa_sanitize import sanitize_headers, sanitize_text, sanitize_tree, sanitize_url  # noqa: E402
+from aa_sanitize import sanitize_headers, sanitize_request, sanitize_text, sanitize_tree, sanitize_url  # noqa: E402
 from aa_xlsx import build_xlsx  # noqa: E402
 
 CATALOG_COLUMNS = ["case_id", "task_id", "method", "path", "scenario", "fixture_ref",
@@ -217,7 +217,8 @@ class Executor:
         for k in ("req_body", "resp_text"):
             if k in rec and isinstance(rec[k], str) and rec[k]:
                 try:
-                    rec[k] = sanitize_tree(json.loads(rec[k]), self.alias_abv)
+                    redact = sanitize_request if k == "req_body" else sanitize_tree
+                    rec[k] = redact(json.loads(rec[k]), self.alias_abv)
                     rec[k + "_is_json"] = True
                 except Exception:
                     rec[k] = sanitize_text(rec[k], self.alias_abv)
