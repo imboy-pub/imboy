@@ -107,6 +107,13 @@ class StrictAssertions(unittest.TestCase):
                          "v=a%2Bb%2Fc%3D%26%20%23%E4%B8%AD%E6%96%87&fixed=%2B")
         self.assertEqual(ctx.render("{{value}}"), "a+b/c=& #中文")
 
+    def test_idle_mcp_stream_requires_complete_heartbeat(self):
+        from aa_executor import first_sse_data
+        self.assertEqual(first_sse_data(io.BytesIO(b": heartbeat\n\n"), mcp=True), b": heartbeat")
+        for incomplete in (b": heartbeat\n", b": unrelated\n\n"):
+            with self.assertRaises(ValueError):
+                first_sse_data(io.BytesIO(incomplete), mcp=True)
+
     def test_sse_requires_complete_data_frame(self):
         from aa_executor import first_sse_data
         stream = io.BytesIO(b": heartbeat\n\nevent: update\r\ndata: a\r\ndata: b\r\n\r\ndata: c\n\n")

@@ -26,8 +26,8 @@ class FixturePrivacy(unittest.TestCase):
             self.assertIn("/webhook/channel/", value)
             self.assertIn("?mode=test", value)
 
-    def test_customer_service_headers(self):
-        for key in ("X-CS-Shop-Key", "X-CS-Visit-Token"):
+    def test_private_headers(self):
+        for key in ("X-CS-Shop-Key", "X-CS-Visit-Token", "Mcp-Session-Id"):
             self.assertNotIn("private-key", str(sanitize_headers({key: "private-key"}, {})))
 
     def test_login_proofs_are_private(self):

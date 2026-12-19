@@ -204,8 +204,8 @@ def route_shape(key: str) -> str:
     return re.sub(r"(?<=/)<[A-Za-z0-9_]+>(?=/|$)", "<p>", key)
 
 
-def first_sse_data(stream) -> bytes:
-    """Read one complete SSE data event, excluding keep-alive comments."""
+def first_sse_data(stream, *, mcp=False) -> bytes:
+    """Read one complete SSE data event, or the initial MCP heartbeat on an idle stream."""
     remaining = 65536
     data = []
     while remaining:
@@ -215,6 +215,10 @@ def first_sse_data(stream) -> bytes:
         remaining -= len(line)
         if line in (b"\n", b"\r\n") and data:
             return b"\n".join(data)
+        if mcp and not data and line in (b": heartbeat\n", b": heartbeat\r\n"):
+            if stream.readline(remaining) not in (b"\n", b"\r\n"):
+                raise ValueError("incomplete MCP heartbeat")
+            return b": heartbeat"
         if line.startswith(b"data:"):
             data.append(line[5:].removeprefix(b" ").rstrip(b"\r\n"))
     raise ValueError("missing complete SSE event within 64 KiB")
@@ -439,9 +443,11 @@ class Executor:
             json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None)
         try:
             opener = urllib.request.build_opener(_NoRedirect)
-            with opener.open(req, data=data, timeout=30) as resp:
+            # MCP first emits an idle heartbeat after 30 seconds.
+            mcp = method == "GET" and urllib.parse.urlsplit(url).path == "/api/v1/mcp"
+            with opener.open(req, data=data, timeout=40 if mcp else 30) as resp:
                 sse = resp.headers.get_content_type() == "text/event-stream"
-                payload = first_sse_data(resp) if sse else resp.read()
+                payload = first_sse_data(resp, mcp=mcp) if sse else resp.read()
                 return resp.status, dict(resp.headers), payload.decode("utf-8", "replace"), None, payload
         except urllib.error.HTTPError as exc:
             with exc:
