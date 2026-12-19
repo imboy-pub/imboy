@@ -222,8 +222,8 @@ install_governance(Conn, AttId, hold_message) ->
     q(
         Conn,
         "INSERT INTO enterprise_attachment_retention(attachment_id,organization_id,"
-        " application_id,retention_until,hold_state,hold_set_at,hold_reason)"
-        " VALUES ($1,9101,9103,now()+interval '30 days','held',now(),'w401h message hold')"
+        " source_kind,integration_system_id,retention_until,hold_state,hold_set_at,hold_reason)"
+        " VALUES ($1,9101,'integration_system',9103,now()+interval '30 days','held',now(),'w401h message hold')"
         " ON CONFLICT (attachment_id) DO UPDATE SET hold_state='held',"
         " hold_set_at=now(), hold_reason='w401h message hold'",
         [AttId]
@@ -240,8 +240,8 @@ install_governance(Conn, AttId, hold_attachment) ->
     q(
         Conn,
         "INSERT INTO enterprise_attachment_retention(attachment_id,organization_id,"
-        " application_id,retention_until,hold_state,hold_set_at,hold_reason)"
-        " VALUES ($1,9101,9103,now()+interval '30 days','held',now(),'w401h attachment hold')"
+        " source_kind,integration_system_id,retention_until,hold_state,hold_set_at,hold_reason)"
+        " VALUES ($1,9101,'integration_system',9103,now()+interval '30 days','held',now(),'w401h attachment hold')"
         " ON CONFLICT (attachment_id) DO UPDATE SET hold_state='held',"
         " hold_set_at=now(), hold_reason='w401h attachment hold'",
         [AttId]
@@ -258,8 +258,8 @@ install_governance(Conn, AttId, future_retention) ->
     q(
         Conn,
         "INSERT INTO enterprise_attachment_retention(attachment_id,organization_id,"
-        " application_id,retention_until,hold_state,hold_set_at,hold_reason)"
-        " VALUES ($1,9101,9103,now() + interval '50 years','none',NULL,NULL)"
+        " source_kind,integration_system_id,retention_until,hold_state,hold_set_at,hold_reason)"
+        " VALUES ($1,9101,'integration_system',9103,now() + interval '50 years','none',NULL,NULL)"
         " ON CONFLICT (attachment_id) DO UPDATE SET retention_until=now()+ interval '50 years'",
         [AttId]
     ),
