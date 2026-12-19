@@ -165,7 +165,7 @@ test_delete_c2g_conversation() ->
     % 1. 发送一些群聊消息
     lists:foreach(
         fun(N) ->
-            _ = send_c2g_message(User1, Group1, <<N/integer, "群聊消息"/utf8>>)
+            _ = send_c2g_message(User1, Group1, <<(integer_to_binary(N))/binary, "群聊消息"/utf8>>)
         end,
         lists:seq(1, 3)
     ),
