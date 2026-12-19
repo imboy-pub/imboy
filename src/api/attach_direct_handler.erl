@@ -324,6 +324,7 @@ reply_ok(Req0, Info) ->
 
 to_js(M) when is_map(M) ->
     maps:map(fun(_K, V) -> to_js(V) end, M);
+to_js(A) when is_boolean(A); A =:= null -> A;
 to_js(A) when is_atom(A) -> atom_to_binary(A, utf8);
 %% jsone 不编码 tuple：required_headers 等 KV 对转二元列表（I04 线格式）
 to_js(L) when is_list(L) -> [to_js(E) || E <- L];
