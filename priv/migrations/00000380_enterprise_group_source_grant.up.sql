@@ -40,7 +40,7 @@ CREATE TABLE IF NOT EXISTS public.enterprise_group_source_grant (
 
 COMMENT ON TABLE public.enterprise_group_source_grant IS
     '企业群来源授权（T04 群来源归属）：(source_kind, source_id) 对某群的 creator/manage/send 三态授权；行禁止物理删除，撤权走 status=revoked（判定现查 active，撤权即时生效）';
-COMMENT ON COLUMN public.enterprise_group_source_grant.source_kind IS '来源类型: application（ib_int_ App）| integration_system（ibs_ 系统来源）';
+COMMENT ON COLUMN public.enterprise_group_source_grant.source_kind IS '来源类型: application（历史 App 凭证域，已退役）| integration_system（ibs_ 系统来源）';
 COMMENT ON COLUMN public.enterprise_group_source_grant.source_id IS '来源 ID：source_kind=application 时为 application.id，integration_system 时为 enterprise_integration_system.id';
 COMMENT ON COLUMN public.enterprise_group_source_grant.grant_kind IS '授权类型: creator（建群归因，每群每来源至多一行）| manage（显式管理授权，含读）| send（发信授权）';
 COMMENT ON COLUMN public.enterprise_group_source_grant.status IS '生命周期: active 有效 | revoked 已撤销（revoked_at 钉死撤销时间；重新授权可置回 active）';

@@ -19,7 +19,7 @@
 --   * 版本号：本迁移为链上 00000393，紧随 00000392；空库与 392 旧库升级重放
 --     均走到同一 head。
 --
--- 安全语义：R04 起 internal 面认证链在域门即拒绝 ib_int_；本迁移把「历史
+-- 安全语义：R04 起 internal 面认证链即只接受现役系统凭证域；本迁移把「历史
 -- 仍标记 active 的应用凭证数据」落库为 revoked，使代码回滚到旧认证链时旧
 -- 凭据也不可用（旧链按 status=active 判定）。down 不恢复 active。
 
@@ -31,4 +31,4 @@ SET status = 'revoked',
 WHERE status = 'active';
 
 COMMENT ON TABLE public.enterprise_application_credential IS
-    'Application 凭证历史表（形态 ib_int_<credential_id>.<secret>；DB 只存 SHA-256 digest 与非敏感 prefix，明文不落库）。R10（迁移 393）起全部历史行退役为 revoked，仅保留历史归属与审计证据；不再签发/轮换/启用。';
+    'Application 凭证历史表（形态 <credential_id>.<secret>；DB 只存 SHA-256 digest 与非敏感 prefix，明文不落库）。R10（迁移 393）起全部历史行退役为 revoked，仅保留历史归属与审计证据；不再签发/轮换/启用。';
