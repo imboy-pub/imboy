@@ -226,11 +226,13 @@ a04_be06_backfill(State) ->
         }),
     Gid = maps:get(<<"group_id">>, Created),
     ?assertEqual(null, maps:get(<<"origin_application_id">>, Created)),
-    %% INT-05：ibs_ 添加成员（T04 来源管理权：SYS_B 对 SYS_A 所建群无 manage 授权 →
-    %% 与不存在同响应 resource_not_found/group_not_found，不泄露存在性）
+    %% INT-05：ibs_ 添加成员（R06 契约 §5：显式授权依赖删除——org 绑定 + 目标
+    %% 一致性即管理边界，SYS_B 同 org 绑定可到达该群；成员解析按来源作用域
+    %% 源内自治：EXT_SYS1 仅在 SYS_A 作用域有映射，SYS_B 解析缺失即整批拒绝
+    %% identity_not_mapped，不落任何 membership 行）
     {ok, _} =
         enterprise_group_logic:add_members_tx(C, SysCtx, Gid, [?EXT_A1]),
-    {error, {<<"resource_not_found">>, group_not_found}} =
+    {error, {<<"identity_not_mapped">>, [?EXT_SYS1]}} =
         enterprise_group_logic:add_members_tx(C, sys_ctx(?SYS_B), Gid, [?EXT_SYS1]),
     %% INT-20：ibs_ roles
     %% 非 owner 成员（owner 角色不可变更不变式）
