@@ -99,9 +99,9 @@ credential_stem_keys_test() ->
     ?assertEqual(<<"ok">>, maps:get(<<"design">>, Out)),
     ?assertEqual(1, maps:get(<<"assignment">>, Out)).
 
-%% text 层凭据形状兜底：<prefix>_<digits>.<secret>（含退役凭据历史形态）
+%% text 层凭据形状兜底：<prefix>_<digits>.<secret>（历史/现役形态同形状）
 credential_shape_text_test() ->
-    In = <<"request used credential ib_int_9876543.topsecretvalue and ibs_123456.ab0123456789cd">>,
+    In = <<"request used credential legacy_9876543.topsecretvalue and ibs_123456.ab0123456789cd">>,
     Out = log_redact:text(In),
     ?assertEqual(nomatch, binary:match(Out, <<"topsecretvalue">>)),
     ?assertEqual(nomatch, binary:match(Out, <<"ab0123456789cd">>)),
