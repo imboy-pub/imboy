@@ -12,7 +12,7 @@ import hashlib
 import json
 import sys
 import re
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -82,6 +82,41 @@ def verified_upgrade(row):
             and res.get("sec-websocket-protocol") == "imboy.v2")
 
 
+def oidc_redirects(requests, results):
+    """Credit each OIDC redirect only after the matching local login succeeds."""
+    issued, callbacks, verified = {}, {}, set()
+    for row in requests:
+        cid = row["case_id"]
+        if results.get(cid, {}).get("outcome") != "PASS":
+            continue
+        req = urlsplit(row["req_url"])
+        if not req.path.startswith("/api/v1/auth/oidc/"):
+            continue
+        path = req.path.rsplit("/", 1)[1]
+        if row["method"] == "GET" and row["status"] == 302:
+            dest = urlsplit(row.get("resp_headers", {}).get("location", ""))
+            args = parse_qs(dest.query)
+            if (path == "authorize" and dest.hostname in ("localhost", "127.0.0.1", "::1")
+                    and args.get("code_challenge_method") == ["S256"]
+                    and all(len(args.get(k, [])) == 1 for k in ("state", "nonce", "code_challenge"))):
+                issued[args["state"][0]] = cid
+            elif (path == "callback" and (dest.scheme, dest.netloc, dest.path) == ("imboy", "oidc", "/callback")
+                  and len(args.get("otc", [])) == 1):
+                query = parse_qs(req.query)
+                if len(query.get("state", [])) == len(query.get("code", [])) == 1:
+                    parent = issued.pop(query["state"][0], None)
+                    if parent:
+                        callbacks[args["otc"][0]] = (parent, cid)
+        elif path == "exchange" and row["method"] == "POST" and row["status"] == 200:
+            response, body = row.get("resp_text"), row.get("req_body")
+            if (isinstance(body, dict) and isinstance(body.get("otc"), str)
+                    and isinstance(response, dict) and response.get("code") == 0
+                    and isinstance(response.get("payload"), dict) and response["payload"].get("uid")
+                    and response["payload"].get("token")):
+                verified.update(callbacks.pop(body["otc"], ()))
+    return verified
+
+
 def assess(catalog, results, requests, scope_ops, round_no):
     """Only credit actual requests; negative assertions cannot replace a positive."""
     unknown = (set(results) | {r["case_id"] for r in requests}) - set(catalog)
@@ -94,7 +129,7 @@ def assess(catalog, results, requests, scope_ops, round_no):
                 for r in [*requests, *results.values()]}
     grouped = defaultdict(list)
     issued, transfers = set(), set()
-    redirects, downloaded = {}, set()
+    redirects, downloaded = {}, oidc_redirects(requests, results)
     for row in requests:
         cid = row["case_id"]
         case = catalog[cid]

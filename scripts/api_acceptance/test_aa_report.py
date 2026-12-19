@@ -1,9 +1,24 @@
 import unittest
 
-from aa_report import assess
+from aa_report import assess, oidc_redirects
 
 
 class CoverageTest(unittest.TestCase):
+    def test_oidc_redirects_require_correlated_exchange(self):
+        root = "/api/v1/auth/oidc/"
+        dest = "http://127.0.0.1/auth?state=s&nonce=n&code_challenge=c&code_challenge_method=S256"
+        start = dict(case_id="a", method="GET", status=302, req_url=root+"authorize",
+                     resp_headers={"location": dest})
+        cb = dict(start, case_id="b", req_url=root+"callback?code=c&state=s",
+                  resp_headers={"location": "imboy://oidc/callback?otc=t"})
+        end = dict(case_id="c", method="POST", status=200, req_url=root+"exchange",
+                   req_body={"otc":"t"}, resp_text={"code":0,"payload":{"uid":1,"token":"test"}})
+        results = {k: {"outcome":"PASS"} for k in "abc"}
+        self.assertEqual(oidc_redirects([start, cb, end], results), {"a","b"})
+        for rows in ([start, cb], [cb, start, end], [start, cb, dict(end, req_body={"otc":"other"})],
+                     [start, dict(cb, req_url=root+"callback?code=c&state=z"), end]):
+            self.assertFalse(oidc_redirects(rows, results))
+
     def test_group_download_requires_matching_followup(self):
         path = "/api/v1/group/file/download"
         url = "http://127.0.0.1:25903/file?X-Amz-Signature=masked"
