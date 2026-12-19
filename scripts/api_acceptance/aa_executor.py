@@ -90,6 +90,8 @@ class Context:
             unresolved.append(var)
             return m.group(0)
         out = re.sub(r"\{\{([^}]+)\}\}", sub, template)
+        if query:
+            out = urllib.parse.quote(out, safe="%&=+/:?@!$()*,-.;~")
         if unresolved:
             out = out + f"\x00__unresolved__={','.join(sorted(set(unresolved)))}"
         return out

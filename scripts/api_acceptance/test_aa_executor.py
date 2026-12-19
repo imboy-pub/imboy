@@ -68,7 +68,9 @@ class StrictAssertions(unittest.TestCase):
                        "POST", "/api/v1/talk-records", headers, {})
             self.assertEqual(headers, {"idempotency-key": key} if key else {})
 
-    def test_query_encodes_only_dynamic_values(self):
+    def test_query_preserves_escapes_and_encodes_literals_and_variables(self):
+        self.assertEqual(Context().render("q=研发 组%2B&page=1", query=True),
+                         "q=%E7%A0%94%E5%8F%91%20%E7%BB%84%2B&page=1")
         ctx = Context({"value": "a+b/c=& #中文"})
         self.assertEqual(ctx.render("v={{value}}&fixed=%2B", query=True),
                          "v=a%2Bb%2Fc%3D%26%20%23%E4%B8%AD%E6%96%87&fixed=%2B")
