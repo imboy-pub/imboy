@@ -43,3 +43,11 @@ class StrictAssertions(unittest.TestCase):
         self.assertEqual(route_shape("GET /item/<source>"), route_shape("GET /item/<id>"))
         self.assertNotEqual(route_shape("POST /item/<id>"), route_shape("GET /item/<id>"))
         self.assertNotEqual(route_shape("GET /item/list"), route_shape("GET /item/<id>"))
+
+    def test_catalog_list_bounds(self):
+        for spec, items, ok in [
+            ("items __len>=7__", [1] * 7, True), ("items __len>=7__", [1] * 6, False),
+            ("items=__len>=1__", [], False), ("items=__len=0__", [], True),
+            ("items=__len=0__", None, False),
+        ]:
+            self.assertEqual(check_assertion("json:" + spec, 200, {"items": items}, {}, "")[0], ok)

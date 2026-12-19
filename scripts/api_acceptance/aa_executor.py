@@ -130,9 +130,16 @@ def check_assertion(spec: str, status: int, body: Any,
         return (str(status) in wants, f"status want∈{wants} got={status}")
     if spec.startswith("json:"):
         predicate = spec[len("json:"):]
-        for suffix in ("__exists__", "__len>=1__"):
-            if predicate.endswith(suffix) and not predicate.endswith("=" + suffix):
-                predicate = predicate[:-len(suffix)] + "=" + suffix
+        length = re.fullmatch(r"([^=]+?)\s*=?__len(>=|=)([0-9]+)__", predicate)
+        if length:
+            path, op, value = length.groups()
+            items = jsonpath(path.strip(), body)
+            size = len(items) if isinstance(items, list) else None
+            expected = int(value)
+            ok = size is not None and (size >= expected if op == ">=" else size == expected)
+            return ok, f"json:{path} len={size} expected{op}{expected}"
+        if predicate.endswith("__exists__") and "=" not in predicate:
+            predicate = predicate[:-10] + "=__exists__"
         expr, _, want = predicate.partition("=")
         expr = expr.strip()
         got = jsonpath(expr, body)
@@ -154,9 +161,6 @@ def check_assertion(spec: str, status: int, body: Any,
                 elif isinstance(parent, list):
                     present = all(isinstance(e, dict) and leaf in e for e in parent) if parent else False
             return (present, f"json:{expr} exists={present}")
-        if want == "__len>=1__":
-            ok = isinstance(got, list) and len(got) >= 1
-            return (ok, f"json:{expr} len={len(got) if isinstance(got, list) else 'NA'}")
         return (got_s == want, f"json:{expr} want={want} got={got_s[:80]}")
     if spec.startswith("header:"):
         expr, _, want = spec[len("header:"):].partition("=")
