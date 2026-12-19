@@ -72,8 +72,9 @@ a1_a2_late_commit_not_skipped() ->
         %% advisory 锁保证同工作区事件按提交顺序获得 stream_pos：C1 未提交
         %% 时，C2 的插入必须等待，不允许 E2 越过 E1 先提交（A-1 的单调
         %% 水位前提由触发器直接保证）。
-        {ok, _, [{P1}]} = epgsql:squery(C1, <<"SELECT pg_backend_pid()">>),
-        {ok, _, [{P2}]} = epgsql:squery(C2, <<"SELECT pg_backend_pid()">>),
+        PidSql = <<"SELECT pg_backend_pid() AS pid">>,
+        {ok, [#{<<"pid">> := P1}]} = elib_pg:query(C1, PidSql, []),
+        {ok, [#{<<"pid">> := P2}]} = elib_pg:query(C2, PidSql, []),
         ok = sql(C1, <<"BEGIN">>),
         insert_event_tx(C1, Scope, Seed, E1, M1, <<"visitor">>),
         Parent = self(),
