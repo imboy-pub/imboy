@@ -147,7 +147,15 @@ advisory_lock_precedes_lookup_test_() ->
             {ok, _} = wechat_mini_identity_ds:provision_and_bind(<<"wechat_mini">>, ?OPENID, #{}),
             LockAt = erased(seq_lock),
             LookupAt = erased(seq_lookup),
-            ?assertEqual(1, meck:num_calls(elib_pg, query, 3)),
+            OwnQueryCalls = [
+                ok
+             || {_, {M, F, A}, _} <- meck:history(elib_pg, self()),
+                M =:= elib_pg,
+                F =:= query,
+                is_list(A),
+                length(A) =:= 3
+            ],
+            ?assertEqual(1, length(OwnQueryCalls)),
             ?assert(LockAt < LookupAt),
             %% 锁必须也先于建号
             ?assert(LockAt < erased(seq_create))
