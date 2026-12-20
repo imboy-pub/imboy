@@ -239,22 +239,29 @@ run(F) ->
     ok.
 
 positive(F, Path, Bytes) ->
-    %% V3-18 P3 边缘承载契约（892351f62，2026-11-05）：GET 正文一律移交
-    %% 边缘域，BEAM 未配置边缘时 fail-closed 503（不回退 spool），206/416
-    %% 正文语义随正文一并移交边缘。HTTP 层不再断言 200 正文/206 切片——
-    %% 字节完整性由本夹具 available_source 的 frozen_location 读回覆盖；
-    %% HEAD 保留有界元数据（零字节 + 真实 content-length）。
-    H = positive_stage(get_response, fun() ->
-        {503, Headers, <<>>} = request(F, get, Path, [], <<>>),
-        Headers
+    URL = positive_stage(get_response, fun() ->
+        {200, Headers, Body} = request(F, get, Path, [], <<>>),
+        ?assertEqual("private, no-store", proplists:get_value("cache-control", Headers)),
+        #{<<"code">> := 0, <<"payload">> := Payload} = jsone:decode(Body),
+        #{<<"method">> := <<"GET">>, <<"expires_at">> := Expiry, <<"url">> := Minted} = Payload,
+        Now = erlang:system_time(second),
+        true = is_integer(Expiry) andalso Expiry > Now andalso Expiry =< Now + 300,
+        #{scheme := <<"http">>, host := <<"127.0.0.1">>, port := Port} = uri_string:parse(Minted),
+        {ok, #{endpoint := Endpoint}} = application:get_env(imboy, garage),
+        #{scheme := <<"http">>, host := <<"127.0.0.1">>, port := Port} = uri_string:parse(Endpoint),
+        Minted
     end),
-    positive_stage(get_headers, fun() ->
-        %% 503 fail-closed 响应的缓存头与 deny 同款（"no-store"，见
-        %% handler reply(503, #{cache-control => no-store})）。
-        ?assertEqual("no-store", proplists:get_value("cache-control", H))
+    positive_stage(object_body, fun() ->
+        {200, _, Bytes} = read_object(URL, [])
     end),
-    positive_stage(range_refused, fun() ->
-        {503, _, <<>>} = request(F, get, Path, [{"range", "bytes=7-42"}], <<>>)
+    positive_stage(object_range, fun() ->
+        {200, _, RangeEnvelope} = request(F, get, Path, [{"range", "bytes=7-42"}], <<>>),
+        #{<<"code">> := 0, <<"payload">> := #{<<"method">> := <<"GET">>}} =
+            jsone:decode(RangeEnvelope),
+        {206, RangeHeaders, Part} = read_object(URL, [{"range", "bytes=7-42"}]),
+        ExpectedRange = "bytes 7-42/" ++ integer_to_list(byte_size(Bytes)),
+        ?assertEqual(ExpectedRange, proplists:get_value("content-range", RangeHeaders)),
+        ?assertEqual(binary:part(Bytes, 7, 36), Part)
     end),
     HH = positive_stage(head_response, fun() ->
         {200, Headers, <<>>} = request(F, head, Path, [], <<>>),
@@ -263,6 +270,15 @@ positive(F, Path, Bytes) ->
     positive_stage(head_length, fun() ->
         ?assertEqual(integer_to_list(byte_size(Bytes)), proplists:get_value("content-length", HH))
     end).
+
+read_object(URL, Headers) ->
+    {ok, {{_, Status, _}, ReplyHeaders, Body}} = httpc:request(
+        get,
+        {binary_to_list(URL), Headers},
+        [{autoredirect, false}, {timeout, 15000}],
+        [{body_format, binary}]
+    ),
+    {Status, ReplyHeaders, Body}.
 
 positive_stage(Stage, Fun) ->
     try
@@ -278,8 +294,8 @@ positive_stage(Stage, Fun) ->
 safe_positive_stage(Stage) ->
     lists:member(Stage, [
         get_response,
-        get_headers,
-        range_refused,
+        object_body,
+        object_range,
         head_response,
         head_length
     ]).
