@@ -11,6 +11,8 @@ post:
     read. Read state is idempotent in msg_read and synced through the existing body-free
     message_read_sync S2C action. Personal C2C unread is never touched; membership and visibility
     start are checked on every request.
+    发送端收到 C2C_SERVER_ACK 只确认 Journal 已持久化。调用此接口前，以该消息已在组织单聊历史中可见为准。
+    C2C_SERVER_ACK confirms Journal durability. Call this endpoint once the message is visible in organization direct conversation history.
   parameters:
   - name: organization_id
     in: path
