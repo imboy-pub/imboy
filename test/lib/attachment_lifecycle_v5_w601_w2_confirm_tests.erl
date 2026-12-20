@@ -16,7 +16,7 @@
 
 -export([specs/0]).
 -ifdef(TEST).
--export([imm_scenario/4]).
+-export([legacy_resume_scenario/3]).
 -endif.
 
 -include_lib("eunit/include/eunit.hrl").
@@ -325,6 +325,9 @@ imm_scenario(S, cs_widget, garage, <<"crash_after_pin_before_put_resume">>) ->
         #{crash_observed => true, resumed => true, stable_confirmation => true}
     end);
 imm_scenario(S, Ep, Driver, <<"crash_after_pin_before_put_resume">>) ->
+    legacy_resume_scenario(S, Ep, Driver).
+
+legacy_resume_scenario(S, Ep, Driver) ->
     T = reg(S, Ep, Driver),
     Mod = ?S:driver_mod(Driver),
     Key = key(T),
@@ -434,7 +437,7 @@ assert_missing_confirm(enterprise_internal, #{status := 400, body := Body}) ->
 assert_missing_confirm(Ep, #{status := 500, body := Body}) when
     Ep =:= enterprise_seat; Ep =:= cs_widget
 ->
-    #{<<"code">> := 500, <<"msg">> := <<"object_unreadable.object_store.not_found">>} =
+    #{<<"code">> := 500, <<"msg">> := <<"object_unreadable.not_found">>} =
         jsone:decode(Body),
     ok.
 

@@ -192,7 +192,7 @@ missing_response(_) ->
         status => 500,
         body => jsone:encode(#{
             <<"code">> => 500,
-            <<"msg">> => <<"object_unreadable.object_store.not_found">>
+            <<"msg">> => <<"object_unreadable.not_found">>
         })
     }.
 
@@ -201,12 +201,7 @@ provider_bypass_is_rejected() ->
     ets:insert(?TAB, {bypass, true}),
     ?assertError(
         expected_provider_fault_not_observed,
-        ?C:imm_scenario(
-            #{leaf => <<"test">>},
-            ordinary,
-            garage,
-            <<"crash_after_pin_before_put_resume">>
-        )
+        ?C:legacy_resume_scenario(#{leaf => <<"test">>}, ordinary, garage)
     ).
 
 replay_changed_id_is_rejected() ->
@@ -214,12 +209,7 @@ replay_changed_id_is_rejected() ->
     ets:insert(?TAB, {changed_id, true}),
     ?assertError(
         {assertEqual, _},
-        ?C:imm_scenario(
-            #{leaf => <<"test">>},
-            ordinary,
-            garage,
-            <<"crash_after_pin_before_put_resume">>
-        )
+        ?C:legacy_resume_scenario(#{leaf => <<"test">>}, ordinary, garage)
     ).
 
 replay_added_reference_is_rejected() ->
@@ -228,12 +218,7 @@ replay_added_reference_is_rejected() ->
     ?assertException(
         error,
         {badmatch, _},
-        ?C:imm_scenario(
-            #{leaf => <<"test">>},
-            ordinary,
-            garage,
-            <<"crash_after_pin_before_put_resume">>
-        )
+        ?C:legacy_resume_scenario(#{leaf => <<"test">>}, ordinary, garage)
     ).
 
 wrong_response_field_is_rejected() ->
@@ -241,12 +226,7 @@ wrong_response_field_is_rejected() ->
     ets:insert(?TAB, {wrong_field, true}),
     ?assertError(
         {badkey, <<"asset_id">>},
-        ?C:imm_scenario(
-            #{leaf => <<"test">>},
-            enterprise_seat,
-            garage,
-            <<"crash_after_pin_before_put_resume">>
-        )
+        ?C:legacy_resume_scenario(#{leaf => <<"test">>}, enterprise_seat, garage)
     ).
 
 missing_object_message_binding_is_rejected() ->
@@ -255,23 +235,13 @@ missing_object_message_binding_is_rejected() ->
     ?assertException(
         error,
         {badmatch, _},
-        ?C:imm_scenario(
-            #{leaf => <<"test">>},
-            enterprise_seat,
-            garage,
-            <<"crash_after_pin_before_put_resume">>
-        )
+        ?C:legacy_resume_scenario(#{leaf => <<"test">>}, enterprise_seat, garage)
     ),
     ?assertEqual([{confirms, 1}], ets:lookup(?TAB, confirms)).
 
 resume_surface(Ep) ->
     ets:delete_all_objects(?TAB),
-    Result = ?C:imm_scenario(
-        #{leaf => <<"test">>},
-        Ep,
-        garage,
-        <<"crash_after_pin_before_put_resume">>
-    ),
+    Result = ?C:legacy_resume_scenario(#{leaf => <<"test">>}, Ep, garage),
     ?assertEqual(true, maps:get(resumed_same_receipt, Result)),
     ?assertEqual(?S:sha(?BODY), maps:get(stored_hash, Result)),
     ?assertEqual([{pin_surface, Ep}], ets:lookup(?TAB, pin_surface)),
