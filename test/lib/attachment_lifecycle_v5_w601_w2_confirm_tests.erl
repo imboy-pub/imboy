@@ -58,9 +58,10 @@ w601_w2_confirm_test_() ->
     end.
 
 confirm_units() ->
-    {setup, fun ?F:setup/0, fun ?F:cleanup/1, fun(S) ->
-        [leaf_unit(S, Spec) || Spec <- specs()]
-    end}.
+    {foreach, fun ?F:setup/0, fun ?F:cleanup/1, [
+        fun(S) -> leaf_unit(S, Spec) end
+     || Spec <- specs()
+    ]}.
 
 %% ------------------------------------------------------------ leaf matrix
 
@@ -145,11 +146,8 @@ ep_name(E) when is_binary(E) -> E.
 %% （V3-14 INT 面收敛后：imm 16 = ordinary 6 + seat/widget 各 5；
 %%  idem 4 + old 4 = 2 Dom × garage × 2 Sc）。
 confirm_matrix_instantiation_test() ->
-    %% 直连 confirm_units/0（不取 w601_w2_confirm_test_/0：后者缺钉名 env
-    %% 时让位返回 []，模式匹配 {setup,_,_,_} 会 badmatch）；矩阵形状自证
-    %% 是纯逻辑，不需要钉名 env。
-    {setup, _, _, Instantiate} = confirm_units(),
-    Units = Instantiate(#{}),
+    {foreach, _, _, Factories} = confirm_units(),
+    Units = [Instantiate(#{}) || Instantiate <- Factories],
     ?assertEqual(24, length(Units)),
     Names = [Name || {Name, {timeout, 240, Fun}} <- Units, is_function(Fun, 0)],
     ?assertEqual(24, length(lists:usort(Names))).
@@ -276,6 +274,28 @@ imm_scenario(S, ordinary, garage, <<"crash_after_pin_before_put_resume">>) ->
         After = direct_confirmation_snapshot(Key),
         ?assertMatch({<<"CONFIRMED">>, Id, Hash} when is_integer(Id), After),
         assert_direct_confirm(S, Key),
+        ?assertEqual(After, direct_confirmation_snapshot(Key)),
+        ?assertEqual(1, ?S:attach_count(Key)),
+        #{crash_observed => true, resumed => true, stable_confirmation => true}
+    end);
+imm_scenario(S, cs_widget, garage, <<"crash_after_pin_before_put_resume">>) ->
+    ?UPLOAD:with_widget_registration(S, garage, fun(_Fixture, _Cid, Key, Grant) ->
+        ?UPLOAD:assert_interrupted_widget_put(Key, Grant),
+        #{<<"attempt_id">> := First} = Grant,
+        {<<"GRANTED">>, null, Hash} = direct_confirmation_snapshot(Key),
+        Missing = ?UPLOAD:widget_confirm(S, Key, First),
+        ?assertEqual(409, maps:get(status, Missing)),
+        #{<<"msg">> := <<"direct_attempt_rejected">>} = jsone:decode(maps:get(body, Missing)),
+        {_, null, Hash} = direct_confirmation_snapshot(Key),
+        ?assertEqual(0, ?S:attach_count(Key)),
+        Renew = ?UPLOAD:widget_direct_operation(S, Key, <<"renew">>),
+        ?assert(?F:success(Renew)),
+        #{<<"object_key">> := Key, <<"attempt_id">> := Next} = Renewed = ?F:payload(Renew),
+        ?assert(int(Next) > int(First)),
+        ?UPLOAD:put_and_confirm_widget(S, Key, Renewed),
+        After = direct_confirmation_snapshot(Key),
+        ?assertMatch({<<"CONFIRMED">>, Id, Hash} when is_integer(Id), After),
+        ?assert(?F:success(?UPLOAD:widget_confirm(S, Key, Next))),
         ?assertEqual(After, direct_confirmation_snapshot(Key)),
         ?assertEqual(1, ?S:attach_count(Key)),
         #{crash_observed => true, resumed => true, stable_confirmation => true}

@@ -18,7 +18,12 @@
     with_ordinary_direct_grant/2,
     ordinary_direct_post/3,
     put_and_confirm_ordinary_direct/5,
-    assert_interrupted_direct_put/4
+    assert_interrupted_direct_put/4,
+    with_widget_registration/3,
+    assert_interrupted_widget_put/2,
+    put_and_confirm_widget/3,
+    widget_confirm/3,
+    widget_direct_operation/3
 ]).
 
 -include_lib("eunit/include/eunit.hrl").
@@ -302,8 +307,7 @@ pin_scenario(S, ordinary, garage, <<"pin_commit_recovered_same_hash">>) ->
     end);
 pin_scenario(S, cs_widget, garage, <<"pin_commit_recovered_same_hash">>) ->
     with_widget_registration(S, garage, fun(Fixture, Cid, Key, Grant) ->
-        {Url, Headers, _Bucket, _Staging} = garage_put_grant(Grant),
-        assert_interrupted_direct_put(Key, ?S:sha(?BODY), Url, Headers),
+        assert_interrupted_widget_put(Key, Grant),
         put_and_confirm_widget(S, Key, Grant),
         ?assertEqual([#{<<"object_key">> => Key}], cid_rows(Fixture, ordinary, Cid)),
         #{recovered_same_hash => true, provider_puts_after_recovery => 1}
@@ -1164,22 +1168,7 @@ with_widget_registration(S, Driver, Fun) ->
 put_and_confirm_widget(S, Key, #{<<"attempt_id">> := Attempt} = Grant) ->
     {Url, Headers, Bucket, _Staging} = garage_put_grant(Grant),
     ?assertEqual(200, garage_put_status(Url, Headers, ?BODY)),
-    Body = #{
-        installation_id => maps:get(installation_id, S),
-        object_key => Key,
-        attempt_id => ec_cnv:to_integer(Attempt)
-    },
-    Confirm = fun() ->
-        ?F:request(
-            S,
-            post,
-            ?F:widget_path(S, <<"confirm">>),
-            Body,
-            maps:get(widget_headers, S),
-            <<"application/json">>
-        )
-    end,
-    Pending = Confirm(),
+    Pending = widget_confirm(S, Key, Attempt),
     ?assertEqual(409, maps:get(status, Pending)),
     {ok, #{<<"msg">> := <<"proof_pending">>}} = json_body(maps:get(body, Pending)),
     {ok, [#{<<"asset_id">> := Asset}]} = elib_pg:query(
@@ -1195,7 +1184,7 @@ put_and_confirm_widget(S, Key, #{<<"attempt_id">> := Attempt} = Grant) ->
     ok = file:write_file(Job ++ ".tmp", <<>>),
     ok = file:rename(Job ++ ".tmp", Job ++ ".request"),
     ok = await_widget_proof(Job ++ ".exit", 80),
-    ?assert(?F:success(Confirm())),
+    ?assert(?F:success(widget_confirm(S, Key, Attempt))),
     {ok, [#{<<"target_key">> := Target, <<"status">> := <<"active">>}]} = elib_pg:query(
         <<
             "SELECT a.target_key, e.status::text AS status FROM attach_direct_attempt a "
@@ -1204,6 +1193,25 @@ put_and_confirm_widget(S, Key, #{<<"attempt_id">> := Attempt} = Grant) ->
         [Key, Asset]
     ),
     ?assertEqual({ok, ?BODY}, attachment_storage_garage:read(<<"w403-garage">>, Bucket, Target)).
+
+assert_interrupted_widget_put(Key, Grant) ->
+    {Url, Headers, _Bucket, _Staging} = garage_put_grant(Grant),
+    assert_interrupted_direct_put(Key, ?S:sha(?BODY), Url, Headers).
+
+widget_confirm(S, Key, Attempt) ->
+    Body = #{
+        installation_id => maps:get(installation_id, S),
+        object_key => Key,
+        attempt_id => ec_cnv:to_integer(Attempt)
+    },
+    ?F:request(
+        S,
+        post,
+        ?F:widget_path(S, <<"confirm">>),
+        Body,
+        maps:get(widget_headers, S),
+        <<"application/json">>
+    ).
 
 await_widget_proof(_, 0) ->
     error(widget_proof_timeout);
