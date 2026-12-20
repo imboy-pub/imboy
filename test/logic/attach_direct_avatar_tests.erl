@@ -141,8 +141,23 @@ finalize_in_mock(Key, No) ->
         3,
         fun(_N, _C, _T) -> {ok, #{size => 10}} end
     ),
+    %% finalize 自 e9e77aca7 起新增 verify_candidate_content → verify_location；
+    %% 本套件以 head_bounded 模拟 copy 成功，字节校验负向行为由 W403/W601 套件覆盖，
+    %% 此处补 ok 桩对齐新契约（CONFIRMED 断言不变）。容错并发 meck。
+    WPStarted =
+        try
+            ok = meck:new(attachment_worker_port, [passthrough, no_link]),
+            true
+        catch
+            error:{already_started, _} -> false
+        end,
+    ok = meck:expect(attachment_worker_port, verify_location, fun(_Loc, _Sha, _Size) -> ok end),
     R = attach_direct_logic:finalize(Key, No),
     meck:unload(attachment_storage_garage),
+    case WPStarted of
+        true -> meck:unload(attachment_worker_port);
+        false -> ok
+    end,
     R.
 
 %% ---------------------------------------------------------------- cases
@@ -215,7 +230,6 @@ avatar_preview_agent_binding() ->
     after
         meck:unload([attachment_avatar_alias_repo, elib_oss])
     end.
-
 
 human_session_rejected_on_admin_face() ->
     %% review P1 修复验证：Human 用户会话绝不能经 Admin 面操作——

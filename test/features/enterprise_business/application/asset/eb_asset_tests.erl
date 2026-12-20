@@ -784,17 +784,36 @@ eb_garage_widget_crash_after_pin_before_put_resume() ->
 eb_garage_with_scope(Kind, Scenario) ->
     Scope = eb_asset_it_lib:new_scope(),
     Saved = garage_begin(),
-    Visitor =
-        case Kind of
-            widget -> eb_garage_seed_visitor(Scope);
-            _ -> undefined
+    %% finalize（e9e77aca7）与 confirm 的 head_content（9f440ed33）新增
+    %% verify_location 字节校验。本套件以真 Garage + 独立 scan_confirmed
+    %% 做字节裁决（overwrite 场景仍断言扫描拒绝、无 proof、状态不推进），
+    %% 此处补 ok 桩让 finalize 走到既有断言。容错并发 meck。
+    WPStarted =
+        try
+            ok = meck:new(attachment_worker_port, [passthrough, no_link]),
+            true
+        catch
+            error:{already_started, _} -> false
         end,
+    ok = meck:expect(attachment_worker_port, verify_location, fun(_Loc, _Sha, _Size) -> ok end),
     try
-        eb_garage_scenario(Kind, Scenario, Scope#{garage_visitor => Visitor})
+        Visitor =
+            case Kind of
+                widget -> eb_garage_seed_visitor(Scope);
+                _ -> undefined
+            end,
+        try
+            eb_garage_scenario(Kind, Scenario, Scope#{garage_visitor => Visitor})
+        after
+            eb_garage_cleanup_visitor(Visitor)
+        end
     after
         garage_end(Saved),
-        eb_garage_cleanup_visitor(Visitor),
-        _ = eb_pg_test_fixture:cleanup(Scope)
+        _ = eb_pg_test_fixture:cleanup(Scope),
+        case WPStarted of
+            true -> meck:unload(attachment_worker_port);
+            false -> ok
+        end
     end.
 
 %% direct-v1 widget 主体需要真实 visitor_session 链（scope lock 按表核实）。

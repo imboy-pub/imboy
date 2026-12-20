@@ -99,10 +99,25 @@ with_storage_mock(CopyFun, HeadFun, Inner) ->
     ok = meck:new(attachment_storage_garage, [passthrough, no_link]),
     ok = meck:expect(attachment_storage_garage, copy_dispatch, 4, CopyFun),
     ok = meck:expect(attachment_storage_garage, head_bounded, 3, HeadFun),
+    %% finalize 自 e9e77aca7 起新增 verify_candidate_content → verify_location；
+    %% 本套件以 head_bounded 模拟 copy 成功，字节校验由 W403/W601 负向套件覆盖，
+    %% 此处补 ok 桩对齐新契约（正向 CONFIRMED 断言不变）。容错并发 meck。
+    WPStarted =
+        try
+            ok = meck:new(attachment_worker_port, [passthrough, no_link]),
+            true
+        catch
+            error:{already_started, _} -> false
+        end,
+    ok = meck:expect(attachment_worker_port, verify_location, fun(_Loc, _Sha, _Size) -> ok end),
     try
         Inner()
     after
-        meck:unload(attachment_storage_garage)
+        meck:unload(attachment_storage_garage),
+        case WPStarted of
+            true -> meck:unload(attachment_worker_port);
+            false -> ok
+        end
     end.
 
 session_attempt_state(Key, No) ->

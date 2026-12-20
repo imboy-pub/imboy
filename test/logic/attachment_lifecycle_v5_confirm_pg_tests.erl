@@ -342,7 +342,15 @@ admitted_upload(Key) ->
     {Identity, Receipt}.
 
 assert_old_upload_recheck(Key, {Identity, ReceiptA}, ReceiptB) ->
-    ok = meck:new(attachment_storage_garage, [passthrough, no_link]),
+    %% 全量 EUnit 多组并行共享同一 VM：garage mock 可能已被别的用例拉起，
+    %% 这里只在本用例真正启动时才 unload（容错并发 meck）。
+    Started =
+        try
+            ok = meck:new(attachment_storage_garage, [passthrough, no_link]),
+            true
+        catch
+            error:{already_started, _} -> false
+        end,
     try
         %% Only the previously admitted exact receipt can finish after confirm.
         ok = attach_pending_repo:recheck_content_pin(Key, ReceiptA, Identity),
@@ -352,7 +360,10 @@ assert_old_upload_recheck(Key, {Identity, ReceiptA}, ReceiptB) ->
         {error, session_not_renewable} = attach_pending_repo:register_content_pin(Key, ReceiptB),
         ?assertEqual(0, meck:num_calls(attachment_storage_garage, put_snapshot, '_'))
     after
-        meck:unload(attachment_storage_garage)
+        case Started of
+            true -> meck:unload(attachment_storage_garage);
+            false -> ok
+        end
     end.
 
 t_overwrite_between_stat_and_confirm() ->

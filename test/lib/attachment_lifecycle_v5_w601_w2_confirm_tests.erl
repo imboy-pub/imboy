@@ -18,6 +18,9 @@
 -ifdef(TEST).
 -export([legacy_resume_scenario/3]).
 -endif.
+%% 序列套件经 ?C:imm_scenario/4 直接复用本场景分发（顺序/并发屏障断言在
+%% sequence_tests 侧），补导出仅开放测试辅助入口，不改场景语义/断言。
+-export([imm_scenario/4]).
 
 -include_lib("eunit/include/eunit.hrl").
 
@@ -166,7 +169,9 @@ scenario(S, {?C_OLD, _, Driver, Sc, <<"enterprise">>, _}) ->
 
 %% ------------------------------------------------- confirmed-content-immutable
 
-imm_scenario(S, ordinary, garage, <<"put_A_confirm_old_capability_put_B">>) ->
+%% 真 HTTP/Garage 夹具的 ordinary 面走新直传链；只带 ?F/?FW/?S 桩的单元
+%% 序列套件（无 http_base）仍走下方 generic 场景，保持原有屏障断言。
+imm_scenario(#{http_base := _} = S, ordinary, garage, <<"put_A_confirm_old_capability_put_B">>) ->
     ?UPLOAD:with_ordinary_direct_grant(S, ?BODY, #{}, fun(Key, Attempt, _Hash, Url, Headers) ->
         ?UPLOAD:put_and_confirm_ordinary_direct(S, Key, Attempt, Url, Headers, ?BODY),
         assert_old_put_rejected(Key, Url, Headers)
