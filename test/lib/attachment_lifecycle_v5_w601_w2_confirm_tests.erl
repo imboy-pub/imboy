@@ -261,6 +261,25 @@ imm_scenario(S, ordinary, Driver, <<"ciphertext_only_no_plaintext_hash">>) ->
     ?assertNot(?F:success(Bad)),
     ?assertEqual(0, ?S:attach_count(key(T2))),
     #{cipher_stored => <<"AES-256-GCM">>, plaintext_hash_absent => true};
+imm_scenario(S, ordinary, garage, <<"crash_after_pin_before_put_resume">>) ->
+    ?UPLOAD:with_ordinary_direct_grant(S, fun(Key, Attempt, Hash, Url, Headers) ->
+        ?UPLOAD:assert_interrupted_direct_put(Key, Hash, Url, Headers),
+        Before = direct_confirmation_snapshot(Key),
+        ?assertMatch({<<"GRANTED">>, null, Hash}, Before),
+        Missing = ?UPLOAD:ordinary_direct_post(S, <<"confirm">>, #{object_key => Key}),
+        ?assertNot(?F:success(Missing)),
+        #{<<"code">> := 409, <<"msg">> := <<"illegal_state">>} =
+            jsone:decode(maps:get(body, Missing)),
+        ?assertEqual(Before, direct_confirmation_snapshot(Key)),
+        ?assertEqual(0, ?S:attach_count(Key)),
+        ?UPLOAD:put_and_confirm_ordinary_direct(S, Key, Attempt, Url, Headers),
+        After = direct_confirmation_snapshot(Key),
+        ?assertMatch({<<"CONFIRMED">>, Id, Hash} when is_integer(Id), After),
+        assert_direct_confirm(S, Key),
+        ?assertEqual(After, direct_confirmation_snapshot(Key)),
+        ?assertEqual(1, ?S:attach_count(Key)),
+        #{crash_observed => true, resumed => true, stable_confirmation => true}
+    end);
 imm_scenario(S, Ep, Driver, <<"crash_after_pin_before_put_resume">>) ->
     T = reg(S, Ep, Driver),
     Mod = ?S:driver_mod(Driver),
@@ -485,6 +504,16 @@ idem_scenario(S, Ep, Driver, <<"concurrent_two_confirms">>) ->
     %% 首路写审计；ordinary 域恒 0 行）。
     assert_replay_oracle(key(T), confirm_id_of_key(key(T)), Ep),
     #{concurrent_winer_ids => <<"identical">>, single_row => true}.
+
+direct_confirmation_snapshot(Key) ->
+    {ok, [#{<<"state">> := State, <<"id">> := Id, <<"sha">> := Sha}]} = elib_pg:query(
+        <<
+            "SELECT direct_state AS state, confirmed_attachment_id AS id, "
+            "direct_expected->>'sha256' AS sha FROM attach_pending WHERE object_key=$1"
+        >>,
+        [Key]
+    ),
+    {State, Id, Sha}.
 
 with_finalized_ordinary(S, Fun) ->
     ?UPLOAD:with_ordinary_direct_grant(S, fun(Key, Attempt, _Hash, Url, Headers) ->

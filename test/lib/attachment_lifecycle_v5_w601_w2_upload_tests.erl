@@ -17,7 +17,8 @@
 -export([
     with_ordinary_direct_grant/2,
     ordinary_direct_post/3,
-    put_and_confirm_ordinary_direct/5
+    put_and_confirm_ordinary_direct/5,
+    assert_interrupted_direct_put/4
 ]).
 
 -include_lib("eunit/include/eunit.hrl").
