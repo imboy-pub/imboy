@@ -202,11 +202,13 @@ direct_operation(status, _, _, #{<<"object_key">> := Key}, Params) ->
 direct_operation(renew, _, _, Row, _) ->
     Key = maps:get(<<"object_key">>, Row),
     case attach_direct_logic:renew_grant(Key, maps:get(<<"object_hash">>, Row)) of
-        {error, illegal_state_or_winner} = Error ->
+        {error, illegal_state_or_winner} ->
             case direct_view(Key) of
                 {ok, #{direct_state := <<"CONFIRMED">>}} = Confirmed -> Confirmed;
-                _ -> Error
+                _ -> {error, direct_attempt_rejected}
             end;
+        {error, illegal_state} ->
+            {error, session_not_renewable};
         Result ->
             project_grant(Result)
     end;

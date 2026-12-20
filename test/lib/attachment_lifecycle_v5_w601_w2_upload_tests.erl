@@ -772,6 +772,26 @@ rec_scenario(S, Ep, Driver, <<"absolute_deadline_reupload_required">>) ->
     ?assertNot(maps:is_key(<<"put_url">>, ?F:payload(Renew))),
     ?assert(key_unchanged(T)),
     #{renew_status => maps:get(status, Renew), no_new_key => true};
+rec_scenario(S, cs_widget, garage, <<"renew_races_intent">>) ->
+    with_widget_registration(S, garage, fun(_Fixture, _Cid, Key, _Grant) ->
+        ?S:with_sql_barrier([<<"SELECT fn_dv1_attempt_create(">>], fun(Barrier) ->
+            Job = ?S:start_job(fun() -> widget_direct_operation(S, Key, <<"renew">>) end),
+            Worker = ?S:await_barrier(Barrier),
+            {ok, #{state := <<"CANCELLED">>, aborted := true}} = attach_direct_logic:abort(Key, 0),
+            {ok, [#{<<"n">> := 2}]} = elib_pg:query(
+                <<"SELECT count(*) AS n FROM attach_direct_cleanup WHERE object_key=$1">>, [Key]
+            ),
+            ?S:release(Barrier, Worker),
+            Renew = ?S:finish_job(Job),
+            ?assertEqual(409, maps:get(status, Renew)),
+            {ok, #{<<"msg">> := <<"direct_attempt_rejected">>}} = json_body(maps:get(body, Renew)),
+            assert_no_capability(?F:payload(Renew)),
+            {ok, [#{<<"n">> := 1}]} = elib_pg:query(
+                <<"SELECT count(*) AS n FROM attach_direct_attempt WHERE object_key=$1">>, [Key]
+            )
+        end),
+        #{intent_won => true, renew_rejected => true}
+    end);
 rec_scenario(S, Ep, Driver, <<"renew_races_intent">>) ->
     T0 = reg(S, Ep, Driver),
     T = shorten_expiry(T0),
