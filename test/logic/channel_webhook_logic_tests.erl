@@ -159,6 +159,8 @@ list_masks_token_test_() ->
                         #{
                             <<"id">> => 1,
                             <<"token">> => FullToken,
+                            <<"token_digest">> => <<"fixture-current-digest">>,
+                            <<"grace_digest">> => <<"fixture-grace-digest">>,
                             <<"status">> => 1
                         }
                     ]}
@@ -167,7 +169,9 @@ list_masks_token_test_() ->
         ],
         fun() ->
             {ok, [Row]} = channel_webhook_logic:list(1001, <<"77">>),
-            ?assertEqual(<<"abcdefgh***">>, maps:get(<<"token">>, Row))
+            ?assertEqual(<<"abcdefgh***">>, maps:get(<<"token">>, Row)),
+            ?assertNot(maps:is_key(<<"token_digest">>, Row)),
+            ?assertNot(maps:is_key(<<"grace_digest">>, Row))
         end
     ).
 

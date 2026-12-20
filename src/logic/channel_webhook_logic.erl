@@ -80,7 +80,7 @@ list(Uid, ChannelIdBin) ->
     with_manage_role(Uid, ChannelIdBin, fun(ChannelId) ->
         case channel_webhook_ds:list_by_channel(ChannelId) of
             {ok, Rows} when is_list(Rows) ->
-                {ok, [mask_token(Row) || Row <- Rows, is_map(Row)]};
+                {ok, [list_item(Row) || Row <- Rows, is_map(Row)]};
             {error, Reason} ->
                 {error, elib_cnv:safe_to_binary(Reason)}
         end
@@ -174,6 +174,10 @@ with_manage_role(Uid, ChannelIdBin, Fun) ->
                 false -> {error, <<"只有频道管理员可以管理 webhook"/utf8>>}
             end
     end.
+
+-spec list_item(map()) -> map().
+list_item(Row) ->
+    mask_token(maps:without([<<"token_digest">>, <<"grace_digest">>], Row)).
 
 -spec mask_token(map()) -> map().
 mask_token(#{<<"token">> := Token} = Row) when is_binary(Token) ->
