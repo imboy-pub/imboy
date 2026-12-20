@@ -14,6 +14,11 @@
 -module(attachment_lifecycle_v5_w601_w2_upload_tests).
 
 -export([specs/0]).
+-export([
+    with_ordinary_direct_grant/2,
+    ordinary_direct_post/3,
+    put_and_confirm_ordinary_direct/5
+]).
 
 -include_lib("eunit/include/eunit.hrl").
 
@@ -1100,6 +1105,10 @@ ordinary_direct_post(S, Action, Body) ->
         maps:get(ordinary_headers, S),
         <<"application/json">>
     ).
+
+put_and_confirm_ordinary_direct(S, Key, Attempt, Url, Headers) ->
+    ?assertEqual(200, garage_put_status(Url, Headers, ?BODY)),
+    assert_ordinary_direct_confirmation(S, Key, Attempt).
 
 assert_ordinary_direct_confirmation(S, Key, Attempt) ->
     Done = ordinary_direct_post(S, <<"finalize">>, #{object_key => Key, attempt_id => Attempt}),

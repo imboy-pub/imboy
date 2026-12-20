@@ -27,6 +27,7 @@
 -define(C_IMM, <<"W2-02/confirmed-content-immutable">>).
 -define(C_IDEM, <<"W2-02/confirm-idempotent">>).
 -define(C_OLD, <<"W2-02/confirm-old-client">>).
+-define(UPLOAD, attachment_lifecycle_v5_w601_w2_upload_tests).
 -define(BODY, <<"w601 confirmed immutable content">>).
 -define(OTHER, <<"w601 overwritten different bytes">>).
 
@@ -392,6 +393,26 @@ confirmed_hash(_, T) ->
 
 %% ------------------------------------------------------- confirm-idempotent
 
+idem_scenario(S, ordinary, garage, <<"sequential_100_replays">>) ->
+    with_finalized_ordinary(S, fun(Key, Id) ->
+        AuditBefore = audit_rows(Id),
+        lists:foreach(
+            fun(_) ->
+                assert_direct_confirm(S, Key),
+                ?assertEqual(Id, confirm_id_of_key(Key))
+            end,
+            lists:seq(1, 100)
+        ),
+        ?assertEqual(1, ?S:attach_count(Key)),
+        assert_replay_oracle(Key, Id, ordinary),
+        ?assertEqual(AuditBefore, audit_rows(Id)),
+        #{
+            replays => 100,
+            single_attachment_id => true,
+            referer_unchanged => 1,
+            confirm_audit_rows => AuditBefore
+        }
+    end);
 idem_scenario(S, Ep, Driver, <<"sequential_100_replays">>) ->
     T = reg(S, Ep, Driver),
     ?assert(?F:success(put_bytes(S, T, ?BODY))),
@@ -422,6 +443,27 @@ idem_scenario(S, Ep, Driver, <<"sequential_100_replays">>) ->
         referer_unchanged => 1,
         confirm_audit_rows => audit_expected(Ep)
     };
+idem_scenario(S, ordinary, garage, <<"concurrent_two_confirms">>) ->
+    with_finalized_ordinary(S, fun(Key, Id) ->
+        ?S:with_sql_barrier(
+            [<<"SELECT EXISTS (SELECT 1 FROM public.attachment a JOIN public.attach_pending p">>],
+            fun(Barrier) ->
+                Confirm = fun() ->
+                    assert_direct_confirm(S, Key),
+                    confirm_id_of_key(Key)
+                end,
+                First = ?S:start_job(Confirm),
+                Worker = ?S:await_barrier(Barrier),
+                Second = ?S:start_job(Confirm),
+                ?assertEqual(Id, ?S:finish_job(Second)),
+                ?S:release(Barrier, Worker),
+                ?assertEqual(Id, ?S:finish_job(First))
+            end
+        ),
+        ?assertEqual(1, ?S:attach_count(Key)),
+        assert_replay_oracle(Key, Id, ordinary),
+        #{concurrent_winer_ids => <<"identical">>, single_row => true}
+    end);
 idem_scenario(S, Ep, Driver, <<"concurrent_two_confirms">>) ->
     T = reg(S, Ep, Driver),
     ?assert(?F:success(put_bytes(S, T, ?BODY))),
@@ -443,6 +485,18 @@ idem_scenario(S, Ep, Driver, <<"concurrent_two_confirms">>) ->
     %% 首路写审计；ordinary 域恒 0 行）。
     assert_replay_oracle(key(T), confirm_id_of_key(key(T)), Ep),
     #{concurrent_winer_ids => <<"identical">>, single_row => true}.
+
+with_finalized_ordinary(S, Fun) ->
+    ?UPLOAD:with_ordinary_direct_grant(S, fun(Key, Attempt, _Hash, Url, Headers) ->
+        ?UPLOAD:put_and_confirm_ordinary_direct(S, Key, Attempt, Url, Headers),
+        Fun(Key, confirm_id_of_key(Key))
+    end).
+
+assert_direct_confirm(S, Key) ->
+    Result = ?UPLOAD:ordinary_direct_post(S, <<"confirm">>, #{object_key => Key}),
+    ?assert(?F:success(Result)),
+    #{<<"state">> := <<"CONFIRMED">>, <<"confirmed">> := true} = ?F:payload(Result),
+    ok.
 
 %% ------------------------------------------------------ confirm-old-client
 
