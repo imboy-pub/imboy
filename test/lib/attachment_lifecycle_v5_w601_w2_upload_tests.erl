@@ -213,6 +213,16 @@ pin_scenario(S, Ep, Driver, <<"pin_commit_recovered_same_hash">>) ->
     ?assert(?F:success(?F:confirm(T))),
     ?assertEqual({ok, ?BODY}, ?F:read(T)),
     #{recovered_same_hash => true, provider_puts_after_recovery => 1};
+pin_scenario(S, cs_widget, Driver, <<"body_path_swap_rejected">>) ->
+    with_widget_registration(S, Driver, fun(_Fixture, _Cid, _Key, Grant) ->
+        {Url, Headers, Bucket, Staging} = widget_put_grant(Grant),
+        ?assertEqual(200, widget_put_status(Url, Headers, ?BODY)),
+        ?assertEqual(400, widget_put_status(Url, Headers, ?OTHER)),
+        ?assertEqual(
+            {ok, ?BODY}, attachment_storage_garage:read(<<"w403-garage">>, Bucket, Staging)
+        ),
+        #{swapped_body_status => 400, provider_puts => 1}
+    end);
 pin_scenario(S, Ep, Driver, <<"body_path_swap_rejected">>) ->
     T = reg(S, Ep, Driver),
     %% put_calls 必须在 passthrough mock 作用域内读取：未 mock 的模块上
@@ -273,6 +283,22 @@ pin_scenario(S, Ep, Driver, <<"new_url_cannot_bypass_gateway">>) when
         },
         ProviderEvidence
     );
+pin_scenario(S, cs_widget, Driver, <<"new_url_cannot_bypass_gateway">>) ->
+    with_widget_registration(S, Driver, fun(_Fixture, _Cid, Key, _Grant) ->
+        Renewed = widget_direct_operation(S, Key, <<"renew">>),
+        ?assert(?F:success(Renewed)),
+        #{<<"object_key">> := Key} = Grant = ?F:payload(Renewed),
+        {Url, Headers, Bucket, Staging} = widget_put_grant(Grant),
+        Parsed = uri_string:parse(Url),
+        Unsigned = uri_string:recompose(maps:remove(query, Parsed)),
+        Code = widget_put_status(Unsigned, [], ?BODY),
+        ?assert(lists:member(Code, [401, 403])),
+        ?assertEqual(
+            {error, not_found}, attachment_storage_garage:read(<<"w403-garage">>, Bucket, Staging)
+        ),
+        ?assertEqual(200, widget_put_status(Url, Headers, ?BODY)),
+        #{provider_unsigned_status => Code, renewed_signed_put => true}
+    end);
 pin_scenario(S, Ep, Driver, <<"new_url_cannot_bypass_gateway">>) when
     Ep =:= enterprise_seat; Ep =:= cs_widget
 ->
@@ -758,6 +784,35 @@ widget_direct_operation(S, Key, Operation) ->
         maps:get(widget_headers, S),
         <<"application/json">>
     ).
+
+widget_put_grant(#{
+    <<"upload">> := #{
+        <<"method">> := <<"PUT">>, <<"url">> := Url, <<"required_headers">> := Required
+    }
+}) ->
+    #{
+        scheme := <<"http">>,
+        host := <<"127.0.0.1">>,
+        port := 25903,
+        path := <<"/", BucketAndKey/binary>>,
+        query := Query
+    } = uri_string:parse(Url),
+    ?assertNotEqual(nomatch, binary:match(Query, <<"X-Amz-Signature=">>)),
+    [Bucket, Staging] = binary:split(BucketAndKey, <<"/">>),
+    Headers = [
+        {binary_to_list(K), binary_to_list(V)}
+     || {K, V} <- maps:to_list(Required), string:lowercase(K) =/= <<"content-type">>
+    ],
+    {Url, Headers, Bucket, Staging}.
+
+widget_put_status(Url, Headers, Body) ->
+    {ok, {{_, Code, _}, _, _}} = httpc:request(
+        put,
+        {binary_to_list(Url), Headers, "text/plain", Body},
+        [{timeout, 10000}, {autoredirect, false}],
+        [{body_format, binary}]
+    ),
+    Code.
 
 %% ---------------------------------------------------------------- helpers
 
