@@ -134,8 +134,13 @@ def assess(catalog, results, requests, scope_ops, round_no):
         cid = row["case_id"]
         case = catalog[cid]
         passed = row["round"] == round_no and results.get(cid, {}).get("outcome") == "PASS"
-        if (passed and row["status"] == 302 and row["method"] == "GET"
-                and case["path"] == urlsplit(row["req_url"]).path == "/api/v1/group/file/download"
+        req_path = urlsplit(row["req_url"]).path
+        download_path = (
+            case["path"] == req_path == "/api/v1/group/file/download"
+            or re.fullmatch(r"/api/v1/cs/widget/sessions/[^/]+/assets/[^/]+/content", req_path)
+            and re.fullmatch(r"/api/v1/cs/widget/sessions/[^/]+/assets/[^/]+/content", case["path"])
+        )
+        if (passed and row["status"] == 302 and row["method"] == "GET" and download_path
                 and case.get("expected_http") == "302"):
             for url in grant_urls({"url": row.get("resp_headers", {}).get("location")}):
                 redirects[url] = cid

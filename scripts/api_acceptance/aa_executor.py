@@ -423,7 +423,8 @@ class Executor:
         digest = _h.sha256(resp_bytes).hexdigest()
         mime = next((v for k, v in resp_headers.items() if k.lower() == "content-type"), "")
         media = mime.partition(";")[0].strip().lower()
-        if resp_bytes and (media.startswith(("audio/", "video/", "image/")) or
+        if resp_bytes and (case["path"] == "/s3/download" or
+                           media.startswith(("audio/", "video/", "image/")) or
                            media in ("application/octet-stream", "application/zip", "application/pdf")):
             rec["resp_text"] = {"size": len(resp_bytes), "type": media, "sha256": digest}
         if sent_raw is not None:

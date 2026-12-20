@@ -20,13 +20,21 @@ class CoverageTest(unittest.TestCase):
             self.assertFalse(oidc_redirects(rows, results))
 
     def test_group_download_requires_matching_followup(self):
-        path = "/api/v1/group/file/download"
+        self._check_download_followup("/api/v1/group/file/download", "/api/v1/group/file/download")
+
+    def test_widget_download_requires_matching_followup(self):
+        self._check_download_followup(
+            "/api/v1/cs/widget/sessions/{{id}}/assets/{{asset}}/content",
+            "/api/v1/cs/widget/sessions/123/assets/456/content",
+        )
+
+    def _check_download_followup(self, path, request_path):
         url = "http://127.0.0.1:25903/file?X-Amz-Signature=masked"
-        op = "GET " + path
+        op = "GET " + path.replace("{{id}}", "<id>").replace("{{asset}}", "<asset>")
         catalog = {"g": dict(method="GET", path=path, expected_http="302", applicability="applicable"),
                    "d": dict(method="GET", path="/s3/download", applicability="evidence-only",
                              depends_on="g", assertions="sha256=" + "a"*64)}
-        grant = dict(case_id="g", status=302, method="GET", req_url=path, round=1, sha="x",
+        grant = dict(case_id="g", status=302, method="GET", req_url=request_path, round=1, sha="x",
                      resp_headers={"location": url})
         get = dict(grant, case_id="d", status=200, req_url=url, operation="GET /s3/download",
                    resp_text={"sha256": "a"*64})
@@ -35,7 +43,8 @@ class CoverageTest(unittest.TestCase):
             return assess(catalog, results, rows, {op}, 1)[1]
         self.assertEqual(covered([grant, get]), {op})
         for rows in ([grant], [get, grant], [grant, dict(get, req_url=url+"2")],
-                     [grant, dict(get, resp_text={"sha256": "b"*64})]):
+                     [grant, dict(get, resp_text={"sha256": "b"*64})],
+                     [dict(grant, req_url=request_path + "/extra"), get]):
             self.assertFalse(covered(rows))
 
     def test_direct_transfer_needs_prior_grant_and_receipt(self):
