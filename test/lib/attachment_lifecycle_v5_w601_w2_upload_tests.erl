@@ -949,10 +949,13 @@ garage_put_grant(#{
         <<"method">> := <<"PUT">>, <<"url">> := Url, <<"required_headers">> := Required
     }
 }) ->
+    Endpoint = list_to_binary(os:getenv("W202_GARAGE_ENDPOINT")),
+    #{scheme := Scheme, host := Host, port := Port} = uri_string:parse(Endpoint),
+    ?assertEqual(<<"127.0.0.1">>, Host),
     #{
-        scheme := <<"http">>,
-        host := <<"127.0.0.1">>,
-        port := 25903,
+        scheme := Scheme,
+        host := Host,
+        port := Port,
         path := <<"/", BucketAndKey/binary>>,
         query := Query
     } = uri_string:parse(Url),
