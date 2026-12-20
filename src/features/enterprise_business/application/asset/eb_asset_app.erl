@@ -1292,6 +1292,8 @@ object_integrity(OrgId, Ws, Row, Params) ->
                 {error, _} = Err ->
                     Err
             end;
+        {error, {size_mismatch, _, _}} = Error ->
+            Error;
         {error, not_found} ->
             {error, {object_unreadable, not_found}};
         {error, Reason} ->

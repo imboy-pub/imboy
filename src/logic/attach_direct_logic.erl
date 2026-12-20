@@ -730,18 +730,9 @@ run_copy(Ns, Container, SourceKey, TargetKey) ->
 %% The isolated worker reads the frozen physical target before winner publication.
 verify_candidate_content(ObjectKey, Row, Attempt, Sha, Size) ->
     case attachment_storage:frozen_location(ObjectKey, Row) of
-        {ok, #{driver := garage, garage_config := Config, container := Container}} ->
-            attachment_worker_port:verify_external(#{
-                endpoint => maps:get(endpoint, Config),
-                ak => maps:get(access_key, Config),
-                sk => maps:get(secret_key, Config),
-                bucket => Container,
-                region => maps:get(region, Config, <<"garage">>),
-                object_key => maps:get(<<"target_key">>, Attempt),
-                expected_sha256 => Sha,
-                expected_size => Size,
-                deadline_ms => 60000
-            });
+        {ok, Location = #{driver := garage}} ->
+            Candidate = Location#{key => maps:get(<<"target_key">>, Attempt)},
+            attachment_worker_port:verify_location(Candidate, Sha, Size);
         {error, _} = Error ->
             Error;
         _ ->

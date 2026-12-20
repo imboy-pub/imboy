@@ -14,6 +14,7 @@
 -export([
     scan_external/1,
     verify_external/1,
+    verify_location/3,
     fetch_files/1,
     upload_file/1,
     render_export/1,
@@ -47,13 +48,30 @@ scan_external(Task) ->
     end.
 
 %% Use the same isolated reader without running MIME rules or issuing a scan receipt.
-verify_external(Task) ->
+verify_external(#{expected_sha256 := Sha, expected_size := Size} = Task) when
+    is_binary(Sha), byte_size(Sha) =:= 64, is_integer(Size), Size >= 0
+->
     Binding = crypto:strong_rand_bytes(32),
     case scan_external(Task#{action => verify_expected, binding => Binding}) of
         {ok, #{integrity_binding := Binding}} -> ok;
         {error, _} = Error -> Error;
         _ -> {error, worker_bad_result_shape}
-    end.
+    end;
+verify_external(_) ->
+    {error, invalid_integrity_expectation}.
+
+verify_location(#{garage_config := Config, container := Container, key := Key}, Sha, Size) ->
+    verify_external(#{
+        endpoint => maps:get(endpoint, Config),
+        ak => maps:get(access_key, Config),
+        sk => maps:get(secret_key, Config),
+        bucket => Container,
+        region => maps:get(region, Config, <<"garage">>),
+        object_key => Key,
+        expected_sha256 => Sha,
+        expected_size => Size,
+        deadline_ms => 60000
+    }).
 
 %% ===== V3-18 P2：汇编 IO Worker 派发（fetch/upload；正文零过 BEAM） =====
 
