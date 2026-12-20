@@ -543,7 +543,7 @@ playback_mint_envelope(StreamUrl, Auth, _Session, RecordUrl) ->
         get,
         {StreamUrl, [{"range", "bytes=0-1,7-9"} | Auth]},
         [],
-        []
+        [{body_format, binary}]
     ),
     ?assertEqual(200, RangeStatus),
     RangePayload = maps:get(<<"payload">>, jsone:decode(RangeBody)),
