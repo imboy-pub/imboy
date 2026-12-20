@@ -20,8 +20,8 @@ main([TaskFile | _]) ->
         {ok, _} = application:ensure_all_started(ssl),
         {ok, Encoded0} = file:read_file(TaskFile),
         Task = binary_to_term(base64:decode(strip_nl(Encoded0))),
+        [code:add_patha(binary_to_list(P)) || P <- lists:reverse(maps:get(code_paths, Task, []))],
         code:add_patha(binary_to_list(maps:get(ebin, Task))),
-        [code:add_patha(binary_to_list(P)) || P <- maps:get(code_paths, Task, [])],
         Cfg = #{
             endpoint => maps:get(endpoint, Task),
             container => maps:get(bucket, Task),
@@ -30,29 +30,9 @@ main([TaskFile | _]) ->
             region => maps:get(region, Task, <<"garage">>)
         },
         ObjectKey = maps:get(object_key, Task),
-        Mime = maps:get(mime, Task),
         Deadline = erlang:monotonic_time(millisecond) + maps:get(deadline_ms, Task, 600000),
         ReadFun = range_read_fun(Cfg, ObjectKey),
-        Result =
-            case attachment_content_worker:scan_stream(
-                ReadFun, fun eb_asset_content:sniff/2, Mime, Deadline
-            ) of
-                {ok, #{sha256 := Sha, size := Size}} ->
-                    Receipt = attachment_content_receipt:issue(
-                        #{
-                            attempt_key => maps:get(attempt_key, Task),
-                            object_key => ObjectKey,
-                            sha256 => Sha,
-                            size => Size,
-                            mime => Mime,
-                            verdict => <<"pass">>
-                        },
-                        maps:get(secret, Task)
-                    ),
-                    {ok, #{sha256 => Sha, size => Size, receipt => Receipt}};
-                {error, R} ->
-                    {error, R}
-            end,
+        Result = process(Task, ReadFun, Deadline),
         Out = base64:encode(term_to_binary(Result)),
         ok = file:write_file(TaskFile ++ ".out", Out),
         halt(0)
@@ -65,6 +45,53 @@ main([TaskFile | _]) ->
 main(_) ->
     halt(2).
 
+process(
+    #{
+        action := verify_expected,
+        expected_sha256 := Sha,
+        expected_size := Size,
+        binding := Binding
+    },
+    ReadFun,
+    Deadline
+) ->
+    Bounded = fun(Offset, Len) ->
+        Limit = min(Len, Size - Offset + 1),
+        case ReadFun(Offset, Limit) of
+            {ok, Bytes} when byte_size(Bytes) > Size - Offset -> {error, content_size_mismatch};
+            Other -> Other
+        end
+    end,
+    case attachment_content_worker:digest_stream(Bounded, Deadline) of
+        {ok, #{sha256 := Sha, size := Size}} -> {ok, #{integrity_binding => Binding}};
+        {ok, _} -> {error, content_digest_mismatch};
+        {error, _} = Error -> Error
+    end;
+process(Task, ReadFun, Deadline) ->
+    ObjectKey = maps:get(object_key, Task),
+    Mime = maps:get(mime, Task),
+    case
+        attachment_content_worker:scan_stream(
+            ReadFun, fun eb_asset_content:sniff/2, Mime, Deadline
+        )
+    of
+        {ok, #{sha256 := Sha, size := Size}} ->
+            Receipt = attachment_content_receipt:issue(
+                #{
+                    attempt_key => maps:get(attempt_key, Task),
+                    object_key => ObjectKey,
+                    sha256 => Sha,
+                    size => Size,
+                    mime => Mime,
+                    verdict => <<"pass">>
+                },
+                maps:get(secret, Task)
+            ),
+            {ok, #{sha256 => Sha, size => Size, receipt => Receipt}};
+        {error, R} ->
+            {error, R}
+    end.
+
 strip_nl(B) -> binary:replace(B, <<"\n">>, <<>>, [global]).
 
 %% Worker 内 ReadChunkFun：presign GET + Range（Range 不在 presign 签名内，
@@ -73,8 +100,14 @@ strip_nl(B) -> binary:replace(B, <<"\n">>, <<>>, [global]).
 range_read_fun(Cfg, ObjectKey) ->
     fun(Offset, Len) ->
         Url = elib_s3_sign:presign_signed_url_at(
-            <<"GET">>, maps:get(endpoint, Cfg), maps:get(container, Cfg), ObjectKey,
-            [], calendar:universal_time(), 300, Cfg
+            <<"GET">>,
+            maps:get(endpoint, Cfg),
+            maps:get(container, Cfg),
+            ObjectKey,
+            [],
+            calendar:universal_time(),
+            300,
+            Cfg
         ),
         case
             httpc:request(

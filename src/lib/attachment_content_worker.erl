@@ -14,7 +14,8 @@
 
 -export([
     scan/6,
-    scan_stream/4
+    scan_stream/4,
+    digest_stream/2
 ]).
 
 -define(PROBE_BYTES, 65536).
@@ -86,6 +87,10 @@ scan_stream(ReadChunkFun, SniffFun, Mime, Deadline) ->
         is_text_family(Mime),
         0
     ).
+
+%% Verify bytes independently of content-type rules (including client ciphertext).
+digest_stream(ReadChunkFun, Deadline) ->
+    stream_rest(ReadChunkFun, 0, crypto:hash_init(sha256), Deadline, false, 0).
 
 stream_rest(ReadChunkFun, Offset, Ctx, Deadline, TextFamily, TextClean) ->
     case now_left(Deadline) of

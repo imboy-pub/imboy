@@ -13,6 +13,7 @@
 
 -export([
     scan_external/1,
+    verify_external/1,
     fetch_files/1,
     upload_file/1,
     render_export/1,
@@ -43,6 +44,15 @@ scan_external(Task) ->
             {error, {worker_missing, script}};
         {Es, Script} ->
             run_worker(Es, Script, Task1)
+    end.
+
+%% Use the same isolated reader without running MIME rules or issuing a scan receipt.
+verify_external(Task) ->
+    Binding = crypto:strong_rand_bytes(32),
+    case scan_external(Task#{action => verify_expected, binding => Binding}) of
+        {ok, #{integrity_binding := Binding}} -> ok;
+        {error, _} = Error -> Error;
+        _ -> {error, worker_bad_result_shape}
     end.
 
 %% ===== V3-18 P2：汇编 IO Worker 派发（fetch/upload；正文零过 BEAM） =====
@@ -324,6 +334,13 @@ decode_result(Bin, Task) ->
             {ok, _} when map_get(action, Task) =:= render_export ->
                 {error, worker_bad_result_shape};
             {ok, _} when map_get(action, Task) =:= upload_export ->
+                {error, worker_bad_result_shape};
+            {ok, #{integrity_binding := Binding}} when map_get(action, Task) =:= verify_expected ->
+                case maps:get(binding, Task) of
+                    Binding -> {ok, #{integrity_binding => Binding}};
+                    _ -> {error, worker_binding_mismatch}
+                end;
+            {ok, _} when map_get(action, Task) =:= verify_expected ->
                 {error, worker_bad_result_shape};
             {ok, #{sha256 := Sha, size := Size, receipt := Receipt}} ->
                 verify_receipt(Receipt, Sha, Size, Task);

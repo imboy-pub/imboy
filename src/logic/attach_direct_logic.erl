@@ -726,6 +726,28 @@ run_copy(Ns, Container, SourceKey, TargetKey) ->
             {unknown, copy_unknown}
     end.
 
+%% Copy metadata and a matching length alone do not attest the candidate bytes.
+%% The isolated worker reads the frozen physical target before winner publication.
+verify_candidate_content(ObjectKey, Row, Attempt, Sha, Size) ->
+    case attachment_storage:frozen_location(ObjectKey, Row) of
+        {ok, #{driver := garage, garage_config := Config, container := Container}} ->
+            attachment_worker_port:verify_external(#{
+                endpoint => maps:get(endpoint, Config),
+                ak => maps:get(access_key, Config),
+                sk => maps:get(secret_key, Config),
+                bucket => Container,
+                region => maps:get(region, Config, <<"garage">>),
+                object_key => maps:get(<<"target_key">>, Attempt),
+                expected_sha256 => Sha,
+                expected_size => Size,
+                deadline_ms => 60000
+            });
+        {error, _} = Error ->
+            Error;
+        _ ->
+            {error, location_unverified}
+    end.
+
 settle_outcome(ObjectKey, Row, Attempt, {copy_ok, Size}) ->
     Expected = maps:get(<<"direct_expected">>, Row, null),
     {ExpSize, ExpSha} = expected_of(Expected),
@@ -737,7 +759,18 @@ settle_outcome(ObjectKey, Row, Attempt, {copy_ok, Size}) ->
             %% Copy 实际成功但 size 与 expected 不符：candidate 不能成为 winner
             reject_copy(ObjectKey, AttemptNo, size_mismatch);
         _ ->
-            confirm_winner(ObjectKey, Row, Attempt, ExpSha, Size)
+            case verify_candidate_content(ObjectKey, Row, Attempt, ExpSha, Size) of
+                ok ->
+                    confirm_winner(ObjectKey, Row, Attempt, ExpSha, Size);
+                {error, content_digest_mismatch} ->
+                    reject_copy(ObjectKey, AttemptNo, content_digest_mismatch);
+                {error, content_size_mismatch} ->
+                    reject_copy(ObjectKey, AttemptNo, size_mismatch);
+                {error, _} ->
+                    settle_outcome(
+                        ObjectKey, Row, Attempt, {unknown, candidate_integrity_unverified}
+                    )
+            end
     end;
 settle_outcome(ObjectKey, _Row, Attempt, {rejected, Reason}) ->
     reject_copy(ObjectKey, ec_cnv:to_integer(maps:get(<<"attempt_no">>, Attempt)), Reason);
