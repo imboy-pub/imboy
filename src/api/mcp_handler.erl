@@ -121,12 +121,12 @@ init_sse(Req0) ->
     ),
     %% 重放先于 set_sse_pid：确保 last-event-id 之后、绑定之前无实时消息插入，
     %% 保证客户端收到的事件严格有序（重放 → 实时）。
-    Req2 = maybe_replay(
+    ok = maybe_replay(
         SessionId, cowboy_req:header(<<"last-event-id">>, Req1), Req1
     ),
     ok = barrel_mcp_session:set_sse_pid(SessionId, self()),
     Timer = erlang:send_after(?HEARTBEAT_INTERVAL_MS, self(), mcp_sse_heartbeat),
-    {cowboy_loop, Req2, #{
+    {cowboy_loop, Req1, #{
         session_id => SessionId,
         heartbeat_timer => Timer
     }}.
@@ -145,19 +145,18 @@ new_session() ->
     Sid.
 
 %% 无 Last-Event-ID → 不重放；有则取增量重放；越界（truncated）→ 提示客户端全量重拉。
-maybe_replay(_SessionId, undefined, Req) ->
-    Req;
+maybe_replay(_SessionId, undefined, _Req) ->
+    ok;
 maybe_replay(SessionId, LastId, Req) ->
     case barrel_mcp_session:events_since(SessionId, LastId) of
         {ok, Events} ->
-            lists:foldl(
-                fun({EventId, Payload}, ReqAcc) ->
+            lists:foreach(
+                fun({EventId, Payload}) ->
                     Json = barrel_mcp_protocol:encode(Payload),
                     cowboy_req:stream_body(
-                        sse_frame(EventId, Json), nofin, ReqAcc
+                        sse_frame(EventId, Json), nofin, Req
                     )
                 end,
-                Req,
                 Events
             );
         _ ->
@@ -177,9 +176,11 @@ maybe_replay(SessionId, LastId, Req) ->
 -spec info(any(), cowboy_req:req(), map()) ->
     {ok, cowboy_req:req(), map()} | {stop, cowboy_req:req(), map()}.
 info(mcp_sse_heartbeat, Req0, State) ->
-    Req = cowboy_req:stream_body(<<": heartbeat\n\n">>, nofin, Req0),
+    %% Cowboy HTTP/1 默认只在收到数据时刷新空闲计时，单向流需显式续期。
+    cowboy_req:cast({set_options, #{idle_timeout => 2 * ?HEARTBEAT_INTERVAL_MS}}, Req0),
+    ok = cowboy_req:stream_body(<<": heartbeat\n\n">>, nofin, Req0),
     NewTimer = erlang:send_after(?HEARTBEAT_INTERVAL_MS, self(), mcp_sse_heartbeat),
-    {ok, Req, State#{heartbeat_timer => NewTimer}};
+    {ok, Req0, State#{heartbeat_timer => NewTimer}};
 info({sse_send_message, Msg}, Req0, #{session_id := SessionId} = State) when
     is_map(Msg)
 ->
@@ -187,8 +188,8 @@ info({sse_send_message, Msg}, Req0, #{session_id := SessionId} = State) when
     %% 每帧唯一递增 EventId，记入 ring buffer 供 Last-Event-ID 重放。
     EventId = integer_to_binary(erlang:unique_integer([monotonic, positive])),
     _ = barrel_mcp_session:record_sse_event(SessionId, EventId, Msg),
-    Req = cowboy_req:stream_body(sse_frame(EventId, Json), nofin, Req0),
-    {ok, Req, State};
+    ok = cowboy_req:stream_body(sse_frame(EventId, Json), nofin, Req0),
+    {ok, Req0, State};
 info(session_terminated, Req, State) ->
     {stop, Req, State};
 info(_Other, Req, State) ->
