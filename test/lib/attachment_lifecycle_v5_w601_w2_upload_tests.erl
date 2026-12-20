@@ -16,8 +16,10 @@
 -export([specs/0]).
 -export([
     with_ordinary_direct_grant/2,
+    with_ordinary_direct_grant/4,
     ordinary_direct_post/3,
     put_and_confirm_ordinary_direct/5,
+    put_and_confirm_ordinary_direct/6,
     assert_interrupted_direct_put/4,
     with_widget_registration/3,
     assert_interrupted_widget_put/2,
@@ -1054,6 +1056,9 @@ rec_scenario(S, Ep, Driver, <<"internal_idempotency_postcommit_sign">>) ->
     #{replayed => true, postcommit_signed => true}.
 
 with_ordinary_direct_grant(S, Fun) ->
+    with_ordinary_direct_grant(S, ?BODY, #{}, Fun).
+
+with_ordinary_direct_grant(S, Bytes, Options, Fun) ->
     Registry = attachment_storage:registry(),
     {Root, OtherRoots} = maps:take(<<"w403-garage-root">>, maps:get(roots, Registry)),
     ok = application:set_env(
@@ -1068,22 +1073,25 @@ with_ordinary_direct_grant(S, Fun) ->
         Registered = ordinary_direct_post(
             S,
             <<"register">>,
-            #{
-                scope => <<"private">>,
-                filename => <<"w601.txt">>,
-                client_upload_id => elib_uuid:gen_v7()
-            }
+            maps:merge(
+                #{
+                    scope => <<"private">>,
+                    filename => <<"w601.txt">>,
+                    client_upload_id => elib_uuid:gen_v7()
+                },
+                Options
+            )
         ),
         ?assert(?F:success(Registered)),
         #{<<"object_key">> := Key} = ?F:payload(Registered),
-        Hash = ?S:sha(?BODY),
+        Hash = ?S:sha(Bytes),
         Declared = ordinary_direct_post(
             S,
             <<"declare">>,
             #{
                 object_key => Key,
                 sha256 => Hash,
-                size_bytes => byte_size(?BODY),
+                size_bytes => byte_size(Bytes),
                 mime => <<"text/plain">>
             }
         ),
@@ -1112,10 +1120,16 @@ ordinary_direct_post(S, Action, Body) ->
     ).
 
 put_and_confirm_ordinary_direct(S, Key, Attempt, Url, Headers) ->
-    ?assertEqual(200, garage_put_status(Url, Headers, ?BODY)),
-    assert_ordinary_direct_confirmation(S, Key, Attempt).
+    put_and_confirm_ordinary_direct(S, Key, Attempt, Url, Headers, ?BODY).
+
+put_and_confirm_ordinary_direct(S, Key, Attempt, Url, Headers, Bytes) ->
+    ?assertEqual(200, garage_put_status(Url, Headers, Bytes)),
+    assert_ordinary_direct_confirmation(S, Key, Attempt, Bytes).
 
 assert_ordinary_direct_confirmation(S, Key, Attempt) ->
+    assert_ordinary_direct_confirmation(S, Key, Attempt, ?BODY).
+
+assert_ordinary_direct_confirmation(S, Key, Attempt, Bytes) ->
     Done = ordinary_direct_post(S, <<"finalize">>, #{object_key => Key, attempt_id => Attempt}),
     ?assert(?F:success(Done)),
     #{<<"state">> := <<"CONFIRMED">>} = ?F:payload(Done),
@@ -1126,7 +1140,7 @@ assert_ordinary_direct_confirmation(S, Key, Attempt) ->
         [Key]
     ),
     ?assertEqual(
-        {ok, ?BODY},
+        {ok, Bytes},
         attachment_storage_garage:read(
             <<"w403-garage">>, maps:get(bucket, S), Target
         )

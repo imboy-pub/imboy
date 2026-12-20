@@ -240,25 +240,36 @@ imm_scenario(S, Ep, Driver, <<"hash_mismatch_no_confirm">>) ->
     ?assertNot(?F:success(Result)),
     ?assertEqual(0, ?S:attach_count(key(T))),
     #{confirm_status => maps:get(status, Result), real_hash_enforced => true};
-imm_scenario(S, ordinary, Driver, <<"ciphertext_only_no_plaintext_hash">>) ->
-    Cipher = <<"w601 ciphertext-only bytes (client encrypted)">>,
-    T = reg(S, ordinary, Driver),
-    ?assert(?F:success(put_bytes(S, T, Cipher))),
-    Ok = ?FW:confirm_with(maps:get(fixture, T), T, #{cipher => <<"AES-256-GCM">>}),
-    ?assert(?F:success(Ok)),
-    {ok, [#{<<"cipher">> := StoredCipher, <<"file_hash256">> := StoredHash}]} =
-        elib_pg:query(
-            <<"SELECT cipher, file_hash256 FROM attachment WHERE path=$1">>, [key(T)]
+imm_scenario(S, ordinary, garage, <<"ciphertext_only_no_plaintext_hash">>) ->
+    Suite = <<"AES-256-GCM">>,
+    Plain = <<"test fixture plaintext">>,
+    {Cipher, Tag} = crypto:crypto_one_time_aead(
+        aes_256_gcm, crypto:strong_rand_bytes(32), crypto:strong_rand_bytes(12), Plain, <<>>, true
+    ),
+    Bytes = <<Cipher/binary, Tag/binary>>,
+    ?UPLOAD:with_ordinary_direct_grant(S, Bytes, #{cipher => Suite}, fun(
+        Key, Attempt, Hash, Url, Headers
+    ) ->
+        ?UPLOAD:put_and_confirm_ordinary_direct(S, Key, Attempt, Url, Headers, Bytes),
+        {ok, [#{<<"cipher">> := Suite, <<"file_hash256">> := Hash}]} = elib_pg:query(
+            <<"SELECT cipher, file_hash256 FROM attachment WHERE path=$1">>, [Key]
         ),
-    ?assertEqual(<<"AES-256-GCM">>, StoredCipher),
-    ?assertEqual(?S:sha(Cipher), StoredHash),
-    %% 未知套件 fail-closed：宁可拒绝 confirm 也不把密文对象标成明文。
-    T2 = reg(S, ordinary, Driver),
-    ?assert(?F:success(put_bytes(S, T2, Cipher))),
-    Bad = ?FW:confirm_with(maps:get(fixture, T2), T2, #{cipher => <<"ROT13">>}),
+        ?assertEqual(?S:sha(Bytes), Hash),
+        ?assertNotEqual(?S:sha(Plain), Hash)
+    end),
+    Cid = elib_uuid:gen_v7(),
+    Bad = ?UPLOAD:ordinary_direct_post(S, <<"register">>, #{
+        scope => <<"private">>,
+        filename => <<"w601-bad-cipher.txt">>,
+        client_upload_id => Cid,
+        cipher => <<"ROT13">>
+    }),
     ?assertNot(?F:success(Bad)),
-    ?assertEqual(0, ?S:attach_count(key(T2))),
-    #{cipher_stored => <<"AES-256-GCM">>, plaintext_hash_absent => true};
+    #{<<"code">> := 400, <<"msg">> := <<"unsupported_cipher">>} = jsone:decode(maps:get(body, Bad)),
+    {ok, [#{<<"n">> := 0}]} = elib_pg:query(
+        <<"SELECT count(*) AS n FROM attach_pending WHERE client_upload_id=$1">>, [Cid]
+    ),
+    #{cipher_stored => Suite, plaintext_hash_absent => true};
 imm_scenario(S, ordinary, garage, <<"crash_after_pin_before_put_resume">>) ->
     ?UPLOAD:with_ordinary_direct_grant(S, fun(Key, Attempt, Hash, Url, Headers) ->
         ?UPLOAD:assert_interrupted_direct_put(Key, Hash, Url, Headers),
