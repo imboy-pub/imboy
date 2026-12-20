@@ -147,7 +147,7 @@ pin_scenario(S, ordinary, garage, <<"first_content_pin">>) ->
             [Key]
         ),
         ?assertEqual(Hash, maps:get(<<"sha">>, Row)),
-        ?assertEqual(200, widget_put_status(Url, Headers, ?BODY)),
+        ?assertEqual(200, garage_put_status(Url, Headers, ?BODY)),
         assert_ordinary_direct_confirmation(S, Key, Attempt),
         #{pin_sha256 => Hash, confirmed => true}
     end);
@@ -162,6 +162,23 @@ pin_scenario(S, Ep, Driver, <<"first_content_pin">>) ->
     ?assertEqual(?F:success(?F:confirm(T)), true),
     ?assertEqual({ok, ?BODY}, ?F:read(T)),
     #{pin_sha256 => maps:get(<<"sha256">>, Pin), confirmed => true};
+pin_scenario(S, ordinary, garage, <<"two_different_payloads_race">>) ->
+    with_ordinary_direct_grant(S, fun(Key, Attempt, _Hash, Url, Headers) ->
+        %% The first declaration is durable while its client has yet to send any bytes.
+        Competing = ordinary_direct_post(S, <<"declare">>, #{
+            object_key => Key,
+            sha256 => ?S:sha(?OTHER),
+            size_bytes => byte_size(?OTHER),
+            mime => <<"text/plain">>
+        }),
+        {ok, #{<<"code">> := 409, <<"msg">> := <<"expected_conflict">>}} =
+            json_body(maps:get(body, Competing)),
+        assert_no_capability(?F:payload(Competing)),
+        ?assertEqual({error, not_found}, read_direct_staging(Url)),
+        ?assertEqual(200, garage_put_status(Url, Headers, ?BODY)),
+        assert_ordinary_direct_confirmation(S, Key, Attempt),
+        #{winner => <<"first_declaration">>, loser_provider_puts => 0}
+    end);
 pin_scenario(S, Ep, Driver, <<"two_different_payloads_race">>) ->
     T = reg(S, Ep, Driver),
     ?S:with_put_barrier(T, fun(Barrier) ->
@@ -181,8 +198,8 @@ pin_scenario(S, Ep, Driver, <<"two_different_payloads_race">>) ->
     #{winner => <<"first_pin">>, loser_provider_puts => 0};
 pin_scenario(S, ordinary, garage, <<"same_payload_retry">>) ->
     with_ordinary_direct_grant(S, fun(Key, Attempt, _Hash, Url, Headers) ->
-        ?assertEqual(200, widget_put_status(Url, Headers, ?BODY)),
-        ?assertEqual(200, widget_put_status(Url, Headers, ?BODY)),
+        ?assertEqual(200, garage_put_status(Url, Headers, ?BODY)),
+        ?assertEqual(200, garage_put_status(Url, Headers, ?BODY)),
         assert_ordinary_direct_confirmation(S, Key, Attempt),
         #{retry_idempotent => true, retry_status => 200}
     end);
@@ -233,12 +250,20 @@ pin_scenario(S, Ep, Driver, <<"pin_commit_recovered_same_hash">>) ->
     #{recovered_same_hash => true, provider_puts_after_recovery => 1};
 pin_scenario(S, cs_widget, Driver, <<"body_path_swap_rejected">>) ->
     with_widget_registration(S, Driver, fun(_Fixture, _Cid, _Key, Grant) ->
-        {Url, Headers, Bucket, Staging} = widget_put_grant(Grant),
-        ?assertEqual(200, widget_put_status(Url, Headers, ?BODY)),
-        ?assertEqual(400, widget_put_status(Url, Headers, ?OTHER)),
+        {Url, Headers, Bucket, Staging} = garage_put_grant(Grant),
+        ?assertEqual(200, garage_put_status(Url, Headers, ?BODY)),
+        ?assertEqual(400, garage_put_status(Url, Headers, ?OTHER)),
         ?assertEqual(
             {ok, ?BODY}, attachment_storage_garage:read(<<"w403-garage">>, Bucket, Staging)
         ),
+        #{swapped_body_status => 400, provider_puts => 1}
+    end);
+pin_scenario(S, ordinary, garage, <<"body_path_swap_rejected">>) ->
+    with_ordinary_direct_grant(S, fun(Key, Attempt, _Hash, Url, Headers) ->
+        ?assertEqual(200, garage_put_status(Url, Headers, ?BODY)),
+        ?assertEqual(400, garage_put_status(Url, Headers, ?OTHER)),
+        ?assertEqual({ok, ?BODY}, read_direct_staging(Url)),
+        assert_ordinary_direct_confirmation(S, Key, Attempt),
         #{swapped_body_status => 400, provider_puts => 1}
     end);
 pin_scenario(S, Ep, Driver, <<"body_path_swap_rejected">>) ->
@@ -306,15 +331,15 @@ pin_scenario(S, cs_widget, Driver, <<"new_url_cannot_bypass_gateway">>) ->
         Renewed = widget_direct_operation(S, Key, <<"renew">>),
         ?assert(?F:success(Renewed)),
         #{<<"object_key">> := Key} = Grant = ?F:payload(Renewed),
-        {Url, Headers, Bucket, Staging} = widget_put_grant(Grant),
+        {Url, Headers, Bucket, Staging} = garage_put_grant(Grant),
         Parsed = uri_string:parse(Url),
         Unsigned = uri_string:recompose(maps:remove(query, Parsed)),
-        Code = widget_put_status(Unsigned, [], ?BODY),
+        Code = garage_put_status(Unsigned, [], ?BODY),
         ?assert(lists:member(Code, [401, 403])),
         ?assertEqual(
             {error, not_found}, attachment_storage_garage:read(<<"w403-garage">>, Bucket, Staging)
         ),
-        ?assertEqual(200, widget_put_status(Url, Headers, ?BODY)),
+        ?assertEqual(200, garage_put_status(Url, Headers, ?BODY)),
         #{provider_unsigned_status => Code, renewed_signed_put => true}
     end);
 pin_scenario(S, Ep, Driver, <<"new_url_cannot_bypass_gateway">>) when
@@ -591,7 +616,7 @@ rec_scenario(S, Ep, Driver, <<"renew_races_intent">>) ->
     #{intent_won => true, renew_rejected => true};
 rec_scenario(S, ordinary, garage, <<"confirmed_no_new_capability">>) ->
     with_ordinary_direct_grant(S, fun(Key, Attempt, Hash, Url, Headers) ->
-        ?assertEqual(200, widget_put_status(Url, Headers, ?BODY)),
+        ?assertEqual(200, garage_put_status(Url, Headers, ?BODY)),
         assert_ordinary_direct_confirmation(S, Key, Attempt),
         Renew = ordinary_direct_post(S, <<"renew">>, #{object_key => Key, sha256 => Hash}),
         #{<<"object_key">> := Key, <<"state">> := <<"CONFIRMED">>} = Renewed = ?F:payload(Renew),
@@ -836,7 +861,7 @@ with_ordinary_direct_grant(S, Fun) ->
         #{<<"required_headers">> := Pairs} = Grant,
         MimeHeaders = maps:from_list([{K, V} || [K, V] <- Pairs]),
         {Url, Headers, _Bucket, _Staging} =
-            widget_put_grant(#{<<"upload">> => Grant#{<<"required_headers">> => MimeHeaders}}),
+            garage_put_grant(#{<<"upload">> => Grant#{<<"required_headers">> => MimeHeaders}}),
         Fun(Key, Attempt, Hash, Url, Headers)
     after
         application:set_env(imboy, attachment_storage_registry, Registry)
@@ -900,7 +925,7 @@ widget_direct_operation(S, Key, Operation) ->
         <<"application/json">>
     ).
 
-widget_put_grant(#{
+garage_put_grant(#{
     <<"upload">> := #{
         <<"method">> := <<"PUT">>, <<"url">> := Url, <<"required_headers">> := Required
     }
@@ -920,7 +945,12 @@ widget_put_grant(#{
     ],
     {Url, Headers, Bucket, Staging}.
 
-widget_put_status(Url, Headers, Body) ->
+read_direct_staging(Url) ->
+    #{path := <<"/", BucketAndKey/binary>>} = uri_string:parse(Url),
+    [Bucket, Staging] = binary:split(BucketAndKey, <<"/">>),
+    attachment_storage_garage:read(<<"w403-garage">>, Bucket, Staging).
+
+garage_put_status(Url, Headers, Body) ->
     {ok, {{_, Code, _}, _, _}} = httpc:request(
         put,
         {binary_to_list(Url), Headers, "text/plain", Body},
