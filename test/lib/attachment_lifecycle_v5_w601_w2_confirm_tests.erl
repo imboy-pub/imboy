@@ -477,10 +477,10 @@ old_scenario(S, ordinary, Driver, <<"unknown_legacy_pending">>) ->
 old_scenario(S, enterprise_internal, Driver, <<"unknown_legacy_pending">>) ->
     T = reg(S, enterprise_internal, Driver),
     S2 = maps:get(fixture, T),
-    Scope = maps:get(scope, S2),
-    Org = maps:get(org_id, Scope),
+    [<<"eis">>, OrgBin, SystemBin | _] = binary:split(key(T), <<"/">>, [global]),
+    Org = binary_to_integer(OrgBin),
     GhostKey = enterprise_asset_repo:build_object_key(
-        Org, maps:get(service_identity_id, Scope), <<"w601-ghost.bin">>
+        integration_system, Org, binary_to_integer(SystemBin), <<"w601-ghost.bin">>
     ),
     %% F9：enterprise internal V5 pending 与 ordinary 同在 attach_pending
     %% （confirm 的 pending_find_locked_tx 即查此表）——先真实登记受保护
