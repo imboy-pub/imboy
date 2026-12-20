@@ -434,6 +434,34 @@ pin_scenario(S, Ep, Driver, <<"new_url_cannot_bypass_gateway">>) when
         #{renew => <<"descriptor_only">>, upload_token_present => true},
         provider_unsigned_denied(S, Driver, T)
     );
+pin_scenario(S, ordinary, garage, <<"frozen_internal_signature_expiry">>) ->
+    with_short_garage_put_url(fun() ->
+        with_ordinary_direct_grant(S, fun(Key, _Attempt, Hash, Url, Headers) ->
+            Status = assert_expired_garage_put(Url, Headers),
+            {ok, [#{<<"sha">> := Hash, <<"state">> := <<"GRANTED">>}]} = elib_pg:query(
+                <<
+                    "SELECT direct_expected->>'sha256' AS sha, direct_state AS state "
+                    "FROM attach_pending WHERE object_key=$1"
+                >>,
+                [Key]
+            ),
+            #{expired_status => Status, frozen_driver_expired => true}
+        end)
+    end);
+pin_scenario(S, cs_widget, garage, <<"frozen_internal_signature_expiry">>) ->
+    with_short_garage_put_url(fun() ->
+        with_widget_registration(S, garage, fun(Fixture, Cid, Key, Grant) ->
+            {Url, Headers, _Bucket, _Staging} = garage_put_grant(Grant),
+            Code = assert_expired_garage_put(Url, Headers),
+            Status = widget_direct_operation(S, Key, <<"status">>),
+            ?assert(?F:success(Status)),
+            #{<<"object_key">> := Key, <<"session_state">> := <<"registered">>} =
+                View = ?F:payload(Status),
+            assert_no_capability(View),
+            ?assertEqual([#{<<"object_key">> => Key}], cid_rows(Fixture, ordinary, Cid)),
+            #{expired_status => Code, frozen_driver_expired => true}
+        end)
+    end);
 pin_scenario(S, Ep, Driver, <<"frozen_internal_signature_expiry">>) when
     Ep =:= ordinary; Ep =:= enterprise_internal
 ->
@@ -1128,6 +1156,37 @@ assert_interrupted_direct_put(Key, Hash, Url, Headers) ->
         [Key]
     ),
     ?assertEqual({error, not_found}, read_direct_staging(Url)).
+
+%% Keep the real clock, S3 signing implementation and Garage verifier.
+%% Only the test URL lifetime is shortened to make the expiry observable.
+with_short_garage_put_url(Fun) ->
+    ok = meck:new(elib_s3_sign, [passthrough, no_link]),
+    try
+        ok = meck:expect(elib_s3_sign, presign_signed_url_at, fun
+            (<<"PUT">> = Method, Endpoint, Bucket, Key, Headers, Now, _TTL, Config) ->
+                meck:passthrough([Method, Endpoint, Bucket, Key, Headers, Now, 2, Config]);
+            (Method, Endpoint, Bucket, Key, Headers, Now, TTL, Config) ->
+                meck:passthrough([Method, Endpoint, Bucket, Key, Headers, Now, TTL, Config])
+        end),
+        Fun()
+    after
+        meck:unload(elib_s3_sign)
+    end.
+
+assert_expired_garage_put(Url, Headers) ->
+    #{query := Query} = uri_string:parse(Url),
+    ?assertEqual(
+        <<"2">>, proplists:get_value(<<"X-Amz-Expires">>, uri_string:dissect_query(Query))
+    ),
+    timer:sleep(3100),
+    {ok, {{_, Status, _}, _, Response}} = garage_put(Url, Headers, ?BODY),
+    ?assertEqual(400, Status),
+    ?assertNotEqual(nomatch, binary:match(Response, <<"<Code>InvalidRequest</Code>">>)),
+    ?assertNotEqual(
+        nomatch, binary:match(Response, <<"<Message>Bad request: Date is too old</Message>">>)
+    ),
+    ?assertEqual({error, not_found}, read_direct_staging(Url)),
+    Status.
 
 read_direct_staging(Url) ->
     #{path := <<"/", BucketAndKey/binary>>} = uri_string:parse(Url),
