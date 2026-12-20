@@ -213,7 +213,14 @@ pin_scenario(S, Ep, Driver, <<"same_payload_retry">>) ->
     #{retry_idempotent => true, retry_status => maps:get(status, Retry)};
 pin_scenario(S, ordinary, garage, <<"pin_commit_unknown_no_put">>) ->
     with_ordinary_direct_grant(S, fun(Key, _Attempt, Hash, Url, Headers) ->
-        assert_interrupted_ordinary_put(Key, Hash, Url, Headers),
+        assert_interrupted_direct_put(Key, Hash, Url, Headers),
+        #{pin_durable_without_object => true, failed_status => true}
+    end);
+pin_scenario(S, cs_widget, garage, <<"pin_commit_unknown_no_put">>) ->
+    with_widget_registration(S, garage, fun(Fixture, Cid, Key, Grant) ->
+        {Url, Headers, _Bucket, _Staging} = garage_put_grant(Grant),
+        assert_interrupted_direct_put(Key, ?S:sha(?BODY), Url, Headers),
+        ?assertEqual([#{<<"object_key">> => Key}], cid_rows(Fixture, ordinary, Cid)),
         #{pin_durable_without_object => true, failed_status => true}
     end);
 pin_scenario(S, Ep, Driver, <<"pin_commit_unknown_no_put">>) ->
@@ -239,7 +246,7 @@ pin_scenario(S, Ep, Driver, <<"pin_commit_unknown_no_put">>) ->
     #{pin_durable_without_object => true, failed_status => true};
 pin_scenario(S, ordinary, garage, <<"pin_commit_recovered_same_hash">>) ->
     with_ordinary_direct_grant(S, fun(Key, Attempt, Hash, Url, Headers) ->
-        assert_interrupted_ordinary_put(Key, Hash, Url, Headers),
+        assert_interrupted_direct_put(Key, Hash, Url, Headers),
         ?assertEqual(200, garage_put_status(Url, Headers, ?BODY)),
         assert_ordinary_direct_confirmation(S, Key, Attempt),
         #{recovered_same_hash => true, provider_puts_after_recovery => 1}
@@ -957,7 +964,7 @@ garage_put_grant(#{
     ],
     {Url, Headers, Bucket, Staging}.
 
-assert_interrupted_ordinary_put(Key, Hash, Url, Headers) ->
+assert_interrupted_direct_put(Key, Hash, Url, Headers) ->
     ok = meck:new(httpc, [passthrough, no_link]),
     try
         ok = meck:expect(httpc, request, fun
