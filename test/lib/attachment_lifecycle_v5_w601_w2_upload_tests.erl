@@ -609,25 +609,25 @@ rec_scenario(S, enterprise_seat, Driver, <<"authorization_revoked">>) ->
     ?assertEqual(403, maps:get(status, R)),
     #{intruder_status => 403, disclosed => false};
 rec_scenario(S, cs_widget, Driver, <<"authorization_revoked">>) ->
-    T = reg(S, cs_widget, Driver),
-    S2 = maps:get(fixture, T),
-    Ctx = intruder_widget_ctx(S2),
-    Id = #{
-        operation => <<"status">>,
-        client_upload_id => client_id(T),
-        upload_ref => upload_ref_of(T),
-        asset_id => asset_id_of(T),
-        installation_id => maps:get(installation_id, Ctx)
-    },
-    R = ?F:request(
-        S2, post, widget_presign_path(S2), Id, maps:get(headers, Ctx), <<"application/json">>
-    ),
-    ?assertNot(?F:success(R)),
-    %% F5：令牌 contact ≠ 目标会话 contact，subject 不一致在会话归属门拒绝：
-    %% {not_session_contact, _, _} → 422（cs_widget_session_app.erl:589，
-    %% cs_http.erl:985-986）——原探针令牌绑同 contact 时生产真实放行 200。
-    ?assertEqual(422, maps:get(status, R)),
-    #{intruder_status => 422, disclosed => false};
+    with_widget_registration(S, Driver, fun(Fixture, Cid, Key, _Grant) ->
+        Owner = widget_direct_operation(S, Key, <<"status">>),
+        ?assert(?F:success(Owner)),
+        #{<<"object_key">> := Key} = ?F:payload(Owner),
+        Ctx = intruder_widget_ctx(S),
+        Body = #{
+            operation => <<"status">>,
+            object_key => Key,
+            installation_id => maps:get(installation_id, Ctx)
+        },
+        Denied = ?F:request(
+            S, post, widget_presign_path(S), Body, maps:get(headers, Ctx), <<"application/json">>
+        ),
+        ?assertNot(?F:success(Denied)),
+        ?assertEqual(422, maps:get(status, Denied)),
+        assert_no_capability(?F:payload(Denied)),
+        ?assertEqual([#{<<"object_key">> => Key}], cid_rows(Fixture, ordinary, Cid)),
+        #{intruder_status => 422, disclosed => false}
+    end);
 rec_scenario(S, cs_widget, Driver, <<"request_id_payload_conflict">>) ->
     with_widget_registration(S, Driver, fun(Fixture, Cid, Key, _Grant) ->
         Conflict = conflicting_register(Fixture, cs_widget, Driver),
