@@ -20,6 +20,12 @@ group_schedule_feature_enabled_mocks() ->
     [
         {imboy_feature, [
             {'ensure_enabled', 2, fun(_Req, group_schedule) -> ok end}
+        ]},
+        {config_ds, [
+            {'get', 2, fun
+                (<<"adm_role_permissions">>, #{}) -> #{};
+                (<<"adm_role_names">>, #{}) -> #{}
+            end}
         ]}
     ].
 
