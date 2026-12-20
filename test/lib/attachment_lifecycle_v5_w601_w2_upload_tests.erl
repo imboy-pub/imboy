@@ -652,6 +652,32 @@ rec_scenario(S, Ep, Driver, <<"request_id_payload_conflict">>) ->
     assert_register_conflict(Ep, Conflict),
     ?assert(key_unchanged(T)),
     #{conflict_status => maps:get(status, Conflict), no_new_key => true};
+rec_scenario(S, cs_widget, Driver, <<"commit_unknown_no_capability">>) ->
+    with_widget_registration(S, Driver, fun(Fixture, OriginalCid, OriginalKey, _Grant) ->
+        Cid = elib_uuid:gen_v7(),
+        Register = fun() -> raw_register(Fixture, cs_widget, Driver, <<"w403.txt">>, Cid) end,
+        ?S:fail_next_query(<<"fn_eb_direct_reserve">>, {error, commit_unknown}, fun() ->
+            Down = Register(),
+            assert_register_failclosed(cs_widget, Down),
+            ?assertEqual([], cid_rows(Fixture, ordinary, Cid)),
+            ?assertEqual([], cid_rows(Fixture, cs_widget, Cid)),
+            ?assertEqual(
+                [#{<<"object_key">> => OriginalKey}],
+                cid_rows(Fixture, ordinary, OriginalCid)
+            )
+        end),
+        First = Register(),
+        ?assert(?F:success(First)),
+        #{<<"object_key">> := Key, <<"upload">> := #{<<"method">> := <<"PUT">>}} = ?F:payload(
+            First
+        ),
+        Replay = Register(),
+        ?assert(?F:success(Replay)),
+        #{<<"object_key">> := Key} = ?F:payload(Replay),
+        ?assertEqual([#{<<"object_key">> => Key}], cid_rows(Fixture, ordinary, Cid)),
+        ?assertEqual([#{<<"object_key">> => Key}], cid_rows(Fixture, cs_widget, Cid)),
+        #{commit_unknown_status => true, recovered_same_key => true}
+    end);
 rec_scenario(S, Ep, Driver, <<"commit_unknown_no_capability">>) ->
     T0 = reg(S, Ep, Driver),
     Fragment = register_fragment(Ep),
