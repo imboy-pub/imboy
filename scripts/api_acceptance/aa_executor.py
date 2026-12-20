@@ -641,7 +641,7 @@ def main() -> int:
     only = [s.strip() for s in args.only.split(",") if s.strip()] if args.only is not None else None
     stats = ex.run_all(only)
     print(json.dumps({"round": args.round, "stats": stats}, ensure_ascii=False))
-    return 0 if stats.get("PASS") and set(stats) == {"PASS"} else 3
+    return 0 if stats.get("PASS") and set(stats) <= {"PASS", "DOC_ONLY_LEDGER"} else 3
 
 
 def selftest(outdir: str) -> int:

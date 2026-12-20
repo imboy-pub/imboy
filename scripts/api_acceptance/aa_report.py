@@ -252,6 +252,7 @@ def main():
         "ops_not_executed": len(scope_ops - ops_attempted),
         "cases_total_in_catalog": len(catalog),
         "cases_applicable": len(applicable_cases),
+        "cases_doc_only": sum(c["applicability"] == "doc-only" for c in catalog.values()),
         "cases_executed": len(applicable_results),
         "cases_by_outcome": dict(by_outcome),
         "requests_total": len(requests),

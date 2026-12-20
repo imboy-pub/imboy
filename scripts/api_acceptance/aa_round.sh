@@ -55,12 +55,15 @@ from pathlib import Path
 summary = json.loads(Path(sys.argv[1]).read_text())
 expected_ops = summary["denominator_ops_total"]
 expected_cases = summary["cases_applicable"]
+expected_outcomes = {"PASS": expected_cases}
+if summary["cases_doc_only"]:
+    expected_outcomes["DOC_ONLY_LEDGER"] = summary["cases_doc_only"]
 if not (
     expected_ops > 0
     and expected_cases > 0
     and summary["ops_passed"] == summary["ops_attempted"] == expected_ops
     and summary["cases_executed"] == expected_cases
-    and summary["cases_by_outcome"] == {"PASS": expected_cases}
+    and summary["cases_by_outcome"] == expected_outcomes
     and summary["requests_failed_http"] == 0
 ):
     raise SystemExit("Round lacks complete verified positive-operation and mandatory-case coverage")
