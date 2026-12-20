@@ -657,6 +657,23 @@ rec_scenario(S, Ep, Driver, <<"restart_before_put">>) ->
     ?assertEqual(true, maps:get(<<"can_resume">>, Data)),
     ?assert(is_map_key(<<"session_state">>, Data)),
     #{status_capability => <<"none">>, can_resume => maps:get(<<"can_resume">>, Data)};
+rec_scenario(S, cs_widget, garage, <<"expired_capability_same_key_renew">>) ->
+    with_short_garage_put_url(fun() ->
+        with_widget_registration(S, garage, fun(Fixture, Cid, Key, Grant) ->
+            {Url, Headers, _Bucket, _Staging} = garage_put_grant(Grant),
+            _ = assert_expired_garage_put(Url, Headers),
+            Before = persisted_upload_expiry(Key),
+            #{<<"attempt_id">> := Previous} = Grant,
+            Renew = widget_direct_operation(S, Key, <<"renew">>),
+            ?assert(?F:success(Renew)),
+            #{<<"object_key">> := Key, <<"attempt_id">> := Next} = NewGrant = ?F:payload(Renew),
+            ?assert(ec_cnv:to_integer(Next) > ec_cnv:to_integer(Previous)),
+            ?assert(persisted_upload_expiry(Key) > Before),
+            ?assertEqual([#{<<"object_key">> => Key}], cid_rows(Fixture, ordinary, Cid)),
+            put_and_confirm_widget(S, Key, NewGrant),
+            #{renewed => true, same_key => true, expires_at_moved_forward => true}
+        end)
+    end);
 rec_scenario(S, Ep, Driver, <<"expired_capability_same_key_renew">>) when
     Ep =:= enterprise_seat; Ep =:= cs_widget
 ->
@@ -1172,6 +1189,17 @@ with_short_garage_put_url(Fun) ->
     after
         meck:unload(elib_s3_sign)
     end.
+
+persisted_upload_expiry(Key) ->
+    {ok, [#{<<"expiry">> := Expiry}]} = elib_pg:query(
+        <<
+            "SELECT extract(epoch FROM upload_expires_at)::bigint AS expiry "
+            "FROM attach_pending WHERE object_key=$1"
+        >>,
+        [Key]
+    ),
+    ?assert(is_integer(Expiry)),
+    Expiry.
 
 assert_expired_garage_put(Url, Headers) ->
     #{query := Query} = uri_string:parse(Url),
