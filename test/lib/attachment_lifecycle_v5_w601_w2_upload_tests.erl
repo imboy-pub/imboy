@@ -594,6 +594,25 @@ rec_scenario(S, cs_widget, Driver, <<"authorization_revoked">>) ->
     %% cs_http.erl:985-986）——原探针令牌绑同 contact 时生产真实放行 200。
     ?assertEqual(422, maps:get(status, R)),
     #{intruder_status => 422, disclosed => false};
+rec_scenario(S, cs_widget, Driver, <<"request_id_payload_conflict">>) ->
+    Registry = attachment_storage:registry(),
+    {Root, Roots} = maps:take(<<"w403-garage-root">>, maps:get(roots, Registry)),
+    ok = application:set_env(
+        imboy, attachment_storage_registry, Registry#{roots => Roots#{<<"w403-garage">> => Root}}
+    ),
+    try
+        Cid = elib_uuid:gen_v7(),
+        Fixture = #{fixture => S, client_upload_id => Cid},
+        Registered = raw_register(Fixture, cs_widget, Driver, <<"w403.txt">>, Cid),
+        ?assert(?F:success(Registered)),
+        #{<<"object_key">> := Key} = ?F:payload(Registered),
+        Conflict = conflicting_register(Fixture, cs_widget, Driver),
+        assert_register_conflict(cs_widget, Conflict),
+        ?assertEqual([#{<<"object_key">> => Key}], cid_rows(Fixture, ordinary, Cid)),
+        #{conflict_status => maps:get(status, Conflict), no_new_key => true}
+    after
+        application:set_env(imboy, attachment_storage_registry, Registry)
+    end;
 rec_scenario(S, Ep, Driver, <<"request_id_payload_conflict">>) ->
     T = reg(S, Ep, Driver),
     %% 同 cid 重放先于拟用 key 裁决（migration 00000191：UUID advisory lock
@@ -1082,10 +1101,10 @@ new_intruder_uid() ->
             "INSERT INTO public.\"user\"(id,account,nickname,password,status,account_type,reg_ip,reg_cosv,created_at)"
             " VALUES($1,$2,'fixture','',1,0,'127.0.0.1','w601',now()) RETURNING id"
         >>,
-        [Uid, <<"w601-intruder-", (integer_to_binary(Uid))/binary>>]
+        [Uid, <<"fhaa_w601", (integer_to_binary(Uid))/binary, "_u19@test.imboy.local">>]
     ),
     Did = <<"w601-device-", (integer_to_binary(Uid))/binary>>,
-    ok = qr_login_logic:log_device_login(Uid, Did, <<"w601">>, <<"web">>),
+    ok = qr_login_logic:log_device_login(Uid, Did, <<"w601">>, <<"android">>),
     {Uid, Did}.
 
 %% ordinary 域：真实第二用户 bearer token（查他人 pending → 404）。

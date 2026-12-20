@@ -203,10 +203,29 @@ seed(S) ->
         <<"UPDATE organization_business_identity_assignment SET business_identity_id=$3,function_key='customer_service' WHERE organization_id=$1 AND user_id=$2">>,
         [Org, Actor, Identity]
     ),
+    Installation = cs_pg_test_fixture:id(),
+    Visitor = binary:encode_hex(crypto:strong_rand_bytes(32), lowercase),
+    {ok, _} = cs_pg_widget:insert_widget_installation(Org, #{
+        id => Installation,
+        public_widget_id => integer_to_binary(Installation),
+        display_name => <<"w403">>,
+        allowed_origins => [],
+        branding => #{},
+        consent_version => <<"w403-v1">>
+    }),
+    VisitId = cs_pg_test_fixture:id(),
+    {ok, _} = cs_pg_widget:insert_widget_bootstrap_token(Org, #{
+        id => VisitId,
+        contact_id => maps:get(contact_id, Scope),
+        token_digest => cs_widget_support:token_digest(#{}, Visitor),
+        expires_at => os:system_time(second) + 3600,
+        widget_installation_id => Installation
+    }),
     {ok, Session} = cs_session_app:open_session(Org, #{
         workspace_id => Ws,
         contact_id => maps:get(contact_id, Scope),
         conversation_id => maps:get(conversation_id, Scope),
+        visit_token_id => VisitId,
         at => os:system_time(second)
     }),
     SessionId = maps:get(id, Session),
@@ -228,23 +247,6 @@ seed(S) ->
         {ok, _DeviceRowId} -> ok
     end,
     SeatToken = token_ds:encrypt_seat_token(Actor, Did),
-    Installation = cs_pg_test_fixture:id(),
-    Visitor = binary:encode_hex(crypto:strong_rand_bytes(32), lowercase),
-    {ok, _} = cs_pg_widget:insert_widget_installation(Org, #{
-        id => Installation,
-        public_widget_id => integer_to_binary(Installation),
-        display_name => <<"w403">>,
-        allowed_origins => [],
-        branding => #{},
-        consent_version => <<"w403-v1">>
-    }),
-    {ok, _} = cs_pg_widget:insert_widget_bootstrap_token(Org, #{
-        id => cs_pg_test_fixture:id(),
-        contact_id => maps:get(contact_id, Scope),
-        token_digest => cs_widget_support:token_digest(#{}, Visitor),
-        expires_at => os:system_time(second) + 3600,
-        widget_installation_id => Installation
-    }),
     application:set_env(imboy, postgre_aes_key, crypto:strong_rand_bytes(32)),
     %% R04/R05b：internal 面凭证=ibs_ 系统域（enterprise_internal_signature
     %% 只分派 integration_system 槽位）。系统 + org 绑定 + 活跃 access key

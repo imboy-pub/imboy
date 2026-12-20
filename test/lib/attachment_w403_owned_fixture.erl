@@ -101,7 +101,7 @@ setup_owned() ->
     Uid = 8000000000000 + binary:decode_unsigned(crypto:strong_rand_bytes(5)),
     {ok, _} = elib_pg:query(
         <<"INSERT INTO public.\"user\"(id,account,nickname,password,status,account_type,reg_ip,reg_cosv,created_at) VALUES($1,$2,'fixture','',1,0,'127.0.0.1','w403',now()) RETURNING id">>,
-        [Uid, <<"w403-", (integer_to_binary(Uid))/binary>>]
+        [Uid, <<"fhaa_w403", (integer_to_binary(Uid))/binary, "_u01@test.imboy.local">>]
     ),
     #{
         uid => Uid,
