@@ -212,6 +212,22 @@ imm_scenario(S, Ep, Driver, <<"put_A_confirm_old_capability_put_B">>) ->
             bytes_unchanged => true
         }
     end);
+imm_scenario(S, ordinary, garage, <<"overwrite_between_stat_and_confirm">>) ->
+    ?UPLOAD:with_ordinary_direct_grant(S, ?BODY, #{}, fun(Key, Attempt, _Hash, Url, Headers) ->
+        ?assertEqual(200, ?UPLOAD:garage_put_status(Url, Headers, ?BODY)),
+        race_direct_verification(Key, fun() ->
+            ?UPLOAD:ordinary_direct_post(S, <<"finalize">>, #{
+                object_key => Key, attempt_id => Attempt
+            })
+        end)
+    end);
+imm_scenario(S, cs_widget, garage, <<"overwrite_between_stat_and_confirm">>) ->
+    ?UPLOAD:with_widget_registration(S, garage, fun(_Fixture, _Cid, Key, Grant) ->
+        ?assertEqual(200, ?UPLOAD:widget_put(Grant)),
+        race_direct_verification(Key, fun() ->
+            ?UPLOAD:widget_confirm(S, Key, maps:get(<<"attempt_id">>, Grant))
+        end)
+    end);
 imm_scenario(S, enterprise_seat, garage, <<"overwrite_between_stat_and_confirm">>) ->
     T = reg(S, enterprise_seat, garage),
     ?assert(?F:success(put_bytes(S, T, ?BODY))),
@@ -295,6 +311,24 @@ imm_scenario(S, Ep, Driver, <<"inflight_same_content_after_confirm">>) ->
         ?assertEqual({ok, ?BODY}, ?F:read(T))
     end),
     #{confirmed_bytes => <<"unchanged">>};
+imm_scenario(S, ordinary, garage, <<"hash_mismatch_no_confirm">>) ->
+    ?UPLOAD:with_ordinary_direct_grant(S, ?BODY, #{}, fun(Key, Attempt, _Hash, Url, Headers) ->
+        ?assertEqual(200, ?UPLOAD:garage_put_status(Url, Headers, ?BODY)),
+        apply_staging_fault(Url),
+        Result = ?UPLOAD:ordinary_direct_post(S, <<"finalize">>, #{
+            object_key => Key, attempt_id => Attempt
+        }),
+        assert_integrity_rejected(Key, Result)
+    end);
+imm_scenario(S, cs_widget, garage, <<"hash_mismatch_no_confirm">>) ->
+    ?UPLOAD:with_widget_registration(S, garage, fun(_Fixture, _Cid, Key, Grant) ->
+        ?assertEqual(200, ?UPLOAD:widget_put(Grant)),
+        {Url, _Headers, _Bucket, _Staging} = ?UPLOAD:garage_put_grant(Grant),
+        apply_staging_fault(Url),
+        assert_integrity_rejected(
+            Key, ?UPLOAD:widget_confirm(S, Key, maps:get(<<"attempt_id">>, Grant))
+        )
+    end);
 imm_scenario(S, Ep, Driver, <<"hash_mismatch_no_confirm">>) ->
     T = reg(S, Ep, Driver),
     ?assert(?F:success(put_bytes(S, T, ?BODY))),
@@ -930,6 +964,64 @@ int(B) when is_binary(B) -> binary_to_integer(B).
 owner_uid(T) ->
     {ok, #{<<"creator_user_id">> := Uid}} = ?S:pending_row(key(T)),
     Uid.
+
+race_direct_verification(Key, Confirm) ->
+    Mod = attachment_worker_port,
+    Parent = self(),
+    Ref = make_ref(),
+    ok = meck:new(Mod, [passthrough, no_link]),
+    try
+        ok = meck:expect(Mod, verify_location, fun(Location, Sha, Size) ->
+            Parent ! {Ref, self(), maps:with([namespace, container, key], Location)},
+            receive
+                {Ref, resume} -> ok
+            after 10000 -> error(verification_barrier_timeout)
+            end,
+            meck:passthrough([Location, Sha, Size])
+        end),
+        Job = ?S:start_job(Confirm),
+        receive
+            {Ref, Worker, #{key := Target} = Location} ->
+                try
+                    {ok, [#{<<"target_key">> := Target}]} = elib_pg:query(
+                        <<
+                            "SELECT target_key FROM attach_direct_attempt "
+                            "WHERE object_key=$1 AND attempt_state='DISPATCHED'"
+                        >>,
+                        [Key]
+                    ),
+                    overwrite_object(#{key => Target, location => Location, driver => garage})
+                after
+                    Worker ! {Ref, resume}
+                end
+        after 10000 -> error(verification_barrier_not_reached)
+        end,
+        Rejected = assert_integrity_rejected(Key, ?S:finish_job(Job)),
+        Rejected#{confirm_rejected => true, metadata_not_created => true}
+    after
+        meck:unload(Mod)
+    end.
+
+apply_staging_fault(Url) ->
+    #{path := <<"/", BucketAndKey/binary>>} = uri_string:parse(Url),
+    [Bucket, Staging] = binary:split(BucketAndKey, <<"/">>),
+    overwrite_object(#{
+        key => Staging,
+        location => #{
+            namespace => <<"w403-garage">>, container => Bucket
+        },
+        driver => garage
+    }).
+
+assert_integrity_rejected(Key, Result) ->
+    ?assertNot(?F:success(Result)),
+    #{<<"code">> := 409} = jsone:decode(maps:get(body, Result)),
+    ?assertEqual(0, ?S:attach_count(Key)),
+    {ok, [#{<<"n">> := 0}]} = elib_pg:query(
+        <<"SELECT count(*) AS n FROM attach_direct_attempt WHERE object_key=$1 AND attempt_state='WINNER'">>,
+        [Key]
+    ),
+    #{confirm_status => 409, real_hash_enforced => true}.
 
 %% provider 上的真实静默覆写（绕过应用，只经 driver 写同一冻结位置）。
 overwrite_object(T) ->
