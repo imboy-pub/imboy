@@ -1,5 +1,5 @@
 -module(msg_journal_c2g_send).
--moduledoc "Route plain group text through the explicitly activated Journal cutover.".
+-moduledoc "Route group text through the explicitly activated Journal cutover.".
 
 -export([route/5, notify/5]).
 
@@ -21,7 +21,7 @@ route(Id, Uid, To, Group, Data) ->
 
 append(Id, Uid, To, Group, Data, Mapping, Epoch, Timeout) ->
     Auth = maps:get(journal_auth_context, Data, #{}),
-    case plain_text(Group, Data) of
+    case group_text(Group, Data) of
         {ok, Text, Created, Extra} ->
             case msg_journal_ws_session:group_text_proof(Auth) of
                 {ok, #{actor := Uid, device := Device} = Proof} ->
@@ -44,6 +44,10 @@ append(Id, Uid, To, Group, Data, Mapping, Epoch, Timeout) ->
                                     <<"type">> => <<"C2G_SERVER_ACK">>, <<"conv_seq">> => Seq
                                 }},
                             notify(Kind, Group, Epoch, EventId, Timeout);
+                        {error, encrypted_message_required} ->
+                            msg_journal_send_reply:policy_violation(
+                                Id, <<"encrypted_message_required">>
+                            );
                         {error, _} ->
                             unavailable(Id, To)
                     end;
@@ -57,6 +61,34 @@ append(Id, Uid, To, Group, Data, Mapping, Epoch, Timeout) ->
         unsupported ->
             unavailable(Id, To)
     end.
+
+group_text(
+    Group,
+    #{
+        <<"msg_type">> := <<"text">>,
+        <<"e2ee">> := Meta,
+        <<"payload">> := Cipher,
+        <<"created_at">> := Created
+    } = Data
+) when is_map(Meta) ->
+    case
+        {
+            maps:get(<<"action">>, Data, <<>>),
+            group_text_extra(Data),
+            msg_journal_c2g_event:encrypted_text(Group, Meta, Cipher)
+        }
+    of
+        {Action, Extra, {ok, Encoded}} when
+            map_size(Extra) =:= 0,
+            (Action =:= <<>> orelse Action =:= <<"message">>),
+            not is_map_key(<<"reply_to_msg_id">>, Data)
+        ->
+            {ok, Cipher, created_ms(Created), #{encrypted_meta => Encoded}};
+        _ ->
+            unsupported
+    end;
+group_text(Group, Data) ->
+    plain_text(Group, Data).
 
 %% PG30 quote/burn 白名单扩展：群文本受理在纯文本之上放行两个可选元数据键——
 %%  * 顶层 expire_secs（阅后即焚时长，须在 msg_burn_logic 白名单内）；

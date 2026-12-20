@@ -7,6 +7,8 @@
     prepare_tx/3,
     ensure_pg_owner_tx/2,
     dissolution_epoch_tx/2,
+    encryption_target_tx/3,
+    project_encryption_tx/3,
     committed_fence/1,
     decode_baseline/1,
     ensure_parent_moderation_roles/5,
@@ -144,6 +146,31 @@ ensure_pg_owner_tx(Conn, Gid) ->
     case lookup(Conn, Gid) of
         [] -> ok;
         [_] -> elib_pg:abort({rollback, unavailable})
+    end.
+
+-spec encryption_target_tx(pid(), pos_integer(), pos_integer()) ->
+    denied | unowned | {ok, pos_integer()}.
+encryption_target_tx(Conn, Gid, Uid) ->
+    Sql =
+        <<"SELECT g.owner_uid FROM public.\"group\" g WHERE g.id=$1 AND g.status=1 ",
+            "AND NOT EXISTS (SELECT 1 FROM public.channel c WHERE c.discussion_group_id=g.id) ",
+            "FOR UPDATE OF g">>,
+    case elib_pg:query(Conn, Sql, [Gid]) of
+        {ok, [#{<<"owner_uid">> := Uid}]} -> dissolution_epoch_tx(Conn, Gid);
+        {ok, _} -> denied;
+        _ -> elib_pg:abort({rollback, unavailable})
+    end.
+
+-spec project_encryption_tx(pid(), pos_integer(), pos_integer()) -> ok.
+project_encryption_tx(Conn, Group, Epoch) ->
+    Sql = <<"SELECT public.fn_msg_journal_c2g_project_encryption($1,$2) AS applied">>,
+    case elib_pg:query(Conn, Sql, [Group, Epoch]) of
+        {ok, [#{<<"applied">> := true}]} ->
+            elib_pg:after_commit(Conn, {group_encryption, Group}, fun() ->
+                group_ds:flush_e2ee_mode(Group)
+            end);
+        _ ->
+            elib_pg:abort({rollback, group_encryption_projection_failed})
     end.
 
 %% Caller holds the group write lock, including when no fence exists.

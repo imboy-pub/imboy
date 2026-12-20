@@ -159,16 +159,26 @@ append_group_text(
 ->
     ExpireSecs = maps:get(expire_secs, Request, undefined),
     ReplyTo = maps:get(reply_to, Request, undefined),
+    Envelope = maps:get(encrypted_meta, Request, undefined),
     ValidMeta =
-        (ExpireSecs =:= undefined orelse is_integer(ExpireSecs)) andalso
+        (Envelope =:= undefined orelse
+            (is_binary(Envelope) andalso byte_size(Envelope) > 0 andalso byte_size(Envelope) =< 256 andalso
+                Created < 1 bsl 63 andalso ExpireSecs =:= undefined andalso
+                ReplyTo =:= undefined andalso not is_map_key(agent_task_card, Request))) andalso
+            (ExpireSecs =:= undefined orelse is_integer(ExpireSecs)) andalso
             (ReplyTo =:= undefined orelse is_map(ReplyTo)),
     case ValidMeta of
         true ->
             Base = group_text_body(Group, Actor, Device, Id, Text, Created, ExpireSecs, ReplyTo),
             Body =
                 case Request of
+                    #{encrypted_meta := Meta} when is_binary(Meta), byte_size(Meta) =< 256 ->
+                        <<"C2GE", Group:64, Actor:64, (byte_size(Meta)):16, Meta/binary,
+                            (byte_size(Device)):16, Device/binary, (byte_size(Id)):8, Id/binary,
+                            Created:64, 1:8, Text/binary>>;
                     #{agent_task_card := Card} when is_map(Card) -> Base#{<<"agent_task">> => Card};
-                    _ -> Base
+                    _ ->
+                        Base
                 end,
             append_group_text_with_meta(Group, Actor, Id, Body, Mapping, Proof, Timeout);
         false ->
@@ -190,15 +200,20 @@ append_group_text_with_meta(
     %% The PostgreSQL recipient snapshot uses a single C2G message-ID namespace.
     %% Keep it global in the WAL while binding retries to the full event body.
     EventId = msg_journal_c2g_device_ack:message_event_id(Id),
+    {Schema, Payload} =
+        case is_binary(Body) of
+            true -> {3, Body};
+            false -> {1, jsone:encode(Body)}
+        end,
     Event = #{
         event_id => EventId,
         idempotency_key => EventId,
         partition_key => Partition,
         event_type => <<"message.c2g.accepted">>,
         producer_id => integer_to_binary(Actor),
-        schema_version => 1,
+        schema_version => Schema,
         accepted_at_ms => erlang:system_time(millisecond),
-        payload => jsone:encode(Body)
+        payload => Payload
     },
     Deadline = erlang:monotonic_time(millisecond) + Timeout,
     case imboy_journal:group_send_context(Group, Epoch, Proof, Timeout) of

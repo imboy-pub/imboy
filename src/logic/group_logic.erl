@@ -600,7 +600,7 @@ do_set_e2ee_mode(Uid, Gid) ->
         false ->
             {error, <<"只有群主才能开启群端到端加密"/utf8>>};
         true ->
-            case group_ds:update_by_id(Gid, #{e2ee_mode => 1, updated_at => elib_dt:now()}) of
+            case group_ds:set_e2ee_mode(Gid, Uid, 1) of
                 {ok, _} ->
                     ok = group_ds:flush_e2ee_mode(Gid),
                     %% 广播开关事件：客户端据此建立群会话并停发明文

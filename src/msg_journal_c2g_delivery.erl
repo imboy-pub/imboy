@@ -173,6 +173,7 @@ envelope(
         <<"to_id">> => Group,
         <<"msg_type">> => Type,
         <<"payload">> => Payload,
+        <<"e2ee">> => maps:get(e2ee, Body, null),
         <<"sender_did">> => Device,
         <<"created_at">> => Created,
         <<"server_ts">> => Accepted

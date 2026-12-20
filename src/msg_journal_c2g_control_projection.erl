@@ -126,6 +126,24 @@ project(
         _ ->
             elib_pg:abort({rollback, invalid_c2g_mute_event})
     end;
+project(Conn, Partition, Seq, #{
+    event_type := <<"group.encryption.enabled">>,
+    schema_version := 1,
+    partition_key := Partition,
+    partition_seq := Seq,
+    event_id := Id,
+    idempotency_key := Id,
+    producer_id := Producer,
+    payload := <<Group:64, Epoch:64, Actor:64>> = Payload
+}) when Seq > 0, Group > 0, Epoch > 0, Actor > 0 ->
+    case
+        Partition =:= <<"c2gctl:", (integer_to_binary(Group))/binary>> andalso
+            Producer =:= integer_to_binary(Actor) andalso
+            Id =:= <<"group-encrypt:", (binary:encode_hex(Payload))/binary>>
+    of
+        true -> msg_journal_c2g_cutover_repo:project_encryption_tx(Conn, Group, Epoch);
+        false -> elib_pg:abort({rollback, invalid_c2g_encryption_event})
+    end;
 project(
     Conn,
     Partition,

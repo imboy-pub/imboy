@@ -162,6 +162,7 @@ project_group_control_runs(Consumer, Partition, [First | _] = Events) ->
         {error, _} = Error -> Error
     end.
 
+is_group_role_event(#{event_type := <<"group.encryption.enabled">>}) -> true;
 is_group_role_event(#{event_type := <<"group.member.role.changed">>}) -> true;
 is_group_role_event(_) -> false.
 

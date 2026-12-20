@@ -22,7 +22,7 @@
 -export([authorize_group_history/2]).
 -export([authorize_group_history_strict/2]).
 -export([authorize_group_history/3]).
--export([e2ee_mode/1]).
+-export([e2ee_mode/1, set_e2ee_mode/3]).
 -export([flush_e2ee_mode/1]).
 -export([join/2]).
 -export([leave/2]).
@@ -820,11 +820,65 @@ exists(Gid) ->
     Tb = group_repo:tablename(),
     elib_pg:pluck_value(Tb, <<"count(*)">>, #{id => Gid}, 0) > 0.
 
+%% Serialize with cutover and owner transfer. Never fall back to a PG write
+%% after an unknown Ra result. The projector can finish a committed request.
+-spec set_e2ee_mode(pos_integer(), pos_integer(), 1) -> {ok, integer()} | {error, term()}.
+set_e2ee_mode(Gid, Uid, 1) ->
+    Result = workspace_guard:write_tx({group, Gid}, fun(Conn) ->
+        case msg_journal_c2g_cutover_repo:encryption_target_tx(Conn, Gid, Uid) of
+            unowned ->
+                group_repo:update_by_id_tx(Conn, Gid, #{e2ee_mode => 1, updated_at => elib_dt:now()});
+            {ok, Epoch} ->
+                enable_journal_encryption(Gid, Epoch, Uid);
+            denied ->
+                {error, <<"只有非讨论群的群主才能开启群端到端加密"/utf8>>}
+        end
+    end),
+    case Result of
+        {journal, Epoch} ->
+            project_encryption(Gid, Epoch);
+        {rollback, _} ->
+            {error, unavailable};
+        Other ->
+            Other
+    end.
+
+enable_journal_encryption(Gid, Epoch, Uid) ->
+    case application:get_env(imboy, journal_lease_tenant) of
+        {ok, {dedicated, Tenant}} ->
+            Timeout = application:get_env(imboy_journal, default_timeout, 5000),
+            try imboy_journal:enable_group_encryption(Tenant, Gid, Epoch, Uid, Timeout) of
+                {ok, {ok, Kind, _, _, _}, _} when Kind =:= committed; Kind =:= duplicate ->
+                    {journal, Epoch};
+                _ ->
+                    {error, unavailable}
+            catch
+                error:undef -> {error, unavailable};
+                exit:_ -> {error, unavailable}
+            end;
+        _ ->
+            {error, unavailable}
+    end.
+
+project_encryption(Gid, Epoch) ->
+    try
+        elib_pg_journal_role:with_journal_role_projection_tx(fun(Conn) ->
+            msg_journal_c2g_cutover_repo:project_encryption_tx(Conn, Gid, Epoch)
+        end)
+    of
+        ok -> {ok, 1};
+        _ -> {error, unavailable}
+    catch
+        Class:Reason ->
+            ?ERROR_LOG([group_encryption_projection_failed, Gid, Class, Reason]),
+            {error, unavailable}
+    end.
+
 %% @doc 按 ID 更新群组
 %% @return {ok, Count} | {error, Reason}
 -spec update_by_id(integer(), map()) -> {ok, integer()} | {error, any()}.
 update_by_id(Gid, Data) ->
-    %% T7 归档写守卫（P0 收口）：群资料更新（edit/set_e2ee_mode 共用本入口）
+    %% T7 归档写守卫（P0 收口）：群资料更新（开启加密走 set_e2ee_mode/3）
     %% 与守卫同事务（{group, Gid} → workspace 行锁）；personal 群直通。
     case
         workspace_guard:write_tx({group, Gid}, fun(Conn) ->
