@@ -1221,8 +1221,6 @@ paths:
     $ref: './paths/api/v1/customer-service/widget-asset-upload.yaml'
   /api/v1/cs/widget/sessions/{id}/assets/confirm:
     $ref: './paths/api/v1/customer-service/widget-asset-confirm.yaml'
-  /api/v1/cs/widget/sessions/{id}/assets/upload:
-    $ref: './paths/api/v1/customer-service/widget-asset-put.yaml'
   /api/v1/cs/widget/sessions/{id}/assets/{asset}/content:
     $ref: './paths/api/v1/customer-service/widget-asset-content.yaml'
   /api/v1/cs/widget/sessions/{id}/rating:

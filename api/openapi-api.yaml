@@ -680,7 +680,6 @@ paths:
   /api/v1/cs/widget/sessions/{id}/events: {$ref: './paths/api/v1/customer-service/widget-session-events.yaml'}
   /api/v1/cs/widget/sessions/{id}/assets/presign: {$ref: './paths/api/v1/customer-service/widget-asset-upload.yaml'}
   /api/v1/cs/widget/sessions/{id}/assets/confirm: {$ref: './paths/api/v1/customer-service/widget-asset-confirm.yaml'}
-  /api/v1/cs/widget/sessions/{id}/assets/upload: {$ref: './paths/api/v1/customer-service/widget-asset-put.yaml'}
   /api/v1/cs/widget/sessions/{id}/assets/{asset}/content: {$ref: './paths/api/v1/customer-service/widget-asset-content.yaml'}
   /api/v1/cs/widget/sessions/{id}/rating: {$ref: './paths/api/v1/customer-service/widget-session-rating.yaml'}
   /api/v1/seat/cs/me/seat-contexts: {$ref: './paths/api/v1/customer-service/seat-mirror-seat-contexts.yaml'}
