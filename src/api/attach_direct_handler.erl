@@ -105,6 +105,8 @@ route(<<"POST">>, <<"grant">>, Req0, State) ->
         {ok, Key} ->
             Sha = maps:get(<<"sha256">>, Body, <<>>),
             case attach_direct_logic:grant(Key, Sha) of
+                {error, session_expired} ->
+                    reply_err(Req0, ?ERR_GONE, <<"session_expired">>, retry_session);
                 {ok, Info} ->
                     reply_ok(Req0, Info);
                 {error, expected_conflict} ->
@@ -128,6 +130,8 @@ route(<<"POST">>, <<"renew">>, Req0, State) ->
         {ok, Key} ->
             Sha = maps:get(<<"sha256">>, Body, <<>>),
             case attach_direct_logic:renew_grant(Key, Sha) of
+                {error, session_expired} ->
+                    reply_err(Req0, ?ERR_GONE, <<"session_expired">>, retry_session);
                 {ok, Info} ->
                     reply_ok(Req0, Info);
                 {error, attempt_budget_exhausted} ->

@@ -737,6 +737,33 @@ rec_scenario(S, Ep, Driver, <<"expired_capability_same_key_renew">>) ->
     %% F8：能力到期前移到未来（shorten_expiry 已置为过去 60s）。
     assert_expiry_moved_forward(T),
     #{renewed => true, same_key => true, expires_at_moved_forward => true};
+rec_scenario(S, cs_widget, garage, <<"absolute_deadline_reupload_required">>) ->
+    with_short_widget_session(fun() ->
+        with_widget_registration(S, garage, fun(Fixture, Cid, Key, Grant) ->
+            {Url, _Headers, _Bucket, _Staging} = garage_put_grant(Grant),
+            #{query := Query} = uri_string:parse(Url),
+            TTL = binary_to_integer(
+                proplists:get_value(<<"X-Amz-Expires">>, uri_string:dissect_query(Query))
+            ),
+            ?assert(TTL > 0 andalso TTL =< 5),
+            timer:sleep(5100),
+            {ok, [#{<<"expired">> := true}]} = elib_pg:query(
+                <<"SELECT session_deadline < now() AS expired FROM attach_pending WHERE object_key=$1">>,
+                [Key]
+            ),
+            Renew = widget_direct_operation(S, Key, <<"renew">>),
+            ?assertNot(?F:success(Renew)),
+            Code = maps:get(status, Renew),
+            ?assertEqual(410, Code),
+            {ok, #{<<"msg">> := <<"session_expired">>}} = json_body(maps:get(body, Renew)),
+            assert_no_capability(?F:payload(Renew)),
+            ?assertEqual([#{<<"object_key">> => Key}], cid_rows(Fixture, ordinary, Cid)),
+            {ok, [#{<<"n">> := 1}]} = elib_pg:query(
+                <<"SELECT count(*) AS n FROM attach_direct_attempt WHERE object_key=$1">>, [Key]
+            ),
+            #{renew_status => Code, no_new_key => true}
+        end)
+    end);
 rec_scenario(S, Ep, Driver, <<"absolute_deadline_reupload_required">>) ->
     T0 = reg(S, Ep, Driver),
     T = expire_deadline(T0),
@@ -1070,6 +1097,21 @@ assert_ordinary_direct_confirmation(S, Key, Attempt) ->
             <<"w403-garage">>, maps:get(bucket, S), Target
         )
     ).
+
+%% Change only the initial fixture window; the real database enforces its
+%% immutable deadline and the HTTP renewal uses the regular application path.
+with_short_widget_session(Fun) ->
+    Mod = eb_pg_asset_meta,
+    ok = meck:new(Mod, [passthrough, no_link]),
+    try
+        ok = meck:expect(Mod, register_direct_session_v5, fun(Org, Ws, Desc, Cid, Reg, _) ->
+            Now = erlang:system_time(second),
+            meck:passthrough([Org, Ws, Desc, Cid, Reg, {Now + 5, Now + 2}])
+        end),
+        Fun()
+    after
+        meck:unload(Mod)
+    end.
 
 with_widget_registration(S, Driver, Fun) ->
     Registry = attachment_storage:registry(),

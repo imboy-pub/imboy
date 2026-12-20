@@ -36,7 +36,12 @@ setup() ->
             }
         ]}
     end),
-    meck:expect(elib_pg, query, fun(_Conn, _Sql, _Args) -> {ok, [#{<<"no">> => 1}]} end),
+    meck:expect(elib_pg, query, fun
+        (_Conn, <<"UPDATE attach_pending SET upload_expires_at", _/binary>>, _Args) ->
+            {ok, [#{<<"expiry">> => erlang:system_time(second) + 3600}]};
+        (_Conn, _Sql, _Args) ->
+            {ok, [#{<<"no">> => 1}]}
+    end),
     meck:expect(elib_pg, with_physical_guard_retry_tx, fun(F) ->
         try
             F(conn)

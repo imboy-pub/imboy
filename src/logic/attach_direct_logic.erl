@@ -562,8 +562,9 @@ renew_grant(ObjectKey, Sha256Hex) ->
                             )
                         of
                             {ok, No} ->
-                                ok = open_capability_window_tx(Conn, ObjectKey),
-                                {ok, descriptor(ObjectKey, Row, No, StagingKey, Sha256Hex)};
+                                Expires = open_capability_window_tx(Conn, ObjectKey),
+                                {ok,
+                                    descriptor(ObjectKey, Row, No, StagingKey, Sha256Hex, Expires)};
                             {error, R} ->
                                 {error, R}
                         end
@@ -612,8 +613,8 @@ grant_tx(Conn, ObjectKey, Row, Sha256Hex, _AttemptNo) ->
         )
     of
         {ok, [#{<<"no">> := No}]} ->
-            ok = open_capability_window_tx(Conn, ObjectKey),
-            {ok, descriptor(ObjectKey, Row, No, StagingKey, Sha256Hex)};
+            Expires = open_capability_window_tx(Conn, ObjectKey),
+            {ok, descriptor(ObjectKey, Row, No, StagingKey, Sha256Hex, Expires)};
         {ok, []} ->
             {error, grant_not_returned};
         {error, R} ->
@@ -624,17 +625,22 @@ grant_tx(Conn, ObjectKey, Row, Sha256Hex, _AttemptNo) ->
 %% （00000237）与 pending 清扫按 upload_expires_at 判窗——不落库则 NULL
 %% 被读作「永活」，清理链永久 retained。续期刷新窗口与 URL 生命周期一致。
 open_capability_window_tx(Conn, ObjectKey) ->
-    {ok, _} =
+    case
         elib_pg:query(
             Conn,
-            %% 窗长与 presign URL TTL 同源（?GRANT_TTL_SECONDS），参数化避免字面量漂移。
             <<
-                "UPDATE attach_pending SET upload_expires_at = now()"
-                " + ($1::integer) * INTERVAL '1 second' WHERE object_key = $2"
+                "UPDATE attach_pending SET upload_expires_at = LEAST(session_deadline,"
+                " statement_timestamp() + ($1::integer) * INTERVAL '1 second') "
+                "WHERE object_key = $2 AND (session_deadline IS NULL OR session_deadline > statement_timestamp()) "
+                "RETURNING floor(extract(epoch FROM upload_expires_at))::bigint AS expiry"
             >>,
             [?GRANT_TTL_SECONDS, ObjectKey]
-        ),
-    ok.
+        )
+    of
+        {ok, [#{<<"expiry">> := Expiry}]} -> Expiry;
+        {ok, []} -> throw({abort_tx, session_expired});
+        {error, Reason} -> throw({abort_tx, Reason})
+    end.
 
 %% ===== finalize（单次 dispatch → proof → winner pin）=====
 
@@ -1155,7 +1161,7 @@ with_tx(Fun) ->
 
 %% grant 描述符：s3_put 传输型（协议 §3）；required_headers 之外禁止扩展
 %% x-amz-*/ACL/copy-source（T07）。checksum 为原始 32 字节摘要 Base64（I04）。
-descriptor(ObjectKey, Row, AttemptNo, StagingKey, Sha256Hex) ->
+descriptor(ObjectKey, Row, AttemptNo, StagingKey, Sha256Hex, Expires) ->
     {Container, Cfg} =
         case attachment_storage:frozen_location(ObjectKey, Row) of
             {ok, #{driver := garage, container := C, garage_config := G}} -> {C, G};
@@ -1179,8 +1185,13 @@ descriptor(ObjectKey, Row, AttemptNo, StagingKey, Sha256Hex) ->
         _ ->
             throw({abort_tx, signing_credentials_unavailable})
     end,
-    Now = calendar:universal_time(),
-    Ttl = ?GRANT_TTL_SECONDS,
+    NowSec = erlang:system_time(second),
+    Now = calendar:system_time_to_universal_time(NowSec, second),
+    Ttl = min(?GRANT_TTL_SECONDS, Expires - NowSec),
+    case Ttl > 0 of
+        true -> ok;
+        false -> throw({abort_tx, session_expired})
+    end,
     Mime = mime_from_row(Row),
     Url = elib_s3_sign:presign_signed_url_at(
         <<"PUT">>,
