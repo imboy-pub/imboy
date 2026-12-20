@@ -939,25 +939,36 @@ eb_garage_scenario(Kind, overwrite_between_stat_and_confirm, Scope) ->
     ok = elib_oss:put_object(Bucket, SourceKey, PayloadB, <<"text/plain">>),
     {ok, ShaNow0, _} = elib_oss:object_sha256(Bucket, SourceKey),
     ?assertEqual(eb_asset_it_lib:sha256_hex(PayloadB), ShaNow0),
-    %% confirm 首调用触发 finalize（copy+pin），因缺独立 worker proof 停在
-    %% proof_pending；真实内容 Worker 扫描 target 发现字节 != 声明 hash A。
-    {error, proof_pending} = eb_garage_direct_confirm(Sess),
-    ?assertMatch(
-        {error, _},
-        eb_asset_direct:scan_confirmed(
-            Key, <<"text/plain">>, crypto:strong_rand_bytes(32), 30000
-        )
-    ),
-    %% 无 proof 记录；bind 不能完成、资产保持 pending_confirm；再次 confirm
-    %% 仍 proof_pending（不会推进 active）。
-    ?assertEqual({error, proof_pending}, eb_asset_store:direct_proof(Org, Ws, AssetId)),
-    ?assertEqual({error, proof_pending}, eb_garage_direct_confirm(Sess)),
-    ?assertEqual(pending_confirm, eb_asset_it_lib:asset_status(Org, Ws, AssetId)),
-    %% 字节裁决：扫描到的真实字节就是被换上的 B。
-    {ok, SessionRow} = eb_asset_store:direct_session_row(Key),
-    PhysicalKey = maps:get(<<"storage_physical_key">>, SessionRow),
-    {ok, ShaNow, _} = elib_oss:object_sha256(Bucket, PhysicalKey),
-    ?assertEqual(eb_asset_it_lib:sha256_hex(PayloadB), ShaNow);
+    %% 本场景专测「stat 后字节被换」由独立内容 Worker 扫描（scan_external）
+    %% 裁决。V3.2 起 finalize 在 copy_ok 后也经 verify_location 校验 candidate，
+    %% 会把同 size 覆写提前拒为 direct_attempt_rejected；这里局部桩
+    %% verify_location=ok 让 finalize 仍走 copy+pin→proof_pending 原路径，
+    %% 使断言继续钉在扫描层（scan_external 真跑，读到 target 的 B 字节）。
+    ok = meck:new(attachment_worker_port, [passthrough, no_link]),
+    ok = meck:expect(attachment_worker_port, verify_location, fun(_, _, _) -> ok end),
+    try
+        %% confirm 首调用触发 finalize（copy+pin），因缺独立 worker proof 停在
+        %% proof_pending；真实内容 Worker 扫描 target 发现字节 != 声明 hash A。
+        {error, proof_pending} = eb_garage_direct_confirm(Sess),
+        ?assertMatch(
+            {error, _},
+            eb_asset_direct:scan_confirmed(
+                Key, <<"text/plain">>, crypto:strong_rand_bytes(32), 30000
+            )
+        ),
+        %% 无 proof 记录；bind 不能完成、资产保持 pending_confirm；再次 confirm
+        %% 仍 proof_pending（不会推进 active）。
+        ?assertEqual({error, proof_pending}, eb_asset_store:direct_proof(Org, Ws, AssetId)),
+        ?assertEqual({error, proof_pending}, eb_garage_direct_confirm(Sess)),
+        ?assertEqual(pending_confirm, eb_asset_it_lib:asset_status(Org, Ws, AssetId)),
+        %% 字节裁决：扫描到的真实字节就是被换上的 B。
+        {ok, SessionRow} = eb_asset_store:direct_session_row(Key),
+        PhysicalKey = maps:get(<<"storage_physical_key">>, SessionRow),
+        {ok, ShaNow, _} = elib_oss:object_sha256(Bucket, PhysicalKey),
+        ?assertEqual(eb_asset_it_lib:sha256_hex(PayloadB), ShaNow)
+    after
+        meck:unload(attachment_worker_port)
+    end;
 %% -------------------------------------------------------------------
 %% 场景 3：inflight_same_content_after_confirm —— confirm 后同内容在途
 %% 重写不改变已确认字节，confirm 幂等回读同一 asset id。

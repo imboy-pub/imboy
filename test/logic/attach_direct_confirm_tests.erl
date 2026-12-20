@@ -32,6 +32,8 @@ mock_modules() ->
         attachment_storage_garage,
         attachment_repo,
         workspace_resolver,
+        attachment_storage,
+        attachment_worker_port,
         attachment_ds
     ].
 
@@ -133,6 +135,27 @@ fixture(Scope, Ref) ->
         attachment_storage_garage,
         head_bounded,
         fun(_Ns, _Container, _Target) -> {ok, #{size => 10}} end
+    ),
+    %% verify_candidate_content（src/logic/attach_direct_logic.erl:731）在
+    %% settle_outcome 的 copy_ok 路径解析 frozen_location 并经 worker 校验
+    %% candidate 字节；fixture 没有真实 registry/worker，桩成 garage + ok
+    %% 使拷贝成功路径能走到 confirm_winner（记录 copy_completed）。
+    meck:expect(
+        attachment_storage,
+        frozen_location,
+        fun(_ObjectKey, _Row) ->
+            {ok, #{
+                driver => garage,
+                garage_config => #{},
+                container => <<"fixture-bucket">>,
+                key => target_key()
+            }}
+        end
+    ),
+    meck:expect(
+        attachment_worker_port,
+        verify_location,
+        fun(_Candidate, _Sha, _Size) -> ok end
     ).
 
 guard_fixture(Status, Member) ->
