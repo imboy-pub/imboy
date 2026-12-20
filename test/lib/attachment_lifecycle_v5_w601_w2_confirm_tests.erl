@@ -491,7 +491,9 @@ old_scenario(S, enterprise_internal, Driver, <<"unknown_legacy_pending">>) ->
     Ghost = ?FW:confirm_with(
         S2, T#{key => GhostKey, confirm_body => #{object_key => GhostKey}}, #{}
     ),
-    ?assertNot(?F:success(Ghost)),
+    ?assertEqual(400, maps:get(status, Ghost)),
+    #{<<"error">> := #{<<"code">> := <<"invalid_request">>}} =
+        jsone:decode(maps:get(body, Ghost)),
     {ok, [#{<<"n">> := 1}]} = elib_pg:query(
         <<"SELECT count(*)::bigint AS n FROM attach_pending WHERE object_key=$1">>,
         [GhostKey]
