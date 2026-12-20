@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import re
 from typing import Any
+from urllib.parse import unquote
 
 # 命中这些 key（不区分大小写）的值整体替换。
 SENSITIVE_SUBSTRINGS = (
@@ -78,6 +79,7 @@ def sanitize_value(key: str, value: Any, alias_by_value: dict[str, str]) -> Any:
             return _alias(out, alias_by_value, "secret")
         if out.startswith(("imboy://", "https://", "http://", "/")):
             return sanitize_url(out, alias_by_value)
+        out = _mask_query_values(out, alias_by_value)
         for kind, pat in PERSON_PATTERNS:
             out = pat.sub(lambda m, kd=kind: _alias(m.group(0), alias_by_value, kd), out)
         return out
@@ -118,17 +120,28 @@ def _mask_webhook_path(value: str, aliases: dict[str, str]) -> str:
                   lambda m: m[1] + _alias(m[2], aliases, "secret"), value)
 
 
+def _mask_query_values(text: str, aliases: dict[str, str]) -> str:
+    def redact(match: re.Match) -> str:
+        raw_key, value = match.group(2), match.group(3)
+        key = unquote(raw_key).lower()
+        if (
+            key in {"code", "account", "state", "nonce"}
+            or _is_sensitive_key(key)
+            or _is_credentialish(value)
+            or len(value) > 32
+        ):
+            return f"{match.group(1)}{raw_key}={_alias(value, aliases, 'q')}"
+        return match.group(0)
+
+    return re.sub(r"""([?&])([A-Za-z0-9_.%-]+)=([^&\s"'<>#\x5c]+)""", redact, text)
+
+
 def sanitize_url(url: str, alias_by_value: dict[str, str]) -> str:
     out = _mask_webhook_path(url, alias_by_value)
     for kind, pat in PERSON_PATTERNS:
         out = pat.sub(lambda m: _alias(m.group(0), alias_by_value, kind), out)
 
-    def _redact_query(m: re.Match) -> str:
-        k, v = m.group(2), m.group(3)
-        if k.lower() in ("code", "account", "state", "nonce") or _is_sensitive_key(k) or _is_credentialish(v) or len(v) > 32:
-            return f"{m.group(1)}{k}={_alias(v, alias_by_value, 'q')}"
-        return m.group(0)
-    out = re.sub(r"([?&])([A-Za-z0-9_.%-]+)=([^&\s]+)", _redact_query, out)
+    out = _mask_query_values(out, alias_by_value)
     out = re.sub(r"/ibs_[A-Za-z0-9_-]{12,}",
                  lambda m: "/" + _alias(m.group(0)[1:], alias_by_value, "cred"), out)
     return out
@@ -151,7 +164,7 @@ def sanitize_headers(headers: "dict[str, str] | list[tuple[str, str]]",
 
 
 def sanitize_text(text: str, alias_by_value: dict[str, str]) -> str:
-    out = _mask_webhook_path(text, alias_by_value)
+    out = _mask_query_values(_mask_webhook_path(text, alias_by_value), alias_by_value)
     for kind, pat in PERSON_PATTERNS:
         out = pat.sub(lambda m: _alias(m.group(0), alias_by_value, kind), out)
     out = re.sub(r"[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+",

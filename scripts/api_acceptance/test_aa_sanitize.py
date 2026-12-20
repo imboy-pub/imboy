@@ -4,6 +4,19 @@ from aa_sanitize import sanitize_headers, sanitize_request, sanitize_tree, sanit
 
 
 class FixturePrivacy(unittest.TestCase):
+    def test_presigned_url_in_error_text(self):
+        url = "http://localhost/object?part=1&X-Amz-%53ignature=fixture-signature"
+        aliases = {}
+        sanitized_url = sanitize_url(url, aliases)
+        raw_message = f'Invalid response for "{url}": retry'
+        message = sanitize_text(raw_message, aliases)
+        self.assertEqual(f'Invalid response for "{sanitized_url}": retry', message)
+        self.assertIn("?part=1", message)
+        self.assertNotIn("fixture-signature", message)
+        self.assertEqual(
+            {"error": message}, sanitize_tree({"error": raw_message}, aliases)
+        )
+
     def test_alipay_authinfo(self):
         data = {"payload": {"authinfo": "app_id=fixture&sign=private-proof"}}
         self.assertNotIn("private-proof", str(sanitize_tree(data, {})))
