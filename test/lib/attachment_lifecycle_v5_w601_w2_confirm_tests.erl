@@ -166,6 +166,17 @@ scenario(S, {?C_OLD, _, Driver, Sc, <<"enterprise">>, _}) ->
 
 %% ------------------------------------------------- confirmed-content-immutable
 
+imm_scenario(S, ordinary, garage, <<"put_A_confirm_old_capability_put_B">>) ->
+    ?UPLOAD:with_ordinary_direct_grant(S, ?BODY, #{}, fun(Key, Attempt, _Hash, Url, Headers) ->
+        ?UPLOAD:put_and_confirm_ordinary_direct(S, Key, Attempt, Url, Headers, ?BODY),
+        assert_old_put_rejected(Key, Url, Headers)
+    end);
+imm_scenario(S, cs_widget, garage, <<"put_A_confirm_old_capability_put_B">>) ->
+    ?UPLOAD:with_widget_registration(S, garage, fun(_Fixture, _Cid, Key, Grant) ->
+        ?UPLOAD:put_and_confirm_widget(S, Key, Grant),
+        {Url, Headers, _Bucket, _Staging} = ?UPLOAD:garage_put_grant(Grant),
+        assert_old_put_rejected(Key, Url, Headers)
+    end);
 imm_scenario(S, Ep, Driver, <<"put_A_confirm_old_capability_put_B">>) ->
     T = reg(S, Ep, Driver),
     %% First write and confirmation complete before arming the provider barrier.
@@ -551,6 +562,22 @@ idem_scenario(S, Ep, Driver, <<"concurrent_two_confirms">>) ->
     %% 首路写审计；ordinary 域恒 0 行）。
     assert_replay_oracle(key(T), confirm_id_of_key(key(T)), Ep),
     #{concurrent_winer_ids => <<"identical">>, single_row => true}.
+
+assert_old_put_rejected(Key, Url, Headers) ->
+    Before = confirmed_winner_bytes(Key),
+    {_, _, _, Bytes} = Before,
+    ?assertNotEqual(?OTHER, Bytes),
+    {<<"CONFIRMED">>, Id, Hash} = Declaration = direct_confirmation_snapshot(Key),
+    ?assert(is_integer(Id)),
+    ?assertEqual(Hash, ?S:sha(Bytes)),
+    #{path := <<"/", BucketAndKey/binary>>} = uri_string:parse(Url),
+    [Bucket, Staging] = binary:split(BucketAndKey, <<"/">>),
+    StagingBefore = attachment_storage_garage:read(<<"w403-garage">>, Bucket, Staging),
+    ?assertEqual(400, ?UPLOAD:garage_put_status(Url, Headers, ?OTHER)),
+    ?assertEqual(StagingBefore, attachment_storage_garage:read(<<"w403-garage">>, Bucket, Staging)),
+    ?assertEqual(Before, confirmed_winner_bytes(Key)),
+    ?assertEqual(Declaration, direct_confirmation_snapshot(Key)),
+    #{old_capability_put_status => 400, bytes_unchanged => true}.
 
 assert_late_put_preserves_winner(Key, Url, Put, Confirm) ->
     ?assertEqual(200, Put()),

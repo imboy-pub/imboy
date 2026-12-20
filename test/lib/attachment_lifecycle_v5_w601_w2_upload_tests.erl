@@ -19,6 +19,7 @@
     with_ordinary_direct_grant/4,
     with_ordinary_garage_registry/1,
     garage_put_status/3,
+    garage_put_grant/1,
     ordinary_direct_post/3,
     put_and_confirm_ordinary_direct/5,
     put_and_confirm_ordinary_direct/6,
