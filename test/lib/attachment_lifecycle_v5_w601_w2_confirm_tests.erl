@@ -212,6 +212,46 @@ imm_scenario(S, Ep, Driver, <<"put_A_confirm_old_capability_put_B">>) ->
             bytes_unchanged => true
         }
     end);
+imm_scenario(S, enterprise_seat, garage, <<"overwrite_between_stat_and_confirm">>) ->
+    T = reg(S, enterprise_seat, garage),
+    ?assert(?F:success(put_bytes(S, T, ?BODY))),
+    Before = unconfirmed_snapshot(enterprise_seat, T),
+    Parent = self(),
+    Ref = make_ref(),
+    Key = key(T),
+    Mod = attachment_worker_port,
+    ok = meck:new(Mod, [passthrough, no_link]),
+    try
+        ok = meck:expect(Mod, verify_location, fun
+            (#{key := ObjectKey} = Location, Sha, Size) when ObjectKey =:= Key ->
+                Parent ! {Ref, self()},
+                receive
+                    {Ref, resume} -> ok
+                after 10000 -> error(verification_barrier_timeout)
+                end,
+                meck:passthrough([Location, Sha, Size]);
+            (Location, Sha, Size) ->
+                meck:passthrough([Location, Sha, Size])
+        end),
+        Job = ?S:start_job(fun() -> ?F:confirm(T) end),
+        Worker =
+            receive
+                {Ref, Pid} -> Pid
+            after 10000 -> error(verification_barrier_not_reached)
+            end,
+        try
+            overwrite_object(T)
+        after
+            Worker ! {Ref, resume}
+        end,
+        Result = ?S:finish_job(Job),
+        ?assertNot(?F:success(Result)),
+        ?assertEqual(Before, unconfirmed_snapshot(enterprise_seat, T)),
+        ?assertEqual(0, ?S:attach_count(Key)),
+        #{confirm_rejected => true, metadata_not_created => true}
+    after
+        meck:unload(Mod)
+    end;
 imm_scenario(S, Ep, Driver, <<"overwrite_between_stat_and_confirm">>) ->
     T = reg(S, Ep, Driver),
     ?assert(?F:success(put_bytes(S, T, ?BODY))),
