@@ -359,18 +359,48 @@ pin_scenario(S, Ep, Driver, <<"body_path_swap_rejected">>) ->
     after
         meck:unload(Mod)
     end;
-pin_scenario(S, ordinary, Driver, <<"multipart_uses_same_pin">>) ->
-    M = ?FW:multipart_register(
-        S#{multipart_driver => Driver, multipart_ns => ns_of(Driver)}, ?BODY
-    ),
-    ?assertNotEqual(nomatch, binary:match(multipart_url(M), <<"/api/v1/attachment/upload">>)),
-    Uploaded = ?FW:multipart_put(S, M, ?BODY),
-    ?assert(?F:success(Uploaded)),
-    {ok, Pin} = ?S:content_pin(key(M)),
-    ?assertEqual(?S:sha(?BODY), maps:get(<<"sha256">>, Pin)),
-    ?assert(?F:success(?F:confirm(M))),
-    ?assertEqual({ok, ?BODY}, ?F:read(M)),
-    #{surface => <<"multipart">>, pin_sha256 => maps:get(<<"sha256">>, Pin)};
+pin_scenario(S, ordinary, garage, <<"multipart_uses_same_pin">>) ->
+    with_ordinary_direct_grant(S, fun(Key, Attempt, Hash, Url, Headers) ->
+        Query = uri_string:compose_query([
+            {<<"object_key">>, Key}, {<<"mime_type">>, <<"text/plain">>}
+        ]),
+        Body = <<
+            "--w601\r\nContent-Disposition: form-data; name=\"file\"; filename=\"w601.txt\"\r\n"
+            "Content-Type: text/plain\r\n\r\n",
+            (?BODY)/binary,
+            "\r\n--w601--\r\n"
+        >>,
+        Retired = ?F:request(
+            S,
+            post,
+            <<"/api/v1/attachment/upload?", Query/binary>>,
+            Body,
+            maps:get(ordinary_headers, S),
+            <<"multipart/form-data; boundary=w601">>
+        ),
+        ?assertEqual(410, maps:get(status, Retired)),
+        {ok, #{
+            <<"code">> := 410,
+            <<"msg">> := <<"multipart_upload_retired">>,
+            <<"payload">> := Upgrade
+        }} = json_body(maps:get(body, Retired)),
+        #{
+            <<"retry_action">> := <<"upgrade_direct_v1">>,
+            <<"upgrade">> := <<"/api/v1/attachment/direct/register">>
+        } = Upgrade,
+        assert_no_capability(Upgrade),
+        ?assertEqual({error, not_found}, read_direct_staging(Url)),
+        {ok, [#{<<"sha">> := Hash, <<"state">> := <<"GRANTED">>}]} = elib_pg:query(
+            <<
+                "SELECT direct_expected->>'sha256' AS sha, direct_state AS state "
+                "FROM attach_pending WHERE object_key=$1"
+            >>,
+            [Key]
+        ),
+        ?assertEqual(200, garage_put_status(Url, Headers, ?BODY)),
+        assert_ordinary_direct_confirmation(S, Key, Attempt),
+        #{surface => <<"direct_v1">>, retired_multipart_status => 410, pin_sha256 => Hash}
+    end);
 pin_scenario(S, Ep, Driver, <<"new_url_cannot_bypass_gateway">>) when
     Ep =:= ordinary; Ep =:= enterprise_internal
 ->
@@ -1440,7 +1470,6 @@ json_body(Body) ->
 key(T) -> maps:get(key, T).
 client_id(T) -> maps:get(client_upload_id, T).
 upload_url(T) -> maps:get(upload_url, T).
-multipart_url(T) -> maps:get(multipart_url, T).
 upload_ref_of(T) -> maps:get(upload_ref, maps:get(confirm_body, T), undefined).
 
 fetch(K, Map, Default) -> maps:get(K, Map, Default).
