@@ -434,6 +434,15 @@ assert_frozen_context(
             ?assertEqual(ExpectedIssued, IssuedSec)
     end.
 
+rec_scenario(S, cs_widget, Driver, <<"presign_response_lost">>) ->
+    with_widget_registration(S, Driver, fun(Fixture, Cid, Key, _Grant) ->
+        Replay = raw_register(Fixture, cs_widget, Driver, <<"w403.txt">>, Cid),
+        ?assert(?F:success(Replay)),
+        #{<<"object_key">> := Key, <<"session_state">> := State} = ?F:payload(Replay),
+        ?assertEqual(<<"registered">>, State),
+        ?assertEqual([#{<<"object_key">> => Key}], cid_rows(Fixture, ordinary, Cid)),
+        #{same_key => true, session_state => State}
+    end);
 rec_scenario(S, Ep, Driver, <<"presign_response_lost">>) ->
     T = reg(S, Ep, Driver),
     Replay = re_register(T, Ep, Driver),
@@ -446,6 +455,29 @@ rec_scenario(S, Ep, Driver, <<"presign_response_lost">>) ->
     %% 期望值制造恒真）；seat/widget 无该字段的面以服务端行取证同 key。
     assert_replay_same_session(Data, T, Ep),
     #{same_key => true, session_state => session_state_of(T)};
+rec_scenario(S, cs_widget, Driver, <<"restart_before_put">>) ->
+    with_widget_registration(S, Driver, fun(Fixture, Cid, Key, Grant) ->
+        Status = widget_direct_operation(S, Key, <<"status">>),
+        ?assert(?F:success(Status)),
+        #{
+            <<"object_key">> := Key,
+            <<"session_state">> := <<"registered">>,
+            <<"direct_state">> := <<"GRANTED">>
+        } = View = ?F:payload(Status),
+        assert_no_capability(View),
+        Renew = widget_direct_operation(S, Key, <<"renew">>),
+        ?assert(?F:success(Renew)),
+        #{
+            <<"object_key">> := Key,
+            <<"attempt_id">> := Next,
+            <<"upload">> := #{<<"method">> := <<"PUT">>, <<"url">> := Url}
+        } = ?F:payload(Renew),
+        #{<<"attempt_id">> := Previous} = Grant,
+        ?assert(ec_cnv:to_integer(Next) > ec_cnv:to_integer(Previous)),
+        ?assertMatch(#{host := <<"127.0.0.1">>}, uri_string:parse(Url)),
+        ?assertEqual([#{<<"object_key">> => Key}], cid_rows(Fixture, ordinary, Cid)),
+        #{status_capability => <<"none">>, can_resume => true}
+    end);
 rec_scenario(S, Ep, Driver, <<"restart_before_put">>) ->
     T = reg(S, Ep, Driver),
     St = ?FW:status(T),
@@ -597,24 +629,12 @@ rec_scenario(S, cs_widget, Driver, <<"authorization_revoked">>) ->
     ?assertEqual(422, maps:get(status, R)),
     #{intruder_status => 422, disclosed => false};
 rec_scenario(S, cs_widget, Driver, <<"request_id_payload_conflict">>) ->
-    Registry = attachment_storage:registry(),
-    {Root, Roots} = maps:take(<<"w403-garage-root">>, maps:get(roots, Registry)),
-    ok = application:set_env(
-        imboy, attachment_storage_registry, Registry#{roots => Roots#{<<"w403-garage">> => Root}}
-    ),
-    try
-        Cid = elib_uuid:gen_v7(),
-        Fixture = #{fixture => S, client_upload_id => Cid},
-        Registered = raw_register(Fixture, cs_widget, Driver, <<"w403.txt">>, Cid),
-        ?assert(?F:success(Registered)),
-        #{<<"object_key">> := Key} = ?F:payload(Registered),
+    with_widget_registration(S, Driver, fun(Fixture, Cid, Key, _Grant) ->
         Conflict = conflicting_register(Fixture, cs_widget, Driver),
         assert_register_conflict(cs_widget, Conflict),
         ?assertEqual([#{<<"object_key">> => Key}], cid_rows(Fixture, ordinary, Cid)),
         #{conflict_status => maps:get(status, Conflict), no_new_key => true}
-    after
-        application:set_env(imboy, attachment_storage_registry, Registry)
-    end;
+    end);
 rec_scenario(S, Ep, Driver, <<"request_id_payload_conflict">>) ->
     T = reg(S, Ep, Driver),
     %% 同 cid 重放先于拟用 key 裁决（migration 00000191：UUID advisory lock
@@ -681,6 +701,37 @@ rec_scenario(S, Ep, Driver, <<"internal_idempotency_postcommit_sign">>) ->
     %% seat/widget 不透明面查 durable 行），不以恒真形态放行。
     assert_replay_same_session(Data, T, Ep),
     #{replayed => true, postcommit_signed => true}.
+
+with_widget_registration(S, Driver, Fun) ->
+    Registry = attachment_storage:registry(),
+    {Root, Roots} = maps:take(<<"w403-garage-root">>, maps:get(roots, Registry)),
+    ok = application:set_env(
+        imboy, attachment_storage_registry, Registry#{roots => Roots#{<<"w403-garage">> => Root}}
+    ),
+    try
+        Cid = elib_uuid:gen_v7(),
+        Fixture = #{fixture => S, client_upload_id => Cid},
+        Registered = raw_register(Fixture, cs_widget, Driver, <<"w403.txt">>, Cid),
+        ?assert(?F:success(Registered)),
+        #{<<"object_key">> := Key, <<"upload">> := #{<<"method">> := <<"PUT">>}} =
+            Grant = ?F:payload(Registered),
+        Fun(Fixture, Cid, Key, Grant)
+    after
+        application:set_env(imboy, attachment_storage_registry, Registry)
+    end.
+
+widget_direct_operation(S, Key, Operation) ->
+    Body = #{
+        installation_id => maps:get(installation_id, S), object_key => Key, operation => Operation
+    },
+    ?F:request(
+        S,
+        post,
+        ?F:widget_path(S, <<"presign">>),
+        Body,
+        maps:get(widget_headers, S),
+        <<"application/json">>
+    ).
 
 %% ---------------------------------------------------------------- helpers
 
