@@ -117,7 +117,7 @@ create(Req0, State) ->
             elib_response:error(Req0, error_msg(?ERR_BAD_REQUEST), ?ERR_BAD_REQUEST);
         {_, _, _, undefined} ->
             elib_response:error(Req0, error_msg(?ERR_BAD_REQUEST), ?ERR_BAD_REQUEST);
-        {_, _, _, _} when RemindBefore < 0 ->
+        {_, _, _, _} when RemindBefore =< 0; RemindBefore > 2147483647 ->
             elib_response:error(Req0, error_msg(?ERR_BAD_REQUEST), ?ERR_BAD_REQUEST);
         _ ->
             create_validated_schedule(
