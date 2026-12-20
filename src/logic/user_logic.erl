@@ -779,7 +779,7 @@ send_bind_email(Uid, Email) ->
         elib_cnv:map_to_query(Args), SolKey
     ),
     Url = elib_uri:build_query(
-        config_ds:env(base_url), <<"/passport/bind_mail">>, Args#{tk => Tk}
+        config_ds:env(base_url), <<"/api/v1/passport/bind_mail">>, Args#{tk => Tk}
     ),
     Body =
         <<"Hi, ", Title/binary, "：<br/><br/>IMBoy正在尝试绑定邮件地址 "/utf8,

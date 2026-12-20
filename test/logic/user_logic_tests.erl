@@ -455,7 +455,10 @@ update_email_with_valid_format_test_() ->
                 {'map_to_query', 1, fun(_Map) -> <<"mock_query">> end}
             ]},
             {elib_uri, [
-                {'build_query', 3, fun(_Base, _Path, _Args) -> <<"http://localhost/mock">> end}
+                {'build_query', 3, fun(<<"http://localhost">>, Path, _Args) ->
+                    ?assertEqual(<<"/api/v1/passport/bind_mail">>, Path),
+                    <<"http://localhost/api/v1/passport/bind_mail">>
+                end}
             ]},
             {elib_email, [
                 {'send', 3, fun(_To, _Subject, _Body) -> {ok, success} end}
