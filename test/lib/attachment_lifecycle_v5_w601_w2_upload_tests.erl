@@ -54,9 +54,11 @@ w601_w2_upload_test_() ->
     end.
 
 upload_units() ->
-    {setup, fun ?F:setup/0, fun ?F:cleanup/1, fun(S) ->
-        [leaf_unit(S, Spec) || Spec <- specs()]
-    end}.
+    %% Each case needs its own subject so prior live grants do not consume its quota.
+    {foreach, fun ?F:setup/0, fun ?F:cleanup/1, [
+        fun(S) -> leaf_unit(S, Spec) end
+     || Spec <- specs()
+    ]}.
 
 server_ttl_not_client_param_test() ->
     {ok, Widget} = cs_actions:widget(widget_asset_upload),
