@@ -23,7 +23,7 @@
 %    "漏投"而非"错投进 E2EE 群"。
 %%%
 
--export([emit/1, approve/2, reject/2]).
+-export([emit/1, approve/2, reject/2, approve/3, reject/3]).
 %% 供单测：读待审/决定状态
 -export([lookup/1]).
 
@@ -50,13 +50,19 @@ emit(Event) ->
 -spec approve(binary(), integer()) ->
     {ok, approved} | {error, not_authorized | already_decided | not_found | internal_error}.
 approve(TaskId, ApproverUid) ->
-    decide(TaskId, ApproverUid, approved).
+    approve(TaskId, ApproverUid, #{}).
+
+approve(TaskId, ApproverUid, Auth) ->
+    decide(TaskId, ApproverUid, approved, Auth).
 
 %% @doc 拒绝：语义同 approve，落 rejected 终态。ApproverUid 认证契约同 approve/2。
 -spec reject(binary(), integer()) ->
     {ok, rejected} | {error, not_authorized | already_decided | not_found | internal_error}.
 reject(TaskId, ApproverUid) ->
-    decide(TaskId, ApproverUid, rejected).
+    reject(TaskId, ApproverUid, #{}).
+
+reject(TaskId, ApproverUid, Auth) ->
+    decide(TaskId, ApproverUid, rejected, Auth).
 
 %% @doc 读审批记录（测试/排障用；真源=DB，重启可恢复）：
 %%   {pending, Gid, Agent} | {Decision, ApproverUid} | {live_status, StatusBin} | undefined
@@ -78,7 +84,7 @@ do_emit(Event) ->
             %% E2EE 红线 fail-closed：仅当调用方**显式** e2ee=false 才投递。
             ok;
         true ->
-            case agent_task_logic:record_event(Event) of
+            case agent_task_logic:record_event(maps:remove(journal_auth_context, Event)) of
                 skip ->
                     ok;
                 {deliver, StatusBin} ->
@@ -134,11 +140,17 @@ durable_terminal(Event, StatusBin, Meta) ->
 approval_card(Event, Meta) ->
     #{task_id := TaskId} = Event,
     {AgentUid, Gid} = actor_and_group(Event, Meta),
-    durable_group_message(Gid, AgentUid, status_text(Event), #{
-        <<"task_id">> => TaskId,
-        <<"status">> => <<"awaiting_approval">>,
-        <<"actions">> => [<<"approve">>, <<"reject">>]
-    }),
+    durable_group_message(
+        Gid,
+        AgentUid,
+        status_text(Event),
+        #{
+            <<"task_id">> => TaskId,
+            <<"status">> => <<"awaiting_approval">>,
+            <<"actions">> => [<<"approve">>, <<"reject">>]
+        },
+        maps:get(journal_auth_context, Event, #{})
+    ),
     ok.
 
 %% Meta（持久层回带的任务行字段）优先，事件自带值兜底（兼容直发事件路径）
@@ -153,20 +165,22 @@ actor_and_group(Event, _) ->
 %% Internal — 审批仲裁（委托 agent_task_logic，本层负责结果投递）
 %% ===================================================================
 
-decide(TaskId, ApproverUid, Decision) ->
+decide(TaskId, ApproverUid, Decision, Auth) ->
     try
         case agent_task_logic:decide(TaskId, ApproverUid, Decision) of
             {ok, Decision2, Meta} ->
-                {AgentUid, Gid} = actor_and_group(#{}, Meta),
+                #{agent_uid := AgentUid, group_id := Gid} = Meta,
                 durable_group_message(
                     Gid,
-                    AgentUid,
+                    ApproverUid,
                     decision_text(Decision2, ApproverUid),
                     #{
                         <<"task_id">> => TaskId,
                         <<"status">> => atom_to_binary(Decision2, utf8),
-                        <<"decided_by">> => ApproverUid
-                    }
+                        <<"decided_by">> => ApproverUid,
+                        <<"agent_uid">> => AgentUid
+                    },
+                    Auth
                 ),
                 {ok, Decision2};
             {error, DecideError} ->
@@ -185,9 +199,14 @@ decide(TaskId, ApproverUid, Decision) ->
 %% 可靠群消息：msg_c2g_logic:c2g（agent 一等成员身份，复用 QoS/staging/离线补拉）。
 %% 结构化 agent_task 元数据挂在 payload，前端据此渲染可点击卡片；content 为降级文本。
 durable_group_message(GroupId, AgentUid, Text, TaskMeta) ->
+    durable_group_message(GroupId, AgentUid, Text, TaskMeta, #{}).
+
+durable_group_message(GroupId, AgentUid, Text, TaskMeta, Auth) ->
     MsgId = elib_uuid:gen_v7(),
     Content = elib_str:replace_single_quote(Text),
     Data = #{
+        journal_auth_context => Auth,
+        agent_task_card => TaskMeta,
         <<"to">> => ec_cnv:to_binary(GroupId),
         <<"msg_type">> => <<"text">>,
         <<"payload">> => #{

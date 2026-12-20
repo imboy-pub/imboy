@@ -427,3 +427,14 @@ enterprise_group_origin_requires_admitted_event_test() ->
         }},
         msg_journal_c2g_event:decode_event(Event#{enterprise_admitted => true})
     ).
+
+agent_card_requires_server_context_test() ->
+    Card = #{<<"task_id">> => <<"local-task">>, <<"status">> => <<"approved">>},
+    Wire = group_text_data(#{
+        <<"text">> => <<"done">>, <<"content">> => <<"done">>, <<"agent_task">> => Card
+    }),
+    ?assertEqual(unsupported, msg_journal_c2g_send:plain_text(20, Wire)),
+    ?assertMatch(
+        {ok, <<"done">>, _, #{agent_task_card := Card}},
+        msg_journal_c2g_send:plain_text(20, Wire#{agent_task_card => Card})
+    ).

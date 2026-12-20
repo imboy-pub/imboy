@@ -195,8 +195,9 @@ human_origin(
 human_origin(_, _) ->
     invalid.
 
-message_payload(1, _, #{<<"text">> := Text}) when is_binary(Text), byte_size(Text) > 0 ->
-    {<<"text">>, #{<<"content">> => Text, <<"text">> => Text}};
+message_payload(1, _, #{<<"text">> := Text} = Body) when is_binary(Text), byte_size(Text) > 0 ->
+    Data = #{<<"content">> => Text, <<"text">> => Text},
+    {<<"text">>, maps:merge(Data, maps:with([<<"agent_task">>], Body))};
 message_payload(2, Group, #{
     <<"msg_type">> := <<"groupNotice">>,
     <<"notice_id">> := NoticeId,

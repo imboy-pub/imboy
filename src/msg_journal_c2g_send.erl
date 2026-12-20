@@ -64,6 +64,22 @@ append(Id, Uid, To, Group, Data, Mapping, Epoch, Timeout) ->
 %% payload 内的 burn/quote 回声键（客户端 metadata 形态）剥离不透传；
 %% 引用摘要由投影端 reply_to_msg_id/reply_to_from_id 列承载，snippet 置空
 %% （journal 受理不查 PG，读取面配对约束兜底）。
+%% Only server-generated cards carry this atom key. Wire payloads stay strict.
+plain_text(
+    Group,
+    #{
+        agent_task_card := Card,
+        <<"payload">> :=
+            #{<<"content">> := Text, <<"text">> := Text, <<"agent_task">> := Card}
+    } = Data
+) when
+    is_map(Card)
+->
+    Plain = maps:remove(agent_task_card, Data#{<<"payload">> := #{<<"content">> => Text}}),
+    case plain_text(Group, Plain) of
+        {ok, Text, Created, Extra} -> {ok, Text, Created, Extra#{agent_task_card => Card}};
+        Other -> Other
+    end;
 plain_text(
     Group,
     #{

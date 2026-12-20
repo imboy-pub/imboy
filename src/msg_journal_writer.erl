@@ -164,7 +164,12 @@ append_group_text(
             (ReplyTo =:= undefined orelse is_map(ReplyTo)),
     case ValidMeta of
         true ->
-            Body = group_text_body(Group, Actor, Device, Id, Text, Created, ExpireSecs, ReplyTo),
+            Base = group_text_body(Group, Actor, Device, Id, Text, Created, ExpireSecs, ReplyTo),
+            Body =
+                case Request of
+                    #{agent_task_card := Card} when is_map(Card) -> Base#{<<"agent_task">> => Card};
+                    _ -> Base
+                end,
             append_group_text_with_meta(Group, Actor, Id, Body, Mapping, Proof, Timeout);
         false ->
             {error, invalid_group_text}
