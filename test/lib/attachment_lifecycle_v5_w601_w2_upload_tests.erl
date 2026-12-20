@@ -26,6 +26,9 @@
     with_widget_registration/3,
     assert_interrupted_widget_put/2,
     put_and_confirm_widget/3,
+    widget_put/1,
+    assert_widget_direct_confirmation/3,
+    assert_ordinary_direct_confirmation/4,
     widget_confirm/3,
     widget_direct_operation/3
 ]).
@@ -1186,9 +1189,16 @@ with_widget_registration(S, Driver, Fun) ->
         application:set_env(imboy, attachment_storage_registry, Registry)
     end.
 
-put_and_confirm_widget(S, Key, #{<<"attempt_id">> := Attempt} = Grant) ->
-    {Url, Headers, Bucket, _Staging} = garage_put_grant(Grant),
-    ?assertEqual(200, garage_put_status(Url, Headers, ?BODY)),
+put_and_confirm_widget(S, Key, Grant) ->
+    ?assertEqual(200, widget_put(Grant)),
+    assert_widget_direct_confirmation(S, Key, Grant).
+
+widget_put(Grant) ->
+    {Url, Headers, _Bucket, _Staging} = garage_put_grant(Grant),
+    garage_put_status(Url, Headers, ?BODY).
+
+assert_widget_direct_confirmation(S, Key, #{<<"attempt_id">> := Attempt} = Grant) ->
+    {_Url, _Headers, Bucket, _Staging} = garage_put_grant(Grant),
     Pending = widget_confirm(S, Key, Attempt),
     ?assertEqual(409, maps:get(status, Pending)),
     {ok, #{<<"msg">> := <<"proof_pending">>}} = json_body(maps:get(body, Pending)),

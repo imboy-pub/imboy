@@ -215,6 +215,19 @@ imm_scenario(S, Ep, Driver, <<"overwrite_between_stat_and_confirm">>) ->
     end),
     ?assertEqual(0, ?S:attach_count(key(T))),
     #{confirm_rejected => true, metadata_not_created => true};
+imm_scenario(S, ordinary, garage, <<"inflight_same_content_after_confirm">>) ->
+    ?UPLOAD:with_ordinary_direct_grant(S, ?BODY, #{}, fun(Key, Attempt, _Hash, Url, Headers) ->
+        Put = fun() -> ?UPLOAD:garage_put_status(Url, Headers, ?BODY) end,
+        Confirm = fun() -> ?UPLOAD:assert_ordinary_direct_confirmation(S, Key, Attempt, ?BODY) end,
+        assert_late_put_preserves_winner(Key, Url, Put, Confirm)
+    end);
+imm_scenario(S, cs_widget, garage, <<"inflight_same_content_after_confirm">>) ->
+    ?UPLOAD:with_widget_registration(S, garage, fun(_Fixture, _Cid, Key, Grant) ->
+        #{<<"upload">> := #{<<"url">> := Url}} = Grant,
+        Put = fun() -> ?UPLOAD:widget_put(Grant) end,
+        Confirm = fun() -> ?UPLOAD:assert_widget_direct_confirmation(S, Key, Grant) end,
+        assert_late_put_preserves_winner(Key, Url, Put, Confirm)
+    end);
 imm_scenario(S, Ep, Driver, <<"inflight_same_content_after_confirm">>) ->
     T = reg(S, Ep, Driver),
     ?assert(?F:success(put_bytes(S, T, ?BODY))),
@@ -535,6 +548,68 @@ idem_scenario(S, Ep, Driver, <<"concurrent_two_confirms">>) ->
     %% 首路写审计；ordinary 域恒 0 行）。
     assert_replay_oracle(key(T), confirm_id_of_key(key(T)), Ep),
     #{concurrent_winer_ids => <<"identical">>, single_row => true}.
+
+assert_late_put_preserves_winner(Key, Url, Put, Confirm) ->
+    ?assertEqual(200, Put()),
+    Parent = self(),
+    Ref = make_ref(),
+    PutUrl = binary_to_list(Url),
+    ok = meck:new(httpc, [passthrough, no_link]),
+    try
+        ok = meck:expect(httpc, request, fun(Method, Request, Options, Profile) ->
+            case {Method, Request} of
+                {put, {PutUrl, _, _, _}} when self() =/= Parent ->
+                    Parent ! {Ref, self()},
+                    receive
+                        {Ref, release} -> ok
+                    after 10000 -> error(inflight_put_barrier_timeout)
+                    end;
+                _ ->
+                    ok
+            end,
+            meck:passthrough([Method, Request, Options, Profile])
+        end),
+        Job = ?S:start_job(Put),
+        Worker =
+            receive
+                {Ref, Pid} -> Pid
+            after 10000 -> error(inflight_put_not_entered)
+            end,
+        try
+            Confirm(),
+            Before = confirmed_winner_bytes(Key),
+            Worker ! {Ref, release},
+            ?assert(lists:member(?S:finish_job(Job), [200, 409, 410])),
+            ?assertEqual(Before, confirmed_winner_bytes(Key)),
+            #{confirmed_bytes => <<"unchanged">>}
+        after
+            Worker ! {Ref, release}
+        end
+    after
+        meck:unload(httpc)
+    end.
+
+confirmed_winner_bytes(Key) ->
+    {ok, [
+        #{
+            <<"id">> := Id,
+            <<"container">> := Bucket,
+            <<"target">> := Target,
+            <<"sha">> := Hash,
+            <<"referer">> := Referer
+        }
+    ]} = elib_pg:query(
+        <<
+            "SELECT a.id, a.referer_time AS referer, a.file_hash256 AS sha, "
+            "w.target_container AS container, w.target_key AS target "
+            "FROM attachment a JOIN attach_direct_attempt w ON w.object_key=a.path "
+            "WHERE a.path=$1 AND w.attempt_state='WINNER' AND a.storage_physical_key=w.target_key"
+        >>,
+        [Key]
+    ),
+    {ok, Bytes} = attachment_storage_garage:read(<<"w403-garage">>, Bucket, Target),
+    ?assertEqual(Hash, ?S:sha(Bytes)),
+    {Id, Target, Referer, Bytes}.
 
 direct_confirmation_snapshot(Key) ->
     {ok, [#{<<"state">> := State, <<"id">> := Id, <<"sha">> := Sha}]} = elib_pg:query(
