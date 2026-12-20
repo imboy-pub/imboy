@@ -229,6 +229,13 @@ join_group_success_test_() ->
 join_group_already_member_returns_zero_test_() ->
     ?WITH_MECKS(
         [
+            {config_ds, [
+                {'get', 2, fun
+                    (<<"product_profile">>, Default) -> Default;
+                    (<<"capabilities">>, Default) -> Default;
+                    (<<"features">>, Default) -> Default
+                end}
+            ]},
             {group_member_repo, [
                 {'tablename', 0, fun() ->
                     <<"group_member">>
