@@ -560,6 +560,49 @@ assert_direct_confirm(S, Key) ->
 
 %% ------------------------------------------------------ confirm-old-client
 
+old_scenario(S, ordinary, garage, <<"confirmed_legacy_request">>) ->
+    ?UPLOAD:with_ordinary_garage_registry(fun() ->
+        Headers = maps:get(ordinary_headers, S),
+        Cid = elib_uuid:gen_v7(),
+        Hash = ?S:sha(?BODY),
+        Query = uri_string:compose_query([
+            {<<"filename">>, <<"w601-old.txt">>},
+            {<<"mime_type">>, <<"text/plain">>},
+            {<<"client_upload_id">>, Cid},
+            {<<"sha256">>, Hash},
+            {<<"size">>, integer_to_binary(byte_size(?BODY))}
+        ]),
+        Registered = ?F:request(
+            S,
+            get,
+            <<"/api/v1/attachment/presign?", Query/binary>>,
+            <<>>,
+            Headers,
+            <<"application/json">>
+        ),
+        ?assert(?F:success(Registered)),
+        #{<<"object_key">> := Key, <<"put_url">> := Url} = ?F:payload(Registered),
+        Endpoint = list_to_binary(os:getenv("W202_GARAGE_ENDPOINT")),
+        #{scheme := Scheme, host := <<"127.0.0.1">>, port := Port} = uri_string:parse(Endpoint),
+        #{scheme := Scheme, host := <<"127.0.0.1">>, port := Port} = uri_string:parse(Url),
+        ?assertEqual(200, ?UPLOAD:garage_put_status(Url, [], ?BODY)),
+        T = #{
+            fixture => S,
+            surface => ordinary,
+            key => Key,
+            headers => Headers,
+            confirm_body => #{object_key => Key, scope => <<"private">>}
+        },
+        First = ?F:confirm(T),
+        ?assert(?F:success(First)),
+        Id = confirm_id(First, ordinary),
+        Legacy = ?FW:confirm_legacy(T),
+        ?assert(?F:success(Legacy)),
+        ?assertEqual(Id, confirm_id(Legacy, ordinary)),
+        ?assertEqual(1, ?S:attach_count(Key)),
+        assert_replay_oracle(Key, Id, ordinary),
+        #{legacy_accepted => true, no_new_session => true, same_object => true}
+    end);
 old_scenario(S, Ep, Driver, <<"confirmed_legacy_request">>) ->
     T = reg(S, Ep, Driver),
     ?assert(?F:success(put_bytes(S, T, ?BODY))),

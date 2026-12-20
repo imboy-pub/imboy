@@ -17,6 +17,8 @@
 -export([
     with_ordinary_direct_grant/2,
     with_ordinary_direct_grant/4,
+    with_ordinary_garage_registry/1,
+    garage_put_status/3,
     ordinary_direct_post/3,
     put_and_confirm_ordinary_direct/5,
     put_and_confirm_ordinary_direct/6,
@@ -1059,17 +1061,7 @@ with_ordinary_direct_grant(S, Fun) ->
     with_ordinary_direct_grant(S, ?BODY, #{}, Fun).
 
 with_ordinary_direct_grant(S, Bytes, Options, Fun) ->
-    Registry = attachment_storage:registry(),
-    {Root, OtherRoots} = maps:take(<<"w403-garage-root">>, maps:get(roots, Registry)),
-    ok = application:set_env(
-        imboy,
-        attachment_storage_registry,
-        Registry#{
-            roots => OtherRoots#{<<"w403-garage">> => Root},
-            upload_namespaces => #{<<"private">> => <<"w403-garage">>}
-        }
-    ),
-    try
+    with_ordinary_garage_registry(fun() ->
         Registered = ordinary_direct_post(
             S,
             <<"register">>,
@@ -1105,6 +1097,21 @@ with_ordinary_direct_grant(S, Bytes, Options, Fun) ->
         {Url, Headers, _Bucket, _Staging} =
             garage_put_grant(#{<<"upload">> => Grant#{<<"required_headers">> => MimeHeaders}}),
         Fun(Key, Attempt, Hash, Url, Headers)
+    end).
+
+with_ordinary_garage_registry(Fun) ->
+    Registry = attachment_storage:registry(),
+    {Root, OtherRoots} = maps:take(<<"w403-garage-root">>, maps:get(roots, Registry)),
+    ok = application:set_env(
+        imboy,
+        attachment_storage_registry,
+        Registry#{
+            roots => OtherRoots#{<<"w403-garage">> => Root},
+            upload_namespaces => #{<<"private">> => <<"w403-garage">>}
+        }
+    ),
+    try
+        Fun()
     after
         application:set_env(imboy, attachment_storage_registry, Registry)
     end.
