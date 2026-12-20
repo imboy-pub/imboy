@@ -5,8 +5,8 @@ get:
   summary: 获取附件预签名上传 URL
   description: |
     获取 Garage S3 预签名 URL 用于客户端直传。
-  operationId: attachmentPresign
     使用 confirm 的直传需在申请上传地址时同时提交 sha256 和 size，确认时服务端回读对象核对。
+  operationId: attachmentPresign
   parameters:
     - in: query
       name: sha256
@@ -42,10 +42,8 @@ get:
       schema: { type: string, format: uuid }
       description: |
         V5.5 恢复合同（02 §12/§14）：携带 UUID 时进入受控会话链——登记先行
-        （AC01 失败关闭：登记失败无 URL），put_url 指向受控网关
-        /api/v1/attachment/gateway/{client_upload_id} 并附带
-        upload_capability token（x-upload-capability 头或 query capability）；
-        同 UUID 重试幂等恢复同一会话。缺省（旧客户端）保留直传 URL 兼容。
+        （登记失败不签发 URL），put_url 为 Garage S3 预签名 PUT 地址。
+        同 UUID 重试幂等恢复同一会话。缺省时返回无会话的直传 URL。
     - in: query
       name: operation
       required: false
@@ -54,7 +52,7 @@ get:
         V5 会话操作：register 登记（缺省）；status 只读回查
         （session_state/deadline/can_resume/retry_action，无能力，
         响应 Cache-Control: no-store）；renew 同 key 单调续期并重签
-        受控能力（deadline 过期 410 session_expired/reupload_required）。
+        直传 URL（deadline 过期 410 session_expired/reupload_required）。
   responses:
     '200':
       description: 成功
@@ -67,14 +65,11 @@ get:
                 properties:
                   payload:
                     type: object
-                    required: [put_url, object_key, expires_at]
+                    required: [object_key]
                     properties:
                       put_url:
                         type: string
-                        description: |
-                          上传地址。legacy（无 client_upload_id）为 Garage 预签名
-                          PUT URL；V5 会话为受控网关地址（能力 token 在 query
-                          capability），实际字节经网关校验声明并 pin 后转存。
+                        description: Garage S3 预签名 PUT 地址，仅可上传状态返回。
                       object_key:
                         type: string
                         description: 对象键（含 uid 前缀），confirm 时回传 / Object key with uid prefix, returned to confirm
@@ -85,12 +80,15 @@ get:
                         type: string
                         format: uuid
                         description: V5 会话恢复标识（仅 V5 会话返回）
-                      upload_capability:
+                      transport:
                         type: string
-                        description: 受控网关能力 token（aud=upload；仅 V5 会话返回）
-                      gateway:
-                        type: boolean
-                        description: true 表示 put_url 为受控网关而非直传 URL
+                        enum: [s3_put]
+                      session_deadline:
+                        type: integer
+                        description: 会话绝对截止时间（Unix 秒）
+                      upload_expires_at:
+                        type: integer
+                        description: 回查返回的上传过期时间（Unix 秒）
                       session_state:
                         type: string
                         description: status 操作返回的会话状态

@@ -282,8 +282,6 @@ paths:
   /api/v1/group_album/list: { $ref: './paths/api/v1/group-album/list.yaml' }
   /api/v1/group_album/rename: { $ref: './paths/api/v1/group-album/rename.yaml' }
   /api/v1/group_album/delete: { $ref: './paths/api/v1/group-album/delete.yaml' }
-  /api/v1/group_album/photo/upload: { $ref: './paths/api/v1/group-album/photo/upload.yaml' }
-  /api/v1/group_album/photo/batch: { $ref: './paths/api/v1/group-album/photo/batch.yaml' }
   /api/v1/group_album/photo/list: { $ref: './paths/api/v1/group-album/photo/list.yaml' }
   /api/v1/group_album/photo/detail: { $ref: './paths/api/v1/group-album/photo/detail.yaml' }
   /api/v1/group_album/photo/delete: { $ref: './paths/api/v1/group-album/photo/delete.yaml' }
@@ -438,7 +436,6 @@ paths:
   # ---- 新增 48 条路由覆盖（2026-06-07 审计补全）----
   /api/v1/friend/reject: { $ref: './paths/api/v1/friend-reject/reject.yaml' }
   /api/v1/attachment/presign: { $ref: './paths/api/v1/attachment/presign.yaml' }
-  /api/v1/attachment/gateway/{session_key}: { $ref: './paths/api/v1/attachment/gateway-put.yaml' }
   /api/v1/attachment/confirm: { $ref: './paths/api/v1/attachment/confirm.yaml' }
   /api/v1/attachment/view_url: { $ref: './paths/api/v1/attachment/view_url.yaml' }
   /api/v1/agent/list: { $ref: './paths/api/v1/ai-agent/list.yaml' }

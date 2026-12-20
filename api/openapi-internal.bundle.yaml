@@ -11336,8 +11336,8 @@ paths:
       tags:
       - internal
       summary: 企业附件登记、状态回查与上传能力恢复
-      description: register登记附件，status仅回查当前会话，renew在绝对截止内续期。受控会话使用client_upload_id UUID；登记事务只保存稳定事实，提交后（含幂等命中）复核当前授权和会话状态，再签发受控网关能力。能力到期不因重试自动延长；响应可能随会话当前状态变化，不能把能力接口当作首次字节缓存。错误使用Internal
-        error信封，恢复错误可附can_resume与retry_action。
+      description: register登记附件，status仅回查当前会话，renew在绝对截止内续期。受控会话使用client_upload_id UUID；登记事务只保存稳定事实，提交后（含幂等命中）复核当前授权和会话状态，再签发
+        S3 直传描述。能力到期不因重试自动延长；响应可能随会话当前状态变化，不能把能力接口当作首次字节缓存。错误使用Internal error信封，恢复错误可附can_resume与retry_action。
       security:
       - ibsHmacCredential: []
         ibsHmacTimestamp: []
@@ -11378,7 +11378,7 @@ paths:
                 client_upload_id:
                   type: string
                   format: uuid
-                  description: 受控会话 UUID。同 UUID 在同一主体和参数下重试恢复原登记；缺省由服务端生成 UUID，仍进入 V5 受控会话。登记提交后重新复核当前授权和会话状态，再签发网关能力。
+                  description: 受控会话 UUID。同 UUID 在同一主体和参数下重试恢复原登记；缺省由服务端生成 UUID，仍进入 V5 受控会话。登记提交后重新复核当前授权和会话状态，再签发 S3 直传描述。
                 operation:
                   type: string
                   enum:
@@ -11429,17 +11429,32 @@ paths:
                     type: string
                   put_url:
                     type: string
-                    description: 受控网关地址 /api/v1/attachment/gateway/{client_upload_id}；query capability 携上传能力。旧缓存中的裸对象存储 URL
-                      不再直接重放。
+                    description: S3 预签名 PUT 地址，仅可上传状态返回。
                   expires_at:
                     type: integer
                     description: 能力过期（epoch seconds）；V5 会话为登记冻结值
-                  upload_capability:
-                    type: string
-                    description: 受控网关能力 token（aud=upload；仅 V5 会话）
-                  gateway:
-                    type: boolean
-                    description: true 表示 put_url 为受控网关
+                  upload:
+                    type: object
+                    required:
+                    - transport
+                    - method
+                    - url
+                    - required_headers
+                    properties:
+                      transport:
+                        type: string
+                        enum:
+                        - s3_put
+                      method:
+                        type: string
+                        enum:
+                        - PUT
+                      url:
+                        type: string
+                      required_headers:
+                        type: object
+                        additionalProperties:
+                          type: string
                   client_upload_id:
                     type: string
                     format: uuid
