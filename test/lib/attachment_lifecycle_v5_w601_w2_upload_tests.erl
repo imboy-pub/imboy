@@ -211,6 +211,11 @@ pin_scenario(S, Ep, Driver, <<"same_payload_retry">>) ->
     ?assert(?F:success(?F:confirm(T))),
     ?assertEqual({ok, ?BODY}, ?F:read(T)),
     #{retry_idempotent => true, retry_status => maps:get(status, Retry)};
+pin_scenario(S, ordinary, garage, <<"pin_commit_unknown_no_put">>) ->
+    with_ordinary_direct_grant(S, fun(Key, _Attempt, Hash, Url, Headers) ->
+        assert_interrupted_ordinary_put(Key, Hash, Url, Headers),
+        #{pin_durable_without_object => true, failed_status => true}
+    end);
 pin_scenario(S, Ep, Driver, <<"pin_commit_unknown_no_put">>) ->
     T = reg(S, Ep, Driver),
     Mod = ?S:driver_mod(Driver),
@@ -232,6 +237,13 @@ pin_scenario(S, Ep, Driver, <<"pin_commit_unknown_no_put">>) ->
         meck:unload(Mod)
     end,
     #{pin_durable_without_object => true, failed_status => true};
+pin_scenario(S, ordinary, garage, <<"pin_commit_recovered_same_hash">>) ->
+    with_ordinary_direct_grant(S, fun(Key, Attempt, Hash, Url, Headers) ->
+        assert_interrupted_ordinary_put(Key, Hash, Url, Headers),
+        ?assertEqual(200, garage_put_status(Url, Headers, ?BODY)),
+        assert_ordinary_direct_confirmation(S, Key, Attempt),
+        #{recovered_same_hash => true, provider_puts_after_recovery => 1}
+    end);
 pin_scenario(S, Ep, Driver, <<"pin_commit_recovered_same_hash">>) ->
     T = reg(S, Ep, Driver),
     Mod = ?S:driver_mod(Driver),
@@ -945,19 +957,44 @@ garage_put_grant(#{
     ],
     {Url, Headers, Bucket, Staging}.
 
+assert_interrupted_ordinary_put(Key, Hash, Url, Headers) ->
+    ok = meck:new(httpc, [passthrough, no_link]),
+    try
+        ok = meck:expect(httpc, request, fun
+            (put, _, _, _) ->
+                {error, simulated_transport_failure};
+            (Method, Request, Options, Profile) ->
+                meck:passthrough([Method, Request, Options, Profile])
+        end),
+        ?assertEqual({error, simulated_transport_failure}, garage_put(Url, Headers, ?BODY))
+    after
+        meck:unload(httpc)
+    end,
+    {ok, [#{<<"sha">> := Hash, <<"state">> := <<"GRANTED">>}]} = elib_pg:query(
+        <<
+            "SELECT direct_expected->>'sha256' AS sha, direct_state AS state "
+            "FROM attach_pending WHERE object_key=$1"
+        >>,
+        [Key]
+    ),
+    ?assertEqual({error, not_found}, read_direct_staging(Url)).
+
 read_direct_staging(Url) ->
     #{path := <<"/", BucketAndKey/binary>>} = uri_string:parse(Url),
     [Bucket, Staging] = binary:split(BucketAndKey, <<"/">>),
     attachment_storage_garage:read(<<"w403-garage">>, Bucket, Staging).
 
 garage_put_status(Url, Headers, Body) ->
-    {ok, {{_, Code, _}, _, _}} = httpc:request(
+    {ok, {{_, Code, _}, _, _}} = garage_put(Url, Headers, Body),
+    Code.
+
+garage_put(Url, Headers, Body) ->
+    httpc:request(
         put,
         {binary_to_list(Url), Headers, "text/plain", Body},
         [{timeout, 10000}, {autoredirect, false}],
         [{body_format, binary}]
-    ),
-    Code.
+    ).
 
 %% ---------------------------------------------------------------- helpers
 
