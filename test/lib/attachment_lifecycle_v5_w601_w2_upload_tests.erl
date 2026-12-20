@@ -140,6 +140,17 @@ leaf_name(Case, Ep, Driver, Sc) ->
 scenario(S, {?C_PIN, Ep, Driver, Sc, _, _}) -> pin_scenario(S, Ep, Driver, Sc);
 scenario(S, {?C_REC, Ep, Driver, Sc, _, _}) -> rec_scenario(S, Ep, Driver, Sc).
 
+pin_scenario(S, ordinary, garage, <<"first_content_pin">>) ->
+    with_ordinary_direct_grant(S, fun(Key, Attempt, Hash, Url, Headers) ->
+        {ok, [Row]} = elib_pg:query(
+            <<"SELECT direct_expected->>'sha256' AS sha FROM attach_pending WHERE object_key=$1">>,
+            [Key]
+        ),
+        ?assertEqual(Hash, maps:get(<<"sha">>, Row)),
+        ?assertEqual(200, widget_put_status(Url, Headers, ?BODY)),
+        assert_ordinary_direct_confirmation(S, Key, Attempt),
+        #{pin_sha256 => Hash, confirmed => true}
+    end);
 pin_scenario(S, Ep, Driver, <<"first_content_pin">>) ->
     T = reg(S, Ep, Driver),
     ?assert(?F:success(put_bytes(S, T, ?BODY))),
@@ -168,6 +179,13 @@ pin_scenario(S, Ep, Driver, <<"two_different_payloads_race">>) ->
         ?assertEqual({ok, ?BODY}, ?F:read(T))
     end),
     #{winner => <<"first_pin">>, loser_provider_puts => 0};
+pin_scenario(S, ordinary, garage, <<"same_payload_retry">>) ->
+    with_ordinary_direct_grant(S, fun(Key, Attempt, _Hash, Url, Headers) ->
+        ?assertEqual(200, widget_put_status(Url, Headers, ?BODY)),
+        ?assertEqual(200, widget_put_status(Url, Headers, ?BODY)),
+        assert_ordinary_direct_confirmation(S, Key, Attempt),
+        #{retry_idempotent => true, retry_status => 200}
+    end);
 pin_scenario(S, Ep, Driver, <<"same_payload_retry">>) ->
     T = reg(S, Ep, Driver),
     ?assert(?F:success(put_bytes(S, T, ?BODY))),
@@ -571,6 +589,28 @@ rec_scenario(S, Ep, Driver, <<"renew_races_intent">>) ->
         ?assertNot(?F:success(Renewed))
     end),
     #{intent_won => true, renew_rejected => true};
+rec_scenario(S, ordinary, garage, <<"confirmed_no_new_capability">>) ->
+    with_ordinary_direct_grant(S, fun(Key, Attempt, Hash, Url, Headers) ->
+        ?assertEqual(200, widget_put_status(Url, Headers, ?BODY)),
+        assert_ordinary_direct_confirmation(S, Key, Attempt),
+        Renew = ordinary_direct_post(S, <<"renew">>, #{object_key => Key, sha256 => Hash}),
+        #{<<"object_key">> := Key, <<"state">> := <<"CONFIRMED">>} = Renewed = ?F:payload(Renew),
+        ?assert(?F:success(Renew)),
+        assert_no_capability(Renewed),
+        ?assertNot(maps:is_key(<<"grant">>, Renewed)),
+        Query = uri_string:compose_query([{<<"object_key">>, Key}]),
+        Status = ?F:request(
+            S,
+            get,
+            <<"/api/v1/attachment/direct/status?", Query/binary>>,
+            <<>>,
+            maps:get(ordinary_headers, S),
+            <<"application/json">>
+        ),
+        ?assert(?F:success(Status)),
+        #{<<"session_state">> := <<"confirmed">>} = ?F:payload(Status),
+        #{terminal_renew_status => maps:get(status, Renew), status_state => <<"confirmed">>}
+    end);
 rec_scenario(S, Ep, Driver, <<"confirmed_no_new_capability">>) ->
     T = reg(S, Ep, Driver),
     ?assert(?F:success(put_bytes(S, T, ?BODY))),
@@ -753,6 +793,81 @@ rec_scenario(S, Ep, Driver, <<"internal_idempotency_postcommit_sign">>) ->
     %% seat/widget 不透明面查 durable 行），不以恒真形态放行。
     assert_replay_same_session(Data, T, Ep),
     #{replayed => true, postcommit_signed => true}.
+
+with_ordinary_direct_grant(S, Fun) ->
+    Registry = attachment_storage:registry(),
+    {Root, OtherRoots} = maps:take(<<"w403-garage-root">>, maps:get(roots, Registry)),
+    ok = application:set_env(
+        imboy,
+        attachment_storage_registry,
+        Registry#{
+            roots => OtherRoots#{<<"w403-garage">> => Root},
+            upload_namespaces => #{<<"private">> => <<"w403-garage">>}
+        }
+    ),
+    try
+        Registered = ordinary_direct_post(
+            S,
+            <<"register">>,
+            #{
+                scope => <<"private">>,
+                filename => <<"w601.txt">>,
+                client_upload_id => elib_uuid:gen_v7()
+            }
+        ),
+        ?assert(?F:success(Registered)),
+        #{<<"object_key">> := Key} = ?F:payload(Registered),
+        Hash = ?S:sha(?BODY),
+        Declared = ordinary_direct_post(
+            S,
+            <<"declare">>,
+            #{
+                object_key => Key,
+                sha256 => Hash,
+                size_bytes => byte_size(?BODY),
+                mime => <<"text/plain">>
+            }
+        ),
+        ?assert(?F:success(Declared)),
+        Granted = ordinary_direct_post(S, <<"grant">>, #{object_key => Key, sha256 => Hash}),
+        ?assert(?F:success(Granted)),
+        #{<<"object_key">> := Key, <<"attempt_id">> := Attempt, <<"grant">> := Grant} =
+            ?F:payload(Granted),
+        #{<<"required_headers">> := Pairs} = Grant,
+        MimeHeaders = maps:from_list([{K, V} || [K, V] <- Pairs]),
+        {Url, Headers, _Bucket, _Staging} =
+            widget_put_grant(#{<<"upload">> => Grant#{<<"required_headers">> => MimeHeaders}}),
+        Fun(Key, Attempt, Hash, Url, Headers)
+    after
+        application:set_env(imboy, attachment_storage_registry, Registry)
+    end.
+
+ordinary_direct_post(S, Action, Body) ->
+    ?F:request(
+        S,
+        post,
+        <<"/api/v1/attachment/direct/", Action/binary>>,
+        Body,
+        maps:get(ordinary_headers, S),
+        <<"application/json">>
+    ).
+
+assert_ordinary_direct_confirmation(S, Key, Attempt) ->
+    Done = ordinary_direct_post(S, <<"finalize">>, #{object_key => Key, attempt_id => Attempt}),
+    ?assert(?F:success(Done)),
+    #{<<"state">> := <<"CONFIRMED">>} = ?F:payload(Done),
+    Checked = ordinary_direct_post(S, <<"confirm">>, #{object_key => Key}),
+    ?assert(?F:success(Checked)),
+    {ok, [#{<<"target_key">> := Target}]} = elib_pg:query(
+        <<"SELECT target_key FROM attach_direct_attempt WHERE object_key=$1 AND attempt_state='WINNER'">>,
+        [Key]
+    ),
+    ?assertEqual(
+        {ok, ?BODY},
+        attachment_storage_garage:read(
+            <<"w403-garage">>, maps:get(bucket, S), Target
+        )
+    ).
 
 with_widget_registration(S, Driver, Fun) ->
     Registry = attachment_storage:registry(),
