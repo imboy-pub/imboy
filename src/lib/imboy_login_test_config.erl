@@ -94,5 +94,5 @@ read_alipay_cfg() ->
     },
     case read(alipay_login_gateway_url, fun() -> <<>> end) of
         <<>> -> Cfg;
-        URL -> Cfg#{gateway_url => binary_to_list(URL)}
+        Url -> Cfg#{gateway_url => binary_to_list(Url)}
     end.
