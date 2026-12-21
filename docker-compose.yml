@@ -53,8 +53,10 @@ x-logging: &logging
   driver: json-file
   options: {max-size: "10m", max-file: "10"}
 
+x-pg18-image: &pg18_image "${PG_IMAGE:-imboy/pg18:3.7.0-2}"
+
 x-dev-pg: &dev_pg
-  image: ${PG_IMAGE:-imboy/pg18:3.7.0-2}
+  image: *pg18_image
   hostname: pg.docker.imboy.pub
   restart: unless-stopped
   environment:
@@ -393,7 +395,7 @@ services:
       pro:
         aliases: [imboy_pg18]
     profiles: [pro, prod, prod-turn, prod-sni]
-    image: ${PG_IMAGE:-ghcr.io/imboy-pub/imboy-pg18:${IMBOY_VERSION:-unset}}
+    image: *pg18_image
     container_name: prod_imboy_pg18
     hostname: pg.docker.imboy.pub
     restart: unless-stopped

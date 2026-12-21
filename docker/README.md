@@ -90,6 +90,7 @@ docker build \
   -f docker/pg18_Dockerfile \
   --build-arg PG_MAJOR=18 \
   --build-arg POSTGIS_VERSION='3.7.0+dfsg-1.pgdg13+2' \
+  --build-arg PGVECTOR_VERSION='1.0.0-1.pgdg13+1' \
   -t imboy/pg18:dev .
 ```
 
@@ -137,9 +138,10 @@ docker buildx build --platform linux/amd64 \
 
 发布纪律：
 
-- tag 沿用 `<PostGIS 版本>-<序号>` 惯例（如 `3.7.0-2`），与开发和测试 Compose 默认值一致
+- tag 沿用 `<PostGIS 版本>-<序号>` 惯例（如 `3.7.0-2`）。开发、测试和生产 Compose 共用
+  `x-pg18-image` 的 Docker Hub 默认值，可用 `PG_IMAGE` 覆盖。
 - **禁止推 `latest` 等浮动 tag**（镜像审计红线：不可复现、无法钉 digest）
-- prod 部署侧可用 digest 钉扎：`imboy/pg18:3.7.0-2@sha256:db8ca52532f116ee61d5dfd019abb6e0c0a62df12ed59eb7a0488aab5d5c992a`（如需使用 Docker Hub 镜像）
+- prod 部署侧可用 digest 钉扎：`imboy/pg18:3.7.0-2@sha256:db8ca52532f116ee61d5dfd019abb6e0c0a62df12ed59eb7a0488aab5d5c992a`（通过 `PG_IMAGE` 显式设置）
 - 与 release CI（tag 触发构建 `ghcr.io/imboy-pub/imboy-pg18`，仅 amd64）
   是既有独立通道；历史 PG18 专用标签继续保留，四镜像组合分发见下一节
 
@@ -219,7 +221,8 @@ bash docker/build_images.sh publish --apply "$(cat VERSION)" "$BACKEND_REF" "$PG
 manifest，不重新编译。目标已存在且摘要不同则拒绝写入。所有发布写者需串行；
 跨 registry 不能原子提交，失败后仅用同一组摘要重试，四个目标全部核验后才宣布发布完成。
 `imboy/pg18:3.7.0-2` 属于独立的数据库镜像发布；四镜像组合仍使用 IMBoy 的
-VERSION 标签，生产 Compose 默认仍走 GHCR，不覆盖数据库历史标签。
+VERSION 标签，不覆盖数据库历史标签。基础 Compose 的 PG18 默认使用独立的 Docker Hub 镜像，
+不受 `IMBOY_VERSION` 影响；仍可用 `PG_IMAGE` 指定已审核的 GHCR 镜像或镜像摘要。
 
 发布复制完成后，可手动运行 GitHub Actions `Verify Docker Hub mirror` workflow，输入已发布 VERSION。需配置 `DOCKERHUB_USERNAME`、`DOCKERHUB_TOKEN` secrets。该工作流只读比较四个正式 tag 的 manifest digest，全部一致才生成并上传 `dual-registry-receipt.json`；它不推送、不覆盖任何标签。
 

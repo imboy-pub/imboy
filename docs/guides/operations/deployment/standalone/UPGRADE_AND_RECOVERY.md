@@ -58,7 +58,10 @@ dc ps
 
 记录当前四类 IMBoy 镜像以及其他依赖的实际 digest，方法见 [现场验收命令](ACCEPTANCE_COMMANDS.md)。保存当前 `.env` 和包文件清单。
 
-`IMBOY_VERSION` 同时影响 backend、admin、widget 和 pg18 的默认镜像引用。应用升级前，在 `.env` 中显式填写当前已验证的 `PG_IMAGE=<当前 PostgreSQL 镜像的仓库@sha256 摘要>`，防止随后整栈操作误换 PostgreSQL 镜像。此处只能使用当前运行镜像真实返回的摘要，不能照抄一个示例值。
+`IMBOY_VERSION` 影响 backend、admin 和 widget 的默认镜像引用。PG18 独立使用 `x-pg18-image`
+定义的 Docker Hub 默认镜像 `imboy/pg18:3.7.0-2`，不随应用版本变化。应用升级前，在 `.env` 中
+显式填写当前已验证的 `PG_IMAGE=<当前 PostgreSQL 镜像的仓库@sha256 摘要>`，防止整栈操作误换
+PostgreSQL 镜像。此处只能使用当前运行镜像真实返回的摘要，不能照抄一个示例值。
 
 若 `BACKEND_IMAGE`、`ADMIN_IMAGE`、`IMBOY_WIDGET_IMAGE` 已显式设置，它们会覆盖 `IMBOY_VERSION` 的默认引用，升级时须按发布清单一起更新。edge 复用 backend 镜像，不能漏掉。
 

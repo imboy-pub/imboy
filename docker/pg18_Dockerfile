@@ -26,6 +26,7 @@ ARG BOOST_VER=1.83.0
 ARG ICU_VER=76
 # PostGIS 版本定义 - 统一在此设置，可在构建时通过 --build-arg 覆盖
 ARG POSTGIS_VERSION=3.7.0+dfsg-1.pgdg13+2
+ARG PGVECTOR_VERSION=1.0.0-1.pgdg13+1
 
 # ==========================================
 # 第一阶段: Builder (编译阶段)
@@ -34,6 +35,7 @@ FROM postgres:${PG_MAJOR}-trixie AS builder
 
 ARG PG_MAJOR
 ARG POSTGIS_VERSION
+ARG PGVECTOR_VERSION
 LABEL stage=builder
 
 # ---------- 环境变量定义 ----------
@@ -55,7 +57,7 @@ RUN set -ex \
         libboost-graph-dev libboost-system-dev libboost-thread-dev \
         libboost-program-options-dev libboost-date-time-dev libboost-atomic-dev \
         # PostgreSQL 扩展依赖
-        postgresql-${PG_MAJOR}-pgvector=1.0.0-1.pgdg13+1 \
+        postgresql-${PG_MAJOR}-pgvector=${PGVECTOR_VERSION} \
         postgresql-${PG_MAJOR}-postgis-${POSTGIS_MAJOR}=${POSTGIS_VERSION} \
         postgresql-${PG_MAJOR}-postgis-${POSTGIS_MAJOR}-scripts=${POSTGIS_VERSION} \
     && rm -rf /var/lib/apt/lists/*
@@ -109,6 +111,7 @@ ARG BOOST_VER
 ARG ICU_VER
 ARG POSTGIS_MAJOR=3
 ARG POSTGIS_VERSION
+ARG PGVECTOR_VERSION
 
 LABEL stage=runtime
 
@@ -119,7 +122,7 @@ RUN set -ex \
     && apt-get install -y --no-install-recommends \
         ca-certificates \
         # PostGIS / pgVector (Runtime)
-        postgresql-${PG_MAJOR}-pgvector=1.0.0-1.pgdg13+1 \
+        postgresql-${PG_MAJOR}-pgvector=${PGVECTOR_VERSION} \
         postgresql-${PG_MAJOR}-postgis-${POSTGIS_MAJOR}=${POSTGIS_VERSION} \
         postgresql-${PG_MAJOR}-postgis-${POSTGIS_MAJOR}-scripts=${POSTGIS_VERSION} \
         # ICU 运行时库 (pg_jieba 依赖)
