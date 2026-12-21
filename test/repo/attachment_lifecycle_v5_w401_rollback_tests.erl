@@ -84,8 +84,10 @@ setup() ->
         elib_pg,
         elib_oss,
         eb_pg_asset_meta,
+        eb_pg_asset_delete_queue,
         eb_pg_store
     ],
+    Previous = [{K, application:get_env(imboy, K)} || K <- [garage, w401r_garage_bucket]],
     ok = garage_apply_w202(),
     {ok, _} = application:ensure_all_started(inets),
     {ok, _} = application:ensure_all_started(ssl),
@@ -131,19 +133,23 @@ setup() ->
     end),
     meck:expect(elib_oss, delete_object, fun(_, _) -> ok end),
     meck:expect(elib_oss, delete_object, fun(_) -> ok end),
-    Modules.
+    {Modules, Previous}.
 
-cleanup(Modules) ->
-    case persistent_term:get(w401r_probe_key, undefined) of
-        undefined ->
-            ok;
-        ProbeKey ->
-            Bucket = persistent_term:get(w401r_probe_bucket),
-            ok = elib_oss:delete_object(Bucket, ProbeKey),
-            persistent_term:erase(w401r_probe_key),
-            persistent_term:erase(w401r_probe_bucket)
-    end,
-    lists:foreach(fun meck:unload/1, Modules).
+cleanup({Modules, Previous}) ->
+    try
+        %% 先卸载删除替身，确保清理真正移除本用例写入的探针。
+        lists:foreach(fun meck:unload/1, Modules),
+        Bucket = persistent_term:get(w401r_probe_bucket),
+        ProbeKey = persistent_term:get(w401r_probe_key),
+        ok = elib_oss:delete_object(Bucket, ProbeKey)
+    after
+        persistent_term:erase(w401r_probe_key),
+        persistent_term:erase(w401r_probe_bucket),
+        lists:foreach(fun restore_env/1, Previous)
+    end.
+
+restore_env({Key, undefined}) -> application:unset_env(imboy, Key);
+restore_env({Key, {ok, Value}}) -> application:set_env(imboy, Key, Value).
 
 probe_key() ->
     <<"v5e2e/w401r/", (integer_to_binary(erlang:unique_integer([positive])))/binary>>.
