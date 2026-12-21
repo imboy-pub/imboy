@@ -292,7 +292,7 @@ synthetic_otp_port() ->
     BinDir = filename:join([Root, "erts-" ++ erlang:system_info(version), "bin"]),
     Exe = filename:join(BinDir, "erlexec"),
     Crash = filename:join(
-        "/tmp",
+        imboy_eunit_tmp:root(),
         "imboy-otp-child-" ++ os:getpid() ++ "-" ++
             integer_to_list(erlang:unique_integer([positive])) ++ ".dump"
     ),
@@ -326,7 +326,7 @@ reply_owner(Code) ->
 
 with_root(Fun) ->
     Root = filename:join(
-        "/tmp",
+        imboy_eunit_tmp:root(),
         "imboy-garage-ownership-" ++ os:getpid() ++ "-" ++
             integer_to_list(erlang:unique_integer([positive]))
     ),

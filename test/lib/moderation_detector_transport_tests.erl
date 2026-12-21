@@ -415,7 +415,7 @@ http_connection_refused() ->
     {setup,
         fun() ->
             %% 取一个已释放的本地端口：无监听 → 连接层失败
-            {ok, S} = gen_tcp:listen(0, [binary, {reuseaddr, true}]),
+            {ok, S} = gen_tcp:listen(0, [binary, {ip, {127, 0, 0, 1}}, {reuseaddr, true}]),
             {ok, Port} = inet:port(S),
             ok = gen_tcp:close(S),
             PortBin = integer_to_binary(Port),

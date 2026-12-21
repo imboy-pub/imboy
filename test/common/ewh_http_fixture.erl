@@ -31,7 +31,7 @@
 -spec start(fun((map()) -> term())) -> #fixture{}.
 start(Responder) when is_function(Responder, 1) ->
     {ok, LSock} = gen_tcp:listen(0, [
-        binary, {active, false}, {reuseaddr, true}, {backlog, 16}
+        binary, {ip, {127, 0, 0, 1}}, {active, false}, {reuseaddr, true}, {backlog, 16}
     ]),
     {ok, Port} = inet:port(LSock),
     Table = ets:new(ewh_http_fixture_reqs, [public, ordered_set]),

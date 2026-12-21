@@ -15,7 +15,7 @@ hex(Bin) ->
     string:lowercase(binary:encode_hex(crypto:hash(sha256, Bin))).
 
 with_ctrl(Name, Fun) ->
-    Base = filename:join(["/tmp", "imboy_quality_u_leaves_" ++ os:getpid(), Name]),
+    Base = filename:join([imboy_eunit_tmp:root(), "imboy_quality_u_leaves_" ++ os:getpid(), Name]),
     ok = filelib:ensure_dir(filename:join([Base, "evidence", "dummy"])),
     try
         Fun(Base, filename:join([Base, "evidence", ?FILENAME]))

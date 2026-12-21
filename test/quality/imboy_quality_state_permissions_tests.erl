@@ -17,7 +17,4 @@ state_receipt_is_private_test() ->
 
 %% Resolve the macOS /tmp symlink while retaining the real Linux /tmp path.
 tmp_root() ->
-    case file:read_link_all("/tmp") of
-        {ok, Target} -> filename:absname(Target, "/");
-        {error, einval} -> "/tmp"
-    end.
+    imboy_eunit_tmp:real_root().

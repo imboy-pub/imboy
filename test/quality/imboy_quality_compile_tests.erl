@@ -2,7 +2,7 @@
 -include_lib("eunit/include/eunit.hrl").
 
 framework_test_helpers_are_compiled_test() ->
-    Dir = filename:join("/tmp", "imboy-quality-test-macro-" ++ os:getpid()),
+    Dir = filename:join(imboy_eunit_tmp:root(), "imboy-quality-test-macro-" ++ os:getpid()),
     ok = file:make_dir(Dir),
     Src = filename:join(Dir, "quality_macro_fixture.erl"),
     Beam = filename:join(Dir, "quality_macro_fixture.beam"),
@@ -25,7 +25,7 @@ framework_test_helpers_are_compiled_test() ->
     end.
 
 restored_timestamp_is_not_a_cache_hit_test() ->
-    Dir = filename:join("/tmp", "imboy-quality-compile-" ++ os:getpid()),
+    Dir = filename:join(imboy_eunit_tmp:root(), "imboy-quality-compile-" ++ os:getpid()),
     ok = file:make_dir(Dir),
     Src = filename:join(Dir, "source.erl"),
     Beam = filename:join(Dir, "cached.beam"),

@@ -41,7 +41,9 @@ worker_validation() ->
         <<"sample_count">> => 2048,
         <<"duration_ms">> => 128
     },
-    {ok, Listen} = gen_tcp:listen(0, [binary, {active, false}, {reuseaddr, true}]),
+    {ok, Listen} = gen_tcp:listen(0, [
+        binary, {ip, {127, 0, 0, 1}}, {active, false}, {reuseaddr, true}
+    ]),
     {ok, {_, Port}} = inet:sockname(Listen),
     Server = spawn(fun() -> serve(Listen, Bytes) end),
     Url = iolist_to_binary(io_lib:format("http://127.0.0.1:~B/audio", [Port])),
@@ -82,7 +84,9 @@ worker_validation() ->
     end.
 
 timeout_is_failure(Task) ->
-    {ok, Listen} = gen_tcp:listen(0, [binary, {active, false}, {reuseaddr, true}]),
+    {ok, Listen} = gen_tcp:listen(0, [
+        binary, {ip, {127, 0, 0, 1}}, {active, false}, {reuseaddr, true}
+    ]),
     {ok, {_, Port}} = inet:sockname(Listen),
     Server = spawn(fun() ->
         {ok, Socket} = gen_tcp:accept(Listen),
@@ -122,7 +126,7 @@ serve(Listen, Bytes) ->
 
 worker_upload_timeout() ->
     Dir = filename:join(
-        "/tmp",
+        imboy_eunit_tmp:root(),
         "c09-worker-test-" ++
             binary_to_list(binary:encode_hex(crypto:strong_rand_bytes(12), lowercase))
     ),
@@ -134,7 +138,9 @@ worker_upload_timeout() ->
     PriorTimeout = application:get_env(imboy, attachment_worker_port_timeout_ms),
     ok = application:set_env(imboy, attachment_worker_port_timeout_ms, 2000),
     true = os:putenv("IMBOY_WORKER_TMPDIR", Dir),
-    {ok, Listen} = gen_tcp:listen(0, [binary, {active, false}, {reuseaddr, true}]),
+    {ok, Listen} = gen_tcp:listen(0, [
+        binary, {ip, {127, 0, 0, 1}}, {active, false}, {reuseaddr, true}
+    ]),
     {ok, {_, Port}} = inet:sockname(Listen),
     Parent = self(),
     Server = spawn(fun() ->

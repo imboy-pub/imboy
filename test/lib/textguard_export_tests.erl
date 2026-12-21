@@ -603,14 +603,18 @@ t_enhancement_hard_fail() ->
         textguard_export:export_package(#{t2s_table_id => <<"t">>, enhancement => DupVariant})
     ),
     %% 坏 JSON 文件：硬错误（绝不静默当空增强）
-    Tmp = "/tmp/tg16-enh-corrupt.json",
+    Tmp = imboy_eunit_tmp:json_path("tg16-enh-corrupt"),
     ok = file:write_file(Tmp, <<"{ not json">>),
-    ?assertMatch(
-        {error, {invalid_enhancement, {bad_json, _}}},
-        textguard_export:export_package(#{
-            t2s_table_id => <<"t">>, enhancement_file => unicode:characters_to_binary(Tmp)
-        })
-    ),
+    try
+        ?assertMatch(
+            {error, {invalid_enhancement, {bad_json, _}}},
+            textguard_export:export_package(#{
+                t2s_table_id => <<"t">>, enhancement_file => unicode:characters_to_binary(Tmp)
+            })
+        )
+    after
+        ok = file:delete(Tmp)
+    end,
     %% regex id 必须 re: 前缀
     BadRegex = #{
         <<"version">> => 1,

@@ -99,7 +99,7 @@ implemented_providers_test() ->
 %% @doc 字段合法且网络可达时，ldap/saml 也必须报失败 —— 不得假报「连接成功」。
 %% 用回环地址上确实监听的端口做探测，确保走到「探测成功」分支后仍返回 false。
 test_connection_unimplemented_never_reports_success_test() ->
-    {ok, Listen} = gen_tcp:listen(0, [binary, {active, false}]),
+    {ok, Listen} = gen_tcp:listen(0, [binary, {ip, {127, 0, 0, 1}}, {active, false}]),
     {ok, Port} = inet:port(Listen),
     try
         {LdapOk, LdapMsg} = sso_logic:test_connection(

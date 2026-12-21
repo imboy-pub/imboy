@@ -339,7 +339,7 @@ validate_manifest_missing_audit_rejected_test_() ->
 %% Helper：生成唯一临时文件路径 / Generate unique temp file path
 tmp_config_path() ->
     Suffix = integer_to_list(erlang:unique_integer([positive])),
-    filename:join("/tmp", "imboy_plugin_toml_test_" ++ Suffix ++ ".config").
+    filename:join(imboy_eunit_tmp:root(), "imboy_plugin_toml_test_" ++ Suffix ++ ".config").
 
 %% Helper：将 term 写为 Erlang term 文件
 write_term(Path, Term) ->

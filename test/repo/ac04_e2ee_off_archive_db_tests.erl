@@ -17,12 +17,12 @@
 %%%   S9 retention：phase1_delivery capabilities 在 e2ee disabled 下
 %%%      retention rolling 365 不丢失；运行时 env 注入后 policy 门读出一致
 %%%
-%%% S5 重启回读：本模块把 msg_id 清单写入 /tmp manifest；随后以独立
+%%% S5 重启回读：本模块把 msg_id 清单写入双 VM 共用的临时目录；随后以独立
 %%% eunit 进程（ac04_s5_readback_tests，新 VM = 重启语义）读回对比。
 %%%===================================================================
 
 -define(KEYWORD, <<"交付验收"/utf8>>).
--define(S5_MANIFEST, "/tmp/q06_ac04_s5_manifest.term").
+-define(S5_MANIFEST, filename:join(imboy_eunit_tmp:root(), "q06_ac04_s5_manifest.term")).
 
 uid() ->
     elib_tsid:generate(user).

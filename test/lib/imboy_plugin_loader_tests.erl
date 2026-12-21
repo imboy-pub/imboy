@@ -29,7 +29,7 @@
 
 unique_dir() ->
     filename:join(
-        "/tmp",
+        imboy_eunit_tmp:root(),
         "imboy_plugin_loader_test_" ++
             integer_to_list(erlang:unique_integer([positive]))
     ).

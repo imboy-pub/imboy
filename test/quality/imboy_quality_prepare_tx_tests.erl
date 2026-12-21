@@ -104,7 +104,7 @@ has_event(J, Event, Name) ->
     ).
 
 with_journal(Fun) ->
-    Root = filename:join("/tmp", "imboy-journal-test-" ++ os:getpid()),
+    Root = filename:join(imboy_eunit_tmp:root(), "imboy-journal-test-" ++ os:getpid()),
     Evidence = filename:join(Root, "evidence"),
     ok = file:make_dir(Root),
     ok = file:make_dir(Evidence),

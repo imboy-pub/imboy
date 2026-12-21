@@ -50,7 +50,7 @@ with_frame_listener(Fun) ->
             }}
         ]}
     ]),
-    {ok, _} = cowboy:start_clear(Name, [{port, 0}], #{
+    {ok, _} = cowboy:start_clear(Name, [{ip, {127, 0, 0, 1}}, {port, 0}], #{
         env => #{dispatch => Dispatch},
         middlewares => [
             cowboy_router,

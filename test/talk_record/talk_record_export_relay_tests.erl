@@ -345,7 +345,9 @@ os_worker_killed(C, Uid, Rid) ->
         Prev = os:getenv("IMBOY_WORKER_TMPDIR"),
         true = os:putenv("IMBOY_WORKER_TMPDIR", Dir),
         try
-            {ok, Listener} = gen_tcp:listen(0, [binary, {active, false}, {reuseaddr, true}]),
+            {ok, Listener} = gen_tcp:listen(0, [
+                binary, {ip, {127, 0, 0, 1}}, {active, false}, {reuseaddr, true}
+            ]),
             try
                 os_worker_killed_with_listener(C, Rid, P, J, Dir, Listener)
             after

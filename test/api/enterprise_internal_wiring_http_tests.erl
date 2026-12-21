@@ -135,7 +135,7 @@ http_wiring() ->
     Dispatch = cowboy_router:compile(imboy_router:get_routes()),
     {ok, _Pid} = cowboy:start_clear(
         ?LISTENER,
-        [{port, 0}],
+        [{ip, {127, 0, 0, 1}}, {port, 0}],
         #{env => #{dispatch => Dispatch}, middlewares => ?MIDDLEWARES}
     ),
     try

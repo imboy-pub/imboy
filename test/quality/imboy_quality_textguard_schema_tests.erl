@@ -87,10 +87,7 @@ with_fixture(Fun) ->
 %% Linux has /tmp (real dir); macOS aliases it to /private/tmp (symlink).
 %% Resolve to the real path so the fixture root is a plain directory.
 tmp_root() ->
-    case file:read_link_all("/tmp") of
-        {ok, Target} -> filename:absname(Target, "/");
-        {error, einval} -> "/tmp"
-    end.
+    imboy_eunit_tmp:real_root().
 
 fixture(Root) ->
     Out = filename:join(Root, "out"),

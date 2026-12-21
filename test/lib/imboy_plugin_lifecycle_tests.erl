@@ -980,7 +980,8 @@ disable_fails_when_has_dependents_test_() ->
 %% ── SEC-02: install Path 收口（真实 imboy_plugin_path，不 mock 路径模块） ──
 
 path_fixture_setup() ->
-    Base = <<"/tmp/imboy_lc_path_", (integer_to_binary(erlang:unique_integer([positive])))/binary>>,
+    Suffix = integer_to_binary(erlang:unique_integer([positive])),
+    Base = filename:join(imboy_eunit_tmp:root(), <<"imboy_lc_path_", Suffix/binary>>),
     Root = <<Base/binary, "/plugins">>,
     Dir = <<Root/binary, "/ok">>,
     ok = filelib:ensure_path(Dir),
@@ -995,7 +996,7 @@ path_fixture_cleanup({{SavedRoot, Base}, _Root, _Dir, _Outside}) ->
         undefined -> application:unset_env(imboy, plugin_root);
         {ok, V} -> application:set_env(imboy, plugin_root, V)
     end,
-    os:cmd("rm -rf " ++ binary_to_list(Base)),
+    ok = file:del_dir_r(Base),
     ok.
 
 %% mock 除路径模块外的组件（SEC-02 路径校验真实执行）

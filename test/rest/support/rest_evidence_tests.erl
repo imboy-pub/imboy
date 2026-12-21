@@ -10,7 +10,9 @@
 
 with_evidence_dir(Test) ->
     Dir = filename:join([
-        "/tmp", "rest_evidence_tests", integer_to_list(erlang:unique_integer([positive]))
+        imboy_eunit_tmp:root(),
+        "rest_evidence_tests",
+        integer_to_list(erlang:unique_integer([positive]))
     ]),
     os:putenv("REST_EVIDENCE_DIR", Dir),
     try

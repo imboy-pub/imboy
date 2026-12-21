@@ -362,9 +362,10 @@ replay06_duplicate_and_pending_test_() ->
     end}.
 
 replay_tmp_dir() ->
-    D = io_lib:format("/tmp/imboy_quality_pbt_replay_~s_~p", [
+    Name = io_lib:format("imboy_quality_pbt_replay_~s_~p", [
         os:getpid(), erlang:unique_integer([positive])
     ]),
+    D = filename:join(imboy_eunit_tmp:root(), Name),
     ok = filelib:ensure_dir(filename:join(D, "x")),
     D.
 

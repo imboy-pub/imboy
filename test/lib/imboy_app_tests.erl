@@ -179,7 +179,7 @@ rsa_setup() ->
     ],
     Saved = [{K, application:get_env(imboy, K)} || K <- Keys],
     Dir = filename:join(
-        "/tmp",
+        imboy_eunit_tmp:root(),
         "imboy_app_rsa_" ++ integer_to_list(erlang:unique_integer([positive]))
     ),
     ok = file:make_dir(Dir),

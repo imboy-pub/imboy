@@ -250,7 +250,7 @@ malformed_service_account_zero_egress_test() ->
 %% （占位内容写入临时文件，测后清理）
 service_account_path_form_test() ->
     ?WITH_MECKS([gun, imboy_cache], fun() ->
-        Tmp = "/tmp/imboy-fcm-sa-placeholder.json",
+        Tmp = imboy_eunit_tmp:json_path("imboy-fcm-sa-placeholder"),
         ok = file:write_file(Tmp, test_service_account_json()),
         application:set_env(imboy, push, [{fcm_service_account_path, Tmp}]),
         meck:expect(imboy_cache, get, fun(_) -> undefined end),

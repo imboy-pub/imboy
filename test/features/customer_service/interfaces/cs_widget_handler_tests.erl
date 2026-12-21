@@ -1191,10 +1191,11 @@ a04_throttle_tests(_) ->
         {"A04 third widget request inside the window is throttled with 429", fun() ->
             {ok, _} = application:ensure_all_started(throttle),
             PreviousPolicy = throttle:configuration(cs_widget_per_ip),
-            ok = case PreviousPolicy of
-                rate_not_set -> throttle:setup(cs_widget_per_ip, 2, per_minute);
-                {ok, _, _, _} -> throttle:configure(cs_widget_per_ip, 2, per_minute)
-            end,
+            ok =
+                case PreviousPolicy of
+                    rate_not_set -> throttle:setup(cs_widget_per_ip, 2, per_minute);
+                    {ok, _, _, _} -> throttle:configure(cs_widget_per_ip, 2, per_minute)
+                end,
             {Pattern, Opts} = ?S:route_opt(widget, widget_bootstrap),
             Name = list_to_atom(
                 "csb03_throttle_" ++ integer_to_list(erlang:unique_integer([positive]))
@@ -1202,7 +1203,7 @@ a04_throttle_tests(_) ->
             Dispatch = cowboy_router:compile([
                 {'_', [{binary_to_list(to_bin(Pattern)), cs_widget_handler, Opts}]}
             ]),
-            {ok, _} = cowboy:start_clear(Name, [{port, 0}], #{
+            {ok, _} = cowboy:start_clear(Name, [{ip, {127, 0, 0, 1}}, {port, 0}], #{
                 env => #{dispatch => Dispatch},
                 middlewares => [cowboy_router, throttle_middleware, cowboy_handler]
             }),

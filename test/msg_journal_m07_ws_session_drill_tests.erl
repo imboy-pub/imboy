@@ -23,7 +23,7 @@ ws_session_drill_test_() ->
         Paths = [filename:absname(P) || P <- code:get_path(), filelib:is_dir(P)],
         Opts = #{connection => standard_io, args => ["+S", "2", "-pa" | lists:reverse(Paths)]},
         Dir = filename:join(
-            "/tmp",
+            imboy_eunit_tmp:root(),
             "imboy-m07-" ++ os:getpid() ++ "-" ++
                 integer_to_list(erlang:unique_integer([positive]))
         ),

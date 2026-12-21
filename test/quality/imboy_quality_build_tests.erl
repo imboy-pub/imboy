@@ -288,7 +288,8 @@ fixture_miss_build(Dir) ->
     fixture_make(Dir).
 
 fixture_make(Dir) ->
-    os:cmd("cd '" ++ Dir ++ "' && make test-build 2>&1").
+    Quoted = lists:flatten(string:replace(Dir, "'", "'\\''", all)),
+    os:cmd("cd '" ++ Quoted ++ "' && make test-build 2>&1").
 
 erlc_lines(Out) ->
     length(string:split(Out, " ERLC ", all)) - 1.
@@ -319,10 +320,7 @@ beam_mtimes(Dir) ->
 %% Linux has /tmp (real dir); macOS aliases it to /private/tmp (symlink).
 %% Resolve to the real path so the fixture tree lives under a plain directory.
 tmp_root() ->
-    case file:read_link_all("/tmp") of
-        {ok, Target} -> filename:absname(Target, "/");
-        {error, einval} -> "/tmp"
-    end.
+    imboy_eunit_tmp:real_root().
 
 tmp_project() ->
     Dir = filename:join(tmp_root(), "imboy-quality-p5-" ++ os:getpid()),

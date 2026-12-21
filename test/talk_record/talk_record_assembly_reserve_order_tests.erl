@@ -25,7 +25,9 @@ setup() ->
     meck:expect(attachment_storage_garage, presign_snapshot, fun(_, _) -> {ok, <<"signed">>} end),
     meck:expect(attachment_worker_port, validate_audio, fun(_) -> {ok, #{}} end),
     meck:expect(attachment_worker_port, upload_file, fun(_) -> {ok, sent} end),
-    meck:expect(config_ds, env, fun(imboy, talk_record_render_tmp_dir, _) -> "/tmp" end),
+    meck:expect(config_ds, env, fun(imboy, talk_record_render_tmp_dir, _) ->
+        imboy_eunit_tmp:root()
+    end),
     Mods.
 cleanup(Mods) -> meck:unload(Mods).
 

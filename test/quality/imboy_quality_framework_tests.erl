@@ -663,10 +663,7 @@ env_planned_db_names_fit_pg_limit_test() ->
 tmp_root() ->
     %% Linux 有 /tmp（真实目录）；macOS 把 /tmp 软链到 /private/tmp。
     %% safe_parent 保守拒绝 symlink 父链（PAR03），故解析到真实路径后再用。
-    case file:read_link_all("/tmp") of
-        {ok, Target} -> filename:absname(Target, "/");
-        {error, einval} -> "/tmp"
-    end.
+    imboy_eunit_tmp:real_root().
 
 scratch_dir(Tag) ->
     D = filename:join(

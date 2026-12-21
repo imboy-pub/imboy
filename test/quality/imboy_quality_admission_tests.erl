@@ -89,7 +89,7 @@ same_head_changed_input_is_rejected_test() ->
     end).
 
 with_input(Fun) ->
-    Repo = filename:join("/tmp", "imboy-admission-input-" ++ os:getpid()),
+    Repo = filename:join(imboy_eunit_tmp:root(), "imboy-admission-input-" ++ os:getpid()),
     Src = filename:join([Repo, "src", "fixture.erl"]),
     ok = filelib:ensure_dir(Src),
     ok = file:write_file(Src, <<"original source">>),

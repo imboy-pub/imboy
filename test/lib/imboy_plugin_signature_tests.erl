@@ -22,7 +22,7 @@
 %% Helper: 临时文件
 unique_path() ->
     filename:join(
-        "/tmp",
+        imboy_eunit_tmp:root(),
         "imboy_plugin_signature_test_" ++
             integer_to_list(erlang:unique_integer([positive]))
     ).

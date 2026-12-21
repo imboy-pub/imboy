@@ -192,7 +192,7 @@ retained_retry_against_real_wal_test_() ->
         Name =
             "imboy-c2c-wal-" ++ os:getpid() ++ "-" ++
                 integer_to_list(erlang:unique_integer([positive])),
-        Dir = filename:join("/tmp", Name),
+        Dir = filename:join(imboy_eunit_tmp:root(), Name),
         ok = file:make_dir(Dir),
         try
             {ok, Peer, _Node} = peer:start_link(Opts),

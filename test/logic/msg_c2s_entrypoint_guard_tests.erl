@@ -61,23 +61,27 @@ c2s_to_external_definition_present_test_() ->
 guard_scanner_detects_synthetic_call_site_test_() ->
     ?TEST_SIMPLE(fun() ->
         Tmp = mktempd(),
-        ok = file:write_file(
-            filename:join(Tmp, "fake_caller.erl"),
-            <<
-                "%% comment only: c2s_to_external without paren is not a call\n"
-                "handle() -> msg_c2s_logic:c2s_to_external(id, 1, to, #{}, fun ok/0).\n"
-            >>
-        ),
-        ok = file:write_file(
-            filename:join(Tmp, "clean_module.erl"),
-            <<
-                "%% a bare c2s_to_external mention in a comment is not a call site.\n"
-                "clean() -> ok.\n"
-            >>
-        ),
-        Files = [filename:join(Tmp, F) || F <- ["fake_caller.erl", "clean_module.erl"]],
-        Offenders = scan_offenders(Files, ?HELPER_CALL_NEEDLE, ?HELPER_MODULE),
-        ?assertEqual([filename:join(Tmp, "fake_caller.erl")], Offenders)
+        try
+            ok = file:write_file(
+                filename:join(Tmp, "fake_caller.erl"),
+                <<
+                    "%% comment only: c2s_to_external without paren is not a call\n"
+                    "handle() -> msg_c2s_logic:c2s_to_external(id, 1, to, #{}, fun ok/0).\n"
+                >>
+            ),
+            ok = file:write_file(
+                filename:join(Tmp, "clean_module.erl"),
+                <<
+                    "%% a bare c2s_to_external mention in a comment is not a call site.\n"
+                    "clean() -> ok.\n"
+                >>
+            ),
+            Files = [filename:join(Tmp, F) || F <- ["fake_caller.erl", "clean_module.erl"]],
+            Offenders = scan_offenders(Files, ?HELPER_CALL_NEEDLE, ?HELPER_MODULE),
+            ?assertEqual([filename:join(Tmp, "fake_caller.erl")], Offenders)
+        after
+            ok = file:del_dir_r(Tmp)
+        end
     end).
 
 %% ===================================================================
@@ -121,4 +125,8 @@ assert_no_offenders(Offenders, Reason) ->
     ).
 
 mktempd() ->
-    string:chomp(os:cmd("mktemp -d /tmp/c2s_guard_XXXXXX")).
+    Suffix = binary_to_list(binary:encode_hex(crypto:strong_rand_bytes(12), lowercase)),
+    Dir = filename:join(imboy_eunit_tmp:root(), "c2s_guard_" ++ Suffix),
+    ok = file:make_dir(Dir),
+    ok = file:change_mode(Dir, 8#700),
+    Dir.

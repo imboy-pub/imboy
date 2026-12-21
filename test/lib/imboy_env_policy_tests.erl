@@ -291,7 +291,7 @@ cs_widget_identity_keys_garbage_fails_fast_test() ->
 
 temp_secret_file(Name, Content, Mode) ->
     Path = filename:join(
-        "/tmp", Name ++ "-" ++ integer_to_list(erlang:unique_integer([positive]))
+        imboy_eunit_tmp:root(), Name ++ "-" ++ integer_to_list(erlang:unique_integer([positive]))
     ),
     ok = file:write_file(Path, Content),
     ok = file:change_mode(Path, Mode),
