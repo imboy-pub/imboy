@@ -149,7 +149,7 @@ get_tarball(#{offline_fixture := true} = Config, <<"fixture">>, <<"1.0.0">>) ->
             "#!/bin/sh\n"
             "for arg in \"$@\"; do\n"
             "  if [ \"$arg\" = \"-\" ]; then\n"
-            "    data=$(mktemp)\n"
+            "    data=$(mktemp \"${TMPDIR:-/tmp}/imboy-hex-tar.XXXXXXXX\") || exit 1\n"
             "    cat > \"$data\"\n"
             "    if [ ! -s \"$data\" ]; then\n"
             "      rm -f \"$data\"\n"
