@@ -1,6 +1,6 @@
 %% Login-only overrides. Never populate the payment gateway or push configuration.
 -module(imboy_login_test_config).
--export([load/0, read/2]).
+-export([load/0, read/2, read_alipay_cfg/0]).
 -include_lib("kernel/include/file.hrl").
 -include_lib("public_key/include/public_key.hrl").
 
@@ -68,4 +68,31 @@ read(Key, Default) ->
     case application:get_env(imboy, login_test_profile) of
         undefined -> Default();
         {ok, Profile} -> maps:get(Key, Profile, <<>>)
+    end.
+
+%% 支付宝登录配置聚合（登录测试 profile 仅在 test 环境生效）。
+-spec read_alipay_cfg() -> map().
+read_alipay_cfg() ->
+    Cfg = #{
+        app_id => read(alipay_app_id, fun() -> application:get_env(imboy, alipay_app_id, <<>>) end),
+        private_key => read(
+            alipay_private_key,
+            fun() -> application:get_env(imboy, alipay_private_key, <<>>) end
+        ),
+        pid => read(alipay_pid, fun() -> application:get_env(imboy, alipay_pid, <<>>) end),
+        aes_key => read(alipay_aes_key, fun() ->
+            application:get_env(imboy, alipay_aes_key, <<>>)
+        end),
+        app_cert_sn => read(
+            alipay_app_cert_sn,
+            fun() -> application:get_env(imboy, alipay_app_cert_sn, <<>>) end
+        ),
+        alipay_root_cert_sn => read(
+            alipay_root_cert_sn,
+            fun() -> application:get_env(imboy, alipay_root_cert_sn, <<>>) end
+        )
+    },
+    case read(alipay_login_gateway_url, fun() -> <<>> end) of
+        <<>> -> Cfg;
+        URL -> Cfg#{gateway_url => binary_to_list(URL)}
     end.

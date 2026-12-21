@@ -161,30 +161,13 @@ alipay_authinfo() ->
 %% app_cert_sn/alipay_root_cert_sn 仅证书模式需要（部署脚本由证书 PEM 算好注入）。
 -spec alipay_cfg() -> {ok, alipay_openapi:cfg()} | {error, binary()}.
 alipay_cfg() ->
-    AppId = alipay_setting(alipay_app_id),
-    PriKey = alipay_setting(alipay_private_key),
-    case AppId =/= <<>> andalso PriKey =/= <<>> of
-        true ->
-            Cfg = #{
-                app_id => AppId,
-                private_key => PriKey,
-                pid => alipay_setting(alipay_pid),
-                aes_key => alipay_setting(alipay_aes_key),
-                app_cert_sn => alipay_setting(alipay_app_cert_sn),
-                alipay_root_cert_sn => alipay_setting(alipay_root_cert_sn)
-            },
-            case alipay_setting(alipay_login_gateway_url) of
-                <<>> -> {ok, Cfg};
-                URL -> {ok, Cfg#{gateway_url => binary_to_list(URL)}}
-            end;
-        false ->
+    Cfg = imboy_login_test_config:read_alipay_cfg(),
+    case {maps:get(app_id, Cfg), maps:get(private_key, Cfg)} of
+        {AppId, PriKey} when AppId =/= <<>> andalso PriKey =/= <<>> ->
+            {ok, Cfg};
+        _ ->
             {error, <<"支付宝登录未配置凭据"/utf8>>}
     end.
-
-alipay_setting(alipay_login_gateway_url) ->
-    imboy_login_test_config:read(alipay_login_gateway_url, fun() -> <<>> end);
-alipay_setting(Key) ->
-    imboy_login_test_config:read(Key, fun() -> application:get_env(imboy, Key, <<>>) end).
 
 %% service_unavailable：find_uid 命中后走 alipay_finish（user_ds:lookup 依赖故障）。
 -spec alipay_map_or_provision(binary(), map(), binary(), map()) ->
