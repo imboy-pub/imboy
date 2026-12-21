@@ -3,7 +3,7 @@
 
 -export([init/0, configured_rates/0, check/2, check_all/2, retry_after_seconds/1]).
 %% imboy_app:start/2 启动链调用（C 步拆分，2026-12-16）。
--export([init_throttle_rates/0]).
+-export([init_throttle_rates/0, apply_api_user_override/1]).
 -export([validate_limiter_ip_migration/0]).
 -export([maybe_activate_limiter/0]).
 
@@ -124,6 +124,33 @@ maybe_activate_limiter() ->
         false -> ok;
         Other -> erlang:error({invalid_config, limiter_allow_empty_start, Other})
     end.
+
+%% The throttle dependency starts before imboy, so its active scope may still
+%% hold the sys.config rate. Only an explicit environment override uses this
+%% path; configure/3 preserves the current window and consumed quota.
+-spec apply_api_user_override(pos_integer()) -> ok.
+apply_api_user_override(Limit) when is_integer(Limit), Limit > 0 ->
+    Rates = application:get_env(throttle, rates, []),
+    ok = throttle:validate_rates(Rates),
+    ok =
+        case [R || R = {api_per_user, _, _} <- Rates] of
+            [] -> ok;
+            [{api_per_user, _, per_minute}] -> ok;
+            _ -> erlang:error({invalid_config, api_per_user_period})
+        end,
+    ok =
+        case throttle:configuration(api_per_user) of
+            rate_not_set ->
+                ok;
+            {ok, Limit, 60000, _} ->
+                ok;
+            {ok, _Other, 60000, _} ->
+                throttle:configure(api_per_user, Limit, per_minute);
+            {ok, _, _, _} ->
+                erlang:error({invalid_config, api_per_user_period})
+        end,
+    Updated = lists:keystore(api_per_user, 1, Rates, {api_per_user, Limit, per_minute}),
+    application:set_env(throttle, rates, Updated).
 
 %% @doc 显式初始化 API throttle 限流规则
 %% throttle 库通过 sys.config 的 {rates, [...]} 自动 setup，但在某些启动时序下

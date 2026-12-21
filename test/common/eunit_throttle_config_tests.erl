@@ -46,6 +46,49 @@ restored_config_rejects_stale_worker_test_() ->
         ?assertMatch([{_, 1}], maps:get(counter_after_second, Result))
     end}.
 
+explicit_environment_override_preserves_worker_and_enforces_limit_test_() ->
+    {timeout, 30, fun() ->
+        ?assertEqual(ok, with_peer(explicit_env_override))
+    end}.
+
+run(#{mode := explicit_env_override}) ->
+    ok = isolate_override_environment(),
+    {ok, _} = application:ensure_all_started(throttle),
+    {ok, 30000, 60000, Deadline} = throttle:configuration(api_per_user),
+    [{_, Worker, _, _}] = [
+        C
+     || C = {{throttle, api_per_user}, _, _, _} <- supervisor:which_children(throttle_sup)
+    ],
+    ?assertMatch({ok, 29999, _}, throttle:check(api_per_user, fixture)),
+    true = os:putenv("IMBOY_THROTTLE_API_PER_USER", "3"),
+    ok = imboy_env:override_from_env(),
+    ok = imboy_rate_limit:init_throttle_rates(),
+    ok = imboy_env:override_from_env(),
+    ok = imboy_rate_limit:init_throttle_rates(),
+    ?assertEqual({ok, 3, 60000, Deadline}, throttle:configuration(api_per_user)),
+    ?assertMatch({ok, 1, _}, throttle:check(api_per_user, fixture)),
+    ?assertMatch({ok, 0, _}, throttle:check(api_per_user, fixture)),
+    ?assertMatch({limit_exceeded, 0, _}, throttle:check(api_per_user, fixture)),
+    ?assert(
+        lists:member(
+            {{throttle, api_per_user}, Worker, worker, [throttle]},
+            supervisor:which_children(throttle_sup)
+        )
+    ),
+    ok = verify_invalid_override_rejected(),
+    Rates = application:get_env(throttle, rates, []),
+    ok = application:set_env(throttle, rates, [{api_per_user, 4, per_second} | Rates]),
+    true = os:putenv("IMBOY_THROTTLE_API_PER_USER", "5"),
+    ?assertError({invalid_config, api_per_user_period}, imboy_env:override_from_env()),
+    ?assertEqual({ok, 3, 60000, Deadline}, throttle:configuration(api_per_user)),
+    true = os:unsetenv("IMBOY_THROTTLE_API_PER_USER"),
+    ok = application:set_env(throttle, rates, Rates),
+    ok = application:stop(throttle),
+    {ok, _} = application:ensure_all_started(throttle),
+    ok = imboy_rate_limit:init_throttle_rates(),
+    ?assertMatch({ok, 3, 60000, _}, throttle:configuration(api_per_user)),
+    ?assertMatch({ok, 2, _}, throttle:check(api_per_user, fixture)),
+    ok;
 %% Diagnostic-only entry point for the missing fallback-file reproduction.
 run(#{mode := Mode, config_path := Config0} = Options) ->
     false = lists:keymember(throttle, 1, application:loaded_applications()),
@@ -91,6 +134,30 @@ run(#{mode := Mode, config_path := Config0} = Options) ->
     },
     emit(Print, result, Result),
     Result.
+
+isolate_override_environment() ->
+    lists:foreach(
+        fun
+            ({"IMBOY_" ++ _ = Key, _}) -> true = os:unsetenv(Key);
+            (_) -> ok
+        end,
+        os:env()
+    ).
+
+verify_invalid_override_rejected() ->
+    lists:foreach(
+        fun({Key, Invalid}) ->
+            true = os:putenv(Key, Invalid),
+            ?assertError({invalid_env, Key, Invalid}, imboy_env:override_from_env()),
+            true = os:unsetenv(Key)
+        end,
+        [
+            {"IMBOY_THROTTLE_API_PER_USER", "3garbage"},
+            {"IMBOY_THROTTLE_API_PER_USER", "0"},
+            {"IMBOY_THROTTLE_API_PER_IP", "-1"},
+            {"IMBOY_THROTTLE_PASSPORT_PER_IP", "invalid"}
+        ]
+    ).
 
 initialize(Round, Print) ->
     Before = snapshot(),
@@ -285,6 +352,9 @@ with_peer(Mode) ->
                     ?MODULE,
                     eunit_runner,
                     imboy_app,
+                    imboy_env,
+                    imboy_env_overrides,
+                    imboy_rate_limit,
                     config_ds,
                     enterprise_internal_rate,
                     throttle,

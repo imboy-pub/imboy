@@ -162,7 +162,7 @@ override_from_env() ->
 
     %% 限流上限覆盖：本地/CI 自动化测试需要放宽限流，
     %% 避免每次调整都要重编 release
-    ok = override_throttle_rate("IMBOY_THROTTLE_API_PER_USER", api_per_user),
+    ok = override_api_user_rate(),
     %% limiter-v1 C.5：两 HTTP IP scope 已从 {throttle, rates} 迁至
     %% {imboy, limiter_ip_rates}（owner login_attempt_ds）——环境变量名与
     %% 「放宽阈值」语义保留，改写新表；绝不写回 throttle rates（启动校验
@@ -396,56 +396,38 @@ parse_integer_env(EnvVar, Value) ->
             erlang:error({invalid_env, EnvVar, Trimmed})
     end.
 
-%% @doc 覆盖 binary 类型的简单 app env key
--spec override_binary_key(string(), atom()) -> ok.
-%% @doc 覆盖 throttle rates 里的单条限流（整数 + 时间单位保持 per_minute）。
-%% limiter-v1 C.8：仅剩 UID 侧 scope 仍走 throttle 原库；两 IP scope
-%% （api_per_ip / passport_per_ip）由 override_limiter_ip_rate/2 处理。
-override_throttle_rate(EnvVar, RateKey) ->
-    case os:getenv(EnvVar) of
-        false ->
-            ok;
-        Value when is_list(Value), length(Value) > 0 ->
-            case string:to_integer(Value) of
-                {Limit, _} when is_integer(Limit), Limit > 0 ->
-                    Rates0 = application:get_env(throttle, rates, []),
-                    Rates1 = lists:keystore(
-                        RateKey, 1, Rates0, {RateKey, Limit, per_minute}
-                    ),
-                    application:set_env(throttle, rates, Rates1),
-                    ok;
-                _ ->
-                    ok
-            end;
-        _ ->
-            ok
+%% An explicit positive override is the only reason to change the worker
+%% already started by throttle from sys.config. Ordinary startup still checks
+%% that loaded policy and worker agree.
+override_api_user_rate() ->
+    case positive_rate_env("IMBOY_THROTTLE_API_PER_USER") of
+        unset -> ok;
+        {ok, Limit} -> imboy_rate_limit:apply_api_user_override(Limit)
     end.
 
-%% @doc 覆盖 {imboy, limiter_ip_rates} 里的单条 IP 限流（limiter-v1 C.5）。
-%% 环境变量沿用 IMBOY_THROTTLE_API_PER_IP / IMBOY_THROTTLE_PASSPORT_PER_IP，
-%% 语义仍是「放宽每分钟阈值」：只改阈值 N，周期保留表内现值（缺表时用
-%% 代码默认表，周期 60000ms，与 login_attempt_state:?IP_RATES_DEFAULT 一致）。
-%% 在 imboy_app:start 早期（override_from_env）执行，先于 login_attempt_ds
-%% init 读取——DS 首装配即拿到覆盖后的规则。
+%% The two IP scopes remain owned by login_attempt_ds; retain their periods.
 -spec override_limiter_ip_rate(string(), passport_per_ip | api_per_ip) -> ok.
 override_limiter_ip_rate(EnvVar, Scope) ->
+    case positive_rate_env(EnvVar) of
+        unset ->
+            ok;
+        {ok, Limit} ->
+            Rates0 = application:get_env(imboy, limiter_ip_rates, default_limiter_ip_rates()),
+            {_, Period} = maps:get(Scope, Rates0, {Limit, 60000}),
+            application:set_env(imboy, limiter_ip_rates, Rates0#{Scope => {Limit, Period}})
+    end.
+
+positive_rate_env(EnvVar) ->
     case os:getenv(EnvVar) of
         false ->
-            ok;
-        Value when is_list(Value), length(Value) > 0 ->
-            case string:to_integer(Value) of
-                {Limit, _} when is_integer(Limit), Limit > 0 ->
-                    Rates0 = application:get_env(
-                        imboy, limiter_ip_rates, default_limiter_ip_rates()
-                    ),
-                    {_, Period} = maps:get(Scope, Rates0, {Limit, 60000}),
-                    application:set_env(imboy, limiter_ip_rates, Rates0#{Scope => {Limit, Period}}),
-                    ok;
-                _ ->
-                    ok
-            end;
-        _ ->
-            ok
+            unset;
+        "" ->
+            unset;
+        Value ->
+            case parse_integer_env(EnvVar, Value) of
+                Limit when Limit > 0 -> {ok, Limit};
+                _ -> erlang:error({invalid_env, EnvVar, Value})
+            end
     end.
 
 %% @doc limiter_ip_rates 代码级默认（与 login_attempt_state:?IP_RATES_DEFAULT
@@ -455,6 +437,8 @@ override_limiter_ip_rate(EnvVar, Scope) ->
 default_limiter_ip_rates() ->
     #{passport_per_ip => {10, 60000}, api_per_ip => {60, 60000}, oidc_request => {100, 3600000}}.
 
+%% @doc 覆盖 binary 类型的简单 app env key
+-spec override_binary_key(string(), atom()) -> ok.
 override_binary_key(EnvVar, AppKey) ->
     case os:getenv(EnvVar) of
         false ->
