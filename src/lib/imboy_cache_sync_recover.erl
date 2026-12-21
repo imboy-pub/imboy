@@ -750,10 +750,9 @@ become_ready_state(State) ->
             abort_round(Reason, State)
     end.
 publish_ready_state(State) ->
-    State1 = arm_reconcile(cancel_recovery_timer(State)),
+    State1 = arm_reconcile(cancel_recovery_timer(State#state{status = ready})),
     true = ets:insert(?META_TABLE, {status, ready}),
     Ready = State1#state{
-        status = ready,
         requires_authority = false,
         identity_recovery = false,
         retries = 0,
@@ -819,8 +818,22 @@ arm_reconcile(#state{reconcile_timer = Ref} = State) ->
             false -> ok
         end,
     State#state{
-        reconcile_timer = erlang:start_timer(?RECONCILE_INTERVAL_MS, self(), reconcile_tick)
+        reconcile_timer = erlang:start_timer(reconcile_delay(State), self(), reconcile_tick)
     }.
+
+%% The loss guard uses elapsed > W. Reuse the existing timer and check at
+%% the first millisecond beyond W instead of waiting another full period.
+reconcile_delay(#state{status = ready}) ->
+    case ets:lookup(?META_TABLE, cache_peer_loss) of
+        [{_, {Since, _}}] when is_integer(Since) ->
+            Deadline = Since + imboy_cache_policy:grace_window_ms() + 1,
+            min(?RECONCILE_INTERVAL_MS, max(0, Deadline - erlang:monotonic_time(millisecond)));
+        _ ->
+            ?RECONCILE_INTERVAL_MS
+    end;
+reconcile_delay(_) ->
+    ?RECONCILE_INTERVAL_MS.
+
 reconcile_members(Members, State) ->
     _ = [P ! {cache_version_request, self(), node()} || P <- Members],
     ok = bounded_sweep(),
