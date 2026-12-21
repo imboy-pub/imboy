@@ -26,6 +26,8 @@
 -include_lib("eunit/include/eunit.hrl").
 -include_lib("epgsql/include/epgsql.hrl").
 
+-define(SYSTEM_ID, 9107).
+
 -export([
     driver/0,
     other_driver/1,
@@ -63,6 +65,8 @@
     install_governance/3,
     install_workspace_hold/2,
     governance_ctx/0,
+    governance_scope_ref/0,
+    install_system_governance/3,
     clear_intents/3,
     barrier_connect/1,
     with_row_lock_barrier/4,
@@ -174,6 +178,10 @@ setup(Prefix) ->
             Other -> erlang:error({w601_w3_registry_not_executable, Other})
         end,
         ok = seed_tenants(Conn),
+        case Prefix of
+            <<"V5_INTTEST_W601H">> -> seed_governance_system(Conn);
+            _ -> ok
+        end,
         #{
             boot => Boot,
             db => Db,
@@ -662,6 +670,25 @@ seed_tenants(Conn) ->
     ),
     ok.
 
+registration_subject(<<"enterprise">> = Scope, <<"org:9101/sys:", _/binary>> = ScopeRef) ->
+    ScopeRef = governance_scope_ref(),
+    {0,
+        jsone:encode(#{
+            <<"subject">> => #{
+                <<"kind">> => <<"integration_system">>,
+                <<"principal">> => integer_to_binary(?SYSTEM_ID),
+                <<"org_id">> => <<"9101">>
+            },
+            <<"declaration">> => #{
+                <<"scope">> => Scope,
+                <<"mime">> => <<"image/png">>,
+                <<"org_id">> => 9101,
+                <<"integration_system_id">> => ?SYSTEM_ID
+            }
+        })};
+registration_subject(Scope, ScopeRef) ->
+    {101, registration_fixture(Scope, ScopeRef)}.
+
 registration_fixture(Scope, ScopeRef) ->
     jsone:encode(#{
         <<"subject">> => #{<<"kind">> => <<"user">>, <<"principal">> => <<"101">>},
@@ -692,6 +719,7 @@ seed_confirmed(Conn, Key, Id, GfIdOrNull, Quad, Scope, ScopeRef, Cipher) ->
 %% Prepare only this independent asset, proving pin/confirm within its real3s window.
 %% 仅准备本独立资产，并证明 pin/confirm 在原三秒能力窗内完成。
 seed_confirmed_live(Conn, Key, Id, GfIdOrNull, Quad, Scope, ScopeRef, Cipher) ->
+    {Creator, Registration} = registration_subject(Scope, ScopeRef),
     Driver = maps:get(<<"storage_driver">>, Quad),
     Ns = maps:get(<<"storage_namespace">>, Quad),
     Container = maps:get(<<"storage_container">>, Quad),
@@ -700,17 +728,18 @@ seed_confirmed_live(Conn, Key, Id, GfIdOrNull, Quad, Scope, ScopeRef, Cipher) ->
     purge_attachment_metadata(Conn, Key),
     q(
         Conn,
-        "SELECT * FROM fn_v5_register_pending($1,'b',$2,101,"
+        "SELECT * FROM fn_v5_register_pending($1,'b',$2,$8,"
         "gen_random_uuid(),$3::jsonb,now() + interval '2 hours',"
         "now() + interval '3 seconds',$4,$5,$6,$7)",
         [
             Key,
             Scope,
-            registration_fixture(Scope, ScopeRef),
+            Registration,
             Driver,
             Ns,
             Container,
-            Digest
+            Digest,
+            Creator
         ]
     ),
     q(Conn, "SELECT fn_v5_pin_pending_content($1,$2::jsonb)", [Key, receipt_fixture(Id)]),
@@ -719,7 +748,7 @@ seed_confirmed_live(Conn, Key, Id, GfIdOrNull, Quad, Scope, ScopeRef, Cipher) ->
         "INSERT INTO attachment(id,path,scope,scope_ref,creator_user_id,"
         "storage_driver,storage_namespace,storage_container,"
         "storage_locator_sha256,gc_verified,cipher,group_file_id,file_hash256)"
-        " VALUES ($1,$2,$3,$4,101,$5,$6,$7,$8,false,$9,$10,$11)"
+        " VALUES ($1,$2,$3,$4,$12,$5,$6,$7,$8,false,$9,$10,$11)"
         " ON CONFLICT (id) DO NOTHING",
         [
             Id,
@@ -732,7 +761,8 @@ seed_confirmed_live(Conn, Key, Id, GfIdOrNull, Quad, Scope, ScopeRef, Cipher) ->
             Digest,
             Cipher,
             GfIdOrNull,
-            hex64(crypto:hash(sha256, integer_to_binary(Id)))
+            hex64(crypto:hash(sha256, integer_to_binary(Id))),
+            Creator
         ]
     ),
     q(Conn, "SELECT fn_v5_confirm_pending($1,$2)", [Key, Id]),
@@ -827,7 +857,52 @@ clear_intents(Conn, Key, Quad) ->
 
 %% --------------------------------------------------------------- 治理 fixture
 
-governance_ctx() -> #{organization_id => 9101, application_id => 9103}.
+governance_ctx() -> #{organization_id => 9101, source_id => ?SYSTEM_ID}.
+
+governance_scope_ref() -> enterprise_asset_repo:scope_ref(integration_system, 9101, ?SYSTEM_ID).
+
+seed_governance_system(Conn) ->
+    %% 启动环境不可将生产连接池覆盖回模板库。
+    {ok, _, [{Db}]} = e(Conn, "SELECT current_database()", []),
+    {ok, [#{<<"db">> := Db}]} = elib_pg:query(<<"SELECT current_database() AS db">>, []),
+    q(
+        Conn,
+        "INSERT INTO enterprise_integration_system(id,name,display_name,status)"
+        " VALUES ($1,'w601w3-hold','W601 W3 hold','active') ON CONFLICT (id) DO NOTHING",
+        [?SYSTEM_ID]
+    ),
+    q(
+        Conn,
+        "INSERT INTO enterprise_integration_org_binding"
+        " (system_id,external_organization_id,organization_id,enabled)"
+        " VALUES ($1,'w601w3-org',9101,true) ON CONFLICT DO NOTHING",
+        [?SYSTEM_ID]
+    ).
+
+install_system_governance(Conn, AttId, Fixture) when
+    Fixture =:= hold_message; Fixture =:= hold_attachment; Fixture =:= future_retention
+->
+    Reason =
+        case Fixture of
+            hold_message -> <<"w601w3 message hold">>;
+            hold_attachment -> <<"w601w3 attachment hold">>;
+            future_retention -> null
+        end,
+    %% hold 使用已到期窗口，只有 hold 本身阻止 purge，沿用原状态机清理。
+    q(
+        Conn,
+        "INSERT INTO enterprise_attachment_retention"
+        " (attachment_id,organization_id,application_id,source_kind,integration_system_id,"
+        " retention_until,hold_state,hold_set_at,hold_reason)"
+        " VALUES ($1,9101,NULL,'integration_system',$2,"
+        " now()+CASE WHEN $3::text IS NULL THEN interval '50 years' ELSE interval '-1 second' END,"
+        " CASE WHEN $3 IS NULL THEN 'none' ELSE 'held' END,"
+        " CASE WHEN $3 IS NOT NULL THEN now() END,$3)",
+        [AttId, ?SYSTEM_ID, Reason]
+    ),
+    ear_cleanup(Conn, AttId);
+install_system_governance(Conn, AttId, Fixture) ->
+    install_governance(Conn, AttId, Fixture).
 
 %% 治理行安装（幂等 fixture）：
 %%   * WAR（workspace_attachment_retention）行不可变（迁移 00000168：UPDATE/
