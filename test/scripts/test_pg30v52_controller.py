@@ -458,6 +458,27 @@ class TargetIdentityTest(unittest.TestCase):
             with self.subTest(args=args), self.assertRaises(ValueError):
                 ctrl.pg_container_identity(self.info, *args)
 
+    def test_reject_additional_host_publication_in_either_inspection_map(self):
+        for section, key in (("NetworkSettings", "Ports"), ("HostConfig", "PortBindings")):
+            with self.subTest(section=section):
+                info = copy.deepcopy(self.info)
+                info[section][key] = {
+                    **info[section][key],
+                    "8123/tcp": [{"HostIp": "127.0.0.1", "HostPort": "25872"}],
+                }
+                with self.assertRaisesRegex(ValueError, "additional host port"):
+                    ctrl.pg_container_identity(info, self.cid, "127.0.0.1", 25871, self.owner)
+
+    def test_exposed_but_unpublished_port_is_allowed(self):
+        for unpublished in (None, []):
+            with self.subTest(unpublished=unpublished):
+                info = copy.deepcopy(self.info)
+                info["NetworkSettings"]["Ports"]["8123/tcp"] = unpublished
+                self.assertEqual(
+                    ctrl.pg_container_identity(info, self.cid, "127.0.0.1", 25871, self.owner),
+                    self.cid,
+                )
+
     def test_reject_shared_mount_and_automatic_restart(self):
         self.info["Mounts"] = [{"Type": "volume", "Name": "imboy_pg18_data"}]
         with self.assertRaises(ValueError):

@@ -54,8 +54,12 @@ def pg_container_identity(info, expected_id, host, port, owner=None):
     if (host_cfg.get("RestartPolicy") or {}).get("Name", "") not in ("", "no"):
         raise ValueError("PG container restart policy must be disabled")
     for bindings in ((info.get("NetworkSettings") or {}).get("Ports"), host_cfg.get("PortBindings")):
-        if (bindings or {}).get("5432/tcp") != [{"HostIp": host, "HostPort": str(port)}]:
+        bindings = bindings or {}
+        if bindings.get("5432/tcp") != [{"HostIp": host, "HostPort": str(port)}]:
             raise ValueError("PG endpoint is not the container's exact exclusive loopback publication")
+        # Docker can list exposed ports without publishing them to the host.
+        if any(key != "5432/tcp" and value not in (None, []) for key, value in bindings.items()):
+            raise ValueError("PG fixture publishes an additional host port")
     return cid
 
 
