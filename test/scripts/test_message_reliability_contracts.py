@@ -209,6 +209,64 @@ class MessageReliabilityContractTests(unittest.TestCase):
         finally:
             tmp.cleanup()
 
+    def extension_contract(self):
+        return {
+            "direction": "organization-scoped direct conversation",
+            "inventory_complete": False,
+            "unclassified": ["organization direct attachments are out of scope"],
+            "identity": "stable message id",
+            "acceptance_point": "durable Journal append",
+            "acknowledgement": "server acceptance",
+            "ordering": "conversation sequence",
+            "retry": "same-id retry",
+            "persistence": "durable projection",
+            "authorization": "member revision fence",
+            "unknown_outcome": "same-id retry resolves",
+            "recovery": "Journal projector replay",
+            "telemetry": "metadata only",
+            "tests": [{
+                "id": "ORGDIRECT-EXAMPLE",
+                "test": "test/example_test.py",
+                "evidence": "real_http_postgresql",
+            }],
+        }
+
+    def test_registered_extension_contract_is_validated_and_reported(self):
+        tmp, root, doc = self.fixture()
+        try:
+            doc["contracts"]["MSG-ORGDIRECT"] = self.extension_contract()
+            errors, report = gate.validate_contract_document(root, doc)
+            self.assertEqual([], errors)
+            self.assertEqual("PASS", report["definition_gate"])
+            self.assertEqual(set(CONTRACT_IDS), set(report["contracts"]))
+            self.assertEqual(1, report["extensions"]["MSG-ORGDIRECT"]["mapped_assertions"])
+        finally:
+            tmp.cleanup()
+
+    def test_unknown_contract_id_is_still_rejected(self):
+        tmp, root, doc = self.fixture()
+        try:
+            doc["contracts"]["MSG-UNKNOWN"] = self.extension_contract()
+            errors, report = gate.validate_contract_document(root, doc)
+            self.assertTrue(any("unknown contract id: MSG-UNKNOWN" in e for e in errors), errors)
+            self.assertEqual("FAIL", report["definition_gate"])
+        finally:
+            tmp.cleanup()
+
+    def test_registered_extension_missing_test_file_fails(self):
+        tmp, root, doc = self.fixture()
+        try:
+            extension = self.extension_contract()
+            extension["tests"][0]["test"] = "test/missing_test.erl"
+            doc["contracts"]["MSG-ORGDIRECT"] = extension
+            errors, _ = gate.validate_contract_document(root, doc)
+            self.assertTrue(
+                any("mapped test file missing: test/missing_test.erl" in e for e in errors),
+                errors,
+            )
+        finally:
+            tmp.cleanup()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
