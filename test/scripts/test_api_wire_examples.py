@@ -219,8 +219,12 @@ class WireExamplesTest(unittest.TestCase):
                     "client_upload_id": "00000000-0000-4000-8000-000000000001",
                     "session_deadline": 1792717200}
         capability = {**identity, "session_state": "registered", "expires_at": 1792713900,
-                      "put_url": "/api/v1/attachment/gateway/example?capability=synthetic",
-                      "upload_capability": "synthetic", "gateway": True,
+                      "put_url": "http://127.0.0.1:3900/imboy/eoa/example.txt?synthetic=1",
+                      "upload": {
+                          "transport": "s3_put", "method": "PUT",
+                          "url": "http://127.0.0.1:3900/imboy/eoa/example.txt?synthetic=1",
+                          "required_headers": {"Content-Type": "text/plain"},
+                      },
                       "bucket": "example", "mime_type": "text/plain"}
         status = {**identity, "session_state": "registered", "upload_expires_at": 1792713900,
                   "can_resume": True, "retry_action": "resume_same_id"}
@@ -232,6 +236,8 @@ class WireExamplesTest(unittest.TestCase):
                 self.assertTrue(check.is_valid(response), list(check.iter_errors(response)))
         for response in ({"expires_at": 1792713900}, identity,
                          {**capability, "expires_at": None},
+                         {**capability, "gateway": True},
+                         {**capability, "upload_capability": "synthetic"},
                          {**status, "upload_expires_at": "1792713900"},
                          {**confirmed, "file_id": "101"},
                          {**status, "undocumented_field": True}):
