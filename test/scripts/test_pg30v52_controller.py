@@ -495,6 +495,43 @@ class TargetIdentityTest(unittest.TestCase):
             ctrl.pg_container_identity(self.info, self.cid, "127.0.0.1", 25871, self.owner)
 
 
+class RuntimePoolIdentityTest(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        cookie_file = Path(work.name) / "synthetic-probe-input"
+        cookie_file.write_text("synthetic-unit-fixture\n", encoding="utf-8")
+        self.cfg = SimpleNamespace(
+            cookie_file=cookie_file,
+            node="prod_000000001@127.0.0.1",
+            epmd_port=45871,
+            pg_db="pg30_expected",
+        )
+        self.pg_sysid = "1000000000000000001"
+        self.probe_args = [self.cfg.node, "synthetic-unit-fixture", "db_identity"]
+
+    def test_accepts_matching_cluster_and_database(self):
+        with patch.object(ctrl, "run_probe", return_value=[
+            "DB_IDENTITY\t1000000000000000001\tpg30_expected",
+        ]) as probe:
+            ctrl.probe_candidate_db(self.cfg, self.pg_sysid)
+        probe.assert_called_once_with(self.probe_args, self.cfg.epmd_port)
+
+    def test_rejects_another_cluster_with_the_same_database_name(self):
+        self.assert_wrong_identity("DB_IDENTITY\t1000000000000000002\tpg30_expected")
+
+    def test_rejects_another_database_on_the_same_cluster(self):
+        self.assert_wrong_identity("DB_IDENTITY\t1000000000000000001\tpg30_other")
+
+    def assert_wrong_identity(self, line):
+        with patch.object(ctrl, "run_probe", return_value=[line]) as probe:
+            with self.assertRaisesRegex(
+                RuntimeError, "candidate live PG pool differs from isolated PG cluster/database",
+            ):
+                ctrl.probe_candidate_db(self.cfg, self.pg_sysid)
+        probe.assert_called_once_with(self.probe_args, self.cfg.epmd_port)
+
+
 class RuntimeArtifactBindingTest(unittest.TestCase):
     def setUp(self):
         work = tempfile.TemporaryDirectory()
