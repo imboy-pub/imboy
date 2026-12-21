@@ -334,24 +334,30 @@ build_object_key_backward_compat_test_() ->
 
 get_bucket_public_uses_public_bucket_test_() ->
     ?TEST_SIMPLE(fun() ->
-        application:set_env(imboy, garage, #{
-            bucket => <<"imboy">>,
-            public_bucket => <<"imboy-public">>
-        }),
-        ?assertEqual(<<"imboy-public">>, elib_oss:get_bucket(<<"public">>)),
-        ?assertEqual(<<"imboy">>, elib_oss:get_bucket(<<"private">>)),
-        ?assertEqual(<<"imboy">>, elib_oss:get_bucket(<<"c2c">>)),
-        ?assertEqual(<<"imboy">>, elib_oss:get_bucket(<<"group">>))
+        with_garage_cfg(
+            #{
+                bucket => <<"imboy">>,
+                public_bucket => <<"imboy-public">>
+            },
+            fun() ->
+                ?assertEqual(<<"imboy-public">>, elib_oss:get_bucket(<<"public">>)),
+                ?assertEqual(<<"imboy">>, elib_oss:get_bucket(<<"private">>)),
+                ?assertEqual(<<"imboy">>, elib_oss:get_bucket(<<"c2c">>)),
+                ?assertEqual(<<"imboy">>, elib_oss:get_bucket(<<"group">>))
+            end
+        )
     end).
 
 public_url_for_key_concats_base_test_() ->
     ?TEST_SIMPLE(fun() ->
-        application:set_env(imboy, garage, #{
-            public_base_url => <<"https://s3.imboy.pub">>
-        }),
-        ?assertEqual(
-            <<"https://s3.imboy.pub/u1/avatar/20260620/abc.jpg">>,
-            elib_oss:public_url_for_key(<<"u1/avatar/20260620/abc.jpg">>)
+        with_garage_cfg(
+            #{public_base_url => <<"https://s3.imboy.pub">>},
+            fun() ->
+                ?assertEqual(
+                    <<"https://s3.imboy.pub/u1/avatar/20260620/abc.jpg">>,
+                    elib_oss:public_url_for_key(<<"u1/avatar/20260620/abc.jpg">>)
+                )
+            end
         )
     end).
 
@@ -375,13 +381,17 @@ delete_object_success_test_() ->
             ]}
         ],
         fun() ->
-            application:set_env(imboy, garage, #{
-                endpoint => <<"http://127.0.0.1:3900">>,
-                bucket => <<"imboy">>,
-                access_key => <<"GKtest">>,
-                secret_key => <<"testsecret">>
-            }),
-            ?assertEqual(ok, elib_oss:delete_object(<<"file_1/test.jpg">>))
+            with_garage_cfg(
+                #{
+                    endpoint => <<"http://127.0.0.1:3900">>,
+                    bucket => <<"imboy">>,
+                    access_key => <<"GKtest">>,
+                    secret_key => <<"testsecret">>
+                },
+                fun() ->
+                    ?assertEqual(ok, elib_oss:delete_object(<<"file_1/test.jpg">>))
+                end
+            )
         end
     ).
 
@@ -401,14 +411,18 @@ delete_object_http_error_test_() ->
             ]}
         ],
         fun() ->
-            application:set_env(imboy, garage, #{
-                endpoint => <<"http://127.0.0.1:3900">>,
-                bucket => <<"imboy">>,
-                access_key => <<"GKtest">>,
-                secret_key => <<"testsecret">>
-            }),
-            Result = elib_oss:delete_object(<<"file_1/missing.jpg">>),
-            ?assertMatch({error, {http_error, 404, _}}, Result)
+            with_garage_cfg(
+                #{
+                    endpoint => <<"http://127.0.0.1:3900">>,
+                    bucket => <<"imboy">>,
+                    access_key => <<"GKtest">>,
+                    secret_key => <<"testsecret">>
+                },
+                fun() ->
+                    Result = elib_oss:delete_object(<<"file_1/missing.jpg">>),
+                    ?assertMatch({error, {http_error, 404, _}}, Result)
+                end
+            )
         end
     ).
 
@@ -426,13 +440,19 @@ delete_object_network_error_test_() ->
             ]}
         ],
         fun() ->
-            application:set_env(imboy, garage, #{
-                endpoint => <<"http://127.0.0.1:3900">>,
-                bucket => <<"imboy">>,
-                access_key => <<"GKtest">>,
-                secret_key => <<"testsecret">>
-            }),
-            ?assertEqual({error, econnrefused}, elib_oss:delete_object(<<"file_1/test.jpg">>))
+            with_garage_cfg(
+                #{
+                    endpoint => <<"http://127.0.0.1:3900">>,
+                    bucket => <<"imboy">>,
+                    access_key => <<"GKtest">>,
+                    secret_key => <<"testsecret">>
+                },
+                fun() ->
+                    ?assertEqual(
+                        {error, econnrefused}, elib_oss:delete_object(<<"file_1/test.jpg">>)
+                    )
+                end
+            )
         end
     ).
 
@@ -537,17 +557,21 @@ presign_put_for_key_returns_url_test_() ->
             end}
         ],
         fun() ->
-            application:set_env(imboy, garage, #{
-                endpoint => <<"http://127.0.0.1:3900">>,
-                bucket => <<"imboy">>
-            }),
-            %% A5-P03-2：presign 出站 URL 收敛为 {ok, Url}（endpoint 守卫 fail-closed）
-            {ok, Url} = elib_oss:presign_put_for_key(
-                <<"file_1/photo.jpg">>, <<"image/jpeg">>, 3600
-            ),
-            ?assert(is_binary(Url)),
-            ?assert(binary:match(Url, <<"file_1/photo.jpg">>) =/= nomatch),
-            ?assert(binary:match(Url, <<"X-Amz-Signature">>) =/= nomatch)
+            with_garage_cfg(
+                #{
+                    endpoint => <<"http://127.0.0.1:3900">>,
+                    bucket => <<"imboy">>
+                },
+                fun() ->
+                    %% A5-P03-2：presign 出站 URL 收敛为 {ok, Url}（endpoint 守卫 fail-closed）
+                    {ok, Url} = elib_oss:presign_put_for_key(
+                        <<"file_1/photo.jpg">>, <<"image/jpeg">>, 3600
+                    ),
+                    ?assert(is_binary(Url)),
+                    ?assert(binary:match(Url, <<"file_1/photo.jpg">>) =/= nomatch),
+                    ?assert(binary:match(Url, <<"X-Amz-Signature">>) =/= nomatch)
+                end
+            )
         end
     ).
 
@@ -589,19 +613,27 @@ upload_success_returns_url_and_file_id_test_() ->
             ]}
         ],
         fun() ->
-            application:set_env(imboy, garage, #{
-                endpoint => <<"http://127.0.0.1:3900">>,
-                bucket => <<"imboy">>,
-                access_key => <<"GKtest">>,
-                secret_key => <<"testsecret">>
-            }),
-            Result = elib_oss:upload(<<"hello">>, <<"test.txt">>, #{mime_type => <<"text/plain">>}),
-            ?assertMatch({ok, _, _}, Result),
-            {ok, Url, FileId} = Result,
-            ?assert(is_binary(Url)),
-            ?assert(is_binary(FileId)),
-            ?assert(binary:match(Url, <<"imboy">>) =/= nomatch),
-            ?assertMatch(match, re:run(FileId, <<"^file_[0-9]+_[0-9]+$">>, [{capture, none}]))
+            with_garage_cfg(
+                #{
+                    endpoint => <<"http://127.0.0.1:3900">>,
+                    bucket => <<"imboy">>,
+                    access_key => <<"GKtest">>,
+                    secret_key => <<"testsecret">>
+                },
+                fun() ->
+                    Result = elib_oss:upload(<<"hello">>, <<"test.txt">>, #{
+                        mime_type => <<"text/plain">>
+                    }),
+                    ?assertMatch({ok, _, _}, Result),
+                    {ok, Url, FileId} = Result,
+                    ?assert(is_binary(Url)),
+                    ?assert(is_binary(FileId)),
+                    ?assert(binary:match(Url, <<"imboy">>) =/= nomatch),
+                    ?assertMatch(
+                        match, re:run(FileId, <<"^file_[0-9]+_[0-9]+$">>, [{capture, none}])
+                    )
+                end
+            )
         end
     ).
 
@@ -619,29 +651,41 @@ upload_s3_error_returns_error_test_() ->
             ]}
         ],
         fun() ->
-            application:set_env(imboy, garage, #{
-                endpoint => <<"http://127.0.0.1:3900">>,
-                bucket => <<"imboy">>,
-                access_key => <<"GKtest">>,
-                secret_key => <<"testsecret">>
-            }),
-            Result = elib_oss:upload(<<"data">>, <<"photo.jpg">>, #{mime_type => <<"image/jpeg">>}),
-            ?assertMatch({error, {http_error, 403}}, Result)
+            with_garage_cfg(
+                #{
+                    endpoint => <<"http://127.0.0.1:3900">>,
+                    bucket => <<"imboy">>,
+                    access_key => <<"GKtest">>,
+                    secret_key => <<"testsecret">>
+                },
+                fun() ->
+                    Result = elib_oss:upload(<<"data">>, <<"photo.jpg">>, #{
+                        mime_type => <<"image/jpeg">>
+                    }),
+                    ?assertMatch({error, {http_error, 403}}, Result)
+                end
+            )
         end
     ).
 
 upload_garage_not_configured_test_() ->
     ?TEST_SIMPLE(fun() ->
         %% access_key 为空时 assert_garage_configured 抛出 error
-        application:set_env(imboy, garage, #{
-            endpoint => <<"http://127.0.0.1:3900">>,
-            bucket => <<"imboy">>,
-            access_key => <<>>,
-            secret_key => <<>>
-        }),
-        ?assertError(
-            {garage_not_configured, access_key_missing},
-            elib_oss:upload(<<"data">>, <<"photo.jpg">>, #{mime_type => <<"image/jpeg">>})
+        with_garage_cfg(
+            #{
+                endpoint => <<"http://127.0.0.1:3900">>,
+                bucket => <<"imboy">>,
+                access_key => <<>>,
+                secret_key => <<>>
+            },
+            fun() ->
+                ?assertError(
+                    {garage_not_configured, access_key_missing},
+                    elib_oss:upload(<<"data">>, <<"photo.jpg">>, #{
+                        mime_type => <<"image/jpeg">>
+                    })
+                )
+            end
         )
     end).
 
