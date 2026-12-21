@@ -7,7 +7,7 @@
 %%%   2) 发布前匿名不可达：publish 前目标键 GET 404（公开只发生在业务许可后）。
 %%%   3) 失败反例：Human 主体会话不可经 Admin 面发布；未 CONFIRMED 不可发布。
 %%%   4) 重复发布幂等：同键二次 publish 成功（CopyObject 覆盖语义）。
-%%% 说明：gate 单桶形态（public_bucket=imboy）近似生产双桶；生产匿名读由
+%%% 说明：gate 使用本轮独占的私有源桶和公开目标桶；生产匿名读由
 %%% 部署层（website/CDN）提供，gate 以签名 GET 验证目标对象内容。
 -export([main/0]).
 
@@ -26,10 +26,13 @@ main() ->
     end,
     {ok, _} = application:ensure_all_started(imboy),
     Ep = list_to_binary(os:getenv("A0_ENDPOINT", ?GARAGE)),
+    Private = list_to_binary(os:getenv("A0_PRIVATE_BUCKET")),
+    Public = list_to_binary(os:getenv("A0_PUBLIC_BUCKET")),
+    true = Private =/= <<>> andalso Public =/= <<>> andalso Private =/= Public,
     Cfg = #{
         endpoint => Ep,
-        bucket => <<"imboy">>,
-        public_bucket => <<"imboy">>,
+        bucket => Private,
+        public_bucket => Public,
         access_key => list_to_binary(os:getenv("A0_AK")),
         secret_key => list_to_binary(os:getenv("A0_SK")),
         region => <<"garage">>
@@ -43,7 +46,7 @@ main() ->
                 driver => <<"garage">>,
                 namespace => <<"a0-ns">>,
                 endpoint => Ep,
-                container => <<"imboy">>,
+                container => Private,
                 access_key => maps:get(access_key, Cfg),
                 secret_key => maps:get(secret_key, Cfg),
                 region => <<"garage">>
@@ -212,7 +215,7 @@ signed_get(Cfg, Key) ->
     Url = elib_s3_sign:presign_signed_url_at(
         <<"GET">>,
         maps:get(endpoint, Cfg),
-        <<"imboy">>,
+        maps:get(public_bucket, Cfg),
         Key,
         [],
         calendar:universal_time(),

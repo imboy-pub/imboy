@@ -8,7 +8,8 @@ avatar_pg_garage_test_() ->
     %% record 门）语义零删减，env 在场但错值仍由 setup fail-closed。
     case avatar_lane_env_set("c08_avatar_") of
         true ->
-            {timeout, 240, {setup, fun setup/0, fun teardown/1, fun(S) -> ?_test(run(S)) end}};
+            %% T05 replaces the named pgsql pool. Keep it out of the parent app VM.
+            isolated_pg_fixture:test(fun avatar_fixture/0, 240);
         false ->
             io:format(
                 user,
@@ -18,6 +19,9 @@ avatar_pg_garage_test_() ->
             ),
             []
     end.
+
+avatar_fixture() ->
+    {setup, fun setup/0, fun teardown/1, fun(S) -> ?_test(run(S)) end}.
 
 avatar_lane_env_set(DbPrefix) ->
     Db = os:getenv("T05_PG_DB"),
@@ -83,9 +87,12 @@ run(S) ->
     ),
     {Key, App} = upload(1, Body),
     ?assertEqual(404, public_get(Cfg, Key)),
+    ?assertMatch({ok, #{preview := true}}, attach_direct_logic:avatar_preview(Key, App)),
+    ?assertEqual(404, public_get(Cfg, Key)),
     {ok, Pub} = attach_direct_logic:publish_avatar(Key, App, <<>>),
     ?assertEqual(200, public_get(Cfg, Key)),
     ?assertEqual({ok, Pub}, attach_direct_logic:publish_avatar(Key, App, <<>>)),
+    renew_expired_alias(Key, App, Pub),
     ?assertMatch(
         {error, _}, elib_pg:query(<<"UPDATE attachment SET status=0 WHERE path=$1">>, [Key])
     ),
@@ -111,6 +118,24 @@ run(S) ->
     not_dispatched_retry(Cfg, Body),
     stale_dispatch_tokens(Cfg, Body),
     ok.
+
+renew_expired_alias(Key, App, Pub) ->
+    {ok, 1} = elib_pg:execute(
+        <<
+            "UPDATE attachment_avatar_alias SET preview_expires_at=now()-interval '1 second' "
+            "WHERE object_key=$1 AND bound_user_id IS NULL"
+        >>,
+        [Key]
+    ),
+    {ok, _, #{<<"alias_id">> := Old, <<"state">> := <<"unpublished">>}} =
+        attachment_avatar_alias_repo:reserve(Key),
+    ?assertMatch({ok, #{preview := true}}, attach_direct_logic:avatar_preview(Key, App)),
+    {ok, _, #{<<"alias_id">> := Old, <<"state">> := <<"unpublished">>}} =
+        attachment_avatar_alias_repo:reserve(Key),
+    ?assertEqual({ok, Pub}, attach_direct_logic:publish_avatar(Key, App, <<>>)),
+    {ok, _, #{<<"alias_id">> := New, <<"state">> := <<"published">>}} =
+        attachment_avatar_alias_repo:reserve(Key),
+    ?assertNotEqual(Old, New).
 
 register(N) ->
     App = list_to_binary(io_lib:format("00000000-0000-4000-8000-~12..0B", [N])),

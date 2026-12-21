@@ -1,6 +1,8 @@
 -module(attachment_avatar_alias_repo).
 -moduledoc "公开头像别名：先检查私有 winner，再以数据库状态发布。".
--export([reserve/1, publish/2, resolve/1, bind_tx/6, public_url/1, revoke_other_tx/3]).
+-export([
+    reserve/1, begin_copy/3, complete_copy/3, resolve/1, bind_tx/6, public_url/1, revoke_other_tx/3
+]).
 
 reserve(Key) ->
     elib_pg:with_tx(
@@ -25,20 +27,45 @@ reserve(Key) ->
         [{reraise, false}]
     ).
 
-reserve_tx(C, #{<<"id">> := Id} = Row) ->
+reserve_tx(C, #{<<"id">> := Id, <<"path">> := Key} = Row) ->
+    Bucket = maps:get(public_bucket, application:get_env(imboy, garage, #{}), undefined),
     case
         elib_pg:query(
-            C, <<"SELECT state FROM attachment_avatar_publication WHERE attachment_id=$1">>, [Id]
+            C,
+            <<
+                "SELECT state, public_bucket, public_key FROM attachment_avatar_publication WHERE attachment_id=$1"
+            >>,
+            [Id]
         )
     of
         {ok, []} ->
-            reserve_alias_tx(C, Row);
-        {ok, [#{<<"state">> := <<"complete">>}]} ->
-            {ok, Row, #{<<"state">> => <<"legacy_complete">>}};
+            unconfirmed_alias(C, Row);
+        {ok, [#{<<"public_bucket">> := Bucket, <<"public_key">> := Key, <<"state">> := State}]} ->
+            publication_state(C, Row, State);
         {ok, [_]} ->
-            {error, legacy_avatar_publication_requires_reconciliation};
+            {error, avatar_publication_identity_conflict};
         {error, _} = Error ->
             Error
+    end.
+
+publication_state(C, Row, <<"complete">>) ->
+    case reserve_alias_tx(C, Row) of
+        {ok, _, #{<<"alias_id">> := _}} = WithAlias -> WithAlias;
+        {ok, _, _} -> {ok, Row, #{<<"state">> => <<"legacy_complete">>}};
+        Error -> Error
+    end;
+publication_state(C, Row, <<"reserved">>) ->
+    unconfirmed_alias(C, Row);
+publication_state(_, _, _) ->
+    {error, avatar_publication_unsettled}.
+
+%% A historical alias alone is not a receipt for a public object.
+unconfirmed_alias(C, Row) ->
+    case reserve_alias_tx(C, Row) of
+        {ok, _, #{<<"state">> := <<"published">>} = Alias} ->
+            {ok, Row, Alias#{<<"state">> => <<"unpublished">>}};
+        Other ->
+            Other
     end.
 
 reserve_alias_tx(C, #{<<"id">> := Id} = Row) ->
@@ -48,7 +75,7 @@ reserve_alias_tx(C, #{<<"id">> := Id} = Row) ->
             <<
                 "SELECT alias_id::text,CASE WHEN state='published' AND bound_user_id IS NULL "
                 "AND preview_expires_at<=clock_timestamp() THEN 'unpublished' ELSE state END AS state "
-                "FROM attachment_avatar_alias WHERE attachment_id=$1"
+                "FROM attachment_avatar_alias WHERE attachment_id=$1 FOR UPDATE"
             >>,
             [Id]
         )
@@ -58,7 +85,43 @@ reserve_alias_tx(C, #{<<"id">> := Id} = Row) ->
         {error, _} = Error -> Error
     end.
 
-publish(Key, Snapshot) ->
+begin_copy(Key, Snapshot, Bucket) ->
+    with_winner(Key, Snapshot, fun(C, Row) ->
+        case reserve_alias_tx(C, Row) of
+            {ok, _, #{<<"state">> := <<"revoked">>}} -> {error, avatar_alias_revoked};
+            {ok, _, #{<<"state">> := <<"pending">>}} -> {error, avatar_publication_unsettled};
+            {ok, _, _} -> claim_or_refresh(C, Row, Bucket);
+            Error -> Error
+        end
+    end).
+
+%% Explicit re-publication may renew an expired alias without copying twice.
+claim_or_refresh(C, Row, Bucket) ->
+    case attachment_avatar_publication_repo:claim_tx(C, Row, Bucket) of
+        {ok, already_complete} ->
+            case publish_tx(C, Row) of
+                {ok, _} -> {ok, already_complete};
+                Error -> Error
+            end;
+        Other ->
+            Other
+    end.
+
+%% A stale token must never publish an alias. Commit both records together.
+complete_copy(Key, Snapshot, Token) ->
+    with_winner(Key, Snapshot, fun(C, #{<<"id">> := Id} = Row) ->
+        case attachment_avatar_publication_repo:complete_tx(C, Id, Token) of
+            ok ->
+                case publish_tx(C, Row) of
+                    {ok, Alias} -> {ok, Alias};
+                    {error, Reason} -> elib_pg:abort({abort_tx, Reason})
+                end;
+            Error ->
+                Error
+        end
+    end).
+
+with_winner(Key, Snapshot, Action) ->
     Fence = maps:get(avatar_winner_fence, Snapshot, undefined),
     Source = maps:remove(avatar_winner_fence, Snapshot),
     elib_pg:with_tx(
@@ -68,7 +131,7 @@ publish(Key, Snapshot) ->
                     case
                         {attachment_repo:verify_direct_winner_tx(C, Key), winner_fence_tx(C, Key)}
                     of
-                        {ok, {ok, Fence}} when Fence =/= undefined -> publish_tx(C, Row);
+                        {ok, {ok, Fence}} when Fence =/= undefined -> Action(C, Row);
                         {{error, _} = Error, _} -> Error;
                         {_, {error, _} = Error} -> Error;
                         _ -> {error, avatar_source_changed}

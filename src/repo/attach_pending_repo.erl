@@ -27,7 +27,7 @@
 -export([remove/1]).
 -export([list_expired/1]).
 -export([delete_by_keys/1]).
--export([get_by_key/1]).
+-export([get_by_key/1, read_direct_session/1]).
 
 -include("log.hrl").
 -include_lib("epgsql/include/epgsql.hrl").
@@ -94,6 +94,26 @@ get_by_key(ObjectKey) ->
     ],
     case elib_pg:query(Sql, [ObjectKey]) of
         {ok, [Row | _]} -> {ok, Row};
+        {ok, []} -> {error, not_found};
+        {error, R} -> {error, R}
+    end.
+
+%% @doc Read-only projection shared by direct-upload and avatar lifecycle entries.
+-spec read_direct_session(binary()) -> {ok, map()} | {error, term()}.
+read_direct_session(ObjectKey) ->
+    case
+        elib_pg:query(
+            <<
+                "SELECT object_key, bucket, scope, creator_user_id, session_state, direct_state,"
+                " direct_expected, upload_registration, storage_driver, storage_namespace,"
+                " storage_container, storage_locator_sha256,"
+                " extract(epoch from session_deadline)::bigint AS deadline"
+                " FROM attach_pending WHERE object_key=$1"
+            >>,
+            [ObjectKey]
+        )
+    of
+        {ok, [Row]} -> {ok, decode_registration(Row)};
         {ok, []} -> {error, not_found};
         {error, R} -> {error, R}
     end.
