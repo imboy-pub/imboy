@@ -64,7 +64,7 @@ not_dispatched_releases_only_current_token_test_() ->
         fun(_) -> meck:unload(elib_pg) end, fun(_) ->
             ?_test(begin
                 T = <<"00000000-0000-4000-8000-000000000001">>,
-                meck:expect(elib_pg, query, fun(Sql, [10, T0, State]) ->
+                meck:expect(elib_pg, query, fun(_C, Sql, [10, T0, State]) ->
                     ?assertNotEqual(nomatch, binary:match(Sql, <<"dispatch_token=$2::uuid">>)),
                     ?assertEqual(T, T0),
                     {ok, [#{<<"state">> => State}]}
@@ -75,7 +75,7 @@ not_dispatched_releases_only_current_token_test_() ->
                         10, T, {error, {not_dispatched, location_changed}}
                     )
                 ),
-                meck:expect(elib_pg, query, fun(_, _) -> {ok, []} end),
+                meck:expect(elib_pg, query, fun(_, _, _) -> {ok, []} end),
                 ?assertEqual(
                     {error, avatar_publication_unsettled},
                     attachment_avatar_publication_repo:finish_copy(10, T, {ok, #{}})
