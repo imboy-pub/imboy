@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-TMP_ROOT="$(mktemp -d /tmp/imboy_start_node_freshness.XXXXXX)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+TMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/imboy_start_node_freshness.XXXXXX")" || exit 1
 trap 'rm -rf -- "$TMP_ROOT"' EXIT
 
 mkdir -p "$TMP_ROOT/scripts" "$TMP_ROOT/ebin" \
@@ -27,7 +27,16 @@ run_start() {
     >/dev/null 2>&1
 }
 
-run_start || { echo "FAIL: 相同 beam 应允许启动"; exit 1; }
+check_interface() {
+  run_start || { echo "FAIL: 相同 beam 应允许启动"; exit 1; }
+  grep -Fxq -- "-kernel inet_dist_use_interface $1" "$TMP_ROOT/_rel/imboy/releases/1.2.3/vm.args" ||
+    { echo "FAIL: 分布式监听地址应为 $1"; exit 1; }
+}
+
+unset IMBOY_DIST_INTERFACE
+check_interface '{127,0,0,1}'
+IMBOY_DIST_INTERFACE='{127,0,0,1}' check_interface '{127,0,0,1}'
+IMBOY_DIST_INTERFACE='{127,0,0,2}' check_interface '{127,0,0,2}'
 printf 'stale\n' >"$TMP_ROOT/_rel/imboy/lib/imboy-1.2.3/ebin/sample.beam"
 if run_start; then echo "FAIL: 陈旧 beam 必须拒绝启动"; exit 1; fi
 rm -f "$TMP_ROOT/_rel/imboy/lib/imboy-1.2.3/ebin/sample.beam"

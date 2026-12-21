@@ -11,7 +11,8 @@ PORT="${3:-9800}"
 EXCLUDE_APPS="${4:-}"
 DAEMON="${5:-}"
 NODE_HOST="${IMBOY_NODE_HOST:-127.0.0.1}"
-DIST_INTERFACE="${IMBOY_DIST_INTERFACE:-{127,0,0,1}}"
+DEFAULT_DIST_INTERFACE="{127,0,0,1}"
+DIST_INTERFACE="${IMBOY_DIST_INTERFACE:-$DEFAULT_DIST_INTERFACE}"
 
 [ -z "$NODE" ] && {
   echo "Usage: $0 <nodename> [cookie] [port] [exclude_apps] [daemon]"
