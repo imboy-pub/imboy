@@ -1,0 +1,22 @@
+%% 仅供独立验收节点。复制到仓外，文件和私钥权限 0600。
+%% IMBOYENV=test IMBOY_LOGIN_TEST_CONFIG=/absolute/path/login-test.config
+%% 保留隔离库、禁外连和本地模拟服务。不得填写正式凭据、授权码或登录令牌。
+%% 三个地址必填，仅接受 127.0.0.1 显式端口。支付宝另支持显式沙箱地址
+%% https://openapi-sandbox.dl.alipaydev.com/gateway.do（本地验收勿启用）。
+%% 私钥文件填写绝对路径。缺凭据的登录不回退到共用配置。
+#{
+    wechat_mini_jscode_url => <<"http://127.0.0.1:25991/sns/jscode2session">>,
+    wechat_mini_appid => <<>>,
+    wechat_mini_secret => <<>>,
+    alipay_login_gateway_url => <<"http://127.0.0.1:25992/gateway.do">>,
+    alipay_app_id => <<>>,
+    alipay_private_key_file => <<>>,
+    alipay_pid => <<>>,
+    alipay_app_cert_sn => <<>>,
+    alipay_root_cert_sn => <<>>,
+    alipay_aes_key => <<>>,
+    jverification_url => <<"http://127.0.0.1:25993/v1/web/loginTokenVerify">>,
+    jpush_app_key => <<>>,
+    jpush_master_secret => <<>>,
+    jverification_rsa_priv_key_file => <<>>
+}.

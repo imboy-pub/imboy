@@ -239,24 +239,18 @@ ensure_pg_password_not_default() ->
 ensure_rsa_keys() ->
     PubFile = normalize_secret(config_ds:env(login_rsa_pub_key_file, "")),
     PrivFile = normalize_secret(config_ds:env(login_rsa_priv_key_file, "")),
-    case {PubFile, PrivFile} of
-        {<<>>, _} ->
-            %% 未配置文件路径 → 走 dev_keys 持久化默认路径
-            {PubPem, PrivPem} = ensure_dev_rsa_keypair(),
-            ok = application:set_env(imboy, login_rsa_pub_key, PubPem),
-            ok = application:set_env(imboy, login_rsa_priv_key, PrivPem),
-            %% jverification 共用 login 私钥（开发环境）
-            ok = application:set_env(imboy, jverification_rsa_priv_key, PrivPem);
-        {PubF, PrivF} ->
-            {ok, PubPem} = file:read_file(binary_to_list(PubF)),
-            {ok, PrivPem} = file:read_file(binary_to_list(PrivF)),
-            ok = application:set_env(imboy, login_rsa_pub_key, PubPem),
-            ok = application:set_env(imboy, login_rsa_priv_key, PrivPem),
-            ok = application:set_env(
-                imboy, jverification_rsa_priv_key, resolve_jverification_priv_key(PrivPem)
-            )
-    end,
-    ok.
+    {PubPem, PrivPem} =
+        case {PubFile, PrivFile} of
+            {<<>>, _} ->
+                ensure_dev_rsa_keypair();
+            {PubF, PrivF} ->
+                {ok, Pub} = file:read_file(binary_to_list(PubF)),
+                {ok, Priv} = file:read_file(binary_to_list(PrivF)),
+                {Pub, Priv}
+        end,
+    ok = application:set_env(imboy, login_rsa_pub_key, PubPem),
+    ok = application:set_env(imboy, login_rsa_priv_key, PrivPem),
+    application:set_env(imboy, jverification_rsa_priv_key, resolve_jverification_priv_key(PrivPem)).
 
 %% @doc 解析极光认证（一键登录）私钥 —— 可选能力，绝不阻断启动。
 %% - 未配置（空）      → 复用 login 私钥
