@@ -472,25 +472,48 @@ with_finalize_mock(Inner) ->
         3,
         fun(_N, _C, _T) -> {ok, #{size => 12}} end
     ),
-    %% finalize 自 e9e77aca7 起新增 verify_candidate_content → verify_location；
-    %% 字节扫描负向语义由本套件 scan_confirmed 用例覆盖，此处补 ok 桩对齐新契约
-    %% （CONFIRMED 断言不变）。容错并发 meck。
-    WPStarted =
-        try
-            ok = meck:new(attachment_worker_port, [passthrough, no_link]),
-            true
-        catch
-            error:{already_started, _} -> false
-        end,
-    ok = meck:expect(attachment_worker_port, verify_location, fun(_Loc, _Sha, _Size) -> ok end),
+    %% 此 helper 仅覆盖 finalize 的网络面与冻结位置解析；
+    %% scan_confirmed/真实 Garage 路径保持独立，CONFIRMED 断言不变。
     try
-        Inner()
-    after
-        meck:unload(attachment_storage_garage),
-        case WPStarted of
-            true -> meck:unload(attachment_worker_port);
-            false -> ok
+        ok = meck:new(attachment_storage, [passthrough, no_link]),
+        try
+            ok = meck:expect(
+                attachment_storage,
+                frozen_location,
+                fun(_Key, _Row) ->
+                    {ok, #{
+                        driver => garage,
+                        garage_config => #{},
+                        container => <<"fixture-bucket">>,
+                        key => <<"fixture-target">>
+                    }}
+                end
+            ),
+            WPStarted =
+                try
+                    ok = meck:new(attachment_worker_port, [passthrough, no_link]),
+                    true
+                catch
+                    error:{already_started, _} -> false
+                end,
+            try
+                ok = meck:expect(
+                    attachment_worker_port,
+                    verify_location,
+                    fun(_Location, _Sha, _Size) -> ok end
+                ),
+                Inner()
+            after
+                case WPStarted of
+                    true -> meck:unload(attachment_worker_port);
+                    false -> ok
+                end
+            end
+        after
+            meck:unload(attachment_storage)
         end
+    after
+        meck:unload(attachment_storage_garage)
     end.
 
 eb_chain_to_confirmed(Bin) ->

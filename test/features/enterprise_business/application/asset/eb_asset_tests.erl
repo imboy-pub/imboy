@@ -939,6 +939,7 @@ eb_garage_scenario(Kind, overwrite_between_stat_and_confirm, Scope) ->
     ok = elib_oss:put_object(Bucket, SourceKey, PayloadB, <<"text/plain">>),
     {ok, ShaNow0, _} = elib_oss:object_sha256(Bucket, SourceKey),
     ?assertEqual(eb_asset_it_lib:sha256_hex(PayloadB), ShaNow0),
+    %% 复用外层 verify_location 桩，真实扫描仍须拒绝被覆盖的字节。
     %% confirm 首调用触发 finalize（copy+pin），因缺独立 worker proof 停在
     %% proof_pending；真实内容 Worker 扫描 target 发现字节 != 声明 hash A。
     {error, proof_pending} = eb_garage_direct_confirm(Sess),

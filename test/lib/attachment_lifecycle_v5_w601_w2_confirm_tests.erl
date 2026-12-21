@@ -17,9 +17,9 @@
 -export([specs/0]).
 -ifdef(TEST).
 -export([legacy_resume_scenario/3]).
+-export([imm_scenario_barrier/3]).
 -endif.
-%% 序列套件经 ?C:imm_scenario/4 直接复用本场景分发（顺序/并发屏障断言在
-%% sequence_tests 侧），补导出仅开放测试辅助入口，不改场景语义/断言。
+%% 保留通用场景分发的现有测试入口。
 -export([imm_scenario/4]).
 
 -include_lib("eunit/include/eunit.hrl").
@@ -183,40 +183,7 @@ imm_scenario(S, cs_widget, garage, <<"put_A_confirm_old_capability_put_B">>) ->
         assert_old_put_rejected(Key, Url, Headers)
     end);
 imm_scenario(S, Ep, Driver, <<"put_A_confirm_old_capability_put_B">>) ->
-    T = reg(S, Ep, Driver),
-    %% First write and confirmation complete before arming the provider barrier.
-    FirstPut = put_bytes(S, T, ?BODY),
-    ?assert(?F:success(FirstPut)),
-    {ok, Pin} = ?S:content_pin_any(Ep, T),
-    ?assertEqual(?S:sha(?BODY), maps:get(<<"sha256">>, Pin)),
-    First = ?F:confirm(T),
-    ok = ?F:bind_request(maps:get(fixture, T), First, key(T), confirm),
-    ?assert(?F:success(First)),
-    DbBefore = confirmed_snapshot(Ep, T),
-    ?S:with_put_barrier(T, fun(Barrier) ->
-        Job = ?S:start_job(fun() -> put_bytes(S, T, ?OTHER) end),
-        Old = await_rejected_put(Barrier, Job),
-        ?assertEqual(409, maps:get(status, Old)),
-        ?assertEqual(0, ?S:put_calls(?S:driver_mod(Driver))),
-        ?assertEqual(DbBefore, confirmed_snapshot(Ep, T)),
-        {ok, PinAfter} = ?S:content_pin_any(Ep, T),
-        ?assertEqual(Pin, PinAfter),
-        {ok, ObservedBytes} = ?F:read(T),
-        ?assertEqual(?BODY, ObservedBytes),
-        #{
-            object_key => key(T),
-            client_upload_id => maps:get(client_upload_id, T),
-            presign_request_id => maps:get(registration_request_id, T),
-            put_request_id => maps:get(request_id, FirstPut),
-            confirm_request_id => maps:get(request_id, First),
-            old_put_request_id => maps:get(request_id, Old),
-            confirmed_db_state => DbBefore,
-            pin_sha256 => maps:get(<<"sha256">>, Pin),
-            object_sha256_after => ?S:sha(ObservedBytes),
-            old_capability_put_status => maps:get(status, Old),
-            bytes_unchanged => true
-        }
-    end);
+    imm_scenario_barrier(S, Ep, Driver);
 imm_scenario(S, ordinary, garage, <<"overwrite_between_stat_and_confirm">>) ->
     ?UPLOAD:with_ordinary_direct_grant(S, ?BODY, #{}, fun(Key, Attempt, _Hash, Url, Headers) ->
         ?assertEqual(200, ?UPLOAD:garage_put_status(Url, Headers, ?BODY)),
@@ -416,6 +383,45 @@ imm_scenario(S, cs_widget, garage, <<"crash_after_pin_before_put_resume">>) ->
     end);
 imm_scenario(S, Ep, Driver, <<"crash_after_pin_before_put_resume">>) ->
     legacy_resume_scenario(S, Ep, Driver).
+
+%% sequence 套件钉的是 provider 屏障/在途写裁决的通用逻辑（用 ?S/?F/?FW 桩），
+%% 与 ordinary/cs_widget 走真实 ?UPLOAD 直传链的专门子句不同；单独暴露此缝
+%% 供跨模块调用，避免被 surface 专属子句截走。
+imm_scenario_barrier(S, Ep, Driver) ->
+    T = reg(S, Ep, Driver),
+    %% First write and confirmation complete before arming the provider barrier.
+    FirstPut = put_bytes(S, T, ?BODY),
+    ?assert(?F:success(FirstPut)),
+    {ok, Pin} = ?S:content_pin_any(Ep, T),
+    ?assertEqual(?S:sha(?BODY), maps:get(<<"sha256">>, Pin)),
+    First = ?F:confirm(T),
+    ok = ?F:bind_request(maps:get(fixture, T), First, key(T), confirm),
+    ?assert(?F:success(First)),
+    DbBefore = confirmed_snapshot(Ep, T),
+    ?S:with_put_barrier(T, fun(Barrier) ->
+        Job = ?S:start_job(fun() -> put_bytes(S, T, ?OTHER) end),
+        Old = await_rejected_put(Barrier, Job),
+        ?assertEqual(409, maps:get(status, Old)),
+        ?assertEqual(0, ?S:put_calls(?S:driver_mod(Driver))),
+        ?assertEqual(DbBefore, confirmed_snapshot(Ep, T)),
+        {ok, PinAfter} = ?S:content_pin_any(Ep, T),
+        ?assertEqual(Pin, PinAfter),
+        {ok, ObservedBytes} = ?F:read(T),
+        ?assertEqual(?BODY, ObservedBytes),
+        #{
+            object_key => key(T),
+            client_upload_id => maps:get(client_upload_id, T),
+            presign_request_id => maps:get(registration_request_id, T),
+            put_request_id => maps:get(request_id, FirstPut),
+            confirm_request_id => maps:get(request_id, First),
+            old_put_request_id => maps:get(request_id, Old),
+            confirmed_db_state => DbBefore,
+            pin_sha256 => maps:get(<<"sha256">>, Pin),
+            object_sha256_after => ?S:sha(ObservedBytes),
+            old_capability_put_status => maps:get(status, Old),
+            bytes_unchanged => true
+        }
+    end).
 
 legacy_resume_scenario(S, Ep, Driver) ->
     T = reg(S, Ep, Driver),
