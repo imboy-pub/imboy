@@ -27,6 +27,8 @@
     assert_probe_intact/4,
     seed_tenants/1,
     seed_scoped_asset/7,
+    seed_system_asset/7,
+    install_system_governance/4,
     seed_group_asset/7,
     seed_pending_session/4,
     seed_orphan_row/5,
@@ -376,20 +378,45 @@ receipt_fixture(N) ->
 %% fn_v5_register_pending 为 12 参（00000191 定稿）：location 四元组
 %% (driver, namespace, container, locator) 必须逐位对齐。
 seed_scoped_asset(State, Conn, Key, Id, Driver, Scope, ScopeRef) ->
+    Registration = registration_fixture(Scope, ScopeRef),
+    seed_asset(State, Conn, Key, Id, Driver, Scope, ScopeRef, 101, Registration).
+
+seed_system_asset(State, Conn, Key, Id, Driver, Ctx, ScopeRef) ->
+    Org = maps:get(organization_id, Ctx),
+    #{source_kind := integration_system, source_id := Sys} = enterprise_internal_auth:audit_source(
+        Ctx
+    ),
+    Registration = jsone:encode(#{
+        <<"subject">> => #{
+            <<"kind">> => <<"integration_system">>,
+            <<"principal">> => integer_to_binary(Sys),
+            <<"org_id">> => integer_to_binary(Org)
+        },
+        <<"declaration">> => #{
+            <<"scope">> => <<"enterprise">>,
+            <<"mime">> => <<"image/png">>,
+            <<"org_id">> => Org,
+            <<"integration_system_id">> => Sys
+        }
+    }),
+    seed_asset(State, Conn, Key, Id, Driver, <<"enterprise">>, ScopeRef, 0, Registration).
+
+seed_asset(State, Conn, Key, Id, Driver, Scope, ScopeRef, Creator, Registration) ->
     Triple = triple(State, Driver, Key),
     q(
         Conn,
-        "SELECT * FROM fn_v5_register_pending($1,'b',$2,101,"
+        "SELECT * FROM fn_v5_register_pending($1,'b',$2,$8,"
         "gen_random_uuid(),$3::jsonb,now() + interval '2 hours',"
         "now() + interval '3 seconds',$4,$5,$6,$7)",
         [
             Key,
             Scope,
-            registration_fixture(Scope, ScopeRef),
+            Registration,
             maps:get(driver, Triple),
             maps:get(namespace, Triple),
             maps:get(container, Triple),
-            maps:get(locator, Triple)
+            maps:get(locator, Triple),
+            Creator
         ]
     ),
     q(
@@ -403,7 +430,7 @@ seed_scoped_asset(State, Conn, Key, Id, Driver, Scope, ScopeRef) ->
         "storage_driver,storage_namespace,storage_container,"
         "storage_locator_sha256,gc_verified,cipher,group_file_id,file_hash256,"
         "referer_time)"
-        " VALUES ($1,$2,$3,$4,101,$5,$6,$7,$8,true,NULL,NULL,$9,0)",
+        " VALUES ($1,$2,$3,$4,$10,$5,$6,$7,$8,true,NULL,NULL,$9,0)",
         [
             Id,
             Key,
@@ -413,7 +440,8 @@ seed_scoped_asset(State, Conn, Key, Id, Driver, Scope, ScopeRef) ->
             maps:get(namespace, Triple),
             maps:get(container, Triple),
             maps:get(locator, Triple),
-            hex64(crypto:hash(sha256, integer_to_binary(Id)))
+            hex64(crypto:hash(sha256, integer_to_binary(Id))),
+            Creator
         ]
     ),
     q(Conn, "SELECT fn_v5_confirm_pending($1,$2)", [Key, Id]),
@@ -555,6 +583,31 @@ fixture_index(hold_message) -> 3;
 fixture_index(hold_attachment) -> 4;
 fixture_index(future_retention) -> 5;
 fixture_index(permanent_workspace_retention) -> 6.
+
+%% 集成系统的治理行不能挂在历史 application 槽位；工作区规则沿用原夹具。
+install_system_governance(Conn, AttId, Fixture, Sys) when
+    Fixture =:= hold_message; Fixture =:= hold_attachment; Fixture =:= future_retention
+->
+    Reason =
+        case Fixture of
+            hold_message -> <<"w601 message hold">>;
+            hold_attachment -> <<"w601 attachment hold">>;
+            future_retention -> null
+        end,
+    q(
+        Conn,
+        "INSERT INTO enterprise_attachment_retention"
+        " (attachment_id,organization_id,application_id,source_kind,integration_system_id,"
+        " retention_until,hold_state,hold_set_at,hold_reason)"
+        " VALUES ($1,9101,NULL,'integration_system',$2,"
+        " now()+CASE WHEN $3::text IS NULL THEN interval '50 years' ELSE interval '30 days' END,"
+        " CASE WHEN $3 IS NULL THEN 'none' ELSE 'held' END,"
+        " CASE WHEN $3 IS NOT NULL THEN now() END,$3)",
+        [AttId, Sys, Reason]
+    ),
+    retain_for_database_cleanup(Conn, <<"enterprise_attachment_retention">>, AttId);
+install_system_governance(Conn, AttId, Fixture, _Sys) ->
+    install_governance(Conn, AttId, Fixture).
 
 %% workspace_attachment_retention 行受迁移 168 不可变守卫保护（BEFORE
 %% UPDATE OR DELETE 一律 23514），故只做一次性 INSERT；同库跨驱动重跑时

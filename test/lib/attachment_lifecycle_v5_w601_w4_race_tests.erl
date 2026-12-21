@@ -21,6 +21,7 @@
 -define(ORD, <<"ordinary">>).
 -define(ENT, <<"enterprise">>).
 -define(ENT_ORG, 9101).
+-define(ENT_SYSTEM, 9105).
 -define(ENT_WS, 9102).
 -define(REF_SCENARIOS, [
     <<"bind_commits_first">>,
@@ -86,6 +87,19 @@ setup() ->
     St = ?X:setup(<<"V5_INTTEST_W601W4RACE">>),
     #{conn := Conn} = St,
     try
+        ?X:q(
+            Conn,
+            "INSERT INTO enterprise_integration_system(id,name,display_name,status)"
+            " VALUES ($1,'w601-race','W601 race','active') ON CONFLICT (id) DO NOTHING",
+            [?ENT_SYSTEM]
+        ),
+        ?X:q(
+            Conn,
+            "INSERT INTO enterprise_integration_org_binding"
+            " (system_id,external_organization_id,organization_id,enabled)"
+            " VALUES ($1,'w601-race-org',$2,true) ON CONFLICT DO NOTHING",
+            [?ENT_SYSTEM, ?ENT_ORG]
+        ),
         seed_eb_fixtures(Conn),
         St
     catch
@@ -431,14 +445,12 @@ hold_enterprise(St, Scn, Drv) ->
     N = leaf_base() + ?X:leaf_id(holdraceeb),
     Key = <<"v5e2e/w601r/eb-hold-", (integer_to_binary(N))/binary>>,
     Id = 946000000 + N,
-    #{id := Id} =
-        ?X:seed_scoped_asset(
-            St, Conn, Key, Id, Drv, <<"enterprise">>, <<"org:9101/app:9103">>
-        ),
+    Ctx = #{organization_id => ?ENT_ORG, source_id => ?ENT_SYSTEM},
+    ScopeRef = enterprise_asset_repo:scope_ref(integration_system, ?ENT_ORG, ?ENT_SYSTEM),
+    #{id := Id} = ?X:seed_system_asset(St, Conn, Key, Id, Drv, Ctx, ScopeRef),
     ?assertEqual({ok, true}, attachment_repo:refresh_gc_verified_tx(Conn, Key)),
     Bytes = probe_bytes(Key),
     ok = ?X:put_probe(St, Drv, Key, Bytes),
-    Ctx = #{organization_id => 9101, application_id => 9103},
     Measured = hold_ent_step(Conn, Scn, Key, Id, Ctx),
     ok = ?X:assert_probe_intact(St, Drv, Key, Bytes),
     Measured#{object_key => Key, attachment_id => Id, domain_face => ?ENT}.
