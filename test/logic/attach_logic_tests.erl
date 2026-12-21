@@ -23,6 +23,18 @@ set_garage_env() ->
         secret_key => <<"testsecret">>
     }).
 
+with_garage_env(Fun) ->
+    Prior = application:get_env(imboy, garage),
+    try
+        set_garage_env(),
+        Fun()
+    after
+        case Prior of
+            {ok, Value} -> application:set_env(imboy, garage, Value);
+            undefined -> application:unset_env(imboy, garage)
+        end
+    end.
+
 %% Preserve the repository contract without another lookup, retry or exception map.
 %% 逻辑边界不增加查找、重试或异常转换，精确传递原始 receipt 和冻结身份。
 recheck_content_pin_delegates_unchanged_test() ->
@@ -101,13 +113,16 @@ presign_private_ok_returns_bound_key_test_() ->
     ).
 
 presign_private_ok_body() ->
-    set_garage_env(),
-    {ok, Data} = attach_logic:presign(789, <<"a.png">>, <<"image/png">>, <<"private">>, undefined),
-    ?assertMatch(<<"u789/file/", _/binary>>, maps:get(<<"object_key">>, Data)),
-    ?assert(is_binary(maps:get(<<"put_url">>, Data))),
-    ?assert(is_integer(maps:get(<<"expires_at">>, Data))),
-    %% 非 public 不返回 public_url
-    ?assertEqual(error, maps:find(<<"public_url">>, Data)).
+    with_garage_env(fun() ->
+        {ok, Data} = attach_logic:presign(
+            789, <<"a.png">>, <<"image/png">>, <<"private">>, undefined
+        ),
+        ?assertMatch(<<"u789/file/", _/binary>>, maps:get(<<"object_key">>, Data)),
+        ?assert(is_binary(maps:get(<<"put_url">>, Data))),
+        ?assert(is_integer(maps:get(<<"expires_at">>, Data))),
+        %% 非 public 不返回 public_url
+        ?assertEqual(error, maps:find(<<"public_url">>, Data))
+    end).
 
 presign_arbitrary_file_as_binary_test_() ->
     ?WITH_MECKS(
@@ -122,17 +137,18 @@ presign_arbitrary_file_as_binary_test_() ->
     ).
 
 presign_arbitrary_body() ->
-    set_garage_env(),
-    lists:foreach(
-        fun(Name) ->
-            {ok, Data} = attach_logic:presign(
-                789, Name, <<"application/octet-stream">>, <<"private">>, undefined
-            ),
-            ?assertMatch(<<"u789/file/", _/binary>>, maps:get(<<"object_key">>, Data)),
-            ?assert(is_binary(maps:get(<<"put_url">>, Data)))
-        end,
-        [<<"settings.toml">>, <<"archive.unknown">>, <<"tool.exe">>]
-    ).
+    with_garage_env(fun() ->
+        lists:foreach(
+            fun(Name) ->
+                {ok, Data} = attach_logic:presign(
+                    789, Name, <<"application/octet-stream">>, <<"private">>, undefined
+                ),
+                ?assertMatch(<<"u789/file/", _/binary>>, maps:get(<<"object_key">>, Data)),
+                ?assert(is_binary(maps:get(<<"put_url">>, Data)))
+            end,
+            [<<"settings.toml">>, <<"archive.unknown">>, <<"tool.exe">>]
+        )
+    end).
 
 presign_public_returns_public_url_test_() ->
     ?WITH_MECKS(
@@ -147,14 +163,15 @@ presign_public_returns_public_url_test_() ->
     ).
 
 presign_public_body() ->
-    set_garage_env(),
-    {ok, Data} = attach_logic:presign(
-        52278, <<"head.jpg">>, <<"image/jpeg">>, <<"public">>, undefined
-    ),
-    ?assertMatch(<<"u52278/avatar/", _/binary>>, maps:get(<<"object_key">>, Data)),
-    ?assertMatch(
-        <<"https://s3.imboy.pub/u52278/avatar/", _/binary>>, maps:get(<<"public_url">>, Data)
-    ).
+    with_garage_env(fun() ->
+        {ok, Data} = attach_logic:presign(
+            52278, <<"head.jpg">>, <<"image/jpeg">>, <<"public">>, undefined
+        ),
+        ?assertMatch(<<"u52278/avatar/", _/binary>>, maps:get(<<"object_key">>, Data)),
+        ?assertMatch(
+            <<"https://s3.imboy.pub/u52278/avatar/", _/binary>>, maps:get(<<"public_url">>, Data)
+        )
+    end).
 
 presign_c2c_member_ok_test_() ->
     ?WITH_MECKS(
@@ -169,16 +186,20 @@ presign_c2c_member_ok_test_() ->
     ).
 
 presign_c2c_body() ->
-    set_garage_env(),
-    {ok, Data} = attach_logic:presign(1, <<"a.png">>, <<"image/png">>, <<"c2c">>, <<"c2c:1:2">>),
-    ?assertMatch(<<"u1/c2c/", _/binary>>, maps:get(<<"object_key">>, Data)).
+    with_garage_env(fun() ->
+        {ok, Data} = attach_logic:presign(
+            1, <<"a.png">>, <<"image/png">>, <<"c2c">>, <<"c2c:1:2">>
+        ),
+        ?assertMatch(<<"u1/c2c/", _/binary>>, maps:get(<<"object_key">>, Data))
+    end).
 
 presign_c2c_non_member_forbidden_test() ->
-    set_garage_env(),
-    ?assertEqual(
-        {error, forbidden},
-        attach_logic:presign(3, <<"a.png">>, <<"image/png">>, <<"c2c">>, <<"c2c:1:2">>)
-    ).
+    with_garage_env(fun() ->
+        ?assertEqual(
+            {error, forbidden},
+            attach_logic:presign(3, <<"a.png">>, <<"image/png">>, <<"c2c">>, <<"c2c:1:2">>)
+        )
+    end).
 
 presign_group_member_ok_test_() ->
     ?WITH_MECKS(
@@ -191,11 +212,12 @@ presign_group_member_ok_test_() ->
             ]}
         ],
         fun() ->
-            set_garage_env(),
-            {ok, Data} = attach_logic:presign(
-                1, <<"a.png">>, <<"image/png">>, <<"group">>, <<"66">>
-            ),
-            ?assertMatch(<<"u1/g66/", _/binary>>, maps:get(<<"object_key">>, Data))
+            with_garage_env(fun() ->
+                {ok, Data} = attach_logic:presign(
+                    1, <<"a.png">>, <<"image/png">>, <<"group">>, <<"66">>
+                ),
+                ?assertMatch(<<"u1/g66/", _/binary>>, maps:get(<<"object_key">>, Data))
+            end)
         end
     ).
 
@@ -204,11 +226,12 @@ presign_group_non_member_forbidden_test_() ->
         group_member_ds,
         [{'is_member', 2, fun(_, _) -> false end}],
         fun() ->
-            set_garage_env(),
-            ?assertEqual(
-                {error, forbidden},
-                attach_logic:presign(1, <<"a.png">>, <<"image/png">>, <<"group">>, <<"66">>)
-            )
+            with_garage_env(fun() ->
+                ?assertEqual(
+                    {error, forbidden},
+                    attach_logic:presign(1, <<"a.png">>, <<"image/png">>, <<"group">>, <<"66">>)
+                )
+            end)
         end
     ).
 
@@ -229,11 +252,12 @@ presign_channel_subscriber_ok_test_() ->
             ]}
         ],
         fun() ->
-            set_garage_env(),
-            {ok, Data} = attach_logic:presign(
-                1, <<"a.png">>, <<"image/png">>, <<"channel">>, <<"9">>
-            ),
-            ?assertMatch(<<"u1/channel/", _/binary>>, maps:get(<<"object_key">>, Data))
+            with_garage_env(fun() ->
+                {ok, Data} = attach_logic:presign(
+                    1, <<"a.png">>, <<"image/png">>, <<"channel">>, <<"9">>
+                ),
+                ?assertMatch(<<"u1/channel/", _/binary>>, maps:get(<<"object_key">>, Data))
+            end)
         end
     ).
 
@@ -248,11 +272,12 @@ presign_channel_non_subscriber_forbidden_test_() ->
             {channel_subscription_ds, [{'is_subscribed', 2, fun(_, _) -> false end}]}
         ],
         fun() ->
-            set_garage_env(),
-            ?assertEqual(
-                {error, forbidden},
-                attach_logic:presign(1, <<"a.png">>, <<"image/png">>, <<"channel">>, <<"9">>)
-            )
+            with_garage_env(fun() ->
+                ?assertEqual(
+                    {error, forbidden},
+                    attach_logic:presign(1, <<"a.png">>, <<"image/png">>, <<"channel">>, <<"9">>)
+                )
+            end)
         end
     ).
 
@@ -280,12 +305,13 @@ presign_paid_channel_subscription_without_purchase_forbidden_test_() ->
             ]}
         ],
         fun() ->
-            set_garage_env(),
-            ?assertEqual(
-                {error, forbidden},
-                attach_logic:presign(1, <<"a.png">>, <<"image/png">>, <<"channel">>, <<"9">>)
-            ),
-            ?assertEqual(0, meck:num_calls(channel_subscription_ds, is_subscribed, 2))
+            with_garage_env(fun() ->
+                ?assertEqual(
+                    {error, forbidden},
+                    attach_logic:presign(1, <<"a.png">>, <<"image/png">>, <<"channel">>, <<"9">>)
+                ),
+                ?assertEqual(0, meck:num_calls(channel_subscription_ds, is_subscribed, 2))
+            end)
         end
     ).
 
@@ -314,20 +340,13 @@ presign_moment_ok_test_() ->
             ]}
         ],
         fun() ->
-            Prior = application:get_env(imboy, garage),
-            try
-                set_garage_env(),
+            with_garage_env(fun() ->
                 {ok, Data} = attach_logic:presign(
                     1, <<"a.png">>, <<"image/png">>, <<"moment">>, undefined
                 ),
                 ?assertMatch(<<"u1/moment/", _/binary>>, maps:get(<<"object_key">>, Data)),
                 ?assertEqual(1, meck:num_calls(attach_pending_repo, register_v5, 6))
-            after
-                case Prior of
-                    {ok, Value} -> application:set_env(imboy, garage, Value);
-                    undefined -> application:unset_env(imboy, garage)
-                end
-            end
+            end)
         end
     ).
 
@@ -689,21 +708,26 @@ confirm_public_returns_public_url_test_() ->
             ]}
         ],
         fun() ->
-            set_garage_env(),
-            Key = <<"u52278/avatar/20260620/abc.jpg">>,
-            Meta = #{<<"md5">> => <<"x">>, <<"mime_type">> => <<"image/jpeg">>, <<"size">> => 1},
-            {ok, Data} = attach_logic:confirm(52278, Key, <<"public">>, undefined, Meta),
-            ?assertEqual(Key, maps:get(<<"object_key">>, Data)),
-            ?assertEqual(<<"https://s3.imboy.pub/", Key/binary>>, maps:get(<<"public_url">>, Data)),
-            AttachMap =
-                meck:capture(
-                    first,
-                    attachment_repo,
-                    confirm_if_absent_tx,
-                    ['_', '_', '_', '_'],
-                    4
+            with_garage_env(fun() ->
+                Key = <<"u52278/avatar/20260620/abc.jpg">>,
+                Meta = #{
+                    <<"md5">> => <<"x">>, <<"mime_type">> => <<"image/jpeg">>, <<"size">> => 1
+                },
+                {ok, Data} = attach_logic:confirm(52278, Key, <<"public">>, undefined, Meta),
+                ?assertEqual(Key, maps:get(<<"object_key">>, Data)),
+                ?assertEqual(
+                    <<"https://s3.imboy.pub/", Key/binary>>, maps:get(<<"public_url">>, Data)
                 ),
-            ?assertEqual(<<"public">>, maps:get(<<"scope">>, AttachMap))
+                AttachMap =
+                    meck:capture(
+                        first,
+                        attachment_repo,
+                        confirm_if_absent_tx,
+                        ['_', '_', '_', '_'],
+                        4
+                    ),
+                ?assertEqual(<<"public">>, maps:get(<<"scope">>, AttachMap))
+            end)
         end
     ).
 
@@ -1275,28 +1299,29 @@ presign_v5_session_issues_gateway_capability_test_() ->
     ).
 
 presign_v5_gateway_body() ->
-    set_garage_env(),
-    Cid = <<"0f0e0d0c-1111-2222-3333-444455556666">>,
-    {ok, Data} = attach_logic:presign(
-        789, <<"a.png">>, <<"image/png">>, <<"private">>, undefined, Cid
-    ),
-    ?assertEqual(<<"https://fixture-s3/signed-put">>, maps:get(<<"put_url">>, Data)),
-    ?assertEqual(<<"s3_put">>, maps:get(<<"transport">>, Data)),
-    ?assertEqual(Cid, maps:get(<<"client_upload_id">>, Data)),
-    ?assertEqual(<<"u789/file/original.png">>, maps:get(<<"object_key">>, Data)),
-    ?assertEqual(false, maps:is_key(<<"gateway">>, Data)),
-    Declare = fun(Sha, Size) ->
-        attach_logic:presign(
-            789, <<"a.png">>, <<"image/png">>, <<"private">>, undefined, Cid, Sha, Size
-        )
-    end,
-    Digest = binary:copy(<<"a">>, 64),
-    ?assertMatch({ok, _}, Declare(Digest, <<"30">>)),
-    ?assertEqual({error, receipt_conflict}, Declare(Digest, <<"31">>)),
-    ?assertEqual({error, invalid_receipt}, Declare(Digest, undefined)),
-    ?assertEqual({error, invalid_receipt}, Declare(<<"broken">>, <<"30">>)),
-    ?assertEqual({error, invalid_receipt}, Declare(Digest, <<"9999999999">>)),
-    ?assertEqual(2, meck:num_calls(attachment_storage, presign_put_snapshot, '_')),
-    %% expires_at 是登记冻结值，不是底层重新计时
-    ?assertEqual(1893456000, maps:get(<<"expires_at">>, Data)),
-    ?assertEqual(false, maps:is_key(<<"upload_capability">>, Data)).
+    with_garage_env(fun() ->
+        Cid = <<"0f0e0d0c-1111-2222-3333-444455556666">>,
+        {ok, Data} = attach_logic:presign(
+            789, <<"a.png">>, <<"image/png">>, <<"private">>, undefined, Cid
+        ),
+        ?assertEqual(<<"https://fixture-s3/signed-put">>, maps:get(<<"put_url">>, Data)),
+        ?assertEqual(<<"s3_put">>, maps:get(<<"transport">>, Data)),
+        ?assertEqual(Cid, maps:get(<<"client_upload_id">>, Data)),
+        ?assertEqual(<<"u789/file/original.png">>, maps:get(<<"object_key">>, Data)),
+        ?assertEqual(false, maps:is_key(<<"gateway">>, Data)),
+        Declare = fun(Sha, Size) ->
+            attach_logic:presign(
+                789, <<"a.png">>, <<"image/png">>, <<"private">>, undefined, Cid, Sha, Size
+            )
+        end,
+        Digest = binary:copy(<<"a">>, 64),
+        ?assertMatch({ok, _}, Declare(Digest, <<"30">>)),
+        ?assertEqual({error, receipt_conflict}, Declare(Digest, <<"31">>)),
+        ?assertEqual({error, invalid_receipt}, Declare(Digest, undefined)),
+        ?assertEqual({error, invalid_receipt}, Declare(<<"broken">>, <<"30">>)),
+        ?assertEqual({error, invalid_receipt}, Declare(Digest, <<"9999999999">>)),
+        ?assertEqual(2, meck:num_calls(attachment_storage, presign_put_snapshot, '_')),
+        %% expires_at 是登记冻结值，不是底层重新计时
+        ?assertEqual(1893456000, maps:get(<<"expires_at">>, Data)),
+        ?assertEqual(false, maps:is_key(<<"upload_capability">>, Data))
+    end).
