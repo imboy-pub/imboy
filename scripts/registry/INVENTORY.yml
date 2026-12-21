@@ -3431,3 +3431,93 @@
   disposition: keep
   purpose: "S2C PG30 protocol oracle regression fixtures"
   evidence: "docs/guides/operations/s2c-pg30.md; test/acceptance/delivery/s2c/README.md"
+
+- path: scripts/api_acceptance/aa_auth.py
+  category: acceptance
+  disposition: keep
+  purpose: "API acceptance executor authentication domain implementations (human JWT, internal HMAC, admin cookie)"
+  evidence: "scripts/api_acceptance/aa_executor.py; scripts/api_acceptance/aa_round.sh"
+
+- path: scripts/api_acceptance/aa_bootstrap.py
+  category: acceptance
+  disposition: keep
+  purpose: "Synthetic API acceptance bootstrap users, integration seed and credential file writer"
+  evidence: "scripts/api_acceptance/aa_round.sh; scripts/api_acceptance/aa_executor.py"
+
+- path: scripts/api_acceptance/aa_discover.py
+  category: acceptance
+  disposition: keep
+  purpose: "Runtime route discovery and method probing for API acceptance denominator"
+  evidence: "scripts/api_acceptance/aa_round.sh; scripts/api_acceptance/aa_method_truth.py"
+
+- path: scripts/api_acceptance/aa_executor.py
+  category: acceptance
+  disposition: keep
+  purpose: "Data-driven full HTTP API acceptance executor with checkpointing and recursive redaction"
+  evidence: "scripts/api_acceptance/aa_round.sh; scripts/api_acceptance/test_aa_executor.py"
+
+- path: scripts/api_acceptance/aa_gen_catalog.py
+  category: acceptance
+  disposition: keep
+  purpose: "Mechanical API acceptance case catalog generator from routes, method truth and OpenAPI schemas"
+  evidence: "scripts/api_acceptance/aa_round.sh; scripts/api_acceptance/aa_executor.py"
+
+- path: scripts/api_acceptance/aa_method_truth.py
+  category: acceptance
+  disposition: keep
+  purpose: "API acceptance method truth assembly and denominator freeze"
+  evidence: "scripts/api_acceptance/aa_round.sh; scripts/api_acceptance/aa_discover.py"
+
+- path: scripts/api_acceptance/aa_report.py
+  category: acceptance
+  disposition: keep
+  purpose: "API acceptance round report generator (summary, HTML, COVERAGE.tsv, xlsx)"
+  evidence: "scripts/api_acceptance/aa_round.sh; scripts/api_acceptance/test_aa_report.py"
+
+- path: scripts/api_acceptance/aa_round.sh
+  category: acceptance
+  disposition: keep
+  purpose: "Run one isolated API acceptance round with owned fixtures and synthetic credentials"
+  evidence: "scripts/api_acceptance/aa_executor.py; scripts/api_acceptance/aa_report.py"
+
+- path: scripts/api_acceptance/aa_sanitize.py
+  category: acceptance
+  disposition: keep
+  purpose: "Recursive API acceptance redaction for URLs, headers, bodies and failure text"
+  evidence: "scripts/api_acceptance/test_aa_sanitize.py; scripts/api_acceptance/aa_executor.py"
+
+- path: scripts/api_acceptance/aa_xlsx.py
+  category: acceptance
+  disposition: keep
+  purpose: "Minimal standard-library xlsx writer for API acceptance reports"
+  evidence: "scripts/api_acceptance/aa_report.py"
+
+- path: scripts/api_acceptance/test_aa_executor.py
+  category: acceptance
+  disposition: keep
+  purpose: "API acceptance executor unit tests"
+  evidence: "python3 -m unittest discover -s scripts/api_acceptance -p 'test_aa_*.py'"
+
+- path: scripts/api_acceptance/test_aa_report.py
+  category: acceptance
+  disposition: keep
+  purpose: "API acceptance report unit tests"
+  evidence: "python3 -m unittest discover -s scripts/api_acceptance -p 'test_aa_*.py'"
+
+- path: scripts/api_acceptance/test_aa_sanitize.py
+  category: acceptance
+  disposition: keep
+  purpose: "API acceptance redaction unit tests"
+  evidence: "python3 -m unittest discover -s scripts/api_acceptance -p 'test_aa_*.py'"
+
+- path: scripts/api_acceptance/test_aa_web.py
+  category: acceptance
+  disposition: keep
+  purpose: "API acceptance web authentication fixture unit tests"
+  evidence: "python3 -m unittest discover -s scripts/api_acceptance -p 'test_aa_*.py'"
+
+- path: scripts/ci/native-eunit-widget-proof.sh
+  category: core
+  disposition: keep
+  purpose: "Relay widget attachment proof asset IDs to isolated proof worker under separate login"
+  evidence: "scripts/ci/native-eunit-run.sh; .qa/yield-registry"
