@@ -2,6 +2,11 @@
 
 -include_lib("eunit/include/eunit.hrl").
 
+single_node_template_test() ->
+    {ok, [Config]} = file:consult("config/sys.config.example"),
+    Imboy = proplists:get_value(imboy, Config),
+    ?assertEqual([[]], proplists:get_all_values(cluster_nodes, Imboy)).
+
 delivery_profile_env_override_test() ->
     SavedApp = [{product_profile, application:get_env(imboy, product_profile)}],
     SavedEnv = [{"IMBOY_PRODUCT_PROFILE", os:getenv("IMBOY_PRODUCT_PROFILE")}],
