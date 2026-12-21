@@ -269,7 +269,7 @@ avatar_preview_envelope() ->
 %% ===== 常量冻结（防回归）=====
 
 ttl_matrix_frozen() ->
-    GetExpires = read_define("src/logic/attach_logic.erl", "define(GET_EXPIRES"),
+    GetExpires = read_define("src/logic/attach_download_logic.erl", "define(GET_EXPIRES"),
     ?assertEqual(120, GetExpires),
     TicketTtl = read_define("src/lib/attachment_download_ticket.erl", "define(TTL"),
     ?assertEqual(120, TicketTtl),

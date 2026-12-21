@@ -85,6 +85,7 @@ run() ->
 -define(ENTRYPOINT_MODULES, [
     %% reject_size / reject_mime
     attach_logic,
+    attach_download_logic,
     %% orphan_cleanup / pending_cleanup
     attach_cleanup_logic,
     attachment_ds,
@@ -215,6 +216,8 @@ w401_module_path(M) when is_atom(M) ->
 
 w401_feature_path("attach_logic") ->
     "logic/attach_logic.erl";
+w401_feature_path("attach_download_logic") ->
+    "logic/attach_download_logic.erl";
 w401_feature_path("attach_cleanup_logic") ->
     "logic/attach_cleanup_logic.erl";
 w401_feature_path("attachment_ds") ->

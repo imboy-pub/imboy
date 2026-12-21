@@ -40,6 +40,7 @@ w601_w4_hold_test_() ->
     end.
 
 hold_units() ->
+    ok = check_entry_modules(),
     {setup, fun setup/0, fun cleanup/1, fun(St) ->
         [?X:leaf(S, fun() -> hold_scenario(St, S) end) || S <- hold_specs()] ++
             [?X:leaf(S, fun() -> delete_scenario(St, S) end) || S <- delete_specs()]
@@ -385,6 +386,7 @@ assert_eb_no_delete(Conn, EbId) ->
 
 -define(ENTRY_MODULES, [
     attach_logic,
+    attach_download_logic,
     attach_cleanup_logic,
     attachment_ds,
     user_deletion_logic,
@@ -395,6 +397,10 @@ assert_eb_no_delete(Conn, EbId) ->
     eb_asset_store,
     eb_pg_purge
 ]).
+
+%% Also check extracted implementations without changing per-entry evidence names.
+check_entry_modules() ->
+    lists:foreach(fun(Mod) -> ?assertEqual(ok, scan_module(Mod)) end, ?ENTRY_MODULES).
 
 entrypoint_modules(<<"reject-size">>) -> [attach_logic];
 entrypoint_modules(<<"reject-mime">>) -> [attach_logic];
@@ -472,6 +478,8 @@ module_src(Mod) ->
 
 feature_src("attach_logic") ->
     filename:join("src/logic", "attach_logic.erl");
+feature_src("attach_download_logic") ->
+    filename:join("src/logic", "attach_download_logic.erl");
 feature_src("attach_cleanup_logic") ->
     filename:join("src/logic", "attach_cleanup_logic.erl");
 feature_src("attachment_ds") ->

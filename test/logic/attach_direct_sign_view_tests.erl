@@ -184,7 +184,7 @@ window_values_frozen() ->
     %% 有限授权窗口数值固定（协议 §7；旧 URL 到期排空，无召回语义）
     GetExpires = list_to_integer(
         os:cmd(
-            "grep -m1 'define(GET_EXPIRES' src/logic/attach_logic.erl | "
+            "grep -m1 'define(GET_EXPIRES' src/logic/attach_download_logic.erl | "
             "sed -E 's/.*,[[:space:]]*([0-9]+)\\).*/\\1/' | tr -d '\\n'"
         )
     ),
