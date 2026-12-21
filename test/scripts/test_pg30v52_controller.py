@@ -17,11 +17,17 @@ live node/PG:
   * actual_input_differs_from_planned_matrix
 """
 import copy
+import hashlib
 import importlib.util
+import io
 import json
 import sys
+import tarfile
+import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
@@ -487,6 +493,77 @@ class TargetIdentityTest(unittest.TestCase):
         self.info["HostConfig"]["RestartPolicy"]["Name"] = "unless-stopped"
         with self.assertRaises(ValueError):
             ctrl.pg_container_identity(self.info, self.cid, "127.0.0.1", 25871, self.owner)
+
+
+class RuntimeArtifactBindingTest(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.root = Path(work.name)
+        self.cookie_file = self.root / "probe-cookie"
+        self.cookie_file.write_text("synthetic-unit-fixture\n", encoding="utf-8")
+        self.archive = self.root / "candidate.tar.gz"
+        self.payloads = {m: f"synthetic unit fixture {m}".encode() for m in ctrl.CANDIDATE_BEAMS}
+        self.beams = {m: hashlib.sha256(data).hexdigest() for m, data in self.payloads.items()}
+        self.runtime_lines = [f"BEAM_SHA256\t{m}\t{sha}" for m, sha in self.beams.items()]
+
+    def candidate(self, omit=None, duplicate=None):
+        with tarfile.open(self.archive, "w:gz") as archive:
+            for module, data in self.payloads.items():
+                if module == omit:
+                    continue
+                member = tarfile.TarInfo(f"lib/synthetic-1/ebin/{module}.beam")
+                member.size = len(data)
+                archive.addfile(member, io.BytesIO(data))
+                if module == duplicate:
+                    member = tarfile.TarInfo(f"lib/synthetic-2/ebin/{module}.beam")
+                    member.size = len(data)
+                    archive.addfile(member, io.BytesIO(data))
+        return SimpleNamespace(
+            candidate_tar=self.archive,
+            candidate_sha256=hashlib.sha256(self.archive.read_bytes()).hexdigest(),
+            cookie_file=self.cookie_file,
+            node="pg30-artifact-unit@127.0.0.1",
+            epmd_port=24935,
+        )
+
+    def test_matches_reviewed_archive_to_all_runtime_beam_hashes(self):
+        config = self.candidate()
+        with patch.object(ctrl, "run_probe", return_value=self.runtime_lines) as probe:
+            self.assertEqual(ctrl.bind_runtime_candidate(config), {
+                "tar_sha256": config.candidate_sha256, "beam_sha256": self.beams,
+            })
+        probe.assert_called_once_with(
+            [config.node, "synthetic-unit-fixture", "beam_hash", *ctrl.CANDIDATE_BEAMS],
+            config.epmd_port,
+        )
+
+    def test_archive_hash_mismatch_refuses_before_probe_credentials(self):
+        config = self.candidate()
+        config.candidate_sha256 = hashlib.sha256(b"different reviewed fixture").hexdigest()
+        self.cookie_file.unlink()
+        with patch.object(ctrl, "run_probe") as probe:
+            with self.assertRaisesRegex(RuntimeError, "frozen release archive SHA-256 differs"):
+                ctrl.bind_runtime_candidate(config)
+            probe.assert_not_called()
+
+    def test_missing_or_duplicate_archive_module_refuses_before_probe(self):
+        module = ctrl.CANDIDATE_BEAMS[0]
+        self.cookie_file.unlink()
+        for options in ({"omit": module}, {"duplicate": module}):
+            with self.subTest(options=options), patch.object(ctrl, "run_probe") as probe:
+                with self.assertRaisesRegex(RuntimeError, f"exactly one {module}[.]beam"):
+                    ctrl.bind_runtime_candidate(self.candidate(**options))
+                probe.assert_not_called()
+
+    def test_one_different_runtime_beam_hash_refuses_exact_archive(self):
+        config = self.candidate()
+        different = hashlib.sha256(b"different runtime fixture").hexdigest()
+        lines = [f"BEAM_SHA256\t{ctrl.CANDIDATE_BEAMS[0]}\t{different}", *self.runtime_lines[1:]]
+        with patch.object(ctrl, "run_probe", return_value=lines) as probe:
+            with self.assertRaisesRegex(RuntimeError, "runtime BEAM object codes do not match"):
+                ctrl.bind_runtime_candidate(config)
+            probe.assert_called_once()
 
 
 class BaselineStopPreflightTest(unittest.TestCase):
