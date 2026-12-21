@@ -127,7 +127,7 @@ jobs:
             *) echo "BLOCKED: unrecognized AtomGit event" >&2; exit 2 ;;
           esac
           test -s "${ATOMGIT_EVENT_PATH:-}" || { echo "BLOCKED: AtomGit PR event payload missing" >&2; exit 2; }
-          refs_file=$(mktemp)
+          refs_file=$(mktemp "${TMPDIR:-/tmp}/imboy-ratchet-refs.XXXXXXXX")
           trap 'rm -f "$refs_file"' EXIT
           python3 - "$ATOMGIT_EVENT_PATH" > "$refs_file" <<'PY'
           import json, re, sys
