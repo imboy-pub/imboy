@@ -12,7 +12,8 @@
 ^test/repo/attachment_avatar_alias_url_tests\.erl:[0-9]+:            \{ok, Old\} -> application:set_env\(imboy, avatar_edge_base_url, Old\);$
 ^test/repo/attachment_avatar_alias_url_tests\.erl:[0-9]+:            undefined -> application:unset_env\(imboy, avatar_edge_base_url\)$
 ^test/repo/attachment_avatar_dual_form_tests\.erl:[0-9]+:%% 存量 user\.avatar = edge 别名形态（<avatar_edge_base_url>/_avatar/<alias>）；$
-^test/repo/attachment_avatar_dual_form_tests\.erl:[0-9]+:            application:set_env\(imboy, avatar_edge_base_url, <<"https://edge\.test">>\),$
+^test/repo/attachment_avatar_dual_form_tests\.erl:[0-9]+:     \|\| Key <- \[jwt_key, avatar_edge_base_url\]$
+^test/repo/attachment_avatar_dual_form_tests\.erl:[0-9]+:        ok = application:set_env\(imboy, avatar_edge_base_url, <<"https://edge\.test">>\),$
 ^test/repo/attachment_avatar_dual_form_tests\.erl:[0-9]+:            application:unset_env\(imboy, avatar_edge_base_url\),$
 ^test/repo/attachment_avatar_dual_form_tests\.erl:[0-9]+:    application:unset_env\(imboy, avatar_edge_base_url\),$
 ^src/lib/imboy_env\.erl:[0-9]+:    ok = override_binary_key\("IMBOY_AVATAR_EDGE_BASE_URL", avatar_edge_base_url\),
