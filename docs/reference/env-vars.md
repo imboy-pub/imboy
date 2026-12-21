@@ -115,7 +115,7 @@ V10 has five runtime overrides and no persistent cursor/fence directory. Unique 
 | `DATA_DIR` | `./data` | 数据持久化根目录 |
 | `POSTGRES_USER` / `POSTGRES_DB` | `imboy_user` / `imboy_pro` | PG 账号与库名 |
 | `PG_PORT` / `PG_BIND_ADDR` | `5432` / `127.0.0.1` | PG 宿主机暴露（默认仅本机） |
-| `PG_MEM_LIMIT` / `PG_IMAGE` | `4096M` / GHCR 随版本 | PG 容器资源与镜像覆盖 |
+| `PG_MEM_LIMIT` / `PG_IMAGE` | `4096M` / `imboy/pg18:3.7.0-2` | PG 容器资源与镜像覆盖；PG18 不随 `IMBOY_VERSION` 变化 |
 | `BACKEND_PORT` / `BACKEND_BIND_ADDR` | `9800` / `127.0.0.1` | 后端端口与绑定 |
 | `BACKEND_MEM_LIMIT` / `BACKEND_IMAGE` | `8192M` / GHCR 随版本 | 后端容器资源与镜像覆盖 |
 | `ADMIN_IMAGE` / `IMBOY_WIDGET_IMAGE` | GHCR 随版本 | admin / widget 镜像覆盖 |
