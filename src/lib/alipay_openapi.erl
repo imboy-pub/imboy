@@ -198,7 +198,7 @@ post(Url, Body, RespKey, OkFun, Cfg) ->
         httpc:request(
             post,
             {Url, [], "application/x-www-form-urlencoded", Body},
-            [{timeout, ?HTTP_TIMEOUT}, {connect_timeout, ?HTTP_TIMEOUT}],
+            [{timeout, ?HTTP_TIMEOUT}, {connect_timeout, ?HTTP_TIMEOUT}, {autoredirect, false}],
             [{body_format, binary}]
         )
     of
@@ -206,15 +206,13 @@ post(Url, Body, RespKey, OkFun, Cfg) ->
             parse(RespBody, RespKey, OkFun, Cfg);
         {ok, {{_, Status, _}, _, _}} ->
             {error, <<"支付宝接口 HTTP "/utf8, (integer_to_binary(Status))/binary>>};
-        {error, Reason} ->
-            ?LOG_ERROR("alipay_openapi post error ~p", [Reason]),
+        {error, _Reason} ->
+            ?LOG_ERROR("alipay_openapi post error", []),
             {error, <<"支付宝接口请求失败"/utf8>>}
     end.
 
 -spec parse(binary(), binary(), fun((map()) -> map()), cfg()) -> {ok, map()} | {error, binary()}.
 parse(Body, RespKey, OkFun, Cfg) ->
-    %% TODO(debug): 定位「未获取到用户标识」网关原始响应，排查后移除
-    ?LOG_INFO("alipay_openapi resp body=~tp", [Body]),
     try jsone:decode(Body) of
         #{RespKey := Resp} when is_map(Resp) ->
             check_code(Resp, OkFun);
@@ -230,14 +228,14 @@ parse(Body, RespKey, OkFun, Cfg) ->
         %% 本身就是错误标识，不走成功判定；透出 sub_msg 便于定位，
         %% 勿掩盖成「解析失败」（真机排障曾因此多绕一轮）
         #{<<"error_response">> := ErrResp} when is_map(ErrResp) ->
-            ?LOG_ERROR("alipay_openapi error_response ~p", [ErrResp]),
+            ?LOG_ERROR("alipay_openapi error_response", []),
             {error, biz_err_msg(ErrResp)};
         _ ->
-            ?LOG_ERROR("alipay_openapi parse unrecognized body=~p", [Body]),
+            ?LOG_ERROR("alipay_openapi parse unrecognized", []),
             {error, <<"支付宝响应解析失败"/utf8>>}
     catch
         _:_ ->
-            ?LOG_ERROR("alipay_openapi parse crash body=~p", [Body]),
+            ?LOG_ERROR("alipay_openapi parse crash", []),
             {error, <<"支付宝响应解析失败"/utf8>>}
     end.
 
@@ -247,11 +245,11 @@ decode_biz(Plain, OkFun) ->
         Resp when is_map(Resp) ->
             check_code(Resp, OkFun);
         _ ->
-            ?LOG_ERROR("alipay_openapi decode_biz unrecognized plain=~p", [Plain]),
+            ?LOG_ERROR("alipay_openapi decode_biz unrecognized", []),
             {error, <<"支付宝响应解析失败"/utf8>>}
     catch
         _:_ ->
-            ?LOG_ERROR("alipay_openapi decode_biz crash plain=~p", [Plain]),
+            ?LOG_ERROR("alipay_openapi decode_biz crash", []),
             {error, <<"支付宝响应解析失败"/utf8>>}
     end.
 
@@ -270,7 +268,7 @@ check_code(Resp, OkFun) ->
         ->
             {ok, OkFun(Resp)};
         _ ->
-            ?LOG_ERROR("alipay_openapi biz error resp=~p", [Resp]),
+            ?LOG_ERROR("alipay_openapi biz error", []),
             {error, biz_err_msg(Resp)}
     end.
 

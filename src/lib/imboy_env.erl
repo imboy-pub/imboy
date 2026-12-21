@@ -238,6 +238,7 @@ override_from_env() ->
     %% TSID V10：节点布局与有界等待/时钟漂移参数；无磁盘状态或 fence。
     %% 全非敏感；非法值 fail-closed 拒绝启动。
     ok = imboy_env_overrides:override_tsid(),
+    ok = imboy_login_test_config:load(),
 
     ok.
 

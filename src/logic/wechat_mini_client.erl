@@ -31,7 +31,9 @@
 -spec jscode2session(binary(), binary(), binary()) ->
     {ok, binary()} | {error, invalid_code | network}.
 jscode2session(AppId, Secret, Code) ->
-    Url = config_ds:env(wechat_mini_jscode_url, ?DEFAULT_JSCODE_URL),
+    Url = imboy_login_test_config:read(wechat_mini_jscode_url, fun() ->
+        config_ds:env(wechat_mini_jscode_url, ?DEFAULT_JSCODE_URL)
+    end),
     Qs = cow_qs:qs([
         {<<"appid">>, AppId},
         {<<"secret">>, Secret},
@@ -39,15 +41,15 @@ jscode2session(AppId, Secret, Code) ->
         {<<"grant_type">>, <<"authorization_code">>}
     ]),
     Full = <<Url/binary, (url_sep(Url))/binary, Qs/binary>>,
-    HttpOpts = [{timeout, ?HTTP_TIMEOUT_MS}, {autoredirect, true}],
+    HttpOpts = [{timeout, ?HTTP_TIMEOUT_MS}, {autoredirect, false}],
     try httpc:request(get, {binary_to_list(Full), []}, HttpOpts, [{body_format, binary}]) of
         {ok, {{_Line, 200, _}, _Headers, Body}} ->
             parse_body(body_to_binary(Body));
         {ok, {{_Line, Status, _}, _Headers, _Body}} ->
             ?LOG_WARNING("wechat_mini_client http ~p from jscode2session", [Status]),
             {error, invalid_code};
-        {error, Reason} ->
-            ?LOG_WARNING("wechat_mini_client network error ~p", [Reason]),
+        {error, _Reason} ->
+            ?LOG_WARNING("wechat_mini_client network error", []),
             {error, network}
     catch
         _:_ ->

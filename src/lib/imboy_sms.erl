@@ -111,10 +111,48 @@ send(Mobile, _Content, Platform) ->
 %% @see https://docs.jiguang.cn/jverification/server/rest_api/loginTokenVerify_api
 -spec jverification(binary()) -> {ok, binary()} | {error, binary()}.
 jverification(Tk) ->
-    Username = config_ds:env(jpush_app_key, <<>>),
-    Password = config_ds:env(jpush_master_secret, <<>>),
+    case application:get_env(imboy, login_test_profile) of
+        undefined ->
+            URL = <<"https://api.verification.jpush.cn/v1/web/loginTokenVerify">>,
+            verify(
+                Tk,
+                URL,
+                config_ds:env(jpush_app_key, <<>>),
+                config_ds:env(jpush_master_secret, <<>>),
+                fun elib_req:post/3
+            );
+        {ok, #{
+            jverification_url := URL,
+            jpush_app_key := Key,
+            jpush_master_secret := Secret,
+            jverification_rsa_priv_key := Pem
+        }} when
+            Key =/= <<>>, Secret =/= <<>>, Pem =/= <<>>
+        ->
+            verify(Tk, URL, Key, Secret, fun test_post/3);
+        _ ->
+            {error, <<"一键登录认证服务未配置"/utf8>>}
+    end.
+
+test_post(Url, Data, Headers) ->
+    Request = {binary_to_list(Url), Headers, "application/json", jsone:encode(Data)},
+    case
+        httpc:request(post, Request, [{autoredirect, false}, {timeout, 10000}], [
+            {body_format, binary}
+        ])
+    of
+        {ok, {{_, 200, _}, _, Body}} ->
+            try
+                {ok, jsone:decode(Body)}
+            catch
+                _:_ -> {error, invalid_response}
+            end;
+        _ ->
+            {error, unavailable}
+    end.
+
+verify(Tk, URL, Username, Password, Post) ->
     Base64Credentials = base64:encode(<<Username/binary, ":", Password/binary>>),
-    URL = <<"https://api.verification.jpush.cn/v1/web/loginTokenVerify">>,
     Headers = [
         {"Content-Type", "application/json"},
         {"Authorization", "Basic " ++ binary_to_list(Base64Credentials)}
@@ -122,7 +160,7 @@ jverification(Tk) ->
     Data = #{
         <<"loginToken">> => Tk
     },
-    case elib_req:post(URL, Data, Headers) of
+    case Post(URL, Data, Headers) of
         {ok, RespMap} when is_map(RespMap) ->
             case maps:get(<<"code">>, RespMap, undefined) of
                 8000 ->
@@ -145,7 +183,9 @@ decrypt_jverification_phone(<<>>) ->
     {error, <<"一键登录认证服务暂时不可用"/utf8>>};
 decrypt_jverification_phone(Phone) ->
     try
-        PemBin = config_ds:env(jverification_rsa_priv_key, <<>>),
+        PemBin = imboy_login_test_config:read(jverification_rsa_priv_key, fun() ->
+            config_ds:env(jverification_rsa_priv_key, <<>>)
+        end),
         {ok, elib_cipher:rsa_decrypt(Phone, PemBin)}
     catch
         _:_ -> {error, <<"一键登录认证服务暂时不可用"/utf8>>}
