@@ -98,6 +98,8 @@ run() ->
     enterprise_asset_retention_logic,
     %% eb_private_delete / eb_pending_cleanup
     eb_asset_app,
+    eb_asset_upload_session_app,
+    eb_asset_request_context,
     eb_asset_store,
     %% eb_purge_drain（drain 侧 worker，W4-02）
     eb_pg_purge
@@ -232,6 +234,10 @@ w401_feature_path("enterprise_asset_retention_logic") ->
     "logic/enterprise_asset_retention_logic.erl";
 w401_feature_path("eb_asset_app") ->
     "features/enterprise_business/application/asset/eb_asset_app.erl";
+w401_feature_path("eb_asset_upload_session_app") ->
+    "features/enterprise_business/application/asset/eb_asset_upload_session_app.erl";
+w401_feature_path("eb_asset_request_context") ->
+    "features/enterprise_business/application/asset/eb_asset_request_context.erl";
 w401_feature_path("eb_asset_store") ->
     "features/enterprise_business/infrastructure/eb_asset_store.erl";
 w401_feature_path("eb_pg_purge") ->

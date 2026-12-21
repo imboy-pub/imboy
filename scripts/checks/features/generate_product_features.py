@@ -35,7 +35,7 @@ if ROOT is None:
 # 映射只需逐步覆盖有物理裁剪意义的模块；其余 feature 由 BUILD-01 补齐。
 FEATURE_BACKEND_MODULES = {
     "enterprise_business": (
-        # EB-10：src/features/enterprise_business/** 的 72 个模块（含 facade）。
+        # EB-10：src/features/enterprise_business/** 的 74 个模块（含 facade）。
         # （RUN01 BE13 访客转人工补登 eb_pg_contact_human；B1-W18 CI 同步，2026-12-05）
         # 未选中 enterprise_business 时按 ERLC_EXCLUDE 不参与编译，并自动退出
         # .app modules 与 release 包；路由段的编译期剔除另见 src/imboy_router.erl
@@ -49,9 +49,11 @@ FEATURE_BACKEND_MODULES = {
         "eb_asset_object_garage",
         "eb_asset_object_stub",
         "eb_asset_port",
+        "eb_asset_request_context",
         "eb_asset_scope",
         "eb_asset_store",
         "eb_asset_upload_ref",
+        "eb_asset_upload_session_app",
         "eb_asset_visitor_access",
         "eb_audit_port",
         "eb_auth_app",

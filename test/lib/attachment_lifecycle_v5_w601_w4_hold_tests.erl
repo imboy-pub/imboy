@@ -394,6 +394,8 @@ assert_eb_no_delete(Conn, EbId) ->
     enterprise_asset_logic,
     enterprise_asset_retention_logic,
     eb_asset_app,
+    eb_asset_upload_session_app,
+    eb_asset_request_context,
     eb_asset_store,
     eb_pg_purge
 ]).
@@ -494,6 +496,14 @@ feature_src("enterprise_asset_retention_logic") ->
     filename:join("src/logic", "enterprise_asset_retention_logic.erl");
 feature_src("eb_asset_app") ->
     filename:join("src/features/enterprise_business/application/asset", "eb_asset_app.erl");
+feature_src("eb_asset_upload_session_app") ->
+    filename:join(
+        "src/features/enterprise_business/application/asset", "eb_asset_upload_session_app.erl"
+    );
+feature_src("eb_asset_request_context") ->
+    filename:join(
+        "src/features/enterprise_business/application/asset", "eb_asset_request_context.erl"
+    );
 feature_src("eb_asset_store") ->
     filename:join("src/features/enterprise_business/infrastructure", "eb_asset_store.erl");
 feature_src("eb_pg_purge") ->
