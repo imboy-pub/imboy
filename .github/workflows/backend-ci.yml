@@ -116,7 +116,7 @@ jobs:
               "file": "otp_src_29.2.1.tar.gz",
               "url": "https://github.com/erlang/otp/releases/download/OTP-29.2.1/otp_src_29.2.1.tar.gz",
               "version": "29.2.1",
-              "sha256": "b5d2a40c3503c0f2e930e69eb349b50cdf6a52dbcbc56c7efc8c0942dd27d0b1",
+              "sha256": "f0e009b4279f0ec8c1071b470e83203ffe510ba48ac978f1f5ab394552b72491",
           }, "native OTP archive pin drifted"
           paths = (
               "scripts/ci/native-eunit-bootstrap.sh",
