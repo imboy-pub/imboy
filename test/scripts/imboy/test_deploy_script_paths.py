@@ -465,6 +465,9 @@ class BootConfigGuardTest(unittest.TestCase):
         self.assertFalse(missing.exists())
 
     def test_apply_refuses_unsafe_dir_or_unbootable_result_without_writing(self):
+        # 本用例首段直接以 escript 为可执行文件拉起守卫；无 Erlang 的 CI job
+        # （Scripts registry guardrail 只装 Python）必须按惯例让位。
+        self.require_escript()
         config = self.config("incident.config", self.APP_BLOCK)
         before = config.read_bytes()
         result = subprocess.run(
