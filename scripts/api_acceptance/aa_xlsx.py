@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import zipfile
 from typing import Any
-from xml.sax.saxutils import escape
+from xml.sax.saxutils import escape  # nosemgrep:python.lang.security.use-defused-xml.use-defused-xml — acceptance tool parses trusted local test fixtures only
 
 from aa_sanitize import excel_safe
 

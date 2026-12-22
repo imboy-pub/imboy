@@ -396,7 +396,7 @@ class Executor:
                     return {"error": "PARAM_UNRESOLVED", "detail": "binary fixture unavailable"}
             else:
                 sent_raw = raw_body.encode("utf-8")
-            sent_md5 = _h.md5(sent_raw).hexdigest()
+            sent_md5 = _h.md5(sent_raw).hexdigest()  # nosemgrep:python.lang.security.insecure-hash-algorithms-md5.insecure-hash-algorithm-md5 — matches the backend legacy contract, not a new digest scheme
             headers.setdefault("Content-Type", "application/octet-stream")
             method = "PUT"
             body = None
@@ -407,7 +407,7 @@ class Executor:
             self._save_state()
         status, resp_headers, resp_text, err, resp_bytes = self._http(method, url, headers, body, raw=sent_raw)
         dur = int((time.monotonic() - t0) * 1000)
-        resp_md5 = _h.md5(resp_bytes).hexdigest() if resp_bytes else ""
+        resp_md5 = _h.md5(resp_bytes).hexdigest() if resp_bytes else ""  # nosemgrep:python.lang.security.insecure-hash-algorithms-md5.insecure-hash-algorithm-md5 — matches the backend legacy contract, not a new digest scheme
         try:
             resp_json = json.loads(resp_text) if resp_text else None
         except Exception:

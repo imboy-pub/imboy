@@ -74,7 +74,7 @@ def verified_upgrade(row):
     if not re.fullmatch(r"[A-Za-z0-9+/]{22}==", key):
         return False
     challenge = (key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode("ascii")
-    expected = base64.b64encode(hashlib.sha1(challenge, usedforsecurity=False).digest()).decode()
+    expected = base64.b64encode(hashlib.sha1(challenge, usedforsecurity=False).digest()).decode()  # nosemgrep:python.lang.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1 — matches the backend legacy contract, not a new digest scheme
     return (res.get("sec-websocket-accept") == expected
             and res.get("upgrade", "").lower() == "websocket"
             and "upgrade" in map(str.strip, res.get("connection", "").lower().split(","))

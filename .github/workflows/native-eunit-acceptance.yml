@@ -22,7 +22,7 @@ jobs:
       NATIVE_EPHEMERAL_KEYS_APPROVED: 'true'
       JOBS: '2'
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - name: Verify real second UID before costly provisioning
@@ -53,7 +53,7 @@ jobs:
         run: bash scripts/ci/native-eunit-run.sh
       - name: Upload allowlisted sanitized evidence only
         if: always() && env.NATIVE_CI_ARTIFACTS != ''
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: native-eunit-${{ github.sha }}-${{ github.run_attempt }}
           path: ${{ env.NATIVE_CI_ARTIFACTS }}/

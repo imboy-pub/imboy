@@ -28,8 +28,8 @@ jobs:
     name: Repository hygiene
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: '3.x'
       - run: python3 scripts/checks/repository/check_repository_hygiene.py --revision HEAD
@@ -43,8 +43,8 @@ jobs:
     name: Scripts registry guardrail
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: '3.x'
       - run: python3 scripts/check_scripts_registry.py
@@ -64,22 +64,22 @@ jobs:
     name: Engineering rule registry guardrail
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           path: imboy
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: imboy-pub/imboy-flutter
           ref: main
           path: imboyapp
           persist-credentials: false
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: imboy-pub/imboy-admin-frontend
           ref: main
           path: imboyadmin
           persist-credentials: false
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: '3.12'
       - name: Install pinned registry parser
@@ -92,7 +92,7 @@ jobs:
         run: python3 -m unittest discover -s test/scripts -p 'test_rule_registry.py' -v
       - name: Upload rule health report
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: rule-registry-health
           path: ${{ runner.temp }}/rule-registry-health.json
@@ -110,10 +110,10 @@ jobs:
       contents: read
       actions: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: '3.x'
       - name: Install pinned governance parser
@@ -143,8 +143,8 @@ jobs:
     name: License policy (NEW-11)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: '3.x'
       - name: Install pinned policy parser
@@ -165,8 +165,8 @@ jobs:
     name: Message reliability contract definitions (C2C/C2G/C2S/S2C)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: '3.x'
       - name: Install pinned contract parser
@@ -177,7 +177,7 @@ jobs:
         run: python3 scripts/checks/docs/check_message_reliability_contracts.py --repo-root . --report-json "$RUNNER_TEMP/message-reliability-contract-status.json"
       - name: Upload contract status (runtime acceptance may remain BLOCKED)
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: message-reliability-contract-status
           path: ${{ runner.temp }}/message-reliability-contract-status.json
@@ -191,12 +191,12 @@ jobs:
     name: Erlang lint (elvis)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
 
       - name: Setup Erlang/OTP
-        uses: erlef/setup-beam@v1
+        uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1
         with:
           otp-version: '28'
 
@@ -250,17 +250,17 @@ jobs:
     name: Contract lint (redocly)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup Node
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '24'
 
       - name: Install Redocly CLI
         run: npm i -g @redocly/cli@2.70.0
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: '3.x'
 
@@ -305,7 +305,7 @@ jobs:
           echo "::notice::Bundle clean — $(wc -l < api/openapi.bundled.yaml) lines"
 
       - name: Upload bundled OpenAPI artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: openapi-bundled
           path: api/openapi.bundled.yaml
@@ -322,12 +322,12 @@ jobs:
     if: github.event_name == 'pull_request'
     steps:
       - name: Checkout PR head
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           path: head
 
       - name: Checkout PR base
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           path: base
@@ -354,7 +354,7 @@ jobs:
       # 必须先用 redocly bundle 把 base/head 各自合并为单文件再做 diff，否则
       # 跨文件 $ref 会被当作字符串比较，导致漏报或误报。
       - name: Setup Node + Redocly for bundle
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '24'
       - name: Install Redocly CLI
@@ -402,7 +402,7 @@ jobs:
     name: Secrets scan (gitleaks)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0  # gitleaks 需要历史
 
@@ -489,7 +489,7 @@ jobs:
     name: Architecture gates (layer / size / silent-catch)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
 
@@ -575,7 +575,7 @@ jobs:
     name: API→DS 层违规不得增长
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: 检查 API→DS 违规数(上限 131)
         run: |
           COUNT=$(grep -rn "_ds:" src/api/ --include="*.erl" \
@@ -599,10 +599,10 @@ jobs:
       run:
         working-directory: imboy
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           path: imboy
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: imboy-pub/imboy-flutter
           path: imboyapp
@@ -629,7 +629,7 @@ jobs:
     name: Migration files gate (ADR-0002)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Check naming format / up-down pairs / unique versions
         run: bash scripts/checks/operations/check_migrations.sh
@@ -657,19 +657,19 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout imboy
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           path: imboy
 
       - name: Checkout imboyapp (sibling)
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: imboy-pub/imboy-flutter
           path: imboyapp
           ref: main
 
       - name: Checkout imboyadmin (sibling)
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: imboy-pub/imboy-admin-frontend
           path: imboyadmin
