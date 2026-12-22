@@ -503,10 +503,9 @@ imboy_native_base_config() {
             }
         ]},
 
-        % 集群节点配置，用于节点间通信和集群管理
-        % 示例: ['imboy1@127.0.0.1', 'imboy2@127.0.0.1']
-        % 也可以通过环境变量 CLUSTER_NODES 设置
-        {cluster_nodes, ['node1@127.0.0.1', 'node2@127.0.0.1']},
+        %% 默认单节点。多节点部署请填写实际节点列表，或用 IMBOY_CLUSTER_NODES
+        %% 覆盖（JSON 字符串数组）。非空配置必须等待就绪节点提供缓存快照。
+        {cluster_nodes, []},
 
         %% ====================================================================
         %% SECTION B — 业务参数（功能开关、阈值、运行时策略）
@@ -850,7 +849,7 @@ imboy_native_base_config() {
         %% 客户端 init 响应加密 + HMAC 签名密钥
         %% solidified_key : AES-256-CBC / HMAC-SHA512，必须 32 字节
         %% solidified_key_iv: AES-256-CBC IV，必须 16 字节
-        %% dev/local 留空 — 使用 imboy_secret_policy:ensure_solidified_keys/0 的稳定默认值
+        %% dev/local 留空 — 使用 imboy_app:ensure_solidified_keys/0 的稳定默认值
         %%           （与 Flutter 客户端硬编码一致，见 imboyapp/lib/service/encrypter.dart）
         %% prod 必须通过 IMBOY_SOLIDIFIED_KEY / IMBOY_SOLIDIFIED_KEY_IV 注入，否则启动 fail-fast
         {solidified_key, <<>>},
