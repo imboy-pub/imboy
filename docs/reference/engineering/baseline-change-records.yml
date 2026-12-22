@@ -76,3 +76,31 @@ records:
       defensive fallback clauses that Dialyzer proves unreachable after
       reconcile calls in the CS journal modules. Seventeen fingerprints the
       lane eliminated are removed (189 -> 177).
+  - id: IMBOY-ELVIS-RESYNC-20261222
+    files:
+      - .qa/elvis-baseline.tsv
+    reason: "Absorb the 12-15..12-21 enterprise/journal/org-direct lanes' elvis findings and tighten what their fixes removed"
+    linked_issue: "https://github.com/imboy-pub/imboy/pull/307"
+    owner: "imboy-pub maintainers"
+    reviewer: "Independent maintainer review pending; approval label to be applied after repository-owner review of PR #307 (lane: three-repo CI scan and impact-ordered fixes, agent session 2026-12-22)"
+    before_commit_sha: 6e2975424b2a901d4a7428eac3bbf1a7dc8bbbc0
+    before_blob_shas:
+      .qa/elvis-baseline.tsv: d0215f80871c5915e46bea776fc5e9705addea06
+    after_blob_shas:
+      .qa/elvis-baseline.tsv: adf3af130e18025e6c8ae5ae8a8443de617ddc3d
+    generated_by: >-
+      Elvis: 5.0.3 rock built from source as in CI, run on this branch tree;
+      counts identical to CI run 51052429359 (NEW=141 KNOWN=3472 FIXED=99
+      before the change, NEW=0 KNOWN=3613 FIXED=0 after it); rows regenerated
+      with bash .qa/classify.sh elvis --emit-known and cross-checked against
+      the CI NEW list.
+    summary: >-
+      Net allowance: 1245 data rows / 3571 findings -> 1287 rows / 3613
+      findings (+42 rows, +42 findings; 141 admitted across 75 file-rule
+      keys, 99 FIXED keys removed by the same re-sync). Top admitted deltas:
+      no_deep_nesting 36, dont_repeat_yourself 28, no_invalid_dynamic_calls
+      18, no_throw 15, export_used_types 12, guard_operators 10,
+      no_single_clause_case 9 — the same style/structure families as the
+      2026-09-23 absorb; the no_invalid_dynamic_calls rows are flagged in
+      the baseline header for a follow-up remediation lane. No allowance
+      was lowered for a finding that is still present.
