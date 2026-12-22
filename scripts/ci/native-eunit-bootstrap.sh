@@ -58,8 +58,8 @@ import json
 from pathlib import Path
 pins = json.loads(Path("scripts/ci/native-eunit-pins.json").read_text())
 [pin] = [entry for entry in pins["sources"] if entry.get("file", "").startswith("otp_src_")]
-if pin["version"] != "29.2" or pin["file"] != "otp_src_29.2.tar.gz":
-    raise SystemExit("Native CI requires the exact OTP 29.2 source pin")
+if pin["version"] != "29.2.1" or pin["file"] != "otp_src_29.2.1.tar.gz":
+    raise SystemExit("Native CI requires the exact OTP 29.2.1 source pin")
 print(pin["file"][:-7])
 PYTHON
 )
@@ -144,8 +144,8 @@ RUSTC="$PREFIX/rust/bin/rustc" "$PREFIX/rust/bin/cargo" build --locked --release
   otp_root="$(erl -noshell -eval 'io:format("~s",[code:root_dir()]), halt().')"
   otp_version="$(tr -d '\r\n' < "$otp_root/releases/29/OTP_VERSION")"
   erts_version="$(erl -noshell -eval 'io:format("~s",[erlang:system_info(version)]), halt().')"
-  [[ "$otp_version" == "29.2" && "$erts_version" == "17.1.3" ]] || {
-    echo "Expected OTP 29.2 / ERTS 17.1.3; got OTP $otp_version / ERTS $erts_version" >&2
+  [[ "$otp_version" == "29.2.1" && "$erts_version" == "17.1.4" ]] || {
+    echo "Expected OTP 29.2.1 / ERTS 17.1.4; got OTP $otp_version / ERTS $erts_version" >&2
     exit 2
   }
   printf 'OTP_VERSION=%s\nERTS_VERSION=%s\n' "$otp_version" "$erts_version"

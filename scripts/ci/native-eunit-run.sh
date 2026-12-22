@@ -14,8 +14,8 @@ source "$NATIVE_CI_ROOT/activate.sh"
 OTP_ROOT="$(erl -noshell -eval 'io:format("~s",[code:root_dir()]), halt().')"
 OTP_VERSION="$(tr -d '\r\n' < "$OTP_ROOT/releases/29/OTP_VERSION")"
 ERTS_VERSION="$(erl -noshell -eval 'io:format("~s",[erlang:system_info(version)]), halt().')"
-[[ "$OTP_VERSION" == "29.2" && "$ERTS_VERSION" == "17.1.3" ]] || {
-  echo "Native acceptance requires OTP 29.2 / ERTS 17.1.3; got OTP $OTP_VERSION / ERTS $ERTS_VERSION" >&2
+[[ "$OTP_VERSION" == "29.2.1" && "$ERTS_VERSION" == "17.1.4" ]] || {
+  echo "Native acceptance requires OTP 29.2.1 / ERTS 17.1.4; got OTP $OTP_VERSION / ERTS $ERTS_VERSION" >&2
   exit 2
 }
 printf 'OTP_VERSION=%s\nERTS_VERSION=%s\n' "$OTP_VERSION" "$ERTS_VERSION" > "$NATIVE_CI_ARTIFACTS/runtime-version.txt"

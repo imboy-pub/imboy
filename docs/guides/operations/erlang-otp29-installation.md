@@ -4,11 +4,11 @@
 > Status: 长期运维文档
 > Scope: Ubuntu 22.04/24.04 LTS、Debian 12/13 服务器与开发机上安装 Erlang/OTP 29，供 imboy 后端编译与运行
 > Related docs: `docs/guides/operations/dependencies.md`, `docs/guides/operations/deployment/day1-quickstart.md`, `.github/workflows/backend-ci.yml`
-> 生产实证：2026-12-11 IMBoyProd01（Debian 12）宿主机 OTP 28 → 29.2 已按本文完成，见 §2.5
+> 生产实证：2026-12-11 IMBoyProd01（Debian 12）宿主机 OTP 28 → 29.2 已按本文完成；2026-12-22 同法升级至 29.2.1，见 §2.5
 
 ## 1. 适用场景与版本说明
 
-- **支持口径（2026-12-11 宣布）：Erlang/OTP 27 已停止支持**；支持面=**OTP 28、29 及后续新版本**。CI 阻塞编译门为 OTP **29.2**（精确版，PR #249 钉版）+ OTP 28 兼容门，27.3 观察门已移除。本文档面向生产/新装机的 **OTP 29** 安装与切换。
+- **支持口径（2026-12-11 宣布）：Erlang/OTP 27 已停止支持**；支持面=**OTP 28、29 及后续新版本**。CI 阻塞编译门为 OTP **29.2.1**（精确版，PR #249 钉版）+ OTP 28 兼容门，27.3 观察门已移除。本文档面向生产/新装机的 **OTP 29** 安装与切换。
 - 生产构建使用 `RELX_INCLUDE_ERTS=true`（ERTS 打包进 release），宿主机 OTP 只需满足**构建期**编译；正在运行的节点不受宿主机切换影响（release 自包含）。但生产宿主机保持与 CI 同大版本（29）最稳妥。
 - 三种安装路径按推荐顺序：**源码编译**（生产推荐，版本精确可控）→ **系统 apt 包**（最快，但仓库版本通常滞后，先核对版本号）→ **kerl**（开发机多版本并存）。
 
@@ -37,7 +37,7 @@ imboy 服务端不使用 GUI/Java/ODBC，编译时显式排除这些组件，可
 
 ```bash
 # 以 29.x 实际最新补丁版本为准，可到 https://www.erlang.org/downloads 核对
-OTP_VSN=29.2
+OTP_VSN=29.2.1
 
 cd /usr/local/src
 sudo curl -fLO "https://github.com/erlang/otp/releases/download/OTP-${OTP_VSN}/otp_src_${OTP_VSN}.tar.gz"
@@ -81,7 +81,7 @@ source /etc/profile.d/erlang.sh
 
 ```bash
 erl -noshell -eval 'io:format("OTP ~s / ERTS ~s~n", [erlang:system_info(otp_release), erlang:system_info(version)]), halt().'
-# 期望输出：OTP 29 / ERTS 17.x.x（注意 ERTS 版本号自成序列，如 29.2 对应 ERTS 17.1.3）
+# 期望输出：OTP 29 / ERTS 17.x.x（注意 ERTS 版本号自成序列，如 29.2.1 对应 ERTS 17.1.4）
 
 # crypto/ssl 自检（生产 IM 必过：TLS 握手、token 签名都走这里）
 erl -noshell -eval '{ok,_}=application:ensure_all_started(crypto), {ok,_}=application:ensure_all_started(ssl), io:format("crypto/ssl OK: ~p~n", [crypto:info_lib()]), halt().'
@@ -140,9 +140,9 @@ erl -noshell -eval 'io:format("~s~n",[erlang:system_info(otp_release)]), halt().
 ```bash
 curl -fLO https://raw.githubusercontent.com/kerl/kerl/master/kerl && chmod +x kerl && sudo mv kerl /usr/local/bin/
 kerl update releases
-kerl build 29.2 29.2
-kerl install 29.2 ~/.kerl/installs/29.2
-source ~/.kerl/installs/29.2/activate
+kerl build 29.2.1 29.2.1
+kerl install 29.2.1 ~/.kerl/installs/29.2.1
+source ~/.kerl/installs/29.2.1/activate
 ```
 
 只装到用户目录，不污染系统；`kerl deactivate` 退出。适合本机同时维护多个版本（如 OTP 28 兼容门验证与 OTP 29 现役版本并存）的场景。

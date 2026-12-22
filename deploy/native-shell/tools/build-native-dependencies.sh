@@ -132,10 +132,10 @@ timescaledb_version=${timescaledb_source_dir#timescaledb-}
 otp_source_file=$(jq -er '
   [.sources[] | select((.file // "") | startswith("otp_src_"))]
   | if length == 1 then .[0] else error("expected one OTP source pin") end
-  | select(.version == "29.2")
-  | select(.file == "otp_src_29.2.tar.gz")
+  | select(.version == "29.2.1")
+  | select(.file == "otp_src_29.2.1.tar.gz")
   | .file
-' "$work/pins.json") || payload_die '原生构建必须固定 OTP 29.2 源码包'
+' "$work/pins.json") || payload_die '原生构建必须固定 OTP 29.2.1 源码包'
 otp_source_dir="${otp_source_file%.tar.gz}"
 fetch_archive "$otp_source_file" "$otp_source_dir"
 fetch_archive "$pg_source.tar.bz2" "$pg_source"
@@ -150,7 +150,7 @@ export PATH="$otp_prefix/bin:$PATH"
 otp_root="$(erl -noshell -eval 'io:format("~s",[code:root_dir()]), halt().')"
 otp_version="$(tr -d '\r\n' < "$otp_root/releases/29/OTP_VERSION")"
 erts_version="$(erl -noshell -eval 'io:format("~s",[erlang:system_info(version)]), halt().')"
-[[ "$otp_version" == "29.2" && "$erts_version" == "17.1.3" ]] || payload_die "OTP源码构建版本不匹配: OTP $otp_version / ERTS $erts_version"
+[[ "$otp_version" == "29.2.1" && "$erts_version" == "17.1.4" ]] || payload_die "OTP源码构建版本不匹配: OTP $otp_version / ERTS $erts_version"
 run_build pg-configure "$work/sources/$pg_source" ./configure --prefix="$pg_prefix" --with-openssl --with-libxml --with-icu --with-uuid=e2fs --without-llvm
 run_build pg-build "$work/sources/$pg_source" make -j "$jobs"
 run_build pg-install "$work/sources/$pg_source" make install

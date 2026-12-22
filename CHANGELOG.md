@@ -10,6 +10,10 @@
 
 ## [Unreleased]
 
+### 变更
+
+- **Erlang/OTP 29.2 → 29.2.1（2026-12-22）**：生产宿主机与全仓 pin 同步升级至 OTP 29.2.1 / ERTS 17.1.4——CI 阻塞编译门矩阵、native 接受源码包 pin（tarball SHA-256 双端核对）、官方 `erlang:29.2.1.0` / `29.2.1.0-slim` 镜像 digest、native-shell 交付载荷契约（`OTP_VERSION`/`ERTS_VERSION` 断言）与运维安装文档一并更新；OTP 28 兼容门保持不变。
+
 ### 新增
 
 - **健康端点运行时详情（/healthz、/readyz）**：`nodes` 数组升级为对象——每节点带 `name`、`uptime_seconds`（VM 运行时长秒数）与 `started_at_utc`（VM 启动时刻，RFC3339 UTC，由"当前时刻 − 已运行时长"反推；远端节点经 rpc 采集，失联降级为 null 不影响探针 200/503 判据）；新增 `otp` / `erts` / `os` 运行时指纹字段。可见性遵循 C-51 既有政策：**仅内网（部署探活走的 127.0.0.1）可见真实值，公网一律 `hidden`**——向匿名者精确报运行时版本等于替攻击者做 CVE 匹配（owner 2026-12-11 确认按此收敛，不公开）。
