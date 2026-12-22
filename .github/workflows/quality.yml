@@ -280,8 +280,19 @@ jobs:
       # （新增端点漏登记/漏测试直接红）；后者对路由/边界/合同/接线四方计数
       # 与 /api/open/v1 零暴露硬边界做 fail-closed 断言。
       - name: Verify internal API coverage and release manifest
+        # 退役凭据词表外置（RC v2 fail-closed）：词表本体不得入库（守卫扫描
+        # 全部 tracked 文件，入库即自命中）。CI 从仓库变量
+        # IMBOY_RETIRED_TERMS_LIST（每行一词，# 注释）物化为临时文件再注入；
+        # 变量未设置时保持现状 fail-closed，并给出可操作的指引行。
+        env:
+          IMBOY_RETIRED_TERMS_LIST: ${{ vars.IMBOY_RETIRED_TERMS_LIST }}
         run: |
           set -euo pipefail
+          if [ -n "${IMBOY_RETIRED_TERMS_LIST:-}" ]; then
+            retired_terms_file="$(mktemp)"
+            printf '%s\n' "$IMBOY_RETIRED_TERMS_LIST" > "$retired_terms_file"
+            export IMBOY_RETIRED_TERMS="$retired_terms_file"
+          fi
           python3 scripts/release/validation/check_enterprise_release_manifest.py
           python3 scripts/checks/check_intapi_param_coverage.py
 
