@@ -1,4 +1,4 @@
-name: Native OTP 29.2 Acceptance
+name: Native OTP 29.2.1 Acceptance
 
 on:
   workflow_dispatch:
@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   native-eunit:
-    name: OTP 29.2 source build and unfiltered native EUnit
+    name: OTP 29.2.1 source build and unfiltered native EUnit
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     env:
@@ -51,7 +51,7 @@ jobs:
           test ! -e "$NATIVE_CI_ROOT"
           mkdir -p "$NATIVE_CI_ARTIFACTS"
 
-      - name: Build pinned OTP 29.2, PostgreSQL and native dependencies
+      - name: Build pinned OTP 29.2.1, PostgreSQL and native dependencies
         shell: bash
         run: bash scripts/ci/native-eunit-bootstrap.sh
 
@@ -63,7 +63,7 @@ jobs:
         if: always() && inputs.approve_ephemeral_fixtures == true
         uses: actions/upload-artifact@v7
         with:
-          name: native-otp-29.2-${{ github.sha }}-${{ github.run_attempt }}
+          name: native-otp-29.2.1-${{ github.sha }}-${{ github.run_attempt }}
           path: ${{ env.NATIVE_CI_ARTIFACTS }}
           if-no-files-found: error
           retention-days: 14

@@ -52,7 +52,7 @@ otp_root=$(erl -noshell -eval 'io:format("~s", [code:root_dir()]), halt().' 2>/d
 [[ -f $otp_root/releases/29/OTP_VERSION ]] || payload_die 'OTP安装缺少精确版本文件'
 otp_version=$(tr -d '\r\n' < "$otp_root/releases/29/OTP_VERSION")
 erts_version=$(erl -noshell -eval 'io:format("~s", [erlang:system_info(version)]), halt().' 2>/dev/null)
-[[ $otp_version == 29.2 && $erts_version == 17.1.3 ]] || payload_die "需要 OTP 29.2 / ERTS 17.1.3；实际 OTP $otp_version / ERTS $erts_version"
+[[ $otp_version == 29.2.1 && $erts_version == 17.1.4 ]] || payload_die "需要 OTP 29.2.1 / ERTS 17.1.4；实际 OTP $otp_version / ERTS $erts_version"
 
 mkdir -p -- "$out/work/imboy" "$out/no-interpreters"
 trap 'rc=$?; if ((rc)); then printf "构建失败（退出码 %s），已保留 %s；未修改源仓。\n" "$rc" "$out" >&2; fi' EXIT

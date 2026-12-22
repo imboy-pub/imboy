@@ -1,8 +1,8 @@
 # IMBoy 交互开发镜像 / Interactive development image
 # 挂载当前源码到 /workspace/imboy；镜像不克隆或切换任何远端分支。
 # Mount the current checkout; do not clone or switch a remote source tree.
-# 与 backend_Dockerfile builder 同钉 erlang:29.2.0.0（OTP 27 已停止支持，支持面=28/29+）。
-FROM erlang:29.2.0.0@sha256:e5e4ee4c610cd1fa96eeaa1f907b92d2a1afb539bbcf269d9364f65efd6971eb
+# 与 backend_Dockerfile builder 同钉 erlang:29.2.1.0（OTP 27 已停止支持，支持面=28/29+）。
+FROM erlang:29.2.1.0@sha256:dc496e6fd27a5d892e94502f9a177df8ea0e9af533b8b122f6a8cd7cd3583c8d
 
 ENV IMBOYENV=local
 

@@ -100,7 +100,7 @@ jobs:
         run: |
           bash test/scripts/imboy/lk_preflight_rtc_turn_test.sh
           bash test/scripts/imboy/lk_turn_hook_install_test.sh
-      - name: Guard native source and Release pins at OTP 29.2
+      - name: Guard native source and Release pins at OTP 29.2.1
         shell: bash
         run: |
           set -euo pipefail
@@ -113,9 +113,9 @@ jobs:
           assert len(otp) == 1, f"expected one OTP source pin, got {len(otp)}"
           assert otp[0] == {
               "kind": "archive",
-              "file": "otp_src_29.2.tar.gz",
-              "url": "https://github.com/erlang/otp/releases/download/OTP-29.2/otp_src_29.2.tar.gz",
-              "version": "29.2",
+              "file": "otp_src_29.2.1.tar.gz",
+              "url": "https://github.com/erlang/otp/releases/download/OTP-29.2.1/otp_src_29.2.1.tar.gz",
+              "version": "29.2.1",
               "sha256": "b5d2a40c3503c0f2e930e69eb349b50cdf6a52dbcbc56c7efc8c0942dd27d0b1",
           }, "native OTP archive pin drifted"
           paths = (
@@ -131,12 +131,12 @@ jobs:
           deps = Path(paths[1]).read_text()
           builder = Path(paths[2]).read_text()
           payload = Path(paths[3]).read_text()
-          assert 'pin["version"] != "29.2"' in bootstrap
-          assert 'select(.version == "29.2")' in deps
-          assert '[[ $otp_version == 29.2 && $erts_version == 17.1.3 ]]' in builder
-          assert 'OTP_VERSION) == 29.2' in payload
-          assert 'ERTS_VERSION) == 17.1.3' in payload
-          print("Native OTP source, build and payload pins: OTP 29.2 / ERTS 17.1.3")
+          assert 'pin["version"] != "29.2.1"' in bootstrap
+          assert 'select(.version == "29.2.1")' in deps
+          assert '[[ $otp_version == 29.2.1 && $erts_version == 17.1.4 ]]' in builder
+          assert 'OTP_VERSION) == 29.2.1' in payload
+          assert 'ERTS_VERSION) == 17.1.4' in payload
+          print("Native OTP source, build and payload pins: OTP 29.2.1 / ERTS 17.1.4")
           PY
       - name: Validate Compose models without starting services
         shell: bash
@@ -173,12 +173,12 @@ jobs:
     name: Compile Gate (OTP ${{ matrix.otp }})
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    # OTP 29.2 与 OTP 28 均为阻塞编译门；29.2 使用精确版本而非浮动的 29 别名。
+    # OTP 29.2.1 与 OTP 28 均为阻塞编译门；29.2.1 使用精确版本而非浮动的 29 别名。
     # OTP 27 已停止支持（2026-12-11 宣布，支持面=28/29 及后续新版本），观察门随之移除。
     strategy:
       fail-fast: false
       matrix:
-        otp: ["29.2", "28"]
+        otp: ["29.2.1", "28"]
 
     steps:
       - name: Checkout
@@ -190,17 +190,17 @@ jobs:
         with:
           otp-version: ${{ matrix.otp }}
 
-      - name: Verify exact OTP 29.2 runtime
-        if: matrix.otp == '29.2'
+      - name: Verify exact OTP 29.2.1 runtime
+        if: matrix.otp == '29.2.1'
         run: |
           erl -noshell -eval '
             "29" = erlang:system_info(otp_release),
             {ok, Version} = file:read_file(filename:join([
               code:root_dir(), "releases", "29", "OTP_VERSION"])),
-            "29.2" = string:trim(binary_to_list(Version)),
-            "17.1.3" = erlang:system_info(version),
+            "29.2.1" = string:trim(binary_to_list(Version)),
+            "17.1.4" = erlang:system_info(version),
             {ok, _} = application:ensure_all_started(ssl),
-            32 = byte_size(crypto:hash(sha256, <<"otp-29.2-ci-probe">>)),
+            32 = byte_size(crypto:hash(sha256, <<"otp-29.2.1-ci-probe">>)),
             io:format("OTP ~s~nERTS ~s~nCrypto ~p~n", [
               string:trim(binary_to_list(Version)),
               erlang:system_info(version), crypto:info_lib()]),
@@ -297,7 +297,7 @@ jobs:
             --out "$RUNNER_TEMP/license-report.json"
 
   debian-core:
-    name: Debian 13 compile and core EUnit (OTP 29.2)
+    name: Debian 13 compile and core EUnit (OTP 29.2.1)
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
@@ -305,7 +305,7 @@ jobs:
     # Official Erlang slim image built on Debian 13 (trixie), pinned by digest.
     # The user space is Debian; its kernel is shared with the Ubuntu host.
     container:
-      image: erlang:29.2.0.0-slim@sha256:de31fab1ce58d55ab242276b97be0f116589e8ad3bb394556e436990670e6cb6
+      image: erlang:29.2.1.0-slim@sha256:252894571e83556d1dd662e62a08ca5376365616875f6e26af8c214041c78cc3
     defaults:
       run:
         shell: bash
@@ -336,7 +336,7 @@ jobs:
             "29" = erlang:system_info(otp_release),
             {ok, Version} = file:read_file(filename:join([
               code:root_dir(), "releases", "29", "OTP_VERSION"])),
-            "29.2" = string:trim(binary_to_list(Version)),
+            "29.2.1" = string:trim(binary_to_list(Version)),
             {ok, _} = application:ensure_all_started(ssl),
             32 = byte_size(crypto:hash(sha256, <<"ci-runtime-probe">>)),
             io:format("OTP ~s~nERTS ~s~nCrypto ~p~n", [
@@ -352,7 +352,7 @@ jobs:
             .erlang.mk
             ~/.cache/rebar3
           # Never restore Ubuntu-built artifacts into Debian, or vice versa.
-          key: debian-13-${{ runner.arch }}-otp29.2-de31fab1ce58-beam-${{ hashFiles('Makefile', 'erlang.mk', 'include/*.mk') }}
+          key: debian-13-${{ runner.arch }}-otp29.2.1-252894571e-beam-${{ hashFiles('Makefile', 'erlang.mk', 'include/*.mk') }}
 
       - name: Compile in Debian
         run: IMBOYENV=local make test-build

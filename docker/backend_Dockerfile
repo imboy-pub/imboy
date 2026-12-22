@@ -8,11 +8,11 @@
 #   docker run -p 9800:9800 -e IMBOYENV=pro -e IMBOY_PG_HOST=... imboy/backend:<ver>
 
 # ─────────────────────────────────────────────────────────────
-# Stage 1: Builder（固定 OTP 29.2.0.0 多架构官方镜像，与 runtime 同为 trixie）
+# Stage 1: Builder（固定 OTP 29.2.1.0 多架构官方镜像，与 runtime 同为 trixie）
 # Pin the official multi-platform image; dependencies use include/deps.mk.
 # 不设 IMBOYENV：Makefile 从模板生成 config/sys.runtime.config。
 # ─────────────────────────────────────────────────────────────
-FROM erlang:29.2.0.0@sha256:e5e4ee4c610cd1fa96eeaa1f907b92d2a1afb539bbcf269d9364f65efd6971eb AS builder
+FROM erlang:29.2.1.0@sha256:dc496e6fd27a5d892e94502f9a177df8ea0e9af533b8b122f6a8cd7cd3583c8d AS builder
 
 # WORKDIR 必须叫 /imboy（== app 名）：relx 4.10 发现主 app 走 code:lib_dir/1，
 # 其实现按 code path 目录（-pa ebin/）的父目录名匹配 app 名。本机仓目录名
