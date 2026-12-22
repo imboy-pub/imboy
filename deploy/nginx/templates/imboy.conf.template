@@ -2,7 +2,7 @@
 #
 # 由 nginx 官方镜像 entrypoint 的 envsubst 渲染到 /etc/nginx/conf.d/imboy.conf。
 # NGINX_ENVSUBST_FILTER 限定只替换 ${API_DOMAIN} ${ADMIN_DOMAIN} ${S3_UPSTREAM}，
-# nginx 内置变量（$host / $remote_addr / $http_upgrade 等）原样保留。  # nosemgrep:generic.nginx.security.request-host-used.request-host-used — intentional standard nginx $host dispatch
+# nginx 内置变量（$host / $remote_addr / $http_upgrade 等）原样保留。
 
 # nginx 层速率限制（等保2.0 访问控制要求）
 # API 通用：60 req/min/IP；passport 登录：10 req/min/IP
@@ -49,7 +49,7 @@ server {
         root /var/www/certbot;
     }
     location / {
-        return 301 https://$host$request_uri;  # nosemgrep:generic.nginx.security.request-host-used.request-host-used — intentional standard nginx $host dispatch
+        return 301 https://$host$request_uri;
     }
 }
 
@@ -78,7 +78,7 @@ server {
         limit_req_status 429;
         proxy_pass http://imboy_backend:9800;
         proxy_http_version 1.1;
-        proxy_set_header Host              $host;  # nosemgrep:generic.nginx.security.request-host-used.request-host-used — intentional standard nginx $host dispatch
+        proxy_set_header Host              $host;
         proxy_set_header X-Real-IP         $remote_addr;
         proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
@@ -89,7 +89,7 @@ server {
     location = /api/v1/mcp {
         proxy_pass http://imboy_backend:9800;
         proxy_http_version 1.1;
-        proxy_set_header Host              $host;  # nosemgrep:generic.nginx.security.request-host-used.request-host-used — intentional standard nginx $host dispatch
+        proxy_set_header Host              $host;
         proxy_set_header X-Real-IP         $remote_addr;
         proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
@@ -104,7 +104,7 @@ server {
     location = /api/v1/passport/qr_login/subscribe {
         proxy_pass http://imboy_backend:9800;
         proxy_http_version 1.1;
-        proxy_set_header Host              $host;  # nosemgrep:generic.nginx.security.request-host-used.request-host-used — intentional standard nginx $host dispatch
+        proxy_set_header Host              $host;
         proxy_set_header X-Real-IP         $remote_addr;
         proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
@@ -121,7 +121,7 @@ server {
     location ~ ^/api/v1/cs/widget/sessions/[^/]+/events$ {
         proxy_pass http://imboy_backend:9800;
         proxy_http_version 1.1;
-        proxy_set_header Host              $host;  # nosemgrep:generic.nginx.security.request-host-used.request-host-used — intentional standard nginx $host dispatch
+        proxy_set_header Host              $host;
         proxy_set_header X-Real-IP         $remote_addr;
         proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
@@ -139,7 +139,7 @@ server {
     location ~ ^/api/v1/(seat/)?cs/organizations/[^/]+/seats/me/events$ {
         proxy_pass http://imboy_backend:9800;
         proxy_http_version 1.1;
-        proxy_set_header Host              $host;  # nosemgrep:generic.nginx.security.request-host-used.request-host-used — intentional standard nginx $host dispatch
+        proxy_set_header Host              $host;
         proxy_set_header X-Real-IP         $remote_addr;
         proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
@@ -158,7 +158,7 @@ server {
         rewrite ^/livekit/(.*)$ /$1 break;
         proxy_pass http://$livekit_upstream;
         proxy_http_version 1.1;
-        proxy_set_header Host              $host;  # nosemgrep:generic.nginx.security.request-host-used.request-host-used — intentional standard nginx $host dispatch
+        proxy_set_header Host              $host;
         proxy_set_header X-Real-IP         $remote_addr;
         proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
@@ -175,7 +175,7 @@ server {
     # （社区版默认 garage:3900；S3_UPSTREAM 必须在 NGINX_ENVSUBST_FILTER 中）。
     # 签名有效性：presign 为 SigV4 query 签名，仅签 host + path(/bucket/key)
     # + query（elib_s3_sign presign_url SignedHeaders=host）。转发时必须
-    # proxy_set_header Host $host（与签名 host 一致），且路径剥 /s3 后与  # nosemgrep:generic.nginx.security.request-host-used.request-host-used — intentional standard nginx $host dispatch
+    # proxy_set_header Host $host（与签名 host 一致），且路径剥 /s3 后与
     # Canonical URI 一致 —— 切勿把 Host 改为 $proxy_host，否则 Garage 重算
     # 签名不匹配返回 403 SignatureDoesNotMatch。
     location /s3/ {
@@ -196,7 +196,7 @@ server {
         if ($request_method = OPTIONS) { return 204; }
         proxy_pass http://${S3_UPSTREAM}/;
         proxy_http_version 1.1;
-        proxy_set_header Host              $host;  # nosemgrep:generic.nginx.security.request-host-used.request-host-used — intentional standard nginx $host dispatch
+        proxy_set_header Host              $host;
         proxy_set_header X-Real-IP         $remote_addr;
         proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
@@ -213,7 +213,7 @@ server {
         limit_req_status 429;
         proxy_pass http://imboy_backend:9800;
         proxy_http_version 1.1;
-        proxy_set_header Host              $host;  # nosemgrep:generic.nginx.security.request-host-used.request-host-used — intentional standard nginx $host dispatch
+        proxy_set_header Host              $host;
         proxy_set_header X-Real-IP         $remote_addr;
         proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
@@ -245,7 +245,7 @@ server {
         root /var/www/certbot;
     }
     location / {
-        return 301 https://$host$request_uri;  # nosemgrep:generic.nginx.security.request-host-used.request-host-used — intentional standard nginx $host dispatch
+        return 301 https://$host$request_uri;
     }
 }
 
@@ -266,7 +266,7 @@ server {
     location / {
         proxy_pass http://imboy_admin:80;
         proxy_http_version 1.1;
-        proxy_set_header Host              $host;  # nosemgrep:generic.nginx.security.request-host-used.request-host-used — intentional standard nginx $host dispatch
+        proxy_set_header Host              $host;
         proxy_set_header X-Real-IP         $remote_addr;
         proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;

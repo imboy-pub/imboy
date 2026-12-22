@@ -49,7 +49,7 @@ server {
         root /var/www/certbot;
     }
     location / {
-        return 301 https://$host$request_uri;  # nosemgrep:generic.nginx.security.request-host-used.request-host-used — intentional standard nginx $host dispatch
+        return 301 https://$host$request_uri;
     }
 }
 
@@ -72,7 +72,7 @@ server {
     location ~ ^/api/v1/cs/widget/sessions/[0-9A-Za-z_-]+/events$ {
         proxy_pass http://imboy_backend:9800;
         proxy_http_version 1.1;
-        proxy_set_header Host              $http_host;  # nosemgrep:generic.nginx.security.request-host-used.request-host-used — intentional standard nginx $host dispatch
+        proxy_set_header Host              $http_host;
         proxy_set_header X-Real-IP         $remote_addr;
         proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
@@ -96,7 +96,7 @@ server {
     location ~ ^/api/v1/(seat/)?cs/organizations/[0-9A-Za-z_-]+/seats/me/events$ {
         proxy_pass http://imboy_backend:9800;
         proxy_http_version 1.1;
-        proxy_set_header Host              $http_host;  # nosemgrep:generic.nginx.security.request-host-used.request-host-used — intentional standard nginx $host dispatch
+        proxy_set_header Host              $http_host;
         proxy_set_header X-Real-IP         $remote_addr;
         proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
@@ -113,7 +113,7 @@ server {
     location ^~ /w/ {
         proxy_pass http://imboy_backend:9800;
         proxy_http_version 1.1;
-        proxy_set_header Host              $http_host;  # nosemgrep:generic.nginx.security.request-host-used.request-host-used — intentional standard nginx $host dispatch
+        proxy_set_header Host              $http_host;
         proxy_set_header X-Real-IP         $remote_addr;
         proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
@@ -130,7 +130,7 @@ server {
     location ^~ /seat/ {
         proxy_pass http://imboy_backend:9800;
         proxy_http_version 1.1;
-        proxy_set_header Host              $http_host;  # nosemgrep:generic.nginx.security.request-host-used.request-host-used — intentional standard nginx $host dispatch
+        proxy_set_header Host              $http_host;
         proxy_set_header X-Real-IP         $remote_addr;
         proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
@@ -145,7 +145,7 @@ server {
     location /api/v1/cs/widget/ {
         proxy_pass http://imboy_backend:9800;
         proxy_http_version 1.1;
-        proxy_set_header Host              $http_host;  # nosemgrep:generic.nginx.security.request-host-used.request-host-used — intentional standard nginx $host dispatch
+        proxy_set_header Host              $http_host;
         proxy_set_header X-Real-IP         $remote_addr;
         proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
@@ -169,7 +169,7 @@ server {
     location ~ ^/api/v1/(seat/)?cs/(me/seat-contexts|organizations/[0-9A-Za-z_-]+/(transfer-targets|sessions/(queue|[0-9A-Za-z_-]+(/(claim|transfer|close|read-cursor|context))?)|seats/(sessions|me/(heartbeat|presence))))$ {
         proxy_pass http://imboy_backend:9800;
         proxy_http_version 1.1;
-        proxy_set_header Host              $http_host;  # nosemgrep:generic.nginx.security.request-host-used.request-host-used — intentional standard nginx $host dispatch
+        proxy_set_header Host              $http_host;
         proxy_set_header X-Real-IP         $remote_addr;
         proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
@@ -191,7 +191,7 @@ server {
     location /api/v1/passport/qr_login/ {
         proxy_pass http://imboy_backend:9800;
         proxy_http_version 1.1;
-        proxy_set_header Host              $http_host;  # nosemgrep:generic.nginx.security.request-host-used.request-host-used — intentional standard nginx $host dispatch
+        proxy_set_header Host              $http_host;
         proxy_set_header X-Real-IP         $remote_addr;
         proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
@@ -201,7 +201,7 @@ server {
     location ^~ /api/v1/enterprise/conversations/ {
         proxy_pass http://imboy_backend:9800;
         proxy_http_version 1.1;
-        proxy_set_header Host              $http_host;  # nosemgrep:generic.nginx.security.request-host-used.request-host-used — intentional standard nginx $host dispatch
+        proxy_set_header Host              $http_host;
         proxy_set_header X-Real-IP         $remote_addr;
         proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
@@ -213,7 +213,7 @@ server {
     location ^~ /api/v1/seat/enterprise/conversations/ {
         proxy_pass http://imboy_backend:9800;
         proxy_http_version 1.1;
-        proxy_set_header Host              $http_host;  # nosemgrep:generic.nginx.security.request-host-used.request-host-used — intentional standard nginx $host dispatch
+        proxy_set_header Host              $http_host;
         proxy_set_header X-Real-IP         $remote_addr;
         proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
@@ -223,7 +223,7 @@ server {
     location ~ ^/api/v1/(seat/)?enterprise/organizations/[0-9A-Za-z_-]+/(assets/(presign|confirm|[0-9A-Za-z_-]+/content)|conversations/[0-9A-Za-z_-]+/messages)$ {
         proxy_pass http://imboy_backend:9800;
         proxy_http_version 1.1;
-        proxy_set_header Host              $http_host;  # nosemgrep:generic.nginx.security.request-host-used.request-host-used — intentional standard nginx $host dispatch
+        proxy_set_header Host              $http_host;
         proxy_set_header X-Real-IP         $remote_addr;
         proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
@@ -238,7 +238,7 @@ server {
     location = /v1/loader.js {
         proxy_pass http://imboy_widget:8080;
         proxy_http_version 1.1;
-        proxy_set_header Host              $http_host;  # nosemgrep:generic.nginx.security.request-host-used.request-host-used — intentional standard nginx $host dispatch
+        proxy_set_header Host              $http_host;
         proxy_set_header X-Real-IP         $remote_addr;
         proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
@@ -246,7 +246,7 @@ server {
     location ^~ /assets/ {
         proxy_pass http://imboy_widget:8080;
         proxy_http_version 1.1;
-        proxy_set_header Host              $http_host;  # nosemgrep:generic.nginx.security.request-host-used.request-host-used — intentional standard nginx $host dispatch
+        proxy_set_header Host              $http_host;
         proxy_set_header X-Real-IP         $remote_addr;
         proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
@@ -254,7 +254,7 @@ server {
     location ^~ /widget/ {
         proxy_pass http://imboy_widget:8080;
         proxy_http_version 1.1;
-        proxy_set_header Host              $http_host;  # nosemgrep:generic.nginx.security.request-host-used.request-host-used — intentional standard nginx $host dispatch
+        proxy_set_header Host              $http_host;
         proxy_set_header X-Real-IP         $remote_addr;
         proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
@@ -267,7 +267,7 @@ server {
     location ^~ /seat-assets/ {
         proxy_pass http://imboy_widget:8080;
         proxy_http_version 1.1;
-        proxy_set_header Host              $http_host;  # nosemgrep:generic.nginx.security.request-host-used.request-host-used — intentional standard nginx $host dispatch
+        proxy_set_header Host              $http_host;
         proxy_set_header X-Real-IP         $remote_addr;
         proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
@@ -278,7 +278,7 @@ server {
     location / {
         proxy_pass http://imboy_widget:8080;
         proxy_http_version 1.1;
-        proxy_set_header Host              $http_host;  # nosemgrep:generic.nginx.security.request-host-used.request-host-used — intentional standard nginx $host dispatch
+        proxy_set_header Host              $http_host;
         proxy_set_header X-Real-IP         $remote_addr;
         proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
