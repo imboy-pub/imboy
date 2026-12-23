@@ -275,20 +275,37 @@ class EunitOwnedPgTests(unittest.TestCase):
     # Garage writes its node key and its key table under its state directory.
     GARAGE_STATE = 'garage/lib'
 
-    def stub_docker(self, containers=''):
-        """A docker that owns nothing (or `containers` leftovers): every call succeeds."""
+    def stub_docker(self, containers='', known='', project=PROJECT):
+        """A docker that owns nothing (or `containers` leftovers) and has the containers
+        `known` (space-separated IDs). It inspects like the real CLI: an unknown container
+        gets a bare newline on stdout and a non-zero exit."""
         stub = Path(tempfile.mkdtemp(prefix='imboy-eunit-owned-docker.'))
         self.addCleanup(shutil.rmtree, stub, ignore_errors=True)
         (stub / 'docker').write_text(
             '#!/usr/bin/env bash\n'
             'case "$1" in\n'
-            '  inspect) printf \'%s\\n\' "$STUB_PROJECT" ;;\n'
+            '  inspect)\n'
+            '    for id in $STUB_KNOWN; do\n'
+            '      [ "$id" = "$2" ] && { printf \'%s\\n\' "$STUB_PROJECT"; exit 0; }\n'
+            '    done\n'
+            '    printf \'\\n\'; exit 1 ;;\n'
             '  ps) printf \'%s\' "$STUB_CONTAINERS" ;;\n'
             'esac\n'
             'exit 0\n', encoding='utf-8')
         (stub / 'docker').chmod(0o755)
-        return {'PATH': str(stub) + os.pathsep + os.environ['PATH'], 'STUB_PROJECT': PROJECT,
-                'STUB_CONTAINERS': containers}
+        return {'PATH': str(stub) + os.pathsep + os.environ['PATH'], 'STUB_PROJECT': project,
+                'STUB_CONTAINERS': containers, 'STUB_KNOWN': known}
+
+    def test_down_refuses_a_recorded_container_that_belongs_to_another_project(self):
+        root = self.make_root()
+        self.write_secret_files(root)
+        ids = IDENTITY['pg']['container_id'] + ' ' + IDENTITY['garage']['container_id']
+        result = self.run_script('down', '--root', str(root),
+                                 env=self.stub_docker(known=ids, project='someone-else'))
+        self.assertEqual(2, result.returncode)
+        self.assertIn('refusing to remove container', result.stderr)
+        for name in self.SECRET_PATHS + [self.GARAGE_STATE]:
+            self.assertTrue((root / name).exists(), name)
 
     def write_secret_files(self, root):
         for name in self.SECRET_PATHS + [self.GARAGE_STATE + '/meta/node_key']:

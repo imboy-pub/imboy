@@ -647,8 +647,16 @@ cmd_down() {
         ids=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["pg"]["container_id"], d["garage"]["container_id"])' "$ROOT/identity.json") ||
             die "identity.json unreadable in $ROOT"
         for cid in $ids; do
-            label=$(docker inspect "$cid" --format '{{index .Config.Labels "com.docker.compose.project"}}' 2>/dev/null || echo gone)
-            [ "$label" = "$PROJ" ] || [ "$label" = gone ] || die "refusing to remove container $cid (project label '$label' != '$PROJ')"
+            # 容器已不在时 docker inspect 先输出一个空行再以非零退出（2026-12-23 实证）：
+            # 只有 inspect 自己成功，它的输出才是标签；失败的 inspect 不产生标签，该容器
+            # 视为已拆除。docker 不可达时随后的 compose down 与计数仍以非零退出，不会
+            # 出具假的干净回执。
+            if
+                label=$(docker inspect "$cid" --format '{{index .Config.Labels "com.docker.compose.project"}}' 2>/dev/null)
+            then
+                [ "$label" = "$PROJ" ] ||
+                    die "refusing to remove container $cid (project label '$label' != '$PROJ')"
+            fi
         done
     fi
     # compose.json 可能已被一次完成的 down 删除：此时若项目已无残留，重复 down 照样成功。
