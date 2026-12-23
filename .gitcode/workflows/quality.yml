@@ -31,7 +31,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: 检出完整提交历史
-        uses: checkout
+        uses: checkout  # nosemgrep:yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag — GitCode built-in checkout action, no version tag to pin
         with:
           fetch-depth: 0
 
@@ -61,7 +61,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: 检出代码
-        uses: checkout
+        uses: checkout  # nosemgrep:yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag — GitCode built-in checkout action, no version tag to pin
 
       - name: 命名格式 / up-down 成对 / 版本号唯一
         run: bash scripts/checks/operations/check_migrations.sh
@@ -72,7 +72,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: 检出代码
-        uses: checkout
+        uses: checkout  # nosemgrep:yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag — GitCode built-in checkout action, no version tag to pin
         with:
           fetch-depth: 0
 

@@ -168,7 +168,7 @@ class AuthManager:
                                        "captcha": "1234", "csrf_token": csrf}).encode()
         req = urllib.request.Request(self.base_url + "/api/adm/passport/do_login", data=body,
                                      headers={"Content-Type": "application/x-www-form-urlencoded"})
-        resp = urllib.request.urlopen(req, timeout=15)
+        resp = urllib.request.urlopen(req, timeout=15)  # nosemgrep:python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected — acceptance tool intentionally fetches operator-provided target URLs
         jar = {}
         for c in (resp.headers.get_all("Set-Cookie") or []):
             first = c.split(";", 1)[0]
@@ -228,7 +228,7 @@ class AuthManager:
             headers.update(extra_headers)
         req = urllib.request.Request(self.base_url + path, data=data, headers=headers)
         try:
-            with urllib.request.urlopen(req, timeout=15) as resp:
+            with urllib.request.urlopen(req, timeout=15) as resp:  # nosemgrep:python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected — acceptance tool intentionally fetches operator-provided target URLs
                 return json.loads(resp.read().decode())
         except urllib.error.HTTPError as exc:
             try:
@@ -239,7 +239,7 @@ class AuthManager:
     def _get_json(self, path: str) -> dict:
         req = urllib.request.Request(self.base_url + path)
         try:
-            with urllib.request.urlopen(req, timeout=15) as resp:
+            with urllib.request.urlopen(req, timeout=15) as resp:  # nosemgrep:python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected — acceptance tool intentionally fetches operator-provided target URLs
                 return json.loads(resp.read().decode())
         except urllib.error.HTTPError as exc:
             try:

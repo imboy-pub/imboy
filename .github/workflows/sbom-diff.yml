@@ -35,7 +35,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       # ── 1. 安装 Trivy ─────────────────────────────────────────────
       - name: Install Trivy
@@ -71,7 +71,7 @@ jobs:
         id: prev-sbom
         # 按 workflow/branch 找最近成功且有 artifact 的 run；run_id 与 branch 互斥。
         # Find the latest successful run with an artifact; branch excludes run_id.
-        uses: dawidd6/action-download-artifact@v28
+        uses: dawidd6/action-download-artifact@a92c7ae74cf1df8810783758581e485ac3aaa309 # v28
         with:
           github_token: ${{ github.token }}
           name: sbom-cyclonedx
@@ -98,7 +98,7 @@ jobs:
 
       # ── 5. 上传当前 SBOM artifact（保留 30 天）────────────────────
       - name: Upload current SBOM as artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: sbom-cyclonedx
           path: /tmp/sbom-current.json

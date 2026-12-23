@@ -30,7 +30,7 @@ def main():
 
     probe = private / "uid-permission-probe"
     probe.mkdir(mode=0o700)
-    os.chmod(probe, 0o700)
+    os.chmod(probe, 0o700)  # nosemgrep:python.lang.security.audit.insecure-file-permissions.insecure-file-permissions — mode set deliberately for the uid-preflight probe contract
     before = os.stat(probe, follow_symlinks=False)
     if before.st_uid != 0 or stat.S_IMODE(before.st_mode) != 0o700:
         raise SystemExit("probe directory ownership/mode invariant failed")

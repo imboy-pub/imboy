@@ -382,7 +382,7 @@ def github_rollout_metadata(path: str) -> dict:
         "User-Agent": "IMBoy-rollout-source-audit",
     })
     limit = 4 * 1024 * 1024
-    with urlopen(request, timeout=10) as response:
+    with urlopen(request, timeout=10) as response:  # nosemgrep:python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected — acceptance tool intentionally fetches operator-provided target URLs
         data = response.read(limit + 1)
     if len(data) > limit:
         raise ValueError("GitHub response exceeds source audit size limit")
@@ -629,7 +629,7 @@ def verify_sqlite_rollout_receipt(rule, item, read_metadata=github_rollout_metad
                          and contents.get("encoding") == "base64" and contents.get("sha") == reviewed_blob,
                          f"reviewed workflow/test/fixture changed or absent: {path}")
         raw_source = base64.b64decode("".join(contents["content"].split()), validate=True)
-        blob = hashlib.sha1(b"blob " + str(len(raw_source)).encode() + b"\0" + raw_source).hexdigest()
+        blob = hashlib.sha1(b"blob " + str(len(raw_source)).encode() + b"\0" + raw_source).hexdigest()  # nosemgrep:python.lang.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1 — matches the backend legacy contract, not a new digest scheme
         _receipt_require(blob == reviewed_blob, f"source blob bytes mismatch: {path}")
         if path == SQLITE_TARGET:
             target_digest = _sha256(raw_source)

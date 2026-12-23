@@ -66,7 +66,7 @@ def probe(method: str, base: str, path: str, timeout: int = 15) -> dict:
     req.add_header("Accept", "application/json")
     t0 = time.monotonic()
     try:
-        with urllib.request.urlopen(req, data=b"{}" if method in ("POST", "PUT", "PATCH") else None, timeout=timeout) as resp:
+        with urllib.request.urlopen(req, data=b"{}" if method in ("POST", "PUT", "PATCH") else None, timeout=timeout) as resp:  # nosemgrep:python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected — acceptance tool intentionally fetches operator-provided target URLs
             status = resp.status
             try:
                 body = resp.read(2048).decode("utf-8", "replace")

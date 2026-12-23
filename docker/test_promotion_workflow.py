@@ -11,8 +11,13 @@ class PromotionWorkflowTest(unittest.TestCase):
         self.workflow = (ROOT / '.github/workflows/promote-four-images.yml').read_text(encoding='utf-8')
 
     def artifact_action_index(self, workflow, action, start=0):
+        # 2026-12-23 security greenup (#308): actions are pinned to commit SHAs
+        # with the release tag kept as a trailing comment. The contract still
+        # demands a *versioned* reference — now SHA + readable tag comment,
+        # which is strictly stronger than a mutable tag alone.
         match = re.search(
-            rf"(?m)^      - uses: actions/{re.escape(action)}@v[1-9][0-9]*$",
+            rf"(?m)^      - uses: actions/{re.escape(action)}"
+            rf"@[0-9a-f]{{40}} # v[1-9][0-9]*(?:\.[0-9]+)*$",
             workflow[start:],
         )
         self.assertIsNotNone(match, f'Expected a versioned actions/{action} step')
