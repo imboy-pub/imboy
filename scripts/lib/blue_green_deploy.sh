@@ -2262,11 +2262,22 @@ if [ "$CURRENT_COLOR" != none ]; then
     || fail "活动 release 缺少唯一的完整来源提交或 vm.args 节点身份"
   ACTIVE_SOURCE_HEAD=${ACTIVE_IDENTITY%% *}
   ACTIVE_NODE_FULL=${ACTIVE_IDENTITY#* }
-  if [ "$ACTIVE_NODE_FULL" != "prod_${ACTIVE_SOURCE_HEAD:0:9}@127.0.0.1" ]; then
+  ACTIVE_EXPECTED_NODE="prod_${ACTIVE_SOURCE_HEAD:0:9}@127.0.0.1"
+  if [ "$ACTIVE_NODE_FULL" != "$ACTIVE_EXPECTED_NODE" ]; then
     ACTIVE_NODE_SHORT=${ACTIVE_NODE_FULL%@*}
     if [[ "$ACTIVE_NODE_SHORT" =~ ^prod_[0-9a-f]{9}$ ]] || [ "$LEGACY_NAME_MIGRATION" -ne 1 ] \
       || [ "$OFFLINE_UPGRADE" -ne 1 ] || [ "${#ACTIVE_NODE_SHORT}" -ne "${#NODE_NAME}" ]; then
-      fail "活动 release 节点名与其完整提交不相符，且不满足显式等长历史迁移；拒绝启停"
+      # prod_<sha> 外形本身不是可信来源；旧固定名升级只能作为待核事实，
+      # 不能从目录后缀、提交祖先或相同 VSN 猜测旧包的实际部署身份。
+      ACTIVE_IDENTITY_DIAGNOSTIC="legacy_name_requirements_not_met"
+      ACTIVE_IDENTITY_HINT=""
+      if [[ "$ACTIVE_NODE_SHORT" =~ ^prod_[0-9a-f]{9}$ ]]; then
+        ACTIVE_IDENTITY_DIAGNOSTIC="historical_fixed_name_unverified"
+        ACTIVE_IDENTITY_HINT="
+当前不能自动接管历史固定节点：需要独立核验旧原生发布制品、运行安装绑定，以及可恢复备份和回退证据。
+请先在隔离副本核对；--offline 不会放行此身份冲突，请勿改写运行中 release 的信息、节点配置或槽位标记。"
+      fi
+      fail "活动 release 节点名与其完整提交不相符，且不满足显式等长历史迁移；拒绝启停（identity_diagnostic=$ACTIVE_IDENTITY_DIAGNOSTIC active_source_head=$ACTIVE_SOURCE_HEAD active_node_observed=$ACTIVE_NODE_FULL active_node_expected=$ACTIVE_EXPECTED_NODE candidate_node=${NODE_NAME}@${NODE_HOST}）$ACTIVE_IDENTITY_HINT"
     fi
   fi
   if [ "$ACTIVE_NODE_FULL" = "${NODE_NAME}@${NODE_HOST}" ] && [ "$ACTIVE_SOURCE_HEAD" != "$SOURCE_HEAD" ]; then

@@ -1131,6 +1131,25 @@ elif grep -q '活动 release 缺少唯一的完整来源' "$TMP_ROOT/output.log"
 else
   bad '活动制品 provenance 门禁未阻断' "$(cat "$TMP_ROOT/output.log")"
 fi
+for active_mismatch_mode in auto explicit; do
+  fixture_flags=()
+  fixture_legacy=0
+  if [ "$active_mismatch_mode" = explicit ]; then
+    fixture_flags=(--offline)
+    fixture_legacy=1
+  fi
+  if MOCK_ACTIVE_NODE=prod_deadcafe0 TEST_LEGACY_NAME_MIGRATION="$fixture_legacy" \
+     run_deploy '' blue ${fixture_flags[@]+"${fixture_flags[@]}"}; then
+    bad "活动固定节点外形被误当作可信 provenance ($active_mismatch_mode)" ""
+  elif grep -Fq "identity_diagnostic=historical_fixed_name_unverified active_source_head=$TEST_ACTIVE_HEAD active_node_observed=prod_deadcafe0@127.0.0.1 active_node_expected=$TEST_ACTIVE_NODE@127.0.0.1 candidate_node=$TEST_CANDIDATE_NODE@127.0.0.1" "$TMP_ROOT/output.log" \
+       && grep -Fq '需要独立核验旧原生发布制品、运行安装绑定，以及可恢复备份和回退证据' "$TMP_ROOT/output.log" \
+       && grep -Fq -- '--offline 不会放行此身份冲突' "$TMP_ROOT/output.log" \
+       && ! grep -qxE 'BUILD|DB_PROBE|STOP|DAEMON|SWITCH|OFFLINE_MIGRATE|CLEAN_FAILED_RELEASE' "$MOCK_LOG"; then
+    ok "活动固定名形态只做诊断，构建、停写和切流前拒绝 ($active_mismatch_mode)"
+  else
+    bad "活动固定名形态未正确诊断/提前拒绝 ($active_mismatch_mode)" "$(cat "$TMP_ROOT/output.log")"
+  fi
+done
 if MOCK_ACTIVE_NODE=prod_old TEST_LEGACY_NAME_MIGRATION=1 run_deploy '' blue --offline; then
   bad '短历史节点名被允许原地重签' ""
 elif grep -q '不满足显式等长历史迁移' "$TMP_ROOT/output.log" \
