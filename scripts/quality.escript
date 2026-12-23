@@ -1289,7 +1289,9 @@ load_estimates(Ctrl) ->
             _ ->
                 filelib:wildcard(filename:join([lists:last(Dirs), "group_*.stream"]))
         end,
-    Est = load_estimates_from_streams(Streams, #{}),
+    Est = imboy_quality_timing:unscoped_estimates(
+        load_estimates_from_streams(Streams, #{})
+    ),
     case map_size(Est) of
         0 ->
             io:format(

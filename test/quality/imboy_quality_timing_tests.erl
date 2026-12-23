@@ -56,10 +56,70 @@ invalid_profile_test() ->
                 <<"{}">>,
                 json:encode(#{schema => 1, root_ms => #{a => -1}}),
                 json:encode(#{schema => 1, root_ms => #{a => 1.5}}),
+                json:encode(#{schema => 1, root_ms => #{a => 800}, audio_window => <<"unknown">>}),
                 json:encode(#{schema => 1, root_ms => #{not_in_scope => 800}})
             ]
         ]
     end).
+
+audio_legacy_profile_only_applies_to_original_window_test() ->
+    with_path(fun(Path) ->
+        Audio = talk_record_client_audio_http_pg_tests,
+        ok = file:write_file(
+            Path,
+            json:encode(#{
+                schema => 1, root_ms => #{Audio => 3596000, ordinary => 640}
+            })
+        ),
+        with_audio_window("short", fun() ->
+            ?assertEqual(#{ordinary => 640}, imboy_quality_timing:load(Path, [Audio, ordinary])),
+            ?assertEqual(#{}, imboy_quality_timing:load(Path, [Audio])),
+            ?assertEqual(
+                #{ordinary => 640},
+                imboy_quality_timing:unscoped_estimates(#{Audio => 3596000, ordinary => 640})
+            )
+        end),
+        with_audio_window("original", fun() ->
+            ?assertEqual(
+                #{Audio => 3596000, ordinary => 640},
+                imboy_quality_timing:load(Path, [Audio, ordinary])
+            )
+        end)
+    end).
+
+audio_profile_scope_is_written_and_compared_test() ->
+    with_path(fun(Path) ->
+        Audio = talk_record_client_audio_http_pg_tests,
+        Results = #{
+            Audio => #{exit => ok, wall_ms => 32100},
+            ordinary => #{exit => ok, wall_ms => 925}
+        },
+        with_audio_window("short", fun() ->
+            ok = imboy_quality_timing:save(Path, Results),
+            {ok, Bytes} = file:read_file(Path),
+            ?assertMatch(#{<<"audio_window">> := <<"short_20s">>}, json:decode(Bytes)),
+            ?assertEqual(
+                #{Audio => 32100, ordinary => 925},
+                imboy_quality_timing:load(Path, [Audio, ordinary])
+            )
+        end),
+        with_audio_window("original", fun() ->
+            ?assertEqual(#{ordinary => 925}, imboy_quality_timing:load(Path, [Audio, ordinary]))
+        end)
+    end).
+
+with_audio_window(Window, Fun) ->
+    Key = "IMBOY_EUNIT_AUDIO_WINDOW",
+    Previous = os:getenv(Key),
+    true = os:putenv(Key, Window),
+    try
+        Fun()
+    after
+        case Previous of
+            false -> os:unsetenv(Key);
+            _ -> os:putenv(Key, Previous)
+        end
+    end.
 
 with_path(Fun) ->
     Path = imboy_eunit_tmp:json_path("quality-times"),

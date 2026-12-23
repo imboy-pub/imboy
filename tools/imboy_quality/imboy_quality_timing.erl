@@ -4,8 +4,18 @@
 -behaviour(eunit_listener).
 -include_lib("kernel/include/file.hrl").
 -export([
-    load/2, save/2, start/1, init/1, handle_begin/3, handle_end/3, handle_cancel/3, terminate/2
+    load/2,
+    save/2,
+    unscoped_estimates/1,
+    start/1,
+    init/1,
+    handle_begin/3,
+    handle_end/3,
+    handle_cancel/3,
+    terminate/2
 ]).
+
+-define(AUDIO_ROOT, talk_record_client_audio_http_pg_tests).
 
 load(Path, Roots) ->
     try
@@ -13,7 +23,9 @@ load(Path, Roots) ->
         {ok, #file_info{type = regular, size = Size}} = file:read_link_info(Path),
         true = Size =< 4194304,
         {ok, Bin} = file:read_file(Path),
-        #{<<"schema">> := 1, <<"root_ms">> := Times} = json:decode(Bin),
+        #{<<"schema">> := 1, <<"root_ms">> := Times} = Profile = json:decode(Bin),
+        Window = maps:get(<<"audio_window">>, Profile, undefined),
+        true = lists:member(Window, [undefined, <<"original">>, <<"short_20s">>]),
         true = lists:all(fun valid_ms/1, maps:values(Times)),
         Est = maps:from_list([
             {M, max(500, Ms)}
@@ -21,9 +33,27 @@ load(Path, Roots) ->
             {ok, Ms} <- [maps:find(atom_to_binary(M), Times)]
         ]),
         true = map_size(Est) > 0,
-        Est
+        scope_estimates(Est, Window)
     catch
         error:_ -> error({invalid_timing_profile, Path})
+    end.
+
+%% Pre-scope profiles and legacy worker streams may contain an hour-long
+%% natural expiry. They remain usable for the original window, not the short
+%% one. Unrelated roots remain reusable across both window choices.
+unscoped_estimates(Est) -> scope_estimates(Est, undefined).
+
+scope_estimates(Est, From) ->
+    case {audio_window(), From} of
+        {Same, Same} -> Est;
+        {<<"original">>, undefined} -> Est;
+        _ -> maps:remove(?AUDIO_ROOT, Est)
+    end.
+
+audio_window() ->
+    case imboy_quality_full:audio_window(os:getenv("IMBOY_EUNIT_AUDIO_WINDOW")) of
+        original -> <<"original">>;
+        {short, 20} -> <<"short_20s">>
     end.
 
 valid_ms(Ms) -> is_integer(Ms) andalso Ms >= 0 andalso Ms =< 86400000.
@@ -43,6 +73,7 @@ write(Path, Times, Unknown) ->
         json:encode(#{
             schema => 1,
             root_ms => Times,
+            audio_window => audio_window(),
             unattributed => Unknown
         }),
         [exclusive]
