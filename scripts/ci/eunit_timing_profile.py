@@ -11,7 +11,9 @@ provisioned the way the sharded runner provisions its workers:
     lane, so VMs share no database and fight over no HTTP port; every VM also
     gets the template binding opted-in fixtures clone from;
   * exclusive roots reuse the runner's own contract tables (a clone, a config
-    and an env per root) and run serially, like the exclusive lane;
+    and an env per root) and take lanes like ordinary roots -- the provisioner
+    hands every private config its own HTTP/adm port pair, so no two VMs share
+    a listener (the official exclusive lane still runs serially);
   * ordinary roots run in batches (EUNIT_MODS) of N per fresh VM, the way a
     sharded worker VM hosts many roots; a root only a lone VM timed is batched
     again, because a lone VM overstates every HTTP root by its boot;
@@ -164,8 +166,22 @@ try
     end,
     %% make is handed the name without .config while inttest_marker_db insists that
     %% this very path is a regular file: the same bytes go under both names.
-    Write = fun(Name, K, Binding) ->
-        Bytes = imboy_quality_resources:config_bytes(Repo, Base, K, Binding),
+    %% Every written config also gets its own HTTP/adm port pair: the contract
+    %% tables' slot indices overlap between families (attv5 starts at 20, isolated
+    %% at 40), which is what kept the exclusive lane serial. One counter from 100
+    %% on makes every pair unique, so exclusive roots can take lanes like ordinary
+    %% ones; the kernel-side listener port is TEST_HTTP_PORT=0 anyway.
+    Write = fun(Name, _Slot, Binding) ->
+        Index =
+            case get(port_index) of
+                undefined ->
+                    put(port_index, 100),
+                    100;
+                K ->
+                    put(port_index, K + 1),
+                    K + 1
+            end,
+        Bytes = imboy_quality_resources:config_bytes(Repo, Base, Index, Binding),
         Path = filename:join(Dir, Name),
         ok = file:write_file(Path, Bytes, [exclusive]),
         ok = file:write_file(Path ++ ".config", Bytes, [exclusive]),
@@ -455,7 +471,7 @@ def render_markdown(profile, top):
         lines.append('| %s | %d | %d | %d | %s |' % (name, roots, ms, peak, slowest))
 
     lines += ['', '## Worker model (LPT over timed ordinary roots, each floored at %dms like the gate; '
-                   'exclusive lane serial)' % ROOT_FLOOR_MS, '',
+                   'exclusive serial, the way the official runner still runs it)' % ROOT_FLOOR_MS, '',
               '| workers | ordinary lane s | exclusive serial s | serial upper bound s |',
               '|---:|---:|---:|---:|']
     for row in worker_model(profile):
@@ -464,7 +480,8 @@ def render_markdown(profile, top):
             (row['ordinary_ms'] + row['exclusive_ms']) / 1000))
     counted, in_vm, wall = exclusive_lane(profile)
     lines += ['',
-              '- exclusive lane: %d timed roots, in-VM %.1fs, serial wall %.1fs (VM startup %.1fs)' % (
+              '- exclusive roots: %d timed, in-VM %.1fs, serial-equivalent wall %.1fs (VM startup %.1fs); '
+              'measured across lanes, so this sum is what they cost, not how long they took' % (
                   counted, in_vm / 1000, wall / 1000, (wall - in_vm) / 1000)]
 
     lines += ['', '## Untimed roots', '']
@@ -583,7 +600,11 @@ def base_env(cfg, prepared):
     # then race on ebin/imboy.app); only the VM sees `test`, the way the sharded
     # runner starts its workers -- the HTTP suites assert os:getenv("IMBOYENV").
     env = {'IMBOYENV': 'local', 'ERL_CRASH_DUMP_BYTES': '0',
-           'ERL_FLAGS': ' '.join(filter(None, ['-env IMBOYENV ' + cfg.imboyenv, cfg.erl_flags]))}
+           'ERL_FLAGS': ' '.join(filter(None, ['-env IMBOYENV ' + cfg.imboyenv, cfg.erl_flags])),
+           # eunit_runner overrides http_port with this; 0 lets the kernel pick a
+           # free port per VM, so parallel VMs can never fight over one fixed
+           # listener (official full_env exports the same value).
+           'TEST_HTTP_PORT': '0'}
     if prepared.get('binding'):
         env['IMBOY_EUNIT_MARKER_TEMPLATE'] = prepared['binding']
     if prepared.get('maint_db'):
@@ -829,9 +850,12 @@ def collect(cfg):
              for index, roots in enumerate(batches(rebatch, cfg.batch))], 3)
 
     if not cfg.skip_exclusive:
-        # The exclusive lane is serial by contract: its private configs share HTTP
-        # ports with each other, and an idle machine is what its timing should see.
-        execute(single_jobs('x-', universe['excluded'], 'single', lambda index, root: 0), 1, lanes=1)
+        # Exclusive roots take lanes like ordinary ones: every private config now
+        # carries its own HTTP/adm port pair (one counter in the provisioner),
+        # while each root keeps its own clone, contract env and, where the family
+        # writes one, its own config.
+        execute(single_jobs('x-', universe['excluded'], 'single',
+                            lambda index, root: index % cfg.lanes), 1)
 
     records = load_records(cfg.out)
     meta = {'created_at': time.strftime('%Y-%m-%dT%H:%M:%S%z'), 'system_id': cfg.prepared['system_id'],

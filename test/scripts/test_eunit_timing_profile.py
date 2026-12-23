@@ -43,7 +43,7 @@ out = os.environ['IMBOY_EUNIT_PROFILE_OUT']
 names = sorted(k for k in os.environ if k.startswith('TALK_OWNED_') or k in (
     'TALK_RECORD_PRIVATE_GARAGE_CONFIG', 'TALK_HTTP_AAC_FIXTURE', 'IMBOYENV', 'ERL_FLAGS',
     'TEXTGUARD_TEST_BINARY', 'IMBOY_HIRD_BIN', 'IMBOY_TEST_CONFIG', 'IMBOY_EUNIT_MARKER_TEMPLATE',
-    'AG31_PG_DB'))
+    'AG31_PG_DB', 'TEST_HTTP_PORT'))
 dump = {k: os.environ[k] for k in names}
 # What make was told on its command line: the private config and the selection.
 dump['ARGS'] = {'EUNIT_CONFIG': next((a[len('EUNIT_CONFIG='):] for a in args if a.startswith('EUNIT_CONFIG=')), None),
@@ -266,7 +266,8 @@ class ProfileTests(unittest.TestCase):
         self.assertIn('- failed (1): r3', report)
         self.assertIn('- not_run (1): r5', report)
         self.assertIn('| 8 | 8.0 | 11.5 | 19.5 |', report)
-        self.assertIn('- exclusive lane: 2 timed roots, in-VM 7.0s, serial wall 11.5s (VM startup 4.5s)', report)
+        self.assertIn('- exclusive roots: 2 timed, in-VM 7.0s, serial-equivalent wall 11.5s (VM startup 4.5s); '
+                      'measured across lanes, so this sum is what they cost, not how long they took', report)
 
 
 class CollectTests(unittest.TestCase):
@@ -354,7 +355,8 @@ class CollectTests(unittest.TestCase):
                           'TALK_OWNED_RUN_ROOT': str(self.stack.resolve() / 'talk_owned') + '/run',
                           'TALK_OWNED_SCRATCH_ROOT': str(self.stack.resolve() / 'talk_owned'),
                           'TALK_RECORD_PRIVATE_GARAGE_CONFIG': PREPARED['garage_config'],
-                          'TALK_HTTP_AAC_FIXTURE': PREPARED['aac_fixture'], 'IMBOYENV': 'local'},
+                          'TALK_HTTP_AAC_FIXTURE': PREPARED['aac_fixture'], 'IMBOYENV': 'local',
+                          'TEST_HTTP_PORT': '0'},
                          single)
         self.assertEqual(single, batch)
 
@@ -369,8 +371,10 @@ class CollectTests(unittest.TestCase):
             '0': timing + '/w0', '1': timing + '/w1'})
         self.collect(ProfileTests.UNIVERSE, {'r1': 10, 'r2': 10, 'r3': 10, 'r4': 10, 'r5': 10, 'r6': 10,
                                              'e1': 10, 'e2': 10})
-        # Exclusive roots are the serial lane and, uncontracted, keep lane 0's clone.
-        for item, lane in (('b000', 0), ('b001', 1), ('b002', 0), ('s-r4', 0), ('x-e1', 0), ('x-e2', 0)):
+        # Exclusive roots take lanes like ordinary ones; an uncontracted one keeps
+        # its lane's clone config.
+        for item, lane in (('b000', 0), ('b001', 1), ('b002', 0), ('s-r4', 0),
+                           ('x-e1', 0), ('x-e2', 1)):
             with self.subTest(item=item):
                 vm = self.vm(item)
                 self.assertEqual(timing + '/w%d' % lane, vm['IMBOY_TEST_CONFIG'])
@@ -378,6 +382,23 @@ class CollectTests(unittest.TestCase):
                 self.assertEqual('77:abc012def345', vm['IMBOY_EUNIT_MARKER_TEMPLATE'])
         self.assertEqual('EUNIT_MODS=r1,r2', self.vm('b000')['ARGS']['selection'][0])
         self.assertEqual(2, self.lanes)
+
+    def test_provision_hands_every_written_config_its_own_port_pair(self):
+        # The contract tables' slot indices overlap between families (attv5 starts
+        # at 20, isolated at 40), which is what kept the exclusive lane serial. One
+        # counter from 100 on makes every written HTTP/adm pair unique, so roots
+        # can share lanes; the slot the tables pass in is ignored.
+        write = re.search(r'Write = fun\(Name, _Slot, Binding\) ->(.*?)\n    end,',
+                          profile_tool.PROVISION_ERL, re.S).group(1)
+        self.assertIn('put(port_index, 100)', write)
+        self.assertIn('put(port_index, K + 1)', write)
+        self.assertIn('config_bytes(Repo, Base, Index, Binding)', write)
+        self.assertNotIn('config_bytes(Repo, Base, K, Binding)', write)
+        # ... and collect sends the exclusive jobs across the configured lanes.
+        source = SCRIPT.read_text(encoding='utf-8')
+        block = re.search(r'if not cfg\.skip_exclusive:\n(.*?)\n\n    records', source, re.S).group(1)
+        self.assertIn("index % cfg.lanes", block)
+        self.assertNotIn('lanes=1', block)
 
     def test_collect_refuses_a_private_config_outside_the_owned_root(self):
         self.prepared['workers'] = {'0': '/synthetic/elsewhere/w0'}
@@ -396,7 +417,7 @@ class CollectTests(unittest.TestCase):
         self.assertEqual(('imboy_quality_ag31_grant_t1', timing + '/e1', timing + '/e1'),
                          (contracted['AG31_PG_DB'], contracted['IMBOY_TEST_CONFIG'],
                           contracted['ARGS']['EUNIT_CONFIG']))
-        self.assertEqual(timing + '/w0', neighbour['IMBOY_TEST_CONFIG'])
+        self.assertEqual(timing + '/w1', neighbour['IMBOY_TEST_CONFIG'])
         self.assertNotIn('AG31_PG_DB', neighbour)
         # The VM still gets the values; --out, which people copy and quote from, keeps names only.
         written = (self.out / 'prepared.json').read_text(encoding='utf-8')
