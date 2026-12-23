@@ -22,6 +22,7 @@ setup() ->
     ok = elib_tsid:init(#{dc_id => 1, node_id => 9}),
     State = inttest_marker_db:provision(#{
         env_prefix => ?PREFIX,
+        candidate_template => true,
         connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]}
     }),
     Conn = maps:get(conn, State),

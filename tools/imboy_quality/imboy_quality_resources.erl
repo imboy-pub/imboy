@@ -16,6 +16,7 @@
     ensure_candidate_template/3,
     template_action/2,
     template_digest/2,
+    actual_template_environment/1,
     migration_head/1,
     start_garage/3,
     garage_executable/0,
@@ -318,9 +319,11 @@ garage_executable() ->
                         false -> error({garage_binary_missing, Path});
                         P -> P
                     end;
-                _ -> error({garage_binary_must_be_absolute, Path})
+                _ ->
+                    error({garage_binary_must_be_absolute, Path})
             end;
-        _ -> error(invalid_garage_binary_override)
+        _ ->
+            error(invalid_garage_binary_override)
     end.
 
 start_garage(Ctrl, Tag, Buckets) ->

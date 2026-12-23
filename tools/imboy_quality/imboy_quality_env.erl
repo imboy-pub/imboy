@@ -274,8 +274,13 @@ prepare_started(Ctrl, Workers, Repo, Base, Args, ResourceRoot, Handle) ->
         ),
         #{
             env => [
+                %% Only explicitly opted-in fresh, head-schema fixtures consume this.
+                {"IMBOY_EUNIT_MARKER_TEMPLATE",
+                    binary_to_list(ExpectedSystemId) ++ ":" ++ maps:get(digest, Tpl)},
+                {"T07_INTTEST_PG_USER", maps:get(user, PgEnv)},
                 {"I03_TEST_ROOT", Scratch},
-                {"I03_TEST_FIXTURE", filename:join(Repo, "test/fixtures/geo_regions/consumer_path.json")}
+                {"I03_TEST_FIXTURE",
+                    filename:join(Repo, "test/fixtures/geo_regions/consumer_path.json")}
                 | maps:get(env, Talk) ++ talk_garage_env(Scratch, Garage, Aac, Pid)
             ],
             report => #{

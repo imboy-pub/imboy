@@ -12,6 +12,7 @@ audit_pg_test_() ->
     {timeout, 900, fun() ->
         State = inttest_marker_db:provision(#{
             env_prefix => <<"INTBE04_INTTEST">>,
+            candidate_template => true,
             connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]}
         }),
         #{host := Host, port := Port, username := User, password := Pass} =

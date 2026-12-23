@@ -30,6 +30,32 @@ candidate_template_policy_test() ->
             ]
     ].
 
+candidate_clone_uses_the_worker_maintenance_config_test() ->
+    File = filename:join(
+        imboy_eunit_tmp:real_root(),
+        "imboy-marker-worker-" ++ os:getpid() ++ "-" ++
+            integer_to_list(erlang:unique_integer([positive, monotonic])) ++ ".config"
+    ),
+    Args = #{
+        host => "127.0.0.1",
+        port => 51421,
+        username => "marker_fixture_user",
+        password => "synthetic_fixture_password",
+        database => "imboy_quality_worker_clone"
+    },
+    Pg = #{start_mfa => {epgsql, connect, [Args]}},
+    Config = [{imboy, [{pg_conf, Pg}]}],
+    Extra = #{codecs => [{epgsql_codec_rfc3339_bin, []}]},
+    ok = file:write_file(File, io_lib:format("~tp.~n", [Config]), [exclusive]),
+    try
+        Expected = (maps:remove(database, Args))#{
+            maint_db => <<"postgres">>, connect_extra => Extra
+        },
+        ?assert(inttest_marker_db:clone_server({ok, [[File]]}, File, Extra) =:= Expected)
+    after
+        ok = file:delete(File)
+    end.
+
 schema_mode_contract_test() ->
     ?assertEqual(full, inttest_marker_db:schema_mode(#{})),
     ?assertEqual(full, inttest_marker_db:schema_mode(#{schema_mode => full})),

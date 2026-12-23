@@ -14,6 +14,7 @@ lease_pg_facts_gate_test_() ->
     {timeout, 900, fun() ->
         State = inttest_marker_db:provision(#{
             env_prefix => <<"INTBE04_INTTEST">>,
+            candidate_template => true,
             connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]}
         }),
         Server = (maps:get(server, State))#{database => maps:get(db, State)},

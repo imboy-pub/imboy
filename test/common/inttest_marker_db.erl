@@ -4,10 +4,9 @@
 %%
 %% 由 ORG-BACKEND-TESTFIX-B（organization_member_repo_integration_tests，
 %% 提交 3e9a011c）验证过的配方泛化而来：
-%%   * 目标服务器解析优先级：环境变量 <PREFIX>_PG_HOST/_PG_PORT/_PG_USER/
-%%     _PG_PASSWORD(/_MAINT_DB) 逐项覆盖 eunit VM 配置（-config 装载的
-%%     application:get_env(imboy, pg_conf) 的 epgsql connect 参数）。
-%%     源码不内置任何主机/端口/库名/口令。
+%%   * fresh/prebuilt 仍用 <PREFIX>_PG_HOST/_PG_PORT/_PG_USER/_PG_PASSWORD
+%%     (/_MAINT_DB) 覆盖 eunit VM 应用配置。显式 opt-in 的 clone 只从本
+%%     worker 的 -config 文件解析维护连接，与控制器建模板的配置来源一致。
 %%   * 每次运行建一次性 marker 库 inttest_<prefix>_<微秒>_<rand>：
 %%     建库 → 预置 clean-deploy 前置的 12 个 PG 扩展 → erlang_migrate:up
 %%     全链（strict，与生产/演练同口径）→ 调用方自持事务（BEGIN/ROLLBACK
@@ -31,30 +30,7 @@
 
 -export([provision/1, release/1, safe_connect/1, migration_head/0, schema_mode/1, connect_opts/2]).
 -ifdef(TEST).
--export([await_connect/4, v5_tls_extra/2, template_plan/2]).
-
-%% Only explicitly reviewed business fixtures may derive their own disposable
-%% DB from the controller's sealed template. Never clone for migration tests.
-template_plan(_, false) ->
-    fresh;
-template_plan(#{env_prefix := <<"V5_INTTEST", _/binary>>}, _) ->
-    fresh;
-template_plan(#{candidate_template := true} = Opts, Binding) ->
-    case {schema_mode(Opts), maps:is_key(migration_target, Opts), maps:get(reuse, Opts, false)} of
-        {full, false, false} ->
-            case
-                re:run(Binding, "^([0-9]{1,20}):([a-f0-9]{12})\\z", [
-                    {capture, all_but_first, binary}
-                ])
-            of
-                {match, [Id, Digest]} -> {clone, Id, Digest};
-                nomatch -> error(invalid_candidate_template_binding)
-            end;
-        _ ->
-            fresh
-    end;
-template_plan(_, _) ->
-    fresh.
+-export([await_connect/4, v5_tls_extra/2, template_plan/2, clone_server/3]).
 -endif.
 
 -define(EXTENSIONS, [
@@ -180,27 +156,57 @@ provision_fresh(Opts) when is_map(Opts) ->
     ConnectExtra = maps:get(connect_extra, Opts, #{}),
     {ok, _} = application:ensure_all_started(epgsql),
     _ = code:add_patha("deps/erlang_migrate/ebin"),
-    Server = resolve_server(Prefix, ConnectExtra),
-    MaintConn = connect_server(Server, maint_db(Prefix)),
     {DbName, Prebuilt} =
         case bound_v5_database(Prefix) of
             {ok, Bound} -> {Bound, true};
             error -> {marker_db_name(Prefix), false}
         end,
+    Plan =
+        try
+            case Prebuilt of
+                true -> prebuilt;
+                false -> template_plan(Opts, os:getenv("IMBOY_EUNIT_MARKER_TEMPLATE"))
+            end
+        catch
+            PlanClass:PlanReason:PlanStack ->
+                erlang:raise(
+                    PlanClass, {marker_db_provision_failed, DbName, PlanReason}, PlanStack
+                )
+        end,
+    Server =
+        case Plan of
+            {clone, _, _} ->
+                clone_server(
+                    init:get_argument(config), os:getenv("IMBOY_TEST_CONFIG"), ConnectExtra
+                );
+            _ ->
+                resolve_server(Prefix, ConnectExtra)
+        end,
+    MaintConn = connect_server(Server, maps:get(maint_db, Server)),
+    %% A rejected binding or failed CREATE never authorizes DROP.
     try
-        case Prebuilt of
-            true ->
-                %% Bound databases are created, migrated and owned by the
-                %% gate executor under the authorized scratch receipt; the
-                %% fixture only connects.
+        case Plan of
+            prebuilt ->
                 ok;
-            false ->
-                ok = create_db_retry(MaintConn, DbName),
-                ok = ensure_extensions(Server, DbName),
-                case schema_mode(Opts) of
-                    full -> ok = migrate_result(migrate_fresh_db(Server, DbName, Opts));
-                    empty -> ok
-                end
+            _ ->
+                Clause = template_clause(Plan, MaintConn, Server),
+                ok = create_db_retry(MaintConn, DbName, Clause, 3, 1000)
+        end
+    catch
+        Kind:Why:Trace ->
+            close_quiet(MaintConn),
+            erlang:raise(Kind, {marker_db_provision_failed, DbName, Why}, Trace)
+    end,
+    try
+        case Plan of
+            prebuilt -> ok;
+            fresh -> ok = ensure_extensions(Server, DbName);
+            {clone, _, _} -> ok = verify_clone(Server, DbName, Plan)
+        end,
+        case {Prebuilt, schema_mode(Opts)} of
+            %% Also run the strict migration check on every clone.
+            {false, full} -> ok = migrate_result(migrate_fresh_db(Server, DbName, Opts));
+            _ -> ok
         end,
         %% A1c：marker 库自身连接同样走重试（原先裸 safe_connect 一次失败即
         %% 整个 provision 报废），与 connect_server 同预算。
@@ -379,6 +385,49 @@ resolve_server(Prefix, ConnectExtra) ->
         maint_db => maint_db(Prefix),
         connect_extra => SecuredExtra
     }.
+
+%% The controller and its worker must resolve the same scratch server. Read
+%% the file also named by -config and IMBOY_TEST_CONFIG, not a prior suite's
+%% application env or per-prefix overrides. The controller uses postgres as
+%% its maintenance DB; the worker's application database is only a clone.
+clone_server({ok, [[Path]]}, Path, ConnectExtra) when is_list(Path) ->
+    case filename:pathtype(Path) =:= absolute andalso filelib:is_regular(Path) of
+        true ->
+            clone_server_from_config(Path, ConnectExtra);
+        false ->
+            error(candidate_template_worker_config_required)
+    end;
+clone_server(_, _, _) ->
+    error(candidate_template_worker_config_required).
+
+clone_server_from_config(Path, Extra) ->
+    Args =
+        try imboy_quality_fixture:pg_args_from_config(Path) of
+            Value -> Value
+        catch
+            error:_ -> error(invalid_candidate_template_worker_config)
+        end,
+    case Args of
+        #{host := Host, port := Port0, username := User, password := Pass} when
+            (Host =:= "127.0.0.1" orelse Host =:= <<"127.0.0.1">>),
+            is_integer(Port0),
+            Port0 > 0,
+            Port0 =< 65535,
+            (is_list(User) orelse is_binary(User)),
+            (is_list(Pass) orelse is_binary(Pass))
+        ->
+            ok = test_pg_guard:refuse_shared_pg(Host, Port0),
+            #{
+                host => Host,
+                port => Port0,
+                username => User,
+                password => Pass,
+                maint_db => <<"postgres">>,
+                connect_extra => Extra
+            };
+        _ ->
+            error(invalid_candidate_template_worker_config)
+    end.
 
 %% Preserve only explicitly supplied CA bytes and construct the verification
 %% policy ourselves. This is not resource authorization; safe_connect still
@@ -750,22 +799,75 @@ flush_sock_exit() ->
         ok
     end.
 
+%% Only explicitly reviewed business fixtures may derive their own disposable
+%% DB from the controller's sealed template. Never clone for migration tests.
+template_plan(_, false) ->
+    fresh;
+template_plan(#{env_prefix := <<"V5_INTTEST", _/binary>>}, _) ->
+    fresh;
+template_plan(#{candidate_template := true} = Opts, Binding) ->
+    case {schema_mode(Opts), maps:is_key(migration_target, Opts), maps:get(reuse, Opts, false)} of
+        {full, false, false} ->
+            case
+                re:run(Binding, "^([0-9]{1,20}):([a-f0-9]{12})\\z", [
+                    {capture, all_but_first, binary}
+                ])
+            of
+                {match, [Id, Digest]} -> {clone, Id, Digest};
+                nomatch -> error(invalid_candidate_template_binding)
+            end;
+        _ ->
+            fresh
+    end;
+template_plan(_, _) ->
+    fresh.
+
+template_clause(fresh, _, _) ->
+    <<>>;
+template_clause({clone, Id, Digest}, C, #{host := Host}) ->
+    true = lists:member(Host, ["127.0.0.1", <<"127.0.0.1">>]),
+    Name = <<"imboy_quality_tpl_", Digest/binary>>,
+    Comment = <<"IMBOY_ERLANG_QUALITY:template:", Digest/binary>>,
+    {ok, _, [{Id, Comment}]} = epgsql:equery(
+        C,
+        "SELECT system_identifier::text, shobj_description(d.oid, 'pg_database') "
+        "FROM pg_database d CROSS JOIN pg_control_system() "
+        "WHERE datname=$1 AND datistemplate AND NOT datallowconn AND datdba=current_user::regrole::oid",
+        [Name]
+    ),
+    <<" TEMPLATE ", Name/binary>>.
+
+verify_clone(Server, DbName, {clone, Id, Digest}) ->
+    C = connect_server(Server, DbName),
+    try
+        Id = list_to_binary(imboy_quality_fixture:system_identifier(C)),
+        Head = migration_head(),
+        {ok, _, [{DbName, Digest, Head}]} = epgsql:equery(
+            C,
+            "SELECT current_database()::text, digest, head FROM imboy_quality_meta.imboy_quality_template",
+            []
+        ),
+        {ok, Head, false} = erlang_migrate:version(#{conn => C, dir => "priv/migrations"}),
+        Environment = imboy_quality_resources:actual_template_environment(C),
+        Digest = list_to_binary(imboy_quality_resources:template_digest(".", Environment)),
+        ok
+    after
+        close_quiet(C)
+    end.
+
 %% 共享测试容器上多会话并发建/删库时，CREATE DATABASE 可能瞬态 58P02
 %% duplicate_file（新库 OID 目录与并发事务的文件分配撞车；2026-10-01 run10
 %% 实证，事后核查 base/ 无孤儿目录，属纯瞬态）。与 connect_retry 同一韧性
 %% 口径：小预算退避重试，耗尽后仍原样抛错（fail-closed 不变）。
-create_db_retry(Conn, DbName) ->
-    create_db_retry(Conn, DbName, 3, 1000).
-
-create_db_retry(_Conn, DbName, 0, _SleepMs) ->
+create_db_retry(_Conn, DbName, _Clause, 0, _SleepMs) ->
     erlang:error({marker_db_create_failed, DbName, retry_exhausted});
-create_db_retry(Conn, DbName, Attempts, SleepMs) ->
-    case epgsql:squery(Conn, <<"CREATE DATABASE ", DbName/binary>>) of
+create_db_retry(Conn, DbName, Clause, Attempts, SleepMs) ->
+    case epgsql:squery(Conn, <<"CREATE DATABASE ", DbName/binary, Clause/binary>>) of
         {ok, _, _} ->
             ok;
         {error, {error, _, <<"58P02">>, duplicate_file, _}} when Attempts > 1 ->
             timer:sleep(SleepMs),
-            create_db_retry(Conn, DbName, Attempts - 1, SleepMs);
+            create_db_retry(Conn, DbName, Clause, Attempts - 1, SleepMs);
         {error, Reason} ->
             erlang:error({marker_db_create_failed, DbName, Reason})
     end.
