@@ -16,18 +16,21 @@
 # 每一轮都是新实例：不复用旧容器、旧 system_identifier 或旧验收账本。
 #
 # 用法：
-#   eunit_owned_pg.sh up   [--root DIR]          起栈、迁移、派生配置，写 identity.json
+#   eunit_owned_pg.sh up                       起栈、迁移、派生配置，写 identity.json（运行根总是新建）
 #   eunit_owned_pg.sh run  [--root DIR] [--] CMD 载入本轮环境后执行 CMD（缺省全量 eunit-local）
 #   eunit_owned_pg.sh status [--root DIR]        打印脱敏身份
-#   eunit_owned_pg.sh down [--root DIR]          仅按本项目标签与精确 ID 拆除并留 cleanup.json
+#   eunit_owned_pg.sh down [--root DIR]          按项目标签拆除（须与 identity.json 的容器 ID 同属一个项目），
+#                                               删除运行根内含口令的文件，留 cleanup.json
 #
 # run 缺省导出 IMBOY_EUNIT_AUDIO_WINDOW=short（Client Audio 夹具走 20s 有界会话，
 # 不再自然等待 3600s）；调用方显式设置 short|original 则保留，其他取值拒绝。
 # TALK_OWNED_* 缺省不导出；调用方给出 5 个非机密值（MAINT_DB/PG_MARKER/PG_SYSTEM_ID/
 # RUN_ROOT/SCRATCH_ROOT）即选用该合同，PG 四项由本栈补齐，半套或不匹配即拒绝。
 #
-# 缺省运行目录：$TMPDIR/imboy-eunit-owned-<owner>（0700）。口令只落
-# <root>/secret.env（0600），不进命令行、日志或 identity.json。
+# 缺省运行目录：$TMPDIR/imboy-eunit-owned-<owner>（0700）。口令只落运行根内的四个
+# 0600 文件：secret.env、compose.json、sys.config、garage/garage.toml（Garage 自身另在
+# garage/lib 下写节点私钥与密钥表）；不进命令行、日志或 identity.json。down 与起栈
+# 失败时四个文件与 garage/lib 一并删除。
 #
 # 退出码：0 成功；1 运行错误；2 用法/所有权/隔离校验失败。
 set -euo pipefail
@@ -63,8 +66,23 @@ usage() {
     exit 2
 }
 
+# 运行根内落有本轮口令的文件，以及 Garage 自己写下节点私钥与密钥表的状态目录
+# （garage/lib/meta：node_key、db.lmdb）。down 与起栈失败时一并删除，磁盘上不留口令副本。
+SECRET_FILES=(secret.env compose.json sys.config garage/garage.toml)
+GARAGE_STATE=garage/lib
+
+remove_secret_files() {
+    local f
+    for f in "${SECRET_FILES[@]}"; do
+        rm -f "$ROOT/$f"
+    done
+    # 栈已拆除后这份状态无人再读；rm -rf 对符号链接只删链接本身，不跟随。
+    rm -rf "${ROOT:?}/${GARAGE_STATE:?}"
+}
+
 # ---------------------------------------------------------------- 解析参数
 ROOT=""
+ROOT_GIVEN=""
 CMD=""
 ARGS=()
 while [ $# -gt 0 ]; do
@@ -77,10 +95,12 @@ while [ $# -gt 0 ]; do
         --root)
             [ $# -ge 2 ] || usage
             ROOT=$2
+            ROOT_GIVEN=1
             shift 2
             ;;
         --root=*)
             ROOT=${1#--root=}
+            ROOT_GIVEN=1
             shift
             ;;
         --)
@@ -98,6 +118,10 @@ while [ $# -gt 0 ]; do
     esac
 done
 [ -n "$CMD" ] || usage
+# 显式给出的空 --root 不得静默退回 IMBOY_EUNIT_OWNED_ROOT：空的 "$UNSET_VAR" 会拆错栈。
+if [ -n "$ROOT_GIVEN" ] && [ -z "$ROOT" ]; then
+    die "--root needs a non-empty run root directory"
+fi
 
 require_docker() {
     command -v docker >/dev/null 2>&1 || fail "docker CLI not found"
@@ -109,10 +133,6 @@ image_ref() {
     # image_ref <tag> —— 只接受本机已有镜像，返回 repo@sha256 摘要引用。
     docker image inspect "$1" --format '{{if .RepoDigests}}{{index .RepoDigests 0}}{{else}}{{.Id}}{{end}}' 2>/dev/null ||
         fail "image '$1' is not present locally; pull it explicitly first (this script never pulls)"
-}
-
-image_id() {
-    docker image inspect "$1" --format '{{.Id}}'
 }
 
 free_port() {
@@ -304,12 +324,13 @@ print(json.dumps({
 PY
     printf '%s\n' "$PROJ" >"$ROOT/project"
 
-    # 口令只落 0600 文件；compose.json 同权限，供 docker compose 读取。
+    # compose.json 与 garage.toml 必须含口令才能被 docker compose / Garage 读取：
+    # 三个文件同为 0600，并与 secret.env 一起记入 SECRET_FILES。
     chmod 600 "$ROOT/compose.json" "$ROOT/garage/garage.toml"
     cat >"$ROOT/secret.env" <<EOF
 EUNIT_OWNED_OWNER=$OWNER
 EUNIT_OWNED_PROJECT=$PROJ
-EUNIT_OWNED_ROOT=$ROOT
+EUNIT_OWNED_ROOT='$ROOT'
 EUNIT_OWNED_PG_PORT=$PG_PORT
 EUNIT_OWNED_PG_PASSWORD=$PG_PASSWORD
 EUNIT_OWNED_GARAGE_PORT=$GARAGE_PORT
@@ -318,11 +339,35 @@ EOF
 }
 
 # ---------------------------------------------------------------- up
+# 起栈中途失败或被中断时不留半成品栈：按本项目标签拆除并删除含口令的文件，原退出码
+# 不变。docker 不可达或拆不掉时，compose.json/garage.toml 仍是 down 所需，予以保留并
+# 打印确切的 down 命令交由调用方善后。
+on_up_exit() {
+    local status=$1 torn_down=0
+    trap - EXIT
+    [ "$status" -ne 0 ] || return 0
+    echo "ERROR: 'up' failed (exit $status)" >&2
+    if [ -f "$ROOT/compose.json" ] && docker info >/dev/null 2>&1; then
+        if compose down --volumes --remove-orphans >>"$ROOT/compose-down.log" 2>&1; then
+            torn_down=1
+            echo "ERROR: removed the partial stack of project $PROJ" >&2
+        fi
+    fi
+    if [ "$torn_down" -eq 1 ] || [ ! -f "$ROOT/compose.json" ]; then
+        remove_secret_files
+    else
+        rm -f "$ROOT/secret.env"
+        echo "ERROR: the partial stack of project $PROJ may still be running; run: $0 down --root '$ROOT'" >&2
+    fi
+    return 0
+}
+
 cmd_up() {
     require_docker
     if [ -z "$ROOT" ]; then new_root; else die "refusing to reuse an existing run root: $ROOT (each run needs a fresh root)"; fi
     OWNER=$(cat "$ROOT/owner")
     PROJ="imboy-eunit-owned-${OWNER:0:12}"
+    trap 'on_up_exit $?' EXIT
     log "run root: $ROOT"
     log "project:   $PROJ"
 
@@ -404,8 +449,10 @@ cmd_up() {
     g_key_id=$(printf '%s\n' "$g_key_out" | sed -n 's/^Key ID: *//p')
     g_secret=$(printf '%s\n' "$g_key_out" | sed -n 's/^Secret key: *//p')
     [ -n "$g_key_id" ] && [ -n "$g_secret" ] || fail "cannot parse garage key output"
-    docker exec "$garage_cid" /garage bucket allow "$BUCKET_PRIVATE" --read --write --key "$GARAGE_KEY_NAME" >/dev/null 2>&1
-    docker exec "$garage_cid" /garage bucket allow "$BUCKET_PUBLIC" --read --write --key "$GARAGE_KEY_NAME" >/dev/null 2>&1
+    docker exec "$garage_cid" /garage bucket allow "$BUCKET_PRIVATE" --read --write --key "$GARAGE_KEY_NAME" >/dev/null 2>&1 ||
+        fail "garage bucket allow failed: $BUCKET_PRIVATE"
+    docker exec "$garage_cid" /garage bucket allow "$BUCKET_PUBLIC" --read --write --key "$GARAGE_KEY_NAME" >/dev/null 2>&1 ||
+        fail "garage bucket allow failed: $BUCKET_PUBLIC"
     cat >>"$ROOT/secret.env" <<EOF
 EUNIT_OWNED_GARAGE_ACCESS_KEY=$g_key_id
 EUNIT_OWNED_GARAGE_SECRET_KEY=$g_secret
@@ -436,6 +483,7 @@ PY
     }
     tail -n 2 "$ROOT/guard-verify.log"
     log "up complete; export IMBOY_EUNIT_OWNED_ROOT=$ROOT"
+    trap - EXIT
 }
 
 # 由 example 派生本轮 sys.config：只改 pg_conf 端口/口令、Garage 端点/合成密钥，
@@ -523,6 +571,12 @@ cmd_run() {
     export PGHOST=127.0.0.1 PGPORT="$EUNIT_OWNED_PG_PORT" PGUSER="$PG_USER" PGPASSWORD="$EUNIT_OWNED_PG_PASSWORD" PGDATABASE="$PG_DB"
     export EUNIT_CONFIG="$ROOT/sys" EUNIT_USE_RELAY=0 EUNIT_RELAY_TARGET="$EUNIT_OWNED_PG_PORT"
     export IMBOY_AUTO_MIGRATE=false
+    # 应用启动时 imboy_env:override_from_env/0 以 IMBOY_PG_* 盖过配置文件里的 pg_conf 与
+    # super_account：外层 shell 残留的这些变量会把应用连接池指向别的实例（含共享 dev PG），
+    # 故一律钉到本栈。IMBOY_ALLOW_SHARED_PG 会解除测试侧的共享库守卫，同样不得继承。
+    export IMBOY_PG_HOST=127.0.0.1 IMBOY_PG_PORT="$EUNIT_OWNED_PG_PORT" IMBOY_PG_USERNAME="$PG_USER" IMBOY_PG_USER="$PG_USER"
+    export IMBOY_PG_DATABASE="$PG_DB" IMBOY_PG_DB="$PG_DB" IMBOY_PG_PASSWORD="$EUNIT_OWNED_PG_PASSWORD"
+    unset IMBOY_ALLOW_SHARED_PG
     # Client Audio 夹具窗口：缺省 short（20s 有界会话）；只有显式 original 才保留
     # ~1h 的自然过期等待。其余取值在起跑前拒绝，而不是等 VM 内 error。
     audio_window="${IMBOY_EUNIT_AUDIO_WINDOW:-short}"
@@ -546,9 +600,14 @@ cmd_run() {
     export IMBOY_ATTACHMENT_REGISTRY_FROM_GARAGE=true
     local gar_port=$EUNIT_OWNED_GARAGE_PORT
     export IMBOY_GARAGE_PUBLIC_BASE_URL="http://127.0.0.1:$gar_port"
+    export IMBOY_GARAGE_PUBLIC_ENDPOINT="$IMBOY_GARAGE_ENDPOINT"
+    # 完整的 registry JSON 会盖过由本栈 Garage 推导的附件注册表：本栈只认自己的 Garage。
+    unset IMBOY_ATTACHMENT_REGISTRY
     # 真 Garage gate 链夹具的 A0_* 约定（与 tools/imboy_quality 的 worker env 同名同源）。
     export A0_ENDPOINT="$W202_GARAGE_ENDPOINT" A0_AK="$EUNIT_OWNED_GARAGE_ACCESS_KEY" A0_SK="$EUNIT_OWNED_GARAGE_SECRET_KEY"
 
+    # 0700/0600 只属于运行根；交给被测命令的构建产物（beam、.erlang.mk）用常规权限。
+    umask 022
     if [ ${#ARGS[@]} -eq 0 ]; then
         cd "$REPO"
         # 本仓要求 GNU Make 4+；macOS 自带 make 3.81 时退到 gmake。
@@ -582,33 +641,48 @@ PY
 cmd_down() {
     require_docker
     load_root
-    local cid label
-    # 只拆除本项目标签与 identity.json 记录的精确 ID 同时吻合的容器。
+    local cid label ids listing remain vols left=0 f
+    # identity.json 记录的容器必须都属于本项目（不符即拒绝），然后按本项目标签拆除。
     if [ -f "$ROOT/identity.json" ]; then
-        for cid in $(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["pg"]["container_id"], d["garage"]["container_id"])' "$ROOT/identity.json"); do
+        ids=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["pg"]["container_id"], d["garage"]["container_id"])' "$ROOT/identity.json") ||
+            die "identity.json unreadable in $ROOT"
+        for cid in $ids; do
             label=$(docker inspect "$cid" --format '{{index .Config.Labels "com.docker.compose.project"}}' 2>/dev/null || echo gone)
             [ "$label" = "$PROJ" ] || [ "$label" = gone ] || die "refusing to remove container $cid (project label '$label' != '$PROJ')"
         done
     fi
-    compose down --volumes --remove-orphans >"$ROOT/compose-down.log" 2>&1 || {
-        cat "$ROOT/compose-down.log" >&2
-        fail "compose down failed"
-    }
-    local remain
-    remain=$(docker ps -aq --filter "label=com.docker.compose.project=$PROJ" | grep -c . || true)
-    local vols
-    vols=$(docker volume ls -q --filter "label=com.docker.compose.project=$PROJ" | grep -c . || true)
-    rm -f "$ROOT/secret.env"
-    python3 - "$ROOT" "$PROJ" "$remain" "$vols" <<'PY' >"$ROOT/cleanup.json"
+    # compose.json 可能已被一次完成的 down 删除：此时若项目已无残留，重复 down 照样成功。
+    if [ -f "$ROOT/compose.json" ]; then
+        compose down --volumes --remove-orphans >"$ROOT/compose-down.log" 2>&1 || {
+            cat "$ROOT/compose-down.log" >&2
+            fail "compose down failed"
+        }
+    fi
+    # 计数不得把 docker 调用失败记成 0——那会出具一份假的干净回执。
+    listing=$(docker ps -aq --filter "label=com.docker.compose.project=$PROJ") ||
+        fail "cannot list the containers of project $PROJ"
+    remain=$(printf '%s\n' "$listing" | grep -c . || true)
+    listing=$(docker volume ls -q --filter "label=com.docker.compose.project=$PROJ") ||
+        fail "cannot list the volumes of project $PROJ"
+    vols=$(printf '%s\n' "$listing" | grep -c . || true)
+    # 还有残留时 compose.json 是重试 down 所需的，予以保留；回执如实记录口令文件仍在。
+    if [ "$remain" -eq 0 ] && [ "$vols" -eq 0 ]; then
+        remove_secret_files
+    fi
+    for f in "${SECRET_FILES[@]}"; do
+        [ ! -e "$ROOT/$f" ] || left=1
+    done
+    [ ! -e "$ROOT/$GARAGE_STATE" ] || left=1
+    python3 - "$ROOT" "$PROJ" "$remain" "$vols" "$left" <<'PY' >"$ROOT/cleanup.json"
 import json, sys, datetime
-root, proj, remain, vols = sys.argv[1:5]
+root, proj, remain, vols, left = sys.argv[1:6]
 print(json.dumps({"kind": "IMBOY_EUNIT_OWNED_CLEANUP", "project": proj, "run_root": root,
                   "containers_remaining": int(remain), "volumes_remaining": int(vols),
-                  "secret_env_removed": True,
+                  "secret_files_removed": left == "0",
                   "at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")}, indent=2))
 PY
-    log "down complete: containers_remaining=$remain volumes_remaining=$vols (receipt: $ROOT/cleanup.json)"
-    [ "$remain" -eq 0 ] && [ "$vols" -eq 0 ] || fail "owned resources still present after down"
+    log "down complete: containers_remaining=$remain volumes_remaining=$vols secret_files_removed=$([ "$left" -eq 0 ] && echo true || echo false) (receipt: $ROOT/cleanup.json)"
+    [ "$remain" -eq 0 ] && [ "$vols" -eq 0 ] && [ "$left" -eq 0 ] || fail "owned resources still present after down"
 }
 
 case "$CMD" in

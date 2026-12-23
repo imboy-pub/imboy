@@ -92,6 +92,17 @@ class EunitOwnedPgTests(unittest.TestCase):
                 self.assertIn('run root required', result.stderr)
                 self.assertEqual('', result.stdout)
 
+    def test_explicitly_empty_root_is_refused_instead_of_falling_back(self):
+        # `down --root "$UNSET"` must never resolve to whichever stack the environment names.
+        root = self.make_root()
+        for command in ['run', 'status', 'down']:
+            with self.subTest(command=command):
+                result = self.run_script(command, '--root', '', env={'IMBOY_EUNIT_OWNED_ROOT': str(root)})
+                self.assertEqual(2, result.returncode)
+                self.assertIn('--root needs a non-empty run root directory', result.stderr)
+                self.assertEqual('', result.stdout)
+        self.assertTrue((root / 'secret.env').exists())
+
     def test_up_refuses_to_reuse_an_existing_root(self):
         result = self.run_script('up', '--root=' + str(self.make_root()))
         self.assertEqual(2, result.returncode)
@@ -147,6 +158,9 @@ class EunitOwnedPgTests(unittest.TestCase):
     # ------------------------------------------------------------------- run
     RUN_ENV = ['PGHOST', 'PGPORT', 'PGUSER', 'PGDATABASE', 'EUNIT_CONFIG', 'EUNIT_USE_RELAY',
                'EUNIT_RELAY_TARGET', 'IMBOY_AUTO_MIGRATE', 'IMBOY_EUNIT_AUDIO_WINDOW',
+               'IMBOY_PG_HOST', 'IMBOY_PG_PORT', 'IMBOY_PG_USERNAME', 'IMBOY_PG_USER',
+               'IMBOY_PG_DATABASE', 'IMBOY_PG_DB', 'IMBOY_PG_PASSWORD',
+               'IMBOY_GARAGE_PUBLIC_ENDPOINT', 'IMBOY_ATTACHMENT_REGISTRY', 'IMBOY_ALLOW_SHARED_PG',
                'HIRDPOC_PG_PORT', 'HIRDPOC_PG_DB', 'DIRECTORY_SYNC_INTTEST_PG_DB',
                'IMBOY_GARAGE_ENDPOINT', 'IMBOY_GARAGE_BUCKET', 'IMBOY_GARAGE_PUBLIC_BUCKET',
                'IMBOY_ATTACHMENT_REGISTRY_FROM_GARAGE', 'IMBOY_TEST_ENDPOINT',
@@ -180,6 +194,12 @@ class EunitOwnedPgTests(unittest.TestCase):
             'PGDATABASE': 'imboy_v1',
             'EUNIT_CONFIG': os.path.realpath(str(root)) + '/sys', 'EUNIT_USE_RELAY': '0',
             'EUNIT_RELAY_TARGET': '15499', 'IMBOY_AUTO_MIGRATE': 'false',
+            # imboy_env:override_from_env/0 lets these outrank the derived config at app start.
+            'IMBOY_PG_HOST': '127.0.0.1', 'IMBOY_PG_PORT': '15499', 'IMBOY_PG_USERNAME': 'imboy_user',
+            'IMBOY_PG_USER': 'imboy_user', 'IMBOY_PG_DATABASE': 'imboy_v1', 'IMBOY_PG_DB': 'imboy_v1',
+            'IMBOY_PG_PASSWORD': canary('PG'),
+            'IMBOY_GARAGE_PUBLIC_ENDPOINT': 'http://127.0.0.1:15498',
+            'IMBOY_ATTACHMENT_REGISTRY': None, 'IMBOY_ALLOW_SHARED_PG': None,
             'IMBOY_EUNIT_AUDIO_WINDOW': 'short', 'HIRDPOC_PG_PORT': '15499',
             'HIRDPOC_PG_DB': 'imboy_v1', 'DIRECTORY_SYNC_INTTEST_PG_DB': 'imboy_v1',
             'IMBOY_GARAGE_ENDPOINT': 'http://127.0.0.1:15498', 'IMBOY_GARAGE_BUCKET': 'imboy',
@@ -195,6 +215,27 @@ class EunitOwnedPgTests(unittest.TestCase):
             'W202_GARAGE_ACCESS_KEY': 'GKID123', 'W202_GARAGE_SECRET_KEY': canary('GARAGE')},
             json.loads(result.stdout))
         self.assertNotIn(canary('GARAGE'), result.stderr)
+
+    def test_run_pins_inherited_data_plane_overrides_to_the_owned_stack(self):
+        # A deploy-style shell may still export these. Left alone they would send the
+        # application pool to another instance and silence the shared-PG guard.
+        inherited = {
+            'IMBOY_PG_HOST': '10.9.8.7', 'IMBOY_PG_PORT': '4323', 'IMBOY_PG_USER': 'dev',
+            'IMBOY_PG_USERNAME': 'dev', 'IMBOY_PG_DB': 'imboy_dev', 'IMBOY_PG_DATABASE': 'imboy_dev',
+            'IMBOY_PG_PASSWORD': canary('INHERITED'),
+            'IMBOY_GARAGE_PUBLIC_ENDPOINT': 'http://127.0.0.1:3900',
+            'IMBOY_ATTACHMENT_REGISTRY': '{"synthetic":true}', 'IMBOY_ALLOW_SHARED_PG': '1'}
+        result = self.run_env_probe(inherited)[1]
+        self.assertEqual(0, result.returncode, result.stderr)
+        probes = json.loads(result.stdout)
+        self.assertEqual({
+            'IMBOY_PG_HOST': '127.0.0.1', 'IMBOY_PG_PORT': '15499', 'IMBOY_PG_USER': 'imboy_user',
+            'IMBOY_PG_USERNAME': 'imboy_user', 'IMBOY_PG_DB': 'imboy_v1',
+            'IMBOY_PG_DATABASE': 'imboy_v1', 'IMBOY_PG_PASSWORD': canary('PG'),
+            'IMBOY_GARAGE_PUBLIC_ENDPOINT': 'http://127.0.0.1:15498',
+            'IMBOY_ATTACHMENT_REGISTRY': None, 'IMBOY_ALLOW_SHARED_PG': None},
+            {name: probes[name] for name in inherited})
+        self.assertNotIn(canary('INHERITED'), result.stdout + result.stderr)
 
     def test_run_fills_the_talk_owned_pg_values_from_the_stack_when_opted_in(self):
         root = self.make_root()
@@ -228,6 +269,75 @@ class EunitOwnedPgTests(unittest.TestCase):
         result = self.run_env_probe({'IMBOY_EUNIT_AUDIO_WINDOW': 'forever'})[1]
         self.assertEqual(2, result.returncode)
         self.assertIn('IMBOY_EUNIT_AUDIO_WINDOW', result.stderr)
+
+    # -------------------------------------------------------------- teardown
+    SECRET_PATHS = ['secret.env', 'compose.json', 'sys.config', 'garage/garage.toml']
+    # Garage writes its node key and its key table under its state directory.
+    GARAGE_STATE = 'garage/lib'
+
+    def stub_docker(self, containers=''):
+        """A docker that owns nothing (or `containers` leftovers): every call succeeds."""
+        stub = Path(tempfile.mkdtemp(prefix='imboy-eunit-owned-docker.'))
+        self.addCleanup(shutil.rmtree, stub, ignore_errors=True)
+        (stub / 'docker').write_text(
+            '#!/usr/bin/env bash\n'
+            'case "$1" in\n'
+            '  inspect) printf \'%s\\n\' "$STUB_PROJECT" ;;\n'
+            '  ps) printf \'%s\' "$STUB_CONTAINERS" ;;\n'
+            'esac\n'
+            'exit 0\n', encoding='utf-8')
+        (stub / 'docker').chmod(0o755)
+        return {'PATH': str(stub) + os.pathsep + os.environ['PATH'], 'STUB_PROJECT': PROJECT,
+                'STUB_CONTAINERS': containers}
+
+    def write_secret_files(self, root):
+        for name in self.SECRET_PATHS + [self.GARAGE_STATE + '/meta/node_key']:
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_text(canary('PG'), encoding='utf-8')
+
+    def test_down_removes_every_file_holding_the_stack_password(self):
+        root = self.make_root()
+        self.write_secret_files(root)
+        env = self.stub_docker()
+        result = self.run_script('down', '--root', str(root), env=env)
+        self.assertEqual(0, result.returncode, result.stderr)
+        receipt = json.loads((root / 'cleanup.json').read_text(encoding='utf-8'))
+        self.assertEqual({'containers_remaining': 0, 'volumes_remaining': 0,
+                          'secret_files_removed': True},
+                         {key: receipt[key] for key in
+                          ['containers_remaining', 'volumes_remaining', 'secret_files_removed']})
+        for name in self.SECRET_PATHS + [self.GARAGE_STATE]:
+            self.assertFalse((root / name).exists(), name)
+        self.assertNotIn(canary('PG'), result.stdout + result.stderr)
+        # compose.json is gone now; a repeated down stays a no-op instead of failing.
+        again = self.run_script('down', '--root', str(root), env=env)
+        self.assertEqual(0, again.returncode, again.stderr)
+
+    def test_down_keeps_what_a_retry_needs_when_resources_remain(self):
+        root = self.make_root()
+        self.write_secret_files(root)
+        result = self.run_script('down', '--root', str(root), env=self.stub_docker('leftover\n'))
+        self.assertEqual(1, result.returncode)
+        self.assertIn('still present after down', result.stderr)
+        receipt = json.loads((root / 'cleanup.json').read_text(encoding='utf-8'))
+        self.assertEqual(1, receipt['containers_remaining'])
+        self.assertFalse(receipt['secret_files_removed'])
+        # A container that still runs may be using the mounted Garage state.
+        for name in ['compose.json', 'garage/garage.toml', 'sys.config', self.GARAGE_STATE]:
+            self.assertTrue((root / name).exists(), name)
+
+    def test_failed_up_removes_its_partial_stack_and_the_password_files(self):
+        base = Path(tempfile.mkdtemp(prefix='imboy-eunit-owned-base.'))
+        self.addCleanup(shutil.rmtree, base, ignore_errors=True)
+        env = dict(self.stub_docker(), IMBOY_EUNIT_OWNED_BASE=str(base))
+        result = self.run_script('up', env=env)
+        self.assertEqual(1, result.returncode)
+        self.assertIn("'up' failed", result.stderr)
+        self.assertIn('removed the partial stack of project', result.stderr)
+        roots = [path for path in base.iterdir() if path.is_dir()]
+        self.assertEqual(1, len(roots))
+        for name in ['secret.env', 'compose.json', 'garage/garage.toml', self.GARAGE_STATE]:
+            self.assertFalse((roots[0] / name).exists(), name)
 
     # ------------------------------------------------------------------ ports
     def test_free_port_never_returns_a_reserved_or_shared_port(self):
