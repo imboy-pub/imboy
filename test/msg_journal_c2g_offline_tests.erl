@@ -178,7 +178,8 @@ a_full_message_page_continues_into_actions_test() ->
                 <<"list">> := [
                     #{
                         <<"journal_member_epoch">> := <<"3">>,
-                        <<"journal_member_version">> := <<"1">>
+                        <<"journal_member_version">> := <<"1">>,
+                        <<"created_at">> := 1000
                     }
                 ],
                 <<"next_cursor">> := <<"walact:start">>,
@@ -244,6 +245,7 @@ online_frame_uses_exact_tenure_and_skips_confirmed_device_test() ->
                 <<"journal_member_epoch">> := <<"3">>,
                 <<"journal_member_version">> := <<"3">>,
                 <<"conv_seq">> := 4,
+                <<"created_at">> := 1000,
                 <<"journal_event_id">> := <<"c2g:m">>
             },
             jsone:decode(Frame)

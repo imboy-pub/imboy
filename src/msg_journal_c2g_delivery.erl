@@ -180,8 +180,14 @@ envelope(
     },
     Base = message_ds:offline_envelope(<<"C2G">>, Row),
     Frame = with_reference(Body, with_expiry(Body, Accepted, Base)),
+    %% offline_envelope 的 encode_websocket_message/1 是键白名单，不含
+    %% created_at——群内容帧此前缺该键，客户端把消息落成 epoch 0 并排到
+    %% 会话列表最旧端（RC22 双真机实证，2026-12-23）。与 C2C 投递路径
+    %% （msg_journal_c2c_delivery:build_personal_envelope/4）一致地补回；
+    %% Created 由事件解码保证为正整数毫秒。在线投递与离线回放共用本函数。
     Frame#{
         <<"conv_seq">> => Seq,
+        <<"created_at">> => Created,
         <<"journal_event_id">> => EventId,
         <<"journal_member_epoch">> => integer_to_binary(Epoch),
         <<"journal_member_version">> => integer_to_binary(MemberVersion)
