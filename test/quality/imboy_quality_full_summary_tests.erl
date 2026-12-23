@@ -88,6 +88,48 @@ missing_root_is_reported_test() ->
     Summary = imboy_quality_full:summarize(#{}, [synthetic_root]),
     ?assertEqual(1, maps:get(<<"roots_missing">>, Summary)).
 
+%% A worker that dies before sending its group must not strand the collector.
+%% No DB, application or peer is started: the injected config exits first.
+worker_exit_before_report_test() ->
+    with_alias_repo(fun(Repo, _Alias) ->
+        Parent = self(),
+        Ref = make_ref(),
+        Runner = spawn(fun() ->
+            Controller = self(),
+            Config = fun
+                (_) when self() =:= Controller -> undefined;
+                (_) -> exit(normal)
+            end,
+            Opts = #{repo => Repo, ctrl => Repo, worker_count => 2, worker_config_fn => Config},
+            Parent ! {Ref, imboy_quality_full:run([root_a, root_b], Opts, "no-report")}
+        end),
+        Out = filename:join([Repo, "evidence", "full-no-report"]),
+        try
+            receive
+                {Ref, {Summary, Out}} ->
+                    ?assertMatch(
+                        #{
+                            <<"roots_missing">> := 2,
+                            <<"roots_ok">> := 0,
+                            <<"missing_roots">> := [<<"root_a">>, <<"root_b">>],
+                            <<"unreported_groups">> := [0, 1]
+                        },
+                        Summary
+                    ),
+                    ?assertEqual(2, imboy_quality_backend:result_exit(Summary))
+            after 2000 -> error(collector_stuck_after_worker_exit)
+            end
+        after
+            exit(Runner, kill),
+            [
+                file:delete(filename:join(Out, F))
+             || F <- ["root-times.json", "per_root.etf", "per_root.term"]
+            ],
+            file:del_dir(Out),
+            file:del_dir(filename:dirname(Out))
+        end
+    end).
+
 cleanup_requires_resources_and_configs_test() ->
     Good = #{<<"ok">> => true, <<"clones_dropped">> => [<<"owned">>]},
     ?assertMatch(
