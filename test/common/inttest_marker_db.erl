@@ -31,7 +31,30 @@
 
 -export([provision/1, release/1, safe_connect/1, migration_head/0, schema_mode/1, connect_opts/2]).
 -ifdef(TEST).
--export([await_connect/4, v5_tls_extra/2]).
+-export([await_connect/4, v5_tls_extra/2, template_plan/2]).
+
+%% Only explicitly reviewed business fixtures may derive their own disposable
+%% DB from the controller's sealed template. Never clone for migration tests.
+template_plan(_, false) ->
+    fresh;
+template_plan(#{env_prefix := <<"V5_INTTEST", _/binary>>}, _) ->
+    fresh;
+template_plan(#{candidate_template := true} = Opts, Binding) ->
+    case {schema_mode(Opts), maps:is_key(migration_target, Opts), maps:get(reuse, Opts, false)} of
+        {full, false, false} ->
+            case
+                re:run(Binding, "^([0-9]{1,20}):([a-f0-9]{12})\\z", [
+                    {capture, all_but_first, binary}
+                ])
+            of
+                {match, [Id, Digest]} -> {clone, Id, Digest};
+                nomatch -> error(invalid_candidate_template_binding)
+            end;
+        _ ->
+            fresh
+    end;
+template_plan(_, _) ->
+    fresh.
 -endif.
 
 -define(EXTENSIONS, [
