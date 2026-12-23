@@ -342,6 +342,49 @@ safe_positive_stage(Stage) ->
         head_length
     ]).
 
+%% A refused POST reaches the reader as route + status + the server's fixed
+%% reason; nothing else of the response gets through the same door.
+post_status_reason_is_diagnosable_and_payload_free_test() ->
+    SafePath = "/api/v1/talk-records/_/jobs/_/submit-intents",
+    Safe = {audio_post_status, SafePath, 409, <<"audio_source_not_ready">>},
+    Body =
+        jsone:encode(#{
+            msg => <<"audio_source_not_ready">>, payload => #{k => <<"synthetic">>}
+        }),
+    Path = "/api/v1/talk-records/130752552565475328/jobs/12/submit-intents?ticket=synthetic",
+    %% The decision post/6 makes, then the way capture/1 hands it on.
+    ?assertError(Safe, accepted(Path, 409, Body)),
+    ?assertMatch({error, error, Safe, _}, capture(fun() -> accepted(Path, 409, Body) end)),
+    ?assertMatch(
+        {error, error, {audio_post_status, SafePath, 500, undefined}, _},
+        capture(fun() -> accepted(Path, 500, <<"not json">>) end)
+    ),
+    ?assertMatch(
+        #{<<"a">> := 1}, accepted(Path, 202, jsone:encode(#{payload => #{<<"a">> => 1}}))
+    ),
+    ?assertEqual(Safe, safe_reason(Safe)),
+    ?assertEqual(SafePath, route(Path)),
+    ?assertEqual(
+        "/api/v1/talk-records/client-audio-source",
+        route(
+            "/api/v1/talk-records/client-audio-source?ticket=synthetic"
+        )
+    ),
+    ?assertEqual(<<"audio_source_not_ready">>, refused(Body)),
+    ?assertEqual(undefined, refused(jsone:encode(#{msg => <<"synthetic secret">>}))),
+    ?assertEqual(undefined, refused(<<"not json">>)),
+    lists:foreach(
+        fun(Bad) -> ?assertMatch({redacted_failure_sha256, _}, safe_reason(Bad)) end,
+        [
+            {audio_post_status, "/api/v1/talk-records/submit-intents?ticket=synthetic", 409,
+                undefined},
+            {audio_post_status, "/api/v1/talk-records/130752552565475328/jobs/x", 409, undefined},
+            {audio_post_status, "/elsewhere/synthetic", 409, undefined},
+            {audio_post_status, "/api/v1/talk-records/submit-intents", 409, <<"synthetic secret">>},
+            {audio_post_status, "/api/v1/talk-records/submit-intents", "synthetic", undefined}
+        ]
+    ).
+
 -ifdef(CLIENT_AUDIO_DIAGNOSTIC_UNIT).
 positive_stage_redaction_test() ->
     Secret = <<"synthetic-ticket-header-body-audio">>,
@@ -397,7 +440,7 @@ source_path(URL) ->
     %% Listener-only replay of path/query; never contact configured HTTPS origin.
     "/api/v1/talk-records/client-audio-source?" ++ binary_to_list(Q).
 post(F, Path, Auth, ETag, Idem, Body) ->
-    {202, _, Bytes} = request(
+    {Code, _, Bytes} = request(
         F,
         post,
         Path,
@@ -408,7 +451,59 @@ post(F, Path, Auth, ETag, Idem, Body) ->
         ],
         jsone:encode(Body)
     ),
-    maps:get(<<"payload">>, jsone:decode(Bytes)).
+    accepted(Path, Code, Bytes).
+
+accepted(_Path, 202, Bytes) ->
+    maps:get(<<"payload">>, jsone:decode(Bytes));
+accepted(Path, Code, Bytes) ->
+    %% A refusal must survive capture/1: a badmatch on the whole response
+    %% would be hashed, headers and body included.
+    error({audio_post_status, route(Path), Code, refused(Bytes)}).
+
+%% The route without its query and without record identifiers: the query carries
+%% fixture tokens, and a segment that is only digits is an id, never a diagnosis.
+route(Path) ->
+    string:join(
+        [
+            case Segment of
+                "" ->
+                    "";
+                _ ->
+                    case [C || C <- Segment, C < $0 orelse C > $9] of
+                        [] -> "_";
+                        _ -> Segment
+                    end
+            end
+         || Segment <- string:split(lists:takewhile(fun(C) -> C =/= $? end, Path), "/", all)
+        ],
+        "/"
+    ).
+
+%% The server states a 409 as one fixed atom (talk_record_provider_handler:respond/2);
+%% keep that atom and nothing else of the body.
+refused(Bytes) ->
+    try
+        #{<<"msg">> := Message} = jsone:decode(Bytes),
+        case lists:member(Message, refusals()) of
+            true -> Message;
+            false -> undefined
+        end
+    catch
+        _:_ -> undefined
+    end.
+
+refusals() ->
+    [
+        atom_to_binary(E)
+     || E <- [
+            async_protocol_required,
+            client_intent_conflict,
+            client_execution_conflict,
+            client_plan_conflict,
+            client_result_conflict,
+            audio_source_not_ready
+        ]
+    ].
 request(F, Method, Path, Headers, Body) ->
     true = lists:prefix("/api/v1/talk-records", Path),
     URL = "http://127.0.0.1:" ++ integer_to_list(maps:get(port, F)) ++ Path,
@@ -558,6 +653,9 @@ safe_internal_reason({redacted_failure_sha256, Hash}, _) ->
     safe_hash(Hash);
 safe_internal_reason({audio_positive_stage, Stage, Hash}, _) ->
     safe_positive_stage(Stage) andalso safe_hash(Hash);
+safe_internal_reason({audio_post_status, Route, Code, Refusal}, _) ->
+    safe_route(Route) andalso is_integer(Code) andalso Code >= 100 andalso Code =< 599 andalso
+        (Refusal =:= undefined orelse lists:member(Refusal, refusals()));
 safe_internal_reason({Tag, Errors}, Depth) when
     Tag =:= cleanup_failures;
     Tag =:= source_fixture_cleanup_errors;
@@ -602,6 +700,28 @@ safe_hash(Hash) when is_binary(Hash), byte_size(Hash) =:= 64 ->
         binary_to_list(Hash)
     );
 safe_hash(_) ->
+    false.
+%% A lower-case route under the provider API: no query, and no segment that is
+%% only digits could have got here except as an identifier.
+safe_route(Route) when is_list(Route) ->
+    lists:prefix("/api/v1/talk-records/", Route) andalso
+        lists:all(
+            fun(C) ->
+                (C >= $a andalso C =< $z) orelse
+                    (C >= $0 andalso C =< $9) orelse
+                    lists:member(C, [$/, $_, $-])
+            end,
+            Route
+        ) andalso
+        lists:all(
+            fun
+                ([] = _Segment) -> true;
+                ("_" = _Segment) -> true;
+                (Segment) -> [C || C <- Segment, C < $0 orelse C > $9] =/= []
+            end,
+            string:split(Route, "/", all)
+        );
+safe_route(_) ->
     false.
 safe_frames([]) ->
     true;
