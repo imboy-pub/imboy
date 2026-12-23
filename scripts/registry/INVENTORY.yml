@@ -2964,7 +2964,7 @@
   category: core
   disposition: keep
   purpose: "蓝绿发布校验器路径迁移回归"
-  evidence: "quality.yml scripts-registry job discover -p test_deploy_script_paths.py"
+  evidence: "quality.yml scripts-registry job python3 test/scripts/imboy/test_deploy_script_paths.py --ci"
 
 - path: test/scripts/imboy/test_check_validation_entrypoints.py
   category: core

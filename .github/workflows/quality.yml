@@ -49,7 +49,32 @@ jobs:
           python-version: '3.x'
       - run: python3 scripts/check_scripts_registry.py
       - run: python3 -m unittest discover -s test/scripts/imboy -p test_scripts_registry.py -v
-      - run: python3 -m unittest discover -s test/scripts/imboy -p test_deploy_script_paths.py -v
+      - name: Setup Erlang/OTP for the release-path tests
+        uses: erlef/setup-beam@v1
+        with:
+          otp-version: '29.2.1'
+      # 发布路径套件直接驱动 escript/erlc（不装 rebar3、不构建后端、不起数据库）。
+      # 运行环境缺失或漂移必须在这一步红，不能变成套件内部的 skip 让位换绿。
+      # compiler 应用没有名为 compiler 的模块（OTP 28/29 均无），加载断言用 compile。
+      - name: Verify exact OTP 29.2.1 runtime (erl/escript/erlc)
+        run: |
+          set -euo pipefail
+          for tool in erl escript erlc; do
+            command -v "$tool" >/dev/null || { echo "::error::$tool not on PATH"; exit 1; }
+          done
+          erl -noshell -eval '
+            "29" = erlang:system_info(otp_release),
+            {ok, Version} = file:read_file(filename:join([
+              code:root_dir(), "releases", "29", "OTP_VERSION"])),
+            "29.2.1" = string:trim(binary_to_list(Version)),
+            "17.1.4" = erlang:system_info(version),
+            {module, compile} = code:ensure_loaded(compile),
+            io:format("OTP_VERSION=~s~nERTS=~s~ncompiler=~s (compile module loaded)~n", [
+              string:trim(binary_to_list(Version)),
+              erlang:system_info(version),
+              code:lib_dir(compiler)]),
+            halt(0).'
+      - run: python3 test/scripts/imboy/test_deploy_script_paths.py --ci
       - name: Install pinned manifest parser (NEW-12)
         run: python3 -m pip install PyYAML==6.0.2
       - name: Test NEW-12 validation entrypoints checker
