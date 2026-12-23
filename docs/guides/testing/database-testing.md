@@ -52,3 +52,23 @@ When a runner already owns a loopback PG instance, set PGHOST, PGPORT, PGUSER, P
 此入口不替代附件 manifest、真实 Garage/TextGuard 服务、不同 OS UID 能力或专项验收门。缺任何前置都应在全量之前预检并明确失败，不能排除测试宣称全绿。
 
 This entry does not replace attachment manifests, real Garage/TextGuard services, different-OS-UID capability, or separate acceptance gates. Check those prerequisites before full EUnit; do not exclude tests to claim a green run.
+
+### 一次性自有隔离栈 / Disposable owned stack
+
+本机没有现成隔离实例时，用 `scripts/ci/eunit_owned_pg.sh` 起一套只属于本次调用的栈：PostgreSQL 18 扩展镜像与 Garage 各一个容器，绑定随机回环高端口，随机口令，独立 compose 项目；在 `imboy_v1` 铺扩展并 strict 迁移到 head；由 `config/sys.config.example` 派生本轮专属 `sys.config`。共享 dev PG（4323/15432）与共享 dev Garage（3900/3901）不会被触碰——起栈前后各过一次 `scripts/checks/check_resource_isolation.sh`。
+
+When no isolated instance is at hand, `scripts/ci/eunit_owned_pg.sh` brings up a stack that belongs to this invocation only: one PostgreSQL 18 image container and one Garage container, random loopback ports, random credentials, a dedicated compose project; extensions and strict migrations to head in `imboy_v1`; a per-run `sys.config` derived from `config/sys.config.example`. Shared dev PG and Garage are never touched — the resource isolation guard runs before and after startup.
+
+```bash
+scripts/ci/eunit_owned_pg.sh up                 # 新 root；口令只落 <root>/secret.env (0600)
+export IMBOY_EUNIT_OWNED_ROOT=<run root>        # 或每条命令带 --root DIR
+scripts/ci/eunit_owned_pg.sh status             # 脱敏身份：容器 ID、端口、system_identifier
+scripts/ci/eunit_owned_pg.sh run                # 缺省全量 eunit-local（单 VM legacy 轨道）
+scripts/ci/eunit_owned_pg.sh run -- make eunit t=organization_direct_conversation_isolation_pg_tests
+scripts/ci/eunit_owned_pg.sh down               # 按本项目标签与精确 ID 拆除，留 cleanup.json
+```
+
+- 每一轮都必须是新 root：`up --root <已存在的目录>` 会被拒绝。镜像只从本机取，脚本从不 pull。
+- `run` 导出 `PGHOST/PGPORT/...`、`EUNIT_CONFIG`、`EUNIT_USE_RELAY=0` 与 Hird/目录同步/TextGuard 的 PG 前缀，并把 `IMBOY_EUNIT_AUDIO_WINDOW` 缺省设为 `short`（Client Audio 夹具走 20s 有界会话，不再自然等待 3600s）；调用方显式设置 `short`/`original` 则保留，其他取值在起跑前拒绝。
+- 该栈只解除 PG/Garage 前置；附件 manifest（W403）、V5 槽位、TextGuard 服务二进制、`TALK_OWNED_*` 合同等独占前置仍由各自入口供给，不因此入口而满足。
+- 口令与 Garage 密钥只落 `<root>/secret.env`，不进命令行、日志或 `identity.json`；`down` 会删除 `secret.env`。

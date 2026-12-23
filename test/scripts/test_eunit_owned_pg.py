@@ -1,0 +1,233 @@
+"""Contract for scripts/ci/eunit_owned_pg.sh: argument, ownership and secret handling.
+
+Everything here runs on synthetic roots. No docker daemon, real database or real
+credential is involved, and no assertion ever needs a secret value.
+"""
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPT = ROOT / 'scripts/ci/eunit_owned_pg.sh'
+SOURCE = SCRIPT.read_text(encoding='utf-8')
+
+OWNER = 'ab' * 16
+PROJECT = 'imboy-eunit-owned-' + OWNER[:12]
+RESERVED_PORTS = {4323, 15432, 9800, 9801, 9706, 3900, 3901, 63603, 15447, 5432}
+
+
+def canary(tag):
+    """A synthetic, obviously non-real value that must never reach stdout/stderr."""
+    return 'SYNTH-CANARY-' + tag + '-0001'
+
+IDENTITY = {
+    'kind': 'IMBOY_EUNIT_OWNED_STACK', 'created_at': '2026-12-23T00:00:00+00:00',
+    'run_root': '/synthetic/root', 'project': PROJECT,
+    'pg': {'container_id': '0123456789abcdef0123', 'image': 'imboy/pg18@sha256:0', 'host': '127.0.0.1',
+           'port': 15499, 'database': 'imboy_v1', 'user': 'imboy_user',
+           'system_identifier': '7722406834813968428', 'host_loopback_sql': 'VERIFIED'},
+    'garage': {'container_id': 'fedcba9876543210fedc', 'image': 'garage@sha256:0', 'host': '127.0.0.1',
+               'port': 15498},
+}
+
+
+def definitions_only():
+    """Everything before the dispatcher: the argument parser plus every function."""
+    return SOURCE[:SOURCE.index('\ncase "$CMD" in')]
+
+
+def extract_heredoc(anchor):
+    start = SOURCE.index(anchor)
+    start = SOURCE.index('\n', start) + 1
+    return SOURCE[start:SOURCE.index('\nPY\n', start)]
+
+
+class EunitOwnedPgTests(unittest.TestCase):
+    def run_script(self, *args, env=None):
+        merged = dict(os.environ)
+        for name in list(merged):
+            if name.startswith('IMBOY_EUNIT_'):
+                del merged[name]
+        merged.update(env or {})
+        return subprocess.run(['bash', str(SCRIPT), *args], env=merged,
+                              text=True, capture_output=True, timeout=120)
+
+    def make_root(self, secret=True, identity=True):
+        root = Path(tempfile.mkdtemp(prefix='imboy-eunit-owned-test.'))
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        (root / 'owner').write_text(OWNER + '\n', encoding='utf-8')
+        (root / 'project').write_text(PROJECT + '\n', encoding='utf-8')
+        if identity:
+            (root / 'identity.json').write_text(json.dumps(IDENTITY), encoding='utf-8')
+        if secret:
+            (root / 'secret.env').write_text(
+                'EUNIT_OWNED_OWNER=%s\nEUNIT_OWNED_PROJECT=%s\nEUNIT_OWNED_ROOT=%s\n'
+                'EUNIT_OWNED_PG_PORT=15499\nEUNIT_OWNED_PG_PASSWORD=%s\n'
+                'EUNIT_OWNED_GARAGE_PORT=15498\nEUNIT_OWNED_GARAGE_ACCESS_KEY=GKID123\n'
+                'EUNIT_OWNED_GARAGE_SECRET_KEY=%s\n'
+                % (OWNER, PROJECT, root, canary('PG'), canary('GARAGE')), encoding='utf-8')
+        return root
+
+    # ------------------------------------------------------------------ usage
+    def test_usage_exits_2_and_lists_every_command(self):
+        for args in [[], ['--help'], ['-h'], ['bogus'], ['-x'], ['up', '--root'],
+                     ['up', 'down'], ['extra', 'up']]:
+            with self.subTest(args=args):
+                result = self.run_script(*args)
+                self.assertEqual(2, result.returncode, result.stderr)
+                for command in ['up', 'run', 'status', 'down']:
+                    self.assertIn('eunit_owned_pg.sh ' + command, result.stdout)
+
+    def test_root_is_required_for_run_status_and_down(self):
+        for command in ['run', 'status', 'down']:
+            with self.subTest(command=command):
+                result = self.run_script(command, env={'IMBOY_EUNIT_OWNED_ROOT': ''})
+                self.assertEqual(2, result.returncode)
+                self.assertIn('run root required', result.stderr)
+                self.assertEqual('', result.stdout)
+
+    def test_up_refuses_to_reuse_an_existing_root(self):
+        result = self.run_script('up', '--root=' + str(self.make_root()))
+        self.assertEqual(2, result.returncode)
+        self.assertIn('refusing to reuse an existing run root', result.stderr)
+
+    def test_directory_without_owner_file_is_refused(self):
+        root = Path(tempfile.mkdtemp(prefix='imboy-eunit-owned-foreign.'))
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        for command in ['run', 'status', 'down']:
+            with self.subTest(command=command):
+                result = self.run_script(command, '--root', str(root))
+                self.assertEqual(2, result.returncode)
+                self.assertIn('not an owned run root', result.stderr)
+
+    # ---------------------------------------------------------------- secrets
+    def test_status_prints_identity_but_never_secrets(self):
+        result = self.run_script('status', '--root', str(self.make_root()))
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn('project    : ' + PROJECT, result.stdout)
+        self.assertIn('system_identifier=7722406834813968428', result.stdout)
+        self.assertIn('host_loopback_sql=VERIFIED', result.stdout)
+        for secret in [canary('PG'), canary('GARAGE'), 'GKID123']:
+            self.assertNotIn(secret, result.stdout + result.stderr)
+
+    def test_status_without_identity_exits_2(self):
+        result = self.run_script('status', '--root', str(self.make_root(identity=False)))
+        self.assertEqual(2, result.returncode)
+        self.assertIn('identity.json missing', result.stderr)
+
+    def test_run_without_secret_env_exits_2(self):
+        result = self.run_script('run', '--root', str(self.make_root(secret=False)), '--', 'true')
+        self.assertEqual(2, result.returncode)
+        self.assertIn('secret.env missing', result.stderr)
+        self.assertEqual('', result.stdout)
+
+    def test_identity_generator_emits_only_non_secret_fields(self):
+        generator = extract_heredoc('<<\'PY\' >"$ROOT/identity.json"')
+        argv = ['/synthetic/root', PROJECT, '0123456789abcdef', 'fedcba9876543210',
+                'imboy/pg18@sha256:0', 'garage@sha256:0', '15499', '15498',
+                '7722406834813968428', 'VERIFIED']
+        result = subprocess.run([sys.executable, '-', *argv], input=generator + '\n',
+                                text=True, capture_output=True)
+        self.assertEqual(0, result.returncode, result.stderr)
+        document = json.loads(result.stdout)
+        self.assertEqual(
+            {'kind', 'created_at', 'run_root', 'project', 'pg', 'garage'}, set(document))
+        self.assertEqual(
+            {'container_id', 'image', 'host', 'port', 'database', 'user', 'system_identifier',
+             'host_loopback_sql'}, set(document['pg']))
+        self.assertNotRegex(result.stdout.lower(), r'password|secret|access_key')
+        self.assertEqual('7722406834813968428', document['pg']['system_identifier'])
+
+    # ------------------------------------------------------------------- run
+    RUN_ENV = ['PGHOST', 'PGPORT', 'PGUSER', 'PGDATABASE', 'EUNIT_CONFIG', 'EUNIT_USE_RELAY',
+               'EUNIT_RELAY_TARGET', 'IMBOY_AUTO_MIGRATE', 'IMBOY_EUNIT_AUDIO_WINDOW',
+               'HIRDPOC_PG_PORT', 'HIRDPOC_PG_DB', 'DIRECTORY_SYNC_INTTEST_PG_DB',
+               'IMBOY_GARAGE_ENDPOINT', 'IMBOY_GARAGE_BUCKET', 'IMBOY_GARAGE_PUBLIC_BUCKET',
+               'IMBOY_ATTACHMENT_REGISTRY_FROM_GARAGE', 'IMBOY_TEST_ENDPOINT']
+
+    def run_env_probe(self, env=None):
+        root = self.make_root()
+        code = ('import json,os; print(json.dumps({n: os.environ.get(n) for n in %r}))'
+                % self.RUN_ENV)
+        return root, self.run_script('run', '--root', str(root), '--', sys.executable, '-c', code,
+                                     env=env)
+
+    def test_run_wires_the_owned_stack_into_the_test_environment(self):
+        root, result = self.run_env_probe()
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual({
+            'PGHOST': '127.0.0.1', 'PGPORT': '15499', 'PGUSER': 'imboy_user',
+            'PGDATABASE': 'imboy_v1',
+            'EUNIT_CONFIG': os.path.realpath(str(root)) + '/sys', 'EUNIT_USE_RELAY': '0',
+            'EUNIT_RELAY_TARGET': '15499', 'IMBOY_AUTO_MIGRATE': 'false',
+            'IMBOY_EUNIT_AUDIO_WINDOW': 'short', 'HIRDPOC_PG_PORT': '15499',
+            'HIRDPOC_PG_DB': 'imboy_v1', 'DIRECTORY_SYNC_INTTEST_PG_DB': 'imboy_v1',
+            'IMBOY_GARAGE_ENDPOINT': 'http://127.0.0.1:15498', 'IMBOY_GARAGE_BUCKET': 'imboy',
+            'IMBOY_GARAGE_PUBLIC_BUCKET': 'imboy-public',
+            'IMBOY_ATTACHMENT_REGISTRY_FROM_GARAGE': 'true',
+            'IMBOY_TEST_ENDPOINT': 'http://127.0.0.1:15498'}, json.loads(result.stdout))
+
+    def test_run_keeps_an_explicit_audio_window_and_rejects_unknown_values(self):
+        result = self.run_env_probe({'IMBOY_EUNIT_AUDIO_WINDOW': 'original'})[1]
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual('original', json.loads(result.stdout)['IMBOY_EUNIT_AUDIO_WINDOW'])
+        result = self.run_env_probe({'IMBOY_EUNIT_AUDIO_WINDOW': 'forever'})[1]
+        self.assertEqual(2, result.returncode)
+        self.assertIn('IMBOY_EUNIT_AUDIO_WINDOW', result.stderr)
+
+    # ------------------------------------------------------------------ ports
+    def test_free_port_never_returns_a_reserved_or_shared_port(self):
+        body = re.search(r'^free_port\(\) \{\n(.*?)^\}\n', SOURCE, re.S | re.M).group(1)
+        listed = {int(p) for p in re.search(r'reserved = \{([^}]*)\}', body).group(1).split(',')}
+        self.assertEqual(RESERVED_PORTS, listed)
+        probe = definitions_only() + '\nfree_port() {\n' + body + '}\nfor n in $(seq 1 20); do free_port; done\n'
+        # $0 must stay the script path: REPO and usage() are derived from it.
+        result = subprocess.run(['bash', '-c', probe, str(SCRIPT), 'run'],
+                                text=True, capture_output=True, timeout=120)
+        self.assertEqual(0, result.returncode, result.stderr)
+        ports = [int(line) for line in result.stdout.split()]
+        self.assertEqual(20, len(ports))
+        for port in ports:
+            self.assertTrue(1024 < port < 65536, port)
+            self.assertNotIn(port, RESERVED_PORTS)
+
+    # ----------------------------------------------------------------- config
+    def test_derived_sys_config_points_only_at_the_owned_stack(self):
+        if not shutil.which('erl'):
+            self.skipTest('erl is required to consult the derived config')
+        root = Path(tempfile.mkdtemp(prefix='imboy-eunit-owned-cfg.'))
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        body = definitions_only() + '''
+ROOT="$1"; mkdir -p "$ROOT"
+PG_PORT=15499 PG_PASSWORD=synth-pg GARAGE_PORT=15498
+g_key_id=GKID123; g_secret=GSEC456
+derive_sys_config
+'''
+        # $0 = script path so that REPO resolves to this checkout; the argument
+        # parser consumes "run", leaving the root as $1.
+        result = subprocess.run(['bash', '-c', body, str(SCRIPT), 'run', str(root)],
+                                text=True, capture_output=True, timeout=120)
+        self.assertEqual(0, result.returncode, result.stderr)
+        derived = (root / 'sys.config').read_text(encoding='utf-8')
+        for expected in ['password => "synth-pg"', '{test_db_host, "127.0.0.1"}',
+                         '{test_db_port, 15499}', '{test_db_password, "synth-pg"}',
+                         'endpoint => <<"http://127.0.0.1:15498">>',
+                         'public_base_url => <<"http://127.0.0.1:15498">>',
+                         'access_key => <<"GKID123">>', 'secret_key => <<"GSEC456">>']:
+            self.assertIn(expected, derived)
+        self.assertGreaterEqual(derived.count('port => 15499'), 2, 'pg_conf and super_account')
+        shared = re.compile(r'port => 4323|port => 15432|127\.0\.0\.1:3900|127\.0\.0\.1:3901|s3\.imboy\.pub')
+        for line in derived.splitlines():
+            if not line.strip().startswith('%'):
+                self.assertIsNone(shared.search(line), line)
+        self.assertEqual(0o600, (root / 'sys.config').stat().st_mode & 0o777)
+
+
+if __name__ == '__main__':
+    unittest.main()

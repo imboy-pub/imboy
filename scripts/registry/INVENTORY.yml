@@ -639,6 +639,12 @@
   purpose: "core-eunit CI 步"
   evidence: ".github/workflows native-eunit/lee5/xref 链"
 
+- path: scripts/ci/eunit_owned_pg.sh
+  category: core
+  disposition: keep
+  purpose: "一次性自有 PG+Garage 隔离 EUnit 环境（up/run/status/down）"
+  evidence: "test/scripts/test_eunit_owned_pg.py"
+
 - path: scripts/ci/lee5-acceptance.sh
   category: core
   disposition: keep
