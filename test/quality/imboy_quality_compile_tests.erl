@@ -24,6 +24,37 @@ framework_test_helpers_are_compiled_test() ->
         file:del_dir(Dir)
     end.
 
+batch_compilation_preserves_test_and_failure_test() ->
+    Dir = filename:join(imboy_eunit_tmp:root(), "quality batch " ++ os:getpid()),
+    ok = file:make_dir(Dir),
+    Names = ["batch_first", "batch_last"],
+    Sources = [filename:join(Dir, N ++ ".erl") || N <- Names],
+    Beams = [filename:join(Dir, N ++ ".beam") || N <- Names],
+    try
+        [
+            ok = file:write_file(S, [
+                "-module(",
+                N,
+                ").\n-ifdef(TEST).\n",
+                "-export([marker/0]).\nmarker() -> ok.\n-endif.\n"
+            ])
+         || {N, S} <- lists:zip(Names, Sources)
+        ],
+        ?assertEqual(0, imboy_quality_compile:erlc_batch(Sources, Dir)),
+        [
+            begin
+                {ok, {_, [{exports, Exports}]}} = beam_lib:chunks(B, [exports]),
+                ?assert(lists:member({marker, 0}, Exports))
+            end
+         || B <- Beams
+        ],
+        ok = file:write_file(lists:last(Sources), <<"-module(batch_last). invalid syntax.">>),
+        ?assertNotEqual(0, imboy_quality_compile:erlc_batch(Sources, Dir))
+    after
+        [file:delete(P) || P <- Sources ++ Beams],
+        file:del_dir(Dir)
+    end.
+
 restored_timestamp_is_not_a_cache_hit_test() ->
     Dir = filename:join(imboy_eunit_tmp:root(), "imboy-quality-compile-" ++ os:getpid()),
     ok = file:make_dir(Dir),

@@ -610,13 +610,11 @@ full_isolated_roots_excluded_test() ->
             ]
     ].
 
-%% 真实时钟等待根的 LPT 下界必须覆盖其 ≤3605s 的过期等待（见 ?LONG_ROOT_HINTS 注释）。
+%% 只有音频清理仍等待原始 PG 到期；网关改为有界 drain，不能白占一整个分片。
 full_long_root_hints_test() ->
     Hints = imboy_quality_full:long_root_hints(),
-    [
-        ?assert(maps:get(M, Hints) >= 3605000)
-     || M <- [talk_record_gateway_http_tests, talk_record_client_audio_http_pg_tests]
-    ].
+    ?assert(maps:get(talk_record_client_audio_http_pg_tests, Hints) >= 3605000),
+    ?assertNot(maps:is_key(talk_record_gateway_http_tests, Hints)).
 
 %% 有序亲和：回读根必须移到写入根同组紧随其后；同组逆序时调整；任一端缺席不动。
 full_ordered_affinity_test() ->
