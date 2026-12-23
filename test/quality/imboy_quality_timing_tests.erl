@@ -24,6 +24,28 @@ listener_test() ->
         )
     end).
 
+%% EUnit calls terminate({ok, Counts}) after a failed or a cancelled run just the
+%% same: the file must then say which roots did not pass, and the gate must not
+%% time them -- a root that fails fast must not lower the ratchet.
+listener_marks_failed_and_cancelled_roots_test() ->
+    with_path(fun(Path) ->
+        Report = {report, {imboy_quality_timing, [{path, Path}]}},
+        Tests = [
+            {<<"module 'passing'">>, [fun() -> ok end]},
+            {<<"module 'failing'">>, [fun() -> error(case_failed) end, fun() -> ok end]},
+            {<<"module 'cancelled'">>, [
+                {setup, fun() -> error(setup_failed) end, fun(_) -> ok end, [fun() -> ok end]}
+            ]}
+        ],
+        ?assertEqual(error, eunit:test(Tests, [no_tty, Report])),
+        {ok, Bytes} = file:read_file(Path),
+        #{<<"non_ok">> := NonOk} = json:decode(Bytes),
+        ?assertEqual(#{<<"failing">> => <<"failed">>, <<"cancelled">> => <<"cancelled">>}, NonOk),
+        ?assertEqual(
+            #{passing => 500}, imboy_quality_timing:load(Path, [passing, failing, cancelled])
+        )
+    end).
+
 profile_roundtrip_test() ->
     with_path(fun(Path) ->
         Results = #{

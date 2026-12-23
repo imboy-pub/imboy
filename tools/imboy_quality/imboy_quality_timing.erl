@@ -7,6 +7,7 @@
     load/2,
     save/2,
     unscoped_estimates/1,
+    audio_window/0,
     lpt/2,
     gate/2,
     accept/3,
@@ -32,14 +33,27 @@ load(Path, Roots) ->
         Window = maps:get(<<"audio_window">>, Profile, undefined),
         true = lists:member(Window, [undefined, <<"original">>, <<"short_20s">>]),
         true = lists:all(fun valid_ms/1, maps:values(Times)),
+        %% A root whose own run failed or was cancelled has no timing worth a ratchet,
+        %% whatever the VM around it concluded; files written before non_ok existed
+        %% carry every root.
+        NonOk = maps:get(<<"non_ok">>, Profile, #{}),
+        true =
+            is_map(NonOk) andalso
+                lists:all(
+                    fun(K) -> lists:member(maps:get(K, NonOk), [<<"failed">>, <<"cancelled">>]) end,
+                    maps:keys(NonOk)
+                ),
         Est = maps:from_list([
             {M, max(500, Ms)}
          || M <- Roots,
-            {ok, Ms} <- [maps:find(atom_to_binary(M), Times)]
+            {ok, Ms} <- [maps:find(atom_to_binary(M), Times)],
+            not maps:is_key(atom_to_binary(M), NonOk)
         ]),
         true = map_size(Est) > 0,
         scope_estimates(Est, Window)
     catch
+        %% An unknown IMBOY_EUNIT_AUDIO_WINDOW is the run's fault, not the profile's.
+        error:invalid_audio_window -> error(invalid_audio_window);
         error:_ -> error({invalid_timing_profile, Path})
     end.
 
@@ -125,16 +139,19 @@ save(Path, PerRoot) ->
         is_atom(M),
         valid_ms(Ms)
     ]),
-    write(Path, Times, 0).
+    write(Path, Times, 0, #{}).
 
-write(Path, Times, Unknown) ->
+%% non_ok names every root whose own run failed or was cancelled: its milliseconds
+%% are not a measurement, and load/2 leaves such a root out.
+write(Path, Times, Unknown, NonOk) ->
     file:write_file(
         Path,
         json:encode(#{
             schema => 1,
             root_ms => Times,
             audio_window => audio_window(),
-            unattributed => Unknown
+            unattributed => Unknown,
+            non_ok => NonOk
         }),
         [exclusive]
     ).
@@ -146,36 +163,67 @@ start(Options) ->
     absolute = filename:pathtype(Path),
     eunit_listener:start(?MODULE, [{path, Path}]).
 
+%% {path, times, unattributed, pending, non_ok}: pending maps a top-level group
+%% index to the outcome of a failed or cancelled case seen inside it.
 init(Options) ->
     receive
-        {start, _Ref} -> {proplists:get_value(path, Options), #{}, 0}
+        {start, _Ref} -> {proplists:get_value(path, Options), #{}, 0, #{}, #{}}
     end.
 
 handle_begin(_, _, State) -> State.
-handle_cancel(_, _, State) -> State.
+%% A group's own end carries no status, so a failing or cancelled case marks the
+%% top-level group it sits in; the module that closes that index is not a pass.
+%% A cancelled top-level group never ends at all (a setup that raises cancels its
+%% whole module): its name is known from the cancel event or not at all.
+handle_cancel(_, [{id, [Index]} | _] = Data, {Path, Times, Unknown, Pending, NonOk}) ->
+    case module_name(proplists:get_value(desc, Data)) of
+        {ok, Name} -> {Path, Times, Unknown, Pending, flag(Name, <<"cancelled">>, NonOk)};
+        error -> {Path, Times, Unknown, Pending#{Index => <<"cancelled">>}, NonOk}
+    end;
+handle_cancel(_, [{id, [Index | _]} | _], {Path, Times, Unknown, Pending, NonOk}) ->
+    {Path, Times, Unknown, Pending#{Index => <<"cancelled">>}, NonOk};
+handle_cancel(_, _, State) ->
+    State.
 
-handle_end(_, [{id, [_]} | _] = Data, {Path, Times, Unknown}) ->
+handle_end(
+    test, [{id, [Index | _]}, {status, {error, _}} | _], {Path, Times, Unknown, Pending, NonOk}
+) ->
+    {Path, Times, Unknown, Pending#{Index => <<"failed">>}, NonOk};
+handle_end(_, [{id, [Index]} | _] = Data, {Path, Times, Unknown, Pending, NonOk}) ->
+    {Outcome, Pending1} =
+        case maps:take(Index, Pending) of
+            {Seen, Left} -> {Seen, Left};
+            error -> {undefined, Pending}
+        end,
     Ms = proplists:get_value(time, Data),
-    case {proplists:get_value(desc, Data), valid_ms(Ms)} of
-        {<<"module '", Tail/binary>>, true} ->
-            case binary:split(Tail, <<"'">>) of
-                [Name, <<>>] when byte_size(Name) > 0 ->
-                    {Path, maps:update_with(Name, fun(Prev) -> max(Prev, Ms) end, Ms, Times),
-                        Unknown};
-                _ ->
-                    {Path, Times, Unknown + 1}
-            end;
+    case {module_name(proplists:get_value(desc, Data)), valid_ms(Ms)} of
+        {{ok, Name}, true} when Outcome =:= undefined ->
+            {Path, maps:update_with(Name, fun(Prev) -> max(Prev, Ms) end, Ms, Times), Unknown,
+                Pending1, NonOk};
+        {{ok, Name}, _} ->
+            {Path, Times, Unknown + 1, Pending1, flag(Name, Outcome, NonOk)};
         _ ->
-            {Path, Times, Unknown + 1}
+            {Path, Times, Unknown + 1, Pending1, NonOk}
     end;
 handle_end(_, _, State) ->
     State.
 
-terminate({ok, _}, {Path, Times, Unknown}) ->
-    case write(Path, Times, Unknown) of
+module_name(<<"module '", Tail/binary>>) ->
+    case binary:split(Tail, <<"'">>) of
+        [Name, <<>>] when byte_size(Name) > 0 -> {ok, Name};
+        _ -> error
+    end;
+module_name(_) ->
+    error.
+
+flag(_Name, undefined, NonOk) -> NonOk;
+flag(Name, Outcome, NonOk) -> NonOk#{Name => Outcome}.
+
+terminate({ok, _}, {Path, Times, Unknown, _, NonOk}) ->
+    case write(Path, Times, Unknown, NonOk) of
         ok ->
-            io:format(standard_error, "EUNIT_TIMING modules=~p unattributed=~p~n", [
-                map_size(Times), Unknown
+            io:format(standard_error, "EUNIT_TIMING modules=~p unattributed=~p non_ok=~p~n", [
+                map_size(Times), Unknown, map_size(NonOk)
             ]);
         {error, Reason} ->
             io:format(standard_error, "EUNIT_TIMING write failed: ~p~n", [Reason])
