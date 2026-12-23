@@ -1,7 +1,7 @@
 %% REVIEW DRAFT ONLY. Explicit checks/0; controller supplies an owned marker DB.
 %% Never calls a supplier. Every HTTP request is forced to the same loopback port.
 -module(talk_record_client_audio_http_pg_tests).
--export([checks/0, checks/1]).
+-export([checks/0, checks/1, check_short_grant/3]).
 -include_lib("eunit/include/eunit.hrl").
 -include("cache.hrl").
 
@@ -111,6 +111,8 @@ initialize_client(S, Prev) ->
         policy_version => <<"synthetic-client-audio-v1">>
     }),
     Uid = maps:get(u1, talk_record_t07_support:ids()),
+    Window = imboy_quality_full:audio_window(os:getenv("IMBOY_EUNIT_AUDIO_WINDOW")),
+    ok = install_window(Window, maps:get(conn, S), Uid),
     Did = <<"10000000-0000-0000-0000-000000090001">>,
     {ok, _} = user_device_ds:save(elib_dt:now(), Uid, Did, #{
         <<"cos">> => <<"android">>, <<"dname">> => <<"synthetic-client-audio">>
@@ -118,7 +120,47 @@ initialize_client(S, Prev) ->
     true = user_device_ds:is_active(Uid, Did),
     {ok, Epoch} = auth_session_ds:current_epoch(Uid),
     true = Epoch > 0,
-    #{state => S, prev => Prev, signing_key => Key}.
+    #{state => S#{audio_window => Window}, prev => Prev, signing_key => Key}.
+
+%% Only the disposable child of this synthetic journey. Set an initial session
+%% ceiling BEFORE the first grant. Never alter an issued expiry, turn off a guard,
+%% change server time, or replace the production signer / cleanup path.
+install_window(original, _, _) ->
+    ok;
+install_window({short, 20}, C, Uid) ->
+    Db = list_to_binary(talk_record_owned_eunit_fixture:required("T05_PG_DB")),
+    ok = talk_record_owned_eunit_fixture:assert_owned_database(C, Db),
+    ok = talk_record_t07_support:sql(C, [
+        "CREATE FUNCTION public.client_audio_fixture_deadline() RETURNS trigger LANGUAGE plpgsql AS $$ "
+        "BEGIN IF NEW.scope='talk_record' AND NEW.creator_user_id=",
+        integer_to_binary(Uid),
+        " AND NEW.direct_state='RESERVED' AND NEW.upload_expires_at IS NULL "
+        "AND EXISTS (SELECT 1 FROM public.talk_record r WHERE r.owner_user_id=NEW.creator_user_id "
+        "AND r.scope='personal' AND r.client_recording_id='00000000-0000-0000-0000-000000090001' "
+        "AND r.id::text=NEW.upload_registration->'declaration'->>'scope_ref') THEN "
+        "IF NEW.session_deadline IS DISTINCT FROM now()+interval '7200 seconds' THEN "
+        "RAISE EXCEPTION 'unexpected original session deadline'; END IF; "
+        "NEW.session_deadline := now()+interval '20 seconds'; END IF; RETURN NEW; END $$"
+    ]),
+    talk_record_t07_support:sql(
+        C,
+        "CREATE TRIGGER client_audio_fixture_deadline BEFORE INSERT ON public.attach_pending "
+        "FOR EACH ROW EXECUTE FUNCTION public.client_audio_fixture_deadline()"
+    ).
+
+check_short_grant(Seconds, Grant, Remaining) when
+    is_integer(Grant),
+    is_integer(Remaining),
+    Grant > 0,
+    Grant =< Seconds,
+    Remaining > 0,
+    Remaining =< Seconds,
+    abs(Grant - Remaining) =< 2
+->
+    ok;
+check_short_grant(_, _, _) ->
+    error(invalid_audio_fixture_window).
+
 preflight() ->
     {ok, _} = application:ensure_all_started(epgsql),
     R = fun talk_record_owned_eunit_fixture:required/1,
@@ -635,7 +677,19 @@ delete_ledger(S) ->
 observe_pending(S, Rid, Cid, Ref) ->
     [I] = pending_rows(S, Rid, maps:get(<<"object_key">>, Ref)),
     ?assertEqual(Cid, capture_for_pending(S, Rid, I)),
-    remember_pending(S, I#{record_id => Rid, capture_id => Cid}).
+    ok = remember_pending(S, I#{record_id => Rid, capture_id => Cid}),
+    case maps:get(audio_window, S) of
+        original ->
+            ok;
+        {short, Seconds} ->
+            #{<<"expires_in">> := Grant, <<"url">> := Url} = maps:get(<<"grant">>, Ref),
+            #{query := Q} = uri_string:parse(Url),
+            Grant = binary_to_integer(
+                proplists:get_value(<<"X-Amz-Expires">>, uri_string:dissect_query(Q))
+            ),
+            ok = check_short_grant(Seconds, Grant, maps:get(<<"remaining">>, I)),
+            io:format(user, "AUDIO_WINDOW short grant=~p seconds~n", [Grant])
+    end.
 
 discover_pending(S, Rid) ->
     %% Response-loss recovery is restricted by owned marker record + real owner

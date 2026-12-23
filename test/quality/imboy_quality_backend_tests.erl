@@ -453,6 +453,25 @@ signal_fixture(Dir, Stage) ->
     after 12000 -> halt(99)
     end.
 
+audio_window_drift_invalidates_provision_test() ->
+    Key = "IMBOY_EUNIT_AUDIO_WINDOW",
+    Prev = os:getenv(Key),
+    try
+        true = os:putenv(Key, "original"),
+        with_provision_fixture(fun(S, _, _) ->
+            ?assertEqual(ok, imboy_quality_backend:verify_provision(S)),
+            true = os:putenv(Key, "short"),
+            ?assertMatch(
+                {error, {provision_drift, _, _}}, imboy_quality_backend:verify_provision(S)
+            )
+        end)
+    after
+        case Prev of
+            false -> os:unsetenv(Key);
+            _ -> os:putenv(Key, Prev)
+        end
+    end.
+
 provision_drift_refuses_start_and_final_binding_test() ->
     with_provision_fixture(fun(S, Paths, Root) ->
         ?assertEqual(ok, imboy_quality_backend:verify_provision(S)),

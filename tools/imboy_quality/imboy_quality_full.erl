@@ -21,7 +21,8 @@
     observed_leaf_manifest/3,
     compare_leaf_manifests/2,
     excluded/0,
-    long_root_hints/0,
+    long_root_hints/0, long_root_hints/1,
+    audio_window/1,
     run_group_rotating/6,
     ordered_affinity/0,
     apply_ordered_affinity/2
@@ -189,9 +190,14 @@ excluded() -> ?EXCL.
 
 %% client_audio:cleanup_source/1 仍按原始 PG 时钟等待上传能力到期。
 %% gateway 自 72780872a 已改为有界 drain；沿用实测值，不再预占一个小时的槽位。
--define(LONG_ROOT_HINTS, #{talk_record_client_audio_http_pg_tests => 3700000}).
+audio_window(false) -> original;
+audio_window("original") -> original;
+audio_window("short") -> {short, 20};
+audio_window(_) -> error(invalid_audio_window).
 
-long_root_hints() -> ?LONG_ROOT_HINTS.
+long_root_hints() -> long_root_hints(original).
+long_root_hints(original) -> #{talk_record_client_audio_http_pg_tests => 3700000};
+long_root_hints({short, 20}) -> #{talk_record_client_audio_http_pg_tests => 30000}.
 
 %% 跨根有序亲和：{先决根, 依赖根}。
 %% 1) ac04_s5_readback_tests 读写入根落盘的 /tmp manifest 并在同一数据库回读历史；
@@ -293,12 +299,14 @@ run_locked(Roots0, Opts, RunId, Repo, OutDir, T0, Est) ->
     %% 退出）。不按 root 打独占资源标签（opt-run2 教训：pg 标签→165 组→165
     %% 次 app 启动→大量 context setup failed）；真正独占的 Excl 根单列不入
     %% 普通分片（legacy EUNIT_TEST_SPEC 同样整体剔除）。
+    Window = audio_window(os:getenv("IMBOY_EUNIT_AUDIO_WINDOW")),
+    Hints = long_root_hints(Window),
     Roots = [
         #{
             id => M,
             test_mod => M,
             resources => [],
-            estimated_ms => max(maps:get(M, Est, 3000), maps:get(M, ?LONG_ROOT_HINTS, 0))
+            estimated_ms => max(maps:get(M, Est, 3000), maps:get(M, Hints, 0))
         }
      || M <- Roots0, not lists:member(M, ?STANDALONE_ROOTS)
     ],
@@ -371,6 +379,11 @@ run_locked(Roots0, Opts, RunId, Repo, OutDir, T0, Est) ->
             <<"standalone">> => ExclusiveStarted - StandaloneStarted,
             <<"exclusive">> => ExclusiveFinished - ExclusiveStarted
         },
+        <<"audio_window">> =>
+            case Window of
+                original -> <<"original">>;
+                {short, 20} -> <<"short_20s">>
+            end,
         <<"worker_count">> => maps:get(worker_count, Opts, 2),
         <<"groups">> => map_size(Pending),
         <<"unreported_groups">> => Unreported,

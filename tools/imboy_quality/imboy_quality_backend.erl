@@ -255,7 +255,8 @@ provision_digest(Config,Root,SystemId,Workers) ->
     digest(term_to_binary({file_hash(Config),
         file_hash(filename:join(Root,"postgres-toolchain/bin/postgres")),
         file_hash(filename:join(Root,"postgres-toolchain/bin/pg_ctl")),
-        file_hash(filename:join(Root,"pgdata/PG_VERSION")),SystemId,Workers})).
+        file_hash(filename:join(Root,"pgdata/PG_VERSION")),SystemId,Workers,
+        imboy_quality_full:audio_window(os:getenv("IMBOY_EUNIT_AUDIO_WINDOW"))})).
 
 verify_provision(State) ->
     try
