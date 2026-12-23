@@ -310,18 +310,18 @@ run_locked(Roots0, Opts, RunId, Repo, OutDir, T0, Est) ->
     CfgFn = maps:get(worker_config_fn, Opts, fun(_) -> undefined end),
     Indexed = lists:zip(lists:seq(0, length(Groups) - 1), Groups),
     OrdinaryStarted = erlang:monotonic_time(millisecond),
-    Pids = [
-        spawn(fun() ->
-            Mods = [maps:get(test_mod, R) || R <- G],
-            {PR, Rotation} = run_group_rotating(K, Mods, Opts, Paths, CfgFn, OutDir),
-            Parent !
-                {grp, Ref, self(), length(Mods), #{
-                    per_root => PR, group_index => K, rotation => Rotation
-                }}
-        end)
+    Pending = maps:from_list([
+        begin
+            {Pid, Monitor} = spawn_monitor(fun() ->
+                Mods = [maps:get(test_mod, R) || R <- G],
+                {PR, Rotation} = run_group_rotating(K, Mods, Opts, Paths, CfgFn, OutDir),
+                Parent ! {grp, Ref, self(), PR, Rotation}
+            end),
+            {Pid, {Monitor, K}}
+        end
      || {K, G} <- Indexed, G =/= []
-    ],
-    Ordinary = collect(Ref, #{}, length(Pids)),
+    ]),
+    {Ordinary, Unreported} = collect(Ref, Pending, #{}, []),
     StandaloneStarted = erlang:monotonic_time(millisecond),
     PerRoot0 = run_standalone_fallback(Ordinary, Opts, Paths, CfgFn, OutDir),
     %% 独占车道（EQ02/INV03）：普通分片结束、其 VM 已回收后，每个独占根各起一个
@@ -372,7 +372,8 @@ run_locked(Roots0, Opts, RunId, Repo, OutDir, T0, Est) ->
             <<"exclusive">> => ExclusiveFinished - ExclusiveStarted
         },
         <<"worker_count">> => maps:get(worker_count, Opts, 2),
-        <<"groups">> => length(Pids),
+        <<"groups">> => map_size(Pending),
+        <<"unreported_groups">> => Unreported,
         <<"roots_total">> => length(AllRoots),
         <<"ordinary_count">> => length(Roots0),
         <<"exclusive_count">> => length(Excl),
@@ -740,18 +741,23 @@ alias_cleanup_result(Error) ->
         <<"error">> => unicode:characters_to_binary(io_lib:format("~0p", [Error]))
     }.
 
-collect(_Ref, Acc, 0) ->
-    Acc;
-collect(Ref, Acc, N) ->
+%% A local worker's report precedes its DOWN. Consume exactly one terminal
+%% event per group; never swallow monitors owned by other controller code.
+collect(_Ref, Pending, Acc, Missing) when map_size(Pending) =:= 0 ->
+    {Acc, lists:sort(Missing)};
+collect(Ref, Pending, Acc, Missing) ->
     receive
-        {grp, Ref, _Pid, _Len, #{per_root := PR} = R} when is_map_key(group_index, R) ->
-            Info = {worker_info, maps:get(group_index, R)},
-            collect(Ref, maps:merge(Acc#{Info => maps:without([per_root], R)}, PR), N - 1);
-        {grp, Ref, _Pid, _Len, #{per_root := PR}} ->
-            collect(Ref, maps:merge(Acc, PR), N - 1);
-        {grp, Ref, _Pid, Len, #{exit := Exit} = R} ->
-            %% 整组 VM 崩溃/超时：组级失败记录（不丢身份，整体非通过）
-            collect(Ref, Acc#{{group_failure, Exit, Len, erlang:unique_integer()} => R}, N - 1)
+        {grp, Ref, Pid, PR, Rotation} when is_map_key(Pid, Pending) ->
+            {{Monitor, K}, Rest} = maps:take(Pid, Pending),
+            erlang:demonitor(Monitor, [flush]),
+            Info = #{group_index => K, rotation => Rotation},
+            collect(Ref, Rest, maps:merge(Acc#{{worker_info, K} => Info}, PR), Missing);
+        {'DOWN', Monitor, process, Pid, _Reason} when
+            element(1, map_get(Pid, Pending)) =:= Monitor
+        ->
+            {{Monitor, K}, Rest} = maps:take(Pid, Pending),
+            %% No invented results or retries: summarize/2 marks every missing root.
+            collect(Ref, Rest, Acc, [K | Missing])
     end.
 
 summarize(PerRoot, Roots) ->
