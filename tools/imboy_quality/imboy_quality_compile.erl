@@ -81,13 +81,16 @@ erlc_batch([_ | _] = Sources, OutDir) ->
             ]}
         ]
     ),
-    collect_port(Port, []).
+    %% erlc prints nothing while it works, so the silence limit is the whole
+    %% budget of a batch: a minute per file keeps a loaded host from failing a
+    %% full rebuild of 32 files that merely got no CPU.
+    collect_port(Port, 60000 * length(Sources)).
 
-collect_port(Port, Acc) ->
+collect_port(Port, SilentMs) ->
     receive
-        {Port, {data, _D}} -> collect_port(Port, Acc);
+        {Port, {data, _D}} -> collect_port(Port, SilentMs);
         {Port, {exit_status, Code}} -> Code
-    after 60000 ->
+    after SilentMs ->
         port_close(Port),
         erlang:error(erlc_timeout)
     end.
