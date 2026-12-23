@@ -627,15 +627,21 @@ def run_item(item, roots, kind, cfg, env, lane, pass_no, note):
     merged['IMBOY_EUNIT_PROFILE_OUT'] = str(profile)
     started = time.monotonic()
     at = time.time()  # start of the VM, epoch seconds
-    with open(log, 'w', encoding='utf-8') as stream:
-        proc = subprocess.Popen(['bash', str(OWNED), 'run', '--root', str(cfg.root), '--',
-                                 cfg.make, 'eunit', *args], cwd=REPO, env=merged,
-                                stdout=stream, stderr=subprocess.STDOUT, start_new_session=True)
-        try:
-            code, timed_out = proc.wait(timeout=cfg.timeout_s), False
-        except subprocess.TimeoutExpired:
-            kill_group(proc)
-            code, timed_out = proc.wait(), True
+    try:
+        with open(log, 'w', encoding='utf-8') as stream:
+            proc = subprocess.Popen(['bash', str(OWNED), 'run', '--root', str(cfg.root), '--',
+                                     cfg.make, 'eunit', *args], cwd=REPO, env=merged,
+                                    stdout=stream, stderr=subprocess.STDOUT, start_new_session=True)
+            try:
+                code, timed_out = proc.wait(timeout=cfg.timeout_s), False
+            except subprocess.TimeoutExpired:
+                kill_group(proc)
+                code, timed_out = proc.wait(), True
+    except OSError as error:
+        # The VM could not even be started (a full system file table, for one).
+        # It is the VM that was lost, not the collection: the retry pass runs the root again.
+        code, timed_out = 'spawn_failed', False
+        log.write_text('EUNIT_TIMING_SPAWN_FAILED %s\n' % error, encoding='utf-8')
     wall_ms = int((time.monotonic() - started) * 1000)
     with open(log, 'rb') as stream:
         stream.seek(max(0, os.path.getsize(log) - 8192))
@@ -649,7 +655,11 @@ def run_item(item, roots, kind, cfg, env, lane, pass_no, note):
             stream.write(json.dumps(record) + '\n')
         done = note()
         if done % cfg.cleanup_every == 0:
-            drop_idle_dbs(cfg.root)
+            try:
+                drop_idle_dbs(cfg.root)
+            except OSError as error:
+                # Best effort: a sweep that cannot run must not end the collection.
+                print('idle database sweep skipped: %s' % error, file=sys.stderr, flush=True)
     statuses = sorted(set(record['status'].values()))
     print('%-46s %6dms exit=%s %s' % (item, wall_ms, code, ','.join(statuses)), file=sys.stderr, flush=True)
     return record

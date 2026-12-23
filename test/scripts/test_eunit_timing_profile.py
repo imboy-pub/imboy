@@ -372,6 +372,30 @@ class CollectTests(unittest.TestCase):
         self.assertEqual({}, self.read('root-times.json')['root_ms'])
         self.assertIn('- timeout (1): s1', report)
 
+    def test_collect_survives_a_failing_idle_database_sweep(self):
+        # The sweep is best effort; a full system file table must not end a collection.
+        with mock.patch.object(profile_tool, 'drop_idle_dbs', side_effect=OSError(23, 'Too many open files in system')):
+            code, report = self.collect({'ordinary': ['r1', 'r2'], 'excluded': []}, {'r1': 10, 'r2': 20},
+                                        '--batch', '1', '--cleanup-every', '1')
+        self.assertEqual(0, code)
+        self.assertEqual(['r1', 'r2'], self.read('profile.json')['buckets']['ok'])
+
+    def test_collect_records_a_vm_it_could_not_start_and_goes_on(self):
+        real_popen = subprocess.Popen
+        # Only the VM spawn may hit the exhausted system file table (it is the
+        # only Popen that starts with bash); the make probe and the inventory
+        # must still reach the real Popen or the collection cannot start.
+        def exhausted_table(cmd, *args, **kwargs):
+            if cmd[0] == 'bash':
+                raise OSError(23, 'Too many open files in system')
+            return real_popen(cmd, *args, **kwargs)
+        with mock.patch('subprocess.Popen', side_effect=exhausted_table) as spawn:
+            code, report = self.collect({'ordinary': ['r1'], 'excluded': []}, {'r1': 10})
+        self.assertGreaterEqual(spawn.call_count, 2, 'the retry pass gets its own chance to start the VM')
+        self.assertEqual(0, code)
+        self.assertEqual(['r1'], self.read('profile.json')['buckets']['vm_lost'])
+        self.assertIn('- vm_lost (1): r1', report)
+
     def test_collect_refuses_roots_outside_the_universe(self):
         universe = {'ordinary': ['r1'], 'excluded': []}
         with mock.patch.object(profile_tool, 'inventory', lambda repo=profile_tool.REPO: universe), \
