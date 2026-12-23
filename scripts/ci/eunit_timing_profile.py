@@ -4,17 +4,22 @@
 `quality.escript eunit --full` is bound to a signed STATE.json and a native
 postgres toolchain, so the sharded runner cannot be pointed at the docker owned
 stack. This tool measures the same root universe -- every module of
-imboy_quality_full:inventory/1 -- through the legacy single-VM track instead:
+imboy_quality_full:inventory/1 -- through the legacy single-VM track instead,
+provisioned the way the sharded runner provisions its workers:
 
+  * the candidate template, then one fresh clone and one private -config per
+    lane, so VMs share no database and fight over no HTTP port; every VM also
+    gets the template binding opted-in fixtures clone from;
+  * exclusive roots reuse the runner's own contract tables (a clone, a config
+    and an env per root) and run serially, like the exclusive lane;
   * ordinary roots run in batches (EUNIT_MODS) of N per fresh VM, the way a
-    sharded worker VM hosts many roots;
-  * exclusive roots run one per fresh VM (t=ROOT) through
-    talk_record_owned_eunit_fixture:entry/1, like the exclusive lane;
+    sharded worker VM hosts many roots; a root only a lone VM timed is batched
+    again, because a lone VM overstates every HTTP root by its boot;
   * imboy_quality_timing supplies the in-VM milliseconds of each root; the exit
     code and wall-clock are kept for roots it cannot time.
 
-Measurement only: no acceptance verdict, nothing written outside --out, and no
-credential is ever read here -- every VM starts through
+Measurement only: no acceptance verdict, nothing written outside --out and the
+owned run root, and no credential is ever read here -- every VM starts through
 `eunit_owned_pg.sh run`, which sources the stack's secrets itself.
 """
 import argparse
@@ -23,6 +28,7 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import re
+import secrets
 import signal
 import subprocess
 import sys
@@ -40,8 +46,14 @@ QUALITY_EBIN = '.erlang.mk/quality-test-ebin'
 ENTRY_SPEC = '[talk_record_owned_eunit_fixture:entry(M) || M <- $1]'
 EMPTY_SELECTION = 'EUNIT_EMPTY_SELECTION'
 STATUSES = ('ok', 'passed_unattributed', 'zero_cases', 'failed', 'timeout', 'vm_lost', 'batch_failed', 'not_run')
+# How much a record's verdict is worth when two records speak for one root.
+RANK = {'ok': 3, 'passed_unattributed': 2, 'zero_cases': 1, 'failed': 1, 'timeout': 1, 'vm_lost': 1,
+        'batch_failed': 0, 'not_run': -1}
 WORKER_MODELS = (4, 6, 8)
 LOCK = threading.Lock()
+# The sharded runner starts its Garage with these buckets; the gate-chain fixtures
+# hard-code the last one and attv5/8 names the second after its run tag.
+GATE_BUCKET = 'imboy'
 
 INVENTORY_ERL = '''
 io:format("~s~n", [fun() ->
@@ -96,6 +108,119 @@ DROP_IDLE_DBS = (
     "select format('DROP DATABASE IF EXISTS %I;', datname) from pg_database d "
     "where (datname like 'inttest\\_%' or datname like 'attv5\\_%') "
     "and not exists (select 1 from pg_stat_activity a where a.datname = d.datname)")
+
+# The exclusive lane's resources, provisioned the way imboy_quality_env:prepare/3
+# does it for the sharded runner -- minus the signed STATE, the native postgres and
+# the receipts journal: the same contract tables (attv5/W403, isolated, HIRD,
+# TextGuard, AG31, group_schedule_remind) applied to this stack's own PG and
+# Garage, plus one fresh clone per lane for the ordinary VMs.
+PROVISION_ERL = '''
+try
+    Repo = os:getenv("EUNIT_TIMING_REPO"),
+    Tag = os:getenv("EUNIT_TIMING_TAG"),
+    Workers = list_to_integer(os:getenv("EUNIT_TIMING_WORKERS")),
+    Scratch = os:getenv("EUNIT_TIMING_SCRATCH"),
+    %% Every private config lives and dies with this collection's directory.
+    Dir = filename:join(Scratch, "timing_" ++ Tag),
+    ok = file:make_dir(Dir),
+    Base = os:getenv("EUNIT_CONFIG"),
+    [code:add_patha(filename:join([Repo, "deps", Dep, "ebin"])) || Dep <- ["epgsql", "erlang_migrate"]],
+    {ok, _} = application:ensure_all_started(epgsql),
+    Args = imboy_quality_fixture:pg_args_from_config(Base ++ ".config"),
+    {ok, C} = imboy_quality_fixture:connect(Args#{database => "postgres"}),
+    %% The previous collection's databases go before new ones are cut.
+    Maint = "imboy_quality_talk_owned_maint_" ++ Tag,
+    Ledger = filename:join(Scratch, "timing-dbs.json"),
+    Old = case file:read_file(Ledger) of
+        {ok, Bin} -> Decoded = json:decode(Bin), [binary_to_list(B) || B <- Decoded];
+        _ -> []
+    end,
+    {ok, _, Stale} = epgsql:equery(C,
+        "SELECT datname FROM pg_database WHERE datname LIKE 'imboy_quality_talk_owned_maint_%' AND datname <> $1",
+        [Maint]),
+    Drop = fun(Db) -> catch imboy_quality_fixture:drop_owned(C, Args, Db) end,
+    [Drop(Db) || Db <- Old ++ [binary_to_list(B) || {B} <- Stale]],
+    Tpl = imboy_quality_resources:ensure_candidate_template(C, Args, Repo),
+    %% The ledger follows every clone, so a collection that dies midway is still swept.
+    put(created, []),
+    Save = fun() ->
+        ok = file:write_file(Ledger, json:encode([list_to_binary(Db) || Db <- [Maint | get(created)]]))
+    end,
+    Clone = fun(Name) ->
+        ok = imboy_quality_fixture:clone_live(C, Args, maps:get(name, Tpl), Name),
+        put(created, [Name | get(created)]),
+        ok = Save(),
+        Name
+    end,
+    %% make is handed the name without .config while inttest_marker_db insists that
+    %% this very path is a regular file: the same bytes go under both names.
+    Write = fun(Name, K, Binding) ->
+        Bytes = imboy_quality_resources:config_bytes(Repo, Base, K, Binding),
+        Path = filename:join(Dir, Name),
+        ok = file:write_file(Path, Bytes, [exclusive]),
+        ok = file:write_file(Path ++ ".config", Bytes, [exclusive]),
+        Path
+    end,
+    SrcLiteral = maps:get(database, Args),
+    PgEnv = imboy_quality_env:pg_env(Args),
+    Garage = {ok, #{
+        endpoint => list_to_binary(os:getenv("IMBOY_GARAGE_ENDPOINT")),
+        access_key => list_to_binary(os:getenv("IMBOY_GARAGE_ACCESS_KEY")),
+        secret_key => list_to_binary(os:getenv("IMBOY_GARAGE_SECRET_KEY"))}},
+    Attv5 = imboy_quality_env:attv5(Repo, Base, Scratch, Garage, Clone, SrcLiteral, Tag, Args,
+        fun(Root, K, Binding) -> Write("attv5_" ++ Root, K, Binding) end),
+    Iso = imboy_quality_env:isolated(Repo, Base, Clone, SrcLiteral, Tag, PgEnv,
+        fun(Root, K, Binding) -> Write("iso_" ++ Root, K, Binding) end),
+    Hird = imboy_quality_env:hird(Repo, Scratch, Args, Clone, Tag),
+    Tg = imboy_quality_env:textguard(Repo, Scratch, Args, Tag),
+    Server = [{"AG31_PG_HOST", maps:get(host, PgEnv)}, {"AG31_PG_PORT", maps:get(port, PgEnv)},
+              {"AG31_PG_USER", maps:get(user, PgEnv)}, {"AG31_PG_PASSWORD", maps:get(pass, PgEnv)}],
+    Ag31 = [
+        {R, Server ++ [{"AG31_PG_DB", N}]}
+     || {R, Short} <- [{agent_grant_pg, "grant"}, {agent_run_pg, "run"},
+                       {agent_recovery_pg_tests, "recovery"}, {agent_tool_authorizer_pg_tests, "toolauth"}],
+        N <- [Clone("imboy_quality_ag31_" ++ Short ++ "_" ++ Tag)]
+    ],
+    GsDb = Clone("imboy_quality_gsremind_" ++ Tag),
+    ok = imboy_quality_fixture:comment_database(C, GsDb,
+        "imboy-delivery-v3.2 merge schedule IMBOY_ERLANG_QUALITY exclusive " ++ Tag),
+    SystemId = imboy_quality_fixture:system_identifier(C),
+    Families = [{group_schedule_remind_pg_tests,
+                 [{"PGHOST", maps:get(host, PgEnv)}, {"PGPORT", maps:get(port, PgEnv)},
+                  {"PGUSER", maps:get(user, PgEnv)}, {"PGPASSWORD", maps:get(pass, PgEnv)},
+                  {"PGDATABASE", GsDb}, {"IMBOY_TEST_EXCLUSIVE_DATABASE", GsDb},
+                  {"IMBOY_TEST_PG_SYSTEM_ID", SystemId}]} | Ag31] ++
+        maps:to_list(maps:get(env, Attv5)) ++ maps:to_list(maps:get(env, Iso)) ++
+        maps:to_list(maps:get(env, Hird)) ++ maps:to_list(maps:get(env, Tg)),
+    Configs = maps:merge(maps:get(config, Attv5), maps:get(config, Iso)),
+    Contracts = maps:from_list([
+        begin
+            Env = lists:append([E || {Name, E} <- Families, Name =:= R]),
+            {list_to_binary(atom_to_list(R)),
+             #{env => maps:from_list([{list_to_binary(K), iolist_to_binary(V)} || {K, V} <- Env]),
+               config => case maps:find(R, Configs) of
+                   {ok, Path} -> list_to_binary(Path);
+                   error -> null
+               end}}
+        end
+     || R <- lists:usort([Name || {Name, _} <- Families])
+    ]),
+    Lanes = maps:from_list([
+        {integer_to_binary(K),
+         list_to_binary(Write("w" ++ integer_to_list(K), K,
+             {SrcLiteral, Clone("imboy_quality_w" ++ integer_to_list(K) ++ "_" ++ Tag)}))}
+     || K <- lists:seq(0, Workers - 1)
+    ]),
+    io:format("EUNIT_TIMING_PROVISIONED ~s~n", [json:encode(#{
+        binding => list_to_binary(SystemId ++ ":" ++ maps:get(digest, Tpl)),
+        workers => Lanes, contracts => Contracts})]),
+    halt(0)
+catch
+    Class:Reason:Stack ->
+        io:format(standard_error, "EUNIT_TIMING_PROVISION_FAILED ~p ~p~n~p~n", [Class, Reason, Stack]),
+        halt(1)
+end.
+'''
 
 
 # ------------------------------------------------------------------ pure logic
@@ -171,6 +296,8 @@ def merge(records, universe, meta):
 
     A single VM's fastest wall-clock is the boot baseline. Roots the listener could
     not attribute are ranked by wall-clock minus that baseline and flagged as such.
+    A later record never trades a measurement or a verdict for a lesser one: a
+    rebatch that fails must not erase what the single VM measured.
     """
     ordinary = set(universe['ordinary'])
     roots = {}
@@ -184,6 +311,8 @@ def merge(records, universe, meta):
         for root, status in record['status'].items():
             if record.get('primer') == root and len(record['roots']) > 1:
                 continue  # the primer only boots the application; its own run times it
+            if RANK[status] < RANK[roots.get(root, {}).get('status', 'not_run')]:
+                continue
             entry = {'status': status, 'kind': 'ordinary' if root in ordinary else 'exclusive',
                      'lane': record['lane'], 'pass': record['pass'], 'item': record['id']}
             if single:
@@ -309,28 +438,46 @@ def garage(root, *words):
                           capture_output=True, text=True, timeout=120)
 
 
-def prepare(root, out, repo=REPO):
-    """TALK_OWNED maint DB, AAC fixture and private Garage config, via library calls only."""
+def garage_bucket(root, name):
+    """Create a bucket in the owned Garage and grant the stack's single key (idempotent)."""
+    garage(root, 'bucket', 'create', name)
+    return garage(root, 'bucket', 'allow', name, '--read', '--write', '--key', 'eunit-owned-rw')
+
+
+def prepare(root, out, repo=REPO, lanes=4):
+    """The exclusive lane's resources and the lane clones, via library calls only."""
     scratch = root / 'talk_owned'
     (scratch / 'run').mkdir(parents=True, exist_ok=True)
-    # The key name is eunit_owned_pg.sh's single read-write key.
-    garage(root, 'bucket', 'create', TALK_BUCKET)
-    granted = garage(root, 'bucket', 'allow', TALK_BUCKET, '--read', '--write', '--key', 'eunit-owned-rw')
-    tag = 'p%d' % int(time.time())
+    # Seven characters: imboy_quality_iso_ plus the longest root name leaves exactly
+    # that much of PG's 63-character identifier limit for the run tag.
+    tag = 'p' + secrets.token_hex(3)
+    grants = [garage_bucket(root, name) for name in (TALK_BUCKET, GATE_BUCKET, 'imboy-w403-' + tag)]
     env = dict(os.environ, ERL_CRASH_DUMP_BYTES='0', EUNIT_TIMING_REPO=str(repo),
-               EUNIT_TIMING_TAG=tag, EUNIT_TIMING_MARKER=TALK_MARKER, EUNIT_TIMING_SCRATCH=str(scratch))
-    cmd = ['bash', str(OWNED), 'run', '--root', str(root), '--',
-           'erl', '-noshell', '-pa', 'ebin', '-pa', QUALITY_EBIN, '-eval', PREPARE_ERL]
-    result = subprocess.run(cmd, cwd=repo, env=env, text=True, capture_output=True, timeout=600)
+               EUNIT_TIMING_TAG=tag, EUNIT_TIMING_SCRATCH=str(scratch))
+    probe = ['bash', str(OWNED), 'run', '--root', str(root), '--',
+             'erl', '-noshell', '-pa', 'ebin', '-pa', QUALITY_EBIN, '-eval']
+    # TALK_OWNED maint DB, AAC fixture and the private Garage config.
+    result = subprocess.run(probe + [PREPARE_ERL], cwd=repo, text=True, capture_output=True, timeout=600,
+                            env=dict(env, EUNIT_TIMING_MARKER=TALK_MARKER))
     line = next((l for l in result.stdout.splitlines() if l.startswith('EUNIT_TIMING_PREPARED ')), None)
-    if result.returncode != 0 or line is None or granted.returncode != 0:
+    if result.returncode != 0 or line is None or any(grant.returncode != 0 for grant in grants):
         # Keep the failure text with the stack (0700) rather than echoing it.
         report = root / 'timing-prepare.err'
         report.write_text(result.stderr, encoding='utf-8')
-        raise SystemExit('prepare failed (rc=%s, grant rc=%s); diagnostics: %s' % (
-            result.returncode, granted.returncode, report))
+        raise SystemExit('prepare failed (rc=%s, grants=%s); diagnostics: %s' % (
+            result.returncode, [grant.returncode for grant in grants], report))
     (root / 'timing-prepare.err').unlink(missing_ok=True)
-    return json.loads(line[len('EUNIT_TIMING_PREPARED '):])
+    prepared = json.loads(line[len('EUNIT_TIMING_PREPARED '):])
+    # Candidate template, lane clones and the per-root contracts.
+    result = subprocess.run(probe + [PROVISION_ERL], cwd=repo, text=True, capture_output=True, timeout=900,
+                            env=dict(env, EUNIT_TIMING_WORKERS=str(lanes)))
+    line = next((l for l in result.stdout.splitlines() if l.startswith('EUNIT_TIMING_PROVISIONED ')), None)
+    if result.returncode != 0 or line is None:
+        report = root / 'timing-provision.err'
+        report.write_text(result.stderr, encoding='utf-8')
+        raise SystemExit('provision failed (rc=%s); diagnostics: %s' % (result.returncode, report))
+    (root / 'timing-provision.err').unlink(missing_ok=True)
+    return dict(prepared, **json.loads(line[len('EUNIT_TIMING_PROVISIONED '):]))
 
 
 def build(cfg):
@@ -355,9 +502,8 @@ def find_binary(repo, *relative):
 def base_env(cfg, prepared):
     """What the sharded runner hands every worker: the TALK_OWNED contract and its fixtures.
 
-    IMBOY_EUNIT_MARKER_TEMPLATE is deliberately absent: the clone path insists on a
-    worker -config file, which the legacy track never has, so opted-in roots migrate
-    fresh here (slightly more than they cost under the sharded runner).
+    With lane clones provisioned, every VM also gets the template binding: opted-in
+    fixtures then clone the candidate template instead of migrating fresh.
     """
     scratch = str(cfg.root / 'talk_owned')
     # make stays on IMBOYENV=local (test changes its build behaviour and the lanes
@@ -365,6 +511,8 @@ def base_env(cfg, prepared):
     # runner starts its workers -- the HTTP suites assert os:getenv("IMBOYENV").
     env = {'IMBOYENV': 'local', 'ERL_CRASH_DUMP_BYTES': '0',
            'ERL_FLAGS': ' '.join(filter(None, ['-env IMBOYENV ' + cfg.imboyenv, cfg.erl_flags]))}
+    if prepared.get('binding'):
+        env['IMBOY_EUNIT_MARKER_TEMPLATE'] = prepared['binding']
     if prepared.get('maint_db'):
         env.update({
             'TALK_OWNED_MAINT_DB': prepared['maint_db'], 'TALK_OWNED_PG_MARKER': TALK_MARKER,
@@ -389,6 +537,25 @@ def single_env(cfg, item):
     if cfg.textguard_bin:
         env['TEXTGUARD_TEST_BINARY'] = str(cfg.textguard_bin)
     return env
+
+
+def vm_target(cfg, roots, lane):
+    """(private config, env overlay) of one VM.
+
+    A contracted exclusive root gets its own clone, config and env, the way the
+    sharded runner's exclusive lane provisions it; every other VM runs on the clone
+    of its lane. Without lane clones the stack's own config stays in charge.
+    """
+    workers = cfg.prepared.get('workers', {})
+    if len(roots) == 1 and roots[0] in cfg.prepared.get('contracts', {}):
+        contract = cfg.prepared['contracts'][roots[0]]
+        config, overlay = contract.get('config'), dict(contract['env'])
+    else:
+        config, overlay = workers.get(str(lane)), {}
+    if config and not Path(config).resolve().is_relative_to(cfg.root):
+        # Nothing outside the owned run root may ever configure a VM.
+        raise SystemExit('private config escapes the owned root: %s' % config)
+    return config, overlay
 
 
 def drop_idle_dbs(root):
@@ -420,10 +587,17 @@ def run_item(item, roots, kind, cfg, env, lane, pass_no, note):
     # without the wrapper the budgeted talk_record roots yield zero cases.
     args = ['EUNIT_MODS=' + ','.join(roots) if kind == 'batch' else 't=' + roots[0],
             'EUNIT_TEST_SPEC=' + ENTRY_SPEC]
+    config, overlay = vm_target(cfg, roots, lane)
+    if config:
+        args.append('EUNIT_CONFIG=' + config)
     merged = dict(os.environ)
     merged.update(env)
     if len(roots) == 1:
         merged.update(single_env(cfg, item))
+    merged.update(overlay)
+    if config:
+        # The tests consult the very file make hands to the VM.
+        merged['IMBOY_TEST_CONFIG'] = config
     merged['IMBOY_EUNIT_PROFILE_OUT'] = str(profile)
     started = time.monotonic()
     at = time.time()  # start of the VM, epoch seconds
@@ -482,9 +656,9 @@ def collect(cfg):
     cfg.hird_bin = cfg.hird_bin or find_binary(REPO, 'hird', 'target', 'release', 'hird')
     cfg.textguard_bin = cfg.textguard_bin or find_binary(
         REPO, 'imboy-textguard', 'target', 'release', 'imboy-textguard')
-    prepared = prepare(cfg.root, cfg.out)
-    env = base_env(cfg, prepared)
-    (cfg.out / 'prepared.json').write_text(json.dumps(prepared, indent=2, sort_keys=True), encoding='utf-8')
+    cfg.prepared = prepare(cfg.root, cfg.out, lanes=cfg.lanes)
+    env = base_env(cfg, cfg.prepared)
+    (cfg.out / 'prepared.json').write_text(json.dumps(cfg.prepared, indent=2, sort_keys=True), encoding='utf-8')
 
     done = load_records(cfg.out)
     finished = {record['id'] for record in done}
@@ -494,11 +668,15 @@ def collect(cfg):
         counter[0] += 1
         return counter[0]
 
-    def execute(jobs, pass_no):
+    def execute(jobs, pass_no, lanes=None):
         pending = [job for job in jobs if job['id'] not in finished]
-        with ThreadPoolExecutor(cfg.lanes) as pool:
+        with ThreadPoolExecutor(lanes or cfg.lanes) as pool:
             list(pool.map(lambda job: run_item(
                 job['id'], job['roots'], job['kind'], cfg, env, job['lane'], pass_no, note), pending))
+
+    def single_jobs(prefix, roots, kind, lane_of):
+        return [{'id': prefix + root, 'roots': [root], 'kind': kind, 'lane': lane_of(index, root)}
+                for index, root in enumerate(roots)]
 
     # Budgeted talk_record roots run alone: the entry wrapper hides them from the
     # listener, so only a lone VM's wall-clock can speak for them.
@@ -512,11 +690,8 @@ def collect(cfg):
             # Roots that expect an already-running application get its boot for free.
             for job in jobs:
                 job['roots'] = [cfg.primer] + job['roots']
-        jobs += [{'id': 's-' + root, 'roots': [root], 'kind': 'single', 'lane': index % cfg.lanes}
-                 for index, root in enumerate(universe['ordinary']) if root in wrapped]
-    if not cfg.skip_exclusive:
-        jobs += [{'id': 'x-' + root, 'roots': [root], 'kind': 'single', 'lane': index % cfg.lanes}
-                 for index, root in enumerate(universe['excluded'])]
+        jobs += single_jobs('s-', [root for root in universe['ordinary'] if root in wrapped], 'single',
+                            lambda index, root: index % cfg.lanes)
     execute(jobs, 1)
 
     # Roots a failed or timed-out batch could not speak for run once more alone.
@@ -524,11 +699,24 @@ def collect(cfg):
                          if record['kind'] == 'batch' and not record.get('primer')
                          for root, status in record['status'].items()
                          if status in ('batch_failed', 'timeout', 'vm_lost')})
-    execute([{'id': 'r-' + root, 'roots': [root], 'kind': 'single', 'lane': index % cfg.lanes}
-             for index, root in enumerate(unresolved)], 2)
+    execute(single_jobs('r-', unresolved, 'single', lambda index, root: index % cfg.lanes), 2)
+
+    # A lone VM overstates HTTP roots (every one of them boots the application), so
+    # the roots a retry passed go back into a batch to be timed the way a worker
+    # hosts them. A failing rebatch leaves their single-VM measurement in place.
+    rebatch = sorted({root for record in load_records(cfg.out)
+                      if record['kind'] == 'single' and record['id'].startswith('r-')
+                      for root, status in record['status'].items() if status == 'ok'})
+    execute([{'id': 'q%03d' % index, 'roots': roots, 'kind': 'batch', 'lane': index % cfg.lanes}
+             for index, roots in enumerate(batches(rebatch, cfg.batch))], 3)
+
+    if not cfg.skip_exclusive:
+        # The exclusive lane is serial by contract: its private configs share HTTP
+        # ports with each other, and an idle machine is what its timing should see.
+        execute(single_jobs('x-', universe['excluded'], 'single', lambda index, root: 0), 1, lanes=1)
 
     records = load_records(cfg.out)
-    meta = {'created_at': time.strftime('%Y-%m-%dT%H:%M:%S%z'), 'system_id': prepared['system_id'],
+    meta = {'created_at': time.strftime('%Y-%m-%dT%H:%M:%S%z'), 'system_id': cfg.prepared['system_id'],
             'audio_window': 'short_20s', 'batch': cfg.batch, 'universe': universe,
             'lanes_requested': cfg.lanes}
     profile = merge(records, universe, meta)
@@ -579,7 +767,8 @@ def main(argv=None):
     collect_parser.add_argument('--out', required=True, help='profile directory (resumable)')
     collect_parser.add_argument('--lanes', type=int, default=4, help='parallel VMs (default 4)')
     collect_parser.add_argument('--batch', type=int, default=20, help='ordinary roots per VM (default 20)')
-    collect_parser.add_argument('--timeout-s', type=float, default=300, help='per-VM wall-clock limit')
+    collect_parser.add_argument('--timeout-s', type=float, default=900,
+                                help='per-VM wall-clock limit (default 900, the exclusive lane deadline)')
     collect_parser.add_argument('--cleanup-every', type=int, default=10, help='drop idle one-shot DBs every N VMs')
     collect_parser.add_argument('--only', help='comma-separated roots to profile')
     collect_parser.add_argument('--batches', type=int, help='only the first N ordinary batches (lane experiments)')

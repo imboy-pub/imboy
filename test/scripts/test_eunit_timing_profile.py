@@ -42,8 +42,13 @@ plan = [table[root] for root in roots]
 out = os.environ['IMBOY_EUNIT_PROFILE_OUT']
 names = sorted(k for k in os.environ if k.startswith('TALK_OWNED_') or k in (
     'TALK_RECORD_PRIVATE_GARAGE_CONFIG', 'TALK_HTTP_AAC_FIXTURE', 'IMBOYENV', 'ERL_FLAGS',
-    'TEXTGUARD_TEST_BINARY', 'IMBOY_HIRD_BIN'))
-json.dump({k: os.environ[k] for k in names}, open(os.environ['FAKE_ENV_DIR'] + '/' + os.path.basename(out), 'w'))
+    'TEXTGUARD_TEST_BINARY', 'IMBOY_HIRD_BIN', 'IMBOY_TEST_CONFIG', 'IMBOY_EUNIT_MARKER_TEMPLATE',
+    'AG31_PG_DB'))
+dump = {k: os.environ[k] for k in names}
+# What make was told on its command line: the private config and the selection.
+dump['ARGS'] = {'EUNIT_CONFIG': next((a[len('EUNIT_CONFIG='):] for a in args if a.startswith('EUNIT_CONFIG=')), None),
+                'selection': [a for a in args if a.startswith('t=') or a.startswith('EUNIT_MODS=')]}
+json.dump(dump, open(os.environ['FAKE_ENV_DIR'] + '/' + os.path.basename(out), 'w'))
 if 'sleep' in plan:
     time.sleep(30)
     sys.exit(0)
@@ -122,6 +127,23 @@ class PureLogicTests(unittest.TestCase):
         self.assertEqual({'b': {'status': 'ok', 'kind': 'ordinary', 'ms': 700, 'via': 'listener',
                                 'wall_ms': 9000, 'lane': 0, 'pass': 1, 'item': 'b000'}}, merged['roots'])
         self.assertEqual(['boot'], merged['buckets']['not_run'])
+
+    def test_merge_never_trades_a_measurement_for_a_later_failure(self):
+        def record(item, roots, kind, status, timed, pass_no):
+            return {'id': item, 'roots': roots, 'kind': kind, 'lane': 0, 'pass': pass_no, 'at': 1,
+                    'wall_ms': 1000, 'status': {root: status for root in roots}, 'timed': timed}
+        records = [
+            record('b000', ['a', 'b'], 'batch', 'ok', {'a': 100, 'b': 100}, 1),
+            record('b001', ['c', 'd'], 'batch', 'batch_failed', {}, 1),
+            record('r-c', ['c'], 'single', 'ok', {'c': 300}, 2),
+            record('r-d', ['d'], 'single', 'failed', {}, 2),
+            # The rebatch of c and d fails again: c keeps its measurement, d its verdict.
+            record('q000', ['c', 'd'], 'batch', 'batch_failed', {}, 3)]
+        merged = profile_tool.merge(records, {'ordinary': ['a', 'b', 'c', 'd'], 'excluded': []}, {})
+        self.assertEqual(('r-c', 300), (merged['roots']['c']['item'], merged['roots']['c']['ms']))
+        self.assertEqual(('r-d', 'failed'), (merged['roots']['d']['item'], merged['roots']['d']['status']))
+        self.assertEqual(['a', 'b', 'c'], merged['buckets']['ok'])
+        self.assertEqual(['d'], merged['buckets']['failed'])
 
     def test_budgeted_roots_come_from_the_fixture_budget_table(self):
         budgeted = profile_tool.budgeted_roots()
@@ -213,9 +235,12 @@ class CollectTests(unittest.TestCase):
         wrapper = self.dir / 'fake_owned.sh'
         wrapper.write_text('#!/usr/bin/env bash\nexec python3 "$FAKE_HELPER" "$@"\n', encoding='utf-8')
 
-        def fake_prepare(root, out, repo=profile_tool.REPO):
+        self.prepared = dict(PREPARED)
+
+        def fake_prepare(root, out, repo=profile_tool.REPO, lanes=4):
             (root / 'talk_owned').mkdir(parents=True, exist_ok=True)
-            return dict(PREPARED)
+            self.lanes = lanes
+            return dict(self.prepared)
 
         # No host binary may leak into the doubles' environment; no real build runs.
         self.builds = []
@@ -271,6 +296,10 @@ class CollectTests(unittest.TestCase):
         # make keeps `local`; every VM alone is switched to `test` through the erl flags.
         self.assertEqual(['-env IMBOYENV test', '-env IMBOYENV test'],
                          [single.pop('ERL_FLAGS'), batch.pop('ERL_FLAGS')])
+        # Without lane clones the stack's own config stays the VM config for every VM.
+        self.assertEqual([None, None], [single.pop('ARGS')['EUNIT_CONFIG'], batch.pop('ARGS')['EUNIT_CONFIG']])
+        self.assertEqual(['t=e1', 'EUNIT_MODS=r1'],
+                         [self.vm('x-e1')['ARGS']['selection'][0], self.vm('b000')['ARGS']['selection'][0]])
         self.assertEqual({'TALK_OWNED_MAINT_DB': 'imboy_quality_talk_owned_maint_t1',
                           'TALK_OWNED_PG_MARKER': 'IMBOY_ERLANG_QUALITY:talk_owned:maint',
                           'TALK_OWNED_PG_SYSTEM_ID': '77',
@@ -280,6 +309,59 @@ class CollectTests(unittest.TestCase):
                           'TALK_HTTP_AAC_FIXTURE': PREPARED['aac_fixture'], 'IMBOYENV': 'local'},
                          single)
         self.assertEqual(single, batch)
+
+    def vm(self, item):
+        return json.loads((self.env_dir / (item + '.json')).read_text(encoding='utf-8'))
+
+    def test_collect_gives_every_vm_its_lane_clone_config_and_the_template_binding(self):
+        # prepare provisions one fresh clone per lane; a VM's config is the same file for
+        # make and the tests, which is what unlocks the candidate-template clone path.
+        timing = str(self.stack.resolve() / 'talk_owned' / 'timing')
+        self.prepared.update(binding='77:abc012def345', workers={
+            '0': timing + '/w0', '1': timing + '/w1'})
+        self.collect(ProfileTests.UNIVERSE, {'r1': 10, 'r2': 10, 'r3': 10, 'r4': 10, 'r5': 10, 'r6': 10,
+                                             'e1': 10, 'e2': 10})
+        # Exclusive roots are the serial lane and, uncontracted, keep lane 0's clone.
+        for item, lane in (('b000', 0), ('b001', 1), ('b002', 0), ('s-r4', 0), ('x-e1', 0), ('x-e2', 0)):
+            with self.subTest(item=item):
+                vm = self.vm(item)
+                self.assertEqual(timing + '/w%d' % lane, vm['IMBOY_TEST_CONFIG'])
+                self.assertEqual(vm['IMBOY_TEST_CONFIG'], vm['ARGS']['EUNIT_CONFIG'])
+                self.assertEqual('77:abc012def345', vm['IMBOY_EUNIT_MARKER_TEMPLATE'])
+        self.assertEqual('EUNIT_MODS=r1,r2', self.vm('b000')['ARGS']['selection'][0])
+        self.assertEqual(2, self.lanes)
+
+    def test_collect_refuses_a_private_config_outside_the_owned_root(self):
+        self.prepared['workers'] = {'0': '/synthetic/elsewhere/w0'}
+        with self.assertRaises(SystemExit):
+            self.collect({'ordinary': ['r1'], 'excluded': []}, {'r1': 10})
+
+    def test_collect_applies_the_exclusive_contract_of_a_root(self):
+        # A contracted exclusive root runs on its own clone and config with its env;
+        # its uncontracted neighbour keeps the lane clone.
+        timing = str(self.stack.resolve() / 'talk_owned' / 'timing')
+        self.prepared.update(workers={'0': timing + '/w0', '1': timing + '/w1'},
+                             contracts={'e1': {'config': timing + '/e1',
+                                               'env': {'AG31_PG_DB': 'imboy_quality_ag31_grant_t1'}}})
+        self.collect({'ordinary': ['r1'], 'excluded': ['e1', 'e2']}, {'r1': 10, 'e1': 10, 'e2': 10})
+        contracted, neighbour = self.vm('x-e1'), self.vm('x-e2')
+        self.assertEqual(('imboy_quality_ag31_grant_t1', timing + '/e1', timing + '/e1'),
+                         (contracted['AG31_PG_DB'], contracted['IMBOY_TEST_CONFIG'],
+                          contracted['ARGS']['EUNIT_CONFIG']))
+        self.assertEqual(timing + '/w0', neighbour['IMBOY_TEST_CONFIG'])
+        self.assertNotIn('AG31_PG_DB', neighbour)
+
+    def test_collect_rebatches_roots_that_only_a_single_vm_timed(self):
+        # r3 fails inside b001 and again alone; r5 passes alone, so it only has a
+        # single-VM measurement (inflated for HTTP roots) and is batched once more.
+        code, _ = self.collect({'ordinary': ['r1', 'r2', 'r3', 'r5'], 'excluded': []},
+                               {'r1': 10, 'r2': 10, 'r3': 'fail', 'r5': 300})
+        self.assertEqual(0, code)
+        roots = self.read('profile.json')['roots']
+        self.assertEqual(('q000', 300), (roots['r5']['item'], roots['r5']['ms']))
+        self.assertEqual('r-r3', roots['r3']['item'])
+        self.assertEqual(['r5'], json.loads((self.out / 'records.jsonl').read_text().splitlines()[-1])['roots'])
+        self.assertEqual({'r1', 'r2', 'r5'}, set(self.read('root-times.json')['root_ms']))
 
     def test_collect_marks_a_vm_that_exceeds_the_timeout(self):
         code, report = self.collect({'ordinary': ['s1'], 'excluded': []}, {'s1': 'sleep'}, '--timeout-s', '1')

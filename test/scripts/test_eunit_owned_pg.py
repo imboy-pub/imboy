@@ -151,7 +151,9 @@ class EunitOwnedPgTests(unittest.TestCase):
                'IMBOY_GARAGE_ENDPOINT', 'IMBOY_GARAGE_BUCKET', 'IMBOY_GARAGE_PUBLIC_BUCKET',
                'IMBOY_ATTACHMENT_REGISTRY_FROM_GARAGE', 'IMBOY_TEST_ENDPOINT',
                'TALK_OWNED_PG_HOST', 'TALK_OWNED_PG_PORT', 'TALK_OWNED_PG_USER',
-               'TALK_OWNED_PG_PASSWORD', 'TALK_OWNED_MAINT_DB', 'A0_ENDPOINT', 'A0_AK']
+               'TALK_OWNED_PG_PASSWORD', 'TALK_OWNED_MAINT_DB', 'A0_ENDPOINT', 'A0_AK', 'A0_SK',
+               'W202_GARAGE_ENDPOINT', 'W202_GARAGE_BUCKET', 'W202_GARAGE_ACCESS_KEY',
+               'W202_GARAGE_SECRET_KEY']
 
     def talk_owned_contract(self, root, **changes):
         contract = {
@@ -186,7 +188,13 @@ class EunitOwnedPgTests(unittest.TestCase):
             'IMBOY_TEST_ENDPOINT': 'http://127.0.0.1:15498',
             'TALK_OWNED_PG_HOST': None, 'TALK_OWNED_PG_PORT': None, 'TALK_OWNED_PG_USER': None,
             'TALK_OWNED_PG_PASSWORD': None, 'TALK_OWNED_MAINT_DB': None,
-            'A0_ENDPOINT': 'http://127.0.0.1:15498', 'A0_AK': 'GKID123'}, json.loads(result.stdout))
+            'A0_ENDPOINT': 'http://127.0.0.1:15498', 'A0_AK': 'GKID123',
+            'A0_SK': canary('GARAGE'),
+            # The real-Garage gate chains read either set; both name this stack.
+            'W202_GARAGE_ENDPOINT': 'http://127.0.0.1:15498', 'W202_GARAGE_BUCKET': 'imboy',
+            'W202_GARAGE_ACCESS_KEY': 'GKID123', 'W202_GARAGE_SECRET_KEY': canary('GARAGE')},
+            json.loads(result.stdout))
+        self.assertNotIn(canary('GARAGE'), result.stderr)
 
     def test_run_fills_the_talk_owned_pg_values_from_the_stack_when_opted_in(self):
         root = self.make_root()
