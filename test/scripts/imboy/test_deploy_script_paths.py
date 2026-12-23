@@ -1132,9 +1132,11 @@ fi
 
 # ---- `--ci` 严格入口 -----------------------------------------------------------
 # quality.yml 的 Scripts registry guardrail job 以 `python3 <本文件> --ci` 运行本套件。
-# 旧写法（unittest discover）在没有 Erlang 的 runner 上靠 require_escript()/setUp 的
-# skip 让位也能变绿；严格入口不接受任何静默让位：工具先齐、用例全跑，只认下面这一条
-# 精确例外（relxpro.config 被 .gitignore 覆盖，CI 检出里本就不存在）。
+# 旧写法（unittest discover）在没有 Erlang 的 runner 上：绝大多数用例靠
+# require_escript()/setUp 的 skip 让位，个别直接 FileNotFoundError 报错；即便给报错的
+# 用例补上 skip 变成全绿，也证明不了用例真的执行过。严格入口不接受任何让位：工具先齐、
+# 用例全跑，只认 test_relxpro_release_apps_match_relx_config 这一条精确例外
+# （relxpro.config 被 .gitignore 覆盖，CI 检出里本就不存在）。
 CI_REQUIRED_TOOLS = ("python3", "bash", "git", "erl", "escript", "erlc")
 CI_ALLOWED_SKIP_ID = (
     f"{DeploymentScriptPathTest.__module__}.{DeploymentScriptPathTest.__name__}"
