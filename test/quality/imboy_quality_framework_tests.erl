@@ -616,6 +616,16 @@ full_long_root_hints_test() ->
     ?assert(maps:get(talk_record_client_audio_http_pg_tests, Hints) >= 3605000),
     ?assertNot(maps:is_key(talk_record_gateway_http_tests, Hints)).
 
+client_audio_window_policy_test() ->
+    F = fun imboy_quality_full:audio_window/1,
+    ?assertEqual(original, F(false)),
+    ?assertEqual(original, F("original")),
+    ?assertEqual({short, 20}, F("short")),
+    [?assertError(invalid_audio_window, F(Bad)) || Bad <- ["", "0", "1", "fast", "SHORT"]],
+    Audio = talk_record_client_audio_http_pg_tests,
+    ?assertEqual(3700000, maps:get(Audio, imboy_quality_full:long_root_hints(original))),
+    ?assertEqual(30000, maps:get(Audio, imboy_quality_full:long_root_hints({short, 20}))).
+
 %% 有序亲和：回读根必须移到写入根同组紧随其后；同组逆序时调整；任一端缺席不动。
 full_ordered_affinity_test() ->
     ?assertEqual(

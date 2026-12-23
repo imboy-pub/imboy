@@ -509,6 +509,17 @@ assert_legacy_mocks(ExpectedEquery) ->
     ),
     ?assertEqual(ExpectedEquery, meck:num_calls(epgsql, equery, '_')).
 
+client_audio_short_grant_test() ->
+    Check = fun talk_record_client_audio_http_pg_tests:check_short_grant/3,
+    ?assertEqual(ok, Check(20, 20, 20)),
+    ?assertEqual(ok, Check(20, 19, 18)),
+    [
+        ?assertError(invalid_audio_fixture_window, Check(20, Grant, Remaining))
+     || {Grant, Remaining} <- [
+            {3600, 20}, {20, 3600}, {0, 1}, {1, 0}, {20, -1}, {20, null}, {20, 2}
+        ]
+    ].
+
 client_audio_http_mapping_test() ->
     Module = talk_record_client_audio_http_pg_tests,
     ?assertEqual(
