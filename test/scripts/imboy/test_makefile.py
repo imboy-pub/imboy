@@ -459,6 +459,31 @@ mode() -> app.
         self.assertIn("beam missing", self.make("test-build").stdout)
         self.assertTrue((self.root / "ebin/make_probe.beam").exists())
 
+    def test_feature_test_ebin_is_installed_atomically_for_concurrent_test_builds(self):
+        # test-build recompiles the excluded modules unconditionally; two `make eunit`
+        # in one checkout must never hand the other a half-written beam.
+        self.write("src/make_probe.erl", "-module(make_probe).\n-export([value/0]).\nvalue() -> ok.\n")
+        self.write("src/make_feature.erl", "-module(make_feature).\n-export([value/0]).\nvalue() -> ok.\n")
+        recipe = self.make("-n", "test-build", "ERLC_EXCLUDE=make_feature").stdout
+        self.assertRegex(recipe, r'mktemp -d "[^"]*feature-test-ebin/\.feature\.XXXXXX"')
+        self.assertIn("trap 'rm -rf \"$out\"' EXIT INT TERM", recipe)
+        self.assertIn('mv "$out"/*.beam "', recipe)
+        self.assertNotRegex(recipe, r'-o \$\(IMBOY_FEATURE_TEST_EBIN\) ')
+        # A warm tree: only the unconditional feature recompile is left to overlap.
+        self.make("test-build", "ERLC_EXCLUDE=make_feature")
+        build = [MAKE, "--no-print-directory", "-f", "Makefile", "-f", "probe.mk", *self.options,
+                 "test-build", "ERLC_EXCLUDE=make_feature"]
+        builds = [subprocess.Popen(build, cwd=self.root, env=self.environment, text=True,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT) for _ in range(3)]
+        outputs = [proc.communicate(timeout=60)[0] for proc in builds]
+        self.assertEqual([0, 0, 0], [proc.returncode for proc in builds], outputs)
+        self.assertEqual([], list((self.root / ".erlang.mk/feature-test-ebin").glob(".*")))
+        loaded = subprocess.run(
+            ["erl", "-noshell", "-pa", ".erlang.mk/feature-test-ebin", "-eval",
+             "make_feature:value() =:= ok andalso halt(0), halt(1)."],
+            cwd=self.root, env=self.environment, capture_output=True, timeout=10)
+        self.assertEqual(0, loaded.returncode, loaded.stdout)
+
     def test_batch_compilation_failure_does_not_seal_stamp(self):
         self.write("test/broken_tests.erl", "invalid Erlang\n")
         result = self.make("test-build", success=False)

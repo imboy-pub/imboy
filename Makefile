@@ -217,15 +217,20 @@ throttle-overrides: $(DEPS_DIR)/throttle
 # 原生裁剪只覆盖 src/，这里按 basename 覆盖递归子目录。
 ERLC_EXCLUDE_PATHS = $(foreach m,$(ERLC_EXCLUDE),$(filter %/$(m).erl,$(ERL_FILES)))
 
-# 裁剪模块仅在隔离测试目录编译，供直接模块测试使用。
+# 裁剪模块仅在隔离测试目录编译，供直接模块测试使用。每次 test-build 都无条件重编
+# （不设戳：切换 profile 后不得残留旧档 beam），故先编进私有临时目录再 rename 安装——
+# 同一检出并发 `make eunit` 时，对方不会读到半写 beam（2026-12-23 并发 lane 实证）。
 IMBOY_FEATURE_TEST_EBIN = $(ERLANG_MK_TMP)/feature-test-ebin
 ifneq ($(strip $(ERLC_EXCLUDE)),)
 override EUNIT_ERL_OPTS += -pa $(IMBOY_FEATURE_TEST_EBIN)
 test-build::
 	$(verbose) mkdir -p $(IMBOY_FEATURE_TEST_EBIN)
-	$(verbose) erlc $(TEST_ERLC_OPTS) -pa ebin -I include \
-		$(foreach p,$(wildcard $(DEPS_DIR)/*/ebin),-pa $(p)) \
-		-o $(IMBOY_FEATURE_TEST_EBIN) $(ERLC_EXCLUDE_PATHS)
+	$(verbose) out=$$(mktemp -d "$(IMBOY_FEATURE_TEST_EBIN)/.feature.XXXXXX") && \
+		trap 'rm -rf "$$out"' EXIT INT TERM && \
+		erlc $(TEST_ERLC_OPTS) -pa ebin -I include \
+			$(foreach p,$(wildcard $(DEPS_DIR)/*/ebin),-pa $(p)) \
+			-o "$$out" $(ERLC_EXCLUDE_PATHS) && \
+		mv "$$out"/*.beam "$(IMBOY_FEATURE_TEST_EBIN)/"
 endif
 
 # 切换产品 profile 前做确定性清理：不同 profile 的 ERLC_EXCLUDE、feature-test-ebin、
