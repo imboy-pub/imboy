@@ -41,7 +41,7 @@ for arg in args:
 plan = [table[root] for root in roots]
 out = os.environ['IMBOY_EUNIT_PROFILE_OUT']
 names = sorted(k for k in os.environ if k.startswith('TALK_OWNED_') or k in (
-    'TALK_RECORD_PRIVATE_GARAGE_CONFIG', 'TALK_HTTP_AAC_FIXTURE', 'IMBOYENV',
+    'TALK_RECORD_PRIVATE_GARAGE_CONFIG', 'TALK_HTTP_AAC_FIXTURE', 'IMBOYENV', 'ERL_FLAGS',
     'TEXTGUARD_TEST_BINARY', 'IMBOY_HIRD_BIN'))
 json.dump({k: os.environ[k] for k in names}, open(os.environ['FAKE_ENV_DIR'] + '/' + os.path.basename(out), 'w'))
 if 'sleep' in plan:
@@ -110,6 +110,12 @@ class PureLogicTests(unittest.TestCase):
         self.assertEqual([], profile_tool.batches([], 2))
         self.assertEqual('talk_record', profile_tool.family('talk_record_gateway_http_tests'))
         self.assertEqual('elib_tsid', profile_tool.family('elib_tsid'))
+
+    def test_a_primer_is_neither_judged_nor_retried(self):
+        self.assertEqual({'b': 'failed'}, profile_tool.outcome(['boot', 'b'], 2, False, {}, 'x', 'boot'))
+        self.assertEqual({'b': 'ok'}, profile_tool.outcome(['boot', 'b'], 0, False, {'boot': 9, 'b': 4}, '', 'boot'))
+        self.assertEqual({'a': 'batch_failed', 'b': 'batch_failed'},
+                         profile_tool.outcome(['a', 'b'], 2, False, {}, 'x', 'zzz'))
 
     def test_budgeted_roots_come_from_the_fixture_budget_table(self):
         budgeted = profile_tool.budgeted_roots()
@@ -255,6 +261,10 @@ class CollectTests(unittest.TestCase):
         self.collect({'ordinary': ['r1'], 'excluded': ['e1']}, {'r1': 10, 'e1': 20})
         self.assertEqual([self.out.resolve()], self.builds, 'one serial test-build precedes every VM')
         single = json.loads((self.env_dir / 'x-e1.json').read_text(encoding='utf-8'))
+        batch = json.loads((self.env_dir / 'b000.json').read_text(encoding='utf-8'))
+        # make keeps `local`; every VM alone is switched to `test` through the erl flags.
+        self.assertEqual(['-env IMBOYENV test', '-env IMBOYENV test'],
+                         [single.pop('ERL_FLAGS'), batch.pop('ERL_FLAGS')])
         self.assertEqual({'TALK_OWNED_MAINT_DB': 'imboy_quality_talk_owned_maint_t1',
                           'TALK_OWNED_PG_MARKER': 'IMBOY_ERLANG_QUALITY:talk_owned:maint',
                           'TALK_OWNED_PG_SYSTEM_ID': '77',
@@ -263,7 +273,7 @@ class CollectTests(unittest.TestCase):
                           'TALK_RECORD_PRIVATE_GARAGE_CONFIG': PREPARED['garage_config'],
                           'TALK_HTTP_AAC_FIXTURE': PREPARED['aac_fixture'], 'IMBOYENV': 'local'},
                          single)
-        self.assertEqual(single, json.loads((self.env_dir / 'b000.json').read_text(encoding='utf-8')))
+        self.assertEqual(single, batch)
 
     def test_collect_marks_a_vm_that_exceeds_the_timeout(self):
         code, report = self.collect({'ordinary': ['s1'], 'excluded': []}, {'s1': 'sleep'}, '--timeout-s', '1')
@@ -278,6 +288,28 @@ class CollectTests(unittest.TestCase):
                 self.assertRaises(SystemExit):
             profile_tool.main(['collect', '--root', str(self.stack), '--out', str(self.out),
                                '--only', 'nope'])
+
+    def test_merge_folds_a_rerun_over_the_first_run(self):
+        first = self.dir / 'first'
+        self.out = first
+        self.collect({'ordinary': ['r1', 'r2', 'r3'], 'excluded': []},
+                     {'r1': 100, 'r2': 'fail', 'r3': 'zero'}, '--batch', '2')
+        second = self.dir / 'second'
+        self.out = second
+        self.collect({'ordinary': ['r2', 'r3'], 'excluded': []}, {'r2': 'wrap', 'r3': 'zero'}, '--batch', '1')
+        self.out = self.dir / 'merged'
+        with mock.patch('sys.stdout', new_callable=io.StringIO) as stdout:
+            code = profile_tool.main(['merge', '--out', str(self.out), str(first), str(second)])
+        self.assertEqual(0, code)
+        merged = self.read('profile.json')
+        self.assertEqual(['r2'], merged['buckets']['passed_unattributed'])
+        self.assertEqual(['r3'], merged['buckets']['zero_cases'])
+        self.assertEqual(['r1'], merged['buckets']['ok'])
+        self.assertEqual(100, self.read('root-times.json')['root_ms']['r1'])
+        self.assertIn('r2', self.read('root-times.json')['root_ms'])
+        self.assertEqual(['first', 'second'], [Path(path).name for path in merged['merged_from']])
+        self.assertIn('merged from: first, second', stdout.getvalue())
+        self.assertNotIn('measured wall', stdout.getvalue())
 
     def test_report_command_rerenders_from_a_saved_profile(self):
         self.collect({'ordinary': ['r1'], 'excluded': ['e1']}, {'r1': 10, 'e1': 2000})

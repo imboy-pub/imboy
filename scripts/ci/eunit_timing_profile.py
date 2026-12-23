@@ -113,8 +113,14 @@ def parse_listener(path):
     return {root: ms for root, ms in times.items() if isinstance(ms, int)}
 
 
-def outcome(roots, code, timed_out, timed, tail):
-    """Per-root status of one VM. The listener only writes when the whole run passed."""
+def outcome(roots, code, timed_out, timed, tail, primer=None):
+    """Per-root status of one VM. The listener only writes when the whole run passed.
+
+    A primer only boots the application for the root behind it; it is judged and
+    timed elsewhere, so the remaining root keeps single-VM semantics.
+    """
+    if primer and roots and roots[0] == primer:
+        return outcome(roots[1:], code, timed_out, timed, tail)
     if timed_out:
         return {root: 'timeout' for root in roots}
     if code == 0:
@@ -169,8 +175,12 @@ def merge(records, universe, meta):
     ordinary = set(universe['ordinary'])
     roots = {}
     boot = min([record['wall_ms'] for record in records if len(record['roots']) == 1] or [0])
+    first = [record for record in records if record.get('at') and record['pass'] == 1]
+    collection_ms = (
+        max(record['at'] * 1000 + record['wall_ms'] for record in first) -
+        min(record['at'] * 1000 for record in first)) if first else 0
     for record in records:
-        single = len(record['roots']) == 1
+        single = len(record['roots']) == 1 or bool(record.get('primer'))
         for root, status in record['status'].items():
             entry = {'status': status, 'kind': 'ordinary' if root in ordinary else 'exclusive',
                      'lane': record['lane'], 'pass': record['pass'], 'item': record['id']}
@@ -185,6 +195,7 @@ def merge(records, universe, meta):
     for root in universe['ordinary'] + universe['excluded']:
         buckets[roots.get(root, {}).get('status', 'not_run')].append(root)
     return dict(meta, schema=1, kind='IMBOY_EUNIT_TIMING_PROFILE', boot_ms=boot,
+                collection_ms=collection_ms, collection_items=len(first),
                 roots=roots, buckets=buckets, total_roots=sum(len(v) for v in buckets.values()))
 
 
@@ -232,6 +243,11 @@ def render_markdown(profile, top):
             profile['total_roots'], len(profile['universe']['ordinary']),
             len(profile['universe']['excluded']), count('ok') + count('passed_unattributed'),
             count('passed_unattributed'), total / 1000),
+        *(['- measured wall: %.0fs across %s first-pass items' % (
+            profile['collection_ms'] / 1000, profile['collection_items'])]
+          if profile.get('collection_items') else []),
+        *(['- merged from: %s' % ', '.join(Path(path).name for path in profile['merged_from'])]
+          if profile.get('merged_from') else []),
         '- untimed: ' + ', '.join('%s %s' % (status, count(status)) for status in STATUSES[2:]
                                   if count(status)), '',
         '## Top %s slow roots (in-VM ms)' % len(top_roots), '',
@@ -342,7 +358,11 @@ def base_env(cfg, prepared):
     fresh here (slightly more than they cost under the sharded runner).
     """
     scratch = str(cfg.root / 'talk_owned')
-    env = {'IMBOYENV': 'local', 'ERL_CRASH_DUMP_BYTES': '0'}
+    # make stays on IMBOYENV=local (test changes its build behaviour and the lanes
+    # then race on ebin/imboy.app); only the VM sees `test`, the way the sharded
+    # runner starts its workers -- the HTTP suites assert os:getenv("IMBOYENV").
+    env = {'IMBOYENV': 'local', 'ERL_CRASH_DUMP_BYTES': '0',
+           'ERL_FLAGS': ' '.join(filter(None, ['-env IMBOYENV ' + cfg.imboyenv, cfg.erl_flags]))}
     if prepared.get('maint_db'):
         env.update({
             'TALK_OWNED_MAINT_DB': prepared['maint_db'], 'TALK_OWNED_PG_MARKER': TALK_MARKER,
@@ -353,8 +373,6 @@ def base_env(cfg, prepared):
     fixture = REPO / 'test/fixtures/geo_regions/consumer_path.json'
     if fixture.is_file():
         env['I03_TEST_FIXTURE'] = str(fixture)
-    if cfg.erl_flags:
-        env['ERL_FLAGS'] = cfg.erl_flags
     return env
 
 
@@ -406,6 +424,7 @@ def run_item(item, roots, kind, cfg, env, lane, pass_no, note):
         merged.update(single_env(cfg, item))
     merged['IMBOY_EUNIT_PROFILE_OUT'] = str(profile)
     started = time.monotonic()
+    at = time.time()  # start of the VM, epoch seconds
     with open(log, 'w', encoding='utf-8') as stream:
         proc = subprocess.Popen(['bash', str(OWNED), 'run', '--root', str(cfg.root), '--',
                                  cfg.make, 'eunit', *args], cwd=REPO, env=merged,
@@ -420,9 +439,9 @@ def run_item(item, roots, kind, cfg, env, lane, pass_no, note):
         stream.seek(max(0, os.path.getsize(log) - 8192))
         tail = stream.read().decode('utf-8', 'replace')
     timed = parse_listener(profile)
-    record = {'id': item, 'roots': roots, 'kind': kind, 'lane': lane, 'pass': pass_no,
-              'wall_ms': wall_ms, 'exit': code, 'timed_out': timed_out, 'timed': timed,
-              'status': outcome(roots, code, timed_out, timed, tail)}
+    record = {'id': item, 'roots': roots, 'kind': kind, 'lane': lane, 'pass': pass_no, 'at': at,
+              'primer': cfg.primer, 'wall_ms': wall_ms, 'exit': code, 'timed_out': timed_out,
+              'timed': timed, 'status': outcome(roots, code, timed_out, timed, tail, cfg.primer)}
     with LOCK:
         with open(cfg.out / 'records.jsonl', 'a', encoding='utf-8') as stream:
             stream.write(json.dumps(record) + '\n')
@@ -448,6 +467,8 @@ def collect(cfg):
         (cfg.out / name).mkdir(parents=True, exist_ok=True)
     build(cfg)
     universe = inventory()
+    if cfg.batches:
+        universe['ordinary'] = universe['ordinary'][:cfg.batches * cfg.batch]
     if cfg.only:
         wanted = set(cfg.only.split(','))
         unknown = wanted - set(universe['ordinary']) - set(universe['excluded'])
@@ -478,11 +499,17 @@ def collect(cfg):
     # Budgeted talk_record roots run alone: the entry wrapper hides them from the
     # listener, so only a lone VM's wall-clock can speak for them.
     wrapped = set(budgeted_roots())
+    if cfg.primer and cfg.primer not in universe['ordinary']:
+        raise SystemExit('--primer must name an ordinary root of the universe')
     jobs = []
     if not cfg.skip_ordinary:
         batchable = [root for root in universe['ordinary'] if root not in wrapped]
         jobs += [{'id': 'b%03d' % index, 'roots': roots, 'kind': 'batch', 'lane': index % cfg.lanes}
                  for index, roots in enumerate(batches(batchable, cfg.batch))]
+        if cfg.primer:
+            # Roots that expect an already-running application get its boot for free.
+            for job in jobs:
+                job['roots'] = [cfg.primer] + job['roots']
         jobs += [{'id': 's-' + root, 'roots': [root], 'kind': 'single', 'lane': index % cfg.lanes}
                  for index, root in enumerate(universe['ordinary']) if root in wrapped]
     if not cfg.skip_exclusive:
@@ -491,7 +518,8 @@ def collect(cfg):
     execute(jobs, 1)
 
     # Roots a failed or timed-out batch could not speak for run once more alone.
-    unresolved = sorted({root for record in load_records(cfg.out) if record['kind'] == 'batch'
+    unresolved = sorted({root for record in load_records(cfg.out)
+                         if record['kind'] == 'batch' and not record.get('primer')
                          for root, status in record['status'].items()
                          if status in ('batch_failed', 'timeout', 'vm_lost')})
     execute([{'id': 'r-' + root, 'roots': [root], 'kind': 'single', 'lane': index % cfg.lanes}
@@ -505,6 +533,27 @@ def collect(cfg):
     (cfg.out / 'profile.json').write_text(json.dumps(profile, indent=1, sort_keys=True), encoding='utf-8')
     (cfg.out / 'root-times.json').write_text(json.dumps(root_times(profile), indent=1, sort_keys=True),
                                              encoding='utf-8')
+    return profile
+
+
+def merge_runs(out, sources):
+    """Fold reruns over the first run: a root measured again wins, the rest stay."""
+    records, base = [], None
+    for source in sources:
+        records += load_records(Path(source))
+        profile = json.loads((Path(source) / 'profile.json').read_text(encoding='utf-8'))
+        base = base or profile
+    meta = {key: base[key] for key in ('system_id', 'audio_window', 'batch', 'universe')}
+    meta.update(created_at=time.strftime('%Y-%m-%dT%H:%M:%S%z'),
+                merged_from=[str(Path(source)) for source in sources], lanes_requested=base.get('lanes_requested'))
+    profile = merge(records, base['universe'], meta)
+    # Wall-clock spans of separate runs do not add up to one measurement.
+    profile.update(collection_ms=0, collection_items=0)
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / 'profile.json').write_text(json.dumps(profile, indent=1, sort_keys=True), encoding='utf-8')
+    (out / 'root-times.json').write_text(json.dumps(root_times(profile), indent=1, sort_keys=True),
+                                         encoding='utf-8')
     return profile
 
 
@@ -531,15 +580,26 @@ def main(argv=None):
     collect_parser.add_argument('--timeout-s', type=float, default=300, help='per-VM wall-clock limit')
     collect_parser.add_argument('--cleanup-every', type=int, default=10, help='drop idle one-shot DBs every N VMs')
     collect_parser.add_argument('--only', help='comma-separated roots to profile')
+    collect_parser.add_argument('--batches', type=int, help='only the first N ordinary batches (lane experiments)')
+    collect_parser.add_argument('--primer', help='ordinary root that boots the app ahead of every batch')
     collect_parser.add_argument('--skip-ordinary', action='store_true')
     collect_parser.add_argument('--skip-exclusive', action='store_true')
     collect_parser.add_argument('--erl-flags', default='', help='extra ERL_FLAGS for every VM (e.g. "+S 2")')
+    collect_parser.add_argument('--imboyenv', default='test', choices=['test', 'local'],
+                                help='IMBOYENV for every VM (default test, like the sharded runner)')
     collect_parser.add_argument('--hird-bin', help='hird binary for the exclusive lane')
     collect_parser.add_argument('--textguard-bin', help='TextGuard binary for the exclusive lane')
     report_parser = commands.add_parser('report', help='render REPORT.md from a profile directory')
     report_parser.add_argument('--out', required=True)
     report_parser.add_argument('--top', type=int, default=50)
+    merge_parser = commands.add_parser('merge', help='fold reruns over the first run')
+    merge_parser.add_argument('--out', required=True)
+    merge_parser.add_argument('sources', nargs='+', help='profile directories, earliest first')
     cfg = parser.parse_args(argv)
+    if cfg.command == 'merge':
+        merge_runs(cfg.out, cfg.sources)
+        sys.stdout.write(report(cfg.out, 50))
+        return 0
     if cfg.command == 'report':
         sys.stdout.write(report(cfg.out, cfg.top))
         return 0
