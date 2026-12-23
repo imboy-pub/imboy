@@ -459,6 +459,23 @@ mode() -> app.
         self.assertIn("beam missing", self.make("test-build").stdout)
         self.assertTrue((self.root / "ebin/make_probe.beam").exists())
 
+    def test_perf_gate_requires_a_profile_and_forwards_workers(self):
+        self.write("scripts/ci/eunit_perf_gate.escript", '''#!/usr/bin/env escript
+main(Args) ->
+    {ok, F} = file:open("perf.calls", [append]),
+    io:format(F, "~p~n", [Args]), file:close(F), halt(7).
+''')
+        missing = self.make("perf-gate", success=False)
+        self.assertEqual(2, missing.returncode)
+        self.assertIn("IMBOY_EUNIT_PROFILE", missing.stdout)
+        self.assertFalse((self.root / "perf.calls").exists())
+        result = self.make("perf-gate", "IMBOY_EUNIT_PROFILE=/tmp/root-times.json", "IMBOY_QUALITY_WORKERS=6",
+                           success=False)
+        # make reports a failed recipe as its own status 2 and echoes the command's.
+        self.assertEqual(2, result.returncode)
+        self.assertIn("Error 7", result.stdout)
+        self.assertIn('["--workers","6","/tmp/root-times.json"]', (self.root / "perf.calls").read_text())
+
     def test_feature_test_ebin_is_installed_atomically_for_concurrent_test_builds(self):
         # test-build recompiles the excluded modules unconditionally; two `make eunit`
         # in one checkout must never hand the other a half-written beam.

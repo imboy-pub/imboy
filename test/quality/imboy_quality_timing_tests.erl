@@ -108,6 +108,80 @@ audio_profile_scope_is_written_and_compared_test() ->
         end)
     end).
 
+%% ---- 600s 性能回归门禁 ----
+
+budget(Ceiling) -> budget(600000, Ceiling, Ceiling - 100, 100).
+budget(Target, Ceiling, Ordinary, Exclusive) ->
+    #{
+        target_ms => Target,
+        ceiling_ms => Ceiling,
+        ordinary_ms => Ordinary,
+        exclusive_ms => Exclusive
+    }.
+
+lpt_balances_the_longest_roots_first_test() ->
+    %% 100+40+30 | 90+60: every sum is preserved and the slowest lane is minimal.
+    ?assertEqual([150, 170], imboy_quality_timing:lpt([30, 100, 60, 90, 40], 2)),
+    ?assertEqual(120, lists:max(imboy_quality_timing:lpt([30, 100, 60, 90, 40], 3))),
+    ?assertEqual([0, 0, 0], imboy_quality_timing:lpt([], 3)).
+
+gate_models_ordinary_workers_and_the_serial_exclusive_lane_test() ->
+    %% elib_tsid is in imboy_quality_full:excluded/0, so it never joins the LPT lanes.
+    Est = #{a => 300, b => 300, c => 300, d => 300, elib_tsid => 100},
+    Gate = imboy_quality_timing:gate(Est, #{workers => 2, budget => budget(1000, 800, 600, 100)}),
+    ?assertEqual(
+        #{
+            verdict => ok,
+            ordinary_ms => 600,
+            exclusive_ms => 100,
+            total_ms => 700,
+            target_ms => 1000,
+            limit_ms => 880,
+            target_gap_ms => 300
+        },
+        Gate
+    ),
+    %% Above the target is still fine while the committed ratchet allows it.
+    Above = imboy_quality_timing:gate(Est, #{workers => 2, budget => budget(600, 800, 0, 0)}),
+    ?assertEqual(ok, maps:get(verdict, Above)),
+    ?assertEqual(-100, maps:get(target_gap_ms, Above)),
+    ?assertEqual(
+        300,
+        maps:get(
+            ordinary_ms,
+            imboy_quality_timing:gate(Est, #{workers => 4, budget => budget(800)})
+        )
+    ).
+
+gate_fails_only_when_the_measurement_exceeds_the_ratchet_test() ->
+    Est = #{a => 400, b => 400, elib_tsid => 100},
+    %% One worker stacks both ordinary roots: 800 + 100 > 500 x 1.10.
+    ?assertEqual(
+        {fail, [{over_ceiling, 900, 550}]},
+        maps:get(verdict, imboy_quality_timing:gate(Est, #{workers => 1, budget => budget(500)}))
+    ),
+    ?assertEqual(
+        ok,
+        maps:get(verdict, imboy_quality_timing:gate(Est, #{workers => 2, budget => budget(900)}))
+    ),
+    %% An unknown root is ordinary, and no estimate at all is an honest zero.
+    ?assertEqual(
+        0,
+        maps:get(total_ms, imboy_quality_timing:gate(#{}, #{workers => 4, budget => budget(10)}))
+    ).
+
+accept_only_lowers_the_ratchet_test() ->
+    Opts = #{workers => 2},
+    Est = #{a => 300, b => 300, elib_tsid => 100},
+    {ok, New} = imboy_quality_timing:accept(Est, Opts, budget(600000, 2000, 1500, 500)),
+    %% Two workers share the two ordinary roots: 300 + 100.
+    ?assertEqual(budget(600000, 400, 300, 100), New),
+    {ok, New} = imboy_quality_timing:accept(Est, Opts, New),
+    ?assertEqual(
+        {error, {ratchet_would_increase, 500, 400}},
+        imboy_quality_timing:accept(#{a => 400, b => 400, elib_tsid => 100}, Opts, New)
+    ).
+
 with_audio_window(Window, Fun) ->
     Key = "IMBOY_EUNIT_AUDIO_WINDOW",
     Previous = os:getenv(Key),

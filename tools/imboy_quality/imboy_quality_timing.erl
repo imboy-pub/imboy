@@ -7,6 +7,9 @@
     load/2,
     save/2,
     unscoped_estimates/1,
+    lpt/2,
+    gate/2,
+    accept/3,
     start/1,
     init/1,
     handle_begin/3,
@@ -16,6 +19,8 @@
 ]).
 
 -define(AUDIO_ROOT, talk_record_client_audio_http_pg_tests).
+%% 车道噪声容忍：同一代码在两次全量之间的正常抖动。
+-define(NOISE, 1.10).
 
 load(Path, Roots) ->
     try
@@ -57,6 +62,61 @@ audio_window() ->
     end.
 
 valid_ms(Ms) -> is_integer(Ms) andalso Ms >= 0 andalso Ms =< 86400000.
+
+%% ---- 600s 性能回归门禁 ----
+%% 普通根按 LPT 建模 W 个 worker，独占根串行相加；模型值与入仓棘轮比较。
+%% 棘轮只准下调（accept/3），600s 目标单独报告——未达标时如实给出差距。
+
+lpt(Times, Workers) ->
+    lists:foldl(
+        fun(Ms, Loads) ->
+            [Min | Rest] = lists:sort(Loads),
+            lists:sort([Min + Ms | Rest])
+        end,
+        lists:duplicate(Workers, 0),
+        lists:reverse(lists:sort(Times))
+    ).
+
+model(Est, Workers) ->
+    Excluded = imboy_quality_full:excluded(),
+    {Ordinary, Exclusive} = lists:partition(
+        fun({Root, _}) -> not lists:member(Root, Excluded) end, maps:to_list(Est)
+    ),
+    {
+        lists:max([0 | lpt([Ms || {_, Ms} <- Ordinary], Workers)]),
+        lists:sum([Ms || {_, Ms} <- Exclusive])
+    }.
+
+gate(Est, #{workers := Workers, budget := Budget}) ->
+    {OrdinaryMs, ExclusiveMs} = model(Est, Workers),
+    Total = OrdinaryMs + ExclusiveMs,
+    #{ceiling_ms := Ceiling, target_ms := Target} = Budget,
+    Limit = round(Ceiling * ?NOISE),
+    #{
+        verdict =>
+            case Total > Limit of
+                true -> {fail, [{over_ceiling, Total, Limit}]};
+                false -> ok
+            end,
+        ordinary_ms => OrdinaryMs,
+        exclusive_ms => ExclusiveMs,
+        total_ms => Total,
+        target_ms => Target,
+        limit_ms => Limit,
+        target_gap_ms => Target - Total
+    }.
+
+accept(Est, #{workers := Workers}, Budget) ->
+    {OrdinaryMs, ExclusiveMs} = model(Est, Workers),
+    Ceiling = maps:get(ceiling_ms, Budget),
+    case OrdinaryMs + ExclusiveMs of
+        Total when Total =< Ceiling ->
+            {ok, Budget#{
+                ceiling_ms := Total, ordinary_ms := OrdinaryMs, exclusive_ms := ExclusiveMs
+            }};
+        Total ->
+            {error, {ratchet_would_increase, Total, Ceiling}}
+    end.
 
 save(Path, PerRoot) ->
     Times = maps:from_list([

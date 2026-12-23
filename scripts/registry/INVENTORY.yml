@@ -651,6 +651,12 @@
   purpose: "自有栈上的逐根 EUnit 耗时采集与 TOP-N 报告（legacy 轨道 + 计时监听器）"
   evidence: "test/scripts/test_eunit_timing_profile.py"
 
+- path: scripts/ci/eunit_perf_gate.escript
+  category: core
+  disposition: keep
+  purpose: "EUnit 600s 性能回归门禁（LPT 车道模型对照入仓棘轮）"
+  evidence: "test/scripts/test_eunit_perf_gate.py"
+
 - path: scripts/ci/lee5-acceptance.sh
   category: core
   disposition: keep

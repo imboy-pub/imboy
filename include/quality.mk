@@ -182,6 +182,15 @@ quality-full:
 
 eunit-all: quality-full
 
+# P2 性能回归门禁：计时监听器 profile（IMBOY_EUNIT_PROFILE=<root-times.json>）按
+# IMBOY_QUALITY_WORKERS 建 LPT 车道模型，对照入仓棘轮 test/quality/eunit_perf_budget.json
+# （target_ms=600000）。它不是验收门：未计时的根只计数报告。
+IMBOY_EUNIT_PROFILE ?=
+.PHONY: perf-gate
+perf-gate:
+	@test -n "$(IMBOY_EUNIT_PROFILE)" || { echo "perf-gate requires IMBOY_EUNIT_PROFILE=<root-times.json>" >&2; exit 2; }
+	@escript scripts/ci/eunit_perf_gate.escript --workers $(IMBOY_QUALITY_WORKERS) "$(IMBOY_EUNIT_PROFILE)"
+
 # 分组结果仅供诊断，不产生 full PASS。
 quality-group: quality-test-build
 	escript scripts/quality.escript eunit --group=$(g)
