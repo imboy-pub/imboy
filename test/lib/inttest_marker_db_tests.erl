@@ -1,6 +1,35 @@
 -module(inttest_marker_db_tests).
 -include_lib("eunit/include/eunit.hrl").
 
+candidate_template_policy_test() ->
+    Plan = fun inttest_marker_db:template_plan/2,
+    Opt = #{candidate_template => true},
+    Binding = "12345:012345abcdef",
+    ?assertEqual(fresh, Plan(#{}, Binding)),
+    ?assertEqual(fresh, Plan(Opt, false)),
+    ?assertEqual({clone, <<"12345">>, <<"012345abcdef">>}, Plan(Opt, Binding)),
+    [
+        ?assertEqual(fresh, Plan(maps:merge(Opt, Extra), Binding))
+     || Extra <-
+            [
+                #{schema_mode => empty},
+                #{migration_target => 136},
+                #{reuse => true},
+                #{env_prefix => <<"V5_INTTEST_W403">>}
+            ]
+    ],
+    [
+        ?assertError(invalid_candidate_template_binding, Plan(Opt, Bad))
+     || Bad <-
+            [
+                "",
+                "123:abc",
+                "12345:012345abcdef\n",
+                "invalid:012345abcdef",
+                "12345:012345abcdef;statement"
+            ]
+    ].
+
 schema_mode_contract_test() ->
     ?assertEqual(full, inttest_marker_db:schema_mode(#{})),
     ?assertEqual(full, inttest_marker_db:schema_mode(#{schema_mode => full})),
