@@ -372,14 +372,6 @@ init([]) ->
             OlmOtkCleanupWorker,
             QrLoginCleanupWorker,
             BotDeliveryWorker,
-            #{
-                id => enterprise_announcement_push_worker,
-                start => {enterprise_announcement_push_worker, start_link, []},
-                restart => permanent,
-                shutdown => 5000,
-                type => worker,
-                modules => [enterprise_announcement_push_worker]
-            },
             CredentialRetentionWorker,
             AgentPaymentCompensationWorker,
             #{
@@ -390,7 +382,7 @@ init([]) ->
                 type => worker,
                 modules => [talk_record_job_worker]
             }
-        ] ++
+        ] ++ enterprise_announcement_push_specs() ++
             %% Q02 二期域常驻 runtime 条件启动（AC03"无任务/外呼"）：
             %% AI Agent presence 与 MCP 协议引擎仅在其域 feature 开启时
             %% 进入 supervision tree；phase1_delivery 下不启动、零后台触发。
@@ -436,6 +428,29 @@ journal_projector_specs() ->
             modules => [group_parent_authority_recovery]
         }
     ].
+
+%% 企业公告推送 worker：TEST boot（WITH_MECKS eunit）不启动——5s tick 的
+%% 过期清扫会向 elib_pg 写公告 SQL，撞挂按 SQL 精确匹配 meck 子句的测试
+%% （E2EE Verify Gate 实证：group_member_ds_tests:function_clause，
+%% 2026-12-23；主 push 亦有同型偶发红）。需要驱动它的测试用导出的
+%% run_once/0 自行触发（enterprise_announcement_offline_http_pg_tests 的
+%% 既有用法；其 suspend_worker(undefined) 亦兼容 worker 缺席）。
+-ifdef(TEST).
+enterprise_announcement_push_specs() ->
+    [].
+-else.
+enterprise_announcement_push_specs() ->
+    [
+        #{
+            id => enterprise_announcement_push_worker,
+            start => {enterprise_announcement_push_worker, start_link, []},
+            restart => permanent,
+            shutdown => 5000,
+            type => worker,
+            modules => [enterprise_announcement_push_worker]
+        }
+    ].
+-endif.
 
 %% @private feature 门控的 child spec 过滤：域 feature 关闭时不启动。
 %% imboy_feature:enabled/1 读 policy 有效特性（profile 白名单 + 运行时
