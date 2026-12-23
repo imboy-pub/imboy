@@ -170,7 +170,7 @@ class ProfileTests(unittest.TestCase):
             self.record('r-r3', ['r3'], 'single', 'failed', {}, pass_no=2),
             self.record('r-r4', ['r4'], 'single', 'ok', {'r4': 300}, pass_no=2, wall_ms=4000),
             self.record('x-e1', ['e1'], 'single', 'ok', {'e1': 5000}, lane=1),
-            self.record('x-e2', ['e2'], 'single', 'failed', {}, lane=1),
+            self.record('x-e2', ['e2'], 'single', 'ok', {'e2': 2000}, lane=1, wall_ms=6500),
             self.record('s-r6', ['r6'], 'single', 'passed_unattributed', {}, wall_ms=9000)]
         meta = {'system_id': '77', 'audio_window': 'short_20s', 'batch': 2, 'universe': self.UNIVERSE}
         return profile_tool.merge(records, self.UNIVERSE, meta)
@@ -187,38 +187,40 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual('exclusive', merged['roots']['e1']['kind'])
         self.assertNotIn('wall_ms', merged['roots']['r1'])
         self.assertEqual('failed', merged['roots']['r3']['status'])
-        self.assertEqual({'ok': ['r1', 'r2', 'r4', 'e1'], 'passed_unattributed': ['r6'],
-                          'failed': ['r3', 'e2'], 'zero_cases': [], 'timeout': [], 'vm_lost': [],
+        self.assertEqual({'ok': ['r1', 'r2', 'r4', 'e1', 'e2'], 'passed_unattributed': ['r6'],
+                          'failed': ['r3'], 'zero_cases': [], 'timeout': [], 'vm_lost': [],
                           'batch_failed': [], 'not_run': ['r5']}, merged['buckets'])
         self.assertEqual(8, merged['total_roots'])
         self.assertEqual('IMBOY_EUNIT_TIMING_PROFILE', merged['kind'])
 
     def test_root_times_feeds_the_listener_schema_with_timed_roots_only(self):
+        # e2's serial cost is its wall-clock: the exclusive lane pays one VM start per root.
         self.assertEqual({'schema': 1, 'audio_window': 'short_20s', 'unattributed': 0,
-                          'root_ms': {'e1': 5000, 'r1': 100, 'r2': 200, 'r4': 300, 'r6': 8000}},
+                          'root_ms': {'e1': 5000, 'e2': 6500, 'r1': 100, 'r2': 200, 'r4': 300, 'r6': 8000}},
                          profile_tool.root_times(self.merge()))
 
     def test_ranking_and_worker_model(self):
         merged = self.merge()
-        self.assertEqual([('r6', 8000), ('e1', 5000), ('r4', 300), ('r2', 200), ('r1', 100)],
+        self.assertEqual([('r6', 8000), ('e1', 5000), ('e2', 2000), ('r4', 300), ('r2', 200), ('r1', 100)],
                          profile_tool.ranked(merged))
         model = profile_tool.worker_model(merged)
         self.assertEqual([4, 6, 8], [row['workers'] for row in model])
         for row in model:
-            self.assertEqual((8000, 5000), (row['ordinary_ms'], row['exclusive_ms']))
+            self.assertEqual((8000, 11500), (row['ordinary_ms'], row['exclusive_ms']))
 
     def test_markdown_report_lists_top_roots_and_untimed_roots(self):
         report = profile_tool.render_markdown(self.merge(), 3)
         self.assertIn('lanes: 2; batch: 2; boot baseline 1000ms', report)
         self.assertIn('ordinary 6, exclusive 2', report)
-        self.assertIn('timed: 5 (1 by wall-clock), serial total 13.6s', report)
-        self.assertIn('| 1 | r6 | 8000 | wall | ordinary | 58.8% | 58.8% |', report)
-        self.assertIn('| 2 | e1 | 5000 | listener | exclusive | 36.8% | 95.6% |', report)
-        self.assertIn('| 3 | r4 | 300 | listener | ordinary | 2.2% | 97.8% |', report)
+        self.assertIn('timed: 6 (1 by wall-clock), serial total 15.6s', report)
+        self.assertIn('| 1 | r6 | 8000 | wall | ordinary | 51.3% | 51.3% |', report)
+        self.assertIn('| 2 | e1 | 5000 | listener | exclusive | 32.1% | 83.3% |', report)
+        self.assertIn('| 3 | e2 | 2000 | listener | exclusive | 12.8% | 96.2% |', report)
         self.assertNotIn('| 4 |', report.split('## By family')[0])
-        self.assertIn('- failed (2): e2, r3', report)
+        self.assertIn('- failed (1): r3', report)
         self.assertIn('- not_run (1): r5', report)
-        self.assertIn('| 8 | 8.0 | 5.0 | 13.0 |', report)
+        self.assertIn('| 8 | 8.0 | 11.5 | 19.5 |', report)
+        self.assertIn('- exclusive lane: 2 timed roots, in-VM 7.0s, serial wall 11.5s (VM startup 4.5s)', report)
 
 
 class CollectTests(unittest.TestCase):

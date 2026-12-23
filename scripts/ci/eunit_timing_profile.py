@@ -330,14 +330,26 @@ def merge(records, universe, meta):
                 roots=roots, buckets=buckets, total_roots=sum(len(v) for v in buckets.values()))
 
 
+TIMED = ('ok', 'passed_unattributed')
+
+
+def cost(root, entry):
+    """What a timed root spends in its lane.
+
+    The exclusive lane is serial and starts a fresh VM for every root, so a
+    root's wall-clock is what it really costs there; the ordinary lane pays a VM
+    start once per worker, so its roots keep the in-VM milliseconds.
+    """
+    if entry['kind'] == 'exclusive':
+        return max(entry['ms'], entry.get('wall_ms', 0))
+    return entry['ms']
+
+
 def root_times(profile):
     """The listener schema, so the profile can feed IMBOY_EUNIT_PROFILE_IN."""
     return {'schema': 1, 'audio_window': profile['audio_window'], 'unattributed': 0,
-            'root_ms': {root: entry['ms'] for root, entry in sorted(profile['roots'].items())
-                        if entry['status'] in ('ok', 'passed_unattributed')}}
-
-
-TIMED = ('ok', 'passed_unattributed')
+            'root_ms': {root: cost(root, entry) for root, entry in sorted(profile['roots'].items())
+                        if entry['status'] in TIMED}}
 
 
 def ranked(profile):
@@ -347,10 +359,20 @@ def ranked(profile):
 
 def worker_model(profile):
     """Ordinary lane under LPT, and the exclusive lane's serial sum (both from timed roots)."""
-    times = [ms for root, ms in ranked(profile) if profile['roots'][root]['kind'] == 'ordinary']
-    exclusive = sum(ms for root, ms in ranked(profile) if profile['roots'][root]['kind'] == 'exclusive')
+    kind = lambda root: profile['roots'][root]['kind']
+    times = [cost(root, profile['roots'][root]) for root, _ in ranked(profile) if kind(root) == 'ordinary']
+    exclusive = sum(cost(root, profile['roots'][root]) for root, _ in ranked(profile)
+                    if kind(root) == 'exclusive')
     return [{'workers': workers, 'ordinary_ms': max(lpt(times, workers)),
              'exclusive_ms': exclusive} for workers in WORKER_MODELS]
+
+
+def exclusive_lane(profile):
+    """(timed roots, in-VM ms, serial wall ms): the difference is VM startup."""
+    roots = [(root, profile['roots'][root]) for root, _ in ranked(profile)
+             if profile['roots'][root]['kind'] == 'exclusive']
+    return (len(roots), sum(entry['ms'] for _, entry in roots),
+            sum(cost(root, entry) for root, entry in roots))
 
 
 def render_markdown(profile, top):
@@ -409,6 +431,10 @@ def render_markdown(profile, top):
         lines.append('| %d | %.1f | %.1f | %.1f |' % (
             row['workers'], row['ordinary_ms'] / 1000, row['exclusive_ms'] / 1000,
             (row['ordinary_ms'] + row['exclusive_ms']) / 1000))
+    counted, in_vm, wall = exclusive_lane(profile)
+    lines += ['',
+              '- exclusive lane: %d timed roots, in-VM %.1fs, serial wall %.1fs (VM startup %.1fs)' % (
+                  counted, in_vm / 1000, wall / 1000, (wall - in_vm) / 1000)]
 
     lines += ['', '## Untimed roots', '']
     for status in STATUSES[2:]:
