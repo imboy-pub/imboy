@@ -141,14 +141,24 @@ if [[ "$COMPONENT" == web ]]; then
   exit $?
 fi
 
+# 发布 Backend 时版本由同一个完整 Git 提交提供；独立操作仍需指定目标版本。
+BACKEND_RELEASE=0
+if [[ "$COMPONENT" == api || "$COMPONENT" == all || ( "$COMPONENT" == cs && "$CS_SKIP_BACKEND" -eq 0 ) ]]; then
+  BACKEND_RELEASE=1
+fi
+
 # 必填项校验
 for var in SERVER_HOST SERVER_PORT SERVER_USER \
-           DEPLOY_VSN DEPLOY_PROJECT_DIR DEPLOY_BRANCH \
+           DEPLOY_PROJECT_DIR DEPLOY_BRANCH \
            DEPLOY_BLUE_PORT DEPLOY_GREEN_PORT DEPLOY_COOKIE NGINX_CONF PRODADM_CONF \
            ADMIN_BUILD_DIR ADMIN_REMOTE_DIR \
            DB_CONTAINER DB_NAME DB_USER; do
   [[ -n "${!var:-}" ]] || { echo "❌ .env.deploy 缺少必填项: $var"; exit 1; }
 done
+if [[ "$BACKEND_RELEASE" -eq 0 && -z "${DEPLOY_VSN:-}" ]]; then
+  echo "❌ .env.deploy 缺少必填项: DEPLOY_VSN"
+  exit 1
+fi
 
 # ---------- 颜色日志 ----------
 log()  { echo -e "\033[36m[$(date '+%H:%M:%S')] $*\033[0m"; }
@@ -278,8 +288,21 @@ fi
   || fail "ADMIN_REMOTE_DIR 必须位于 /www/wwwroot/<站点>"
 [[ "$DEPLOY_COOKIE" =~ ^[a-zA-Z0-9_-]+$ ]] \
   || fail "DEPLOY_COOKIE 非法，拒绝建立 SSH"
+if [[ "$BACKEND_RELEASE" -eq 1 ]]; then
+  BACKEND_REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd -P)"
+  BACKEND_SOURCE_HEAD="$(git_source_head "$BACKEND_REPO_ROOT" "Backend 源码")"
+  require_clean_source "$BACKEND_REPO_ROOT" "Backend 源码" release
+  committed_vsn="$(git -C "$BACKEND_REPO_ROOT" show "$BACKEND_SOURCE_HEAD:VERSION")" \
+    || fail "完整发布提交不存在 VERSION，拒绝建立 SSH"
+  [[ "$committed_vsn" =~ ^[a-zA-Z0-9._-]+$ ]] \
+    || fail "已提交 VERSION 非法，拒绝建立 SSH"
+  DEPLOY_VSN="${DEPLOY_VSN-$committed_vsn}"
+fi
 [[ "$DEPLOY_VSN" =~ ^[a-zA-Z0-9._-]+$ ]] \
   || fail "DEPLOY_VSN 非法，拒绝建立 SSH"
+if [[ "$BACKEND_RELEASE" -eq 1 && "$committed_vsn" != "$DEPLOY_VSN" ]]; then
+  fail "DEPLOY_VSN ($DEPLOY_VSN) 与已提交 VERSION ($committed_vsn) 不一致；不自动修改源码或 relx 配置"
+fi
 if [[ -n "${DEPLOY_NODE_NAME:-}" && ! "$DEPLOY_NODE_NAME" =~ ^[a-zA-Z0-9_-]+$ ]]; then
   fail "DEPLOY_NODE_NAME 非法，拒绝建立 SSH"
 fi
@@ -362,17 +385,8 @@ if [[ "$COMPONENT" == all || "$COMPONENT" == admin || ("$COMPONENT" == api && "$
   fi
 fi
 
-BACKEND_RELEASE=0
 RELEASE_LEGACY_NAME_MIGRATION=0
-if [[ "$COMPONENT" == api || "$COMPONENT" == all || ( "$COMPONENT" == cs && "$CS_SKIP_BACKEND" -eq 0 ) ]]; then
-  BACKEND_RELEASE=1
-  BACKEND_REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd -P)"
-  BACKEND_SOURCE_HEAD="$(git_source_head "$BACKEND_REPO_ROOT" "Backend 源码")"
-  require_clean_source "$BACKEND_REPO_ROOT" "Backend 源码" release
-  committed_vsn="$(git -C "$BACKEND_REPO_ROOT" show "$BACKEND_SOURCE_HEAD:VERSION")" \
-    || fail "完整发布提交不存在 VERSION，拒绝建立 SSH"
-  [[ "$committed_vsn" == "$DEPLOY_VSN" ]] \
-    || fail "DEPLOY_VSN ($DEPLOY_VSN) 与已提交 VERSION ($committed_vsn) 不一致；不自动修改源码或 relx 配置"
+if [[ "$BACKEND_RELEASE" -eq 1 ]]; then
   [[ "${IMBOY_DEPLOY_OFFLINE_WORKTREE:-0}" == 0 ]] \
     || fail "生产 release 禁止 IMBOY_DEPLOY_OFFLINE_WORKTREE：只接受已提交的 Git 快照"
   RELEASE_NODE_NAME="prod_${BACKEND_SOURCE_HEAD:0:9}"
