@@ -56,6 +56,10 @@ if 'wrap' in plan:
     # The entry wrapper passed but hid the root from the listener.
     print('EUNIT_TIMING modules=0 unattributed=1')
     sys.exit(0)
+if 'quiet' in plan:
+    # EUNIT_MODS carries no nonempty guard: EUnit itself exits 0 with nothing run.
+    print('  There were no tests to run.')
+    sys.exit(0)
 if all(step == 'zero' for step in plan):
     print('EUNIT_EMPTY_SELECTION: There were no tests to run.')
     sys.exit(2)
@@ -97,6 +101,41 @@ class PureLogicTests(unittest.TestCase):
         self.assertEqual({'a': 'timeout', 'b': 'timeout'},
                          profile_tool.outcome(['a', 'b'], -9, True, {}, ''))
         self.assertEqual({'a': 'vm_lost'}, profile_tool.outcome(['a'], 137, False, {}, ''))
+        # make gave up before EUnit concluded (a compile error, the wrapper's refusal).
+        self.assertEqual({'a': 'vm_lost'}, profile_tool.outcome(['a'], 2, False, {}, 'make: *** Error 2'))
+        self.assertEqual({'a': 'batch_failed', 'b': 'batch_failed'},
+                         profile_tool.outcome(['a', 'b'], 2, False, {}, 'Failed: 0'))
+        # An unreadable log leaves an exit 0 without a verdict; a cancelled run is a failure.
+        self.assertEqual({'a': 'vm_lost'}, profile_tool.outcome(['a'], 0, False, {'a': 5}, None))
+        self.assertEqual({'a': 'failed'},
+                         profile_tool.outcome(['a'], 2, False, {}, 'Failed: 0.  Skipped: 0.  Passed: 3.\n'
+                                              'One or more tests were cancelled.'))
+
+    def test_a_root_that_ran_nothing_in_a_lone_batch_is_not_a_pass(self):
+        # EUNIT_MODS has no nonempty guard, so a lone zero-test root exits 0 like a pass.
+        quiet = 'All tests passed.\n  There were no tests to run.\n'
+        self.assertEqual({'a': 'zero_cases'}, profile_tool.outcome(['a'], 0, False, {}, quiet))
+        self.assertEqual({'a': 'zero_cases', 'b': 'zero_cases'},
+                         profile_tool.outcome(['a', 'b'], 0, False, {}, quiet))
+
+    def test_load_records_skips_only_a_torn_last_line(self):
+        out = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, out, ignore_errors=True)
+        good = json.dumps({'id': 'b000'})
+        (out / 'records.jsonl').write_text(good + '\n' + good + '\n{"id": "b001", "roo', encoding='utf-8')
+        self.assertEqual(['b000', 'b000'], [record['id'] for record in profile_tool.load_records(out)])
+        (out / 'records.jsonl').write_text(good + '\n{"id": "b001", "roo\n' + good + '\n', encoding='utf-8')
+        with self.assertRaises(json.JSONDecodeError):
+            profile_tool.load_records(out)
+        (out / 'records.jsonl').write_text(good + '\n\n', encoding='utf-8')
+        self.assertEqual(1, len(profile_tool.load_records(out)))
+
+    def test_the_profile_is_labelled_with_the_window_the_vms_inherit(self):
+        with mock.patch.dict(os.environ, {'IMBOY_EUNIT_AUDIO_WINDOW': 'original'}):
+            self.assertEqual('original', profile_tool.audio_window_label())
+        with mock.patch.dict(os.environ):
+            os.environ.pop('IMBOY_EUNIT_AUDIO_WINDOW', None)
+            self.assertEqual('short_20s', profile_tool.audio_window_label())
 
     def test_lpt_balances_the_longest_roots_first(self):
         # 100+40+30 | 90+60: every sum is preserved and the max load is minimal.
@@ -117,10 +156,11 @@ class PureLogicTests(unittest.TestCase):
         self.assertEqual('elib_tsid', profile_tool.family('elib_tsid'))
 
     def test_a_primer_is_neither_judged_nor_retried(self):
-        self.assertEqual({'b': 'failed'}, profile_tool.outcome(['boot', 'b'], 2, False, {}, 'x', 'boot'))
+        self.assertEqual({'b': 'failed'},
+                         profile_tool.outcome(['boot', 'b'], 2, False, {}, 'Failed: 1', 'boot'))
         self.assertEqual({'b': 'ok'}, profile_tool.outcome(['boot', 'b'], 0, False, {'boot': 9, 'b': 4}, '', 'boot'))
         self.assertEqual({'a': 'batch_failed', 'b': 'batch_failed'},
-                         profile_tool.outcome(['a', 'b'], 2, False, {}, 'x', 'zzz'))
+                         profile_tool.outcome(['a', 'b'], 2, False, {}, 'Failed: 2', 'zzz'))
         records = [{'id': 'b000', 'roots': ['boot', 'b'], 'kind': 'batch', 'lane': 0, 'pass': 1, 'at': 1,
                     'primer': 'boot', 'wall_ms': 9000, 'status': {'b': 'ok'}, 'timed': {'boot': 8000, 'b': 700}}]
         merged = profile_tool.merge(records, {'ordinary': ['boot', 'b'], 'excluded': []}, {})
@@ -207,6 +247,12 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual([4, 6, 8], [row['workers'] for row in model])
         for row in model:
             self.assertEqual((8000, 11500), (row['ordinary_ms'], row['exclusive_ms']))
+        # Like the perf gate, every root costs at least half a second in its lane:
+        # five tiny roots over four lanes put two of them together (1000, not 50).
+        tiny = dict(merged, roots={name: {'status': 'ok', 'kind': 'ordinary', 'ms': ms}
+                                   for name, ms in zip('abcde', (10, 20, 30, 40, 50))})
+        self.assertEqual([1000, 500, 500], [row['ordinary_ms'] for row in profile_tool.worker_model(tiny)])
+        self.assertIn('floored at 500ms like the gate', profile_tool.render_markdown(merged, 3))
 
     def test_markdown_report_lists_top_roots_and_untimed_roots(self):
         report = profile_tool.render_markdown(self.merge(), 3)
@@ -239,7 +285,7 @@ class CollectTests(unittest.TestCase):
 
         self.prepared = dict(PREPARED)
 
-        def fake_prepare(root, out, repo=profile_tool.REPO, lanes=4):
+        def fake_prepare(root, out, repo=profile_tool.REPO, lanes=4, timeout=900):
             (root / 'talk_owned').mkdir(parents=True, exist_ok=True)
             self.lanes = lanes
             return dict(self.prepared)
@@ -352,6 +398,36 @@ class CollectTests(unittest.TestCase):
                           contracted['ARGS']['EUNIT_CONFIG']))
         self.assertEqual(timing + '/w0', neighbour['IMBOY_TEST_CONFIG'])
         self.assertNotIn('AG31_PG_DB', neighbour)
+        # The VM still gets the values; --out, which people copy and quote from, keeps names only.
+        written = (self.out / 'prepared.json').read_text(encoding='utf-8')
+        self.assertEqual({'e1': {'config': timing + '/e1', 'env': ['AG31_PG_DB']}},
+                         self.read('prepared.json')['contracts'])
+        self.assertNotIn('imboy_quality_ag31_grant_t1', written)
+
+    def test_collect_never_records_a_lone_root_that_ran_nothing_as_a_pass(self):
+        # A one-root batch goes through EUNIT_MODS, where an empty selection exits 0.
+        code, report = self.collect({'ordinary': ['r1'], 'excluded': []}, {'r1': 'quiet'})
+        self.assertEqual(0, code)
+        self.assertEqual(['r1'], self.read('profile.json')['buckets']['zero_cases'])
+        self.assertEqual({}, self.read('root-times.json')['root_ms'])
+        self.assertIn('- zero_cases (1): r1', report)
+
+    def test_resume_runs_again_a_single_vm_the_host_could_not_start(self):
+        real_popen = subprocess.Popen
+        def exhausted_table(cmd, *args, **kwargs):
+            if cmd[0] == 'bash':
+                raise OSError(23, 'Too many open files in system')
+            return real_popen(cmd, *args, **kwargs)
+        with mock.patch('subprocess.Popen', side_effect=exhausted_table):
+            self.collect({'ordinary': [], 'excluded': ['e1']}, {'e1': 10})
+        self.assertEqual(['e1'], self.read('profile.json')['buckets']['vm_lost'])
+        # Same --out: the lost exclusive VM has no verdict, so it is started again.
+        code, report = self.collect({'ordinary': [], 'excluded': ['e1']}, {'e1': 10})
+        self.assertEqual(0, code)
+        self.assertEqual(['e1'], self.read('profile.json')['buckets']['ok'])
+        self.assertEqual(['x-e1', 'x-e1'],
+                         [json.loads(line)['id'] for line in
+                          (self.out / 'records.jsonl').read_text(encoding='utf-8').splitlines()])
 
     def test_collect_rebatches_roots_that_only_a_single_vm_timed(self):
         # r3 fails inside b001 and again alone; r5 passes alone, so it only has a

@@ -18,9 +18,12 @@ provisioned the way the sharded runner provisions its workers:
   * imboy_quality_timing supplies the in-VM milliseconds of each root; the exit
     code and wall-clock are kept for roots it cannot time.
 
-Measurement only: no acceptance verdict, nothing written outside --out and the
-owned run root, and no credential is ever read here -- every VM starts through
-`eunit_owned_pg.sh run`, which sources the stack's secrets itself.
+Measurement only: no acceptance verdict and nothing written outside --out and
+the owned run root. No secret file is ever opened here -- every VM starts
+through `eunit_owned_pg.sh run`, which sources the stack's secrets itself. The
+contract environment the Erlang provisioner builds does carry this stack's
+throwaway credentials from the provisioner to the VMs, so --out keeps their
+names only (prepared.json).
 """
 import argparse
 from collections import defaultdict
@@ -45,6 +48,13 @@ QUALITY_EBIN = '.erlang.mk/quality-test-ebin'
 # list make substitutes, so it has to reach make as a single dollar.
 ENTRY_SPEC = '[talk_record_owned_eunit_fixture:entry(M) || M <- $1]'
 EMPTY_SELECTION = 'EUNIT_EMPTY_SELECTION'
+# EUnit's own words: for a VM that ran nothing (it exits 0 all the same) and for a
+# run it concluded itself, failures or not.
+NO_TESTS = 'There were no tests to run'
+EUNIT_CONCLUDED = 'Failed: '
+# The perf gate floors every root at half a second (imboy_quality_timing:load/2);
+# the report's worker model uses the same floor so both quote one number.
+ROOT_FLOOR_MS = 500
 STATUSES = ('ok', 'passed_unattributed', 'zero_cases', 'failed', 'timeout', 'vm_lost', 'batch_failed', 'not_run')
 # How much a record's verdict is worth when two records speak for one root.
 RANK = {'ok': 3, 'passed_unattributed': 2, 'zero_cases': 1, 'failed': 1, 'timeout': 1, 'vm_lost': 1,
@@ -239,24 +249,39 @@ def parse_listener(path):
 
 
 def outcome(roots, code, timed_out, timed, tail, primer=None):
-    """Per-root status of one VM. The listener only writes when the whole run passed.
+    """Per-root status of one VM.
 
-    A primer only boots the application for the root behind it; it is judged and
-    timed elsewhere, so the remaining root keeps single-VM semantics.
+    The listener writes its file after every concluded run, failed ones too (it
+    names failed and cancelled roots under `non_ok`); what the exit code and the
+    log prove about each root is decided here. A primer only boots the
+    application for the root behind it; it is judged and timed elsewhere, so the
+    remaining root keeps single-VM semantics. `tail` is None when the log could
+    not be read back.
     """
     if primer and roots and roots[0] == primer:
         return outcome(roots[1:], code, timed_out, timed, tail)
     if timed_out:
         return {root: 'timeout' for root in roots}
     if code == 0:
+        if tail is None:
+            # Without the log an exit 0 cannot be told from an empty selection.
+            return {root: 'vm_lost' for root in roots}
+        if NO_TESTS in tail:
+            # EUNIT_MODS carries no nonempty guard: a lone root with nothing to run
+            # exits 0 just the same and must not be recorded as a pass.
+            return {root: 'zero_cases' for root in roots}
         if len(roots) == 1:
             # A lone root that exited 0 ran and passed. Without listener timing the
             # entry wrapper hid it, so its wall-clock stands in (see merge).
             return {roots[0]: 'ok' if roots[0] in timed else 'passed_unattributed'}
         return {root: 'ok' if root in timed else 'zero_cases' for root in roots}
-    if code == 2 and EMPTY_SELECTION in tail:
+    if code == 2 and tail and EMPTY_SELECTION in tail:
         return {root: 'zero_cases' for root in roots}
     if code == 2:
+        if not tail or EUNIT_CONCLUDED not in tail:
+            # make gave up before EUnit could conclude (a compile error, the wrapper's
+            # own refusal): the tests never ran.
+            return {root: 'vm_lost' for root in roots}
         # A failed batch cannot blame one root; the retry pass runs them singly.
         return {root: 'batch_failed' if len(roots) > 1 else 'failed' for root in roots}
     return {root: 'vm_lost' for root in roots}
@@ -358,13 +383,18 @@ def ranked(profile):
 
 
 def worker_model(profile):
-    """Ordinary lane under LPT, and the exclusive lane's serial sum (both from timed roots)."""
+    """Ordinary lane under LPT, and the exclusive lane's serial sum (both from timed roots).
+
+    Every root is floored at ROOT_FLOOR_MS the way the perf gate floors it, so the
+    report and `make perf-gate` quote the same model for one profile.
+    """
     kind = lambda root: profile['roots'][root]['kind']
-    times = [cost(root, profile['roots'][root]) for root, _ in ranked(profile) if kind(root) == 'ordinary']
-    exclusive = sum(cost(root, profile['roots'][root]) for root, _ in ranked(profile)
-                    if kind(root) == 'exclusive')
-    return [{'workers': workers, 'ordinary_ms': max(lpt(times, workers)),
-             'exclusive_ms': exclusive} for workers in WORKER_MODELS]
+    costs = [(kind(root), max(ROOT_FLOOR_MS, cost(root, profile['roots'][root])))
+             for root, _ in ranked(profile)]
+    return [{'workers': workers,
+             'ordinary_ms': max(lpt([ms for lane, ms in costs if lane == 'ordinary'], workers)),
+             'exclusive_ms': sum(ms for lane, ms in costs if lane == 'exclusive')}
+            for workers in WORKER_MODELS]
 
 
 def exclusive_lane(profile):
@@ -424,7 +454,8 @@ def render_markdown(profile, top):
     for name, (roots, ms, peak, slowest) in sorted(families.items(), key=lambda item: -item[1][1])[:25]:
         lines.append('| %s | %d | %d | %d | %s |' % (name, roots, ms, peak, slowest))
 
-    lines += ['', '## Worker model (LPT over timed ordinary roots; exclusive lane serial)', '',
+    lines += ['', '## Worker model (LPT over timed ordinary roots, each floored at %dms like the gate; '
+                   'exclusive lane serial)' % ROOT_FLOOR_MS, '',
               '| workers | ordinary lane s | exclusive serial s | serial upper bound s |',
               '|---:|---:|---:|---:|']
     for row in worker_model(profile):
@@ -470,7 +501,23 @@ def garage_bucket(root, name):
     return garage(root, 'bucket', 'allow', name, '--read', '--write', '--key', 'eunit-owned-rw')
 
 
-def prepare(root, out, repo=REPO, lanes=4):
+def run_probe(cmd, cwd, env, timeout, what):
+    """One provisioning VM. A timeout is reported instead of raised, and the VM's
+    whole process group is killed so no erl outlives the collection."""
+    proc = subprocess.Popen(cmd, cwd=cwd, env=env, text=True, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, start_new_session=True)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        kill_group(proc)
+        proc.communicate()
+        raise SystemExit('%s did not finish within %ss (a loaded host slows the template clones; '
+                         '--provision-timeout-s raises the limit). The stack stays up in its run root: '
+                         'tear it down with %s down --root <run root>' % (what, timeout, OWNED.name))
+    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+
+
+def prepare(root, out, repo=REPO, lanes=4, timeout=900):
     """The exclusive lane's resources and the lane clones, via library calls only."""
     scratch = root / 'talk_owned'
     (scratch / 'run').mkdir(parents=True, exist_ok=True)
@@ -483,8 +530,8 @@ def prepare(root, out, repo=REPO, lanes=4):
     probe = ['bash', str(OWNED), 'run', '--root', str(root), '--',
              'erl', '-noshell', '-pa', 'ebin', '-pa', QUALITY_EBIN, '-eval']
     # TALK_OWNED maint DB, AAC fixture and the private Garage config.
-    result = subprocess.run(probe + [PREPARE_ERL], cwd=repo, text=True, capture_output=True, timeout=600,
-                            env=dict(env, EUNIT_TIMING_MARKER=TALK_MARKER))
+    result = run_probe(probe + [PREPARE_ERL], repo, dict(env, EUNIT_TIMING_MARKER=TALK_MARKER),
+                       min(timeout, 600), 'the TALK_OWNED preparation')
     line = next((l for l in result.stdout.splitlines() if l.startswith('EUNIT_TIMING_PREPARED ')), None)
     if result.returncode != 0 or line is None or any(grant.returncode != 0 for grant in grants):
         # Keep the failure text with the stack (0700) rather than echoing it.
@@ -495,8 +542,8 @@ def prepare(root, out, repo=REPO, lanes=4):
     (root / 'timing-prepare.err').unlink(missing_ok=True)
     prepared = json.loads(line[len('EUNIT_TIMING_PREPARED '):])
     # Candidate template, lane clones and the per-root contracts.
-    result = subprocess.run(probe + [PROVISION_ERL], cwd=repo, text=True, capture_output=True, timeout=900,
-                            env=dict(env, EUNIT_TIMING_WORKERS=str(lanes)))
+    result = run_probe(probe + [PROVISION_ERL], repo, dict(env, EUNIT_TIMING_WORKERS=str(lanes)),
+                       timeout, 'the template and contract provisioning')
     line = next((l for l in result.stdout.splitlines() if l.startswith('EUNIT_TIMING_PROVISIONED ')), None)
     if result.returncode != 0 or line is None:
         report = root / 'timing-provision.err'
@@ -641,11 +688,19 @@ def run_item(item, roots, kind, cfg, env, lane, pass_no, note):
         # The VM could not even be started (a full system file table, for one).
         # It is the VM that was lost, not the collection: the retry pass runs the root again.
         code, timed_out = 'spawn_failed', False
-        log.write_text('EUNIT_TIMING_SPAWN_FAILED %s\n' % error, encoding='utf-8')
+        try:
+            log.write_text('EUNIT_TIMING_SPAWN_FAILED %s\n' % error, encoding='utf-8')
+        except OSError:
+            pass  # the note is a convenience; the record below is what survives
     wall_ms = int((time.monotonic() - started) * 1000)
-    with open(log, 'rb') as stream:
-        stream.seek(max(0, os.path.getsize(log) - 8192))
-        tail = stream.read().decode('utf-8', 'replace')
+    try:
+        with open(log, 'rb') as stream:
+            stream.seek(max(0, os.path.getsize(log) - 8192))
+            tail = stream.read().decode('utf-8', 'replace')
+    except OSError:
+        # The same exhausted file table can refuse the read-back; outcome() treats
+        # an unread log as a VM without a verdict instead of ending the collection.
+        tail = None
     timed = parse_listener(profile)
     record = {'id': item, 'roots': roots, 'kind': kind, 'lane': lane, 'pass': pass_no, 'at': at,
               'primer': cfg.primer, 'wall_ms': wall_ms, 'exit': code, 'timed_out': timed_out,
@@ -657,8 +712,8 @@ def run_item(item, roots, kind, cfg, env, lane, pass_no, note):
         if done % cfg.cleanup_every == 0:
             try:
                 drop_idle_dbs(cfg.root)
-            except OSError as error:
-                # Best effort: a sweep that cannot run must not end the collection.
+            except (OSError, subprocess.SubprocessError) as error:
+                # Best effort: a sweep that cannot run, or hangs, must not end the collection.
                 print('idle database sweep skipped: %s' % error, file=sys.stderr, flush=True)
     statuses = sorted(set(record['status'].values()))
     print('%-46s %6dms exit=%s %s' % (item, wall_ms, code, ','.join(statuses)), file=sys.stderr, flush=True)
@@ -669,7 +724,29 @@ def load_records(out):
     path = out / 'records.jsonl'
     if not path.is_file():
         return []
-    return [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines() if line.strip()]
+    lines = path.read_text(encoding='utf-8').splitlines()
+    records = []
+    for index, line in enumerate(lines):
+        if not line.strip():
+            continue
+        try:
+            records.append(json.loads(line))
+        except json.JSONDecodeError:
+            if index != len(lines) - 1:
+                raise
+            # A collection killed mid-append leaves a torn last line; it is no record.
+    return records
+
+
+def shareable(prepared):
+    """What may be written to --out: contract env values are this stack's credentials."""
+    return dict(prepared, contracts={root: dict(contract, env=sorted(contract.get('env', {})))
+                                     for root, contract in prepared.get('contracts', {}).items()})
+
+
+def audio_window_label():
+    """The window every VM inherits; the gate scopes the audio root by it."""
+    return 'original' if os.environ.get('IMBOY_EUNIT_AUDIO_WINDOW') == 'original' else 'short_20s'
 
 
 def collect(cfg):
@@ -692,12 +769,17 @@ def collect(cfg):
     cfg.hird_bin = cfg.hird_bin or find_binary(REPO, 'hird', 'target', 'release', 'hird')
     cfg.textguard_bin = cfg.textguard_bin or find_binary(
         REPO, 'imboy-textguard', 'target', 'release', 'imboy-textguard')
-    cfg.prepared = prepare(cfg.root, cfg.out, lanes=cfg.lanes)
+    cfg.prepared = prepare(cfg.root, cfg.out, lanes=cfg.lanes, timeout=cfg.provision_timeout_s)
     env = base_env(cfg, cfg.prepared)
-    (cfg.out / 'prepared.json').write_text(json.dumps(cfg.prepared, indent=2, sort_keys=True), encoding='utf-8')
+    (cfg.out / 'prepared.json').write_text(json.dumps(shareable(cfg.prepared), indent=2, sort_keys=True),
+                                           encoding='utf-8')
 
     done = load_records(cfg.out)
-    finished = {record['id'] for record in done}
+    # A single VM the host could not start carries no verdict of its own: resuming
+    # runs it again. A lost batch is already covered by the retry pass below.
+    lost = {record['id'] for record in done if record['kind'] == 'single'
+            and set(record['status'].values()) == {'vm_lost'}}
+    finished = {record['id'] for record in done} - lost
     counter = [len(done)]
 
     def note():
@@ -753,7 +835,7 @@ def collect(cfg):
 
     records = load_records(cfg.out)
     meta = {'created_at': time.strftime('%Y-%m-%dT%H:%M:%S%z'), 'system_id': cfg.prepared['system_id'],
-            'audio_window': 'short_20s', 'batch': cfg.batch, 'universe': universe,
+            'audio_window': audio_window_label(), 'batch': cfg.batch, 'universe': universe,
             'lanes_requested': cfg.lanes}
     profile = merge(records, universe, meta)
     (cfg.out / 'profile.json').write_text(json.dumps(profile, indent=1, sort_keys=True), encoding='utf-8')
@@ -805,8 +887,14 @@ def main(argv=None):
     collect_parser.add_argument('--batch', type=int, default=20, help='ordinary roots per VM (default 20)')
     collect_parser.add_argument('--timeout-s', type=float, default=900,
                                 help='per-VM wall-clock limit (default 900, the exclusive lane deadline)')
+    collect_parser.add_argument('--provision-timeout-s', type=float, default=900,
+                                help='limit for the template and contract provisioning (default 900)')
     collect_parser.add_argument('--cleanup-every', type=int, default=10, help='drop idle one-shot DBs every N VMs')
-    collect_parser.add_argument('--only', help='comma-separated roots to profile')
+    collect_parser.add_argument(
+        '--only', help='comma-separated roots to profile (a small batch also changes who boots the '
+                       'application first: a root that relies on an earlier suite having done it, '
+                       'the way include/eunit_setup.hrl WITH_MECKS notes, fails here and passes in '
+                       'the full batches of 20)')
     collect_parser.add_argument('--batches', type=int, help='only the first N ordinary batches (lane experiments)')
     collect_parser.add_argument('--primer', help='ordinary root that boots the app ahead of every batch')
     collect_parser.add_argument('--skip-ordinary', action='store_true')
