@@ -163,13 +163,19 @@ backend_main() ->
         Frozen=maps:get(<<"frozen_inputs">>,State),
         ok=imboy_quality_backend:require_build(Repo,maps:get(<<"build_key">>,Frozen)),
         #{ordinary:=Ordinary,excluded:=Excl}=imboy_quality_full:inventory(Repo),
+        %% A backend control directory is single-use. Carry only timings from a
+        %% prior run, never its state, test universe, counts or acceptance verdict.
+        Est = case os:getenv("IMBOY_EUNIT_PROFILE_IN") of
+            false -> load_estimates(Ctrl);
+            Profile -> imboy_quality_timing:load(Profile, Ordinary)
+        end,
         RunId=binary_to_list(maps:get(<<"run_id">>,State)),
         ok=imboy_quality_backend:begin_resources(Ctrl),
         {Result,OutPath}=with_config_receipts(Ctrl,RunId,fun()->
             Prepared0=imboy_quality_env:prepare(Repo,Ctrl,Workers),
             Prepared=Prepared0#{backend_state=>State},
             with_resources(Prepared,fun()->
-                Opts=run_opts(Repo,Ctrl,Workers,Prepared,Excl,#{estimates=>load_estimates(Ctrl)}),
+                Opts=run_opts(Repo,Ctrl,Workers,Prepared,Excl,#{estimates=>Est}),
                 {Result0,OutDir}=imboy_quality_full:run(Ordinary,Opts,RunId),
                 {Result0#{<<"scope">>=><<"BACKEND_ACCEPTANCE">>,
                     <<"input_binding">>=><<"NOT_VERIFIED">>,

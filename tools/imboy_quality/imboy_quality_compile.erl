@@ -1,5 +1,5 @@
 -module(imboy_quality_compile).
--export([sources/0, compile_all/1, erlc/2, needs_compile/2, git_common_dir/0]).
+-export([sources/0, compile_all/1, erlc/2, erlc_batch/2, needs_compile/2, git_common_dir/0]).
 
 git_common_dir() ->
     case os:find_executable("git") of
@@ -47,25 +47,26 @@ sources() ->
 compile_all(BuildDir) ->
     %% 编译经原生 erlc（open_port + 独立 argv，FRAMEWORK_DESIGN §3 允许边界）；
     %% 本机 OTP29 的 escript 内 compile:file 不落盘，erlc 为确定路径。
-    lists:foreach(
-        fun({_Mod, Src}) ->
-            case needs_compile(Src, any_beam(BuildDir, _Mod)) of
-                true ->
-                    case erlc(Src, BuildDir) of
-                        0 -> ok;
-                        Code -> erlang:error({compile_failed, Src, Code})
-                    end;
-                false ->
-                    ok
-            end
-        end,
-        sources()
-    ).
+    %% Keep the full rebuild, amortize VM startup. Bounded sequential batches
+    %% share neither compiler state across invocations nor concurrent output writes.
+    Pending = [Src || {Mod, Src} <- sources(), needs_compile(Src, any_beam(BuildDir, Mod))],
+    compile_batches(Pending, BuildDir).
+
+compile_batches([], _) ->
+    ok;
+compile_batches(Pending, BuildDir) ->
+    {Batch, Rest} = lists:split(min(32, length(Pending)), Pending),
+    case erlc_batch(Batch, BuildDir) of
+        0 -> compile_batches(Rest, BuildDir);
+        Code -> erlang:error({compile_failed, Batch, Code})
+    end.
 
 any_beam(BuildDir, Mod) ->
     filename:join(BuildDir, Mod ++ ".beam").
 
-erlc(Src, OutDir) ->
+erlc(Src, OutDir) -> erlc_batch([Src], OutDir).
+
+erlc_batch([_ | _] = Sources, OutDir) ->
     Erlc = os:find_executable("erlc"),
     Port = open_port(
         {spawn_executable, Erlc},
@@ -75,7 +76,9 @@ erlc(Src, OutDir) ->
             stderr_to_stdout,
             %% Framework selftests call TEST-only helpers. This compiler builds
             %% quality tooling/fixtures, never the production application BEAMs.
-            {args, ["-DTEST=1", "-pa", filename:absname("deps/proper/ebin"), "-o", OutDir, Src]}
+            {args, [
+                "-DTEST=1", "-pa", filename:absname("deps/proper/ebin"), "-o", OutDir | Sources
+            ]}
         ]
     ),
     collect_port(Port, []).

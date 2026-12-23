@@ -187,15 +187,9 @@
 
 excluded() -> ?EXCL.
 
-%% 真实时钟等待的根：talk_record_gateway_http_tests:await_upload_expiry/2 等待 PG 时钟
-%% 走过上传能力过期（断言 remaining ≤ 3605s，合同 §3.6 禁止改生产 TTL 缩短）；
-%% client_audio 经 available_source/2 复用同一流程。它们在 legacy 从未真正执行，上一轮
-%% wall_ms 只有缺资源时的 2s，LPT 据此会把它们排到尾部拖长 makespan；给出保守下界让
-%% 它们最先启动、各占一个 worker。
--define(LONG_ROOT_HINTS, #{
-    talk_record_gateway_http_tests => 3700000,
-    talk_record_client_audio_http_pg_tests => 3700000
-}).
+%% client_audio:cleanup_source/1 仍按原始 PG 时钟等待上传能力到期。
+%% gateway 自 72780872a 已改为有界 drain；沿用实测值，不再预占一个小时的槽位。
+-define(LONG_ROOT_HINTS, #{talk_record_client_audio_http_pg_tests => 3700000}).
 
 long_root_hints() -> ?LONG_ROOT_HINTS.
 
@@ -388,6 +382,7 @@ run_locked(Roots0, Opts, RunId, Repo, OutDir, T0, Est) ->
         <<"vm_killer_roots">> => [atom_to_binary(M) || M <- Killers],
         <<"standalone_fallback">> => Standalone
     },
+    ok = imboy_quality_timing:save(filename:join(OutDir, "root-times.json"), PerRoot),
     ok = file:write_file(filename:join(OutDir, "per_root.etf"), term_to_binary(PerRoot), [exclusive]),
     ok = file:write_file(
         filename:join(OutDir, "per_root.term"),

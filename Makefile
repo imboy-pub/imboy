@@ -164,6 +164,16 @@ endif
 override EUNIT_OPTS += {report, {eunit_nonempty_guard, []}}
 endif
 
+# 可选：为原生/legacy EUnit 记录顶层模块耗时，不改变测试规格或退出码。
+# IMBOY_EUNIT_PROFILE_OUT 指向未占用的绝对路径；不把路径插入 Erlang 表达式。
+ifneq ($(strip $(IMBOY_EUNIT_PROFILE_OUT)),)
+export IMBOY_EUNIT_PROFILE_OUT
+ifneq ($(strip $(EUNIT_OPTS)),)
+override EUNIT_OPTS += ,
+endif
+override EUNIT_OPTS += {report, {imboy_quality_timing, []}}
+endif
+
 # GNU Make 4 写完整清单，xargs 限制参数长度；任一编译失败不写构建戳。
 TEST_COMPILE_JOBS ?= 4
 define compile_test_erl
