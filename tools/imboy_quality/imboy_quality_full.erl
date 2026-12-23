@@ -168,6 +168,8 @@
     %% whereis(pgsql)=undefined），本车道 2026-11-30 实证落进共享 worker 即
     %% 被先前夹具的 pooler 污染（run15/16 {badmatch,<pid>} 双复现）。
     user_region_pg_tests,
+    %% T07 requires TSID node 9, incompatible with the node 1 used by INTBE04.
+    enterprise_workspace_member_receipt_pg_tests,
     %% talk_record owned 夹具族（原车道 standalone 形态：夹具自启全套）；
     %% run18 实证：普通根身份落进共享 peer worker 仍致 owned_talk_incomplete。
     talk_record_capture_tests,
