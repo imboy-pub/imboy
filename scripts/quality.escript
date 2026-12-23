@@ -617,8 +617,9 @@ with_resources(Prepared, Fun) ->
     end.
 
 %% full/group 共用执行选项：独占根按根 env 与按根 -config（无专属配置则沿用 worker 0）。
-%% deadline：普通组默认 90 分钟——client_audio 原始窗口真实等待 ~1h 的上传能力过期
-%% （imboy_quality_full ?LONG_ROOT_HINTS）；独占根默认 30 分钟。均可由环境变量覆盖。
+%% deadline：普通组默认 90 分钟——client_audio 在原始窗口下真实等待 ~1h 的上传能力
+%% 过期（imboy_quality_full:long_root_hints/1，短窗口下该根只需 30s）；独占根默认
+%% 30 分钟。均可由环境变量覆盖。
 run_opts(Repo, Ctrl, Workers, Prepared, Excl, Extra) ->
     %% 2026-11-09 r12 框架缺陷修复：worker_config(Repo, K, Prepared) 对同一 K
     %% 确定性（同 clone/同端口），但一次 full 内会被多处重复调用——group 的
