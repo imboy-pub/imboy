@@ -19,7 +19,9 @@ msg_reply_test_() ->
     _ = (catch meck:unload()),
     application:set_env(imboy, env, test),
     case eunit_runner:eunit_try_db() of
-        {ok, _Driver, _Conn} ->
+        {ok, Driver, Conn} ->
+            %% This is a readiness probe, not a suite-owned checkout.
+            ok = pooler:return_member(Driver, Conn, ok),
             %% 组级预算 30s（照 msg_forward_integration_tests 同款样板）：
             %% 轮询自有预算 5.1-6.5s 恒大于 eunit 默认 5s 单测超时，负载下
             %% eunit 必先开枪（门十七 blame [1,2,1,1] = test_c2g_reply 超时）。

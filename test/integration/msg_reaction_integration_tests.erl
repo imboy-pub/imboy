@@ -19,7 +19,9 @@ msg_reaction_test_() ->
     _ = eunit_runner:eunit_setup(),
     application:set_env(imboy, env, test),
     case eunit_runner:eunit_try_db() of
-        {ok, _Driver, _Conn} ->
+        {ok, Driver, Conn} ->
+            %% This is a readiness probe, not a suite-owned checkout.
+            ok = pooler:return_member(Driver, Conn, ok),
             {foreach, fun setup/0, fun cleanup/1, [
                 {"单聊添加表情回应", fun test_c2c_add_reaction/0},
                 {"群聊添加表情回应", fun test_c2g_add_reaction/0},

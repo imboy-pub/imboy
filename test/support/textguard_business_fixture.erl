@@ -43,6 +43,7 @@ setup_owned() ->
     {ok, _} = application:ensure_all_started(gun),
     ok = textguard_export_tests:pg_setup(),
     ok = apply_schema(),
+    ok = require_storage_prerequisites(),
     ok = elib_tsid:init(#{dc_id => 1, node_id => 27}),
     {ok, Cache} = imboy_cache:start_link([]),
     undefined = whereis(imboy_cache_sync),
@@ -122,8 +123,9 @@ reset(_State, Transport) ->
     config([{transport, Transport}]),
     sql(
         <<
-            "TRUNCATE review_queue,channel_message,channel_subscription,channel_admin,channel,"
-            "moment_timeline,moment_post_acl,moment_post,user_friend,user_denylist,public.\"user\""
+            "TRUNCATE review_queue,channel_message,channel_subscription,channel_order,"
+            "channel_admin,channel,moment_timeline,moment_post_acl,moment_post,"
+            "msg_store_staging,user_friend,user_denylist,public.\"user\""
         >>,
         []
     ),
@@ -277,6 +279,23 @@ apply_schema() ->
             end
         )
     end).
+
+require_storage_prerequisites() ->
+    case
+        scalar(
+            <<
+                "SELECT to_regclass('public.channel_order') IS NOT NULL AND "
+                "to_regclass('public.msg_store_staging') IS NOT NULL AND "
+                "(SELECT count(*) FROM pg_catalog.pg_attribute "
+                "WHERE attrelid = to_regclass('public.msg_store_staging') "
+                "AND attname IN ('accepted_at', 'expire_at') AND NOT attisdropped) = 2"
+            >>,
+            []
+        )
+    of
+        true -> ok;
+        false -> error(textguard_storage_fixture_required)
+    end.
 
 seed_words() ->
     ok = textguard_export_tests:trunc(),

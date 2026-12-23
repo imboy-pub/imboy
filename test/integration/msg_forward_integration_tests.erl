@@ -16,7 +16,9 @@ msg_forward_test_() ->
     _ = eunit_runner:eunit_setup(),
     application:set_env(imboy, env, test),
     case eunit_runner:eunit_try_db() of
-        {ok, _Driver, _Conn} ->
+        {ok, Driver, Conn} ->
+            %% This is a readiness probe, not a suite-owned checkout.
+            ok = pooler:return_member(Driver, Conn, ok),
             %% 组级预算 30s（rv8 全量实证）：staging→正式表转正走异步 kick
             %%（tick=0 纯 kick 驱动是白盒断言的既定取舍），全量负载峰值下
             %% 单条转正可被压到秒级——轮询自有预算（100×50ms 睡眠+成对
