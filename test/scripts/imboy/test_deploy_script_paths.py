@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import textwrap
 import unittest
@@ -1132,5 +1133,85 @@ fi
         self.assertEqual([source.index(s) for s in steps], sorted(source.index(s) for s in steps))
 
 
+# ---- `--ci` 严格入口 -----------------------------------------------------------
+# quality.yml 的 Scripts registry guardrail job 以 `python3 <本文件> --ci` 运行本套件。
+# 旧写法（unittest discover）在没有 Erlang 的 runner 上：绝大多数用例靠
+# require_escript()/setUp 的 skip 让位，个别直接 FileNotFoundError 报错；即便给报错的
+# 用例补上 skip 变成全绿，也证明不了用例真的执行过。严格入口不接受任何让位：工具先齐、
+# 用例全跑，只认 test_relxpro_release_apps_match_relx_config 这一条精确例外
+# （relxpro.config 被 .gitignore 覆盖，CI 检出里本就不存在）。
+CI_REQUIRED_TOOLS = ("python3", "bash", "git", "erl", "escript", "erlc")
+CI_ALLOWED_SKIP_ID = (
+    f"{DeploymentScriptPathTest.__module__}.{DeploymentScriptPathTest.__name__}"
+    f".{DeploymentScriptPathTest.test_relxpro_release_apps_match_relx_config.__name__}"
+)
+CI_ALLOWED_SKIP_REASON = "relxpro.config not present (untracked deploy-local file)"
+
+
+def ci_leaf_tests(suite):
+    """套件里的每个用例（套件可以嵌套）。"""
+    for item in suite:
+        if isinstance(item, unittest.TestSuite):
+            yield from ci_leaf_tests(item)
+        else:
+            yield item
+
+
+def ci_verdict(result, discovered):
+    """严格裁决一次跑完的 unittest 结果对象；返回 (是否通过, 统计行, 拒绝原因)。"""
+    reasons = []
+    allowed_skips = 0
+    unexpected = []
+    for test, reason in result.skipped:
+        if allowed_skips == 0 and test.id() == CI_ALLOWED_SKIP_ID and reason == CI_ALLOWED_SKIP_REASON:
+            allowed_skips = 1
+        else:
+            unexpected.append(f"{test.id()} ({reason})")
+    skipped = len(result.skipped)
+    executed = result.testsRun - skipped
+    stats = (
+        f"discovered={discovered} run={result.testsRun} executed={executed}"
+        f" allowed_skips={allowed_skips} unexpected_skips={len(unexpected)}"
+        f" failures={len(result.failures)} errors={len(result.errors)}"
+        f" expected_failures={len(result.expectedFailures)}"
+        f" unexpected_successes={len(result.unexpectedSuccesses)}"
+    )
+    if discovered == 0:
+        reasons.append("no tests discovered")
+    if result.testsRun != discovered:
+        reasons.append(f"ran {result.testsRun} of {discovered} discovered tests")
+    if executed == 0:
+        reasons.append("no test actually executed")
+    if result.failures or result.errors:
+        reasons.append(f"{len(result.failures)} failure(s), {len(result.errors)} error(s)")
+    if result.expectedFailures:
+        reasons.append(f"{len(result.expectedFailures)} expected failure(s) (xfail)")
+    if result.unexpectedSuccesses:
+        reasons.append(f"{len(result.unexpectedSuccesses)} unexpected success(es)")
+    reasons.extend(f"unexpected skip: {item}" for item in unexpected)
+    if allowed_skips and (ROOT / "relxpro.config").exists():
+        reasons.append("allowed skip claims relxpro.config is absent, but it is present")
+    return not reasons, stats, reasons
+
+
+def run_ci():
+    """`--ci` 入口：预检不过不进套件；任何静默让位都非零退出。"""
+    missing = [tool for tool in CI_REQUIRED_TOOLS if shutil.which(tool) is None]
+    if missing:
+        print(f"DEPLOY_TEST_GATE=FAIL tools missing on PATH: {', '.join(missing)}")
+        return 1
+    suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
+    discovered = sum(1 for _ in ci_leaf_tests(suite))
+    result = unittest.TextTestRunner(verbosity=2).run(suite)
+    passed, stats, reasons = ci_verdict(result, discovered)
+    print(f"DEPLOY_TEST_GATE {stats}")
+    for reason in reasons:
+        print(f"DEPLOY_TEST_GATE=REJECT {reason}")
+    print(f"DEPLOY_TEST_GATE={'PASS' if passed else 'FAIL'}")
+    return 0 if passed else 1
+
+
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--ci"]:
+        sys.exit(run_ci())
     unittest.main()

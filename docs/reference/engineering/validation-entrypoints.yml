@@ -561,7 +561,7 @@ unmapped_ci_commands:
   - {command: "unittest-discover:test/scripts/imboy:test_check_license_policy.py", reason: "license policy checker self-test (license-policy job)"}
   - {command: "unittest-discover:test/scripts/imboy:test_contract_impact.py", reason: "NEW-09 impact classifier self-test"}
   - {command: "unittest-discover:test/scripts/imboy:test_contract_compat.py", reason: "NEW-09 compatibility and receipt verifier self-test"}
-  - {command: "unittest-discover:test/scripts/imboy:test_deploy_script_paths.py", reason: "deploy script path checker self-test"}
+  - {command: "test/scripts/imboy/test_deploy_script_paths.py", reason: "deploy script path checker self-test"}
   - {command: "unittest-discover:test/scripts/imboy:test_generated_code_provenance.py", reason: "NEW-10 provenance checker self-test"}
   - {command: "unittest-discover:test/scripts/imboy:test_gitleaks_gate.py", reason: "secrets gate self-test"}
   - {command: "unittest-discover:test/scripts/imboy:test_makefile.py", reason: "Makefile contract self-test"}
