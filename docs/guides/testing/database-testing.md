@@ -72,3 +72,9 @@ scripts/ci/eunit_owned_pg.sh down               # 按本项目标签与精确 ID
 - `run` 导出 `PGHOST/PGPORT/...`、`EUNIT_CONFIG`、`EUNIT_USE_RELAY=0` 与 Hird/目录同步/TextGuard 的 PG 前缀，并把 `IMBOY_EUNIT_AUDIO_WINDOW` 缺省设为 `short`（Client Audio 夹具走 20s 有界会话，不再自然等待 3600s）；调用方显式设置 `short`/`original` 则保留，其他取值在起跑前拒绝。
 - 该栈只解除 PG/Garage 前置；附件 manifest（W403）、V5 槽位、TextGuard 服务二进制、`TALK_OWNED_*` 合同等独占前置仍由各自入口供给，不因此入口而满足。
 - 口令与 Garage 密钥只落 `<root>/secret.env`，不进命令行、日志或 `identity.json`；`down` 会删除 `secret.env`。
+
+#### 在自有栈上采集逐根耗时 / Per-root timing on the owned stack
+
+`scripts/ci/eunit_timing_profile.py collect --root <run root> --out <dir>` 用同一根全集（`imboy_quality_full:inventory/1`）在自有栈上测每个根的耗时：普通根按批（`EUNIT_MODS`）进 fresh VM，独占根与 talk_record 预算根一根一个 VM；`imboy_quality_timing` 监听器给出 VM 内毫秒，监听器看不见的（被 `entry/1` 包裹的预算根）用「墙钟 − 启动基线」并在报告 `via` 列标 `wall`。`report --out <dir>` 重出 `REPORT.md`。它只是测量工具：不产生验收结论，不读任何凭据（每个 VM 都经 `eunit_owned_pg.sh run` 启动），缺独占供给的根如实列为未计量。
+
+`scripts/ci/eunit_timing_profile.py collect --root <run root> --out <dir>` times every root of the same universe on the owned stack: ordinary roots in batches per fresh VM, exclusive and talk_record budgeted roots one VM each. The `imboy_quality_timing` listener supplies in-VM milliseconds; roots it cannot see (the wrapped budgeted ones) are measured as wall-clock minus the boot baseline and marked `wall` in the report. `report --out <dir>` re-renders `REPORT.md`. It is a measurement tool only: no acceptance verdict, no credential is ever read (every VM starts through `eunit_owned_pg.sh run`), and roots that lack exclusive provisioning are reported as untimed.

@@ -23,6 +23,8 @@
 #
 # run 缺省导出 IMBOY_EUNIT_AUDIO_WINDOW=short（Client Audio 夹具走 20s 有界会话，
 # 不再自然等待 3600s）；调用方显式设置 short|original 则保留，其他取值拒绝。
+# TALK_OWNED_* 缺省不导出；调用方给出 5 个非机密值（MAINT_DB/PG_MARKER/PG_SYSTEM_ID/
+# RUN_ROOT/SCRATCH_ROOT）即选用该合同，PG 四项由本栈补齐，半套或不匹配即拒绝。
 #
 # 缺省运行目录：$TMPDIR/imboy-eunit-owned-<owner>（0700）。口令只落
 # <root>/secret.env（0600），不进命令行、日志或 identity.json。
@@ -487,6 +489,29 @@ PY
 }
 
 # ---------------------------------------------------------------- run
+# TALK_OWNED 合同（test/common/talk_record_owned_eunit_fixture）：9 个变量要么全有、
+# 要么全无——半套 env 会让 28 个 talk_record 预算根从「让位」变成 fail-closed 失败。
+# 缺省什么都不导出（legacy 轨道照旧让位）。调用方给出 5 个非机密值（维护库名、
+# marker、system id、运行目录、scratch 根）即视为选用：PG 四项由本栈同源补齐，
+# 且 system id 必须与本栈 identity.json 一致。
+talk_owned_env() {
+    local names=(TALK_OWNED_MAINT_DB TALK_OWNED_PG_MARKER TALK_OWNED_PG_SYSTEM_ID TALK_OWNED_RUN_ROOT TALK_OWNED_SCRATCH_ROOT)
+    local pg_names=(TALK_OWNED_PG_HOST TALK_OWNED_PG_PORT TALK_OWNED_PG_USER TALK_OWNED_PG_PASSWORD)
+    local given=0 n sysid
+    for n in "${names[@]}" "${pg_names[@]}"; do
+        [ -n "${!n:-}" ] && given=1
+    done
+    [ "$given" = 1 ] || return 0
+    for n in "${names[@]}"; do
+        [ -n "${!n:-}" ] || die "partial TALK_OWNED contract: $n is required when any TALK_OWNED_* is set"
+    done
+    sysid=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["pg"]["system_identifier"])' "$ROOT/identity.json") ||
+        die "identity.json missing or unreadable in $ROOT"
+    [ "$TALK_OWNED_PG_SYSTEM_ID" = "$sysid" ] || die "TALK_OWNED_PG_SYSTEM_ID does not match this stack (identity.json disagrees)"
+    export TALK_OWNED_PG_HOST=127.0.0.1 TALK_OWNED_PG_PORT="$EUNIT_OWNED_PG_PORT" TALK_OWNED_PG_USER="$PG_USER"
+    export TALK_OWNED_PG_PASSWORD="$EUNIT_OWNED_PG_PASSWORD"
+}
+
 cmd_run() {
     load_root
     [ -f "$ROOT/secret.env" ] || die "secret.env missing in $ROOT"
@@ -505,6 +530,7 @@ cmd_run() {
         short | original) export IMBOY_EUNIT_AUDIO_WINDOW="$audio_window" ;;
         *) die "invalid IMBOY_EUNIT_AUDIO_WINDOW '$audio_window' (expected 'short' or 'original')" ;;
     esac
+    talk_owned_env
     # 各独占套件的 PG 环境前缀（与 scripts/ci/with-owned-pg-env.sh 同集合）。
     for x in INTBE04_INTTEST TG16 DIRECTORY_SYNC_INTTEST HIRDPOC; do
         export "${x}_PG_HOST=127.0.0.1" "${x}_PG_PORT=$EUNIT_OWNED_PG_PORT" "${x}_PG_USER=$PG_USER" "${x}_PG_PASSWORD=$EUNIT_OWNED_PG_PASSWORD"
@@ -517,6 +543,8 @@ cmd_run() {
     export IMBOY_ATTACHMENT_REGISTRY_FROM_GARAGE=true
     local gar_port=$EUNIT_OWNED_GARAGE_PORT
     export IMBOY_GARAGE_PUBLIC_BASE_URL="http://127.0.0.1:$gar_port"
+    # 真 Garage gate 链夹具的 A0_* 约定（与 tools/imboy_quality 的 worker env 同名同源）。
+    export A0_ENDPOINT="$W202_GARAGE_ENDPOINT" A0_AK="$EUNIT_OWNED_GARAGE_ACCESS_KEY"
 
     if [ ${#ARGS[@]} -eq 0 ]; then
         cd "$REPO"

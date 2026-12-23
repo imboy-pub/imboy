@@ -149,7 +149,19 @@ class EunitOwnedPgTests(unittest.TestCase):
                'EUNIT_RELAY_TARGET', 'IMBOY_AUTO_MIGRATE', 'IMBOY_EUNIT_AUDIO_WINDOW',
                'HIRDPOC_PG_PORT', 'HIRDPOC_PG_DB', 'DIRECTORY_SYNC_INTTEST_PG_DB',
                'IMBOY_GARAGE_ENDPOINT', 'IMBOY_GARAGE_BUCKET', 'IMBOY_GARAGE_PUBLIC_BUCKET',
-               'IMBOY_ATTACHMENT_REGISTRY_FROM_GARAGE', 'IMBOY_TEST_ENDPOINT']
+               'IMBOY_ATTACHMENT_REGISTRY_FROM_GARAGE', 'IMBOY_TEST_ENDPOINT',
+               'TALK_OWNED_PG_HOST', 'TALK_OWNED_PG_PORT', 'TALK_OWNED_PG_USER',
+               'TALK_OWNED_PG_PASSWORD', 'TALK_OWNED_MAINT_DB', 'A0_ENDPOINT', 'A0_AK']
+
+    def talk_owned_contract(self, root, **changes):
+        contract = {
+            'TALK_OWNED_MAINT_DB': 'imboy_quality_talk_owned_maint_x',
+            'TALK_OWNED_PG_MARKER': 'IMBOY_ERLANG_QUALITY:talk_owned:maint',
+            'TALK_OWNED_PG_SYSTEM_ID': IDENTITY['pg']['system_identifier'],
+            'TALK_OWNED_RUN_ROOT': str(root) + '/talk_owned/run',
+            'TALK_OWNED_SCRATCH_ROOT': str(root) + '/talk_owned'}
+        contract.update(changes)
+        return {name: value for name, value in contract.items() if value is not None}
 
     def run_env_probe(self, env=None):
         root = self.make_root()
@@ -171,7 +183,35 @@ class EunitOwnedPgTests(unittest.TestCase):
             'IMBOY_GARAGE_ENDPOINT': 'http://127.0.0.1:15498', 'IMBOY_GARAGE_BUCKET': 'imboy',
             'IMBOY_GARAGE_PUBLIC_BUCKET': 'imboy-public',
             'IMBOY_ATTACHMENT_REGISTRY_FROM_GARAGE': 'true',
-            'IMBOY_TEST_ENDPOINT': 'http://127.0.0.1:15498'}, json.loads(result.stdout))
+            'IMBOY_TEST_ENDPOINT': 'http://127.0.0.1:15498',
+            'TALK_OWNED_PG_HOST': None, 'TALK_OWNED_PG_PORT': None, 'TALK_OWNED_PG_USER': None,
+            'TALK_OWNED_PG_PASSWORD': None, 'TALK_OWNED_MAINT_DB': None,
+            'A0_ENDPOINT': 'http://127.0.0.1:15498', 'A0_AK': 'GKID123'}, json.loads(result.stdout))
+
+    def test_run_fills_the_talk_owned_pg_values_from_the_stack_when_opted_in(self):
+        root = self.make_root()
+        contract = self.talk_owned_contract(root)
+        result = self.run_env_probe(contract)[1]
+        self.assertEqual(0, result.returncode, result.stderr)
+        probes = json.loads(result.stdout)
+        self.assertEqual({'TALK_OWNED_PG_HOST': '127.0.0.1', 'TALK_OWNED_PG_PORT': '15499',
+                          'TALK_OWNED_PG_USER': 'imboy_user',
+                          'TALK_OWNED_PG_PASSWORD': canary('PG'),
+                          'TALK_OWNED_MAINT_DB': 'imboy_quality_talk_owned_maint_x'},
+                         {name: probes[name] for name in probes if name.startswith('TALK_OWNED')})
+        self.assertNotIn(canary('PG'), result.stderr)
+
+    def test_run_refuses_a_partial_or_foreign_talk_owned_contract(self):
+        root = self.make_root()
+        partial = self.talk_owned_contract(root, TALK_OWNED_PG_MARKER=None)
+        for name, contract in [('TALK_OWNED_PG_MARKER', partial),
+                               ('TALK_OWNED_PG_SYSTEM_ID', self.talk_owned_contract(
+                                   root, TALK_OWNED_PG_SYSTEM_ID='1'))]:
+            with self.subTest(name=name):
+                result = self.run_env_probe(contract)[1]
+                self.assertEqual(2, result.returncode)
+                self.assertIn(name, result.stderr)
+                self.assertEqual('', result.stdout)
 
     def test_run_keeps_an_explicit_audio_window_and_rejects_unknown_values(self):
         result = self.run_env_probe({'IMBOY_EUNIT_AUDIO_WINDOW': 'original'})[1]
