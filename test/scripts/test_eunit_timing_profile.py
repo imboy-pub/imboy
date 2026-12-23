@@ -116,6 +116,12 @@ class PureLogicTests(unittest.TestCase):
         self.assertEqual({'b': 'ok'}, profile_tool.outcome(['boot', 'b'], 0, False, {'boot': 9, 'b': 4}, '', 'boot'))
         self.assertEqual({'a': 'batch_failed', 'b': 'batch_failed'},
                          profile_tool.outcome(['a', 'b'], 2, False, {}, 'x', 'zzz'))
+        records = [{'id': 'b000', 'roots': ['boot', 'b'], 'kind': 'batch', 'lane': 0, 'pass': 1, 'at': 1,
+                    'primer': 'boot', 'wall_ms': 9000, 'status': {'b': 'ok'}, 'timed': {'boot': 8000, 'b': 700}}]
+        merged = profile_tool.merge(records, {'ordinary': ['boot', 'b'], 'excluded': []}, {})
+        self.assertEqual({'b': {'status': 'ok', 'kind': 'ordinary', 'ms': 700, 'via': 'listener',
+                                'wall_ms': 9000, 'lane': 0, 'pass': 1, 'item': 'b000'}}, merged['roots'])
+        self.assertEqual(['boot'], merged['buckets']['not_run'])
 
     def test_budgeted_roots_come_from_the_fixture_budget_table(self):
         budgeted = profile_tool.budgeted_roots()

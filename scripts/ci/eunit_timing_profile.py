@@ -182,6 +182,8 @@ def merge(records, universe, meta):
     for record in records:
         single = len(record['roots']) == 1 or bool(record.get('primer'))
         for root, status in record['status'].items():
+            if record.get('primer') == root and len(record['roots']) > 1:
+                continue  # the primer only boots the application; its own run times it
             entry = {'status': status, 'kind': 'ordinary' if root in ordinary else 'exclusive',
                      'lane': record['lane'], 'pass': record['pass'], 'item': record['id']}
             if single:
@@ -467,6 +469,8 @@ def collect(cfg):
         (cfg.out / name).mkdir(parents=True, exist_ok=True)
     build(cfg)
     universe = inventory()
+    if cfg.primer and cfg.primer not in universe['ordinary']:
+        raise SystemExit('--primer must name an ordinary root of the universe')
     if cfg.batches:
         universe['ordinary'] = universe['ordinary'][:cfg.batches * cfg.batch]
     if cfg.only:
@@ -499,8 +503,6 @@ def collect(cfg):
     # Budgeted talk_record roots run alone: the entry wrapper hides them from the
     # listener, so only a lone VM's wall-clock can speak for them.
     wrapped = set(budgeted_roots())
-    if cfg.primer and cfg.primer not in universe['ordinary']:
-        raise SystemExit('--primer must name an ordinary root of the universe')
     jobs = []
     if not cfg.skip_ordinary:
         batchable = [root for root in universe['ordinary'] if root not in wrapped]
