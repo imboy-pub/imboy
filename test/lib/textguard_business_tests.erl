@@ -213,7 +213,7 @@ run(stale_channel_review, _, _) ->
     {ok, _} = publish(<<"demo">>),
     [Review] = ?F:queue(),
     ok = edit(<<"new ordinary">>),
-    reject(Review),
+    ?F:removal_observed(fun() -> reject(Review) end),
     ?assertEqual(<<"new ordinary">>, content()),
     ?assertEqual(1, maps:get(<<"status">>, message())),
     ?assertEqual(0, maps:get(deleted, ?F:counts()));
@@ -234,7 +234,7 @@ run(channel_aba, _, _) ->
     ?assert(is_binary(Old) andalso byte_size(Old) > 0),
     ?assertNotEqual(Old, New),
     ?assertEqual(Old, maps:get(<<"content_version">>, metadata(OldReview))),
-    reject(OldReview),
+    ?F:removal_observed(fun() -> reject(OldReview) end),
     ?assertEqual(<<"demo">>, content()),
     ?assertEqual(1, maps:get(<<"status">>, message())),
     ?assertEqual(0, maps:get(deleted, ?F:counts()));
@@ -253,7 +253,7 @@ run(profile_aba, _, _) ->
 run(matching_channel_review, _, _) ->
     {ok, _} = publish(<<"demo">>),
     [Review] = ?F:queue(),
-    reject(Review),
+    ?F:removal_observed(fun() -> reject(Review) end),
     ?assertEqual(-1, maps:get(<<"status">>, message())),
     ?assertEqual(1, maps:get(deleted, ?F:counts()));
 run(matching_profile_review, _, _) ->
