@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import shutil
+import stat
 import subprocess
 import tempfile
 import unittest
@@ -120,6 +121,62 @@ class LiveConfig(unittest.TestCase):
                             'halt().'],
                            env=dict(os.environ, TEST_PG30_CONFIG=str(result)), check=True,
                            capture_output=True, timeout=15)
+            self.check_stock_plugin_trust(repo, root, result)
+
+    def check_stock_plugin_trust(self, repo, root, result):
+        # Exercise the unchanged real phase1 startup guard, not just syntax:
+        # no/invalid trust must fail, one generated public-only key must pass.
+        paths = ("src/lib/imboy_env.erl", "src/lib/imboy_env_overrides.erl",
+                 "src/lib/imboy_policy_normalize.erl", "src/lib/imboy_login_test_config.erl",
+                 "src/lib/imboy_boot_config.erl", "src/lib/imboy_secret_policy.erl",
+                 "src/lib/imboy_plugin_signature.erl", "src/ds/config_ds.erl", "src/logic/payment_gateway.erl")
+        sources = [repo / path for path in paths]
+        beams = root / "boot-ebin"
+        beams.mkdir(mode=0o700)
+        subprocess.run(["erlc", "-I", str(repo / "include"), "-o", str(beams), *map(str, sources)],
+                       env=dict(os.environ, ERL_FLAGS="+S 2:2 +SDcpu 1 +SDio 1"),
+                       check=True, capture_output=True, timeout=30)
+        conf = root / "conf"
+        conf_keys = conf / "keys"
+        conf_keys.mkdir(mode=0o700)
+        pem, pub = conf_keys / "login_rsa_priv.pem", conf_keys / "login_rsa_pub.pem"
+        subprocess.run(["openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048", "-out", str(pem)],
+                       check=True, capture_output=True, timeout=10)
+        subprocess.run(["openssl", "pkey", "-in", str(pem), "-pubout", "-out", str(pub)],
+                       check=True, capture_output=True, timeout=10)
+        pem.chmod(0o600)
+        pub.chmod(0o600)
+        original = dict(line.split("=", 1) for line in (conf / "backend.env").read_text().splitlines()
+                        if line and not line.startswith("#"))
+        env = {k: v for k, v in original.items() if not k.startswith("IMBOY_PG_")}
+        env.update(PATH=os.environ["PATH"], ERL_CRASH_DUMP=str(root / "guard-private-crash.dump"))
+        check = ("ok = application:load({application,imboy,[{vsn,\"1.0\"},{modules,[]},{env,[]}]}), "
+                 "ok = imboy_env:override_from_env(), "
+                 "phase1_delivery = application:get_env(imboy, product_profile, unexpected), "
+                 "false = application:get_env(imboy, plugin_lifecycle_enabled, unexpected), "
+                 "true = imboy_plugin_signature:signature_required(), "
+                 "case os:getenv(\"PG30_TRUST_EXPECTED\") of "
+                 "\"ready\" -> ok = imboy_boot_config:validate_runtime_config(); "
+                 "\"refused\" -> try imboy_boot_config:validate_runtime_config() of "
+                 "_ -> erlang:error(expected_missing_trust_to_refuse) "
+                 "catch error:{invalid_plugin_signature_config,no_trusted_keys} -> ok end end, halt(0).")
+        args = ["erl", "+S", "2:2", "-noshell", "-pa", str(beams), "-config", str(result.with_suffix("")), "-eval", check]
+        subprocess.run(args, env=dict(env, PG30_TRUST_EXPECTED="refused"), check=True, capture_output=True, timeout=15)
+        generated = conf_keys / "fixture-plugin-trust.ed25519.pub"
+        erl = Path(shutil.which("erl"))
+        self.assertEqual(live.plugin_trust_file(erl, generated), str(generated))
+        self.assertEqual(stat.S_IMODE(generated.stat().st_mode), 0o600)
+        self.assertEqual(generated.stat().st_size, 32)
+        self.assertEqual(set(conf_keys.iterdir()), {pem, pub, generated})
+        with self.assertRaises(ValueError):
+            live.plugin_trust_file(erl, generated)
+        subprocess.run(args, env=dict(env, PG30_TRUST_EXPECTED="ready",
+                                     IMBOY_PLUGIN_TRUSTED_PUBLIC_KEY_FILES=str(generated)),
+                       check=True, capture_output=True, timeout=15)
+        generated.write_bytes(b"x" * 31)
+        subprocess.run(args, env=dict(env, PG30_TRUST_EXPECTED="refused",
+                                     IMBOY_PLUGIN_TRUSTED_PUBLIC_KEY_FILES=str(generated)),
+                       check=True, capture_output=True, timeout=15)
 
 
 if __name__ == "__main__":

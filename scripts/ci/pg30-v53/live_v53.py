@@ -328,7 +328,23 @@ def token_file(repo, cfg, root, env, controller):
     prep.write_json(root / TOKENS, output)
 
 
-def start_backend(stack, root, node, dist, epmd, http, pg, keys, garage, release, repo):
+def plugin_trust_file(erl, target):
+    prep.require(not target.exists() and not target.is_symlink(), "fresh plugin public key path required")
+    # The audited phase1 profile requires a trusted Ed25519 public key at boot,
+    # even with the plugin lifecycle disabled. Discard the generated private key
+    # in the short-lived OTP process; do not write a signer or install a plugin.
+    opts = ("{Pub, _Discard} = crypto:generate_key(eddsa, ed25519), "
+            "32 = byte_size(Pub), ok = file:write_file(os:getenv(\"PG30_PUBLIC_KEY_FILE\"), Pub, [exclusive]), halt(0).")
+    prep.command([str(erl), "+S", "2:2", "-noshell", "-eval", opts], "fresh synthetic plugin public trust",
+                 env={"PATH": NATIVE_OS_PATH, "PG30_PUBLIC_KEY_FILE": str(target)}, timeout=15)
+    key = prep.regular(target)
+    key.chmod(0o600)
+    prep.require(key.stat().st_size == 32 and key.stat().st_uid == os.getuid(),
+                 "synthetic plugin public key is not a raw Ed25519 key")
+    return str(key)
+
+
+def start_backend(stack, root, node, dist, epmd, http, pg, keys, garage, release, repo, native_erl):
     cookie, signing = (secrets.token_hex(24) for _ in range(2))
     conf = root / "conf"
     for directory in ("conf/keys", "data/backend/log/sasl", "data/backend/mnesia", "data/journal"):
@@ -383,7 +399,9 @@ def start_backend(stack, root, node, dist, epmd, http, pg, keys, garage, release
                if line and not line.startswith("#"))
     retained = {k: v for k, v in env.items() if not k.startswith("IMBOY_PG_")}
     base = f"http://127.0.0.1:{http}"
-    retained.update({"ERL_EPMD_PORT": str(epmd), "ERL_AFLAGS": "-start_epmd false",
+    retained.update({"IMBOY_PLUGIN_TRUSTED_PUBLIC_KEY_FILES": plugin_trust_file(
+                         native_erl, conf / "keys/phase1-plugin-trust.ed25519.pub"),
+                     "ERL_EPMD_PORT": str(epmd), "ERL_AFLAGS": "-start_epmd false",
                      "IMBOY_BASE_URL": base, "IMBOY_WS_URL": f"ws://127.0.0.1:{http}/api/v1/ws",
                      "IMBOY_GARAGE_ENDPOINT": f"http://127.0.0.1:{s3_port}",
                      "IMBOY_GARAGE_PUBLIC_ENDPOINT": f"http://127.0.0.1:{s3_port}",
@@ -543,7 +561,7 @@ def main():
                               env, root / "epmd.private.log", root)
             wait_port(epmd, proc)
             unit = start_backend(stack, root, node, dist, epmd, http, pg, (app, control, projector),
-                                 (access, key, s3), release, repo)
+                                 (access, key, s3), release, repo, native / "bin/erl")
             stage = "readyz"
             if not controller.wait_http_readyz(cfg.http_base, cfg.node, 120):
                 # Probing after the original timeout is diagnostic only. It can
