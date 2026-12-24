@@ -49,9 +49,22 @@ bash "$repo/deploy/native-shell/tools/prepare-payload.sh" --repo "$repo" \
     --sha "$sha" --release-dir "$backend" --pg-prefix "$pg" --garage-bin "$root/native-deps/garage" \
     --release-id v53-d875dcc32-x64 --out "$root/publisher-payload"
 lock="$root/publisher-payload/metadata/host-runtime-packages.tsv"
+# Ubuntu Apt may also move the Essential glibc companion. Use only
+# the actual installed record from this immutable publisher package root.
+IFS=$'\t' read -r pkg version arch state origin < <(
+    dpkg-query -W -f='${Package}\t${Version}\t${Architecture}\t${db:Status-Status}\t${source:Package}\n' -- libc-bin
+)
+[[ "$pkg:$arch:$state:$origin" == libc-bin:amd64:installed:glibc ]]
+printf '%s\t%s\t%s\n' "$pkg" "$version" "$arch" > "$root/publisher-proof/libc-bin.tsv"
+bash "$(dirname -- "${BASH_SOURCE[0]}")/apt_glibc_pair.sh" "$lock" \
+    "$root/publisher-proof/libc-bin.tsv" "$root/publisher-proof/fixture-checked-runtime.tsv"
 {
     printf 'apt_snapshot=%s\npublisher_os=ubuntu:24.04/amd64\n' "$snapshot"
     printf 'publisher_runtime_lock_sha256='
     sha256sum "$lock" | cut -d ' ' -f1
     printf 'publisher_runtime_lock_rows=%s\n' "$(awk 'NR>1 {n++} END {print n+0}' "$lock")"
+    printf 'fixture_runtime_lock_sha256='
+    sha256sum "$root/publisher-proof/fixture-checked-runtime.tsv" | cut -d ' ' -f 1
+    printf 'libc_bin_pin_sha256='
+    sha256sum "$root/publisher-proof/libc-bin.tsv" | cut -d ' ' -f 1
 } > "$root/publisher-proof/publisher-lock.txt"

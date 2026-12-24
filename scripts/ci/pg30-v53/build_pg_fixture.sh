@@ -36,19 +36,34 @@ payload_verify_hashes "$PG" FILES.sha256
 pg_hash=$(sha256sum "$PG/FILES.sha256" | cut -d ' ' -f 1)
 [[ $(payload_value "$PAYLOAD/metadata/release.env" PG_PAYLOAD_SHA256) == "$pg_hash" ]]
 cmp "$PAYLOAD/metadata/upstream-native-pins.json" "$REPO/scripts/ci/native-eunit-pins.json"
-lock="$PAYLOAD/metadata/host-runtime-packages.tsv"
+publisher_lock="$PAYLOAD/metadata/host-runtime-packages.tsv"
 binding="${PG30_ROOT:?}/publisher-proof/publisher-lock.txt"
-[[ ! -L $binding && $(payload_value "$binding" apt_snapshot) == "$snap" &&
-   $(payload_value "$binding" publisher_runtime_lock_sha256) == "$(sha256sum "$lock" | cut -d ' ' -f 1)" ]]
+libc_companion="$PG30_ROOT/publisher-proof/libc-bin.tsv"
+[[ ! -L $binding && -f $libc_companion && ! -L $libc_companion &&
+   $(payload_value "$binding" apt_snapshot) == "$snap" &&
+   $(payload_value "$binding" publisher_runtime_lock_sha256) == "$(sha256sum "$publisher_lock" | cut -d ' ' -f 1)" &&
+   $(payload_value "$binding" libc_bin_pin_sha256) == "$(sha256sum "$libc_companion" | cut -d ' ' -f 1)" ]]
 [[ -d "${RUNNER_TEMP:?}" && -O $RUNNER_TEMP ]]
 context=$(mktemp -d "$RUNNER_TEMP/pg30-v53-image.XXXXXXXX")
+lock="$context/packages.tsv"
+bash "$SELF/apt_glibc_pair.sh" "$publisher_lock" "$libc_companion" "$lock"
+[[ $(payload_value "$binding" fixture_runtime_lock_sha256) == "$(sha256sum "$lock" | cut -d ' ' -f 1)" ]]
+# These shareable files contain only public Ubuntu package name/version/architecture.
+# Preserve the original immutable publisher lock and the one-name fixture extension.
+(
+    . "$REPO/deploy/native-shell/tools/lib-host-packages.sh"
+    HOST_NATIVE_ARCH=amd64
+    host_load_lock "$publisher_lock"
+    host_load_lock "$lock"
+    cp -- "$publisher_lock" "${PG30_DIAGNOSTICS_FILE%/*}/exact-ubuntu-runtime-lock.tsv"
+    cp -- "$lock" "${PG30_DIAGNOSTICS_FILE%/*}/fixture-effective-runtime-lock.tsv"
+)
 mkdir -m 700 "$context/pg"
 # Explicit runnable subset, never whole host prefix or any data/secrets/logs.
 for sub in bin lib share; do cp -a -- "$PG/$sub" "$context/pg/"; done
 payload_check_tree "$context/pg"
-cp -- "$PAYLOAD/metadata/host-runtime-packages.tsv" "$context/packages.tsv"
 cp -- "$REPO/deploy/native-shell/tools/lib-host-packages.sh" "$context/"
-cp -- "$SELF/configure_ubuntu_snapshot.sh" "$context/"
+cp -- "$SELF/configure_ubuntu_snapshot.sh" "$SELF/apt_plan_audit.sh" "$context/"
 cp -L -- /etc/ssl/certs/ca-certificates.crt "$context/bootstrap-ca.crt"
 install -m 755 "$SELF/pg30-fixture-entrypoint.sh" "$context/entrypoint"
 (
@@ -63,7 +78,7 @@ ARG PG_PAYLOAD_SHA256
 ARG APT_SNAPSHOT
 LABEL org.imboy.pg30.source="${FROZEN_SOURCE}" org.imboy.pg30.pg-payload-sha256="${PG_PAYLOAD_SHA256}" org.imboy.pg30.apt-snapshot="${APT_SNAPSHOT}"
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
-COPY packages.tsv lib-host-packages.sh configure_ubuntu_snapshot.sh /tmp/pg30-build/
+COPY packages.tsv lib-host-packages.sh configure_ubuntu_snapshot.sh apt_plan_audit.sh /tmp/pg30-build/
 COPY --chown=0:0 --chmod=0644 bootstrap-ca.crt /etc/apt/pg30-bootstrap-ca.crt
 RUN bash /tmp/pg30-build/configure_ubuntu_snapshot.sh "$APT_SNAPSHOT" /etc/apt/pg30-bootstrap-ca.crt; \
     payload_die() { echo "$*" >&2; exit 2; }; \
@@ -71,7 +86,7 @@ RUN bash /tmp/pg30-build/configure_ubuntu_snapshot.sh "$APT_SNAPSHOT" /etc/apt/p
     source /tmp/pg30-build/lib-host-packages.sh; \
     HOST_NATIVE_ARCH=$(dpkg --print-architecture); [[ $HOST_NATIVE_ARCH == amd64 ]]; \
     host_load_lock /tmp/pg30-build/packages.tsv; \
-    export DEBIAN_FRONTEND=noninteractive; \
+    export DEBIAN_FRONTEND=noninteractive LC_ALL=C; \
     if ! apt-get -s install --no-install-recommends "${HOST_LOCK_SPECS[@]}" > /tmp/pg30-build/apt-plan; then \
         for key in "${HOST_LOCK_KEYS[@]}"; do \
             pkg=${key%:*}; arch=${key##*:}; version=${HOST_LOCK_VERSION[$key]}; \
@@ -82,9 +97,14 @@ RUN bash /tmp/pg30-build/configure_ubuntu_snapshot.sh "$APT_SNAPSHOT" /etc/apt/p
                 printf 'PG30_APT_MISSING\t%s\t%s\t%s\n' "$pkg" "$version" "$arch" >&2; \
             fi; \
         done; \
+        printf 'PG30_APT_REFUSED:resolver\n' >&2; \
         exit 2; \
     fi; \
-    host_validate_apt_plan /tmp/pg30-build/apt-plan; \
+    if ! (host_validate_apt_plan /tmp/pg30-build/apt-plan); then \
+        bash /tmp/pg30-build/apt_plan_audit.sh /tmp/pg30-build/packages.tsv /tmp/pg30-build/apt-plan >&2; \
+        printf 'PG30_APT_REFUSED:lock_policy\n' >&2; \
+        exit 2; \
+    fi; \
     apt-get -y install --no-install-recommends "${HOST_LOCK_SPECS[@]}"; \
     for key in "${HOST_LOCK_KEYS[@]}"; do \
         row=$(host_dpkg_record "${key%:*}"); \
@@ -127,6 +147,19 @@ else
       }' "$lock" "$context/build.log" > "$context/missing.tsv"
     if [[ -s $context/missing.tsv ]]; then
         mv -- "$context/missing.tsv" "${PG30_DIAGNOSTICS_FILE%/*}/apt-missing-pins.tsv"
+    fi
+    # Emit a bounded, strongly typed report of exact Apt plan disagreements;
+    # never publish the raw Apt/BuildKit message content.
+    awk -F '\t' '
+      BEGIN { OFS="\t" }
+      NF==6 && $1~ /^#[0-9]+ [0-9.]+ PG30_APT_PLAN$/ &&
+        $2 ~ /^(remove|outside_lock|binding_mismatch)$/ && $3 ~ /^[a-z0-9][a-z0-9+.-]{0,127}$/ &&
+        $4 ~ /^(amd64|all|-)$/ && $5 ~ /^(-|[0-9][0-9A-Za-z.+:~_-]{0,127})$/ &&
+        $6 ~ /^(-|[0-9][0-9A-Za-z.+:~_-]{0,127})$/ {
+          key=$2 FS $3 FS $4 FS $5 FS $6; if(!(key in rows) && ++n<=96) print key; rows[key]=1
+        }' "$context/build.log" > "$context/plan-conflicts.tsv"
+    if [[ -s $context/plan-conflicts.tsv ]]; then
+        mv -- "$context/plan-conflicts.tsv" "${PG30_DIAGNOSTICS_FILE%/*}/apt-plan-conflicts.tsv"
     fi
     exit "$rc"
 fi

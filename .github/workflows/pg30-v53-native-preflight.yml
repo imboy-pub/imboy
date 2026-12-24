@@ -293,5 +293,8 @@ jobs:
             ${{ env.PG30_EVIDENCE }}/fixture-stages.tsv
             ${{ env.PG30_EVIDENCE }}/publisher-lock.txt
             ${{ env.PG30_EVIDENCE }}/apt-missing-pins.tsv
+            ${{ env.PG30_EVIDENCE }}/apt-plan-conflicts.tsv
+            ${{ env.PG30_EVIDENCE }}/exact-ubuntu-runtime-lock.tsv
+            ${{ env.PG30_EVIDENCE }}/fixture-effective-runtime-lock.tsv
           if-no-files-found: warn
           retention-days: 7

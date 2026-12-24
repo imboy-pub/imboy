@@ -57,6 +57,67 @@ class FixtureDiagnostics(unittest.TestCase):
                 self.assertIn(f"COPY --chown=0:0 --chmod=0644 bootstrap-ca.crt {ca}", data)
                 self.assertRegex(data, r'(?m)^RUN bash /tmp/[^ ]+\.sh "\$APT_SNAPSHOT" ' + ca + r'(?=[ ;])')
 
+    def test_apts_resolver_and_exact_lock_failures_are_distinct(self):
+        for text, code in (("resolver", "ubuntu_solver_refused"),
+                           ("lock_policy", "ubuntu_exact_lock_policy_refused")):
+            with self.subTest(code=code):
+                rows = self.exe("fixture_image", f"PG30_APT_REFUSED:{text} " + MARKER, 1)
+                self.assertEqual(rows[-1], f"fixture_image\tFAIL\t1\t{code}")
+
+    def test_bounded_apt_audit_reads_only_normalized_package_fields(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            lock = base / "lock.tsv"
+            lock.write_text("package\tversion\tarchitecture\n"
+                            "bash\t5.2.21-2ubuntu4\tamd64\n"
+                            "nginx-common\t1.24.0-2ubuntu7.23\tall\n")
+            plan = base / "plan"
+            plan.write_text("Inst bash [5.2.21-2ubuntu4] (5.2.21-2ubuntu4 Ubuntu:24.04 [amd64])\n"
+                            "Inst nginx-common (1.24.0-2ubuntu7.22 Ubuntu:24.04 [all])\n"
+                            "Inst libc-bin (2.39-0ubuntu8.14 Ubuntu:24.04 [amd64]) []\n"
+                            "Inst libc-bin (2.39-0ubuntu8.14 Ubuntu:24.04 [amd64]) []\n"
+                            "Remv bash [5.2.21-2ubuntu4]\n"
+                            "Remv unlisted [1.4]\n"
+                            + MARKER + "\n")
+            cp = subprocess.run(["bash", str(DIAG.with_name("apt_plan_audit.sh")), str(lock), str(plan)],
+                                text=True, capture_output=True, check=True)
+            self.assertEqual(cp.stdout.splitlines(),
+                             ["PG30_APT_PLAN\tbinding_mismatch\tnginx-common\tall\t1.24.0-2ubuntu7.23\t1.24.0-2ubuntu7.22",
+                              "PG30_APT_PLAN\toutside_lock\tlibc-bin\tamd64\t-\t2.39-0ubuntu8.14",
+                              "PG30_APT_PLAN\tremove\tbash\tamd64\t5.2.21-2ubuntu4\t-",
+                              "PG30_APT_PLAN\tremove\tunlisted\t-\t-\t-"])
+            self.assertNotIn(MARKER, cp.stdout + cp.stderr)
+
+    def test_glibc_companion_is_exact_and_does_not_rewrite_publisher_lock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            lock, pin, fixture = [base / f for f in ("publisher.tsv", "companion.tsv", "fixture.tsv")]
+            original = "package\tversion\tarchitecture\nlibc6\t2.39-0ubuntu8.14\tamd64\n"
+            lock.write_text(original)
+            pin.write_text("libc-bin\t2.39-0ubuntu8.14\tamd64\n")
+            command = ["bash", str(DIAG.with_name("apt_glibc_pair.sh")), str(lock), str(pin), str(fixture)]
+            subprocess.run(command, capture_output=True, check=True)
+            self.assertEqual(lock.read_text(), original)
+            self.assertEqual(fixture.read_text(), original + pin.read_text())
+            fixture.unlink()
+            lock.write_text(original + pin.read_text())
+            subprocess.run(command, capture_output=True, check=True)
+            self.assertEqual(fixture.read_text(), lock.read_text())
+
+    def test_glibc_companion_rejects_other_package_arch_and_version(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            lock, pin, fixture = [base / f for f in ("publisher.tsv", "companion.tsv", "fixture.tsv")]
+            lock.write_text("package\tversion\tarchitecture\nlibc6\t2.39-0ubuntu8.14\tamd64\n")
+            command = ["bash", str(DIAG.with_name("apt_glibc_pair.sh")), str(lock), str(pin), str(fixture)]
+            for value in ("libc-bin\t2.39-0ubuntu8.13\tamd64\n",
+                          "libc-bin\t2.39-0ubuntu8.14\tarm64\n",
+                          "libc-extra\t2.39-0ubuntu8.14\tamd64\n"):
+                with self.subTest(value=value):
+                    pin.write_text(value)
+                    self.assertEqual(subprocess.run(command, capture_output=True, check=False).returncode, 2)
+                    self.assertFalse(fixture.exists())
+
     def test_success_never_transfers_private_stdout(self):
         rows = self.exe("base_pull", MARKER, 0)
         self.assertEqual(rows[-1], "base_pull\tPASS\t0\tok")

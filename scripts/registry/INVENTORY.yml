@@ -3645,3 +3645,17 @@
   purpose: "Build and package the frozen source inside the runtime fixture's identical reviewed Ubuntu package root"
   evidence: ".github/workflows/pg30-v53-native-preflight.yml"
   notes: "Requires a read-only candidate mount; host installed package versions are not publisher provenance"
+
+- path: scripts/ci/pg30-v53/apt_plan_audit.sh
+  category: acceptance
+  disposition: keep
+  purpose: "Emit only typed Ubuntu name/version/architecture plan discrepancies"
+  evidence: "scripts/ci/pg30-v53/build_pg_fixture.sh"
+  notes: "Diagnostics only, the immutable publisher lock and strict simulation remain authoritative"
+
+- path: scripts/ci/pg30-v53/apt_glibc_pair.sh
+  category: acceptance
+  disposition: keep
+  purpose: "Pin Ubuntu's installed libc-bin companion beside the exact libc6 fixture package"
+  evidence: "scripts/ci/pg30-v53/build_pg_fixture.sh"
+  notes: "No publisher payload mutation, wildcard, downgrades or generic Apt solver exceptions"
