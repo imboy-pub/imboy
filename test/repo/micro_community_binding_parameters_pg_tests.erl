@@ -42,7 +42,9 @@ binding_parameters_test_() ->
         end}}.
 
 setup() ->
-    S = inttest_marker_db:provision(#{env_prefix => <<"MICRO_BIND_ARITY_INTTEST">>}),
+    S = inttest_marker_db:provision(#{
+        env_prefix => <<"MICRO_BIND_ARITY_INTTEST">>, candidate_template => true
+    }),
     try
         setup_rows(S)
     catch

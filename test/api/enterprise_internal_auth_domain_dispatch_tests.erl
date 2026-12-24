@@ -92,7 +92,8 @@ setup_conn() ->
     State = inttest_marker_db:provision(
         #{
             env_prefix => <<"BE03_INTTEST">>,
-            connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]}
+            connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]},
+            candidate_template => true
         }
     ),
     PreviousSigningKey = application:get_env(imboy, postgre_aes_key),

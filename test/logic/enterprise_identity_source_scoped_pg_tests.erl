@@ -57,7 +57,8 @@ setup() ->
     State =
         inttest_marker_db:provision(#{
             env_prefix => ?PREFIX,
-            connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]}
+            connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]},
+            candidate_template => true
         }),
     C = maps:get(conn, State),
     %% T05：enterprise_group_logic 建群/加人经 group_member_admission_ds:admit_batch_tx/5 →

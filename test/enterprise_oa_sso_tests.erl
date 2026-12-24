@@ -62,7 +62,8 @@ setup_conn() ->
     application:set_env(imboy, enterprise_internal_rate_limits, ?RATE_CFG),
     State = inttest_marker_db:provision(#{
         env_prefix => <<"EPGZ05_INTTEST">>,
-        connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]}
+        connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]},
+        candidate_template => true
     }),
     PreviousSigningKey = application:get_env(imboy, postgre_aes_key),
     application:set_env(imboy, postgre_aes_key, crypto:strong_rand_bytes(32)),

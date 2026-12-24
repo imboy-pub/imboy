@@ -29,7 +29,8 @@ vote_fixture() ->
 setup() ->
     S = inttest_marker_db:provision(#{
         env_prefix => <<"GROUP_VOTE_INTTEST">>,
-        connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]}
+        connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]},
+        candidate_template => true
     }),
     Server = maps:get(server, S),
     Opts = maps:merge(

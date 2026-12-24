@@ -9,7 +9,8 @@ run() ->
     elib_tsid:init(#{dc_id => 1, node_id => 1, dc_bits => 3}),
     State = inttest_marker_db:provision(#{
         env_prefix => <<"R20_INTTEST">>,
-        connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]}
+        connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]},
+        candidate_template => true
     }),
     Providers = application:get_env(imboy, deletion_preflight_providers),
     try

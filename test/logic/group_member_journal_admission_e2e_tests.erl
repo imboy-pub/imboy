@@ -196,7 +196,9 @@ e2e_main({Target, SystemId}, JournalDir) ->
         %% inside the dedicated peer and use the already checked target.
         ok = application:load(imboy),
         ok = application:set_env(imboy, pg_conf, fixture_pool(Target)),
-        Marker = inttest_marker_db:provision(#{env_prefix => <<"INTTEST">>}),
+        Marker = inttest_marker_db:provision(#{
+            env_prefix => <<"INTTEST">>, candidate_template => true
+        }),
         try
             #{db := Db, server := Server} = Marker,
             Runtime = (inttest_marker_db:connect_opts(Server, Db))#{
