@@ -111,6 +111,18 @@ t_grant(#{conn := C, s1 := #{sys := Sys, cred := Cred, org := Org}} = S) ->
     ?assertEqual(200, maps:get(status, P), {prov, P}),
     Uid = person_uid(C, Sys, <<"role-p1">>),
     ?assert(is_integer(Uid)),
+    %% A previous marker's cached batch can otherwise provision successfully
+    %% here but make a later refill collide with this marker's own sequence.
+    {ok, [#{<<"reserved_here">> := true}]} =
+        elib_pg:query(
+            C,
+            <<
+                "SELECT s.is_called AND u.account::bigint <= s.last_value AS reserved_here"
+                " FROM public.imboy_account_id_seq s CROSS JOIN public.\"user\" u"
+                " WHERE u.id=$1"
+            >>,
+            [Uid]
+        ),
     {ok, #{
         <<"role">> := <<"admin">>,
         <<"role_source_kind">> := <<"integration_system">>,

@@ -236,6 +236,10 @@ setup_all(LimiterOwner, Previous) ->
                 Pid = ensure_pool(S),
                 S#{owned_pool_pid => Pid}
             end,
+            fun(S) ->
+                ok = clear_account_id_batch(),
+                S
+            end,
             fun ensure_cache_meta_stage/1,
             fun setup_seed/1,
             fun(S) ->
@@ -605,8 +609,26 @@ stop_fixture_pool(State) ->
                     true = lists:member(
                         {pooler, Pid, worker, [pooler]}, supervisor:which_children(Sup)
                     ),
-                    ok = pooler:rm_pool(pgsql)
+                    try
+                        clear_account_id_batch()
+                    after
+                        ok = pooler:rm_pool(pgsql)
+                    end
             end
+    end.
+
+%% The live allocator caches IDs reserved by a PostgreSQL sequence. This
+%% test-only fixture swaps the global pgsql pool between independent databases
+%% in one BEAM, so discard unclaimed IDs before using a different sequence.
+%% Keep the singleton and its supervision in place; never reset the database
+%% sequence or stop an allocator owned by another scope.
+clear_account_id_batch() ->
+    case whereis(imboy_account_allocator) of
+        undefined ->
+            ok;
+        Allocator ->
+            [] = sys:replace_state(Allocator, fun(Batch) when is_list(Batch) -> [] end),
+            ok
     end.
 
 restore_default_pool(State) ->
