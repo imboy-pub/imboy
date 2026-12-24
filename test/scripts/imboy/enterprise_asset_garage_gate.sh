@@ -2,16 +2,35 @@
 # Disposable Garage only: no shared bucket, config, credentials or ports.
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
+umask 077
+WITH_EB_PROOF=0
+if [[ ${1:-} == --with-eb-proof ]]; then
+  WITH_EB_PROOF=1
+  shift
+  : "${EB_PROOF_PG_PORT:?}" "${EB_PROOF_PG_PASSWORD:?}"
+  [[ "${EB_PROOF_PG_HOST:-}" == 127.0.0.1 && "${EB_PROOF_PG_DB:-}" == imboy_v1 &&
+     "${EB_PROOF_PG_USER:-}" == imboy_eb_proof_worker && "${EB_PROOF_PG_SSL:-}" == false &&
+     "$EB_PROOF_PG_PORT" =~ ^[0-9]+$ ]] || { echo 'Owned loopback EB proof PG required' >&2; exit 2; }
+  [[ ${1:-} == -- && "$#" -gt 1 ]] || { echo 'EB proof mode requires a command' >&2; exit 2; }
+fi
 RUN_DIR=$(mktemp -d /tmp/imboy-asset-garage.XXXXXX)
 CONTAINER="imboy-asset-garage-${RUN_DIR##*.}"
 IMAGE=${IMBOY_TEST_GARAGE_IMAGE:-dxflrs/garage:v2.3.0}
+PROOF_PID=""
 cleanup() {
+  rc=$?
+  if [[ -n "$PROOF_PID" ]]; then
+    touch "$EB_TEST_PROOF_QUEUE/stop"
+    if ! wait "$PROOF_PID"; then rc=1; fi
+  fi
   if [[ "$(docker inspect -f '{{index .Config.Labels "imboy.test.owner"}}' "$CONTAINER" 2>/dev/null || true)" == "$RUN_DIR" ]]; then
     docker rm -f -v "$CONTAINER" >/dev/null 2>&1 || true
   fi
+  exit "$rc"
 }
 trap cleanup EXIT
-umask 077
+trap 'exit 130' INT
+trap 'exit 143' TERM
 mkdir "$RUN_DIR/beams"
 RPC_SECRET=$(openssl rand -hex 32)
 export IMBOY_TEST_ACCESS="GK$(openssl rand -hex 12)"
@@ -46,11 +65,22 @@ garage key import --yes "$IMBOY_TEST_ACCESS" "$IMBOY_TEST_SECRET" > "$RUN_DIR/ke
 garage bucket allow synthetic-enterprise-assets --read --write --key "$IMBOY_TEST_ACCESS" > "$RUN_DIR/grant.log" 2>&1
 export IMBOY_TEST_ENDPOINT="http://$(docker port "$CONTAINER" 3900/tcp)"
 if [[ "$#" -gt 0 ]]; then
-  [[ "$1" == -- && "$#" -gt 1 ]] || { echo 'Usage: enterprise_asset_garage_gate.sh [-- command ...]' >&2; exit 2; }
+  [[ "$1" == -- && "$#" -gt 1 ]] || { echo 'Usage: enterprise_asset_garage_gate.sh [--with-eb-proof] [-- command ...]' >&2; exit 2; }
   shift
   export W202_GARAGE_ENDPOINT="$IMBOY_TEST_ENDPOINT"
   export W202_GARAGE_BUCKET=synthetic-enterprise-assets
   export W202_GARAGE_ACCESS_KEY="$IMBOY_TEST_ACCESS" W202_GARAGE_SECRET_KEY="$IMBOY_TEST_SECRET"
+  if [[ "$WITH_EB_PROOF" == 1 ]]; then
+    export EB_TEST_PROOF_NAMESPACE=eb-nightly-direct EB_TEST_PROOF_QUEUE="$RUN_DIR/eb-proof"
+    mkdir -m 700 "$EB_TEST_PROOF_QUEUE"
+    W601_PROOF_QUEUE="$EB_TEST_PROOF_QUEUE" IMBOY_WORKER_TMPDIR="$EB_TEST_PROOF_QUEUE" \
+    EB_PROOF_STORAGE_NAMESPACE="$EB_TEST_PROOF_NAMESPACE" EB_PROOF_STORAGE_ENDPOINT="$W202_GARAGE_ENDPOINT" \
+    EB_PROOF_STORAGE_CONTAINER="$W202_GARAGE_BUCKET" EB_PROOF_STORAGE_ACCESS_KEY="$W202_GARAGE_ACCESS_KEY" \
+    EB_PROOF_STORAGE_SECRET_KEY="$W202_GARAGE_SECRET_KEY" bash scripts/ci/native-eunit-widget-proof.sh &
+    PROOF_PID=$!
+    # The test command can enqueue asset IDs but does not receive the proof login.
+    unset EB_PROOF_PG_HOST EB_PROOF_PG_PORT EB_PROOF_PG_DB EB_PROOF_PG_USER EB_PROOF_PG_PASSWORD EB_PROOF_PG_SSL
+  fi
   "$@"
   exit $?
 fi

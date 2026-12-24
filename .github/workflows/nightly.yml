@@ -156,7 +156,10 @@ jobs:
         # 零改动即连；夜间一次性 scratch，跑完随 runner 销毁。
         run: |
           set -euo pipefail
-          docker run -d --name imboy_pg_eunit             -e POSTGRES_USER=imboy_user             -e POSTGRES_PASSWORD=abc54321             -e POSTGRES_DB=imboy_v1             -p 4323:5432 imboy-pg18:ci
+          docker run -d --name imboy_pg_eunit \
+            --label "imboy.test.owner=nightly-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
+            -e POSTGRES_USER=imboy_user -e POSTGRES_PASSWORD=abc54321 -e POSTGRES_DB=imboy_v1 \
+            -p 127.0.0.1:4323:5432 imboy-pg18:ci
           for i in $(seq 1 60); do
             # The temporary init server only listens on Unix sockets.
             if docker exec imboy_pg_eunit pg_isready -h 127.0.0.1 -U imboy_user -d imboy_v1 >/dev/null 2>&1; then
@@ -196,8 +199,21 @@ jobs:
           # 原 `make eunit` 裸口径缺 -config 注入，依赖 app 启动的用例级联失败。
           # 不带 EUNIT_MODS = erlang.mk 默认全量 test/*_tests（本地 4 批分跑仅是
           # 宿主 8min SIGTERM 限制的适配，CI 单跑无此限制，见 W1-A01）。
+          set -euo pipefail
+          owner="$(docker inspect -f '{{index .Config.Labels "imboy.test.owner"}}' imboy_pg_eunit)"
+          [[ "$owner" == "nightly-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" ]]
+          [[ "$(docker port imboy_pg_eunit 5432/tcp)" == "127.0.0.1:4323" ]]
           docker pull dxflrs/garage:v2.3.0
-          bash test/scripts/imboy/enterprise_asset_garage_gate.sh -- \
+          proof_password="$(openssl rand -hex 32)"
+          echo "::add-mask::$proof_password"
+          # The production proof escript rejects the application login. Provision the
+          # restricted login only on this job's migrated, loopback-only scratch PG.
+          printf "%s\n" "CREATE ROLE imboy_eb_proof_worker LOGIN NOINHERIT PASSWORD '$proof_password';" \
+            'GRANT eb_direct_proof_worker TO imboy_eb_proof_worker;' |
+            docker exec -i imboy_pg_eunit psql -X -U imboy_user -d imboy_v1 -v ON_ERROR_STOP=1 -q
+          EB_PROOF_PG_HOST=127.0.0.1 EB_PROOF_PG_PORT=4323 EB_PROOF_PG_DB=imboy_v1 \
+          EB_PROOF_PG_USER=imboy_eb_proof_worker EB_PROOF_PG_PASSWORD="$proof_password" EB_PROOF_PG_SSL=false \
+          bash test/scripts/imboy/enterprise_asset_garage_gate.sh --with-eb-proof -- \
             bash .qa/nightly-gate.sh full-eunit eunit-full.log \
               -- env IMBOYENV=local make eunit-local EUNIT_CONFIG=config/sys EUNIT_USE_RELAY=0
 

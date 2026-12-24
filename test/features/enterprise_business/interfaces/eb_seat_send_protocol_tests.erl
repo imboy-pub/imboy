@@ -501,7 +501,7 @@ direct_upload(Actor, Org, Ws, Conv, Payload) ->
     ],
     ok = eb_direct_test_support:direct_put(maps:get(<<"url">>, Upload), Headers, Payload),
     Confirm = #{object_key => Key, attempt_id => elib_cnv:safe_to_integer(Attempt)},
-    put(eb_seat_send_proof, {Org, Ws, Conv, Key, eb_asset_content:sha256_hex(Payload)}),
+    put(eb_seat_send_proof, {Org, Ws, Conv, Key}),
     try
         ?S:with_listener(tenant, confirm_asset, session(probe, Actor), fun(Port) ->
             Path = qs_ws(?S:path(tenant, confirm_asset, #{org_id => Org}), Ws),
@@ -520,8 +520,8 @@ confirm_upload(Port, Path, Confirm, Deadline) ->
                 true ->
                     ok;
                 _ ->
-                    {Org, Ws, Conv, Key, Hash} = get(eb_seat_send_proof),
-                    ok = eb_direct_test_support:record_scan_proof(Org, Ws, Conv, Key, Hash),
+                    {Org, Ws, Conv, Key} = get(eb_seat_send_proof),
+                    ok = eb_direct_test_support:record_owned_scan_proof(Org, Ws, Conv, Key),
                     put(eb_seat_send_proof_recorded, true)
             end,
             timer:sleep(150),

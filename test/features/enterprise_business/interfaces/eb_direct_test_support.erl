@@ -4,24 +4,33 @@
     with_direct_asset_fixture/1,
     direct_put/3,
     upload_canonical/4,
+    upload_canonical_owned/4,
     assert_owned_direct_download/3,
+    record_owned_scan_proof/4,
     record_scan_proof/5
 ]).
 
 with_direct_asset_fixture(Fun) ->
     PreviousStore = application:get_env(imboy, eb_asset_object_store),
     PreviousRegistry = application:get_env(imboy, attachment_storage_registry),
-    Namespace =
-        case os:getenv("EB_TEST_PROOF_NAMESPACE") of
-            V when is_list(V), V =/= [] -> list_to_binary(V);
-            _ -> error(owned_eb_proof_worker_required)
-        end,
+    PreviousGarage = application:get_env(imboy, garage),
+    Namespace = proof_env("EB_TEST_PROOF_NAMESPACE"),
+    _ = proof_queue(),
+    Endpoint = proof_env("W202_GARAGE_ENDPOINT"),
+    Bucket = proof_env("W202_GARAGE_BUCKET"),
     #{roots := Roots, upload_namespaces := Uploads} = Registry = attachment_storage:registry(),
-    #{endpoint := Endpoint, bucket := Bucket} = elib_oss:garage_config(),
     OwnedRoot = #{
         driver => <<"garage">>, namespace => Namespace, endpoint => Endpoint, container => Bucket
     },
+    Garage = #{
+        endpoint => Endpoint,
+        bucket => Bucket,
+        region => <<"garage">>,
+        access_key => proof_env("W202_GARAGE_ACCESS_KEY"),
+        secret_key => proof_env("W202_GARAGE_SECRET_KEY")
+    },
     try
+        ok = application:set_env(imboy, garage, Garage),
         ok = application:set_env(imboy, attachment_storage_registry, Registry#{
             roots => Roots#{Namespace => OwnedRoot},
             upload_namespaces => Uploads#{<<"enterprise">> => Namespace}
@@ -30,10 +39,24 @@ with_direct_asset_fixture(Fun) ->
         Fun()
     after
         eb_pg_test_fixture:restore_asset_store(PreviousStore),
-        case PreviousRegistry of
-            {ok, Saved} -> application:set_env(imboy, attachment_storage_registry, Saved);
-            undefined -> application:unset_env(imboy, attachment_storage_registry)
-        end
+        restore_env(attachment_storage_registry, PreviousRegistry),
+        restore_env(garage, PreviousGarage)
+    end.
+
+restore_env(Key, {ok, Value}) -> application:set_env(imboy, Key, Value);
+restore_env(Key, undefined) -> application:unset_env(imboy, Key).
+
+proof_env(Key) ->
+    case os:getenv(Key) of
+        V when is_list(V), V =/= [] -> list_to_binary(V);
+        _ -> error(owned_eb_proof_worker_required)
+    end.
+
+proof_queue() ->
+    Queue = binary_to_list(proof_env("EB_TEST_PROOF_QUEUE")),
+    case filename:pathtype(Queue) =:= absolute andalso filelib:is_dir(Queue) of
+        true -> Queue;
+        false -> error(owned_eb_proof_worker_required)
     end.
 
 direct_put(Url, Headers, Payload) ->
@@ -51,9 +74,17 @@ direct_put(Url, Headers, Payload) ->
             error(owned_direct_upload_failed)
     end.
 
-%% Retain the owned frozen root through upload, read, and scope cleanup.
-%% A05 uses the production direct upload and proof path against owned Garage.
+%% The standalone Garage journey retains its controlled receipt fixture.
 upload_canonical(Scope, Actor, Payload, Hash) ->
+    upload_with_proof(Scope, Actor, Payload, Hash, fun record_scan_proof/5).
+
+%% Nightly scope checks use the independent proof worker, not the receipt fixture.
+upload_canonical_owned(Scope, Actor, Payload, Hash) ->
+    upload_with_proof(Scope, Actor, Payload, Hash, fun(Org, Ws, Conv, Key, _Hash) ->
+        record_owned_scan_proof(Org, Ws, Conv, Key)
+    end).
+
+upload_with_proof(Scope, Actor, Payload, Hash, Record) ->
     Conv = maps:get(conversation_id, Scope),
     {Org, Ws} = eb_asset_it_lib:tenant(Scope),
     {ok, #{
@@ -80,23 +111,28 @@ upload_canonical(Scope, Actor, Payload, Hash) ->
             attempt_id => Attempt,
             key_ref => eb_asset_it_lib:key_ref(Scope)
         },
-        Hash
+        Hash,
+        Record
     ),
     AssetId.
 
-confirm_direct_fixture(Org, Params, Hash) ->
-    confirm_direct_fixture(
-        Org, Params, Hash, erlang:monotonic_time(millisecond) + 25000
-    ).
+confirm_direct_fixture(Org, Params, Hash, Record) ->
+    confirm_direct_fixture(Org, Params, Hash, Record, erlang:monotonic_time(millisecond) + 25000).
 
-confirm_direct_fixture(Org, Params, Hash, Deadline) ->
+confirm_direct_fixture(Org, Params, Hash, Record, Deadline) ->
     case enterprise_business_facade:confirm_asset(Org, Params) of
         {error, proof_pending} ->
-            ok = record_scan_proof(Org, Params, Hash),
+            ok = Record(
+                Org,
+                maps:get(workspace_id, Params),
+                maps:get(conversation_id, Params),
+                maps:get(object_key, Params),
+                Hash
+            ),
             case erlang:monotonic_time(millisecond) < Deadline of
                 true ->
                     timer:sleep(100),
-                    confirm_direct_fixture(Org, Params, Hash, Deadline);
+                    confirm_direct_fixture(Org, Params, Hash, Record, Deadline);
                 false ->
                     error({asset_proof_timeout, eb_asset_app:session_status(Org, Params)})
             end;
@@ -104,26 +140,56 @@ confirm_direct_fixture(Org, Params, Hash, Deadline) ->
             Result
     end.
 
-%% Test-owned equivalent of the independent proof worker: after the winner is
-%% finalized, record the scan proof the bind stage requires.
-record_scan_proof(Org, Params, Hash) ->
-    Ws = maps:get(workspace_id, Params),
-    Conv = maps:get(conversation_id, Params),
-    Key = maps:get(object_key, Params),
-    record_scan_proof(Org, Ws, Conv, Key, Hash).
+%% The owned relay runs the production scanner under its own restricted DB
+%% login. The application EUnit process only queues the reserved asset ID.
+record_owned_scan_proof(Org, Ws, Conv, Key) ->
+    Queue = proof_queue(),
+    AssetId = elib_pg:with_tx(fun(C) -> proof_asset(C, Org, Ws, Conv, Key) end),
+    Job = filename:join(Queue, integer_to_list(AssetId)),
+    case filelib:is_regular(Job ++ ".exit") of
+        true ->
+            ok;
+        false ->
+            ok = file:write_file(Job ++ ".tmp", <<>>, [exclusive]),
+            ok = file:rename(Job ++ ".tmp", Job ++ ".request")
+    end,
+    await_owned_proof(Job ++ ".exit", erlang:monotonic_time(millisecond) + 12000).
 
+await_owned_proof(Path, Deadline) ->
+    case file:read_file(Path) of
+        {ok, <<"0\n">>} ->
+            ok;
+        {ok, _} ->
+            error(owned_eb_proof_worker_failed);
+        {error, enoent} ->
+            case erlang:monotonic_time(millisecond) < Deadline of
+                true ->
+                    timer:sleep(100),
+                    await_owned_proof(Path, Deadline);
+                false ->
+                    error(owned_eb_proof_worker_timeout)
+            end;
+        {error, Reason} ->
+            error({owned_eb_proof_worker_result, Reason})
+    end.
+
+proof_asset(C, Org, Ws, Conv, Key) ->
+    {ok, [#{<<"asset_id">> := AssetId}]} = elib_pg:query(
+        C,
+        <<
+            "SELECT l.asset_id FROM enterprise_asset_direct_link l"
+            " WHERE l.organization_id=$1 AND l.workspace_id=$2"
+            " AND l.conversation_id=$3 AND l.object_key=$4"
+            " AND l.binding_state='reserved' LIMIT 1"
+        >>,
+        [Org, Ws, Conv, Key]
+    ),
+    AssetId.
+
+%% Controlled race fixtures pin an exact proof fence in the test transaction.
 record_scan_proof(Org, Ws, Conv, Key, Hash) ->
     elib_pg:with_tx(fun(C) ->
-        {ok, [#{<<"asset_id">> := AssetId}]} = elib_pg:query(
-            C,
-            <<
-                "SELECT l.asset_id FROM enterprise_asset_direct_link l"
-                " WHERE l.organization_id=$1 AND l.workspace_id=$2"
-                " AND l.conversation_id=$3 AND l.object_key=$4"
-                " AND l.binding_state='reserved' LIMIT 1"
-            >>,
-            [Org, Ws, Conv, Key]
-        ),
+        AssetId = proof_asset(C, Org, Ws, Conv, Key),
         {ok, _} = elib_pg:query(C, <<"SET LOCAL ROLE eb_direct_proof_worker">>, []),
         {ok, [#{<<"ok">> := true}]} = elib_pg:query(
             C,

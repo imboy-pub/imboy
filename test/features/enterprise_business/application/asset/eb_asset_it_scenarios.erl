@@ -397,7 +397,7 @@ direct_scope_checks(Scope) ->
 
     Payload = <<"EB07-A04-scope">>,
     Hash = ?L:sha256_hex(Payload),
-    AssetId = eb_direct_test_support:upload_canonical(Scope, Actor, Payload, Hash),
+    AssetId = eb_direct_test_support:upload_canonical_owned(Scope, Actor, Payload, Hash),
     Guessed = eb_pg_test_fixture:id(),
 
     check(<<"EB-07-A04.1">>, <<"跨 Org 读取（同 asset id / 同 actor）被拒"/utf8>>, fun() ->

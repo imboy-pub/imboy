@@ -772,7 +772,7 @@ a05_asset_content_end_to_end_through_http() ->
         {Org, Ws} = eb_asset_it_lib:tenant(Scope),
         Payload = <<"EB09-A05-PAYLOAD-", (integer_to_binary(?FIX:id()))/binary>>,
         Hash = eb_asset_content:sha256_hex(Payload),
-        AssetId = eb_direct_test_support:upload_canonical(Scope, Actor, Payload, Hash),
+        AssetId = eb_direct_test_support:upload_canonical_owned(Scope, Actor, Payload, Hash),
         %% 对象确实落在**私有桶**里（否则下面的「返回的是对象字节」可能只是空跑）
         Size = byte_size(Payload),
         ?assertMatch({ok, #{size := Size}}, eb_asset_store:head_content(Org, Ws, AssetId)),
@@ -835,7 +835,7 @@ a05_asset_content_negative_cases_through_http() ->
         OtherWs = maps:get(other_workspace_id, Scope),
         Payload = <<"EB09-A05-NEG-", (integer_to_binary(?FIX:id()))/binary>>,
         Hash = eb_asset_content:sha256_hex(Payload),
-        AssetId = eb_direct_test_support:upload_canonical(Scope, Actor, Payload, Hash),
+        AssetId = eb_direct_test_support:upload_canonical_owned(Scope, Actor, Payload, Hash),
         %% 两个**不同**的普通成员，各自只持一条经办，才能分别打出两道不同的门：
         %%   * `Peer`（夹具 peer_user_id）只持 customer_service 经办
         %%     ⇒ 在**路由职能门**被拒（required_function = sales）→ function_mismatch
@@ -945,7 +945,7 @@ a05_asset_download_writes_no_personal_attachment() ->
         {Org, Ws} = eb_asset_it_lib:tenant(Scope),
         Payload = <<"EB09-A05-RO-", (integer_to_binary(?FIX:id()))/binary>>,
         Hash = eb_asset_content:sha256_hex(Payload),
-        AssetId = eb_direct_test_support:upload_canonical(Scope, Actor, Payload, Hash),
+        AssetId = eb_direct_test_support:upload_canonical_owned(Scope, Actor, Payload, Hash),
         Before = personal_rows(Scope),
         ?S:with_listener(tenant, asset_content, session(probe, Actor), fun(Port) ->
             lists:foreach(

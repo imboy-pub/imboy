@@ -3537,5 +3537,5 @@
 - path: scripts/ci/native-eunit-widget-proof.sh
   category: core
   disposition: keep
-  purpose: "Relay widget attachment proof asset IDs to isolated proof worker under separate login"
-  evidence: "scripts/ci/native-eunit-run.sh; .qa/yield-registry"
+  purpose: "Relay test-owned attachment proof asset IDs to the real worker under a separate login"
+  evidence: "scripts/ci/native-eunit-run.sh; test/scripts/imboy/enterprise_asset_garage_gate.sh; .qa/yield-registry"
