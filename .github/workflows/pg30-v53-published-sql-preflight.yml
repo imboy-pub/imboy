@@ -1,0 +1,284 @@
+name: PG30 V5.3 published SQL cgroup preflight
+# Component diagnosis only. This exact path does not trigger the native workflow.
+on:
+  push:
+    branches: [ci/pg30-v53-x64-20261224]
+    paths: ['.github/workflows/pg30-v53-published-sql-preflight.yml']
+permissions:
+  contents: read
+concurrency:
+  group: pg30-v53-published-sql-preflight
+  cancel-in-progress: false
+jobs:
+  cgroup-published-sql:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    env:
+      PUBLIC_PG: docker.io/imboy/pg18@sha256:5be547127e779515c434e987c9be5a3d0c32d6e9a8a12adf3ed20ddf95580d72
+      PUBLIC_PG_CONFIG: sha256:1edf11ce7423752c70c1894c3d436ecb6690562b406fbf9b5eebae8694d033e3
+    steps:
+      - name: Check out frozen diagnostic helpers only
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: bdec34c50e58cb203642f6018e4234d7ea214403
+          persist-credentials: false
+
+      - name: Compare owned real SQL from the host and the Backend-equivalent cgroup
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(git rev-parse HEAD)" = bdec34c50e58cb203642f6018e4234d7ea214403
+          probe=$(mktemp -d "$RUNNER_TEMP/pg30-cgroup-sql.XXXXXXXX")
+          mkdir -m 700 "$probe/evidence" "$probe/image"
+          printf 'CGR_SQL_EXPORT=%s/evidence\n' "$probe" >> "$GITHUB_ENV"
+          if [[ ! -x /usr/bin/psql ]]; then
+            # shellcheck disable=SC2024 # Private log is intentionally owned by the runner.
+            sudo -n apt-get update -q > "$probe/apt.private.log" 2>&1
+            # shellcheck disable=SC2024 # Private log is intentionally owned by the runner.
+            sudo -n apt-get install -qy --no-install-recommends postgresql-client >> "$probe/apt.private.log" 2>&1
+          fi
+          install -m 0755 scripts/ci/pg30-v53/pg30-fixture-entrypoint.sh "$probe/image/entrypoint"
+          cat > "$probe/image/Dockerfile" <<'DOCKERFILE'
+          ARG PG_IMAGE
+          FROM ${PG_IMAGE}
+          ARG OWNER
+          ARG WRAPPER_SOURCE
+          ARG PUBLIC_CHILD_SHA
+          LABEL org.imboy.pg30.owner=${OWNER} org.imboy.pg30.source=${WRAPPER_SOURCE} \
+                org.imboy.pg30.pg-payload-sha256=${PUBLIC_CHILD_SHA} org.imboy.pg30.component-only=true
+          COPY --chmod=0755 entrypoint /usr/local/bin/pg30-fixture-entrypoint
+          RUN groupadd --system pg30_fixture && useradd --system --gid pg30_fixture pg30_fixture \
+              && mkdir -p /opt/imboy/runtime/postgresql/bin \
+              && for tool in postgres initdb psql pg_controldata; do \
+                   ln -s "/usr/lib/postgresql/18/bin/$tool" "/opt/imboy/runtime/postgresql/bin/$tool"; \
+                 done \
+              && install -d -m 0700 -o pg30_fixture -g pg30_fixture /var/lib/postgresql/data
+          ENV PGDATA=/var/lib/postgresql/data
+          ENTRYPOINT ["/usr/local/bin/pg30-fixture-entrypoint"]
+          CMD ["postgres"]
+          DOCKERFILE
+          PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PWD/scripts/ci/pg30-v53" \
+            python3 -B - "$probe" > "$probe/probe.private.log" 2>&1 <<'PY'
+          import json, os, re, secrets, subprocess, sys, time
+          from contextlib import ExitStack
+          from pathlib import Path
+          import live_v53
+          import prepare_v53 as p
+          from pg_readiness import client_code
+          root = Path(sys.argv[1])
+          output = root / "evidence" / "component-receipt.json"
+          owner = "pg30v53-act-" + secrets.token_hex(8)
+          tag = "imboy-v53-cgroup/sql-probe:" + owner
+          pg = owner + "-pg"
+          volume = owner + "-pgdata"
+          bridge = owner + "-fixture"
+          cfg = root / "compose.private.json"
+          env = p.env_clean()
+          public = os.environ["PUBLIC_PG"]
+          expected_config = os.environ["PUBLIC_PG_CONFIG"]
+          admin = p.PG_ADMIN
+          roles = ("imboy", "pg30_role_projection")
+          pw = {name: secrets.token_hex(24) for name in (admin, *roles)}
+          report = {"scope":"PG18_7_CGROUP_SQL_COMPONENT_ONLY_NO_BACKEND_OR_OUTAGE",
+                    "same_runner_image_version_as_failed_attempt": os.environ.get("ImageVersion") == "20261129.29.1",
+                    "base_manifest": public.split("@")[1], "candidate_readiness": "NOT_RUN", "formal_pg30": "NOT_RUN"}
+          stage = "host_admission"
+          rc = 2
+
+          def cmd(argv, *, timeout=20, data=None):
+              return subprocess.run(argv, timeout=timeout, input=data, capture_output=True, text=True,
+                                    env=env, check=False)
+
+          def require_argv(argv, *, timeout=20, data=None):
+              res = cmd(argv, timeout=timeout, data=data)
+              p.require(res.returncode == 0, "fixed probe command refused")
+              return res.stdout
+
+          def inspect(kind, name):
+              return json.loads(require_argv(["docker", "inspect", "--type", kind, name]))[0]
+
+          def clean_image():
+              res = cmd(["docker", "image", "inspect", tag])
+              if res.returncode == 0:
+                  actual = json.loads(res.stdout)[0]
+                  p.require(actual["Config"]["Labels"]["org.imboy.pg30.owner"] == owner, "foreign image")
+                  require_argv(["docker", "image", "rm", tag])
+                  p.require(cmd(["docker","image","inspect",tag]).returncode != 0, "owned derivative tag still exists")
+
+          def clean_fixture(base):
+              for kind, label in (("container", pg), ("network", bridge), ("volume", volume)):
+                  r = cmd(["docker", "inspect", "--type", kind, label])
+                  if r.returncode != 0:
+                      continue
+                  item = json.loads(r.stdout)[0]
+                  labels = item["Config"]["Labels"] if kind == "container" else item["Labels"]
+                  p.require(labels.get("org.imboy.pg30.owner") == owner
+                            and labels.get("com.docker.compose.project") == owner, "foreign owned fixture cleanup")
+                  if kind == "volume":
+                      refs = require_argv(["docker", "ps", "-aq", "--no-trunc", "--filter", "volume=" + volume]).split()
+                      p.require(not refs or refs == [inspect("container", pg)["Id"]], "foreign fixture volume user")
+                  if kind == "network":
+                      members = item["Containers"] or {}
+                      p.require(not members or set(members) == {inspect("container", pg)["Id"]}, "foreign bridge member")
+              require_argv(base + ["down", "--volumes"], timeout=35)
+              p.require(all(cmd(["docker","inspect","--type",kind,name]).returncode != 0
+                            for kind,name in (("container",pg),("network",bridge),("volume",volume))),
+                        "owned fixture cleanup incomplete")
+              cfg.unlink(missing_ok=True)
+
+          try:
+              with ExitStack() as stack:
+                  p.native_actions()
+                  live_v53.prove_backend_cgroup()  # real allowed-loopback/denied-nonloopback pair
+                  report["plain_loopback_allowed_nonloopback_denied"] = True
+                  report["docker_engine_version"] = re.fullmatch(
+                      r"[0-9]+\.[0-9]+\.[0-9]+", require_argv(["docker", "version", "--format", "{{.Server.Version}}"]).strip()
+                  ).group(0)
+                  out = require_argv(["/usr/bin/psql", "--version"]).strip()
+                  match = re.search(r"PostgreSQL\) ([1-9][0-9])\.", out)
+                  p.require(match is not None and int(match[1]) >= 12, "SCRAM-capable client required")
+                  report["host_client_major"] = int(match[1])
+                  stage = "public_image_pull"
+                  require_argv(["docker", "pull", "--platform", "linux/amd64", public], timeout=180)
+                  child = inspect("image", public)
+                  p.require(child["Id"] == expected_config and child["Os"] == "linux" and child["Architecture"] == "amd64",
+                            "reviewed amd64 child manifest/config does not match")
+                  stage = "fixture_layer"
+                  p.require(cmd(["docker", "image", "inspect", tag]).returncode != 0, "scratch image already present")
+                  stack.callback(clean_image)
+                  require_argv(["docker","build","--platform","linux/amd64","--pull=false","--network","none","--tag",tag,
+                                "--build-arg","PG_IMAGE="+public,"--build-arg","OWNER="+owner,
+                                "--build-arg","WRAPPER_SOURCE="+p.BACKEND,"--build-arg",
+                                "PUBLIC_CHILD_SHA="+public.split(":")[1],str(root / "image")],
+                               timeout=70)
+                  image = inspect("image", tag)
+                  # Unchanged exact two-role HBA entrypoint and owned Compose/bridge
+                  # admission; this alternate payload does not assert 12-extension parity.
+                  p.require(image["Config"]["Labels"]["org.imboy.pg30.component-only"] == "true"
+                            and image["Config"]["Labels"]["org.imboy.pg30.pg-payload-sha256"] == public.split(":")[1],
+                            "probe derivative lacks explicit component-only binding")
+                  port = p.fresh_port({4323, 15432, 9800, 9801, 9706, 3900, 3901, 63603, 15447, 5432})
+                  c = p.compose_spec(owner, port, image["Id"], image["Config"], pw[admin])
+                  p.write_json(cfg, c)
+                  stage = "owned_fixture"
+                  p.require(all(cmd(["docker","inspect","--type",kind,name]).returncode != 0
+                                for kind,name in (("container",pg),("volume",volume),("network",bridge))),
+                            "fixture names already in use")
+                  base = ["docker","compose","-p",owner,"-f",str(cfg)]
+                  stack.callback(clean_fixture, base)
+                  require_argv(["bash","scripts/checks/check_resource_isolation.sh","compose-check",
+                                "-p",owner,"-f",str(cfg)])
+                  require_argv(base + ["create","--pull","never","pg"], timeout=40)
+                  raw = inspect("container", pg)
+                  cid = p.prelaunch_fixture_container(raw, owner, image["Id"], port)
+                  n = inspect("network", bridge)
+                  gateway = p.verify_fixture_bridge(owner, n)
+                  p.require(require_argv(["docker","ps","-aq","--no-trunc","--filter","volume="+volume]).split() == [cid],
+                            "multiple PG volume users")
+                  require_argv(["docker","start",cid])
+                  after, service = inspect("network",bridge), inspect("container",cid)
+                  p.require(service["Id"] == cid and service["Image"] == image["Id"] and service["State"]["Running"]
+                            and n["Id"] == after["Id"] and p.verify_fixture_bridge(owner,after,cid,service) == gateway
+                            and p.pg_route_gateway(require_argv(["docker","exec",cid,"cat","/proc/net/route"])) == gateway,
+                            "fixture bridge route or identity differs")
+                  listener = cmd(["sudo","-n","ss","-Hlntp","sport",f"= :{port}"])
+                  report["published_listener"] = ("docker_proxy" if listener.returncode == 0 and "docker-proxy" in listener.stdout else
+                                                  "other_or_kernel" if listener.returncode == 0 else "not_observed")
+                  psql = ["/usr/bin/psql","-XqAtw","-v","ON_ERROR_STOP=1","-h","127.0.0.1","-p",str(port)]
+                  prefix = ["/usr/bin/env","LC_ALL=C","PGCONNECT_TIMEOUT=3","PGSSLMODE=disable"]
+                  policy = ["sudo","-n","systemd-run","--quiet","--wait","--collect","--pipe"]
+                  # Must be identical to bdec34c50 Backend user/IP properties.
+                  for prop in (f"User={os.getuid()}","IPAddressDeny=any","IPAddressAllow=localhost","NoNewPrivileges=yes","UMask=0077"):
+                      policy += ["-p",prop]
+                  passfile = root / "fixture.pgpass"
+                  wrong = root / "fixture-wrong.pgpass"
+                  stack.callback(passfile.unlink, missing_ok=True)
+                  stack.callback(wrong.unlink, missing_ok=True)
+                  p.write_private(passfile, "".join(f"127.0.0.1:{port}:{target}:{u}:{key}\n"
+                      for u,key in pw.items() for target in ("postgres",p.PG_DB)))
+                  p.write_private(wrong, "".join(f"127.0.0.1:{port}:{p.PG_DB}:{u}:{secrets.token_hex(24)}\n" for u in roles))
+                  def sql(role, db, q, *, scoped=False, mismatch=False):
+                      args = [*prefix, "PGPASSFILE="+str(wrong if mismatch else passfile), *psql, "-U",role,"-d",db]
+                      return cmd((policy+["--"] if scoped else []) + args, timeout=14, data=q+";\n")
+
+                  stage = "host_sql_fixture"
+                  for _ in range(24):
+                      login = sql(admin,"postgres","SELECT 1")
+                      if login.returncode == 0 and login.stdout == "1\n":
+                          break
+                      time.sleep(.4)
+                  p.require(login.returncode == 0 and login.stdout == "1\n", "bootstrap login did not become ready")
+                  for q in (f"CREATE DATABASE {p.PG_DB}", *(
+                      f"CREATE ROLE {role} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '{pw[role]}'"
+                      for role in roles)):
+                      p.require(sql(admin,"postgres",q).returncode == 0, "fixture setup refused")
+                  p.require(sql(admin,p.PG_DB,"GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO imboy").returncode == 0,
+                            "fixture identity privilege not admitted")
+                  sid = sql(admin,p.PG_DB,"SELECT system_identifier::text FROM pg_control_system()").stdout.strip()
+                  version = sql(admin,p.PG_DB,"SHOW server_version_num").stdout.strip()
+                  report["pg_server_version_num"] = int(version)
+                  p.require(version == "180007" and re.fullmatch("[0-9]{1,20}",sid), "expected PG 18.7 and exact system ID")
+                  host_source = sql(admin,p.PG_DB,"SELECT host(inet_client_addr())").stdout.strip()
+                  p.require(host_source in {gateway,"127.0.0.1"}, "published SQL source outside exact fixture bridge")
+                  inside = require_argv(["docker","exec","-e","LC_ALL=C",cid,"pg_controldata","/var/lib/postgresql/data"])
+                  observed_sid = re.findall(r"(?m)^Database system identifier:\s*([0-9]+)$", inside)
+                  p.require(observed_sid == [sid], "published host SQL does not bind the exact owned physical cluster")
+                  hba = sql(admin,p.PG_DB,
+                            "SELECT array_to_string(database,','),array_to_string(user_name,','),netmask,auth_method "
+                            "FROM pg_hba_file_rules WHERE type='host' AND address='" + gateway + "' ORDER BY line_number")
+                  p.require(hba.returncode == 0 and hba.stdout.splitlines() ==
+                            ["postgres,imboy_pg30_isolated|pg30_bootstrap|255.255.255.255|scram-sha-256",
+                             "imboy_pg30_isolated|imboy,pg30_role_projection|255.255.255.255|scram-sha-256"],
+                            "fixture gateway's exact /32 SCRAM rules differ")
+                  report["same_owned_host_sql_verified"] = True
+                  report["exact_gateway_scram_rules"] = True
+                  stage = "compare_roles"
+                  apps = {}
+                  for role in roles:
+                      q = ("SELECT current_user,current_database(),"
+                           "NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)"
+                           + (",(SELECT system_identifier::text FROM pg_control_system())" if role == "imboy" else "")
+                           + " FROM pg_roles WHERE rolname=current_user")
+                      exp = f"{role}|{p.PG_DB}|t" + (f"|{sid}" if role == "imboy" else "") + "\n"
+                      apps[role] = {}
+                      for mode in ("host","cgroup"):
+                          scoped = mode == "cgroup"
+                          res = sql(role,p.PG_DB,q,scoped=scoped)
+                          apps[role][mode] = "owned_role_and_db_ok" if res.returncode == 0 and res.stdout == exp else (
+                              "identity_mismatch" if res.returncode == 0 else client_code(res.stderr,res.returncode,res.stdout))
+                          bad = sql(role,p.PG_DB,"SELECT 1",scoped=scoped,mismatch=True)
+                          cross = sql(role,"postgres","SELECT 1",scoped=scoped)
+                          apps[role][mode+"_wrong_password"] = client_code(bad.stderr,bad.returncode,bad.stdout)
+                          apps[role][mode+"_wrong_db"] = client_code(cross.stderr,cross.returncode,cross.stdout)
+                  report["role_checks"] = apps
+                  for case in apps.values():
+                      p.require(all(case[m] == "owned_role_and_db_ok" and
+                                    case[m+"_wrong_password"] == "host_auth_refused" and
+                                    case[m+"_wrong_db"] == "host_hba_source_unadmitted" for m in ("host","cgroup")),
+                                "owned source succeeded outside Backend policy only, or a guard disagrees")
+                  stage = "owned_cleanup"
+              stage, rc = "complete", 0
+          except (OSError, ValueError, KeyError, IndexError, AttributeError, subprocess.SubprocessError):
+              pass
+          report.update(stage=stage, verdict="PASS" if rc == 0 else "FAIL")
+          p.write_json(output, report)
+          raise SystemExit(rc)
+          PY
+
+      - name: Print public-safe component receipt
+        if: always() && env.CGR_SQL_EXPORT != ''
+        shell: bash
+        run: |
+          if [[ -f "$CGR_SQL_EXPORT/component-receipt.json" && ! -L "$CGR_SQL_EXPORT/component-receipt.json" ]]; then
+            cat -- "$CGR_SQL_EXPORT/component-receipt.json"
+          fi
+
+      - name: Upload only public-safe cgroup component receipt
+        if: always() && env.CGR_SQL_EXPORT != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: pg30-v53-cgroup-sql-component-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.CGR_SQL_EXPORT }}/component-receipt.json
+          if-no-files-found: warn
+          retention-days: 2
