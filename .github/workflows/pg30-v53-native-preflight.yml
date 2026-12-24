@@ -108,6 +108,25 @@ jobs:
             printf 'full_pg30=NOT_RUN\n'
           } | tee "$PG30_EVIDENCE/build.txt"
 
+      - name: Capture bounded compiler diagnostics from public source builds
+        if: failure() && env.PG30_EVIDENCE != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          out="$PG30_EVIDENCE/compiler-diagnostics.txt"
+          : > "$out"
+          for log in "$PG30_ROOT/native-deps/"*.txt "$PG30_ROOT/backend-out/build.log"; do
+            [[ -f "$log" && ! -L "$log" ]] || continue
+            errors=$(grep -Ei 'fatal error:|error:|undefined reference|command not found|No rule to make target|No such file|not enough space|no space left|killed|\*\*\*' "$log" |
+              grep -Eiv 'https?://|password|secret|token|cookie|authorization|credential|private.key' |
+              tail -n 25 | cut -c 1-360 || :)
+            if [[ -n "$errors" ]]; then
+              printf '\n[%s]\n%s\n' "${log##*/}" "$errors" >> "$out"
+            fi
+          done
+          if [[ -s "$out" ]]; then cat "$out"; else rm -f -- "$out"; fi
+
       - name: Upload platform and build-only evidence
         if: always() && env.PG30_EVIDENCE != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
