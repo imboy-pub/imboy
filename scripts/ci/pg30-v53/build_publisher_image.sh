@@ -20,9 +20,9 @@ FROM $BASE
 ARG APT_SNAPSHOT
 LABEL org.imboy.pg30.apt-snapshot="$APT_SNAPSHOT"
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
-COPY bootstrap-ca.crt /etc/apt/pg30-bootstrap-ca.crt
+COPY --chown=0:0 --chmod=0644 bootstrap-ca.crt /etc/apt/pg30-bootstrap-ca.crt
 COPY configure_ubuntu_snapshot.sh /tmp/pg30-configure-ubuntu.sh
-RUN bash /tmp/pg30-configure-ubuntu.sh "$APT_SNAPSHOT" &&\
+RUN bash /tmp/pg30-configure-ubuntu.sh "$APT_SNAPSHOT" /etc/apt/pg30-bootstrap-ca.crt &&\
     export DEBIAN_FRONTEND=noninteractive && \
     apt-get -y install --no-install-recommends \
     build-essential make pkg-config curl ca-certificates git perl jq file \

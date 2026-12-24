@@ -41,6 +41,22 @@ class FixtureDiagnostics(unittest.TestCase):
         rows = self.exe("fixture_launch_admission", MARKER, 1)
         self.assertEqual(rows[-1], "fixture_launch_admission\tFAIL\t1\tunclassified_in_stage")
 
+    def test_snapshot_ca_refusal_uses_fixed_code(self):
+        for log, code in (("PG30_SNAPSHOT_REFUSED:argument_contract", "ubuntu_snapshot_setup_refused"),
+                          ("PG30_SNAPSHOT_REFUSED:ca_unreadable", "ubuntu_snapshot_ca_unreadable"),
+                          ("PG30_SNAPSHOT_REFUSED:archive_keyring_missing", "ubuntu_snapshot_setup_refused")):
+            with self.subTest(code=code):
+                rows = self.exe("fixture_image", log + "; " + MARKER, 1)
+                self.assertEqual(rows[-1], f"fixture_image\tFAIL\t1\t{code}")
+
+    def test_both_snapshot_callers_copy_readable_ca_and_pass_it(self):
+        for script in ("build_publisher_image.sh", "build_pg_fixture.sh"):
+            with self.subTest(script=script):
+                data = DIAG.with_name(script).read_text()
+                ca = "/etc/apt/pg30-bootstrap-ca.crt"
+                self.assertIn(f"COPY --chown=0:0 --chmod=0644 bootstrap-ca.crt {ca}", data)
+                self.assertRegex(data, r'(?m)^RUN bash /tmp/[^ ]+\.sh "\$APT_SNAPSHOT" ' + ca + r'(?=[ ;])')
+
     def test_success_never_transfers_private_stdout(self):
         rows = self.exe("base_pull", MARKER, 0)
         self.assertEqual(rows[-1], "base_pull\tPASS\t0\tok")

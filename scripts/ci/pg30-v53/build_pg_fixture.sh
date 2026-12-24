@@ -64,8 +64,8 @@ ARG APT_SNAPSHOT
 LABEL org.imboy.pg30.source="${FROZEN_SOURCE}" org.imboy.pg30.pg-payload-sha256="${PG_PAYLOAD_SHA256}" org.imboy.pg30.apt-snapshot="${APT_SNAPSHOT}"
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 COPY packages.tsv lib-host-packages.sh configure_ubuntu_snapshot.sh /tmp/pg30-build/
-COPY bootstrap-ca.crt /etc/apt/pg30-bootstrap-ca.crt
-RUN bash /tmp/pg30-build/configure_ubuntu_snapshot.sh "$APT_SNAPSHOT"; \
+COPY --chown=0:0 --chmod=0644 bootstrap-ca.crt /etc/apt/pg30-bootstrap-ca.crt
+RUN bash /tmp/pg30-build/configure_ubuntu_snapshot.sh "$APT_SNAPSHOT" /etc/apt/pg30-bootstrap-ca.crt; \
     payload_die() { echo "$*" >&2; exit 2; }; \
     payload_need() { command -v "$1" >/dev/null || payload_die "missing tool $1"; }; \
     source /tmp/pg30-build/lib-host-packages.sh; \

@@ -1,12 +1,18 @@
 #!/usr/bin/env bash
 # Configure an immutable, official Ubuntu archive inside the two ephemeral build roots.
 set -euo pipefail
-[[ $# == 2 && $EUID == 0 ]] || exit 2
+snapshot_refuse() { printf 'PG30_SNAPSHOT_REFUSED:%s\n' "$1" >&2; exit 2; }
+[[ $# == 2 && $EUID == 0 ]] || snapshot_refuse argument_contract
 snapshot=$1
 ca=$2
-[[ $snapshot =~ ^20[0-9]{6}T[0-9]{6}Z$ && $ca == /etc/apt/pg30-bootstrap-ca.crt && -s $ca && ! -L $ca ]]
-[[ $(dpkg --print-architecture) == amd64 ]]
-[[ -s /usr/share/keyrings/ubuntu-archive-keyring.gpg ]]
+[[ $snapshot =~ ^20[0-9]{6}T[0-9]{6}Z$ && $ca == /etc/apt/pg30-bootstrap-ca.crt ]] ||
+    snapshot_refuse argument_contract
+# This file contains only public trust anchors. The root-owned file must be
+# readable by APT's unprivileged downloader (_apt); never relax its sandbox.
+[[ -s $ca && ! -L $ca && $(stat -c '%u:%g:%a' -- "$ca") == 0:0:644 ]] ||
+    snapshot_refuse ca_unreadable
+[[ $(dpkg --print-architecture) == amd64 ]] || snapshot_refuse architecture_mismatch
+[[ -s /usr/share/keyrings/ubuntu-archive-keyring.gpg ]] || snapshot_refuse archive_keyring_missing
 # Override the package source list entirely. No rolling, PPA or mirror fallback.
 install -d -m 755 /etc/apt/pg30-empty-sources
 cat > /etc/apt/pg30-official.sources <<EOF
