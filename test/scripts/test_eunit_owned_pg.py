@@ -270,6 +270,58 @@ class EunitOwnedPgTests(unittest.TestCase):
         self.assertEqual(2, result.returncode)
         self.assertIn('IMBOY_EUNIT_AUDIO_WINDOW', result.stderr)
 
+    # ------------------------------------------------------ marker template
+    def template_probe(self, make_rc, erl_out, env=None):
+        """Run ensure_marker_template against stub make/erl on a synthetic root."""
+        stub = Path(tempfile.mkdtemp(prefix='imboy-eunit-owned-stub.'))
+        self.addCleanup(shutil.rmtree, stub, ignore_errors=True)
+        (stub / 'gmake').write_text(
+            '#!/usr/bin/env bash\nexit %d\n' % make_rc, encoding='utf-8')
+        (stub / 'erl').write_text(
+            '#!/usr/bin/env bash\nprintf "%s\\n"\n' % erl_out, encoding='utf-8')
+        for name in ('gmake', 'erl'):
+            (stub / name).chmod(0o755)
+        root = self.make_root()
+        body = definitions_only() + '''
+ROOT="$1"; EUNIT_CONFIG="$ROOT/sys"
+ensure_marker_template gmake
+printf 'binding=%s\\n' "${IMBOY_EUNIT_MARKER_TEMPLATE:-}"
+'''
+        merged = {k: v for k, v in os.environ.items()
+                  if not k.startswith('IMBOY_EUNIT_MARKER_TEMPLATE')}
+        merged['PATH'] = str(stub) + os.pathsep + os.environ['PATH']
+        merged.update(env or {})
+        result = subprocess.run(['bash', '-c', body, str(SCRIPT), 'run', str(root)],
+                                env=merged, text=True, capture_output=True, timeout=120)
+        return root, result
+
+    def test_marker_template_binding_is_exported_only_when_well_formed(self):
+        root, result = self.template_probe(0, '7722406834813968428:abcdef012345')
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn('candidate template binding: 7722406834813968428:abcdef012345',
+                      result.stdout)
+        self.assertIn('binding=7722406834813968428:abcdef012345', result.stdout)
+        self.assertTrue((root / 'template.log').exists())
+
+        root, result = self.template_probe(0, 'not-a-binding')
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn('candidate template unavailable', result.stdout)
+        self.assertIn('binding=\n', result.stdout)
+
+    def test_marker_template_prerequisite_failure_falls_back_to_fresh(self):
+        _, result = self.template_probe(1, '7722406834813968428:abcdef012345')
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn('candidate template prerequisites failed', result.stdout)
+        self.assertIn('binding=\n', result.stdout)
+
+    def test_marker_template_respects_an_explicit_binding(self):
+        binding = '7722406834813968428:abcdef012345'
+        _, result = self.template_probe(1, 'should-not-run',
+                                        env={'IMBOY_EUNIT_MARKER_TEMPLATE': binding})
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn('binding=' + binding, result.stdout)
+        self.assertNotIn('candidate template', result.stdout)
+
     # -------------------------------------------------------------- teardown
     SECRET_PATHS = ['secret.env', 'compose.json', 'sys.config', 'garage/garage.toml']
     # Garage writes its node key and its key table under its state directory.

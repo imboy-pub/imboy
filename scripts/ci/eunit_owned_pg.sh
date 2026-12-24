@@ -24,6 +24,9 @@
 #
 # run 缺省导出 IMBOY_EUNIT_AUDIO_WINDOW=short（Client Audio 夹具走 20s 有界会话，
 # 不再自然等待 3600s）；调用方显式设置 short|original 则保留，其他取值拒绝。
+# run 缺省全量（无 CMD）还会在本栈构建或复用候选模板并导出
+# IMBOY_EUNIT_MARKER_TEMPLATE；调用方已显式给出绑定时沿用，构建失败只记录并回退
+# fresh 供给。
 # TALK_OWNED_* 缺省不导出；调用方给出 5 个非机密值（MAINT_DB/PG_MARKER/PG_SYSTEM_ID/
 # RUN_ROOT/SCRATCH_ROOT）即选用该合同，PG 四项由本栈补齐，半套或不匹配即拒绝。
 #
@@ -560,6 +563,42 @@ talk_owned_env() {
     export TALK_OWNED_PG_PASSWORD="$EUNIT_OWNED_PG_PASSWORD"
 }
 
+# 模板克隆供给：在自有栈上构建或复用候选模板，并把
+# "<system_identifier>:<digest12>" 绑定交给本轮 EUnit VM；已显式给出绑定则沿用。
+# 构建失败只记录日志并回退 fresh 供给，不把优化失败当成通过或静默隐藏。
+ensure_marker_template() {
+    local make_bin=$1 binding
+    [ -z "${IMBOY_EUNIT_MARKER_TEMPLATE:-}" ] || return 0
+    if ! env IMBOYENV=local "$make_bin" -s deps quality-test-support >"$ROOT/template.log" 2>&1; then
+        log "candidate template prerequisites failed (see $ROOT/template.log); fixtures provision fresh"
+        return 0
+    fi
+    binding=$(
+        cd "$REPO" &&
+            EUNIT_CONFIG="$EUNIT_CONFIG" ERL_CRASH_DUMP_BYTES=0 erl -noshell -boot no_dot_erlang \
+                -pa ebin -pa .erlang.mk/quality-test-ebin -pa deps/*/ebin -eval '
+try
+    {ok, Repo} = file:get_cwd(),
+    Args = imboy_quality_fixture:pg_args_from_config(os:getenv("EUNIT_CONFIG") ++ ".config"),
+    {ok, _} = application:ensure_all_started(epgsql),
+    {ok, C} = imboy_quality_fixture:connect(Args#{database => "postgres"}),
+    Sys = imboy_quality_fixture:system_identifier(C),
+    Tpl = imboy_quality_resources:ensure_candidate_template(C, Args, Repo),
+    io:format("~s:~s~n", [Sys, maps:get(digest, Tpl)]),
+    halt(0)
+catch Class:Reason ->
+    io:format(standard_error, "marker_template_failed ~p:~p~n", [Class, Reason]),
+    halt(1)
+end.' 2>>"$ROOT/template.log"
+    ) || binding=""
+    if [[ "$binding" =~ ^[0-9]+:[0-9a-f]{12}$ ]]; then
+        export IMBOY_EUNIT_MARKER_TEMPLATE="$binding"
+        log "candidate template binding: $binding"
+    else
+        log "candidate template unavailable; opted-in fixtures provision fresh (see $ROOT/template.log)"
+    fi
+}
+
 cmd_run() {
     load_root
     [ -f "$ROOT/secret.env" ] || die "secret.env missing in $ROOT"
@@ -613,6 +652,7 @@ cmd_run() {
         # 本仓要求 GNU Make 4+；macOS 自带 make 3.81 时退到 gmake。
         make_bin="make"
         make --version 2>/dev/null | grep -q 'GNU Make 4' || make_bin=gmake
+        ensure_marker_template "$make_bin"
         log "full run: IMBOYENV=local $make_bin eunit-local (config=$EUNIT_CONFIG)"
         exec env IMBOYENV=local "$make_bin" eunit-local EUNIT_CONFIG="$EUNIT_CONFIG" EUNIT_USE_RELAY=0 \
             EUNIT_RELAY_TARGET="$EUNIT_RELAY_TARGET"
