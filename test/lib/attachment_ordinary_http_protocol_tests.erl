@@ -188,7 +188,7 @@ roundtrip(S, D) ->
     %% confirm 放行。
     Pinless = post(S, "/api/v1/attachment/confirm", Body),
     ?assertEqual(400, maps:get(<<"code">>, Pinless)),
-    ?assertEqual(<<"上传内容未固定，请先完成网关上传"/utf8>>, maps:get(<<"msg">>, Pinless)),
+    ?assertEqual(<<"请先通过 presign 登记 sha256 和 size 后重新上传"/utf8>>, maps:get(<<"msg">>, Pinless)),
     ok = attach_pending_repo:register_content_pin(Key, #{
         <<"version">> => 1,
         <<"sha256">> => binary:encode_hex(crypto:hash(sha256, Bytes), lowercase),
@@ -230,7 +230,9 @@ roundtrip(S, D) ->
         uri_string:compose_query([
             {<<"object_key">>, Key}, {<<"mime_type">>, <<"image/png">>}
         ]),
-    {ok, {{_, 409, _}, _, ReplacementResp}} = httpc:request(
+    %% T51：multipart 替换入口已 410 退役（升级错误，不再流式接收正文），
+    %% 待定会话与已落字节保持不可变。
+    {ok, {{_, 410, _}, _, _ReplacementResp}} = httpc:request(
         post,
         {
             maps:get(base, S) ++ "/api/v1/attachment/upload?" ++ binary_to_list(UploadQ),
@@ -241,9 +243,6 @@ roundtrip(S, D) ->
         [{timeout, 30000}],
         [{body_format, binary}]
     ),
-    Replacement = jsone:decode(ReplacementResp),
-    ?assertEqual(409, maps:get(<<"code">>, Replacement)),
-    ?assertEqual(<<"session_not_renewable">>, maps:get(<<"msg">>, Replacement)),
     {ok, I} = attachment_storage:session_location(Key),
     Mod = attachment_storage:driver_module(atom_to_binary(maps:get(driver, I))),
     ?assertEqual({ok, Bytes}, Mod:read_snapshot(I)).
