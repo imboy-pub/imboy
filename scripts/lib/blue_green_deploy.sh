@@ -67,7 +67,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 #   IMBOY_DEPLOY_PROD_ENV_FILE  环境层配置文件（default: /usr/local/imboy-prod.env；
 #                               启动节点前 source，含 IMBOY_ATTACHMENT_REGISTRY 等）
 #   IMBOY_DEPLOY_JOURNAL_DATA_DIR Journal（WAL）数据目录绝对路径（空=以服务器 sys.pro.config 为准）
-#   IMBOY_DEPLOY_JOURNAL_MEMBER_NODE 预检只读探得的 Journal 落盘成员完整名（供自动核验，非改名开关）
+#   IMBOY_DEPLOY_JOURNAL_MEMBER_NODE 预检只读探得的 Journal 落盘成员完整名（历史固定名只作诊断，非改名开关）
 #   IMBOY_DEPLOY_HEALTH_TIMEOUT_SECS 新节点启动/健康探测预算秒数，范围 10..1800（default: 40）
 #   IMBOY_DEPLOY_TSID_DC_ID 数据中心 ID（default: 1）
 #   IMBOY_DEPLOY_TSID_DC_BITS DC 位宽，全集群一致（default: 3）
@@ -143,7 +143,7 @@ COOKIE="${IMBOY_DEPLOY_COOKIE:-imboy_local_dev_only}"
 BRANCH="${IMBOY_DEPLOY_BRANCH:-main}"
 SOURCE_HEAD="${IMBOY_DEPLOY_SOURCE_HEAD:-}"
 LEGACY_NAME_MIGRATION="${IMBOY_DEPLOY_LEGACY_NAME_MIGRATION:-0}"
-# 发布入口预检只读探得的 Journal 落盘成员完整名（仅作自动核验输入之一，非人工改名开关）
+# 发布入口预检只读探得的 Journal 落盘成员完整名；不能为历史固定名授权接管。
 JOURNAL_MEMBER_NODE_EXPECTED="${IMBOY_DEPLOY_JOURNAL_MEMBER_NODE:-}"
 # --local 模式下远端迁移 staging 目录（空 = 非 -l 模式，迁移读 release 内 priv/migrations）
 MIGRATE_STAGING=""
@@ -817,20 +817,15 @@ require_running_release_identity() {
   [ "$actual" = "${identity#* }" ]
 }
 
-# 自动核验「历史固定 Journal 节点名」的活动 release（如 prod_a833bb49f 在 abd25ceab 之前
-# 被后续提交沿用为运行名，导致 vm.args 与 etc/source-head 前 9 位不一致）。
-# 不需要人工声明节点名、不改写线上任何文件；只在离线模式且以下独立证据全部闭合时返回 0：
-#   1) Git 来源链：active source-head 提交存在；节点名前缀解析到真实提交且为 active 源码的祖先
-#      （符合旧「固定节点名」规则）；active 源码又是候选提交的祖先（禁止借道发布更旧代码）。
-#   2) 运行绑定：Nginx 活动端口唯一监听 PID、-root 目录与 release RPC pid 同源（find_running_release_for_port），
-#      且 RPC node() 与 vm.args -name 完全一致（兼容无顶层 readyz.node 字段的旧包），/healthz 正常。
-#   3) Journal 落盘成员：入口只读预检探得的落盘成员必须等于该活动节点名；候选安装后、停旧前的
-#      启动守卫还会再次强制 PERSISTED_NODE == ACTIVE_NODE_FULL（见下文 L2802 同一检查）。
-# 任一失败返回非零并设置 HISTORICAL_VERIFY_FAIL_REASON，调用方在任何启停之前 fail-closed。
-verify_historical_fixed_active_node() {
+# 历史固定名与自身完整源码提交不符时，仅诊断可观察的一致性：
+# Git 祖先关系核对的是声明，进程/RPC/healthz/落盘成员核对的是现状。
+# 即使一致，也不能证明旧安装制品来源或可恢复、可回退，绝不授权启停。
+diagnose_historical_fixed_active_node() {
   local origin_prefix origin_sha rpc_node bound_dir
   HISTORICAL_VERIFY_FAIL_REASON=""
-  HISTORICAL_VERIFY_ORIGIN_SHA=""
+  if [ "$STOPPED_ACTIVE_SLOT" -eq 1 ]; then
+    HISTORICAL_VERIFY_FAIL_REASON="active_slot_stopped"; return 1
+  fi
   if [ "$OFFLINE_UPGRADE" -ne 1 ]; then
     HISTORICAL_VERIFY_FAIL_REASON="offline_required"; return 1
   fi
@@ -863,7 +858,7 @@ verify_historical_fixed_active_node() {
   fi
   rpc_node="$(ssh_capture "
     : imboy-active-rpc-node
-    '$ACTIVE_DIR/bin/imboy' eval 'node().' 2>/dev/null
+    timeout 10s '$ACTIVE_DIR/bin/imboy' eval 'node().' 2>/dev/null
   " 2>/dev/null || true)"
   rpc_node="${rpc_node//\'/}"
   rpc_node="${rpc_node//[[:space:]]/}"
@@ -876,7 +871,6 @@ verify_historical_fixed_active_node() {
   if [ -z "$JOURNAL_MEMBER_NODE_EXPECTED" ] || [ "$JOURNAL_MEMBER_NODE_EXPECTED" != "$ACTIVE_NODE_FULL" ]; then
     HISTORICAL_VERIFY_FAIL_REASON="journal_member_not_active_node"; return 1
   fi
-  HISTORICAL_VERIFY_ORIGIN_SHA="$origin_sha"
   return 0
 }
 
@@ -2314,20 +2308,12 @@ if [ "$CURRENT_COLOR" = legacy ]; then
     || fail "legacy 首次割接要求在 .env.deploy 配置 DEPLOY_LEGACY_STOP_ACK"
 fi
 
+STOPPED_ACTIVE_SLOT=0
 if ! ssh_exec "ss -tlnH \"sport = :$OLD_PORT\" 2>/dev/null | grep -q ."; then
   if OLD_DIR="$(find_stopped_release_for_port "$OLD_PORT")"; then
     safe_release_dir "$OLD_DIR" || fail "历史 release 目录不安全: $OLD_DIR"
-    read_stopped_tsid_identity "$OLD_DIR" \
-      || fail "停机旧 release 无可信 TSID 身份标记，拒绝猜测恢复；须人工核对原运行身份"
-    OLD_NODE_STOPPED=1
-    if [ "$OFFLINE_UPGRADE" -eq 1 ] || [ "$CURRENT_COLOR" = legacy ]; then
-      log "检测到活动槽已停机，保留 $OLD_DIR 作为恢复点"
-    else
-      log "检测到活动槽停机，先恢复 Nginx 当前指向的 $CURRENT_COLOR 节点"
-      recover_old_node_before_cutover \
-        || fail "现有 $CURRENT_COLOR 节点恢复失败，拒绝继续发布"
-      FAIL_RECOVERY_ATTEMPTED=0
-    fi
+    # 只记录物理停机，身份核验通过前不能置 OLD_NODE_STOPPED：fail() 也可能触发自动恢复。
+    STOPPED_ACTIVE_SLOT=1
   else
     [ "$?" -eq 1 ] || fail "B38: 原活动 release 未绑定、不唯一或绑定不符，拒绝误判为首次安装"
     [ "$OFFLINE_UPGRADE" -eq 0 ] || fail "无法定位原活动 release，拒绝对既有数据库猜测切流目标"
@@ -2340,7 +2326,7 @@ fi
 
 ACTIVE_DIR=""
 if [ "$CURRENT_COLOR" != none ]; then
-  if [ "$OLD_NODE_STOPPED" -eq 1 ] && [ -n "$OLD_DIR" ]; then
+  if [ "$STOPPED_ACTIVE_SLOT" -eq 1 ]; then
     ACTIVE_DIR="$OLD_DIR"
   else
     ACTIVE_DIR="$(find_running_release_for_port "$OLD_PORT")" \
@@ -2359,16 +2345,13 @@ if [ "$CURRENT_COLOR" != none ]; then
     ACTIVE_IDENTITY_DIAGNOSTIC=""
     ACTIVE_IDENTITY_HINT=""
     if [[ "$ACTIVE_NODE_SHORT" =~ ^prod_[0-9a-f]{9}$ ]]; then
-      # prod_<9hex> 外形本身不是可信来源，但满足全部自动核验证据时可证明它是旧固定名规则
-      # 沿用的真实 Journal 落盘节点；核验不过仍在停旧前拒绝，绝不改写线上信息凑相等。
-      if ! verify_historical_fixed_active_node; then
-        ACTIVE_IDENTITY_DIAGNOSTIC="historical_fixed_name_unverified"
-        ACTIVE_IDENTITY_HINT="
+      ACTIVE_IDENTITY_DIAGNOSTIC="historical_fixed_name_unverified"
+      if diagnose_historical_fixed_active_node; then
+        HISTORICAL_VERIFY_FAIL_REASON="artifact_and_recovery_evidence_required"
+      fi
+      ACTIVE_IDENTITY_HINT="
 当前不能自动接管历史固定节点：需要独立核验旧原生发布制品、运行安装绑定，以及可恢复备份和回退证据。
 请先在隔离副本核对；--offline 不会放行此身份冲突，请勿改写运行中 release 的信息、节点配置或槽位标记。"
-      else
-        log "历史固定名旧节点自动核验通过（${ACTIVE_NODE_FULL}）：目录/端口/RPC node()/healthz 与 Journal 落盘成员一致，前缀提交 ${HISTORICAL_VERIFY_ORIGIN_SHA:0:9} 为源码 ${ACTIVE_SOURCE_HEAD:0:9} 的祖先；进入离线重签接管"
-      fi
     elif [ "$LEGACY_NAME_MIGRATION" -ne 1 ] || [ "$OFFLINE_UPGRADE" -ne 1 ] \
       || [ "${#ACTIVE_NODE_SHORT}" -ne "${#NODE_NAME}" ]; then
       ACTIVE_IDENTITY_DIAGNOSTIC="legacy_name_requirements_not_met"
@@ -2379,6 +2362,23 @@ if [ "$CURRENT_COLOR" != none ]; then
   fi
   if [ "$ACTIVE_NODE_FULL" = "${NODE_NAME}@${NODE_HOST}" ] && [ "$ACTIVE_SOURCE_HEAD" != "$SOURCE_HEAD" ]; then
     fail "不同完整 Git 提交派生到同一节点名 $NODE_NAME；拒绝按同名续跑或停止活动节点"
+  fi
+  if [ "$STOPPED_ACTIVE_SLOT" -eq 1 ]; then
+    read_stopped_tsid_identity "$OLD_DIR" \
+      || fail "停机旧 release 无可信 TSID 身份标记，拒绝猜测恢复；须人工核对原运行身份"
+    OLD_NODE_STOPPED=1
+    if [ "$OFFLINE_UPGRADE" -eq 1 ] || [ "$CURRENT_COLOR" = legacy ]; then
+      log "检测到活动槽已停机，保留 $OLD_DIR 作为恢复点"
+    else
+      log "检测到活动槽停机，先恢复 Nginx 当前指向的 $CURRENT_COLOR 节点"
+      recover_old_node_before_cutover \
+        || fail "现有 $CURRENT_COLOR 节点恢复失败，拒绝继续发布"
+      FAIL_RECOVERY_ATTEMPTED=0
+      # 恢复后再确认该端口仍由同一 release 的同一身份提供服务。
+      [ "$(find_running_release_for_port "$OLD_PORT")" = "$ACTIVE_DIR" ] \
+        && [ "$(read_installed_release_identity "$ACTIVE_DIR")" = "$ACTIVE_IDENTITY" ] \
+        || fail "原槽恢复后 release 身份已变化，拒绝继续"
+    fi
   fi
   if [ "$OLD_NODE_STOPPED" -eq 0 ]; then
     capture_running_tsid_identity "$ACTIVE_DIR" \

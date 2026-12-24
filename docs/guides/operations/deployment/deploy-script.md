@@ -133,19 +133,19 @@ DB_USER=imboy_user             # 数据库用户
   同前缀不同 SHA、SHA/配置/运行身份不符、发布事务绑定冲突，都在停旧或切流前拒绝。
 - 不要在生产运行时配置里用 `VMARGS_PATH`、`RELX_CONFIG_PATH` 或额外 Erlang 参数绕开
   已绑定的 release 配置。停旧前和启动时均核对配置来源，切流前再核对实际就绪节点名。
-- 首次接管同主机、等字节长的非标准历史 Journal 节点，须使用显式 `api --offline`
+- 首次接管同主机、等字节长的非 `prod_<sha9>` 形态的历史 Journal 节点，须使用显式 `api --offline`
   （也可用 `all --offline -l`）并通过归属验证。长度不同则在停旧前拒绝，不能靠给
   `DEPLOY_NODE_NAME` 填旧值绕过，详见下文「Journal 数据目录与节点名」。
-- 旧固定名规则下形如 `prod_<9位hex>` 但与本包 `etc/source-head` 不同的活动节点，由脚本
-  在离线模式下自动核验（`all` 探测到落盘成员与候选异名时会自动转离线），无需人工填写节点名：
-  节点前缀可解析为真实提交且为该活动 `source-head` 的祖先（且 `source-head` 是候选提交的祖先）、
-  活动端口/RPC pid/目录归属一致且 RPC `node()` 等于 `vm.args`、活动 `/healthz` 正常、
-  预检落盘成员等于该节点名且等长。全部闭合才在停旧前放行进入原地重签；任一不符仍在启停前
-  拒绝（`identity_diagnostic=historical_fixed_name_unverified verify_reason=...`）。
+- 旧固定名 `prod_<9位hex>` 若与该旧包自己的 `etc/source-head` 不对应，脚本会拒绝接管，
+  包括自动转离线的 `all -l` 和显式 `--offline`。离线时可诊断 Git 祖先关系、活动进程及
+  Journal 落盘成员是否一致，但这些不是旧包制品来源、停机续跑或回退的证明；即使全部吻合，
+  仍在启停、重签与切流前拒绝（`identity_diagnostic=historical_fixed_name_unverified`）。
 
 The production Backend node is `prod_<first 9 hex characters of the full release commit>@127.0.0.1`.
 Deploy a clean committed checkout; the optional node setting only asserts the derived name. A
 same-width legacy Journal identity requires explicit offline maintenance and identity verification.
+A historical `prod_<sha9>` name that disagrees with its own release's recorded commit is not eligible
+for automated takeover, including in offline mode. Matching observations are diagnostic only.
 A rollback binds to the historical target release's own commit and node, never the current checkout.
 
 每个发布提交中的 `VERSION` 与 `relx.config` 必须事先一致；入口不重写。
@@ -201,8 +201,8 @@ ssh -p $SERVER_PORT $SERVER_USER@$SERVER_HOST "echo ok"
 ### 全量部署
 
 `all` 等价于依次执行 `api`、`admin`、`cs --skip-backend`、`web` 四个组件（后端只执行一次：
-普通部署为蓝绿；若 Journal 落盘成员与候选节点名不同，`api` 段会自动转离线重签维护升级
-（停旧 → 原地重签 → 启新 → 切流），不需要也不应手工再拼 `--offline`；数据库迁移包含在 `api` 内，
+普通部署为蓝绿；若标准形态的 Journal 落盘成员与候选节点名不同，`api` 段会自动转入离线流程。
+只有旧槽身份核验通过才执行停旧、原地重签、启新与切流；转离线不放行未验证的历史固定名。数据库迁移包含在 `api` 内，
 `migrate` 不作为独立步骤重复执行）。顺序为
 api → admin → cs artifact/gateway → web → 统一 readiness。`all` 包含 web（本地 Flutter 构建），
 因此必须带 `-l`：
@@ -309,9 +309,9 @@ CS_SMOKE_SHOP_ORIGIN=https://shop.example.com # smoke 用的宿主页 origin（�
 - nginx 切换前先 `nginx -t` 验证配置，失败自动回滚备份
 - 普通并行蓝绿可用 `DEPLOY_STOP_OLD=false` 保留旧节点；需要 Journal 离线重签时不能让
   新旧节点同时打开同一目录，不适用这个保留旧节点的流程。
-- **Journal 单机落盘**：数据目录绑定落盘成员节点名。候选名与落盘成员不同（如提交派生名变化）
-  时，即使命令是 `all` 或 `api` 而不带 `--offline`，入口也会自动转入离线维护升级：停旧节点
-  （出现停机窗口）→ 原地事务化重签落盘身份（等长名）→ 离线迁移 → 在目标槽启新并健康核验 →
+- **Journal 单机落盘**：数据目录绑定落盘成员节点名。候选名与标准形态的落盘成员不同（如提交
+  派生名变化）时，`all` 或 `api` 无需带 `--offline` 即转入离线流程，但不跳过旧槽身份核验。
+  通过后才停旧节点（出现停机窗口）→ 原地事务化重签（等长名）→ 离线迁移 → 启新并健康核验 →
   Nginx 切流。前端 admin/cs/web 在 `all` 中随后继续。重签完成后若后续步骤失败，不要手工起旧包，
   保持同一提交重跑同一命令自动续跑（resume）。
 
@@ -377,7 +377,7 @@ SELECT EXISTS (SELECT 1 FROM public.msg_journal_c2g_member_rejoin_intent) AS has
 |------|------|
 | SSH ControlMaster | 整个部署只握手一次，所有命令复用同一 TCP 连接 |
 | 远端编译 | 从远端分支取到与本地已确认的完整 Git SHA 一致的提交后 `make rel`；`-l` 改为上传 `git archive` 导出的同一提交 |
-| 节点命名 | 完整发布提交派生 `prod_<sha9>@127.0.0.1`；`DEPLOY_NODE_NAME` 只可断言该结果；非标准历史身份接管要求等长并显式 `--offline`；形如 `prod_<9位hex>` 的旧固定名与自身 `source-head` 不符时，离线模式下自动核验（前缀真实提交为 active 源码祖先、active 源码为候选祖先、端口/进程/RPC `node()` 同源、`/healthz` 正常、预检落盘成员等于该节点名），全通过才允许停旧并重签，失败在停旧前以 `identity_diagnostic=historical_fixed_name_unverified verify_reason=...` 拒绝 |
+| 节点命名 | 完整发布提交派生 `prod_<sha9>@127.0.0.1`；`DEPLOY_NODE_NAME` 只可断言该结果。非标准历史身份接管要求等长并显式 `--offline`；形如 `prod_<sha9>` 但与旧包自身提交不符的旧固定名仅作只读诊断，不准接管。 |
 | Journal 落盘身份 | 所有启停前只读核对 `ra/<uid>/config`、`identity/<cluster>.term` 与完整候选节点名。离线换名仅在身份自洽、等长时给出 `JOURNAL_STORE=REKEY_REQUIRED`；停旧并重签后必须严格复核。未完成事务只允许核实同一候选后续跑，不允许带遗留事务启动 |
 | 就绪检测 | 每 2s 探 `GET /healthz`，默认每阶段预算变量为 40 秒；切流前除 HTTP 200 和版本外，还必须核对实际节点名、监听进程与已绑定的 release 归属。同版本返回 200 不足以切流 |
 | 依赖 pin 对齐 | 编译前 `scripts/lib/sync_pinned_deps.sh` 让服务器 `deps/` 的检出与 `include/deps.mk` 的 pin 一致（erlang.mk 只在依赖目录缺失时才拉取，pin 升级本身不触发），编译后 `--check` 复核。无漂移时零开销；有漂移时该次发布把漂移的依赖一次性升到 pin 并重编，构建明显变长 |
@@ -479,19 +479,14 @@ Journal 的 Ra 成员配置（数据目录下 `ra/<uid>/config`）与身份旁�
 - **新目录**使用候选提交派生的节点名。**现有标准节点**与新提交异名时，部署入口走离线
   重签，不让两节点并存打开该目录；同名仅可在完整提交和已有 release 身份一致时幂等复用，
   或续跑已核验的同一事务。九位前缀相同而完整 SHA 不同不是幂等。
-- **非标准历史节点**必须与派生完整名同主机且等字节长，使用显式 `api --offline`（`all` 探测到
-  落盘成员与候选异名时自动转离线），并证明活动或已绑定的原 release、`vm.args`、实际节点及
-  Journal 落盘身份相符。任何变长名都在停旧前拒绝；须按照 Journal 运维流程迁移数据目录，
-  不能将 `DEPLOY_NODE_NAME` 改成旧名。
-- **旧固定名 `prod_<9位hex>` 与自身 `source-head` 不符**（`abd25ceab` 之前固定节点名规则的
-  产物，例如 12-15 生产的 `prod_a833bb49f` 跑 `dbd5dda17` 源码）：脚本在离线模式下自动核验，
-  不需要人工声明旧名，也不改写线上任何文件——要求节点名前缀解析到真实提交且为活动
-  `source-head` 的祖先、活动 `source-head` 为候选提交的祖先、Nginx 活动端口唯一监听 PID 与
-  `-root`/release RPC pid 同源、RPC `node()` 等于 `vm.args` `-name`、`/healthz` 为 ok、预检
-  落盘成员等于该活动节点名且与候选等长；候选安装后的启动守卫还会在停旧前再核对
-  `PERSISTED_NODE == ACTIVE_NODE_FULL`。任一不符都在启停前拒绝并给出
-  `identity_diagnostic=historical_fixed_name_unverified verify_reason=<具体原因>`。不要改写
-  运行中 release 的 `etc/source-head`、`vm.args` 或槽位标记来凑相等。
+- **非 `prod_<sha9>` 形态的历史节点**必须与派生完整名同主机且等字节长，使用显式
+  `api --offline`，并证明活动或已绑定的原 release、`vm.args`、实际节点及 Journal 落盘身份相符。
+  任何变长名都在停旧前拒绝；不能将 `DEPLOY_NODE_NAME` 改成旧名。
+- **旧固定名 `prod_<sha9>` 与旧包自身 `source-head` 不符**：即使该前缀是旧包所声明提交的
+  祖先，活动端口、进程、RPC 节点名、健康状态和落盘成员也都一致，脚本仍不启停该节点、
+  不重签、不迁移、不切流。这些观察不能证明旧安装制品来源，也不能保证停旧后可续跑或回退。
+  已停机的同类旧槽也不会被自动启动。先在隔离副本独立核验旧制品与安装绑定、备份可恢复，
+  演练停旧中断后的续跑以及切流后的回退，再另行批准维护方案，不能改写线上身份来凑相等。
 - **中断续跑**核对服务器标记 `$DEPLOY_PROJECT_DIR/.imboy-deploy-node-name`（完整源码 SHA
   与不含主机的候选节点名）。只续跑原提交/原候选；冲突、不可读或重签清单目标不明时保留现场，
   不覆盖标记，不继续启停。中断在重签阶段且目标可验证时，同一候选 `api --offline` 可
@@ -687,17 +682,18 @@ curl -fsSL https://bun.sh/install | bash
 `prod_<source-head前9位>` 对应关系。`active_source_head` 是旧包源码提交，不是本次候选提交；
 `candidate_node` 才是本次派生节点名。常见原因与处置：
 
-- 旧包是 `abd25ceab` 之前固定节点名规则的产物（节点名沿用历史 Journal 落盘成员，如
-  `prod_a833bb49f`，而 `source-head` 为后续提交 `dbd5dda17…`）。脚本在离线模式下自动核验
-  Git 祖先链、端口/进程/RPC `node()` 绑定、`/healthz` 与 Journal 落盘成员；**全部吻合会自动
-  放行**并打印 `历史固定名旧节点自动核验通过`。若仍失败，按 `verify_reason` 排查：
-  - `offline_required`：本次未进入离线模式（通常因预检未读到 Journal 落盘成员或调用参数不对）；
-  - `rpc_node_name_mismatch` / `port_release_binding_mismatch`：活动进程实际 `node()`、监听 PID、
-    `-root` 目录与 release RPC 不一致，先核查进程归属，不要停进程；
-  - `journal_member_not_active_node`：预检落盘成员与活动节点名不一致，先按 Journal 运维流程核对；
-  - `node_prefix_not_commit` / `node_origin_not_ancestor_of_active_source` /
-    `active_source_not_ancestor_of_candidate`：本地仓库缺少旧包源码提交、节点前缀非真实提交
-    或其祖先关系不成立（例如试图借该通道发布更旧/非主线代码），先核对完整提交来源。
+- 旧包可能沿用了固定节点名（例如 `prod_a833bb49f`，旧包记录的源码则是 `dbd5dda17…`）。
+  离线模式下脚本只比较 Git 祖先链、监听进程/RPC 归属、`/healthz` 和 Journal 落盘成员，
+  **比较结果不会授权接管**。`verify_reason` 表示拒绝原因：
+  - `artifact_and_recovery_evidence_required`：上述观察一致，但仍无独立制品来源与恢复证据；
+  - `active_slot_stopped`：旧槽已停，脚本不会尝试启动它以取得活体证据；
+  - `offline_required`：不是离线模式，未执行离线诊断；切换为 `--offline` 也不会放行；
+  - `rpc_node_name_mismatch` / `port_release_binding_mismatch` / `active_healthz_not_ok`：
+    核查进程归属与健康状态，不要停进程；
+  - `journal_member_not_active_node`：先按 Journal 运维流程核对落盘成员；
+  - `active_source_commit_missing` / `node_prefix_not_commit` / `node_origin_not_ancestor_of_active_source`
+    / `active_source_not_ancestor_of_candidate`：先核对本地 Git 对象与旧包声明，不能把祖先关系
+    当作制品验真。
 - **不要**修改运行中 release 的 `etc/source-head`、`vm.args`、槽位标记，或把 `DEPLOY_NODE_NAME`
   填成旧名；也不要在停旧前手动杀进程或删除/改名 Journal 数据目录。
 

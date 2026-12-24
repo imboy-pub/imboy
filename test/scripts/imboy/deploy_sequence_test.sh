@@ -194,6 +194,10 @@ case "$cmd" in
     printf '%s\n' "journal_restore=ok backup='${MOCK_RB_BACKUP:-}' kept=${MOCK_RB_JDIR:-/var/lib/imboy/journal}.postupgrade-test"
     exit 0
     ;;
+  *journal_node_rekey.escript*" apply "*|*journal_node_rekey.escript*" resume "*)
+    echo JOURNAL_REKEY_MUTATION >>"$MOCK_LOG"
+    exit 0
+    ;;
   *journal_node_rekey.escript*status*)
     printf '%s\n' "${MOCK_REKEY_TXN:-NONE}"
     exit 0
@@ -1188,17 +1192,40 @@ else
   bad '历史节点名长度门禁未阻断' "$(cat "$TMP_ROOT/output.log")"
 fi
 
-# 历史固定名 prod_a833bb49f（真实祖先提交前缀，source-head 为后代提交）：脚本自动核验全部证据，无需人工填节点名。
-if MOCK_ACTIVE_NODE=prod_a833bb49f run_deploy '' green --offline \
-   && grep -q '历史固定名旧节点自动核验通过' "$TMP_ROOT/output.log" \
-   && grep -qx STOP "$MOCK_LOG" && grep -qx DAEMON "$MOCK_LOG" && grep -qx SWITCH "$MOCK_LOG" \
-   && [ "$(grep -n -x STOP "$MOCK_LOG" | cut -d: -f1)" -lt "$(grep -n -x DAEMON "$MOCK_LOG" | head -n1 | cut -d: -f1)" ] \
-   && [ "$(grep -n -x DAEMON "$MOCK_LOG" | head -n1 | cut -d: -f1)" -lt "$(grep -n -x SWITCH "$MOCK_LOG" | head -n1 | cut -d: -f1)" ]; then
-  ok '历史固定名旧节点自动核验全证据闭合时按停旧→启新→切流接管'
-else
-  bad '历史固定名自动核验正向离线链路未通过或时序错误' "$(tr '\n' ',' <"$MOCK_LOG") $(cat "$TMP_ROOT/output.log")"
-fi
-rm -f -- "$MOCK_LOG.upgrade"
+# 即使全部只读诊断吻合，显式 --offline 与 all -l 自动传入的 -l --offline 都不是接管许可。
+for historical_mode in explicit_offline all_local_auto_offline; do
+  historical_args=(--offline)
+  if [ "$historical_mode" = all_local_auto_offline ]; then
+    historical_args=(-l --offline)
+  fi
+  if MOCK_ACTIVE_NODE=prod_a833bb49f run_deploy '' green "${historical_args[@]}"; then
+    bad "只读诊断被误当作历史固定名接管许可 ($historical_mode)" ""
+  elif grep -q 'identity_diagnostic=historical_fixed_name_unverified .*verify_reason=artifact_and_recovery_evidence_required' "$TMP_ROOT/output.log" \
+       && ! grep -qxE 'GIT_ARCHIVE|IMMUTABLE_SOURCE_SYNC|BUILD|INSTALL|DB_PROBE|STOP|RECOVER_OLD|DAEMON|SWITCH|OFFLINE_MIGRATE|JOURNAL_REKEY_MUTATION' "$MOCK_LOG"; then
+    ok "历史固定名只读诊断吻合仍在任何启停和重签前拒绝 ($historical_mode)"
+  else
+    bad "历史固定名拒绝原因或零副作用断言不符 ($historical_mode)" "$(tr '\n' ',' <"$MOCK_LOG") $(cat "$TMP_ROOT/output.log")"
+  fi
+  rm -f -- "$MOCK_LOG.upgrade"
+done
+
+# 已停机时，普通发布不能先恢复未确认的历史槽；离线续跑也不能用它猜测恢复点。
+for historical_mode in stopped_online stopped_offline; do
+  historical_args=()
+  if [ "$historical_mode" = stopped_offline ]; then
+    historical_args=(--offline)
+  fi
+  if MOCK_ACTIVE_NODE=prod_a833bb49f MOCK_NGINX_COLOR=green MOCK_TSID_STORED_IDENTITY='{1,2,3}' \
+     run_deploy '' none ${historical_args[@]+"${historical_args[@]}"}; then
+    bad "已停机历史固定名被自动恢复或续跑 ($historical_mode)" ""
+  elif grep -q 'identity_diagnostic=historical_fixed_name_unverified .*verify_reason=active_slot_stopped' "$TMP_ROOT/output.log" \
+       && ! grep -qxE 'BUILD|INSTALL|DB_PROBE|STOP|RECOVER_OLD|DAEMON|SWITCH|OFFLINE_MIGRATE|JOURNAL_REKEY_MUTATION' "$MOCK_LOG"; then
+    ok "停机的未验证历史槽不会自动启动、重签或切流 ($historical_mode)"
+  else
+    bad "停机历史槽拒绝原因或零副作用断言不符 ($historical_mode)" "$(tr '\n' ',' <"$MOCK_LOG") $(cat "$TMP_ROOT/output.log")"
+  fi
+  rm -f -- "$MOCK_LOG.upgrade"
+done
 
 # 同一入口非 --offline（蓝绿参数）必须仍拒绝，且拒绝点无任何停旧/构建/切流副作用。
 if MOCK_ACTIVE_NODE=prod_a833bb49f run_deploy '' green; then
@@ -1210,7 +1237,7 @@ else
   bad '非离线模式拒绝原因或时序不符' "$(cat "$TMP_ROOT/output.log")"
 fi
 
-# 其余独立证据任一项不成立时，均在停旧前 fail-closed 并给出具体 verify_reason。
+# 其余一致性检查不成立时，也在停旧前拒绝并给出具体 verify_reason。
 run_historical_reject_case() {
   local knob=$1 want_reason=$2
   if ( export "${knob%%=*}=${knob#*=}"; MOCK_ACTIVE_NODE=prod_a833bb49f; export MOCK_ACTIVE_NODE; run_deploy '' green --offline ); then
