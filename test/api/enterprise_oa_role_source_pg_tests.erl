@@ -558,12 +558,14 @@ t_owner_attribution(#{conn := C, s4 := #{sys := Sys, cred := Cred, org := Org}} 
 %% 保留为 admin/removed；S2 恢复 active 时不得 500（local_membership_conflict），
 %% 应恢复行并由 apply_source_role + rederive 收敛。
 t_multi_source_restore(#{conn := C, s2 := #{sys := Sys, cred := Cred, org := Org}} = S) ->
-    Ext = <<"role-restore-p">>,
+    %% 套件唯一前缀（ROLE-10 专用）：全局换池夹具下与跨套件 mobile/ext 池零重叠，
+    %% 杜绝全量并发时未映射原子走 provision_error(_) 兜底 500（run22l 首曝）。
+    Ext = <<"role10-restore-p">>,
     ok = sync_ok(S, Cred, Org, <<"role-r-a">>, 1, [
         #{ext => Ext, name => <<"Restore P">>, role => <<"admin">>, mver => 1}
     ]),
     P = provision(S, Cred, Org, <<"role-r-p">>, [
-        #{ext => Ext, mobile => <<"13900010004">>}
+        #{ext => Ext, mobile => <<"13900100004">>}
     ]),
     ?assertEqual(200, maps:get(status, P), {prov, P}),
     OrgId = org_id(C, Sys, Org),
