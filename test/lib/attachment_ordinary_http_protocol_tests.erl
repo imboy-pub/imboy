@@ -188,7 +188,7 @@ roundtrip(S, D) ->
     %% confirm 放行。
     Pinless = post(S, "/api/v1/attachment/confirm", Body),
     ?assertEqual(400, maps:get(<<"code">>, Pinless)),
-    ?assertEqual(<<"上传内容未固定，请先完成网关上传"/utf8>>, maps:get(<<"msg">>, Pinless)),
+    ?assertEqual(<<"请先通过 presign 登记 sha256 和 size 后重新上传"/utf8>>, maps:get(<<"msg">>, Pinless)),
     ok = attach_pending_repo:register_content_pin(Key, #{
         <<"version">> => 1,
         <<"sha256">> => binary:encode_hex(crypto:hash(sha256, Bytes), lowercase),
