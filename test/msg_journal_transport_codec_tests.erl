@@ -1,0 +1,468 @@
+-module(msg_journal_transport_codec_tests).
+
+%%% 独立 Journal 窄传输客户端的线编解码契约（msg_journal_transport_codec）。
+%%%
+%%% fixture 来源：2026-12-24 journal 候选 52ddcdd 的 named 节点
+%%% `uirv1journal@127.0.0.1:19443` 经 mTLS wire 返回的真实 Ra 结果
+%%% （/private/tmp/uirv1/logs/probe-final.log）。本文件锁定的事实：
+%%%   - wire 回包还原成 imboy_journal facade 的原生返回形状，调用方的
+%%%     模式匹配（含 msg_journal_writer:normalize_append_result/3）与
+%%%     嵌入式模式逐字一致；
+%%%   - {timeout, ServerId}（facade 层 ra 超时）归一为 outcome_unknown，
+%%%     即 UNKNOWN 语义——调用方按原幂等键重试；
+%%%   - 请求编码可被 journal 侧 imboy_journal_transport:decode_op/3 接受
+%%%     并重建出原参数（两仓真实代码互操作，非 mock）；
+%%%   - 还原不创建原子：未加载的 map 键保持 binary；错误码长度与字符集受限。
+-include_lib("eunit/include/eunit.hrl").
+
+-define(NODE, 'uirv1journal@127.0.0.1').
+-define(SERVER, {imboy_journal, ?NODE}).
+
+%% ===================================================================
+%% fixture：named 节点实测回包的 result 片段
+%% ===================================================================
+
+result(health) ->
+    <<"[\"ok\",[[\"imboy_journal\",\"uirv1journal@127.0.0.1\"]],[\"imboy_journal\",\"uirv1journal@127.0.0.1\"]]">>;
+result(ensure_lease_versions) ->
+    <<"[\"ok\",[\"ok\",{\"actor\":1,\"device\":1,\"forward\":1,\"reverse\":1,\"session\":1,\"subject\":1}],[\"imboy_journal\",\"uirv1journal@127.0.0.1\"]]">>;
+result(activate_partition_cutover) ->
+    <<"[\"ok\",[\"ok\",{\"conv_start_seq\":1,\"cutover_epoch\":1,\"journal_start_seq\":1,\"legacy_high_water_seq\":0,\"partition_key\":\"c2c:900001:900002\",\"tenant\":\"uirv1-tenant\"}],[\"imboy_journal\",\"uirv1journal@127.0.0.1\"]]">>;
+result(check_c2c_lease) ->
+    <<"[\"ok\",\"ok\",[\"imboy_journal\",\"uirv1journal@127.0.0.1\"]]">>;
+result(append_duplicate) ->
+    <<"[\"ok\",[\"ok\",\"duplicate\",\"uirv1-probe-event-1\",\"c2c:900001:900002\",2],[\"imboy_journal\",\"uirv1journal@127.0.0.1\"]]">>;
+result(replay) ->
+    <<"[\"ok\",[\"ok\",[],false],[\"imboy_journal\",\"uirv1journal@127.0.0.1\"]]">>;
+result(get_event) ->
+    <<"[\"ok\",[\"ok\",{\"event_id\":\"uirv1-probe-event-1\",\"event_type\":\"message.c2c.accepted\",\"idempotency_key\":\"uirv1-producer-1/probe-event-1\",\"partition_key\":\"c2c:900001:900002\",\"partition_seq\":2,\"payload\":\"{\\\"probe\\\":true}\",\"producer_id\":\"900001\",\"schema_version\":1}],[\"imboy_journal\",\"uirv1journal@127.0.0.1\"]]">>.
+
+line(ReqId, Name) ->
+    <<"{\"v\":1,\"req\":\"", ReqId/binary, "\",\"ok\":true,\"result\":", (result(Name))/binary,
+        "}\n">>.
+
+%% 合成回包（按 facade / ra 返回契约构造）。
+syn(Result) ->
+    <<"{\"req\":\"r-2\",\"ok\":true,\"v\":1,\"result\":", Result/binary, "}\n">>.
+
+srv() ->
+    <<"[\"imboy_journal\",\"uirv1journal@127.0.0.1\"]">>.
+
+fail(Code, Unknown) ->
+    U =
+        case Unknown of
+            true -> <<"true">>;
+            false -> <<"false">>
+        end,
+    <<"{\"v\":1,\"req\":\"r-9\",\"ok\":false,\"error\":\"", Code/binary, "\",\"result_unknown\":",
+        U/binary, "}\n">>.
+
+%% ===================================================================
+%% 真实回包还原
+%% ===================================================================
+
+live_replies_restore_test_() ->
+    [
+        ?_assertEqual(
+            {ok, [{imboy_journal, ?NODE}], ?SERVER},
+            msg_journal_transport_codec:reply(health, line(<<"r-1">>, health))
+        ),
+        ?_assertEqual(
+            {ok,
+                {ok, #{
+                    actor => 1, device => 1, forward => 1, reverse => 1, session => 1, subject => 1
+                }},
+                ?SERVER},
+            msg_journal_transport_codec:reply(
+                ensure_lease_versions, line(<<"r-1">>, ensure_lease_versions)
+            )
+        ),
+        ?_assertEqual(
+            {ok,
+                {ok, #{
+                    conv_start_seq => 1,
+                    cutover_epoch => 1,
+                    journal_start_seq => 1,
+                    legacy_high_water_seq => 0,
+                    partition_key => <<"c2c:900001:900002">>,
+                    tenant => <<"uirv1-tenant">>
+                }},
+                ?SERVER},
+            msg_journal_transport_codec:reply(
+                activate_partition_cutover, line(<<"r-1">>, activate_partition_cutover)
+            )
+        ),
+        ?_assertEqual(
+            {ok, ok, ?SERVER},
+            msg_journal_transport_codec:reply(check_c2c_lease, line(<<"r-1">>, check_c2c_lease))
+        ),
+        ?_assertEqual(
+            {ok, {ok, duplicate, <<"uirv1-probe-event-1">>, <<"c2c:900001:900002">>, 2}, ?SERVER},
+            msg_journal_transport_codec:reply(
+                append_if_owner_and_lease, line(<<"r-1">>, append_duplicate)
+            )
+        ),
+        ?_assertEqual(
+            {ok, {ok, [], false}, ?SERVER},
+            msg_journal_transport_codec:reply(c2c_replay_refs, line(<<"r-1">>, replay))
+        ),
+        ?_assertEqual(
+            {ok,
+                {ok, #{
+                    event_id => <<"uirv1-probe-event-1">>,
+                    event_type => <<"message.c2c.accepted">>,
+                    idempotency_key => <<"uirv1-producer-1/probe-event-1">>,
+                    partition_key => <<"c2c:900001:900002">>,
+                    partition_seq => 2,
+                    payload => <<"{\"probe\":true}">>,
+                    producer_id => <<"900001">>,
+                    schema_version => 1
+                }},
+                ?SERVER},
+            msg_journal_transport_codec:reply(get_event, line(<<"r-1">>, get_event))
+        )
+    ].
+
+%% SERVER_ACK 边界：线还原结果经 msg_journal_writer 的同一归一入口。
+writer_normalize_is_identical_test_() ->
+    Dec = fun(Line) -> msg_journal_transport_codec:reply(append_if_owner_and_lease, Line) end,
+    Committed = Dec(
+        syn(<<"[\"ok\",[\"ok\",\"committed\",\"e-1\",\"c2c:1:2\",1],", (srv())/binary, "]">>)
+    ),
+    Duplicate = Dec(line(<<"r-1">>, append_duplicate)),
+    LeaseRefused = Dec(
+        syn(<<"[\"ok\",[\"error\",\"lease_fence_mismatch\"],", (srv())/binary, "]">>)
+    ),
+    RaTimeout = Dec(syn(<<"[\"timeout\",", (srv())/binary, "]">>)),
+    [
+        ?_assertEqual(
+            {ok, new, <<"c2c:1:2">>, 1},
+            msg_journal_writer:normalize_append_result(Committed, <<"e-1">>, <<"c2c:1:2">>)
+        ),
+        ?_assertEqual(
+            {ok, duplicate, <<"c2c:900001:900002">>, 2},
+            msg_journal_writer:normalize_append_result(
+                Duplicate, <<"uirv1-probe-event-1">>, <<"c2c:900001:900002">>
+            )
+        ),
+        ?_assertEqual(
+            {error, lease_fence_mismatch},
+            msg_journal_writer:normalize_append_result(LeaseRefused, <<"e-1">>, <<"c2c:1:2">>)
+        ),
+        %% UNKNOWN：wire 上看到的 facade 层超时与断链同义，归一为 outcome_unknown。
+        ?_assertEqual(
+            {error, outcome_unknown},
+            msg_journal_writer:normalize_append_result(RaTimeout, <<"e-1">>, <<"c2c:1:2">>)
+        )
+    ].
+
+%% ===================================================================
+%% 合成形状：各 op 的 facade 返回
+%% ===================================================================
+
+shape_replies_test_() ->
+    S = srv(),
+    C = fun(Op, Result) -> msg_journal_transport_codec:reply(Op, syn(Result)) end,
+    [
+        ?_assertEqual(
+            {ok, {ok, unowned}, ?SERVER},
+            C(partition_cutover, <<"[\"ok\",[\"ok\",\"unowned\"],", S/binary, "]">>)
+        ),
+        ?_assertEqual(
+            {ok, {ok, checkpointed, 42}, ?SERVER},
+            C(checkpoint, <<"[\"ok\",[\"ok\",\"checkpointed\",42],", S/binary, "]">>)
+        ),
+        ?_assertEqual(
+            {ok, {ok, committed, <<"t-1">>, <<"p">>, 3}, ?SERVER},
+            C(
+                append_c2c_message_ack,
+                <<"[\"ok\",[\"ok\",\"committed\",\"t-1\",\"p\",3],", S/binary, "]">>
+            )
+        ),
+        ?_assertEqual(
+            {ok, [<<"d1">>, <<"d2">>], ?SERVER},
+            C(confirmed_c2c_devices, <<"[\"ok\",[\"d1\",\"d2\"],", S/binary, "]">>)
+        ),
+        ?_assertEqual(
+            {ok, {error, not_found}, ?SERVER},
+            C(get_event, <<"[\"ok\",[\"error\",\"not_found\"],", S/binary, "]">>)
+        ),
+        ?_assertEqual(
+            {ok, {error, ambiguous_c2c_ack_target}, ?SERVER},
+            C(
+                append_c2c_message_ack,
+                <<"[\"ok\",[\"error\",\"ambiguous_c2c_ack_target\"],", S/binary, "]">>
+            )
+        ),
+        %% ra:leader_query 的 {{Index, Term}, Value} 包装
+        ?_assertEqual(
+            {ok,
+                {{16, 3}, #{
+                    required_consumers => [<<"pg_projector">>], idempotency_watermark => <<"ok">>
+                }}, ?SERVER},
+            C(
+                overview,
+                <<"[\"ok\",[[16,3],{\"required_consumers\":[\"pg_projector\"],\"idempotency_watermark\":\"ok\"}],",
+                    S/binary, "]">>
+            )
+        ),
+        ?_assertEqual(
+            {ok, {{16, 3}, 5}, ?SERVER}, C(partition_head, <<"[\"ok\",[[16,3],5],", S/binary, "]">>)
+        ),
+        ?_assertEqual(
+            {ok, {{16, 3}, 0}, ?SERVER},
+            C(checkpoint_position, <<"[\"ok\",[[16,3],0],", S/binary, "]">>)
+        ),
+        ?_assertEqual(
+            {ok, {{16, 3}, [<<"c2c:1:2">>, {<<"c2c:3:4">>, 7}]}, ?SERVER},
+            C(list_partitions, <<"[\"ok\",[[16,3],[\"c2c:1:2\",[\"c2c:3:4\",7]]],", S/binary, "]">>)
+        ),
+        %% read_partition_page：wal_read_command 的 {ok, {ok, Events}, ServerId}
+        ?_assertMatch(
+            {ok, {ok, [#{event_id := <<"e-1">>, partition_seq := 1}]}, ?SERVER},
+            C(
+                read_partition_page,
+                <<"[\"ok\",[\"ok\",[{\"event_id\":\"e-1\",\"partition_seq\":1,\"payload\":\"{}\"}]],",
+                    S/binary, "]">>
+            )
+        )
+    ].
+
+%% ===================================================================
+%% 传输层失败与协议头
+%% ===================================================================
+
+transport_failures_test_() ->
+    R = fun(Op, Line) -> msg_journal_transport_codec:reply(Op, Line) end,
+    [
+        ?_assertEqual({error, unknown_op}, R(health, fail(<<"unknown_op">>, false))),
+        ?_assertEqual({error, bad_version}, R(health, fail(<<"bad_version">>, false))),
+        ?_assertEqual({error, bad_request}, R(health, fail(<<"bad_request">>, false))),
+        ?_assertEqual({error, rate_limited}, R(health, fail(<<"rate_limited">>, false))),
+        ?_assertEqual({error, too_large}, R(health, fail(<<"too_large">>, false))),
+        ?_assertEqual({error, role_refused}, R(health, fail(<<"role_refused">>, false))),
+        %% result_unknown：请求可能已被提交，必须按 UNKNOWN 交还。
+        ?_assertEqual(
+            {timeout, undefined}, R(append_if_owner_and_lease, fail(<<"op_failed">>, true))
+        ),
+        ?_assertEqual(
+            {error, {journal_transport_version, 99}},
+            R(health, <<"{\"v\":99,\"req\":\"r\",\"ok\":true,\"result\":[]}">>)
+        ),
+        ?_assertEqual(
+            {error, {journal_transport_bad_reply, truncated}},
+            R(health, <<"{\"v\":1,\"req\":\"r\",\"ok\":tr">>)
+        ),
+        ?_assertEqual(
+            {error, {journal_transport_bad_reply, truncated}},
+            R(health, <<"not json at all">>)
+        )
+    ].
+
+%% ===================================================================
+%% 安全边界：还原不创建原子
+%% ===================================================================
+
+restore_creates_no_atoms_test_() ->
+    UnknownKey = <<"zz_uirv1_key_that_no_module_loads_xyz">>,
+    Line = syn(<<"[\"ok\",[\"ok\",{\"", UnknownKey/binary, "\":1}],", (srv())/binary, "]">>),
+    {ok, {ok, Map}, ?SERVER} = msg_journal_transport_codec:reply(partition_cutover, Line),
+    [
+        ?_assertError(badarg, binary_to_existing_atom(UnknownKey, utf8)),
+        ?_assert(maps:is_key(UnknownKey, Map)),
+        ?_assertEqual(1, maps:get(UnknownKey, Map))
+    ].
+
+error_codes_are_bounded_test_() ->
+    R = fun(Code) -> msg_journal_transport_codec:reply(health, fail(Code, false)) end,
+    Long = binary:copy(<<"a">>, 65),
+    [
+        ?_assertEqual({error, idempotency_conflict}, R(<<"idempotency_conflict">>)),
+        ?_assertEqual({error, <<"Not-A-Code!">>}, R(<<"Not-A-Code!">>)),
+        ?_assertEqual({error, Long}, R(Long)),
+        ?_assertEqual({error, <<>>}, R(<<>>))
+    ].
+
+%% ===================================================================
+%% 请求编码：与 journal 侧 decode_op/3 互操作（deps 内真实代码）
+%% ===================================================================
+
+c2c_proof() ->
+    #{
+        aud => c2c_send,
+        tenant => <<"uirv1-tenant">>,
+        actor => 900001,
+        device => <<"uirv1-device-1">>,
+        session => <<"uirv1-session-1">>,
+        subject => 900002,
+        issued_at_ms => 1000,
+        expires_at_ms => 61000,
+        versions => #{
+            actor => 1, device => 1, session => 1, subject => 1, forward => 1, reverse => 1
+        },
+        %% 调用方可能附带的状态：绝不进 wire（Journal 侧按精确键数校验）。
+        lease_epoch => 7
+    }.
+
+session_proof() ->
+    #{
+        aud => session,
+        tenant => <<"uirv1-tenant">>,
+        actor => 900001,
+        device => <<"uirv1-device-1">>,
+        session => <<"uirv1-session-1">>,
+        issued_at_ms => 1000,
+        expires_at_ms => 61000,
+        versions => #{actor => 2, device => 3, session => 4}
+    }.
+
+c2c_identity() ->
+    #{
+        tenant => <<"uirv1-tenant">>,
+        actor => 900001,
+        device => <<"uirv1-device-1">>,
+        session => <<"uirv1-session-1">>,
+        subject => 900002
+    }.
+
+session_identity() ->
+    #{
+        tenant => <<"uirv1-tenant">>,
+        actor => 900001,
+        device => <<"uirv1-device-1">>,
+        session => <<"uirv1-session-1">>
+    }.
+
+c2c_event() ->
+    #{
+        event_id => <<"uirv1-probe-event-9">>,
+        idempotency_key => <<"uirv1-producer-1/probe-event-9">>,
+        partition_key => <<"c2c:900001:900002">>,
+        schema_version => 1,
+        event_type => <<"message.c2c.accepted">>,
+        producer_id => <<"900001">>,
+        payload => <<"{\"a\":1}">>
+    }.
+
+wire_c2c_proof() ->
+    maps:remove(lease_epoch, c2c_proof()).
+
+decode_request(Line) ->
+    #{<<"v">> := 1, <<"req">> := ReqId, <<"op">> := Op, <<"args">> := Args} =
+        json:decode(string:trim(Line, both, "\n")),
+    {ReqId, Op, Args}.
+
+%% 每个白名单 op：编码 → journal 侧 decode_op 接受 → 重建出的调用与原参数一致
+%% （journal 侧在调用尾部追加 deadline，比较时按原参数 arity 对齐前缀）。
+journal_side(Op, Args, ExpectedCall) ->
+    Line = msg_journal_transport_codec:request(<<"r-7">>, Op, Args),
+    {_, OpBin, WArgs} = decode_request(Line),
+    case imboy_journal_transport:decode_op(OpBin, WArgs, 5000) of
+        {ok, Call} ->
+            Prefix = lists:sublist(tuple_to_list(Call), tuple_size(ExpectedCall)),
+            case list_to_tuple(Prefix) =:= ExpectedCall of
+                true -> {ok, Call};
+                false -> {mismatch, Op, ExpectedCall, Call}
+            end;
+        Other ->
+            {journal_refused, Op, Other}
+    end.
+
+journal_side_accepts_every_op_test_() ->
+    Identity = maps:remove(aud, c2c_proof()),
+    SIdentity = maps:remove(aud, session_proof()),
+    Partition = <<"c2c:900001:900002">>,
+    Cases = [
+        {health, [], {health}},
+        {overview, [], {overview}},
+        {list_partitions, [], {list_partitions}},
+        {check_c2c_lease, [c2c_proof(), 900], {check_c2c_lease, wire_c2c_proof(), 900}},
+        {check_session_lease, [session_proof(), 700], {check_session_lease, session_proof(), 700}},
+        {ensure_lease_versions, [c2c_send, Identity, 800],
+            {ensure_lease_versions, c2c_send, c2c_identity()}},
+        {current_lease_versions, [session, SIdentity, 600],
+            {current_lease_versions, session, session_identity()}},
+        {
+            activate_partition_cutover,
+            [Partition, <<"uirv1-tenant">>, 3, 10, 4, 9, 500],
+            {activate_partition_cutover, Partition, <<"uirv1-tenant">>, 3, 10, 4, 9}
+        },
+        {partition_cutover, [Partition, 700], {partition_cutover, Partition}},
+        {partition_head, [Partition, 700], {partition_head, Partition}},
+        {read_partition_page, [Partition, 5, 200, 250], {read_partition_page, Partition, 5, 200}},
+        {
+            checkpoint_position,
+            [<<"postgres-projector-v1">>, <<"c2c:1:2">>],
+            {checkpoint_position, <<"postgres-projector-v1">>, <<"c2c:1:2">>}
+        },
+        {checkpoint, [<<"c1">>, <<"c2c:1:2">>, 42, 300], {checkpoint, <<"c1">>, <<"c2c:1:2">>, 42}},
+        {
+            append_if_owner_and_lease,
+            [c2c_event(), 3, c2c_proof(), 900],
+            {append_owned_c2c, c2c_event(), 3, wire_c2c_proof()}
+        },
+        {c2c_replay_refs, [session_proof(), 5, 40, 400], {c2c_replay_refs, session_proof(), 5, 40}},
+        {
+            confirmed_c2c_devices,
+            [<<"t-1">>, <<"tn">>, 900002, [<<"d1">>, <<"d2">>], 100],
+            {confirmed_c2c_devices, <<"t-1">>, <<"tn">>, 900002, [<<"d1">>, <<"d2">>]}
+        },
+        {append_c2c_message_ack, [<<"m-1">>, session_proof(), 350],
+            {append_c2c_message_ack, <<"m-1">>, session_proof()}},
+        {get_event, [<<"e-1">>, 500], {get_event, <<"e-1">>}}
+    ],
+    [?_assertMatch({ok, _}, journal_side(Op, Args, Expected)) || {Op, Args, Expected} <- Cases].
+
+request_envelope_test_() ->
+    Line = msg_journal_transport_codec:request(<<"r-1">>, health, []),
+    {<<"r-1">>, <<"health">>, WArgs} = decode_request(Line),
+    [
+        ?_assertEqual(<<"\n">>, binary:part(Line, {byte_size(Line), -1})),
+        ?_assertEqual(#{}, WArgs),
+        %% 单行帧：恰好一个 LF，且在行尾。
+        ?_assertEqual(2, length(binary:split(Line, <<"\n">>, [global]))),
+        ?_assertEqual(<<>>, lists:last(binary:split(Line, <<"\n">>, [global])))
+    ].
+
+request_carries_exact_proof_shape_test_() ->
+    {_, _, #{<<"proof">> := P, <<"timeout_ms">> := T}} =
+        decode_request(
+            msg_journal_transport_codec:request(<<"r-1">>, check_c2c_lease, [c2c_proof(), 900])
+        ),
+    {_, _, #{<<"proof">> := SP}} =
+        decode_request(
+            msg_journal_transport_codec:request(<<"r-1">>, check_session_lease, [
+                session_proof(), 900
+            ])
+        ),
+    {_, _, #{<<"timeout_ms">> := InfT}} =
+        decode_request(
+            msg_journal_transport_codec:request(<<"r-1">>, check_session_lease, [
+                session_proof(), infinity
+            ])
+        ),
+    [
+        ?_assertEqual(900, T),
+        ?_assertEqual(9, map_size(P)),
+        ?_assertEqual(6, map_size(maps:get(<<"versions">>, P))),
+        ?_assertNot(maps:is_key(<<"lease_epoch">>, P)),
+        ?_assertEqual(8, map_size(SP)),
+        ?_assertEqual(3, map_size(maps:get(<<"versions">>, SP))),
+        %% infinity 落到 Journal 侧 deadline 上限。
+        ?_assertEqual(5000, InfT)
+    ].
+
+request_drops_reserved_event_fields_test_() ->
+    %% machine 的 validate_event 把 partition_seq/raft_index 视为 reserved_field。
+    Dirty = (c2c_event())#{partition_seq => 99, raft_index => 99},
+    {_, _, #{<<"event">> := E}} =
+        decode_request(
+            msg_journal_transport_codec:request(<<"r-1">>, append_if_owner_and_lease, [
+                Dirty, 1, c2c_proof(), 500
+            ])
+        ),
+    [
+        ?_assertEqual(7, map_size(E)),
+        ?_assertNot(maps:is_key(<<"partition_seq">>, E)),
+        ?_assertNot(maps:is_key(<<"raft_index">>, E))
+    ].

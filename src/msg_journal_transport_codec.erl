@@ -1,0 +1,336 @@
+-module(msg_journal_transport_codec).
+-moduledoc """
+独立 Journal 窄传输的线编解码（纯函数，无状态）。
+
+请求侧把 `imboy_journal` facade 的参数重建为 Journal 侧
+`imboy_journal_transport:decode_op/3` 接受的显式 JSON 键；回复侧把 transport
+的 `jsonable` 结果还原成 facade 的原生返回形状（`{ok, Reply, ServerId}` /
+`{timeout, ServerId}` / `{error, Reason}`），使调用方的模式匹配与嵌入式模式
+逐字一致。还原只做结构化重建：map 键用 `binary_to_existing_atom/2`（本节点
+没有的键保持 binary，契约漂移显式暴露而不是静默等值），错误码用受限
+`binary_to_atom/2`（长度与字符集受限；只有经 mTLS 认证的对端才会到达这里）。
+
+Wire codec for the dedicated-Journal narrow transport (pure, stateless).
+
+The request side rebuilds `imboy_journal` facade arguments into the explicit
+JSON keys accepted by `imboy_journal_transport:decode_op/3` on the Journal
+side. The reply side restores the transport's `jsonable` output into the
+facade's native return shapes (`{ok, Reply, ServerId}` / `{timeout, ServerId}`
+/ `{error, Reason}`) so caller pattern matches stay identical with the
+embedded mode. Restoration is structural only: map keys go through
+`binary_to_existing_atom/2` (keys unknown to this node stay binary, so a
+contract drift surfaces instead of comparing equal by accident) and error
+codes through a bounded `binary_to_atom/2` (length and charset bounded; only
+an mTLS-authenticated peer can reach this path).
+""".
+
+-export([request/3]).
+-export([reply/2]).
+-export([wire_args/2]).
+
+-define(PROTOCOL_VERSION, 1).
+%% 与 Journal 侧 deadline_max_ms 缺省一致；客户端等待另加余量。
+-define(WIRE_DEADLINE_MAX_MS, 5000).
+-define(MAX_ERROR_CODE_BYTES, 64).
+-define(MAX_NODE_NAME_BYTES, 253).
+
+%% journal 侧 transport 的 jsonable 把元组降为 list、原子降为 binary；
+%% 这些标签只在元组首位出现，是还原元组的唯一依据。
+-define(TUPLE_TAGS, [<<"ok">>, <<"error">>, <<"timeout">>, <<"journal_unavailable">>]).
+%% {ok, Tag, ...} 第二位的状态词（有限集合，不创建新原子）。
+-define(STATE_TAGS, [
+    <<"ok">>, <<"unowned">>, <<"committed">>, <<"duplicate">>, <<"checkpointed">>
+]).
+%% ra:leader_query 的 Reply 带 {{Index, Term}, Value} 包装。
+-define(LEADER_QUERY_OPS, [overview, list_partitions, partition_head, checkpoint_position]).
+
+%% ===================================================================
+%% 请求 / Request
+%% ===================================================================
+
+-spec request(binary(), atom(), [term()]) -> binary().
+request(ReqId, Op, Args) ->
+    %% json:encode/1 返回 iolist；ssl:send 之前压成单帧 binary。
+    Line = iolist_to_binary(
+        json:encode(#{
+            <<"v">> => ?PROTOCOL_VERSION,
+            <<"req">> => ReqId,
+            <<"op">> => op_name(Op),
+            <<"args">> => wire_args(Op, Args)
+        })
+    ),
+    <<Line/binary, "\n">>.
+
+%% wire op 名与 facade 函数同名，唯一例外：Journal 侧白名单把
+%% append_if_owner_and_lease 命名为 append_owned_c2c。
+op_name(append_if_owner_and_lease) ->
+    <<"append_owned_c2c">>;
+op_name(Op) ->
+    atom_to_binary(Op, utf8).
+
+%% facade 参数 → wire args（与 Journal 侧 decode_op/3 的键逐一对应）。
+-spec wire_args(atom(), [term()]) -> map().
+wire_args(health, []) ->
+    #{};
+wire_args(overview, []) ->
+    #{};
+wire_args(list_partitions, []) ->
+    #{};
+wire_args(check_c2c_lease, [Proof, Timeout]) ->
+    #{<<"proof">> => proof(c2c_send, Proof), <<"timeout_ms">> => timeout(Timeout)};
+wire_args(check_session_lease, [Proof, Timeout]) ->
+    #{<<"proof">> => proof(session, Proof), <<"timeout_ms">> => timeout(Timeout)};
+wire_args(Op, [Aud, Identity, Timeout]) when
+    Op =:= current_lease_versions;
+    Op =:= ensure_lease_versions
+->
+    #{
+        <<"aud">> => aud(Aud),
+        <<"identity">> => identity(Aud, Identity),
+        <<"timeout_ms">> => timeout(Timeout)
+    };
+wire_args(activate_partition_cutover, [Key, Tenant, Epoch, JStart, CStart, High, Timeout]) ->
+    #{
+        <<"partition_key">> => Key,
+        <<"tenant">> => Tenant,
+        <<"epoch">> => Epoch,
+        <<"journal_start_seq">> => JStart,
+        <<"conv_start_seq">> => CStart,
+        <<"legacy_high_water_seq">> => High,
+        <<"timeout_ms">> => timeout(Timeout)
+    };
+wire_args(Op, [Key, Timeout]) when Op =:= partition_cutover; Op =:= partition_head ->
+    #{<<"partition_key">> => Key, <<"timeout_ms">> => timeout(Timeout)};
+wire_args(read_partition_page, [Key, From, Limit, Timeout]) ->
+    #{
+        <<"partition_key">> => Key,
+        <<"from_seq">> => From,
+        <<"limit">> => Limit,
+        <<"timeout_ms">> => timeout(Timeout)
+    };
+wire_args(checkpoint_position, [Consumer, Key]) ->
+    #{<<"consumer">> => Consumer, <<"partition_key">> => Key};
+wire_args(checkpoint, [Consumer, Key, Through, Timeout]) ->
+    #{
+        <<"consumer">> => Consumer,
+        <<"partition_key">> => Key,
+        <<"through_seq">> => Through,
+        <<"timeout_ms">> => timeout(Timeout)
+    };
+wire_args(append_if_owner_and_lease, [Event, Epoch, Proof, Timeout]) ->
+    #{
+        <<"event">> => event(Event),
+        <<"epoch">> => Epoch,
+        <<"proof">> => proof(c2c_send, Proof),
+        <<"timeout_ms">> => timeout(Timeout)
+    };
+wire_args(c2c_replay_refs, [Proof, After, Limit, Timeout]) ->
+    #{
+        <<"proof">> => proof(session, Proof),
+        <<"after">> => After,
+        <<"limit">> => Limit,
+        <<"timeout_ms">> => timeout(Timeout)
+    };
+wire_args(confirmed_c2c_devices, [Target, Tenant, To, Devices, Timeout]) ->
+    #{
+        <<"target">> => Target,
+        <<"tenant">> => Tenant,
+        <<"to">> => To,
+        <<"devices">> => Devices,
+        <<"timeout_ms">> => timeout(Timeout)
+    };
+wire_args(append_c2c_message_ack, [Target, Proof, Timeout]) ->
+    #{
+        <<"target_id">> => Target,
+        <<"proof">> => proof(session, Proof),
+        <<"timeout_ms">> => timeout(Timeout)
+    };
+wire_args(get_event, [EventId, Timeout]) ->
+    #{<<"event_id">> => EventId, <<"timeout_ms">> => timeout(Timeout)}.
+
+%% infinity 交给 Journal 侧 deadline 上限；客户端等待另加余量。
+timeout(infinity) ->
+    ?WIRE_DEADLINE_MAX_MS;
+timeout(Timeout) when is_integer(Timeout), Timeout > 0 ->
+    Timeout.
+
+aud(session) -> <<"session">>;
+aud(c2c_send) -> <<"c2c_send">>.
+
+-define(IDENTITY_KEYS, [tenant, actor, device, session]).
+-define(C2C_KEYS, [subject]).
+-define(PROOF_KEYS, [issued_at_ms, expires_at_ms, versions]).
+-define(SESSION_VERSION_KEYS, [actor, device, session]).
+-define(C2C_VERSION_KEYS, [subject, forward, reverse]).
+
+%% lease proof：显式白名单重建（Journal 侧按精确键数校验）。
+proof(Aud, Proof) ->
+    Keys =
+        case Aud of
+            session -> ?IDENTITY_KEYS ++ ?PROOF_KEYS;
+            c2c_send -> ?IDENTITY_KEYS ++ ?C2C_KEYS ++ ?PROOF_KEYS
+        end,
+    (pick(Proof, Keys))#{<<"aud">> => aud(Aud), <<"versions">> => versions(Aud, Proof)}.
+
+versions(Aud, #{versions := V}) when is_map(V) ->
+    Keys =
+        case Aud of
+            session -> ?SESSION_VERSION_KEYS;
+            c2c_send -> ?SESSION_VERSION_KEYS ++ ?C2C_VERSION_KEYS
+        end,
+    pick(V, Keys);
+versions(_, _) ->
+    #{}.
+
+identity(Aud, Identity) ->
+    Keys =
+        case Aud of
+            session -> ?IDENTITY_KEYS;
+            c2c_send -> ?IDENTITY_KEYS ++ ?C2C_KEYS
+        end,
+    pick(Identity, Keys).
+
+-define(EVENT_KEYS, [
+    event_id,
+    idempotency_key,
+    partition_key,
+    schema_version,
+    event_type,
+    producer_id,
+    payload
+]).
+
+event(Event) ->
+    pick(Event, ?EVENT_KEYS).
+
+pick(Map, Keys) when is_map(Map) ->
+    maps:fold(
+        fun(K, V, Acc) -> Acc#{atom_to_binary(K, utf8) => V} end,
+        #{},
+        maps:with(Keys, Map)
+    ).
+
+%% ===================================================================
+%% 回复 / Reply
+%% ===================================================================
+
+%% 还原 facade 的原生返回（{ok, Reply, ServerId} / {timeout, ServerId} /
+%% {error, Reason}，与嵌入式模式逐字同形）。传输层失败（ok=false 且
+%% result_unknown=false）是确定性拒绝；仅当 result_unknown=true 时结果未知，
+%% 按 {timeout, undefined} 交还（客户端补上已知 ServerId），由调用方按原
+%% 幂等键重试——与嵌入式模式的 ra 超时同义。
+-spec reply(atom(), binary()) -> term().
+reply(Op, Line) ->
+    try json:decode(trim(Line)) of
+        #{<<"v">> := ?PROTOCOL_VERSION, <<"ok">> := true, <<"result">> := Result} ->
+            restore_op(Op, Result);
+        #{<<"v">> := ?PROTOCOL_VERSION, <<"ok">> := false, <<"error">> := Code} = Reply ->
+            case maps:get(<<"result_unknown">>, Reply, false) of
+                true -> {timeout, undefined};
+                false -> {error, code(Code)}
+            end;
+        #{<<"v">> := Other} ->
+            {error, {journal_transport_version, Other}};
+        _Other ->
+            {error, {journal_transport_bad_reply, truncated}}
+    catch
+        _:_ -> {error, {journal_transport_bad_reply, truncated}}
+    end.
+
+trim(Line) ->
+    string:trim(Line, both, "\r\n\t ").
+
+%% leader_query 族的 Reply 带 {{Index, Term}, Value} 包装；其余按通用还原。
+restore_op(Op, Result) when
+    Op =:= overview;
+    Op =:= list_partitions;
+    Op =:= partition_head;
+    Op =:= checkpoint_position
+->
+    case Result of
+        [<<"ok">>, [[Idx, Term], Value], Server] when is_integer(Idx), is_integer(Term) ->
+            {ok, {{Idx, Term}, leader_query_value(Op, Value)}, restore(Server)};
+        _ ->
+            restore(Result)
+    end;
+restore_op(_Op, Result) ->
+    restore(Result).
+
+%% list_partitions 返回 [Partition | {Partition, HighSeq}]：两元素且首位为
+%% binary 的是元组，其余保持分区名。
+leader_query_value(list_partitions, Value) when is_list(Value) ->
+    [partition_entry(E) || E <- Value];
+leader_query_value(_Op, Value) ->
+    restore(Value).
+
+partition_entry([Partition, HighSeq]) when is_binary(Partition), is_integer(HighSeq) ->
+    {Partition, HighSeq};
+partition_entry(Partition) ->
+    Partition.
+
+%% 通用结构还原：标签 list → 元组；server id；map 键原子化；其余原样。
+restore(Map) when is_map(Map) ->
+    maps:fold(
+        fun(K, V, Acc) -> Acc#{key(K) => restore(V)} end,
+        #{},
+        Map
+    );
+restore([Tag | _] = L) ->
+    case lists:member(Tag, ?TUPLE_TAGS) of
+        true -> restore_tuple(L);
+        false -> restore_list(L)
+    end;
+restore(Value) ->
+    Value.
+
+restore_list([<<"imboy_journal">>, Node]) ->
+    {imboy_journal, node_name(Node)};
+restore_list(L) ->
+    [restore(E) || E <- L].
+
+restore_tuple([<<"ok">>, State | Rest]) ->
+    erlang:list_to_tuple([ok, state(State) | [restore(E) || E <- Rest]]);
+restore_tuple([<<"error">> | Rest]) ->
+    erlang:list_to_tuple([error | [code(E) || E <- Rest]]);
+restore_tuple([<<"timeout">> | Rest]) ->
+    erlang:list_to_tuple([timeout | [restore(E) || E <- Rest]]);
+restore_tuple([<<"journal_unavailable">> | Rest]) ->
+    erlang:list_to_tuple([journal_unavailable | [restore(E) || E <- Rest]]).
+
+state(State) ->
+    case lists:member(State, ?STATE_TAGS) of
+        true -> binary_to_atom(State, utf8);
+        false -> restore(State)
+    end.
+
+%% 本节点已加载的键原子才还原；未见过的键保持 binary（不创建原子）。
+key(K) when is_binary(K) ->
+    try
+        binary_to_existing_atom(K, utf8)
+    catch
+        error:badarg -> K
+    end;
+key(K) ->
+    K.
+
+%% 错误码经 mTLS 认证对端返回，仍是有限集合；长度与字符集受限后才创建原子。
+code(Code) when is_binary(Code), byte_size(Code) > 0, byte_size(Code) =< ?MAX_ERROR_CODE_BYTES ->
+    case lowercase_snake(Code) of
+        true -> binary_to_atom(Code, utf8);
+        false -> Code
+    end;
+code(Other) ->
+    restore(Other).
+
+node_name(Node) when
+    is_binary(Node), byte_size(Node) > 0, byte_size(Node) =< ?MAX_NODE_NAME_BYTES
+->
+    binary_to_atom(Node, utf8);
+node_name(Other) ->
+    Other.
+
+lowercase_snake(Code) ->
+    lists:all(
+        fun(C) -> (C >= $a andalso C =< $z) orelse (C >= $0 andalso C =< $9) orelse C =:= $_ end,
+        binary_to_list(Code)
+    ).

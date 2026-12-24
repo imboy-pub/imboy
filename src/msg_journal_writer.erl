@@ -20,6 +20,11 @@ result that may be used as the durable SERVER_ACK boundary.
     c2c_idempotency_key/3
 ]).
 -export_type([event/0]).
+%% 窄传输客户端的线还原结果须经同一归一入口（含 {timeout,_} → outcome_unknown），
+%% 契约测试据此锁定 remote 与 embedded 模式的 SERVER_ACK 边界逐字一致。
+-ifdef(TEST).
+-export([normalize_append_result/3]).
+-endif.
 
 -type event() :: #{
     event_id := binary(),
