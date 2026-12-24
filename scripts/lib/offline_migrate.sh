@@ -1,4 +1,20 @@
 #!/usr/bin/env bash
+# =============================================================================
+# offline_migrate.sh — 离线维护升级的远端/本地迁移脚本（由 imboy-deploy.sh
+# 以 stdin 传入远端 bash 执行，不单独运行）。
+#
+# 位置参数：
+#   $1 project_dir  $2 version  $3 source_head  $4 prod_env
+#   $5 db_container $6 db_name  $7 db_user      $8 local_mode
+#   $9... 需要确认已停止监听的端口（如蓝/绿/legacy 端口）
+# 环境变量：
+#   IMBOY_OFFLINE_CANDIDATE 已安装候选 release 目录（空 = 按版本+源码唯一匹配）
+#   IMBOY_OFFLINE_PHASE     probe | verify | migrate（default: migrate）
+#   IMBOY_OFFLINE_KEY       维护标记 .imboy-offline-upgrade 的绑定键（由发布入口生成）
+#   IMBOY_PG_HOST / IMBOY_PG_PORT / IMBOY_PG_USERNAME|IMBOY_PG_USER /
+#   IMBOY_PG_PASSWORD / IMBOY_PG_DATABASE|IMBOY_PG_DB
+#                           local_mode=1 时从 prod_env 读取的数据库连接参数
+# =============================================================================
 set -euo pipefail
 project_dir=$1 version=$2 source_head=$3 prod_env=$4 db_container=$5 db_name=$6 db_user=$7 local_mode=$8
 shift 8

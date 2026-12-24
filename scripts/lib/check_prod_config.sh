@@ -5,7 +5,7 @@
 # cors_widget_origins）。本检查在 backend 蓝绿部署前置跑一次：远端配置
 # 真源（overlay 输入）必须含全部必需键且值非空，缺失即拒绝部署。
 #
-# 由 imboy-deploy.sh source 后调用：check_prod_config SSH_OPTS "$SERVER_USER@$SERVER_HOST" "$SERVER_PORT"
+# 由 imboy-deploy.sh source 后调用：check_prod_config "$SERVER_USER@$SERVER_HOST" "$SERVER_PORT"
 # （依赖宿主的 ok/fail 与 SSH_OPTS 数组、SSH ControlMaster 免密通道。）
 #
 # 维护纪律：后端新增「无合理默认值、缺配即 fail-closed」的配置键时，

@@ -7,7 +7,8 @@
 #
 # Component:
 #   all       全量部署（需 -l）：api（内含 migrate）→ admin → cs → web
-#   api       部署 Erlang 后端（首次边界迁移可能进入维护窗口）
+#   api       部署 Erlang 后端（蓝绿；Journal 落盘成员与候选异名时自动转离线重签，
+#             首次边界迁移可能进入维护窗口）
 #   admin     仅部署 React 管理后台（本地构建 + 上传）
 #   cs        部署托管客服 Widget 网关（构建/暂存 → 复用 api 蓝绿 → 原子激活 → smoke）
 #   web       仅部署 Flutter Web 独立站点（本地构建，需 -l）
@@ -433,10 +434,15 @@ ssh_exec() { ssh "${SSH_OPTS[@]}" "$SERVER_USER@$SERVER_HOST" "$1"; }
 ssh_cap()  { ssh "${SSH_OPTS[@]}" "$SERVER_USER@$SERVER_HOST" "$1" | tr -d '\r'; }
 
 # =============================================================================
-# deploy_api — 蓝绿部署 Erlang 后端（首次边界迁移可能进入维护窗口）
+# deploy_api — 部署 Erlang 后端（蓝绿；Journal 落盘成员异名时自动转离线重签）
+# 首次边界迁移可能进入维护窗口
 # =============================================================================
 deploy_api() {
-  log "▶ 部署 Erlang 后端 (蓝绿) ..."
+  if [[ "$OFFLINE_UPGRADE" -eq 1 ]]; then
+    log "▶ 部署 Erlang 后端 (离线维护升级/按需重签) ..."
+  else
+    log "▶ 部署 Erlang 后端 (蓝绿) ..."
+  fi
 
   # 私有实现负责完整的「expand → 启动 → 切流 → 停旧节点 → migrate」时序。
   # 不在本层拆开 migrate，否则两个入口可能在旧 WebSocket 尚存活时误跑完整迁移。

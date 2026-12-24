@@ -30,7 +30,14 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # 内部实现，仅由 scripts/imboy-deploy.sh 调用。
 # Operator entry point: bash ./scripts/imboy-deploy.sh <api|all|migrate|rollback>
 #
+# 用法 / Usage:
+#   IMBOY_DEPLOY_INTERNAL=1 bash scripts/lib/blue_green_deploy.sh [选项] <SERVER_HOST> <VSN> <NODE_NAME>
+# 选项：-v/--verbose 透传远端输出；-l/--local 本地 git archive 源码；
+#       --offline 离线维护时序；--rollback 回滚；--no-migrate 保留旧节点；--c2g-backfill C2G 回填。
+# 不接受人工直接执行：缺少 IMBOY_DEPLOY_INTERNAL=1 时脚本直接拒绝。
+#
 # 内部环境变量 / Internal environment variables:
+#   IMBOY_DEPLOY_INTERNAL     内部调用门禁，必须为 1（由统一入口设置）
 #   IMBOY_DEPLOY_USER        SSH 用户       SSH user            (default: root)
 #   IMBOY_DEPLOY_PORT        SSH 端口       SSH port            (default: 32)
 #   IMBOY_DEPLOY_PROJECT_DIR 远端项目目录   Remote project dir  (default: /www/wwwroot/imboy-api)
@@ -39,24 +46,38 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 #   IMBOY_DEPLOY_CS_NGINX_CONF CS vhost path (optional when not installed)
 #   IMBOY_DEPLOY_BLUE_PORT   蓝端口         Blue port           (default: 9800)
 #   IMBOY_DEPLOY_GREEN_PORT  绿端口         Green port          (default: 9801)
+#   IMBOY_DEPLOY_LEGACY_PORT 旧单节点 upstream 端口（首次割接用，可空）
+#   IMBOY_DEPLOY_LEGACY_RELEASE_DIR 旧单节点 release 目录（首次割接恢复点，可空）
+#   IMBOY_DEPLOY_LEGACY_NAME_MIGRATION 1=已批准的等长历史节点名迁移（仅 --offline；default: 0）
 #   IMBOY_DEPLOY_NODE_HOST   节点 host      Node host           (default: 127.0.0.1)
-#   IMBOY_DEPLOY_COOKIE      节点 cookie    Node cookie         (default: 见 config/vm.args)
+#   IMBOY_DEPLOY_COOKIE      节点 cookie    Node cookie         (default: imboy_local_dev_only)
 #   IMBOY_DEPLOY_BRANCH      部署分支       Deploy branch       (default: main)
 #   IMBOY_DEPLOY_SOURCE_HEAD 本地已确认的 40 位 Git HEAD
+#   IMBOY_LOCAL_SRC_DIR      -l 模式本地源码仓库根目录（default: 脚本所在仓库）
+#   IMBOY_DEPLOY_OFFLINE_WORKTREE 生产发布禁止置 1（未提交工作树不得作为 release 来源）
 #   IMBOY_DEPLOY_STOP_OLD    完整迁移必须为 true；--no-migrate 时强制为 false
 #   IMBOY_DEPLOY_DB_CONTAINER PostgreSQL 容器名  PostgreSQL container
 #   IMBOY_DEPLOY_DB_NAME      PostgreSQL 数据库名 Database name
 #   IMBOY_DEPLOY_DB_USER      PostgreSQL 用户名  Database user
 #   IMBOY_DEPLOY_EXPAND_MIGRATIONS 切流前执行的可加性迁移文件（空格分隔）
-#   IMBOY_DEPLOY_SALES_RELEASE 销售版门禁（default: true）
+#   IMBOY_DEPLOY_START_AUTO_MIGRATE true=候选启动时由 boot migration 自动应用未登记的可加迁移（default: false）
+#   IMBOY_DEPLOY_SALES_RELEASE 销售版门禁 true/false（default: true）
 #   IMBOY_DEPLOY_E2EE_MODE     节点 E2EE 模式（销售版 default: required；其他: disabled）
 #   IMBOY_DEPLOY_PLUGIN_TRUSTED_PUBLIC_KEY_FILE 本地 32 字节 Ed25519 公钥
 #   IMBOY_DEPLOY_PROD_ENV_FILE  环境层配置文件（default: /usr/local/imboy-prod.env；
 #                               启动节点前 source，含 IMBOY_ATTACHMENT_REGISTRY 等）
+#   IMBOY_DEPLOY_JOURNAL_DATA_DIR Journal（WAL）数据目录绝对路径（空=以服务器 sys.pro.config 为准）
+#   IMBOY_DEPLOY_JOURNAL_MEMBER_NODE 预检只读探得的 Journal 落盘成员完整名（供自动核验，非改名开关）
+#   IMBOY_DEPLOY_HEALTH_TIMEOUT_SECS 新节点启动/健康探测预算秒数，范围 10..1800（default: 40）
 #   IMBOY_DEPLOY_TSID_DC_ID 数据中心 ID（default: 1）
 #   IMBOY_DEPLOY_TSID_DC_BITS DC 位宽，全集群一致（default: 3）
-#   IMBOY_DEPLOY_TSID_BLUE_NODE_ID / GREEN_NODE_ID 明确且不同的两色节点 ID
-#   IMBOY_DEPLOY_LEGACY_STOP_ACK 首次 legacy 割接的停写确认
+#   IMBOY_DEPLOY_TSID_BLUE_NODE_ID 蓝槽 TSID node_id（与绿槽必须不同）
+#   IMBOY_DEPLOY_TSID_GREEN_NODE_ID 绿槽 TSID node_id
+#   IMBOY_DEPLOY_LEGACY_STOP_ACK 首次 legacy 割接的停写确认（I-CONFIRM-OLD-WRITER-STOPPED）
+#   IMBOY_DEPLOY_POST_STOP_HOOK  停旧后可选测量钩子：远端执行 "<hook> <journal_dir> <node> post_stop"
+#   IMBOY_DEPLOY_PRE_REKEY_HOOK  重签前可选测量钩子（stage=pre_rekey）
+#   IMBOY_DEPLOY_POST_REKEY_HOOK 重签后可选测量钩子（stage=post_rekey）
+#   IMBOY_DEPLOY_POST_HEALTH_HOOK 候选健康后可选测量钩子（stage=post_health）
 # =============================================================================
 
 # ---------- 静默控制 / Verbosity control ----------

@@ -66,34 +66,52 @@ SERVER_PORT=22               # SSH 端口
 SERVER_USER=root             # SSH 用户
 
 # ── Erlang 后端 ───────────────────────────────────────────
-DEPLOY_VSN=1.0.0-rc.1                              # 版本号（与 VERSION 文件一致）
+# all、api 及包含后端的 cs：版本取自发布 Git 提交的 VERSION，无需配置。
+# 独立 admin、cs --skip-backend、migrate、rollback：执行时请显式提供 DEPLOY_VSN。
+# 注意：不要写成空的 DEPLOY_VSN=（会覆盖后端自动派生的版本并导致校验失败）。
+# DEPLOY_VSN=1.0.0-rc.1
 DEPLOY_NODE_NAME=                                  # 留空推荐；只可断言本次派生短名（不含 @host），不是改名入口
-DEPLOY_PLUGIN_TRUSTED_PUBLIC_KEY_FILE=~/.config/imboy/customer/plugin-signing-public.raw
+DEPLOY_PLUGIN_TRUSTED_PUBLIC_KEY_FILE=~/.config/imboy/customer/plugin-signing-public.raw  # 32 字节 Ed25519 raw 公钥
 DEPLOY_PROJECT_DIR=/www/wwwroot/imboy-api          # 服务器上项目工作目录
 DEPLOY_BRANCH=main                                 # 部署分支
-DEPLOY_BLUE_PORT=9800                              # 蓝节点端口（当前生产）
-DEPLOY_GREEN_PORT=9801                             # 绿节点端口（备用）
-DEPLOY_COOKIE=<your-random-cookie>              # Erlang 节点 cookie（随机值，经 secrets 注入，严禁写死）
+DEPLOY_BLUE_PORT=9800                              # 蓝槽端口（脚本按 Nginx 活动 upstream 识别当前色）
+DEPLOY_GREEN_PORT=9801                             # 绿槽端口
+DEPLOY_LEGACY_PORT=                                # 旧单节点 upstream 端口（首次割接用，可空）
+DEPLOY_LEGACY_RELEASE_DIR=                         # 旧单节点 release 目录（首次割接恢复点，可空）
+DEPLOY_COOKIE=<your-random-cookie>                 # Erlang 节点 cookie（随机值，经 secrets 注入，严禁写死）
 NGINX_CONF=/path/to/nginx/pro.conf                 # nginx 配置文件路径
-API_DOMAIN=api.domain.com                          # API 对外域名
+API_DOMAIN=api.domain.com                          # API 对外域名（省略时从 NGINX_CONF 文件名推导）
 PRODADM_CONF=/path/to/nginx/admin.conf             # Admin API vhost 配置路径
-DEPLOY_STOP_OLD=true                               # 部署后是否停旧节点
+DEPLOY_STOP_OLD=true                               # 部署后是否停旧节点（完整迁移要求 true；--no-migrate 才可保留）
+DEPLOY_TSID_DC_ID=1                                # TSID 数据中心 ID（default: 1）
+DEPLOY_TSID_DC_BITS=3                              # TSID DC 位宽（全集群一致，0..10，default: 3）
+DEPLOY_TSID_BLUE_NODE_ID=1                         # 蓝槽 TSID node_id（两色必须不同）
+DEPLOY_TSID_GREEN_NODE_ID=2                        # 绿槽 TSID node_id
+DEPLOY_LEGACY_STOP_ACK=                            # 首次 legacy 割接停写确认（I-CONFIRM-OLD-WRITER-STOPPED）
+DEPLOY_EXPAND_MIGRATIONS=""                        # 切流前 expand 迁移清单（留空 = 自动模式）
+DEPLOY_START_AUTO_MIGRATE=false                    # 候选启动时是否由 boot migration 自动应用未登记可加迁移
+DEPLOY_SALES_RELEASE=true                          # 销售版门禁（社区部署改 false，并同时 E2EE_MODE=disabled）
+DEPLOY_E2EE_MODE=required                          # disabled / optional / compliance / required
 DEPLOY_JOURNAL_DATA_DIR=/var/lib/imboy/journal     # Journal 数据目录（绝对路径；留空 = 以服务器 sys.pro.config 为准）
 
 # ── 管理后台 ─────────────────────────────────────────────
-ADMIN_BUILD_DIR=../imboy-admin-frontend            # 本地 admin 仓库路径（相对 imboy/scripts/）
+ADMIN_BUILD_DIR=../../imboyadmin                   # 本地 admin 源码目录（相对 scripts/；imboyadmin 与 imboy 同级）
 ADMIN_REMOTE_DIR=/www/wwwroot/prodadm.domain.com   # 服务器上静态文件目录
-ADMIN_DOMAIN=prodadm.domain.com                    # Admin 对外域名
+ADMIN_DOMAIN=prodadm.domain.com                    # Admin 对外域名（省略时从 ADMIN_REMOTE_DIR basename 推导）
 
 # ── Flutter Web ──────────────────────────────────────────
 WEB_BUILD_DIR=/path/to/imboyapp                    # 本地 Web 源码目录（绝对路径，需已安装 Flutter 依赖）
 WEB_DOMAIN=web.domain.com                          # Web 独立域名（省略默认 web.imboy.pub）
+WEB_REMOTE_ROOT=/www/wwwroot/web.domain.com        # 远端 Web 静态站点根（省略默认 /www/wwwroot/<WEB_DOMAIN>）
 
 # ── 数据库 ────────────────────────────────────────────────
 DB_CONTAINER=prod_imboy_pg18   # Docker 容器名
 DB_NAME=imboy_pro              # 数据库名
 DB_USER=imboy_user             # 数据库用户
-DB_PORT=5182                   # 宿主机映射端口
+
+# ── 客服托管 Widget（cs / all）────────────────────────────
+# 见下文「客服 Widget 部署（cs）· 专属配置项」：CS_WIDGET_DOMAIN / CS_BUILD_DIR /
+# CS_REMOTE_ROOT / CS_NGINX_CONF / CS_CERT_FULLCHAIN / CS_CERT_KEY / CS_SMOKE_SHOP_ORIGIN
 ```
 
 > `.env.deploy` 已加入 `.gitignore`，不会提交到仓库。
@@ -153,6 +171,20 @@ mkdir -p ~/.config/imboy/deploy
 cp scripts/.env.deploy.example ~/.config/imboy/deploy/customer-a.env
 chmod 600 ~/.config/imboy/deploy/customer-a.env
 ```
+
+### 可选环境变量（进程级覆盖，非 `.env.deploy` 必填键）
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `DEPLOY_VSN` | 发布提交的 `VERSION` | 后端发布自动派生，无需配置；独立 `admin` / `cs --skip-backend` / `migrate` / `rollback` 须显式设置。不要写成空值（空值会覆盖派生版本并触发校验失败） |
+| `IMBOY_DEPLOY_PROD_ENV_FILE` | `/usr/local/imboy-prod.env` | 服务器环境层配置文件路径；启动节点前 source，预检核对其中必需变量 |
+| `IMBOY_DEPLOY_HEALTH_TIMEOUT_SECS` | `40` | 新节点启动/健康探测预算秒数，范围 10..1800 |
+| `IMBOY_DEPLOY_ALLOW_DIRTY` | `0` | 置 `1` 允许非 release 场景（如 `web`）按脏工作树发布并告警；生产 Backend release 始终禁止 |
+| `IMBOY_DEPLOY_OFFLINE_WORKTREE` | `0` | 禁止置 `1`：生产 release 只接受已提交的 Git 快照 |
+| `IMBOY_DEPLOY_NODE_HOST` | `127.0.0.1` | 仅内部/测试断言节点 host；生产 Git release 必须为 `127.0.0.1` |
+
+> 其余 `IMBOY_DEPLOY_*` 为 `scripts/imboy-deploy.sh` 传给内部实现的映射变量，不直接配置；
+> 完整清单与默认值见 `scripts/lib/blue_green_deploy.sh` 文件头注释。
 
 ### 3. 配置 SSH 免密登录
 
@@ -222,7 +254,8 @@ bash scripts/imboy-deploy.sh api --offline -l -v --c2g-backfill
 bash scripts/imboy-deploy.sh cs [--env-file ~/.config/imboy/deploy/customer-a.env]
 ```
 
-`cs` 始终从 clean Git HEAD 执行 `bun run build:widget`，不会复用旧产物；Backend
+`cs` 每次都在其上级源码仓重新执行 `bun run build:widget`，不会复用旧产物；源码有
+未提交改动时告警并按当前工作树构建（`source_head` 仅记录 Git HEAD 基线）。Backend
 默认由服务器拉取同一完整 Backend 提交。`-v` 只增加日志；`-l` 通过本地 `git archive`
 提供相同的提交快照。若 Backend 尚需接管非标准历史节点，先按手册完成显式离线发布，
 再执行 Widget 部署。
@@ -238,7 +271,7 @@ PRECHECK → BUILD_AND_VERIFY_WIDGET → STAGE_WIDGET_RELEASE → VALIDATE_CS_VH
 
 ```bash
 CS_WIDGET_DOMAIN=cs.example.com          # Widget 网关域名（与 API/Admin 两两不同）
-CS_BUILD_DIR=../imboy-admin/dist-widget  # 本地 Widget 构建产物目录
+CS_BUILD_DIR=../../imboyadmin/dist-widget # 本地 Widget 产物目录（相对 scripts/；上级为 imboyadmin 源码仓）
 CS_REMOTE_ROOT=/www/wwwroot/cs.domain.com # 服务器上不可变 release 根（须含 .imboy-cs-root marker）
 CS_NGINX_CONF=/path/to/nginx/cs.conf     # CS vhost 配置路径
 CS_CERT_FULLCHAIN=/path/to/fullchain.pem # CS 域证书链

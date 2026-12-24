@@ -1,5 +1,18 @@
 #!/usr/bin/env bash
-# Independent Flutter Web deployment; no backend, migrations or TLS mutations.
+# =============================================================================
+# web_deploy.sh — Flutter Web 独立站点部署（无后端、无迁移、不改 TLS）。
+# 仅支持 -l（本地构建）：在 WEB_BUILD_DIR 执行 flutter build web，经 rsync 上传
+# 到 WEB_REMOTE_ROOT/releases/<release> 并切换 current，随后做线上 smoke。
+#
+# 读取的配置：
+#   SERVER_HOST / SERVER_PORT / SERVER_USER  远端 SSH（必填，allowlist 校验）
+#   WEB_BUILD_DIR   本地 Flutter Web 源码目录（必填，绝对路径；含 pubspec.yaml、
+#                   lib/main.dart、web/index.html、.dart_tool/package_config.json）
+#   WEB_DOMAIN      对外域名（default: web.imboy.pub；同时作为 WEB_API_BASE_URL 的 host）
+#   WEB_REMOTE_ROOT 远端静态站点根（default: /www/wwwroot/<WEB_DOMAIN>；
+#                   必须位于 /www/wwwroot/ 下、无 ..、无尾斜杠）
+#   IMBOY_DEPLOY_ALLOW_DIRTY=1 允许源码脏工作树继续构建（仅 web，告警放行）
+# =============================================================================
 web_error() { printf 'Web: %s\n' "$*" >&2; return 1; }
 
 web_validate() {
