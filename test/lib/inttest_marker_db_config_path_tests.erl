@@ -98,3 +98,39 @@ temp_dir() ->
     Sub = filename:join(Base, "d" ++ integer_to_list(erlang:unique_integer([positive, monotonic]))),
     ok = file:make_dir(Sub),
     Sub.
+
+canonical_config_both_extensionless_test() ->
+    Dir = temp_dir(),
+    File = filename:join(Dir, "w0.config"),
+    Plain = filename:rootname(File, ".config"),
+    ok = file:write_file(File, "[].\n"),
+    ok = file:write_file(Plain, "[].\n"),
+    try
+        ?assertEqual({ok, File}, inttest_marker_db:worker_config_file(Plain, Plain))
+    after
+        file:delete(File),
+        file:delete(Plain),
+        file:del_dir(Dir)
+    end.
+
+clone_server_still_refuses_non_loopback_test() ->
+    Dir = temp_dir(),
+    File = filename:join(Dir, "remote.config"),
+    Args = #{
+        host => "10.0.0.7",
+        port => 5432,
+        username => "marker_fixture_user",
+        password => "synthetic_fixture_password",
+        database => "remote_db"
+    },
+    Config = [{imboy, [{pg_conf, #{start_mfa => {epgsql, connect, [Args]}}}]}],
+    ok = file:write_file(File, io_lib:format("~tp.~n", [Config]), [exclusive]),
+    try
+        ?assertError(
+            invalid_candidate_template_worker_config,
+            inttest_marker_db:clone_server({ok, [[File]]}, File, #{})
+        )
+    after
+        file:delete(File),
+        file:del_dir(Dir)
+    end.
