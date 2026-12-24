@@ -1484,6 +1484,30 @@
   purpose: "Garage 附件直传 E2E"
   evidence: "poc acceptance matrix; smoke_extended"
 
+- path: test/acceptance/textguard/ac082_cipher/Cargo.lock
+  category: acceptance
+  disposition: keep
+  purpose: "AC-082 E2EE 密文夹具 Rust 依赖锁文件（vodozemac 0.11.2）"
+  evidence: "docs/testing/rc-v2.2-ac082/TEST_COMMANDS.md"
+
+- path: test/acceptance/textguard/ac082_cipher/Cargo.toml
+  category: acceptance
+  disposition: keep
+  purpose: "AC-082 E2EE 密文夹具 Rust crate 定义（cargo run --manifest-path 生成合成密文）"
+  evidence: "docs/testing/rc-v2.2-ac082/TEST_COMMANDS.md"
+
+- path: test/acceptance/textguard/ac082_cipher/src/main.rs
+  category: acceptance
+  disposition: keep
+  purpose: "AC-082 合成 Megolm 加密内容生成器（输出 session_id 与密文）"
+  evidence: "docs/testing/rc-v2.2-ac082/TEST_COMMANDS.md"
+
+- path: test/acceptance/textguard/ac082_wal_e2ee_probe.erl
+  category: acceptance
+  disposition: keep
+  purpose: "AC-082 独立 release 内 WAL-only 加密投递验收探针（HTTP/gRPC）"
+  evidence: "docs/testing/rc-v2.2-ac082/TEST_COMMANDS.md; test/acceptance/textguard/ac082_cipher/src/main.rs"
+
 - path: test/acceptance/textguard/verify_textguard_business.py
   category: acceptance
   disposition: keep
