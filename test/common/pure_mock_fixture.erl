@@ -1,5 +1,5 @@
 -module(pure_mock_fixture).
--export([run/1, isolated/1, with_mocks/2]).
+-export([run/1, isolated/1, with_mocks/2, start_peer/0, call/2]).
 
 %% Standard-I/O peer transport creates no distributed node or application listener.
 run(TestFun) when is_function(TestFun, 0) ->
