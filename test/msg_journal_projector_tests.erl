@@ -1,6 +1,17 @@
 -module(msg_journal_projector_tests).
 -include_lib("eunit/include/eunit.hrl").
 
+%% M06-B 静态审计的针：journal checkpoint 调用的全部书写形态——直调 facade、
+%% 经 msg_journal_route 分流（嵌入式/独立 Journal 的唯一入口）、绕过 route
+%% 直连窄传输客户端——外加 PG checkpoint 表名。新增调用形态必须在此登记，
+%% 否则写点清单会漏项。
+-define(CHECKPOINT_CALL_NEEDLES, [
+    <<"imboy_journal:checkpoint">>,
+    <<"msg_journal_route:checkpoint">>,
+    <<"msg_journal_transport_client:checkpoint">>,
+    <<"msg_journal_projector_checkpoint">>
+]).
+
 %% These three run in a fresh peer VM: the full application VM already owns
 %% the registered projector, so a direct start_link/0 would return
 %% already_started before reaching the fail-closed configuration validation.
@@ -540,19 +551,13 @@ device_ack_never_touches_projector_checkpoint_test() ->
         <<"src/repo/channel_message_repo.erl">>,
         <<"src/repo/msg_s2c_delete_repo.erl">>
     ]),
-    %% projector checkpoint 的写点（journal checkpoint 调用 / PG checkpoint 表）
+    %% projector checkpoint 的写点（journal checkpoint 调用，直调或经
+    %% msg_journal_route 分流 / PG checkpoint 表）
     %% 只允许存在于 projector 消费循环、PG 回调与各业务投影（恢复后落 PG 读
     %% 模型时各自推进自己的分区 checkpoint，PG30 C2C/C2G action 车道）。
     ?assertEqual(
         {ok, CheckpointWriters},
-        checkpoint_writers_under(
-            Root,
-            "src",
-            [
-                <<"imboy_journal:checkpoint">>,
-                <<"msg_journal_projector_checkpoint">>
-            ]
-        )
+        checkpoint_writers_under(Root, "src", ?CHECKPOINT_CALL_NEEDLES)
     ),
     %% 设备 ACK 路径（websocket_handler CLIENT_ACK → msg_c2c_logic:c2c_client_ack
     %% → msg_ack_logic:client_ack）与上述写点零交集
@@ -567,9 +572,10 @@ device_ack_never_touches_projector_checkpoint_test() ->
             {ok, Bin} = file:read_file(Path),
             ?assertEqual(
                 false,
-                binary:match(Bin, <<"imboy_journal:checkpoint">>) =/= nomatch orelse
-                    binary:match(Bin, <<"msg_journal_projector_checkpoint">>) =/=
-                        nomatch
+                lists:any(
+                    fun(N) -> binary:match(Bin, N) =/= nomatch end,
+                    ?CHECKPOINT_CALL_NEEDLES
+                )
             )
         end,
         AckFiles

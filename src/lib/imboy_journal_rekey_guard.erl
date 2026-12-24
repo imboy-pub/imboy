@@ -24,6 +24,14 @@ Journal 打开前的 rekey-txn 只读启动守卫（IMBOY-PG30-V5 A4）。
 %% fail-closed 处理。守卫只读：不创建、不写、不清理任何文件。
 -spec guard() -> ok.
 guard() ->
+    case imboy_journal_boot:mode() of
+        %% 独立 Journal：本节点不打开任何 Journal 数据目录，没有可守的
+        %% rekey-txn；该守卫属于持有 Journal 的节点。
+        remote -> ok;
+        local -> guard_local()
+    end.
+
+guard_local() ->
     %% 先加载 imboy_journal：OTP 只在应用加载时把 sys.config 的 env 应用到
     %% application:get_env；未加载就读 env 会拿到缺省相对路径，守卫会检查错目录。
     ok = ensure_journal_loaded(),

@@ -56,6 +56,10 @@ start(_Type, _Args) ->
     ok = imboy_secret_policy:ensure_dev_defaults(),
     ok = imboy_secret_policy:ensure_rsa_keys(),
     ok = imboy_secret_policy:ensure_alipay_keys(),
+    %% 独立 Journal（journal_transport=remote）的端点配置缺键即拒启，与下一行
+    %% rekey 守卫同口径：须早于 maybe_migrate（拒启时不先改动 schema）。嵌入式
+    %% 形态下是 no-op。
+    ok = imboy_journal_boot:validate_transport_config(),
     %% PG30-V5 A4：rekey-txn 只读启动守卫，须先于 maybe_migrate（拒启时不先改动 schema）。
     ok = imboy_journal_rekey_guard:guard(),
     ok = imboy_migrate:maybe_migrate(),

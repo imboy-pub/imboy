@@ -99,7 +99,7 @@ send_bot(MsgId, _, _, _, _) ->
     journal_c2c_unavailable(MsgId, <<>>).
 
 bot_lease_active(Proof, Timeout) ->
-    case imboy_journal:check_c2c_lease(Proof, Timeout) of
+    case msg_journal_route:check_c2c_lease(Proof, Timeout) of
         {ok, ok, _} -> true;
         _ -> false
     end.
@@ -209,7 +209,7 @@ send_personal_with_new_cutover(MsgId, Uid, To, Peer, Data) ->
 %% Only an explicitly activated Journal cutover can accept reliable writes.
 journal_cutover_route(CurrentUid, ToId) ->
     Partition = msg_journal_writer:c2c_partition_key(CurrentUid, ToId),
-    case imboy_journal:partition_cutover(Partition, journal_timeout()) of
+    case msg_journal_route:partition_cutover(Partition, journal_timeout()) of
         {ok, {ok, unowned}, _Leader} ->
             unowned;
         {ok, {ok, Mapping}, _Leader} when is_map(Mapping) ->

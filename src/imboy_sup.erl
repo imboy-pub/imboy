@@ -397,7 +397,7 @@ init([]) ->
             ]) ++
             attachment_delete_reaper:child_specs() ++
             eb_retention_purge_children() ++
-            journal_projector_specs() ++ CacheSyncSpec ++
+            journal_transport_specs() ++ journal_projector_specs() ++ CacheSyncSpec ++
             imboy_cluster_reconnect:child_specs(application:get_env(imboy, cluster_nodes, [])),
     % intensity/period 放宽：顶层 supervisor 下挂了十余个 worker，
     % 5次/50s 门槛偏紧，短时多个worker同时重启（如DB抖动）易触发supervisor整体退出
@@ -406,6 +406,21 @@ init([]) ->
     % 拖垮整个 app（run10）；单子进程崩溃风暴不应带崩整个 IM 服务。
     Restart = #{strategy => one_for_one, intensity => 50, period => 60},
     {ok, {Restart, Specs}}.
+
+%% 独立 Journal 的连接进程；嵌入式形态下 start_transport_client/0 返回 ignore。
+%% 排在 projector 之前：remote 下 projector 的 Journal 读面经它。
+-spec journal_transport_specs() -> [map()].
+journal_transport_specs() ->
+    [
+        #{
+            id => msg_journal_transport_client,
+            start => {imboy_journal_boot, start_transport_client, []},
+            restart => permanent,
+            shutdown => 5000,
+            type => worker,
+            modules => [msg_journal_transport_client]
+        }
+    ].
 
 %% PG outages are handled by the worker's bounded backoff.
 -spec journal_projector_specs() -> [map()].

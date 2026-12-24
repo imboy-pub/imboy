@@ -27,7 +27,9 @@ page(Auth, Token, Limit) ->
                 warn_skipped(maps:get(actor, Proof, undefined), Skipped),
                 {ok, FreshProof} = msg_journal_ws_session:proof(Auth),
                 true = msg_journal_ws_session:same_authority(Proof, FreshProof),
-                {ok, ok, _} = imboy_journal:check_session_lease(FreshProof, remaining(Deadline)),
+                {ok, ok, _} = msg_journal_route:check_session_lease(
+                    FreshProof, remaining(Deadline)
+                ),
                 response(Mode, Rows, Last, More)
             catch
                 _:_ -> {error, unavailable}
@@ -72,7 +74,7 @@ scan(After, Limit, Budget, #{rows := Rows, skipped := Skipped}) when Limit =:= 0
     {lists:reverse(Rows), After, true, Skipped};
 scan(After, Limit, Budget, #{proof := Proof, deadline := Deadline} = State) ->
     Count = min(min(Limit, Budget), ?PAGE_MAX),
-    {ok, {ok, Refs, More}, _} = imboy_journal:c2c_replay_refs(
+    {ok, {ok, Refs, More}, _} = msg_journal_route:c2c_replay_refs(
         Proof, After, Count, remaining(Deadline)
     ),
     {Last, NextLimit, NextState} = lists:foldl(fun read_ref/2, {After, Limit, State}, Refs),
@@ -110,7 +112,7 @@ read_ref(
                 event_type := <<"message.c2c.accepted">>
             } = Event},
         _} =
-        imboy_journal:get_event(Id, remaining(Deadline)),
+        msg_journal_route:get_event(Id, remaining(Deadline)),
     {Mapping, NextMappings} = mapping(Partition, Tenant, Deadline, Mappings),
     #{journal_start_seq := Start, conv_start_seq := Base} = Mapping,
     {ok, ConvSeq} = msg_journal_c2c_sequence:map(Seq, Start, Base),
@@ -144,7 +146,7 @@ mapping(Partition, Tenant, Deadline, Mappings) ->
             {Mapping, Mappings};
         error ->
             {ok, {ok, #{tenant := Tenant} = Mapping}, _} =
-                imboy_journal:partition_cutover(Partition, remaining(Deadline)),
+                msg_journal_route:partition_cutover(Partition, remaining(Deadline)),
             {Mapping, Mappings#{Partition => Mapping}}
     end.
 

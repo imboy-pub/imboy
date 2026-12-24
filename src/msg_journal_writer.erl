@@ -117,7 +117,7 @@ append_owned(#{event_id := EventId, partition_key := Partition} = Encoded, Epoch
     %% passes the same validation.
     Event = Encoded#{event_type => <<"message.c2c.accepted">>},
     normalize_append_result(
-        imboy_journal:append_if_owner_and_lease(Event, Epoch, Proof, Timeout),
+        msg_journal_route:append_if_owner_and_lease(Event, Epoch, Proof, Timeout),
         EventId,
         Partition
     ).
@@ -285,7 +285,7 @@ group_retry(#{event_id := EventId} = Event, Append, Deadline) ->
     ReadBudget = (Deadline - erlang:monotonic_time(millisecond)) div 3,
     case ReadBudget > 0 of
         true ->
-            case imboy_journal:get_event(EventId, ReadBudget) of
+            case msg_journal_route:get_event(EventId, ReadBudget) of
                 {ok,
                     {ok,
                         #{recipient_uids := OriginalUids, accepted_at_ms := OriginalTime} = Stored},
@@ -332,7 +332,7 @@ recover_retry(#{event_id := EventId} = Event, Deadline) ->
         false ->
             {error, outcome_unknown};
         true ->
-            case imboy_journal:get_event(EventId, Timeout) of
+            case msg_journal_route:get_event(EventId, Timeout) of
                 {ok, {ok, Stored}, _Leader} -> match_committed_retry(Event, Stored);
                 _ -> {error, outcome_unknown}
             end

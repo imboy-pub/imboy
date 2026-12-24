@@ -36,6 +36,7 @@ unknown; this process does not exit when the Journal is unavailable.
 
 -export([start_link/0]).
 -export([child_spec/1]).
+-export([load_config/0]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2]).
 %% facade 同签名 API（msg_journal_route 逐 op 转发）。
 -export([health/0, overview/0, list_partitions/0]).
