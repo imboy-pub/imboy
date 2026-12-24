@@ -65,21 +65,13 @@ check(Action) ->
         epgsql:close(C)
     end.
 
-%% Dedicated run.sh supplies a disposable trust-auth PostgreSQL. The default
-%% full-EUnit runner has no TEST_PG_PORT; use the owned test database config
-%% so the suite executes there too (temp tables need no schema setup).
+%% Dedicated run.sh supplies a disposable trust-auth PostgreSQL. In a full
+%% run, read the actual -config (including a generated relay profile), not
+%% mutable app env or test_config's shared development defaults.
 connect_opts() ->
     case os:getenv("TEST_PG_PORT") of
         false ->
-            ok = ensure_app_loaded(),
-            Cfg = test_config:get_test_db_config(),
-            #{
-                host => maps:get(host, Cfg),
-                username => maps:get(username, Cfg),
-                password => maps:get(password, Cfg),
-                database => maps:get(database, Cfg),
-                port => maps:get(port, Cfg)
-            };
+            runner_connect_opts();
         Port ->
             #{
                 host => "127.0.0.1",
@@ -89,11 +81,41 @@ connect_opts() ->
             }
     end.
 
-ensure_app_loaded() ->
-    case application:load(imboy) of
-        ok -> ok;
-        {error, {already_loaded, imboy}} -> ok
+runner_connect_opts() ->
+    case init:get_argument(config) of
+        {ok, [[Path]]} ->
+            Config =
+                case filename:extension(Path) of
+                    ".config" -> Path;
+                    _ -> Path ++ ".config"
+                end,
+            case file:consult(Config) of
+                {ok, [Apps]} when is_list(Apps) -> runner_pg_opts(proplists:get_value(imboy, Apps));
+                _ -> error(s2c_runner_pg_config_required)
+            end;
+        _ ->
+            error(s2c_runner_pg_config_required)
     end.
+
+runner_pg_opts(Env) when is_list(Env) ->
+    case proplists:get_value(pg_conf, Env) of
+        #{
+            start_mfa :=
+                {epgsql, connect, [
+                    #{
+                        host := Host, port := Port, username := _, password := _, database := _
+                    } = Opts
+                ]}
+        } when
+            is_integer(Port), Port > 0, Port =< 65535
+        ->
+            ok = test_pg_guard:refuse_shared_pg(Host, Port),
+            Opts;
+        _ ->
+            error(s2c_runner_pg_config_required)
+    end;
+runner_pg_opts(_) ->
+    error(s2c_runner_pg_config_required).
 
 ddl(C, Sql) ->
     case epgsql:squery(C, Sql) of
