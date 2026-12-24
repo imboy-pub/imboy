@@ -110,6 +110,9 @@ server {
         add_header Vary Origin always;
         if ($storage_cors_denied) { return 403; }
         if ($request_method = OPTIONS) { return 204; }
+        # 防止 HEAD 缓存回填把上游请求转成 GET，破坏 SigV4 预签名 method 绑定。
+        proxy_cache off;
+        proxy_cache_convert_head off;
         proxy_pass http://$garage_upstream$garage_request_uri;
     }
     location / {

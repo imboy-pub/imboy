@@ -17,7 +17,7 @@ import sys
 import unittest
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 
 S3_UPLOAD_METHODS = "GET, HEAD, PUT, OPTIONS"
 S3_UPLOAD_HEADERS = re.compile(r"content-type,\s*x-amz-checksum-sha256", re.IGNORECASE)
@@ -101,6 +101,20 @@ class S3CorsStaticTests(unittest.TestCase):
                                  f"{path}: s3_nosig must not log query args")
                 self.assertNotIn("$query_string", match.group(1),
                                  f"{path}: s3_nosig must not log query_string")
+
+    def test_s3_proxy_disables_cache_head_conversion(self):
+        # nginx's proxy_cache (inherited from http-level proxy.conf on some hosts)
+        # defaults proxy_cache_convert_head to on, converting an upstream HEAD to
+        # GET on a cache miss (ngx_http_upstream.c:853). SigV4 presigned URLs bind
+        # the HTTP method, so Garage returns 403 Invalid signature and direct-v1
+        # finalize quarantines the object as UNKNOWN_QUARANTINED.
+        for path in S3_PROXY_SITES:
+            with self.subTest(file=str(path.relative_to(ROOT))):
+                block = proxy_site_block(path)
+                self.assertIn("proxy_cache off;", block,
+                              f"{path}: S3 proxy location must disable inherited proxy_cache")
+                self.assertIn("proxy_cache_convert_head off;", block,
+                              f"{path}: S3 proxy location must disable HEAD->GET cache conversion")
 
     def test_signer_header_facts_unchecked_placeholder(self):
         # Placeholder contract check: the src signer adds these two headers
