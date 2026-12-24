@@ -9,8 +9,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
-GATE = ROOT / "scripts" / "check_compose_manifest.py"
+ROOT = Path(__file__).resolve().parents[3]
+GATE = ROOT / "scripts" / "checks" / "operations" / "check_compose_manifest.py"
 FIXTURE = ROOT / "scripts" / "test" / "fixtures" / "compose_manifest.json"
 
 

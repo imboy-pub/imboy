@@ -11,7 +11,16 @@ import shutil
 import subprocess
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
+# Locate the repo root by layout, not by a fixed parents[] index: this file is
+# also copied by test_compose_manifest_gate into a work/scripts/test mirror,
+# where the fixed index would point outside the mirror.
+ROOT = next(
+    (p for p in Path(__file__).resolve().parents
+     if (p / "Makefile").is_file() and (p / "src").is_dir() and (p / "scripts").is_dir()),
+    None,
+)
+if ROOT is None:
+    raise RuntimeError("cannot locate repository root from " + str(__file__))
 COMPOSE_FILE = ROOT / "docker-compose.yml"
 
 # Synthetic fixture credentials only (never real secrets); appended to the
