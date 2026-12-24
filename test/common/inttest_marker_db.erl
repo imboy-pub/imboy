@@ -443,6 +443,10 @@ clone_server_from_config(Path, Extra) ->
             (is_list(Pass) orelse is_binary(Pass))
         ->
             ok = test_pg_guard:refuse_shared_pg(Host, Port0),
+            %% The fresh path loads imboy through config_pg_conn/0, merging the
+            %% -config application env (sql_driver, pg_conf, ...). Clone must
+            %% do the same before any fixture uses elib_pg/pooler.
+            ok = ensure_imboy_loaded(),
             #{
                 host => Host,
                 port => Port0,
@@ -506,15 +510,18 @@ env_name(Prefix, Suffix) -> <<Prefix/binary, "_", (list_to_binary(Suffix))/binar
 
 config_pg_conn() ->
     %% -config 注入的应用环境在应用 load 时才合并；测试进程先 load（零进程副作用）。
-    case application:load(imboy) of
-        ok -> ok;
-        {error, {already_loaded, imboy}} -> ok;
-        {error, LoadReason} -> erlang:error({marker_db_app_load_failed, LoadReason})
-    end,
+    ok = ensure_imboy_loaded(),
     case application:get_env(imboy, pg_conf) of
         {ok, #{start_mfa := {epgsql, connect, [Opts]}}} when is_map(Opts) -> Opts;
         {ok, Other} -> erlang:error({marker_db_pg_conf_shape, Other});
         undefined -> erlang:error({marker_db_pg_conf_missing, 'imboy.pg_conf'})
+    end.
+
+ensure_imboy_loaded() ->
+    case application:load(imboy) of
+        ok -> ok;
+        {error, {already_loaded, imboy}} -> ok;
+        {error, LoadReason} -> erlang:error({marker_db_app_load_failed, LoadReason})
     end.
 
 env_or(Key, Default) when is_binary(Key) ->
