@@ -436,6 +436,18 @@ journal_side_accepts_every_op_test_() ->
         },
         {append_c2c_message_ack, [<<"m-1">>, session_proof(), 350],
             {append_c2c_message_ack, <<"m-1">>, session_proof()}},
+        {
+            append_recipient,
+            [
+                <<"uirv1-tenant">>,
+                900002,
+                <<"uirv1-m-9">>,
+                <<"{\"from_id\":900001,\"action\":\"friend_apply\"}">>,
+                400
+            ],
+            {append_recipient, <<"uirv1-tenant">>, 900002, <<"uirv1-m-9">>,
+                <<"{\"from_id\":900001,\"action\":\"friend_apply\"}">>}
+        },
         {get_event, [<<"e-1">>, 500], {get_event, <<"e-1">>}}
     ],
     [?_assertMatch({ok, _}, journal_side(Op, Args, Expected)) || {Op, Args, Expected} <- Cases].
@@ -559,4 +571,29 @@ request_carries_device_ack_scalars_test_() ->
         ?_assertEqual(3, map_size(maps:get(<<"versions">>, P))),
         ?_assertEqual(device_ack_payload_map(), Scalars),
         ?_assertEqual(400, T)
+    ].
+
+request_carries_recipient_scalars_test_() ->
+    {_, _, #{
+        <<"tenant">> := T,
+        <<"recipient">> := R,
+        <<"source">> := S,
+        <<"payload">> := P,
+        <<"timeout_ms">> := Timeout
+    }} =
+        decode_request(
+            msg_journal_transport_codec:request(<<"r-1">>, append_recipient, [
+                <<"uirv1-tenant">>,
+                900002,
+                <<"uirv1-m-9">>,
+                <<"{\"from_id\":900001,\"action\":\"friend_apply\"}">>,
+                400
+            ])
+        ),
+    [
+        ?_assertEqual(<<"uirv1-tenant">>, T),
+        ?_assertEqual(900002, R),
+        ?_assertEqual(<<"uirv1-m-9">>, S),
+        ?_assertEqual(<<"{\"from_id\":900001,\"action\":\"friend_apply\"}">>, P),
+        ?_assertEqual(400, Timeout)
     ].

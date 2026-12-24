@@ -160,6 +160,18 @@ wire_args(append_device_ack, [Proof, _Event, PayloadMap, Timeout]) ->
         <<"payload">> => PayloadMap,
         <<"timeout_ms">> => timeout(Timeout)
     };
+%% 收件人通知：wire 带 tenant/recipient/source/payload（正文 opaque binary
+%% 原样上行，Journal 端派生事件）。
+%% Recipient notice: the wire carries tenant/recipient/source/payload (the
+%% opaque body goes up as-is; the Journal derives the event).
+wire_args(append_recipient, [Tenant, Recipient, Source, Payload, Timeout]) ->
+    #{
+        <<"tenant">> => Tenant,
+        <<"recipient">> => Recipient,
+        <<"source">> => Source,
+        <<"payload">> => Payload,
+        <<"timeout_ms">> => timeout(Timeout)
+    };
 wire_args(get_event, [EventId, Timeout]) ->
     #{<<"event_id">> => EventId, <<"timeout_ms">> => timeout(Timeout)}.
 

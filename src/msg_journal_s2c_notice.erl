@@ -1073,7 +1073,7 @@ decode_payload(_) ->
     {error, invalid_recipient_notice}.
 
 append(Tenant, To, Source, Body, Timeout) ->
-    case imboy_journal:append_recipient(Tenant, To, Source, Body, Timeout) of
+    case msg_journal_route:append_recipient(Tenant, To, Source, Body, Timeout) of
         {ok, {ok, Status, Id, _, _}, _} when Status =:= committed; Status =:= duplicate ->
             {ok, Id};
         {ok, {error, Reason}, _} ->

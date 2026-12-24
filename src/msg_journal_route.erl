@@ -37,6 +37,7 @@ inventory wires each of them.
 -export([append_if_owner_and_lease/4, c2c_replay_refs/4]).
 -export([confirmed_c2c_devices/5, append_c2c_message_ack/3]).
 -export([append_device_ack/4]).
+-export([append_recipient/5]).
 -export([get_event/2]).
 
 -define(MODE_KEY, {?MODULE, mode}).
@@ -88,6 +89,13 @@ append_device_ack(Proof, Event, PayloadMap, Timeout) ->
         local -> imboy_journal:append(Event, Timeout);
         remote -> msg_journal_transport_client:append_device_ack(Proof, Event, PayloadMap, Timeout)
     end.
+%% S2C 收件人通知（系统侧写入）：facade 同名同 arity，local 直通、remote 走
+%% wire（授权=backend 证书角色 + 服务端事件派生）。
+%% S2C recipient notice (system-side write): same facade name and arity, so
+%% local dispatches straight through and remote goes on the wire
+%% (authorization = backend cert role + server-side event derivation).
+append_recipient(Tenant, Recipient, Source, Payload, Timeout) ->
+    dispatch(append_recipient, [Tenant, Recipient, Source, Payload, Timeout]).
 get_event(EventId, Timeout) -> dispatch(get_event, [EventId, Timeout]).
 
 -spec dispatch(atom(), [term()]) -> term().

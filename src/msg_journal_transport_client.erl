@@ -48,6 +48,7 @@ unknown; this process does not exit when the Journal is unavailable.
 -export([append_if_owner_and_lease/4, c2c_replay_refs/4]).
 -export([confirmed_c2c_devices/5, append_c2c_message_ack/3]).
 -export([append_device_ack/4]).
+-export([append_recipient/5]).
 -export([get_event/2]).
 
 -define(SERVER, ?MODULE).
@@ -118,6 +119,8 @@ append_device_ack(Proof, _Event, _PayloadMap, _Timeout) when not is_map(Proof) -
     {error, {journal_unavailable, session_proof_unavailable}};
 append_device_ack(Proof, Event, PayloadMap, Timeout) ->
     call(append_device_ack, [Proof, Event, PayloadMap, Timeout], Timeout).
+append_recipient(Tenant, Recipient, Source, Payload, Timeout) ->
+    call(append_recipient, [Tenant, Recipient, Source, Payload, Timeout], Timeout).
 get_event(EventId, Timeout) -> call(get_event, [EventId, Timeout], Timeout).
 
 %% facade 允许 infinity；wire 侧落到 Journal 的 deadline 上限。
