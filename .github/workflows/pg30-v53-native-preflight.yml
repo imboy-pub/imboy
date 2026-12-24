@@ -87,9 +87,11 @@ jobs:
           pg=/opt/imboy/runtime/postgresql
           test ! -e /opt/imboy
           sudo -n install -d -m 0755 -o "$(id -u)" -g "$(id -g)" /opt/imboy/runtime
+          # PostGIS 3.6.4 builds raster upgrade SQL through multiple recursive
+          # targets sharing rtpostgis.sql.tmp; do not run those targets concurrently.
           bash deploy/native-shell/tools/build-native-dependencies.sh --repo "$GITHUB_WORKSPACE" \
             --sha "$CANDIDATE_SHA" --work "$PG30_ROOT/native-deps" --otp-prefix "$PG30_ROOT/otp" \
-            --pg-prefix "$pg" --jobs 3
+            --pg-prefix "$pg" --jobs 1
           export PATH="$PG30_ROOT/otp/bin:$PATH"
           bash deploy/native-shell/tools/build-backend.sh --repo "$GITHUB_WORKSPACE" \
             --sha "$CANDIDATE_SHA" --out "$PG30_ROOT/backend-out" --jobs 3
