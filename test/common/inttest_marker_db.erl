@@ -31,6 +31,7 @@
 -export([provision/1, release/1, safe_connect/1, migration_head/0, schema_mode/1, connect_opts/2]).
 -ifdef(TEST).
 -export([await_connect/4, v5_tls_extra/2, template_plan/2, clone_server/3]).
+-export([worker_config_file/2]).
 -endif.
 
 -define(EXTENSIONS, [
@@ -390,15 +391,40 @@ resolve_server(Prefix, ConnectExtra) ->
 %% the file also named by -config and IMBOY_TEST_CONFIG, not a prior suite's
 %% application env or per-prefix overrides. The controller uses postgres as
 %% its maintenance DB; the worker's application database is only a clone.
-clone_server({ok, [[Path]]}, Path, ConnectExtra) when is_list(Path) ->
-    case filename:pathtype(Path) =:= absolute andalso filelib:is_regular(Path) of
-        true ->
-            clone_server_from_config(Path, ConnectExtra);
-        false ->
+clone_server({ok, [[ConfigArg]]}, EnvPath, ConnectExtra) ->
+    case worker_config_file(ConfigArg, EnvPath) of
+        {ok, File} ->
+            clone_server_from_config(File, ConnectExtra);
+        error ->
             error(candidate_template_worker_config_required)
     end;
 clone_server(_, _, _) ->
     error(candidate_template_worker_config_required).
+
+%% -config and IMBOY_TEST_CONFIG must still prove they name the same regular
+%% file, but Makefiles pass `-config` without `.config` (patsubst %.config,%) and
+%% eunit-local passes a repo-relative path. Canonicalize both before comparing.
+worker_config_file(ConfigArg, EnvPath) when
+    is_list(ConfigArg), ConfigArg =/= [], is_list(EnvPath), EnvPath =/= []
+->
+    case {canonical_config_path(ConfigArg), canonical_config_path(EnvPath)} of
+        {Path, Path} ->
+            case filelib:is_regular(Path) of
+                true -> {ok, Path};
+                false -> error
+            end;
+        _ ->
+            error
+    end;
+worker_config_file(_, _) ->
+    error.
+
+canonical_config_path(Path) ->
+    Abs = filename:absname(Path),
+    case filename:extension(Abs) of
+        ".config" -> Abs;
+        _ -> Abs ++ ".config"
+    end.
 
 clone_server_from_config(Path, Extra) ->
     Args =
