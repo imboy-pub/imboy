@@ -60,7 +60,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 #   IMBOY_DEPLOY_DB_NAME      PostgreSQL 数据库名 Database name
 #   IMBOY_DEPLOY_DB_USER      PostgreSQL 用户名  Database user
 #   IMBOY_DEPLOY_EXPAND_MIGRATIONS 切流前执行的可加性迁移文件（空格分隔）
-#   IMBOY_DEPLOY_START_AUTO_MIGRATE true=候选启动时由 boot migration 自动应用未登记的可加迁移（default: false）
+#   IMBOY_DEPLOY_START_AUTO_MIGRATE true=现有槽在线候选启动时执行批准的可加迁移；
+#                                  现有槽默认 false，离线迁移与首次 bootstrap 不受此开关控制
 #   IMBOY_DEPLOY_SALES_RELEASE 销售版门禁 true/false（default: true）
 #   IMBOY_DEPLOY_E2EE_MODE     节点 E2EE 模式（销售版 default: required；其他: disabled）
 #   IMBOY_DEPLOY_PLUGIN_TRUSTED_PUBLIC_KEY_FILE 本地 32 字节 Ed25519 公钥

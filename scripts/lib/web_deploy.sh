@@ -11,7 +11,7 @@
 #   WEB_DOMAIN      对外域名（default: web.imboy.pub；同时作为 WEB_API_BASE_URL 的 host）
 #   WEB_REMOTE_ROOT 远端静态站点根（default: /www/wwwroot/<WEB_DOMAIN>；
 #                   必须位于 /www/wwwroot/ 下、无 ..、无尾斜杠）
-#   IMBOY_DEPLOY_ALLOW_DIRTY=1 允许源码脏工作树继续构建（仅 web，告警放行）
+#   IMBOY_DEPLOY_ALLOW_DIRTY=1 允许本 Web 步骤按当前脏工作树构建（告警放行）
 # =============================================================================
 web_error() { printf 'Web: %s\n' "$*" >&2; return 1; }
 
@@ -40,6 +40,28 @@ web_validate() {
   done
   grep -q WEB_API_BASE_URL "$WEB_SOURCE/lib/config/env_factory_web.dart" || return 1
   for key in flutter git ssh rsync curl cmp gzip; do command -v "$key" >/dev/null || return 1; done
+}
+
+# Read-only local gate: all checks it before SSH; Web repeats it just before building.
+web_source_head() {
+  local head dirty
+  head="$(git -C "$WEB_SOURCE" rev-parse HEAD 2>/dev/null)" \
+    || { web_error 'Web 源码不是可读取的 Git 工作树'; return 1; }
+  [[ "$head" =~ ^[0-9a-f]{40}$ ]] \
+    || { web_error 'Web 源码 Git HEAD 非法'; return 1; }
+  dirty="$(git -C "$WEB_SOURCE" status --porcelain --untracked-files=normal)" \
+    || { web_error '无法核对 Web 源码工作树状态，拒绝部署'; return 1; }
+  if [[ -n "$dirty" ]]; then
+    printf 'Web: source=%s\n' "$WEB_SOURCE" >&2
+    printf 'Web: 脏明细（untracked 也算脏，前 10 行）:\n' >&2
+    printf '%s\n' "$dirty" | head -n 10 >&2 || true
+    if [[ "${IMBOY_DEPLOY_ALLOW_DIRTY:-0}" != 1 ]]; then
+      web_error 'Web 源码存在未提交或未跟踪改动（明细见上）；先 commit（或 stash）再发布，或 export IMBOY_DEPLOY_ALLOW_DIRTY=1 显式放行'
+      return 1
+    fi
+    printf 'Web: ⚠ 源码存在未提交或未跟踪改动（明细见上）；IMBOY_DEPLOY_ALLOW_DIRTY=1 放行，source_head 仅记录 Git HEAD\n' >&2
+  fi
+  printf '%s\n' "$head"
 }
 
 # Every argument used in this remote command has passed the local allowlist.
@@ -115,29 +137,13 @@ web_cleanup() {
 web_deploy() (
   set -Eeuo pipefail
   web_validate "$1" || { web_error '配置/源码校验失败，未建立 SSH'; exit 1; }
-  local work prepared=0 activated=0 success=0 previous=- head
+  local work prepared=0 activated=0 success=0 previous=- head expected_head="${2:-}"
+  head="$(web_source_head)" || return 1
+  [[ -z "$expected_head" || "$head" == "$expected_head" ]] \
+    || { web_error 'Web 源码 Git HEAD 在全量发布预检后变化，拒绝构建'; return 1; }
   work=$(mktemp -d "${TMPDIR:-/tmp}/imboy-web-deploy.XXXXXXXX")
   trap web_cleanup EXIT
   WEB_RELEASE="web_$(date -u +%Y%m%dT%H%M%SZ)_${work##*.}"
-  head=$(git -C "$WEB_SOURCE" rev-parse HEAD)
-  [[ "$head" =~ ^[0-9a-f]{40}$ ]] || exit 1
-  # 发布内容 = 当前工作树的 Flutter 构建产物，而 source_head 只记录 Git HEAD；
-  # 脏树发布会让 release 元数据指向与实际内容不符的提交（fail-closed，
-  # IMBOY_DEPLOY_ALLOW_DIRTY=1 显式放行）。
-  local dirty
-  dirty=$(git -C "$WEB_SOURCE" status --porcelain --untracked-files=normal)
-  if [[ -n "$dirty" ]]; then
-    # 自诊断：先报源码路径与脏明细（前 10 行），再给处置建议。
-    printf 'Web: source=%s\n' "$WEB_SOURCE" >&2
-    printf 'Web: 脏明细（untracked 也算脏，前 10 行）:\n' >&2
-    printf '%s\n' "$dirty" | head -n 10 >&2 || true
-    if [[ "${IMBOY_DEPLOY_ALLOW_DIRTY:-0}" == "1" ]]; then
-      printf 'Web: ⚠ 源码存在未提交或未跟踪改动（明细见上）；IMBOY_DEPLOY_ALLOW_DIRTY=1 放行，source_head 仅记录 Git HEAD\n' >&2
-    else
-      web_error 'Web 源码存在未提交或未跟踪改动（明细见上）；先 commit（或 stash）再发布，或 export IMBOY_DEPLOY_ALLOW_DIRTY=1 显式放行'
-      exit 1
-    fi
-  fi
   printf 'Web: source=%s head=%s origin=https://%s release=%s\n' "$WEB_SOURCE" "$head" "$WEB_DOMAIN" "$WEB_RELEASE"
   (cd "$WEB_SOURCE" && env -u DART_DEFINES -u DART_DEFINES_FROM_FILE \
     flutter build web --release --no-pub --no-web-resources-cdn --output "$work/dist" \

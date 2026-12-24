@@ -336,6 +336,7 @@ if [[ "$COMPONENT" == all ]]; then
     || fail "all 包含 web 组件（本地 Flutter 构建），必须使用 -l/--local"
   web_validate "$LOCAL_MODE" \
     || fail "all 包含 web 组件：Web 配置/源码校验失败（检查 WEB_BUILD_DIR、WEB_DOMAIN 与 Flutter 工具链）"
+  WEB_PREFLIGHT_HEAD="$(web_source_head)" || fail "all 包含 web 组件：Web 源码身份或工作树状态校验失败"
 fi
 
 if [[ "$COMPONENT" == api || "$COMPONENT" == all ]]; then
@@ -844,7 +845,7 @@ case "$COMPONENT" in
     # all -l（合同 A06）：Backend 恰一次，总顺序 api → admin → cs artifact/gateway → web。
     # 等价于分别 api + admin + cs --skip-backend + web 四样；migrate 仍含在 api 内。
     deploy_cs skip-backend
-    web_deploy "$LOCAL_MODE"
+    web_deploy "$LOCAL_MODE" "$WEB_PREFLIGHT_HEAD"
     deploy_readiness
     echo
     ok "════ 全量部署完成 / Full deploy complete ════"

@@ -61,8 +61,8 @@ STUB
 chmod +x "$TEST_SCRIPTS/lib/blue_green_deploy.sh"
 
 # ---------- 仓库根桩文件（api/all 的版本同步/CHANGELOG 门禁用） ----------
-printf '%s\n' 0.0.0 >"$TMP_ROOT/VERSION"
-printf '%s\n' '{release, {imboy, "0.0.0"}, [' \
+printf '%s\n' 1.0.0 >"$TMP_ROOT/VERSION"
+printf '%s\n' '{release, {imboy, "1.0.0"}, [' \
               '    imboy' \
               ']}.' >"$TMP_ROOT/relx.config"
 cp "$TMP_ROOT/relx.config" "$TMP_ROOT/relxpro.config"
@@ -421,10 +421,28 @@ for a in "$@"; do
   prev="$a"
 done
 case " $* " in
-  *" rev-parse HEAD "*) printf '%s\n' "$TEST_SOURCE_HEAD" ;;
+  *" rev-parse HEAD "*)
+    if [[ "$dir" == */web-src ]]; then
+      case "${MOCK_WEB_GIT_STATE:-}" in
+        invalid_head) exit 1 ;;
+        head_drift) if grep -q '^BUN_BUILD_WIDGET$' "$MOCK_LOG"; then
+          printf '%s\n' fedcba9876543210fedcba9876543210fedcba98
+          exit 0
+        fi ;;
+      esac
+    fi
+    printf '%s\n' "$TEST_SOURCE_HEAD" ;;
+  *" show $TEST_SOURCE_HEAD:VERSION "*) cat "$dir/VERSION" ;;
+  *" show "*) exit 1 ;;
   *" status --porcelain "*)
     if [ "${MOCK_GIT_DIRTY:-0}" = 1 ] && [[ "$dir" == */admin-src ]]; then
       printf ' M src/widget-demo.ts\n'
+    elif [[ "$dir" == */web-src ]]; then
+      case "${MOCK_WEB_GIT_STATE:-}" in
+        read_error) exit 1 ;;
+        dirty) printf ' M lib/main.dart\n' ;;
+        drift) if grep -q '^BUN_BUILD_WIDGET$' "$MOCK_LOG"; then printf ' M lib/main.dart\n'; fi ;;
+      esac
     fi
     exit 0 ;;
   *) exit 0 ;;
@@ -531,6 +549,8 @@ run_component() {
       MOCK_UPSTREAM_POST="${MOCK_UPSTREAM_POST-9801}" \
       MOCK_PRECHECK_ESCAPE="${MOCK_PRECHECK_ESCAPE-0}" \
       MOCK_GIT_DIRTY="${MOCK_GIT_DIRTY-0}" \
+      MOCK_WEB_GIT_STATE="${MOCK_WEB_GIT_STATE-}" \
+      IMBOY_DEPLOY_ALLOW_DIRTY="${IMBOY_DEPLOY_ALLOW_DIRTY-0}" \
       TEST_SOURCE_HEAD="$TEST_SOURCE_HEAD" \
       bash "$TEST_SCRIPTS/imboy-deploy.sh" "$@" ) >"$OUT" 2>&1
 }
@@ -1055,6 +1075,56 @@ if [ "$rc" -ne 0 ] && grep -q "必须使用 -l" "$OUT" && [ ! -s "$SSH_CALLS" ];
 else
   bad "all 缺少 -l 未按预期拒绝" "rc=$rc ssh=$(cat "$SSH_CALLS" 2>/dev/null || echo 0) $(tail -2 "$OUT")"
 fi
+# 全量发布先核对 Web Git 身份与脏树，不让其它组件先于确定性本地错误发布。
+for invalid_web in dirty read_error invalid_head; do
+  setup_fake_fs upgrade; write_env
+  MOCK_WEB_GIT_STATE="$invalid_web" run_component all -l --env-file "$ENV_FILE"
+  rc=$?
+  if [ "$rc" -ne 0 ] && grep -q '^Web: ' "$OUT" \
+     && [ ! -s "$SSH_CALLS" ] && [ ! -s "$RSYNC_CALLS" ] && [ ! -s "$SCP_CALLS" ] \
+     && [ ! -s "$BUN_CALLS" ] && [ "$(event_count BLUEGREEN)" = 0 ] \
+     && [ "$(event_count FLUTTER_BUILD)" = 0 ]; then
+    ok "all -l Web 源码 $invalid_web 在 SSH 及部署前拒绝"
+  else
+    bad "all -l Web 源码 $invalid_web 拒绝过晚或未拒绝" "rc=$rc ssh=$(cat "$SSH_CALLS" 2>/dev/null || echo 0) $(tail -3 "$OUT")"
+  fi
+done
+
+# 不能以早期检查替代构建前复检：在另一个组件完成后变脏不得进入 Web 构建。
+setup_fake_fs upgrade; write_env
+MOCK_WEB_GIT_STATE=drift run_component all -l --env-file "$ENV_FILE"
+rc=$?
+if [ "$rc" -ne 0 ] && grep -q 'Web 源码存在未提交或未跟踪改动' "$OUT" \
+   && [ "$(event_count BUN_BUILD_WIDGET)" = 1 ] && [ "$(event_count FLUTTER_BUILD)" = 0 ] \
+   && [ "$(event_count WEB_ACTIVATE)" = 0 ]; then
+  ok "all -l Web 源码预检后漂移仍在构建前拒绝"
+else
+  bad "all -l 未在 Web 构建前拒绝脏树漂移" "rc=$rc $(tail -3 "$OUT")"
+fi
+
+# 洁净的新提交也不能替换全量预检已经确认的 Web 输入。
+setup_fake_fs upgrade; write_env
+MOCK_WEB_GIT_STATE=head_drift run_component all -l --env-file "$ENV_FILE"
+rc=$?
+if [ "$rc" -ne 0 ] && grep -q 'Web 源码 Git HEAD 在全量发布预检后变化' "$OUT" \
+   && [ "$(event_count BUN_BUILD_WIDGET)" = 1 ] && [ "$(event_count FLUTTER_BUILD)" = 0 ] \
+   && [ "$(event_count WEB_ACTIVATE)" = 0 ]; then
+  ok "all -l Web 源码干净但 HEAD 漂移仍拒绝构建"
+else
+  bad "all -l 未保持全量预检的 Web Git HEAD" "rc=$rc $(tail -3 "$OUT")"
+fi
+
+# 既有显式放行仍适用于 Web，不放宽 Backend 源码门。
+setup_fake_fs upgrade; write_env
+MOCK_WEB_GIT_STATE=dirty IMBOY_DEPLOY_ALLOW_DIRTY=1 run_component all -l --env-file "$ENV_FILE"
+rc=$?
+if [ "$rc" -eq 0 ] && grep -q 'IMBOY_DEPLOY_ALLOW_DIRTY=1 放行，source_head 仅记录 Git HEAD' "$OUT" \
+   && [ "$(event_count BLUEGREEN)" = 1 ] && [ "$(event_count WEB_ACTIVATE)" = 1 ]; then
+  ok "all -l 仅在显式放行时使用脏 Web 工作树"
+else
+  bad "all -l 显式放行 Web 行为漂移" "rc=$rc $(tail -3 "$OUT")"
+fi
+
 # 回归：web 组件单独发布仍可用。
 setup_fake_fs upgrade; write_env
 run_component web -l --env-file "$ENV_FILE"

@@ -82,14 +82,14 @@ DEPLOY_COOKIE=<your-random-cookie>                 # Erlang 节点 cookie（随�
 NGINX_CONF=/path/to/nginx/pro.conf                 # nginx 配置文件路径
 API_DOMAIN=api.domain.com                          # API 对外域名（省略时从 NGINX_CONF 文件名推导）
 PRODADM_CONF=/path/to/nginx/admin.conf             # Admin API vhost 配置路径
-DEPLOY_STOP_OLD=true                               # 部署后是否停旧节点（完整迁移要求 true；--no-migrate 才可保留）
+DEPLOY_STOP_OLD=true                               # 完整迁移必须停旧；不公开 --no-migrate
 DEPLOY_TSID_DC_ID=1                                # TSID 数据中心 ID（default: 1）
 DEPLOY_TSID_DC_BITS=3                              # TSID DC 位宽（全集群一致，0..10，default: 3）
 DEPLOY_TSID_BLUE_NODE_ID=1                         # 蓝槽 TSID node_id（两色必须不同）
 DEPLOY_TSID_GREEN_NODE_ID=2                        # 绿槽 TSID node_id
 DEPLOY_LEGACY_STOP_ACK=                            # 首次 legacy 割接停写确认（I-CONFIRM-OLD-WRITER-STOPPED）
 DEPLOY_EXPAND_MIGRATIONS=""                        # 切流前 expand 迁移清单（留空 = 自动模式）
-DEPLOY_START_AUTO_MIGRATE=false                    # 候选启动时是否由 boot migration 自动应用未登记可加迁移
+DEPLOY_START_AUTO_MIGRATE=false                    # 只给批准的可加迁移选择在线候选启动时执行
 DEPLOY_SALES_RELEASE=true                          # 销售版门禁（社区部署改 false，并同时 E2EE_MODE=disabled）
 DEPLOY_E2EE_MODE=required                          # disabled / optional / compliance / required
 DEPLOY_JOURNAL_DATA_DIR=/var/lib/imboy/journal     # Journal 数据目录（绝对路径；留空 = 以服务器 sys.pro.config 为准）
@@ -102,7 +102,7 @@ ADMIN_DOMAIN=prodadm.domain.com                    # Admin 对外域名（省略
 # ── Flutter Web ──────────────────────────────────────────
 WEB_BUILD_DIR=/path/to/imboyapp                    # 本地 Web 源码目录（绝对路径，需已安装 Flutter 依赖）
 WEB_DOMAIN=web.domain.com                          # Web 独立域名（省略默认 web.imboy.pub）
-WEB_REMOTE_ROOT=/www/wwwroot/web.domain.com        # 远端 Web 静态站点根（省略默认 /www/wwwroot/<WEB_DOMAIN>）
+# WEB_REMOTE_ROOT=/www/wwwroot/web.domain.com      # 可选；不设置则跟随 /www/wwwroot/<WEB_DOMAIN>
 
 # ── 数据库 ────────────────────────────────────────────────
 DB_CONTAINER=prod_imboy_pg18   # Docker 容器名
@@ -116,7 +116,7 @@ DB_USER=imboy_user             # 数据库用户
 
 > `.env.deploy` 已加入 `.gitignore`，不会提交到仓库。
 
-旧命令中的服务器地址和版本号分别迁移为 `SERVER_HOST`、`DEPLOY_VSN`；旧 `-v` 对应统一入口末尾的 `-v`。
+旧命令中的服务器地址迁移为 `SERVER_HOST`；独立组件的目标版本用 `DEPLOY_VSN` 指定，含 Backend 的发布从提交获取版本。旧 `-v` 对应统一入口末尾的 `-v`。
 
 ### 生产 Backend 的源码与节点身份
 
@@ -124,7 +124,7 @@ DB_USER=imboy_user             # 数据库用户
 节点名固定为 `prod_<该 SHA 的前 9 个小写十六进制字符>@127.0.0.1`，与版本号、蓝绿端口和
 上一次发布名无关。例如，SHA 以 `a833bb49f` 开头，节点名就是 `prod_a833bb49f@127.0.0.1`。
 `DEPLOY_NODE_NAME` 通常留空；设值时只可断言派生结果（不含 `@host`），不是改名入口。
-`DEPLOY_VSN` 必须与已提交的 `VERSION` 一致；命令不自动修改 `VERSION` 或 relx 配置。
+省略 `DEPLOY_VSN` 时使用候选提交的 `VERSION`；如配置，只能断言同一版本。命令不改写 `VERSION` 或 relx 配置。
 
 - 本地发布（`-l`）通过 `git archive` 上传该提交；普通远端发布仅接受与该提交完全相同的
   `DEPLOY_BRANCH`。两种模式都不接受暂存、未暂存或未跟踪改动作为发布内容，不支持以
@@ -172,14 +172,14 @@ cp scripts/.env.deploy.example ~/.config/imboy/deploy/customer-a.env
 chmod 600 ~/.config/imboy/deploy/customer-a.env
 ```
 
-### 可选环境变量（进程级覆盖，非 `.env.deploy` 必填键）
+### 补充部署参数与生效范围
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
 | `DEPLOY_VSN` | 发布提交的 `VERSION` | 后端发布自动派生，无需配置；独立 `admin` / `cs --skip-backend` / `migrate` / `rollback` 须显式设置。不要写成空值（空值会覆盖派生版本并触发校验失败） |
 | `IMBOY_DEPLOY_PROD_ENV_FILE` | `/usr/local/imboy-prod.env` | 服务器环境层配置文件路径；启动节点前 source，预检核对其中必需变量 |
 | `IMBOY_DEPLOY_HEALTH_TIMEOUT_SECS` | `40` | 新节点启动/健康探测预算秒数，范围 10..1800 |
-| `IMBOY_DEPLOY_ALLOW_DIRTY` | `0` | 置 `1` 允许非 release 场景（如 `web`）按脏工作树发布并告警；生产 Backend release 始终禁止 |
+| `IMBOY_DEPLOY_ALLOW_DIRTY` | `0` | 置 `1` 允许 Admin/Web 按当前脏工作树构建并告警；生产 Backend release 不允许放行。独立 CS 按其规则告警构建，与此值无关 |
 | `IMBOY_DEPLOY_OFFLINE_WORKTREE` | `0` | 禁止置 `1`：生产 release 只接受已提交的 Git 快照 |
 | `IMBOY_DEPLOY_NODE_HOST` | `127.0.0.1` | 仅内部/测试断言节点 host；生产 Git release 必须为 `127.0.0.1` |
 
@@ -205,7 +205,8 @@ ssh -p $SERVER_PORT $SERVER_USER@$SERVER_HOST "echo ok"
 只有旧槽身份核验通过才执行停旧、原地重签、启新与切流；转离线不放行未验证的历史固定名。数据库迁移包含在 `api` 内，
 `migrate` 不作为独立步骤重复执行）。顺序为
 api → admin → cs artifact/gateway → web → 统一 readiness。`all` 包含 web（本地 Flutter 构建），
-因此必须带 `-l`：
+因此必须带 `-l`。Web 本地 Git 身份或工作树状态不能核实、或 Web 源码未提交且未明确
+放行时，`all` 在连接服务器前拒绝。Web 构建前再次检查工作树及预检确认的完整 Git SHA：
 
 ```bash
 bash scripts/imboy-deploy.sh all -l
@@ -307,8 +308,8 @@ CS_SMOKE_SHOP_ORIGIN=https://shop.example.com # smoke 用的宿主页 origin（�
 
 - 每次部署自动识别当前活跃色，选对立色为目标
 - nginx 切换前先 `nginx -t` 验证配置，失败自动回滚备份
-- 普通并行蓝绿可用 `DEPLOY_STOP_OLD=false` 保留旧节点；需要 Journal 离线重签时不能让
-  新旧节点同时打开同一目录，不适用这个保留旧节点的流程。
+- 统一入口的完整迁移须保留 `DEPLOY_STOP_OLD=true`；内层 `--no-migrate` 不是公开参数。
+  Journal 离线重签不允许新旧节点同时打开同一数据目录。
 - **Journal 单机落盘**：数据目录绑定落盘成员节点名。候选名与标准形态的落盘成员不同（如提交
   派生名变化）时，`all` 或 `api` 无需带 `--offline` 即转入离线流程，但不跳过旧槽身份核验。
   通过后才停旧节点（出现停机窗口）→ 原地事务化重签（等长名）→ 离线迁移 → 启新并健康核验 →
@@ -492,7 +493,7 @@ Journal 的 Ra 成员配置（数据目录下 `ra/<uid>/config`）与身份旁�
   不覆盖标记，不继续启停。中断在重签阶段且目标可验证时，同一候选 `api --offline` 可
   在启动前恢复事务再重跑守卫。
 - release 目录通常是 `imboy-<版本>-<节点名>`，不拿颜色或版本号决定节点名。
-  同一版本的新提交依然派生不同身份；使用的 `DEPLOY_VSN` 须与该提交的 `VERSION` 一致。
+  同一版本的新提交依然派生不同身份；版本从该提交的 `VERSION` 获取。
 - 保留策略三项（`required_consumers` / `max_pending_payload_bytes` / `snapshot_interval`）同样
   绑定：改动它们等于换存储，须走 Journal 运维流程，不要直接改配置真源后重启。
 - **不要删除或改名数据目录来绕过**：未归档的 WAL 与群接管归属都在里面。
