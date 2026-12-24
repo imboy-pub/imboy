@@ -59,23 +59,34 @@ device_ack(MsgId, CurrentUid, Data) ->
     Payload = maps:get(<<"payload">>, Data, #{}),
     Auth = maps:get(journal_auth_context, Data, #{}),
     case session_gate(Auth, CurrentUid) of
-        {ok, Uid, Did} -> handle_frame(MsgId, Uid, Did, Payload, session_proof(Auth));
-        GateError -> {reply, transient_reject(MsgId, frame_partition_key(Payload), GateError)}
+        {ok, Uid, Did} ->
+            handle_frame(MsgId, Uid, Did, Payload, session_proof(Auth));
+        GateError ->
+            %% 拒绝帧只带 TRANSIENT；内部原因落日志（见 accept 的 Transient）。
+            logger:warning("device_ack gate rejected internal=~p", [GateError]),
+            {reply, transient_reject(MsgId, frame_partition_key(Payload), GateError)}
     end.
 
 %% 尽力而为的会话 proof：local 分流不用它（facade append 本就不带 proof，
 %% 行为不变）；remote 分流必须有（undefined 由 client fail-closed 拒绝）。
-%% 绝不抛出——proof 失败在 local 下不得改变既有 ACK 行为。
+%% 绝不抛出——proof 失败在 local 下不得改变既有 ACK 行为；失败必须留日志，
+%% 否则 remote 拒绝无从归因。
 %% Best-effort session proof: the local dispatch ignores it (the facade append
 %% carries no proof, behaviour unchanged); remote requires one (undefined is
 %% refused fail-closed by the client). Never throws — a proof failure must not
-%% change the existing ACK behaviour under local.
+%% change the existing ACK behaviour under local, and it must leave a log line,
+%% or a remote rejection is unattributable.
 session_proof(Auth) ->
     try msg_journal_ws_session:proof(Auth) of
-        {ok, Proof} -> Proof;
-        {error, _} -> undefined
+        {ok, Proof} ->
+            Proof;
+        {error, Reason} ->
+            logger:warning("device_ack session proof unavailable reason=~p", [Reason]),
+            undefined
     catch
-        _:_ -> undefined
+        Class:_Reason ->
+            logger:warning("device_ack session proof crashed class=~p", [Class]),
+            undefined
     end.
 
 %% The lease/session gate: route entry State already passed WS authentication;
@@ -101,6 +112,10 @@ handle_frame(MsgId, Uid, Did, Payload, Proof) when is_map(Payload) ->
             Timeout = journal_timeout(),
             case committed_for_partition(PartitionKey, AppliedSeq, Timeout) of
                 {ok, Committed} when AppliedSeq > Committed ->
+                    logger:warning(
+                        "device_ack ahead rejected applied=~p committed=~p",
+                        [AppliedSeq, Committed]
+                    ),
                     {reply, ahead_reject(MsgId, PartitionKey, AppliedSeq, LastEventId, Committed)};
                 {ok, Committed} ->
                     accept(
@@ -123,6 +138,7 @@ handle_frame(MsgId, Uid, Did, Payload, Proof) when is_map(Payload) ->
                         )}
             end;
         {error, Reason} ->
+            logger:warning("device_ack frame rejected internal=~p", [Reason]),
             {reply, transient_reject(MsgId, PartitionKey, Reason)}
     end;
 handle_frame(MsgId, _Uid, _Did, Payload, _Proof) ->
@@ -236,6 +252,11 @@ accept(MsgId, Uid, Did, PartitionKey, #{applied_seq := AppliedSeq} = Frame, Time
         payload => jsone:encode(PayloadMap)
     },
     Transient = fun(InternalReason) ->
+        %% 拒绝帧按 freeze 只带 TRANSIENT；内部原因必须落日志，否则线上
+        %% 拒绝无从归因（本轮 remote e2e 即靠它定位）。
+        %% The wire frame carries only TRANSIENT (freeze); the internal reason
+        %% must reach the log or production rejections are unattributable.
+        logger:warning("device_ack append rejected internal=~p", [InternalReason]),
         {reply,
             transient_reject(
                 MsgId,
