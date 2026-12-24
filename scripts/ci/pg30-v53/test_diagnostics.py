@@ -118,6 +118,15 @@ class FixtureDiagnostics(unittest.TestCase):
                     self.assertEqual(subprocess.run(command, capture_output=True, check=False).returncode, 2)
                     self.assertFalse(fixture.exists())
 
+    def test_live_stages_only_report_fixed_diagnostics(self):
+        for stage, line, code in (("backend_host_policy", "unavailable", "live_host_policy_unavailable"),
+                                  ("live_readiness", "PG30_PHASE1_LIVE_REFUSED stage=readyz", "live_readyz_failed"),
+                                  ("live_readiness", "PG30_PHASE1_LIVE_REFUSED stage=private_x", "unclassified_in_stage"),
+                                  ("live_receipt", "private helper failed", "live_receipt_failed")):
+            with self.subTest(stage=stage, line=line):
+                rows = self.exe(stage, line + "\n" + MARKER, 2)
+                self.assertEqual(rows[-1], f"{stage}\tFAIL\t2\t{code}")
+
     def test_success_never_transfers_private_stdout(self):
         rows = self.exe("base_pull", MARKER, 0)
         self.assertEqual(rows[-1], "base_pull\tPASS\t0\tok")

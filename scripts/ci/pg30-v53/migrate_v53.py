@@ -145,6 +145,8 @@ def build_live_fixture(args):
     result = {"stage": "MIGRATED_AND_SEEDED_FIXTURE_ONLY", "backend_head": p.BACKEND,
               "pg_version": receipt["pg_version"], "migration_head": 397, "dirty": False,
               "runtime_role_non_superuser": True, "runtime_sql_matches": True,
+              "container_id": receipt["container_id"], "system_identifier": receipt["system_identifier"],
+              "bridge_id": receipt["bridge_id"],
               "synthetic_users": 4, "synthetic_devices": 5, "synthetic_groups": 1, "extensions": 12,
               "app_startup": "NOT_RUN", "live_app_pool": "NOT_RUN", "journal_cutover": "NOT_RUN",
               "short_window": "NOT_RUN", "formal_pg30": "NOT_RUN"}

@@ -1,6 +1,6 @@
-name: PG30 V5.3 native short-window prerequisites
+name: PG30 V5.3 native phase1 readiness
 
-# This temporary disposable lane builds and seeds a PG fixture, never boots the app or stops PG.
+# This temporary disposable lane boots only the synthetic frozen phase1 lab. It never stops PostgreSQL.
 on:
   push:
     branches: [ci/pg30-v53-x64-20261224]
@@ -129,7 +129,7 @@ jobs:
             libjson-c-dev libprotobuf-c-dev protobuf-c-compiler protobuf-compiler \
             libpcre2-dev liblz4-dev libzstd-dev libedit-dev xsltproc unzip xz-utils bzip2 \
             libsctp-dev libpam0g-dev libsystemd-dev libcrypt-dev libtirpc-dev \
-            nginx imagemagick fonts-dejavu-core iproute2
+            nginx imagemagick fonts-dejavu-core iproute2 python3-venv
           if systemctl is-active --quiet nginx.service; then
             echo 'Refusing active host nginx in the disposable runner' >&2
             exit 1
@@ -168,6 +168,25 @@ jobs:
             pg30_mark publisher_root FAIL "$rc" "$code"
             exit "$rc"
           fi
+
+      - name: Admit host isolation and hash-locked readiness client before native compilation
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          lane="$GITHUB_WORKSPACE/acceptance-lane/scripts/ci/pg30-v53"
+          export PG30_DIAGNOSTICS_FILE="$PG30_EVIDENCE/fixture-stages.tsv"
+          source "$lane/diagnostics.sh"
+          pg30_capture backend_host_policy "$PG30_ROOT/backend-host-policy.private.log" \
+            python3 -B "$lane/live_v53.py" --check-host-policy
+          pg30_capture live_wheels "$PG30_ROOT/live-venv.private.log" \
+            python3 -m venv "$PG30_ROOT/live-venv"
+          pg30_capture live_wheels "$PG30_ROOT/live-wheel-install.private.log" \
+            "$PG30_ROOT/live-venv/bin/python" -B -m pip --isolated --disable-pip-version-check install \
+              --no-deps --require-hashes --only-binary=:all: --index-url https://pypi.org/simple \
+              -r "$lane/live_requirements.txt"
+          pg30_capture live_wheels "$PG30_ROOT/live-wheel-check.private.log" \
+            "$PG30_ROOT/live-venv/bin/python" -B -m pip check
 
       - name: Build pinned native dependencies and Backend in the reviewed root without starting services
         shell: bash
@@ -244,10 +263,60 @@ jobs:
             --build "$PG30_ROOT/backend-out/work/imboy" --owned "$PG30_OWNED_DIR" \
             --psql "$pg/bin/psql" --escript "$PG30_ROOT/otp/bin/escript"
           cp -- "$PG30_OWNED_DIR/migration-receipt.json" "$PG30_EVIDENCE/migration-receipt.json"
-          # The next run needs an isolated loopback application launch, exact live BEAM / PG
-          # binding, signed clients, and Journal C2G prepare+activate. This workflow cannot
-          # attest any of these or start an outage.
-          printf 'backend_startup=NOT_RUN\nshort_window=NOT_RUN\nformal_pg30=NOT_RUN\n' > "$PG30_EVIDENCE/verdict.txt"
+          printf 'phase1_live_readiness=NOT_RUN\nshort_window=NOT_RUN\nformal_pg30=NOT_RUN\n' > "$PG30_EVIDENCE/verdict.txt"
+
+      - name: Verify frozen phase1 Backend and Journal readiness on the same owned fixture (no outage)
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          lane="$GITHUB_WORKSPACE/acceptance-lane/scripts/ci/pg30-v53"
+          repo="$GITHUB_WORKSPACE/backend-frozen"
+          pg=/opt/imboy/runtime/postgresql
+          export PATH="$PG30_ROOT/otp/bin:$PATH" LD_LIBRARY_PATH="$pg/lib"
+          export PG30_DIAGNOSTICS_FILE="$PG30_EVIDENCE/fixture-stages.tsv"
+          source "$lane/diagnostics.sh"
+          continuation=$(sed -n 's/^continuation_root=//p' "$PG30_ROOT/fixture-stage.private.log")
+          archive="$continuation/frozen-d875dcc32-relx.tar.gz"
+          pg30_mark live_inputs START 0 not_finished
+          if [[ "$continuation" == "$RUNNER_TEMP"/pg30-v53-continuation.* &&
+                "$continuation" != *$'\n'* && -O "$continuation" && -d "$continuation" && ! -L "$continuation" &&
+                -O "$archive" && -f "$archive" && ! -L "$archive" ]] &&
+             [[ "$(realpath -e -- "$continuation")" == "$continuation" ]]; then
+            pg30_mark live_inputs PASS 0 ok
+          else
+            pg30_mark live_inputs FAIL 2 live_inputs_unbound
+            exit 2
+          fi
+          python="$PG30_ROOT/live-venv/bin/python"
+          PG30_CONFIG_FROZEN_CHECKOUT="$repo" \
+            pg30_capture live_renderer_contract "$PG30_ROOT/live-renderer.private.log" \
+              "$python" -B -m unittest discover -s "$lane" -p 'test_live.py'
+          rc=0
+          pg30_capture live_readiness "$PG30_ROOT/live-readiness.private.log" \
+            "$python" -B "$lane/live_v53.py" --repo "$repo" --owned "$PG30_OWNED_DIR" \
+              --publisher "$PG30_ROOT/publisher-payload" --archive "$archive" \
+              --psql "$pg/bin/psql" --otp "$PG30_ROOT/otp" || rc=$?
+          if ((rc)); then
+            printf 'phase1_live_readiness=FAIL\nshort_window=NOT_RUN\nformal_pg30=NOT_RUN\n' > "$PG30_EVIDENCE/verdict.txt"
+            exit "$rc"
+          fi
+          # Re-encode only the schema-checked receipt; never upload mixed stdout/stderr.
+          pg30_capture live_receipt "$PG30_ROOT/live-receipt-validation.private.log" \
+            "$python" -B - "$lane" "$PG30_OWNED_DIR" "$PG30_ROOT/live-readiness.private.log" \
+              "$PG30_EVIDENCE/live-readiness.json" <<'PY'
+          import json, sys
+          from pathlib import Path
+          lane, owned, raw, target = map(Path, sys.argv[1:])
+          sys.path.insert(0, str(lane))
+          import live_v53 as live
+          pg = json.loads((owned / "pg-prep-receipt.json").read_text())
+          candidate = json.loads((owned / "candidate-binding.json").read_text())
+          with raw.open() as source:
+              safe = live.validate_public_receipt(source, pg, candidate)
+          live.prep.write_json(target, safe)
+          PY
+          printf 'phase1_live_readiness=PASS\nshort_window=NOT_RUN\nformal_pg30=NOT_RUN\n' > "$PG30_EVIDENCE/verdict.txt"
 
       - name: Capture bounded compiler diagnostics from public source builds
         if: failure() && env.PG30_EVIDENCE != ''
@@ -276,11 +345,11 @@ jobs:
             cat -- "$PG30_EVIDENCE/fixture-stages.tsv"
           fi
 
-      - name: Upload allowlisted short-prep evidence
+      - name: Upload allowlisted native readiness evidence
         if: always() && env.PG30_EVIDENCE != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: pg30-v53-native-short-prep-${{ github.run_id }}-${{ github.run_attempt }}
+          name: pg30-v53-native-phase1-readiness-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ env.PG30_EVIDENCE }}/admission.txt
             ${{ env.PG30_EVIDENCE }}/short-plan.json
@@ -288,6 +357,7 @@ jobs:
             ${{ env.PG30_EVIDENCE }}/candidate-binding.json
             ${{ env.PG30_EVIDENCE }}/pg-prep-receipt.json
             ${{ env.PG30_EVIDENCE }}/migration-receipt.json
+            ${{ env.PG30_EVIDENCE }}/live-readiness.json
             ${{ env.PG30_EVIDENCE }}/verdict.txt
             ${{ env.PG30_EVIDENCE }}/compiler-diagnostics.txt
             ${{ env.PG30_EVIDENCE }}/fixture-stages.tsv

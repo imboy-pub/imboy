@@ -453,7 +453,7 @@ def pg_fixture(args, repo, mod, artifact):
     require(check.splitlines() == ["t", "\t".join(["t"] * 9)], "owned PG extension functionality probe failed")
     prep.update({"container_id": exact, "image_id": pgimg["Id"], "pg_version": PG_VERSION, "system_identifier": sid,
                  "ext_versions": versions, "ownership": "PHYSICAL_AND_LOOPBACK_SQL_MATCH", "apt_snapshot": snap,
-                 "dedicated_bridge_gateway_and_route_match": True,
+                 "dedicated_bridge_gateway_and_route_match": True, "bridge_id": active_bridge["Id"],
                  "published_authenticated_client_source": "owned_bridge_gateway" if host_source == gateway else "ipv4_loopback",
                  "container_loopback_authenticated": True,
                  "migration_status": "NOT_RUN", "live_app_binding": "NOT_RUN",

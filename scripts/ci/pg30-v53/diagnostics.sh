@@ -3,7 +3,7 @@
 pg30_mark() {
     local stage=$1 status=$2 rc=$3 reason=$4 path=${PG30_DIAGNOSTICS_FILE:?}
     case "$stage" in
-        publisher|publisher_root|base_pull|base_manifest|publisher_receipts|candidate_archive|candidate_archive_admission|fixture_inputs|fixture_image|fixture_image_receipt|fixture_launch_admission|fixture_receipts|fixture_migrations) ;;
+        publisher|publisher_root|base_pull|base_manifest|publisher_receipts|candidate_archive|candidate_archive_admission|fixture_inputs|fixture_image|fixture_image_receipt|fixture_launch_admission|fixture_receipts|fixture_migrations|backend_host_policy|live_wheels|live_inputs|live_renderer_contract|live_readiness|live_receipt) ;;
         *) return 2 ;;
     esac
     case "$status:$rc:$reason" in
@@ -13,7 +13,7 @@ pg30_mark() {
     esac
     if [[ $status == FAIL ]]; then
         case "$reason" in
-            base_digest_unavailable|base_registry_rate_limited|base_registry_transport|fixture_docker_start_failed|fixture_extension_create_or_probe|fixture_extension_probe_mismatch|fixture_extension_version_or_inventory|fixture_image_architecture|fixture_image_binary_runtime|fixture_image_binding|fixture_image_payload_integrity|fixture_image_permission|fixture_migration_binding|fixture_migration_sql_admission|fixture_pg_physical_identity|fixture_pg_readiness|fixture_pg_sql_failed|fixture_receipt_missing_or_invalid|fixture_resource_isolation|fixture_strict_migrator_failed|frozen_archive_binding|invalid_fixture_image_id|invariant_refused|publisher_checksum_binding|publisher_elf_not_classified|publisher_garage_binding|publisher_host_package_missing|publisher_installed_version_not_resolvable|publisher_manifest_binding|publisher_migration_binding|publisher_pg_artifact_binding|publisher_shared_library_missing|publisher_shared_library_unowned|publisher_template_binding|publisher_unsafe_artifact|runner_disk_exhausted|ubuntu_archive_transport|ubuntu_snapshot_setup_refused|ubuntu_snapshot_ca_unreadable|ubuntu_snapshot_signing_refused|ubuntu_exact_package_plan_conflict|ubuntu_exact_package_unavailable|ubuntu_solver_refused|ubuntu_exact_lock_policy_refused|unclassified_in_stage) ;;
+            base_digest_unavailable|base_registry_rate_limited|base_registry_transport|fixture_docker_start_failed|fixture_extension_create_or_probe|fixture_extension_probe_mismatch|fixture_extension_version_or_inventory|fixture_image_architecture|fixture_image_binary_runtime|fixture_image_binding|fixture_image_payload_integrity|fixture_image_permission|fixture_migration_binding|fixture_migration_sql_admission|fixture_pg_physical_identity|fixture_pg_readiness|fixture_pg_sql_failed|fixture_receipt_missing_or_invalid|fixture_resource_isolation|fixture_strict_migrator_failed|frozen_archive_binding|invalid_fixture_image_id|invariant_refused|publisher_checksum_binding|publisher_elf_not_classified|publisher_garage_binding|publisher_host_package_missing|publisher_installed_version_not_resolvable|publisher_manifest_binding|publisher_migration_binding|publisher_pg_artifact_binding|publisher_shared_library_missing|publisher_shared_library_unowned|publisher_template_binding|publisher_unsafe_artifact|runner_disk_exhausted|ubuntu_archive_transport|ubuntu_snapshot_setup_refused|ubuntu_snapshot_ca_unreadable|ubuntu_snapshot_signing_refused|ubuntu_exact_package_plan_conflict|ubuntu_exact_package_unavailable|ubuntu_solver_refused|ubuntu_exact_lock_policy_refused|live_inputs_unbound|live_host_policy_unavailable|live_python_requirements_failed|live_renderer_contract_failed|live_fixture_binding_failed|live_pg_roles_failed|live_release_ownership_failed|live_garage_failed|live_backend_launch_failed|live_readyz_failed|live_identity_failed|live_c2g_failed|live_tokens_failed|live_receipt_failed|unclassified_in_stage) ;;
             *) return 2 ;;
         esac
     fi
@@ -81,6 +81,23 @@ pg30_classify() {
                 if match 'native strict migration failed'; then code=fixture_strict_migrator_failed
                 elif match 'clean 397|migration.*differs'; then code=fixture_migration_binding
                 elif match 'owned PG migration prerequisite SQL|ownership|PG target identity'; then code=fixture_migration_sql_admission
+                fi ;;
+            backend_host_policy) code=live_host_policy_unavailable ;;
+            live_wheels) code=live_python_requirements_failed ;;
+            live_renderer_contract) code=live_renderer_contract_failed ;;
+            live_receipt) code=live_receipt_failed ;;
+            live_readiness)
+                if match '^PG30_PHASE1_LIVE_REFUSED stage=(host|loopback_policy)$'; then code=live_host_policy_unavailable
+                elif match '^PG30_PHASE1_LIVE_REFUSED stage=fixture_binding$'; then code=live_fixture_binding_failed
+                elif match '^PG30_PHASE1_LIVE_REFUSED stage=pg_roles$'; then code=live_pg_roles_failed
+                elif match '^PG30_PHASE1_LIVE_REFUSED stage=release_ownership$'; then code=live_release_ownership_failed
+                elif match '^PG30_PHASE1_LIVE_REFUSED stage=loopback_garage$'; then code=live_garage_failed
+                elif match '^PG30_PHASE1_LIVE_REFUSED stage=loopback_backend$'; then code=live_backend_launch_failed
+                elif match '^PG30_PHASE1_LIVE_REFUSED stage=readyz$'; then code=live_readyz_failed
+                elif match '^PG30_PHASE1_LIVE_REFUSED stage=live_binding$'; then code=live_identity_failed
+                elif match '^PG30_PHASE1_LIVE_REFUSED stage=c2g_cutover$'; then code=live_c2g_failed
+                elif match '^PG30_PHASE1_LIVE_REFUSED stage=live_fixture_tokens$'; then code=live_tokens_failed
+                elif match '^PG30_PHASE1_LIVE_REFUSED stage=receipt$'; then code=live_receipt_failed
                 fi ;;
         esac
     fi

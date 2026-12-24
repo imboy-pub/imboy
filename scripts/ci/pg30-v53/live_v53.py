@@ -1,0 +1,545 @@
+#!/usr/bin/env python3
+"""Prove readiness of the exact frozen phase1 lab runtime, with no outage path."""
+
+import argparse
+import json
+import ipaddress
+import pwd
+import os
+import re
+import secrets
+import shutil
+import socket
+import subprocess
+import sys
+import time
+from contextlib import ExitStack
+from pathlib import Path
+from types import SimpleNamespace
+from typing import IO
+
+import migrate_v53 as migration
+import prepare_v53 as prep
+
+FIXTURE = "test/acceptance/delivery/pg30v52"
+PROJECTOR = "pg30_role_projection"
+GROUP = "900500000001"
+NATIVE_USER = migration.RUNTIME_ROLE
+NATIVE_OS_PATH = "/usr/bin:/bin"
+HMAC_PATH = "native-signing-key"
+BUCKETS = ("pg30-private", "pg30-public")
+REGION = "pg30-lab"
+TOKENS = "session.private.json"
+TARGET_ROLES = {"alice": (900101, "88011"), "bob": (900102, "88012"),
+                "carol": (900103, "88013"), "dave": (900104, "88014"), "bob2": (900102, "88021")}
+
+
+def replace_once(text, old, new):
+    prep.require(text.count(old) == 1, "frozen release config anchor mismatch")
+    return text.replace(old, new)
+
+
+def hexstr(value, length):
+    prep.require(isinstance(value, str) and bool(re.fullmatch(f"[a-f0-9]{{{length}}}", value)),
+                 "secret format is not fixture-generated")
+    return value
+
+
+def private_value(path, length):
+    file = prep.regular(path)
+    prep.require(file.stat().st_uid == os.getuid() and file.stat().st_mode & 0o077 == 0,
+                 "fixture credential is not private")
+    return hexstr(file.read_text().strip(), length)
+
+
+def scoped_config(rendered, root, pg, app_key, control_key, projector_key, signing_key, s3_port):
+    path = str(root)
+    prep.require(bool(re.fullmatch("/[A-Za-z0-9_./-]+", path)), "unsafe private runtime path")
+    keys = [hexstr(x, 48) for x in (app_key, control_key, projector_key, signing_key)]
+    prep.require(len(set(keys)) == 4, "disposable credentials must be distinct")
+    prep.require(type(pg["port"]) is int and 1024 < pg["port"] <= 65535 and
+                 pg["host"] == "127.0.0.1" and pg["database"] == prep.PG_DB and
+                 bool(re.fullmatch("pg30v53-act-[a-f0-9]{16}", pg["owner"])), "unowned PostgreSQL target")
+    # The renderer already pinned host, port, DB, and user. Bind PG runtime and
+    # operator-control roles independently; IMBOY_PG_* would override both maps.
+    original = f'username => "{NATIVE_USER}",'
+    before, marker, after = rendered.partition("{super_account, #{")
+    prep.require(bool(marker) and after.count("{super_account, #{") == 0, "control map anchor changed")
+    prep.require(before.count(original) == after.count(original) == 1, "PG role anchor changed")
+    expected = f'database => "{prep.PG_DB}",'
+    for part in (before, after):
+        prep.require(part.count(expected) == part.count(f'port => {pg["port"]},') == 1 and
+                     part.count('host => "127.0.0.1",') >= 1, "renderer PostgreSQL identity differs")
+    before = replace_once(before, 'password => "",', f'password => "{app_key}",')
+    after = replace_once(after, original, f'username => "{prep.PG_ADMIN}",')
+    after = replace_once(after, 'password => "",', f'password => "{control_key}",')
+    out = before + marker + after
+    out = replace_once(out, "{imboy, [", "{imboy, [\n"
+                       f'        {{journal_lease_tenant, {{dedicated, <<"{pg["owner"]}">>}}}},\n'
+                       f'        {{journal_role_pg_conf, #{{username => "{PROJECTOR}", '
+                       f'password => "{projector_key}"}}}},')
+    out = replace_once(out, "{journal_native_http_signing_keys, #{}}",
+                       "{journal_native_http_signing_keys, #{{<<\"pub.imboy.apk\">>,<<\"mac\">>,<<\"1.0.0\">>}"
+                       f' => <<"{signing_key}">>}}}}')
+    out = replace_once(out, '{data_dir, "/var/lib/imboy/journal"}', f'{{data_dir, "{path}/journal"}}')
+    return replace_once(out, '\n            endpoint => <<"http://127.0.0.1:3900">>',
+                        f'\n            endpoint => <<"http://127.0.0.1:{s3_port}">>')
+
+
+def portset(mod, pgport):
+    blocked = set(mod.RESERVED_PORTS) | {pgport, 4369}
+    ports = []
+    for _ in range(6):
+        port = prep.fresh_port(blocked)
+        blocked.add(port)
+        ports.append(port)
+    return tuple(ports)
+
+
+def prove_backend_cgroup():
+    # systemd may allow a unit to start even when cgroup-BPF is unavailable.
+    # Compare host-loopback and this runner's own private interface (not an
+    # external address); no HTTP request, credentials, or outbound network.
+    ip = json.loads(prep.command(["ip", "-j", "-4", "addr", "show", "up", "scope", "global"],
+                                 "runner own address inventory"))
+    addresses = [str(item["local"]) for row in ip for item in row.get("addr_info", [])
+                 if item["family"] == "inet" and row["ifname"] not in {"lo", "docker0"}
+                 and not row["ifname"].startswith("br-")]
+    local = next((addr for addr in addresses if ipaddress.ip_address(addr).is_private
+                  and not ipaddress.ip_address(addr).is_loopback), None)
+    prep.require(bool(local), "runner must provide its own private interface for egress control proof")
+    with socket.socket() as allowed, socket.socket() as denied:
+        allowed.bind(("127.0.0.1", 0))
+        denied.bind((local, 0))
+        allowed.listen(4)
+        denied.listen(4)
+        a, b = allowed.getsockname()[1], denied.getsockname()[1]
+        with socket.create_connection((local, b), timeout=1):
+            inbound, _ = denied.accept()
+            inbound.close()
+        snippet = """import errno, socket, sys
+socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=1).close()
+try:
+    socket.create_connection((sys.argv[2], int(sys.argv[3])), timeout=1).close()
+except TimeoutError:
+    sys.exit(0)  # Some cgroup-SKB policies drop packets rather than rejecting the syscall.
+except OSError as err:
+    sys.exit(0 if err.errno in (errno.EPERM, errno.EACCES) else 2)
+sys.exit(2)
+"""
+        prep.command(["sudo", "-n", "systemd-run", "--quiet", "--wait", "--collect",
+                      "-p", f"User={os.getuid()}", "-p", "IPAddressDeny=any",
+                      "-p", "IPAddressAllow=localhost", "--", "/usr/bin/python3", "-B",
+                      "-c", snippet, str(a), local, str(b)], "active loopback-only kernel policy")
+        with socket.create_connection((local, b), timeout=1):
+            inbound, _ = denied.accept()
+            inbound.close()
+
+
+def same_owned_bridge(mod, pg):
+    owner, cid = pg["owner"], pg["container_id"]
+    service = json.loads(prep.command(["docker", "inspect", "--type", "container", cid],
+                                      "exact migrated fixture container"))[0]
+    mod.pg_container_identity(service, cid, "127.0.0.1", pg["port"], owner)
+    prep.require(service.get("Image") == pg["image_id"]
+                 and service["Config"]["Labels"].get("org.imboy.pg30.source") == prep.BACKEND,
+                 "migrated PG image/source differs")
+    net = json.loads(prep.command(["docker", "network", "inspect", owner + "-fixture"],
+                                  "exact migrated fixture bridge"))[0]
+    gateway = prep.verify_fixture_bridge(owner, net, cid, service)
+    prep.require(pg.get("bridge_id") == net["Id"], "migrated fixture bridge ID differs")
+    route = prep.command(["docker", "exec", cid, "cat", "/proc/net/route"], "migrated fixture kernel route")
+    prep.require(prep.pg_route_gateway(route) == gateway, "migrated fixture bridge gateway differs")
+    return gateway
+
+
+def foreground(stack, args, env, logfile, cwd):
+    fd = os.open(logfile, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as log:
+        proc = subprocess.Popen(args, env=env, stdout=log, stderr=log, cwd=cwd)
+    def stop():
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=10)
+    stack.callback(stop)
+    return proc
+
+
+def wait_port(port, proc):
+    for _ in range(60):
+        prep.require(proc.poll() is None, "owned loopback service exited before ready")
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=1):
+                return
+        except OSError:
+            time.sleep(0.2)
+    raise ValueError("owned loopback service did not listen")
+
+
+def setup_garage(stack, binpath, expected_hash, root, rpc, s3, admin, env):
+    prep.require(prep.digest(binpath) == expected_hash, "native Garage binary did not match the frozen source")
+    for path in (root / "garage/meta", root / "garage/data"):
+        path.mkdir(mode=0o700, parents=True)
+    cfg = root / "garage.private.toml"
+    prep.write_private(cfg, f"""metadata_dir = "{root}/garage/meta"
+data_dir = "{root}/garage/data"
+db_engine = "lmdb"
+replication_factor = 1
+rpc_bind_addr = "127.0.0.1:{rpc}"
+rpc_public_addr = "127.0.0.1:{rpc}"
+rpc_secret = "{secrets.token_hex(32)}"
+[s3_api]
+s3_region = "{REGION}"
+api_bind_addr = "127.0.0.1:{s3}"
+[admin]
+api_bind_addr = "127.0.0.1:{admin}"
+admin_token = "{secrets.token_hex(32)}"
+""")
+    cmd = [str(binpath), "-c", str(cfg)]
+    service = foreground(stack, cmd + ["server"], env, root / "garage.private.log", root)
+    wait_port(rpc, service)
+    def garage(*args):
+        return prep.command(cmd + list(args), "owned loopback Garage CLI", env=env, timeout=25)
+    selfid = [line.removeprefix("self: ").split("@")[0]
+              for line in garage("node", "id").splitlines() if "@" in line]
+    prep.require(len(selfid) == 1 and bool(re.fullmatch(r"[0-9a-f]{64}", selfid[0])),
+                 "could not bind fresh Garage to its single self node")
+    garage("layout", "assign", "-z", "pg30-lab", "-c", "1G", selfid[0])
+    garage("layout", "apply", "--version", "1")
+    for bucket in BUCKETS:
+        garage("bucket", "create", bucket)
+    out = garage("key", "create", "pg30-app")
+    access = re.findall(r"(?im)^key id:\s*(GK[0-9a-f]{24,32})\s*$", out)
+    secret = re.findall(r"(?im)^secret key:\s*([0-9a-f]{64})\s*$", out)
+    prep.require(len(access) == len(secret) == 1, "Garage failed to create fresh keys")
+    for bucket in BUCKETS:
+        garage("bucket", "allow", bucket, "--read", "--write", "--owner", "--key", access[0])
+    wait_port(s3, service)
+    return access[0], secret[0]
+
+
+def attest_pg(owned, pg, psql, gateway):
+    prep.require(psql == Path("/opt/imboy/runtime/postgresql/bin/psql"), "native psql path is not admitted")
+    env = dict(prep.env_clean(), PGSSLMODE="disable", PGPASSFILE="/dev/null", PGCONNECT_TIMEOUT="3")
+    args = [str(psql), "-XqAtw", "-v", "ON_ERROR_STOP=1", "-h", "127.0.0.1",
+            "-p", str(pg["port"]), "-d", prep.PG_DB]
+    app = private_value(owned / "pg-app-password", 48)
+    admin = private_value(owned / "pg-bootstrap-password", 48)
+    def sql(code, role=prep.PG_ADMIN, password=admin):
+        return prep.command(args + ["-U", role], "fresh owned live-fixture SQL",
+                            env=dict(env, PGPASSWORD=password), data=code + "\n", timeout=30)
+    live = "SELECT current_user,current_database(),system_identifier::text,host(inet_client_addr()) FROM pg_control_system()"
+    ident = pg["system_identifier"]
+    for user, pw in ((NATIVE_USER, app), (prep.PG_ADMIN, admin)):
+        rows = sql(live, user, pw).splitlines()
+        prep.require(len(rows) == 1 and rows[0] in {f"{user}|{prep.PG_DB}|{ident}|{source}"
+                                                   for source in (gateway, "127.0.0.1")},
+                     "PG runtime roles no longer bind to the same fixture/bridge")
+    prep.require(sql("SELECT version || '|' || dirty FROM public.schema_migrations") in ("397|false\n", "397|f\n") and
+                 sql(f'SELECT (SELECT count(*) FROM public."group")=1 AND '
+                     f'(SELECT count(*) FROM public."group" WHERE id={GROUP})=1;') == "t\n",
+                 "fixture must contain only the stock synthetic group on clean schema 397")
+    prep.require(sql(f"SELECT count(*) FROM pg_roles WHERE rolname='{PROJECTOR}'") == "0\n",
+                 "only a fresh projector-role fixture is admitted")
+    projector = secrets.token_hex(24)
+    sql(f"CREATE ROLE {PROJECTOR} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION "
+        f"NOBYPASSRLS PASSWORD '{projector}'; GRANT imboy_journal_role_projector TO {PROJECTOR};")
+    check = ("SELECT current_user,current_database(),"
+             "pg_has_role(current_user,'imboy_journal_role_projector','USAGE'),"
+             "NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls),"
+             "host(inet_client_addr()) FROM pg_roles WHERE rolname=current_user;")
+    for role, pw, member in ((PROJECTOR, projector, "t"), (NATIVE_USER, app, "f")):
+        rows = sql(check, role, pw).splitlines()
+        prep.require(len(rows) == 1 and rows[0] in {f"{role}|{prep.PG_DB}|{member}|t|{source}"
+                                                   for source in (gateway, "127.0.0.1")},
+                     "PG role separation or bridge binding differs")
+    return app, admin, projector, sql
+
+
+def bind_stock(controller, cfg, pg, candidate):
+    client = controller.PG("127.0.0.1", pg["port"], NATIVE_USER, prep.PG_DB, cfg.pg_password_file)
+    info, system_id = controller.find_pg_target(cfg, client, False)
+    prep.require(info["Id"] == pg["container_id"] and system_id == str(pg["system_identifier"]),
+                 "controller PG binding changed")
+    controller.probe_candidate_db(cfg, system_id)
+    seen = controller.bind_runtime_candidate(cfg)
+    prep.require(seen == {"tar_sha256": candidate["archive_sha256"],
+                          "beam_sha256": candidate["archive_beam_sha256"]},
+                 "live BEAMs differ from the admitted candidate")
+    controller.probe_candidate_source_head(cfg, prep.BACKEND)
+    return seen
+
+
+def token_file(repo, cfg, root, env, controller):
+    output = {}
+    for name, (uid, did) in TARGET_ROLES.items():
+        mint = repo / "test/acceptance/delivery/pg30acc/mint_token.escript"
+        val = prep.command(["escript", str(mint), cfg.node, private_value(root / "cookie", 48),
+                            str(uid), did], "owned device token mint", env=env).strip().splitlines()
+        prep.require(len(val) == 1 and re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", val[0]),
+                     "candidate did not mint a single synthetic token")
+        claim = controller.decode_token_claims(val[0])
+        prep.require(str(claim.get("uid")) == str(uid) and claim.get("did") == did and
+                     type(claim.get("ep")) is int and claim["ep"] >= 1,
+                     "synthetic token does not bind effective UID/DID/epoch")
+        output[name] = {"uid": uid, "did": did, "token": val[0]}
+    prep.write_json(root / TOKENS, output)
+
+
+def start_backend(stack, root, node, dist, epmd, http, pg, keys, garage, release, repo):
+    cookie, signing = (secrets.token_hex(24) for _ in range(2))
+    conf = root / "conf"
+    for directory in ("conf/keys", "data/backend/log/sasl", "data/backend/mnesia", "data/journal"):
+        (root / directory).mkdir(mode=0o700, parents=True)
+    prep.write_private(root / "cookie", cookie + "\n")
+    prep.write_private(root / HMAC_PATH, signing + "\n")
+    renderer = prep.regular(repo / "deploy/native-shell/lib/render.sh")
+    app, control, projector = keys
+    access, secret, s3_port = garage
+    render = {"PATH": NATIVE_OS_PATH, "CONF_DIR": str(conf), "DATA_DIR": str(root / "data"),
+              "API_DOMAIN": "api.pg30.invalid", "S3_DOMAIN": "s3.pg30.invalid", "FILES_DOMAIN": "files.pg30.invalid",
+              "HTTP_PORT": str(http), "PG_PORT": str(pg["port"]), "PG_USER": NATIVE_USER,
+              "PG_DATABASE": prep.PG_DB, "PG_PASSWORD": app, "GARAGE_ACCESS_KEY": access,
+              "GARAGE_SECRET_KEY": secret, "GARAGE_REGION": REGION, "ERLANG_COOKIE": cookie,
+              "APP_TIMEZONE": "Etc/UTC", "PRIVATE_BUCKET": BUCKETS[0], "PUBLIC_BUCKET": BUCKETS[1]}
+    for name, size in {"JWT_SECRET": 32, "POSTGRE_AES_KEY": 16, "ADM_COOKIE_SECRET": 32,
+                       "SOLIDIFIED_KEY": 16, "SOLIDIFIED_KEY_IV": 8, "PASSWORD_SALT": 24}.items():
+        render[name] = secrets.token_hex(size)
+    prep.command(["bash", "-c", 'source "$1"; render_backend_config "$2" "$3"',
+                  "pg30", str(renderer), str(release), str(conf)], "guarded frozen native renderer", env=render)
+    version_meta = prep.regular(release / "releases/start_erl.data").read_text().split()
+    prep.require(len(version_meta) == 2 and version_meta[0] == "17.1.4" and
+                 re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", version_meta[1]) and
+                 ".." not in version_meta[1], "exact copied native release version required")
+    release_conf = release / "releases" / version_meta[1]
+    rendered = (conf / "sys.config").read_text()
+    prep.require(rendered.count("\n        {listen_ip, {127, 0, 0, 1}},") == 1,
+                 "native renderer must bind HTTP only to IPv4 loopback")
+    (release_conf / "sys.config").unlink()
+    cfg = scoped_config(rendered, root / "data", pg,
+                        app, control, projector, signing, s3_port)
+    prep.write_private(release_conf / "sys.config", cfg)
+    vm = (conf / "vm.args").read_text()
+    vm = replace_once(vm, "-name imboy@127.0.0.1", f"-name {node}")
+    vm = replace_once(vm, "inet_dist_listen_min 9100 inet_dist_listen_max 9100",
+                      f"inet_dist_listen_min {dist} inet_dist_listen_max {dist}")
+    vm += "\n-kernel inet_dist_use_interface {127,0,0,1}\n+S 2:2\n+SDcpu 1\n+SDio 1\n"
+    (release_conf / "vm.args").unlink()
+    prep.write_private(release_conf / "vm.args", vm)
+    (release / "etc").mkdir(mode=0o700, exist_ok=True)
+    prep.write_private(release / "etc/source-head", prep.BACKEND + "\n")
+
+    pem = conf / "keys/login_rsa_priv.pem"
+    pub = conf / "keys/login_rsa_pub.pem"
+    prep.command(["/usr/bin/openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt",
+                  "rsa_keygen_bits:2048", "-out", str(pem)], "fresh fixture RSA")
+    prep.command(["/usr/bin/openssl", "pkey", "-in", str(pem), "-pubout", "-out", str(pub)],
+                 "fresh fixture RSA public")
+    pem.chmod(0o600)
+    pub.chmod(0o600)
+    env = dict(line.split("=", 1) for line in (conf / "backend.env").read_text().splitlines()
+               if line and not line.startswith("#"))
+    retained = {k: v for k, v in env.items() if not k.startswith("IMBOY_PG_")}
+    base = f"http://127.0.0.1:{http}"
+    retained.update({"ERL_EPMD_PORT": str(epmd), "ERL_AFLAGS": "-start_epmd false",
+                     "IMBOY_BASE_URL": base, "IMBOY_WS_URL": f"ws://127.0.0.1:{http}/api/v1/ws",
+                     "IMBOY_GARAGE_ENDPOINT": f"http://127.0.0.1:{s3_port}",
+                     "IMBOY_GARAGE_PUBLIC_ENDPOINT": f"http://127.0.0.1:{s3_port}",
+                     "IMBOY_AUTO_MIGRATE": "false"})
+    envfile = conf / "backend.private.env"
+    prep.write_private(envfile, "".join(f"{k}={v}\n" for k, v in sorted(retained.items())))
+    # Only host loopback allows this lab to reach its verified same-host Docker PG.
+    # Keep the non-privileged Backend in a fresh disposable runtime unit; no install.
+    unit = f"pg30-{secrets.token_hex(8)}.service"
+    props = ["Type=exec", f"User={os.getuid()}", f"WorkingDirectory={release}",
+             f"EnvironmentFile={envfile}", "IPAddressDeny=any", "IPAddressAllow=localhost",
+             "NoNewPrivileges=yes", "UMask=0077", "Restart=no", "TimeoutStopSec=20s",
+             f"StandardOutput=append:{root}/backend.private.log",
+             f"StandardError=append:{root}/backend.private.log"]
+    prep.write_private(root / "backend.private.log", "")
+    cmd = ["sudo", "-n", "systemd-run", "--quiet", "--collect", "--unit", unit]
+    for flag in props:
+        cmd += ["-p", flag]
+    def unit_load():
+        return prep.command(["systemctl", "show", unit, "-p", "LoadState", "--value"],
+                            "isolated Backend unit existence", timeout=10).strip()
+    prep.require(unit_load() == "not-found", "fresh Backend unit already exists")
+    def owned_stop():
+        if unit_load() == "not-found":
+            return
+        stop = subprocess.run(["sudo", "-n", "systemctl", "stop", unit], capture_output=True,
+                              timeout=30, check=False)
+        prep.require(stop.returncode == 0 or unit_load() == "not-found", "owned Backend stop failed")
+        active = prep.command(["systemctl", "show", unit, "-p", "ActiveState", "--value"],
+                              "owned Backend stopped", timeout=10).strip()
+        prep.require(active in {"inactive", "failed"}, "owned Backend did not stop")
+    stack.callback(owned_stop)
+    prep.command(cmd + ["--", str(release / "bin/imboy"), "foreground"],
+                 "isolated Backend launch", timeout=25)
+    state = prep.command(["systemctl", "show", unit, "-p", "IPAddressDeny", "-p",
+                          "IPAddressAllow", "-p", "NoNewPrivileges", "-p", "User"],
+                         "loopback Backend unit scope").splitlines()
+    parsed = dict(row.split("=", 1) for row in state if "=" in row)
+    prep.require("0.0.0.0/0" in parsed.get("IPAddressDeny", "") and
+                 "127.0.0.0/8" in parsed.get("IPAddressAllow", "") and
+                 parsed.get("User") in {str(os.getuid()), pwd.getpwuid(os.getuid()).pw_name} and parsed.get("NoNewPrivileges") == "yes",
+                 "systemd did not admit the owned nonprivileged loopback-only setup")
+
+
+def validate_public_receipt(raw: IO, pg, candidate):
+    expected = {"stage": "NATIVE_PHASE1_LIVE_READINESS", "backend_head": prep.BACKEND,
+                "backend_tree": prep.TREE, "journal_head": prep.JOURNAL,
+                "candidate": {"tar_sha256": candidate["archive_sha256"], "beam_sha256": candidate["archive_beam_sha256"]},
+                "pg_container_id": pg["container_id"], "pg_system_identifier": pg["system_identifier"],
+                "phase": "phase1_delivery", "owned_app_pg_matches": True, "loopback_only": True,
+                "journal_c2g_fixture_groups": 1, "signed_fixture_tokens_minted": 5,
+                "short": "NOT_RUN", "formal_pg30": "NOT_RUN", "a2_a3_a4": "NOT_ATTESTED"}
+    observed = json.load(raw)
+    prep.require(json.dumps(observed, sort_keys=True) == json.dumps(expected, sort_keys=True),
+                 "readiness receipt does not bind exact same-job fixture")
+    prep.require(re.fullmatch("[0-9]{1,20}", expected["pg_system_identifier"]) and
+                 prep.HEX64.fullmatch(expected["pg_container_id"]) and
+                 prep.HEX64.fullmatch(expected["candidate"]["tar_sha256"]) and
+                 len(expected["candidate"]["beam_sha256"]) == 9 and
+                 all(re.fullmatch("[a-z0-9_]+", module) and prep.HEX64.fullmatch(digest)
+                     for module, digest in expected["candidate"]["beam_sha256"].items()),
+                 "readiness receipt contains inadmissible public fields")
+    return expected
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check-host-policy", action="store_true")
+    inputs = ("repo", "owned", "publisher", "archive", "psql", "otp")
+    for name in inputs:
+        parser.add_argument("--" + name, type=Path)
+    args = parser.parse_args()
+    available = sum(getattr(args, name) is not None for name in inputs)
+    if (args.check_host_policy and available != 0) or (not args.check_host_policy and available != len(inputs)):
+        parser.error("choose host-policy preflight or supply all same-job readiness inputs")
+    stage = "host"
+    try:
+        os.umask(0o077)
+        prep.native_actions()
+        stage = "loopback_policy"
+        prove_backend_cgroup()
+        if args.check_host_policy:
+            return
+        stage = "fixture_binding"
+        repo = prep.git_candidate(args.repo)
+        mod = prep.admission(repo)
+        owned, pg = migration.owned_fixture(args, mod)
+        gateway = same_owned_bridge(mod, pg)
+        migration_receipt = json.loads(prep.regular(owned / "migration-receipt.json").read_text())
+        prep.require(migration_receipt.get("backend_head") == prep.BACKEND and
+                     migration_receipt.get("migration_head") == 397 and migration_receipt.get("dirty") is False and
+                     migration_receipt.get("runtime_role_non_superuser") is True and
+                     migration_receipt.get("system_identifier") == pg["system_identifier"] and
+                     migration_receipt.get("container_id") == pg["container_id"] and
+                     migration_receipt.get("bridge_id") == pg["bridge_id"],
+                     "fixture must pass its exact same-job migration stage first")
+        candidate = json.loads(prep.regular(owned / "candidate-binding.json").read_text())
+        payload = args.publisher.resolve(strict=True)
+        archive = args.archive.resolve(strict=True)
+        native = args.otp.resolve(strict=True)
+        job = Path(os.environ["PG30_ROOT"]).resolve(strict=True)
+        prep.require(native == job / "otp" and payload == job / "publisher-payload" and
+                     archive.parent.parent == Path(os.environ["RUNNER_TEMP"]).resolve(strict=True) and
+                     archive.parent.name.startswith("pg30-v53-continuation.") and
+                     archive.name == "frozen-d875dcc32-relx.tar.gz",
+                     "expected verified same-job owned native inputs")
+        expect = prep.build_receipt(payload / "payload/backend/delivery-build/build.env")
+        prep.require(expect.get("PRODUCT_PROFILE") == "phase1_delivery" and expect.get("BUILD_FORMAT") == "1",
+                     "only the publicly built phase1 lab release is expected")
+        dep_receipt = prep.regular(payload / "payload/backend/delivery-build/dependency-commits.tsv")
+        journal_rows = [line.split("\t") for line in dep_receipt.read_text().splitlines()
+                        if line.startswith("imboy_journal\t")]
+        prep.require(journal_rows == [["imboy_journal", prep.JOURNAL]],
+                     "actual built Journal dependency does not match the frozen source")
+        archived = prep.archive_evidence(archive, candidate["archive_sha256"], mod.CANDIDATE_BEAMS)
+        prep.require(archived == candidate["archive_beam_sha256"] and candidate["backend_head"] == prep.BACKEND
+                     and candidate["backend_tree"] == prep.TREE and candidate["journal_head"] == prep.JOURNAL,
+                     "expected exact frozen archive/source/BEAM set")
+        root = prep.private_run()
+        sys.path.insert(0, str(repo / FIXTURE))
+        import pg30v52_controller as controller
+        os.environ["PSYCOPG_IMPL"] = "python"
+        import psycopg
+        prep.require(psycopg.pq.version() == 180007, "stock SQL runner must use native PG18.7 libpq")
+        os.environ.update({"PATH": f"{native}/bin:{NATIVE_OS_PATH}",
+                           "ERL_FLAGS": "+S 2:2 +SDcpu 1 +SDio 1", "PGSSLMODE": "disable",
+                           "PGPASSFILE": "/dev/null"})
+        http, epmd, dist, rpc, s3, admin = portset(mod, pg["port"])
+        node = f"pg30v53_{secrets.token_hex(6)}@127.0.0.1"
+        cfg = SimpleNamespace(node=node, epmd_port=epmd, cookie_file=str(root / "cookie"),
+                              pg_host="127.0.0.1", pg_port=pg["port"], pg_db=prep.PG_DB,
+                              pg_owner=pg["owner"], pg_container=pg["owner"] + "-pg",
+                              pg_container_id=pg["container_id"], pg_password_file=str(owned / "pg-app-password"),
+                              candidate_tar=str(archive), candidate_sha256=candidate["archive_sha256"],
+                              http_base=f"http://127.0.0.1:{http}", ws_url=f"ws://127.0.0.1:{http}/api/v1/ws")
+        controller.safe_endpoints(cfg)
+        env = dict(prep.env_clean(), ERL_EPMD_PORT=str(epmd), ERL_FLAGS=os.environ["ERL_FLAGS"],
+                   ERL_EPMD_ADDRESS="127.0.0.1", PGSSLMODE="disable", PGPASSFILE="/dev/null")
+        stage = "pg_roles"
+        app, control, projector, sql = attest_pg(owned, pg, args.psql.resolve(strict=True), gateway)
+        stage = "release_ownership"
+        backend = payload / "payload/backend"
+        prep.command(["sha256sum", "--quiet", "-c", "BUILD_FILES.sha256"], "fresh frozen publisher hash", cwd=backend)
+        release = root / "backend"
+        shutil.copytree(backend, release, symlinks=False)
+        stage = "loopback_garage"
+        pin = json.loads(prep.regular(repo / prep.STOCK_PINS).read_text())["garage"]
+        with ExitStack() as stack:
+            access, key = setup_garage(stack, payload / "payload/garage/garage", pin["sha256"],
+                                       root, rpc, s3, admin, env)
+            stage = "loopback_backend"
+            proc = foreground(stack, [str(native / "bin/epmd"), "-address", "127.0.0.1", "-port", str(epmd)],
+                              env, root / "epmd.private.log", root)
+            wait_port(epmd, proc)
+            start_backend(stack, root, node, dist, epmd, http, pg, (app, control, projector),
+                          (access, key, s3), release, repo)
+            stage = "readyz"
+            prep.require(controller.wait_http_readyz(cfg.http_base, cfg.node, 120),
+                         "candidate /readyz did not prove exact isolated node")
+            stage = "live_binding"
+            names = prep.command([str(native / "bin/epmd"), "-port", str(epmd), "-names"],
+                                 "owned EPMD registration", env=env)
+            registered = re.findall(r"(?m)^name ([A-Za-z0-9_]+) at port ([0-9]+)$", names)
+            prep.require(registered == [(node.split("@")[0], str(dist))],
+                         "owned EPMD does not contain exactly the candidate node")
+            seen = bind_stock(controller, cfg, pg, candidate)
+            stage = "c2g_cutover"
+            cli = ["escript", str(repo / "scripts/imboy_ctl"), "db"]
+            ctl_env = dict(env, IMBOY_CTL_NODE=node, IMBOY_CTL_COOKIE=private_value(root / "cookie", 48))
+            for action in ("c2g-backfill", "c2g-cutover-check"):
+                out = prep.command(cli + [action], action, env=ctl_env, timeout=45)
+                prep.require("C2G_CUTOVER=OK groups=1" in out.splitlines(), "C2G committed fence/Ra readback mismatch")
+            prep.require(sql(f"SELECT count(*) FROM public.msg_journal_c2g_cutover WHERE group_id={GROUP}") == "1\n",
+                         "committed C2G PG fence absent")
+            stage = "live_fixture_tokens"
+            token_file(repo, cfg, root, env, controller)
+            report = {"stage": "NATIVE_PHASE1_LIVE_READINESS", "backend_head": prep.BACKEND,
+                      "backend_tree": prep.TREE, "journal_head": prep.JOURNAL,
+                      "candidate": seen, "pg_container_id": pg["container_id"],
+                      "pg_system_identifier": pg["system_identifier"], "phase": "phase1_delivery",
+                      "owned_app_pg_matches": True, "loopback_only": True,
+                      "journal_c2g_fixture_groups": 1,
+                      "signed_fixture_tokens_minted": len(TARGET_ROLES),
+                      "short": "NOT_RUN", "formal_pg30": "NOT_RUN", "a2_a3_a4": "NOT_ATTESTED"}
+        stage = "receipt"
+        from io import StringIO
+        validated = validate_public_receipt(StringIO(json.dumps(report, sort_keys=True)), pg, candidate)
+        prep.write_json(root / "live-readiness.json", validated)
+        print(json.dumps(validated, sort_keys=True))
+    except Exception:
+        # Native dependency exceptions can contain connection metadata. The CI
+        # receipt sees only this fixed operation, never an exception or raw log.
+        parser.exit(2, f"PG30_PHASE1_LIVE_REFUSED stage={stage}\n")
+
+
+if __name__ == "__main__":
+    main()
