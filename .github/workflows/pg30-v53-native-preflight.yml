@@ -1,10 +1,10 @@
-name: PG30 V5.3 native candidate preflight
+name: PG30 V5.3 native short-window prerequisites
 
-# This temporary test lane is never a deployment or an outage.
+# This temporary disposable lane builds and seeds a PG fixture, never boots the app or stops PG.
 on:
   push:
     branches: [ci/pg30-v53-x64-20261224]
-    paths: ['.github/workflows/pg30-v53-native-preflight.yml']
+    paths: ['.github/workflows/pg30-v53-native-preflight.yml', 'scripts/ci/pg30-v53/**']
 
 permissions:
   contents: read
@@ -16,16 +16,29 @@ concurrency:
 jobs:
   native-candidate:
     runs-on: ubuntu-24.04
-    timeout-minutes: 270
+    timeout-minutes: 300
+    defaults:
+      run:
+        working-directory: backend-frozen
     env:
       CANDIDATE_SHA: d875dcc3207e6565f03badc709eccdaf1f2372eb
       CANDIDATE_TREE: 79ed7a17848c596e68576e3d58013fe969c824de
       JOURNAL_SHA: 9854dbab52bc8d6adfb9e334f47f24286cdbfee5
+      # Official Docker Library Ubuntu 24.04, reviewed linux/amd64 child manifest.
+      UBUNTU_IMAGE: docker.io/library/ubuntu@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a
     steps:
+      - name: Check out CI-only acceptance helpers
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          path: acceptance-lane
+          persist-credentials: false
+
       - name: Check out archived public V5.3 candidate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: d875dcc3207e6565f03badc709eccdaf1f2372eb
+          path: backend-frozen
           persist-credentials: false
 
       - name: Verify Ubuntu x64, candidate tree, and socket isolation
@@ -66,10 +79,45 @@ jobs:
             df -Pk "$root"
           } | tee "$root/evidence/admission.txt"
 
+      - name: Verify CI guards and materialize only the stock short plan
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          lane="$GITHUB_WORKSPACE/acceptance-lane/scripts/ci/pg30-v53"
+          python3 -B -m unittest discover -s "$lane" -p 'test_*.py' > "$PG30_ROOT/helper-tests.private.log" 2>&1
+          python3 -B test/scripts/test_pg30v52_controller.py > "$PG30_ROOT/controller-tests.private.log" 2>&1
+          python3 -B test/acceptance/delivery/pg30v52/pg30v52_controller.py plan \
+            --profile short_rehearsal --run-id "pg30v53-plan-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            --run-dir "$PG30_ROOT/controller-plan" > "$PG30_ROOT/short-plan.private-summary.json"
+          python3 - "$PG30_ROOT" "$PG30_EVIDENCE" <<'PY'
+          import json, pathlib, re, sys
+          root, evidence = map(pathlib.Path, sys.argv[1:])
+          summary = json.loads((root / "short-plan.private-summary.json").read_text())
+          assert summary["profile"] == "short_rehearsal" and summary["units"] > 0 and summary["planned_send_total"] > 0
+          def count(name):
+              log = (root / name).read_text()
+              matches = re.findall(r"(?m)^Ran ([0-9]+) tests? ", log)
+              assert len(matches) == 1 and re.search(r"(?m)^OK$", log)
+              return int(matches[0])
+          report = {"stage":"OFFLINE_SHORT_PLAN_ONLY", "profile":"short_rehearsal", "short_outage":"NOT_RUN",
+                    "planned_units":summary["units"], "planned_sends":summary["planned_send_total"],
+                    "helper_offline_tests":count("helper-tests.private.log"),
+                    "controller_offline_tests":count("controller-tests.private.log")}
+          (evidence / "short-plan.json").write_text(json.dumps(report, sort_keys=True) + "\n")
+          PY
+
       - name: Install build prerequisites on the disposable runner
         shell: bash
         run: |
           set -euo pipefail
+          # Packaging inventories nginx as an installed runtime dependency. Never start
+          # it or expose port 80 merely to collect that package lock.
+          if systemctl is-active --quiet nginx.service; then
+            echo 'Refusing active host nginx in the disposable runner' >&2
+            exit 1
+          fi
+          sudo -n systemctl mask --runtime nginx.service
           sudo -n apt-get update -q
           sudo -n apt-get install -qy --no-install-recommends \
             build-essential make pkg-config curl ca-certificates git perl jq file \
@@ -77,7 +125,12 @@ jobs:
             libssl-dev zlib1g-dev libicu-dev libxml2-dev uuid-dev libgeos-dev libproj-dev \
             libjson-c-dev libprotobuf-c-dev protobuf-c-compiler protobuf-compiler \
             libpcre2-dev liblz4-dev libzstd-dev libedit-dev xsltproc unzip xz-utils bzip2 \
-            libsctp-dev libpam0g-dev libsystemd-dev libcrypt-dev libtirpc-dev
+            libsctp-dev libpam0g-dev libsystemd-dev libcrypt-dev libtirpc-dev \
+            nginx imagemagick fonts-dejavu-core iproute2
+          if systemctl is-active --quiet nginx.service; then
+            echo 'Refusing active host nginx in the disposable runner' >&2
+            exit 1
+          fi
 
       - name: Build pinned native dependencies and Backend release without starting services
         shell: bash
@@ -89,11 +142,11 @@ jobs:
           sudo -n install -d -m 0755 -o "$(id -u)" -g "$(id -g)" /opt/imboy/runtime
           # PostGIS 3.6.4 builds raster upgrade SQL through multiple recursive
           # targets sharing rtpostgis.sql.tmp; do not run those targets concurrently.
-          bash deploy/native-shell/tools/build-native-dependencies.sh --repo "$GITHUB_WORKSPACE" \
+          bash deploy/native-shell/tools/build-native-dependencies.sh --repo "$GITHUB_WORKSPACE/backend-frozen" \
             --sha "$CANDIDATE_SHA" --work "$PG30_ROOT/native-deps" --otp-prefix "$PG30_ROOT/otp" \
             --pg-prefix "$pg" --jobs 1
           export PATH="$PG30_ROOT/otp/bin:$PATH"
-          bash deploy/native-shell/tools/build-backend.sh --repo "$GITHUB_WORKSPACE" \
+          bash deploy/native-shell/tools/build-backend.sh --repo "$GITHUB_WORKSPACE/backend-frozen" \
             --sha "$CANDIDATE_SHA" --out "$PG30_ROOT/backend-out" --jobs 3
           backend="$PG30_ROOT/backend-out/backend"
           (cd "$backend" && sha256sum --quiet -c BUILD_FILES.sha256)
@@ -109,6 +162,48 @@ jobs:
             sha256sum "$backend/BUILD_FILES.sha256" | cut -d ' ' -f 1
             printf 'full_pg30=NOT_RUN\n'
           } | tee "$PG30_EVIDENCE/build.txt"
+
+      - name: Assemble the publisher payload and build the owned native PG fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          repo="$GITHUB_WORKSPACE/backend-frozen"
+          lane="$GITHUB_WORKSPACE/acceptance-lane/scripts/ci/pg30-v53"
+          pg=/opt/imboy/runtime/postgresql
+          export PATH="$PG30_ROOT/otp/bin:$PATH"
+          export LD_LIBRARY_PATH="$pg/lib"
+          bash deploy/native-shell/tools/prepare-payload.sh --repo "$repo" \
+            --sha "$CANDIDATE_SHA" --release-dir "$PG30_ROOT/backend-out/backend" \
+            --pg-prefix "$pg" --garage-bin "$PG30_ROOT/native-deps/garage" \
+            --release-id v53-d875dcc32-x64 --out "$PG30_ROOT/publisher-payload" \
+            > "$PG30_ROOT/publisher.private.log" 2>&1
+          docker pull --platform linux/amd64 "$UBUNTU_IMAGE" > "$PG30_ROOT/base-image.private.log" 2>&1
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$UBUNTU_IMAGE")" = linux/amd64
+          bash "$lane/stage_after_native_build.sh" "$repo" "$PG30_ROOT/publisher-payload" \
+            "$UBUNTU_IMAGE" "$pg/bin/psql" > "$PG30_ROOT/fixture-stage.private.log" 2>&1
+          owned=$(sed -n 's/^owned_prep_directory=//p' "$PG30_ROOT/fixture-stage.private.log")
+          test -n "$owned" && test -f "$owned/pg-prep-receipt.json"
+          cp -- "$owned/candidate-binding.json" "$PG30_EVIDENCE/candidate-binding.json"
+          cp -- "$owned/pg-prep-receipt.json" "$PG30_EVIDENCE/pg-prep-receipt.json"
+          printf 'PG30_OWNED_DIR=%s\n' "$owned" >> "$GITHUB_ENV"
+
+      - name: Run all pinned migrations and verify seeded non-superuser fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          lane="$GITHUB_WORKSPACE/acceptance-lane/scripts/ci/pg30-v53"
+          pg=/opt/imboy/runtime/postgresql
+          export LD_LIBRARY_PATH="$pg/lib"
+          python3 -B "$lane/migrate_v53.py" --repo "$GITHUB_WORKSPACE/backend-frozen" \
+            --build "$PG30_ROOT/backend-out/work/imboy" --owned "$PG30_OWNED_DIR" \
+            --psql "$pg/bin/psql" --escript "$PG30_ROOT/otp/bin/escript" \
+            > "$PG30_EVIDENCE/migration-receipt.json"
+          # The next run needs an isolated loopback application launch, exact live BEAM / PG
+          # binding, signed clients, and Journal C2G prepare+activate. This workflow cannot
+          # attest any of these or start an outage.
+          printf 'backend_startup=NOT_RUN\nshort_window=NOT_RUN\nformal_pg30=NOT_RUN\n' > "$PG30_EVIDENCE/verdict.txt"
 
       - name: Capture bounded compiler diagnostics from public source builds
         if: failure() && env.PG30_EVIDENCE != ''
@@ -129,11 +224,19 @@ jobs:
           done
           if [[ -s "$out" ]]; then cat "$out"; else rm -f -- "$out"; fi
 
-      - name: Upload platform and build-only evidence
+      - name: Upload allowlisted short-prep evidence
         if: always() && env.PG30_EVIDENCE != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: pg30-v53-native-preflight-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ env.PG30_EVIDENCE }}
+          name: pg30-v53-native-short-prep-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ env.PG30_EVIDENCE }}/admission.txt
+            ${{ env.PG30_EVIDENCE }}/short-plan.json
+            ${{ env.PG30_EVIDENCE }}/build.txt
+            ${{ env.PG30_EVIDENCE }}/candidate-binding.json
+            ${{ env.PG30_EVIDENCE }}/pg-prep-receipt.json
+            ${{ env.PG30_EVIDENCE }}/migration-receipt.json
+            ${{ env.PG30_EVIDENCE }}/verdict.txt
+            ${{ env.PG30_EVIDENCE }}/compiler-diagnostics.txt
           if-no-files-found: warn
           retention-days: 7

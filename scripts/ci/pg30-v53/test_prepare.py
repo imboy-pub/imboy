@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+import io
+import json
+import os
+import tarfile
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import prepare_v53 as s
+
+BEAMS=("imboy_app", "elib_pg", "msg_journal_c2c_delivery", "imboy_journal", "websocket_handler",
+       "elib_cnv", "imboy_migrate", "webrtc_signal", "webrtc_ws_logic")
+EXTS=sorted(set(s.EXT_VERSIONS) | {"pgcrypto", "pg_trgm", "btree_gin", "btree_gist",
+                                   "citext", "unaccent", "intarray", "pg_stat_statements"})
+
+
+class PrepTest(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.TemporaryDirectory()
+        self.addCleanup(self.d.cleanup)
+        self.root = Path(self.d.name)
+
+    def fixture_tar(self, *, duplicate=False, safe=True, x64=True):
+        dst = self.root / "app.tar.gz"
+        head = b"\x7fELF\x02\x01"+b"\x00"*12+(b"\x3e" if x64 else b"\xb7")+b"\x00"*45
+        members = [("erts-17.1.4/bin/beam.smp", head)]
+        members.extend((f"lib/demo/ebin/{n}.beam", n.encode()) for n in BEAMS)
+        if duplicate:
+            members.append(("lib/other/ebin/imboy_app.beam", b"duplicate"))
+        if not safe:
+            members.append(("../wrong", b"bad"))
+        with tarfile.open(dst, "w:gz") as tar:
+            for name, payload in members:
+                info = tarfile.TarInfo(name)
+                info.size = len(payload)
+                tar.addfile(info, io.BytesIO(payload))
+        return dst
+
+    def test_archive_validates_nine_unique_beams(self):
+        f = self.fixture_tar()
+        self.assertEqual(set(s.archive_evidence(f, s.digest(f), BEAMS)), set(BEAMS))
+
+    def test_archive_rejects_arm64_and_invalid_digest(self):
+        f = self.fixture_tar(x64=False)
+        with self.assertRaisesRegex(ValueError, "x86-64"):
+            s.archive_evidence(f, s.digest(f), BEAMS)
+        with self.assertRaisesRegex(ValueError, "archive SHA differs"):
+            s.archive_evidence(f, "0"*64, BEAMS)
+
+    def test_archive_rejects_duplicate_beam_and_traversal(self):
+        for kw, expectation in [({"duplicate": True}, "exactly one"), ({"safe":False},"escaping")]:
+            with self.subTest(kw=kw), self.assertRaisesRegex(ValueError, expectation):
+                f = self.fixture_tar(**kw)
+                s.archive_evidence(f, s.digest(f), BEAMS)
+
+    def test_receipt_no_local_profile_substitution(self):
+        f = self.fixture_tar()
+        r = self.root / "build.env"
+        r.write_text("\n".join(f"{k}={v}" for k,v in dict(s.RUNTIME, BUILD_FORMAT="1", PRODUCT_PROFILE="phase1_delivery").items()))
+        info = s.archive_evidence(f, s.digest(f), BEAMS)
+        m = self.root / "reviewed.json"
+        m.write_text(json.dumps({"profile":"pro","backend_head":s.BACKEND,"archive_sha256":s.digest(f),
+                                 "archive_beam_sha256":info}))
+        args = SimpleNamespace(build_receipt=r, release=f, release_sha256=s.digest(f), scope="prod-shaped",
+                               t6_manifest=m,t6_manifest_sha256=s.digest(m))
+        with self.assertRaisesRegex(ValueError, "phase1"):
+            s.release_prep(args, self.root, SimpleNamespace(CANDIDATE_BEAMS=BEAMS))
+        args.scope = "core-lab"
+        self.assertEqual("archive_only_not_runtime",
+                         s.release_prep(args, self.root, SimpleNamespace(CANDIDATE_BEAMS=BEAMS))["candidate_binding"])
+
+    def test_fixture_never_reuses_any_existing_volume_profile(self):
+        good = {"Volumes": {"/var/lib/postgresql":{}}, "Env":["PGDATA=/var/lib/postgresql/18/docker"],
+                "Entrypoint":[s.FIXTURE_ENTRYPOINT],
+                "Labels":{"org.imboy.pg30.source": s.BACKEND, "org.imboy.pg30.pg-payload-sha256":"4"*64}}
+        owner="pg30v53-act-"+"a"*16
+        out=s.compose_spec(owner,27412,"sha256:"+"b"*64,good,"synthetic-not-a-live-secret")
+        pg=out["services"]["pg"]
+        self.assertEqual([{"host_ip":"127.0.0.1","target":5432,"published":"27412","protocol":"tcp"}],pg["ports"])
+        self.assertEqual("no",pg["restart"])
+        self.assertFalse(pg["privileged"])
+        self.assertEqual(owner+"-pgdata", out["volumes"]["pgdata"]["name"])
+        self.assertEqual(["volume"],[m["type"] for m in pg["volumes"]])
+        bad=dict(good, Volumes={"/var/lib/postgresql":{},"/var/lib/postgresql/data":{}})
+        with self.assertRaisesRegex(ValueError,"one standard"):
+            s.compose_spec(owner,27412,"irrelevant",bad,"ephemeral")
+
+    def test_runtime_needs_genuine_actions_x64_context_first(self):
+        with patch.dict(os.environ, {}, clear=True):
+            with self.assertRaisesRegex(ValueError, "authorized Actions"):
+                s.native_actions()
+
+    def test_extensions_refuse_version_or_self_inconsistency(self):
+        def rows(change):
+            return "\n".join(f"{name}\t{a}\t{b}" for name in EXTS
+                             for a,b in [change.get(name,(s.EXT_VERSIONS.get(name,"1.0"),)*2)])
+        self.assertEqual("0.8.7",s.attest_extensions(rows({}),EXTS)["vector"])
+        for bad in (("1.0.0","1.0.0"),("0.8.7","1.0.0")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                s.attest_extensions(rows({"vector":bad}),EXTS)
+        with self.assertRaises(ValueError):
+            s.attest_extensions(rows({})+"\n"+rows({}).splitlines()[0],EXTS)
+
+
+    def test_pg_temporary_elevation_demotes_after_failed_migration(self):
+        from migrate_v53 import temporary_migration_privilege
+        calls = []
+        def sql(query, *, db):
+            calls.append((query, db))
+        with self.assertRaisesRegex(RuntimeError, "migration failed"):
+            with temporary_migration_privilege(sql):
+                raise RuntimeError("migration failed")
+        self.assertEqual(calls[0], ("ALTER ROLE imboy SUPERUSER", "postgres"))
+        self.assertEqual(calls[1], ("ALTER ROLE imboy NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS", "postgres"))
+
+    def test_pg_demotes_if_promotion_response_was_lost(self):
+        from migrate_v53 import temporary_migration_privilege
+        calls = []
+        def sql(query, *, db):
+            calls.append(query)
+            if query == "ALTER ROLE imboy SUPERUSER":
+                raise OSError("unknown result")
+        with self.assertRaisesRegex(OSError, "unknown result"):
+            with temporary_migration_privilege(sql):
+                self.fail("controller ran after promotion acknowledgement was lost")
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(calls[-1].startswith("ALTER ROLE imboy NOSUPERUSER"))
+
+
+if __name__ == "__main__":
+    unittest.main()

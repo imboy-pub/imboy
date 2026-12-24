@@ -3574,3 +3574,39 @@
   disposition: keep
   purpose: "Relay test-owned attachment proof asset IDs to the real worker under a separate login"
   evidence: "scripts/ci/native-eunit-run.sh; test/scripts/imboy/enterprise_asset_garage_gate.sh; .qa/yield-registry"
+
+- path: scripts/ci/pg30-v53/build_pg_fixture.sh
+  category: acceptance
+  disposition: keep
+  purpose: "Build a run-local fixture image from the verified native PG payload and package lock"
+  evidence: ".github/workflows/pg30-v53-native-preflight.yml"
+
+- path: scripts/ci/pg30-v53/migrate_v53.py
+  category: acceptance
+  disposition: keep
+  purpose: "Strict-migrate and seed one candidate-owned test DB; verify a non-superuser runtime login"
+  evidence: ".github/workflows/pg30-v53-native-preflight.yml"
+
+- path: scripts/ci/pg30-v53/pg30-fixture-entrypoint.sh
+  category: acceptance
+  disposition: keep
+  purpose: "Init and exec only the ephemeral candidate-bound PostgreSQL fixture"
+  evidence: ".github/workflows/pg30-v53-native-preflight.yml"
+
+- path: scripts/ci/pg30-v53/prepare_v53.py
+  category: acceptance
+  disposition: keep
+  purpose: "Validate the frozen native archive and create exactly one owned PG18 fixture"
+  evidence: ".github/workflows/pg30-v53-native-preflight.yml"
+
+- path: scripts/ci/pg30-v53/stage_after_native_build.sh
+  category: acceptance
+  disposition: keep
+  purpose: "Compose native publisher, candidate binding and fixture-only CI steps"
+  evidence: ".github/workflows/pg30-v53-native-preflight.yml"
+
+- path: scripts/ci/pg30-v53/test_prepare.py
+  category: acceptance
+  disposition: keep
+  purpose: "Offline candidate archive, native fixture and scope guard regressions"
+  evidence: ".github/workflows/pg30-v53-native-preflight.yml"
