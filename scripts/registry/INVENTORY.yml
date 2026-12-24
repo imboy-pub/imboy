@@ -639,6 +639,12 @@
   purpose: "core-eunit CI 步"
   evidence: ".github/workflows native-eunit/lee5/xref 链"
 
+- path: scripts/ci/ensure_marker_template.sh
+  category: core
+  disposition: keep
+  purpose: "为全量 EUnit 构建/复用候选模板并输出克隆绑定（失败空输出回退 fresh）"
+  evidence: "test/scripts/test_ensure_marker_template.py"
+
 - path: scripts/ci/eunit_owned_pg.sh
   category: core
   disposition: keep

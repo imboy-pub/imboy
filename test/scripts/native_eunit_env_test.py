@@ -37,6 +37,23 @@ class NativeEunitEnvironmentTests(unittest.TestCase):
         self.assertNotIn("t", names)
         self.assertNotIn("GITHUB_TOKEN", names)
 
+    def test_marker_template_binding_crosses_allowlist_without_selectors(self):
+        source = RUNNER.read_text()
+        root = re.search(
+            r"^root_command\(\) \{\n.*?^\}",
+            source,
+            re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(root)
+        body = root.group(0)
+        allowlist = re.search(r"allowed=\(([^\n]+)\)", body)
+        self.assertIsNotNone(allowlist)
+        names = set(allowlist.group(1).split())
+        self.assertIn("IMBOY_EUNIT_MARKER_TEMPLATE", names)
+        self.assertNotIn("EUNIT_MODS", names)
+        self.assertNotIn("t", names)
+        self.assertIn('unset IMBOY_EUNIT_MARKER_TEMPLATE', source)
+
 
 if __name__ == "__main__":
     unittest.main()

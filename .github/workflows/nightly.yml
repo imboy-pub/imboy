@@ -213,6 +213,19 @@ jobs:
             docker exec -i imboy_pg_eunit psql -X -U imboy_user -d imboy_v1 -v ON_ERROR_STOP=1 -q
           EB_PROOF_PG_HOST=127.0.0.1 EB_PROOF_PG_PORT=4323 EB_PROOF_PG_DB=imboy_v1 \
           EB_PROOF_PG_USER=imboy_eb_proof_worker EB_PROOF_PG_PASSWORD="$proof_password" EB_PROOF_PG_SSL=false \
+          # 候选模板克隆：在上方迁移到 head 的本栈 scratch PG 上构建/复用模板，
+          # 仅在拿到合法 "<system_identifier>:<digest12>" 时导出绑定（空串会被
+          # inttest_marker_db 判为 invalid_candidate_template_binding）；失败回退 fresh。
+          make_bin=make
+          make --version 2>/dev/null | grep -q 'GNU Make 4' || make_bin=gmake
+          template_binding="$(bash scripts/ci/ensure_marker_template.sh config/sys "${RUNNER_TEMP:-/tmp}/marker-template.log" "$make_bin")"
+          if [[ "$template_binding" =~ ^[0-9]+:[0-9a-f]{12}$ ]]; then
+            export IMBOY_EUNIT_MARKER_TEMPLATE="$template_binding"
+            echo "candidate template binding: $template_binding"
+          else
+            unset IMBOY_EUNIT_MARKER_TEMPLATE
+            echo "candidate template unavailable; opted-in fixtures provision fresh"
+          fi
           bash test/scripts/imboy/enterprise_asset_garage_gate.sh --with-eb-proof -- \
             bash .qa/nightly-gate.sh full-eunit eunit-full.log \
               -- env IMBOYENV=local make eunit-local EUNIT_CONFIG=config/sys EUNIT_USE_RELAY=0
