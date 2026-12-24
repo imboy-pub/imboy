@@ -563,6 +563,9 @@ case "$cmd" in
     if [[ "$cmd" == *"$candidate_dir"* ]] && grep -qx DAEMON "$MOCK_LOG"; then
       printf '%s\n' CLEAN_FAILED_CANDIDATE >>"$MOCK_LOG"
     fi
+    if [[ "$active_dir" != "$candidate_dir" && "$cmd" == *"= '$active_dir'"* ]]; then
+      printf '%s\n' CLEAN_OLD_RELEASE >>"$MOCK_LOG"
+    fi
     exit 0
     ;;
   *"LISTENERS="*"ss -tlnH"*)
@@ -1514,9 +1517,16 @@ if run_deploy pg30_pretraffic blue; then
   bad "PG30 切流前检查失败时应退出非零" ""
 else
   assert_absent "PG30 切流前检查失败时不修改 Nginx" SWITCH
-  grep -qx PG30_PREFLIGHT "$MOCK_LOG" \
-    && ok "已触达 PG30 切流前检查" \
-    || bad "未触达 PG30 切流前检查" "$(cat "$MOCK_LOG")"
+  assert_absent "PG30 切流前检查失败时不停止旧节点" STOP
+  assert_absent "PG30 切流前检查失败时不强制回收旧 release" CLEAN_OLD_RELEASE
+  assert_absent "PG30 切流前检查失败时不执行切流后迁移" MIGRATE
+  if [ "$(grep -xE 'DAEMON|READY_NODE_CHECK|PG30_PREFLIGHT|CLEAN_FAILED_CANDIDATE' "$MOCK_LOG" | paste -sd ' ' -)" \
+       = 'DAEMON READY_NODE_CHECK PG30_PREFLIGHT CLEAN_FAILED_CANDIDATE' ] \
+     && grep -q 'PG30 Ra 版本、表结构、权限或 C2G 接管覆盖检查失败，拒绝切流' "$TMP_ROOT/output.log"; then
+    ok "候选已启动并通过身份检查，PG30 门禁失败后只回收候选"
+  else
+    bad "未触达 PG30 切流前检查或候选收尾异常" "$(tr '\n' ',' <"$MOCK_LOG") $(cat "$TMP_ROOT/output.log")"
+  fi
 fi
 
 if run_deploy ss_error blue; then
@@ -1991,15 +2001,18 @@ else
 fi
 rm -f -- "$MOCK_LOG.upgrade"
 
-# A 类：同版本换名（release=60 == on-disk=60，BOUND→REKEY_REQUIRED）→ 跳过备份，原地重签。
+# A 类：同版本共享目录换名也有离线窗口（停旧早于重签、启新与切流）。
+# 此桩仅证明操作顺序，不能替代新旧真实连接的停机计时。
 if MOCK_JOURNAL_MV_LINE='journal_machine_version=release=60 on_disk=60' \
    run_deploy '' blue --offline \
    && grep -q 'journal_upgrade_backup=skip reason=same_version release=60 on_disk=60' "$TMP_ROOT/output.log" \
    && ! grep -qx JOURNAL_BACKUP "$MOCK_LOG" \
-   && grep -q 'Journal 原地重签' "$TMP_ROOT/output.log"; then
-  ok 'A 类同版本换名跳过整库备份并进入身份重签'
+   && grep -q 'Journal 原地重签' "$TMP_ROOT/output.log" \
+   && [ "$(grep -xE 'STOP|JOURNAL_REKEY_MUTATION|DAEMON|READY_NODE_CHECK|PG30_PREFLIGHT|SWITCH' "$MOCK_LOG" | paste -sd ' ' -)" \
+        = 'STOP JOURNAL_REKEY_MUTATION DAEMON READY_NODE_CHECK PG30_PREFLIGHT SWITCH' ]; then
+  ok 'A 类同版本共享目录换名不做整库备份，仍先停旧，再重签、启新、核验与切流'
 else
-  bad 'A 类同版本换名仍触发整库备份或未重签' "$(tr '\n' ',' <"$MOCK_LOG") $(cat "$TMP_ROOT/output.log")"
+  bad 'A 类同版本换名的备份策略、重签或离线时序异常' "$(tr '\n' ',' <"$MOCK_LOG") $(cat "$TMP_ROOT/output.log")"
 fi
 rm -f -- "$MOCK_LOG.upgrade"
 
