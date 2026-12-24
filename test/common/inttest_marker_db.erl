@@ -31,6 +31,7 @@
 -export([provision/1, release/1, safe_connect/1, migration_head/0, schema_mode/1, connect_opts/2]).
 -ifdef(TEST).
 -export([await_connect/4, v5_tls_extra/2, template_plan/2, clone_server/3]).
+-export([resolve_plan_server/5]).
 -export([worker_config_file/2]).
 -endif.
 
@@ -174,23 +175,21 @@ provision_fresh(Opts) when is_map(Opts) ->
                     PlanClass, {marker_db_provision_failed, DbName, PlanReason}, PlanStack
                 )
         end,
-    Server =
-        case Plan of
-            {clone, _, _} ->
-                clone_server(
-                    init:get_argument(config), os:getenv("IMBOY_TEST_CONFIG"), ConnectExtra
-                );
-            _ ->
-                resolve_server(Prefix, ConnectExtra)
-        end,
+    {Plan1, Server} = resolve_plan_server(
+        Plan,
+        Prefix,
+        ConnectExtra,
+        init:get_argument(config),
+        os:getenv("IMBOY_TEST_CONFIG")
+    ),
     MaintConn = connect_server(Server, maps:get(maint_db, Server)),
     %% A rejected binding or failed CREATE never authorizes DROP.
     try
-        case Plan of
+        case Plan1 of
             prebuilt ->
                 ok;
             _ ->
-                Clause = template_clause(Plan, MaintConn, Server),
+                Clause = template_clause(Plan1, MaintConn, Server),
                 ok = create_db_retry(MaintConn, DbName, Clause, 3, 1000)
         end
     catch
@@ -199,10 +198,10 @@ provision_fresh(Opts) when is_map(Opts) ->
             erlang:raise(Kind, {marker_db_provision_failed, DbName, Why}, Trace)
     end,
     try
-        case Plan of
+        case Plan1 of
             prebuilt -> ok;
             fresh -> ok = ensure_extensions(Server, DbName);
-            {clone, _, _} -> ok = verify_clone(Server, DbName, Plan)
+            {clone, _, _} -> ok = verify_clone(Server, DbName, Plan1)
         end,
         case {Prebuilt, schema_mode(Opts)} of
             %% Also run the strict migration check on every clone.
@@ -400,6 +399,30 @@ clone_server({ok, [[ConfigArg]]}, EnvPath, ConnectExtra) ->
     end;
 clone_server(_, _, _) ->
     error(candidate_template_worker_config_required).
+
+%% A clone binding is an optimization hint. Callers that did not supply a matching
+%% worker -config / IMBOY_TEST_CONFIG pair (e.g. bare `make eunit` without exported
+%% IMBOY_TEST_CONFIG, or manual run/0 invocations without -config) must still run
+%% against fresh provisioning instead of failing with worker_config_required.
+%% Only candidate_template_worker_config_required falls back; invalid or non-loopback
+%% clone configs stay fail-closed.
+resolve_plan_server(Plan, Prefix, ConnectExtra, ConfigArg, EnvPath) ->
+    case Plan of
+        {clone, _, _} ->
+            case try_clone_server(ConfigArg, EnvPath, ConnectExtra) of
+                {ok, Server} -> {Plan, Server};
+                error -> {fresh, resolve_server(Prefix, ConnectExtra)}
+            end;
+        _ ->
+            {Plan, resolve_server(Prefix, ConnectExtra)}
+    end.
+
+try_clone_server(ConfigArg, EnvPath, ConnectExtra) ->
+    try
+        {ok, clone_server(ConfigArg, EnvPath, ConnectExtra)}
+    catch
+        error:candidate_template_worker_config_required -> error
+    end.
 
 %% -config and IMBOY_TEST_CONFIG must still prove they name the same regular
 %% file, but Makefiles pass `-config` without `.config` (patsubst %.config,%) and

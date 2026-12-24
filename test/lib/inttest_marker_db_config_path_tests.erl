@@ -134,3 +134,117 @@ clone_server_still_refuses_non_loopback_test() ->
         file:delete(File),
         file:del_dir(Dir)
     end.
+
+resolve_plan_server_uses_clone_when_config_matches_test() ->
+    Dir = temp_dir(),
+    File = filename:join(Dir, "match.config"),
+    ok = write_loopback_config(File, "127.0.0.1"),
+    Plan = {clone, <<"7722406834813968428">>, <<"abcdef012345">>},
+    try
+        with_fallback_pg_env(fun() ->
+            {GotPlan, Server} =
+                inttest_marker_db:resolve_plan_server(
+                    Plan, <<"CLONEFB">>, #{}, {ok, [[File]]}, File
+                ),
+            ?assertEqual(Plan, GotPlan),
+            ?assertEqual("127.0.0.1", maps:get(host, Server)),
+            ?assertEqual(64399, maps:get(port, Server))
+        end)
+    after
+        file:delete(File),
+        file:del_dir(Dir)
+    end.
+
+resolve_plan_server_falls_back_to_fresh_without_matching_worker_config_test() ->
+    Dir = temp_dir(),
+    File = filename:join(Dir, "match.config"),
+    Other = filename:join(Dir, "other.config"),
+    ok = write_loopback_config(File, "127.0.0.1"),
+    ok = write_loopback_config(Other, "127.0.0.1"),
+    Plan = {clone, <<"7722406834813968428">>, <<"abcdef012345">>},
+    try
+        with_fallback_pg_env(fun() ->
+            {Fresh1, S1} =
+                inttest_marker_db:resolve_plan_server(Plan, <<"CLONEFB">>, #{}, error, File),
+            {Fresh2, S2} =
+                inttest_marker_db:resolve_plan_server(
+                    Plan, <<"CLONEFB">>, #{}, {ok, [[File]]}, undefined
+                ),
+            {Fresh3, _S3} = inttest_marker_db:resolve_plan_server(
+                Plan, <<"CLONEFB">>, #{}, {ok, [[File]]}, Other
+            ),
+            ?assertEqual(fresh, Fresh1),
+            ?assertEqual(fresh, Fresh2),
+            ?assertEqual(fresh, Fresh3),
+            ?assertEqual(64399, maps:get(port, S1)),
+            ?assertEqual(64399, maps:get(port, S2))
+        end)
+    after
+        file:delete(File),
+        file:delete(Other),
+        file:del_dir(Dir)
+    end.
+
+resolve_plan_server_keeps_non_loopback_clone_refusal_fail_closed_test() ->
+    Dir = temp_dir(),
+    File = filename:join(Dir, "remote.config"),
+    ok = write_loopback_config(File, "10.0.0.9"),
+    Plan = {clone, <<"7722406834813968428">>, <<"abcdef012345">>},
+    try
+        with_fallback_pg_env(fun() ->
+            ?assertError(
+                invalid_candidate_template_worker_config,
+                inttest_marker_db:resolve_plan_server(
+                    Plan, <<"CLONEFB">>, #{}, {ok, [[File]]}, File
+                )
+            )
+        end)
+    after
+        file:delete(File),
+        file:del_dir(Dir)
+    end.
+
+write_loopback_config(File, Host) ->
+    Args = #{
+        host => Host,
+        port => 64399,
+        username => "marker_fixture_user",
+        password => "synthetic_fixture_password",
+        database => "postgres"
+    },
+    Config = [{imboy, [{pg_conf, #{start_mfa => {epgsql, connect, [Args]}}}]}],
+    ok = file:write_file(File, io_lib:format("~tp.~n", [Config]), [exclusive]).
+
+with_fallback_pg_env(Fun) ->
+    Keys = [
+        {"CLONEFB_PG_HOST", "127.0.0.1"},
+        {"CLONEFB_PG_PORT", "64399"},
+        {"CLONEFB_PG_USER", "clonefb_user"},
+        {"CLONEFB_PG_PASSWORD", "clonefb_pass"}
+    ],
+    Saved = [{K, os:getenv(K)} || {K, _} <- Keys],
+    SavedPgConf = application:get_env(imboy, pg_conf),
+    PgOpts = #{
+        host => "127.0.0.1",
+        port => 64399,
+        username => "clonefb_user",
+        password => "clonefb_pass",
+        database => "postgres"
+    },
+    ok = application:set_env(imboy, pg_conf, #{start_mfa => {epgsql, connect, [PgOpts]}}),
+    lists:foreach(fun({K, V}) -> true = os:putenv(K, V) end, Keys),
+    try
+        Fun()
+    after
+        case SavedPgConf of
+            {ok, Prev} -> ok = application:set_env(imboy, pg_conf, Prev);
+            undefined -> application:unset_env(imboy, pg_conf)
+        end,
+        lists:foreach(
+            fun
+                ({K, false}) -> true = os:unsetenv(K);
+                ({K, V}) -> true = os:putenv(K, V)
+            end,
+            Saved
+        )
+    end.
