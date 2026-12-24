@@ -31,15 +31,50 @@
 
 -spec setup_all() -> map().
 setup_all() ->
-    State = talk_record_t17_support:setup_all(),
+    State0 = talk_record_t17_support:setup_all(),
+    %% 渲染 worker（assembly_io_worker 的 export 快照）直读 `imboy pg_conf`，
+    %% 不经 pooler 池；t05_support:setup_all 只把池重定向到 T05/T12 隔离库，
+    %% pg_conf 不随动时 worker 连回 sys.config 的库而查无记录（export/t19
+    %% 渲染链 {error, not_found} 连败根因，TRC 车道 2026-12-24 实证；
+    %% 对齐先例=talk_record_export_relay_tests 的 set_env 用法）。
+    %% 先前值挂 State，teardown_all 原样还原。
+    {State, PrevPgConf} = align_render_pg_conf(State0),
     %% relay/gateway 链的直拷与 HTTP 面依赖 httpc；每套件自起 VM，不能
     %% 依赖先行套件隐式启动 inets。
     {ok, _} = application:ensure_all_started(inets),
-    State.
+    State#{render_pg_conf_prev => PrevPgConf}.
 
 -spec teardown_all(map()) -> ok.
 teardown_all(State) ->
+    restore_render_pg_conf(State),
     talk_record_t17_support:teardown_all(State).
+
+%% @private 按 T05_PG_*（与 t05_support 池构造同源）对齐 pg_conf 的
+%% start_mfa 连接参数；返回先前 pg_conf 供还原。
+-spec align_render_pg_conf(map()) -> {map(), prev | undefined}.
+align_render_pg_conf(State) ->
+    Prev = config_ds:env(pg_conf),
+    case Prev of
+        #{start_mfa := {Mod, Fun, [Opts0]}} when is_map(Opts0) ->
+            Opts = Opts0#{
+                host => os:getenv("T05_PG_HOST", "127.0.0.1"),
+                port => list_to_integer(os:getenv("T05_PG_PORT", "55433")),
+                username => list_to_binary(os:getenv("T05_PG_USER", "t05admin")),
+                password => os:getenv("T05_PG_PASSWORD", ""),
+                database => list_to_binary(os:getenv("T05_PG_DB", "talk_record_t05"))
+            },
+            ok = application:set_env(imboy, pg_conf, Prev#{start_mfa := {Mod, Fun, [Opts]}}),
+            {State, Prev};
+        _ ->
+            {State, undefined}
+    end.
+
+-spec restore_render_pg_conf(map()) -> ok.
+restore_render_pg_conf(State) ->
+    case maps:get(render_pg_conf_prev, State, undefined) of
+        undefined -> ok;
+        Prev -> application:set_env(imboy, pg_conf, Prev)
+    end.
 
 -spec seed(map()) -> ok.
 seed(State) ->
