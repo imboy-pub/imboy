@@ -59,8 +59,23 @@ device_ack(MsgId, CurrentUid, Data) ->
     Payload = maps:get(<<"payload">>, Data, #{}),
     Auth = maps:get(journal_auth_context, Data, #{}),
     case session_gate(Auth, CurrentUid) of
-        {ok, Uid, Did} -> handle_frame(MsgId, Uid, Did, Payload);
+        {ok, Uid, Did} -> handle_frame(MsgId, Uid, Did, Payload, session_proof(Auth));
         GateError -> {reply, transient_reject(MsgId, frame_partition_key(Payload), GateError)}
+    end.
+
+%% 尽力而为的会话 proof：local 分流不用它（facade append 本就不带 proof，
+%% 行为不变）；remote 分流必须有（undefined 由 client fail-closed 拒绝）。
+%% 绝不抛出——proof 失败在 local 下不得改变既有 ACK 行为。
+%% Best-effort session proof: the local dispatch ignores it (the facade append
+%% carries no proof, behaviour unchanged); remote requires one (undefined is
+%% refused fail-closed by the client). Never throws — a proof failure must not
+%% change the existing ACK behaviour under local.
+session_proof(Auth) ->
+    try msg_journal_ws_session:proof(Auth) of
+        {ok, Proof} -> Proof;
+        {error, _} -> undefined
+    catch
+        _:_ -> undefined
     end.
 
 %% The lease/session gate: route entry State already passed WS authentication;
@@ -79,7 +94,7 @@ session_gate(#{}, _) ->
 session_gate(_, _) ->
     {error, auth_context_mismatch}.
 
-handle_frame(MsgId, Uid, Did, Payload) when is_map(Payload) ->
+handle_frame(MsgId, Uid, Did, Payload, Proof) when is_map(Payload) ->
     PartitionKey = frame_partition_key(Payload),
     case parse_frame(Uid, Payload) of
         {ok, #{applied_seq := AppliedSeq, last_event_id := LastEventId} = Frame} ->
@@ -94,7 +109,8 @@ handle_frame(MsgId, Uid, Did, Payload) when is_map(Payload) ->
                         Did,
                         PartitionKey,
                         Frame#{committed_observed => Committed},
-                        Timeout
+                        Timeout,
+                        Proof
                     );
                 {error, _Reason} ->
                     {reply,
@@ -109,7 +125,7 @@ handle_frame(MsgId, Uid, Did, Payload) when is_map(Payload) ->
         {error, Reason} ->
             {reply, transient_reject(MsgId, PartitionKey, Reason)}
     end;
-handle_frame(MsgId, _Uid, _Did, Payload) ->
+handle_frame(MsgId, _Uid, _Did, Payload, _Proof) ->
     {reply, transient_reject(MsgId, frame_partition_key(Payload), invalid_frame_payload)}.
 
 frame_partition_key(Payload) when is_map(Payload) ->
@@ -206,9 +222,10 @@ parse_decimal(_) ->
 
 %% Steps 3+4: AHEAD passed — durably append the ack event. Machine idempotency
 %% answers duplicate with the same-shape CONFIRM (freeze §4).
-accept(MsgId, Uid, Did, PartitionKey, #{applied_seq := AppliedSeq} = Frame, Timeout) ->
+accept(MsgId, Uid, Did, PartitionKey, #{applied_seq := AppliedSeq} = Frame, Timeout, Proof) ->
     LastEventId = maps:get(last_event_id, Frame),
     EventId = devack_event_id(Uid, Did, PartitionKey, AppliedSeq),
+    PayloadMap = event_payload_map(Uid, Did, PartitionKey, Frame),
     JournalEvent = #{
         event_id => EventId,
         idempotency_key => EventId,
@@ -216,7 +233,7 @@ accept(MsgId, Uid, Did, PartitionKey, #{applied_seq := AppliedSeq} = Frame, Time
         schema_version => ?SCHEMA_VERSION,
         event_type => ?EVENT_TYPE,
         producer_id => ?PRODUCER_ID,
-        payload => event_payload(Uid, Did, PartitionKey, Frame)
+        payload => jsone:encode(PayloadMap)
     },
     Transient = fun(InternalReason) ->
         {reply,
@@ -228,7 +245,7 @@ accept(MsgId, Uid, Did, PartitionKey, #{applied_seq := AppliedSeq} = Frame, Time
                 #{log => InternalReason}
             )}
     end,
-    case imboy_journal:append(JournalEvent, Timeout) of
+    case msg_journal_route:append_device_ack(Proof, JournalEvent, PayloadMap, Timeout) of
         {ok, {ok, Outcome, EventId, _Partition, _Seq}, _Leader} when
             Outcome =:= committed; Outcome =:= duplicate
         ->
@@ -245,8 +262,13 @@ accept(MsgId, Uid, Did, PartitionKey, #{applied_seq := AppliedSeq} = Frame, Time
             Transient(journal_unavailable)
     end.
 
-event_payload(Uid, Did, PartitionKey, #{applied_seq := AppliedSeq} = Frame) ->
-    jsone:encode(#{
+%% 事件 payload 的 map 形态：local 直接编码进事件；remote 作为 wire 标量
+%% 发送（Journal 端按 proof 身份重建出完全相同的事件）。
+%% Map form of the event payload: local encodes it into the event; remote
+%% sends it as the wire scalars (the Journal rebuilds the identical event
+%% from the proof identity).
+event_payload_map(Uid, Did, PartitionKey, #{applied_seq := AppliedSeq} = Frame) ->
+    #{
         <<"env">> => env(Frame),
         <<"uid">> => Uid,
         <<"did">> => Did,
@@ -257,7 +279,7 @@ event_payload(Uid, Did, PartitionKey, #{applied_seq := AppliedSeq} = Frame) ->
         %% Audit-only observation at admission time; never participates in the
         %% projector CAS (freeze §1).
         <<"committed_observed">> => maps:get(committed_observed, Frame, 0)
-    }).
+    }.
 
 env(#{env := Env}) when is_binary(Env), byte_size(Env) > 0 -> Env;
 env(_) -> ?DEFAULT_ENV.

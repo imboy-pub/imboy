@@ -36,6 +36,7 @@ inventory wires each of them.
 -export([checkpoint_position/2, checkpoint/4]).
 -export([append_if_owner_and_lease/4, c2c_replay_refs/4]).
 -export([confirmed_c2c_devices/5, append_c2c_message_ack/3]).
+-export([append_device_ack/4]).
 -export([get_event/2]).
 
 -define(MODE_KEY, {?MODULE, mode}).
@@ -72,6 +73,21 @@ confirmed_c2c_devices(Target, Tenant, To, Devices, Timeout) ->
     dispatch(confirmed_c2c_devices, [Target, Tenant, To, Devices, Timeout]).
 append_c2c_message_ack(MsgId, Proof, Timeout) ->
     dispatch(append_c2c_message_ack, [MsgId, Proof, Timeout]).
+%% 设备 ACK 的类型受限追加。local：facade 没有 append_device_ack/4——wire op
+%% 是 facade append/2 的传输分解，故落到 append(Event, Timeout)（Proof/
+%% PayloadMap 不用，行为与直调 append 逐字节一致）；remote：client 按
+%% proof + payload 标量上 wire，Journal 端从 proof 身份重建同一事件。
+%% Type-restricted device-ACK append. local: the facade has no
+%% append_device_ack/4 — the wire op is the transport decomposition of facade
+%% append/2, so it lands on append(Event, Timeout) (Proof/PayloadMap unused,
+%% byte-for-byte the direct append). remote: the client goes on the wire with
+%% proof + payload scalars; the Journal rebuilds the same event from the
+%% proof identity.
+append_device_ack(Proof, Event, PayloadMap, Timeout) ->
+    case mode() of
+        local -> imboy_journal:append(Event, Timeout);
+        remote -> msg_journal_transport_client:append_device_ack(Proof, Event, PayloadMap, Timeout)
+    end.
 get_event(EventId, Timeout) -> dispatch(get_event, [EventId, Timeout]).
 
 -spec dispatch(atom(), [term()]) -> term().

@@ -493,3 +493,70 @@ request_drops_reserved_event_fields_test_() ->
         ?_assertNot(maps:is_key(<<"partition_seq">>, E)),
         ?_assertNot(maps:is_key(<<"raft_index">>, E))
     ].
+
+%% ===================================================================
+%% append_device_ack（类型受限追加）
+%% ===================================================================
+
+device_ack_payload_map() ->
+    #{
+        <<"env">> => <<"pro">>,
+        <<"uid">> => 900001,
+        <<"did">> => <<"uirv1-device-1">>,
+        <<"partition_key">> => <<"c2c:900001:900002">>,
+        <<"applied_seq">> => 5,
+        <<"last_event_id">> => <<"uirv1-m-9">>,
+        <<"protocol_version">> => 1,
+        <<"committed_observed">> => 3
+    }.
+
+device_ack_event() ->
+    EventId = <<"devack:900001:14:uirv1-device-1:c2c:900001:900002:5">>,
+    #{
+        event_id => EventId,
+        idempotency_key => EventId,
+        partition_key => <<"devack:900001:uirv1-device-1">>,
+        schema_version => 1,
+        event_type => <<"sync.device_ack.v1">>,
+        producer_id => <<"device_ack_service">>,
+        payload => iolist_to_binary(json:encode(device_ack_payload_map()))
+    }.
+
+expected_wire_device_ack_event() ->
+    (device_ack_event())#{payload := device_ack_payload_map()}.
+
+%% journal 侧重建的事件 payload 是 JSON binary，比较前解码回 map。
+journal_side_accepts_append_device_ack_test_() ->
+    Line = msg_journal_transport_codec:request(
+        <<"r-9">>,
+        append_device_ack,
+        [session_proof(), device_ack_event(), device_ack_payload_map(), 400]
+    ),
+    {_, OpBin, WArgs} = decode_request(Line),
+    {ok, {append_device_ack, Event, 400}} =
+        imboy_journal_transport:decode_op(OpBin, WArgs, 5000),
+    Restored = Event#{payload := json:decode(maps:get(payload, Event))},
+    [
+        ?_assertEqual(
+            maps:remove(payload, expected_wire_device_ack_event()),
+            maps:remove(payload, Restored)
+        ),
+        ?_assertEqual(
+            maps:get(payload, expected_wire_device_ack_event()),
+            maps:get(payload, Restored)
+        )
+    ].
+
+request_carries_device_ack_scalars_test_() ->
+    {_, _, #{<<"proof">> := P, <<"payload">> := Scalars, <<"timeout_ms">> := T}} =
+        decode_request(
+            msg_journal_transport_codec:request(<<"r-1">>, append_device_ack, [
+                session_proof(), device_ack_event(), device_ack_payload_map(), 400
+            ])
+        ),
+    [
+        ?_assertEqual(8, map_size(P)),
+        ?_assertEqual(3, map_size(maps:get(<<"versions">>, P))),
+        ?_assertEqual(device_ack_payload_map(), Scalars),
+        ?_assertEqual(400, T)
+    ].

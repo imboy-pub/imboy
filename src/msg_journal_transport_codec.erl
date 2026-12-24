@@ -147,6 +147,19 @@ wire_args(append_c2c_message_ack, [Target, Proof, Timeout]) ->
         <<"proof">> => proof(session, Proof),
         <<"timeout_ms">> => timeout(Timeout)
     };
+%% 设备 ACK：wire 只带 proof + payload 标量 map（键已全为 binary，天然
+%% jsonable）。Event 在 remote 侧不逐字段发送——Journal 端从 proof 身份
+%% 重建同一事件，这里只保留参数位以满足统一 call 形状。
+%% Device ACK: the wire carries proof + the payload scalar map (all keys are
+%% binaries, natively jsonable). Event is not serialized field by field — the
+%% Journal rebuilds the same event from the proof identity; the parameter slot
+%% exists to keep the uniform call shape.
+wire_args(append_device_ack, [Proof, _Event, PayloadMap, Timeout]) ->
+    #{
+        <<"proof">> => proof(session, Proof),
+        <<"payload">> => PayloadMap,
+        <<"timeout_ms">> => timeout(Timeout)
+    };
 wire_args(get_event, [EventId, Timeout]) ->
     #{<<"event_id">> => EventId, <<"timeout_ms">> => timeout(Timeout)}.
 

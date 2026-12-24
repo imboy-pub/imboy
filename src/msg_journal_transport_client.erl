@@ -47,6 +47,7 @@ unknown; this process does not exit when the Journal is unavailable.
 -export([checkpoint_position/2, checkpoint/4]).
 -export([append_if_owner_and_lease/4, c2c_replay_refs/4]).
 -export([confirmed_c2c_devices/5, append_c2c_message_ack/3]).
+-export([append_device_ack/4]).
 -export([get_event/2]).
 
 -define(SERVER, ?MODULE).
@@ -110,6 +111,13 @@ confirmed_c2c_devices(Target, Tenant, To, Devices, Timeout) ->
     call(confirmed_c2c_devices, [Target, Tenant, To, Devices, Timeout], Timeout).
 append_c2c_message_ack(MsgId, Proof, Timeout) ->
     call(append_c2c_message_ack, [MsgId, Proof, Timeout], Timeout).
+append_device_ack(Proof, _Event, _PayloadMap, _Timeout) when not is_map(Proof) ->
+    %% remote 必须有会话 proof 才能上 wire；local 分流忽略 Proof，不走这里。
+    %% remote requires a session proof to go on the wire; the local dispatch
+    %% ignores Proof and never reaches this clause.
+    {error, {journal_unavailable, session_proof_unavailable}};
+append_device_ack(Proof, Event, PayloadMap, Timeout) ->
+    call(append_device_ack, [Proof, Event, PayloadMap, Timeout], Timeout).
 get_event(EventId, Timeout) -> call(get_event, [EventId, Timeout], Timeout).
 
 %% facade 允许 infinity；wire 侧落到 Journal 的 deadline 上限。
