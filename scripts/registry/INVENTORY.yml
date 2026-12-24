@@ -1020,7 +1020,7 @@
   category: core
   disposition: keep
   purpose: "质量单一 CLI 入口（eunit/full/backend-acceptance）"
-  evidence: "include/quality.mk:108-151"
+  evidence: "include/quality.mk:15-142"
 
 - path: scripts/README.md
   category: core
