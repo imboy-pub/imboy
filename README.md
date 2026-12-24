@@ -79,8 +79,9 @@ bash scripts/dev_setup.sh --stop                         # 停止，保留数据
 ```bash
 make compile                         # 编译
 IMBOYENV=local make run              # 启动本地服务
-make eunit                           # 单元测试
-make eunit-local                     # 使用本地 PostgreSQL 跑测试
+make eunit                           # 原生 erlang.mk EUnit（t=模块 可定向）
+make eunit-local                     # 隔离 HTTP 端口 / PG 中继跑单 VM 测试
+make eunit-full                      # 并行全量（需质量门控上下文）
 make dialyze                         # 类型检查
 make ctl ARGS="node status"          # 查看节点状态
 make ctl ARGS="db ping"              # 检查数据库

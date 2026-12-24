@@ -127,7 +127,9 @@ make compile                          # 编译
 IMBOYENV=local make run               # 本地运行
 IMBOYENV=local make run HTTP_PORT=9800
 IMBOYENV=local make rel               # 构建发布
-make eunit                            # 所有测试
+make eunit                            # 原生 erlang.mk 单 VM EUnit（t=模块 可定向）
+make eunit-local                      # 隔离 HTTP 端口/PG 中继的单 VM 包装器（别名 eunit-legacy）
+make eunit-full                       # 并行质量全量（需供给质量门控上下文，不静默降级）
 erl -noshell -eval "eunit:test([user_repo_tests],[verbose])" -s init stop
 make dialyze                          # 类型检查
 make ctl ARGS="node status"           # CLI 工具
@@ -223,7 +225,7 @@ Keep code simple and reuse existing capabilities. Update authoritative docs; sum
 - 规划/勘察默认静态取证，必要时定向验证，不默认跑全量 EUnit。实现步骤验证受影响模块与直接调用方；最终集成候选由主集成者统一跑适用全量，子 agent 不分别跑全量。
 - 当前仓库使用 Makefile/erlang.mk（无根级 rebar.config）。定向入口：`IMBOYENV=local make eunit t=user_repo_tests`（按实际影响替换模块）；单个导出测试生成器可用 `t=模块:函数`，先确认函数导出。`make eunit-local t=<模块>` 也是现有入口。这些入口仍可能编译并启动应用/数据库，不等于纯函数轻量 runner。
 - 纯函数测试先核查 setup 无共享状态；涉及 BEAM 注册名、ETS、meck、应用环境或数据库的测试按共享资源分组串行。未经证明独立隔离，不并发运行多个 make/BEAM 或多 agent 测试；独立 VM 仍不隔离共享数据库和构建目录。
-- 最终入口为 `IMBOYENV=local make eunit`，按现有 CI/专项门补足其排除套件及环境前置，不把该命令当全部验收的替代。依赖、OTP、共享基础设施变化、影响无法界定或强制门禁需扩大验证时说明理由；失败修复或候选变化使证据失效时必要重跑，不设绝对一次上限。
+- 最终入口沿用现有 CI/专项门约定（如 `scripts/ci/eunit_owned_pg.sh` / `IMBOYENV=local make eunit-local EUNIT_USE_RELAY=0`，或供给质量门控上下文后的 `make eunit-full`），按现有 CI/专项门补足其排除套件及环境前置；`make eunit` 是 erlang.mk 原生单 VM 入口，不作为全部验收的替代。依赖、OTP、共享基础设施变化、影响无法界定或强制门禁需扩大验证时说明理由；失败修复或候选变化使证据失效时必要重跑，不设绝对一次上限。
 
 Plan with static evidence and focused tests; validate affected modules and direct callers per step. The integrator runs applicable full EUnit and required specialized gates for the final candidate. Explain broader validation for dependency, OTP or shared-infrastructure changes and unknown impact; rerun when evidence becomes stale. Serialize shared BEAM/ETS/meck/database tests unless isolation is proven.
 

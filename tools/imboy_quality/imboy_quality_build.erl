@@ -4,13 +4,10 @@
 %% 源码/include/test 的逐文件 SHA、以及依赖声明 SHA。任何输入新增/修改/
 %% 删除都改变键；产物缺失/漂移由收据的逐 BEAM SHA 校验检出（BUILD01
 %% hit/miss：键相同且收据完整性通过才命中，否则按 miss 走硬复位重建）。
-%% 本模块另承载 PLAN311 入口路由的权威判定表 entry_route/1（纯函数，
-%% Makefile 路由块是其纯 Make 投影，两处注释互指）。
 -module(imboy_quality_build).
 -export([
     build_key/2,
     up_to_date/2,
-    entry_route/1,
     receipt_collect/2,
     receipt_collect/3,
     receipt_verify/3,
@@ -91,39 +88,6 @@ up_to_date(BuildDir, ExpectedMods) ->
         end,
         ExpectedMods
     ).
-
-%% ---- PLAN311 入口路由（权威判定表；Makefile 路由块是其纯 Make 投影） ----
-
-%% entry_route(Org) -> native | legacy | quality_full
-%% Org :: #{inner => origin(), t => origin(), eunit_config => origin(),
-%%          eunit_mods => origin(), eunit_use_relay => origin()}
-%% origin() :: make 的 $(origin VAR) 语义值；undefined 之外的任何值
-%% （environment / command_line / file / override / automatic / default）
-%% 一律视为「已定义」。缺键等价 undefined。
-%% 判定顺序（与 Makefile 投影一致）：
-%%   1) inner 已定义（IMBOY_EUNIT_INNER 非空）→ native（erlang.mk 原生；
-%%      eunit-local-legacy 内层 $(MAKE) eunit 即此形态）
-%%   2) t / EUNIT_CONFIG / EUNIT_MODS / EUNIT_USE_RELAY 任一已定义 → legacy
-%%      （CI 显式参数调用即此形态，旧路径逐字节保持）
-%%   3) 其余（裸 make eunit / 裸 make eunit-local）→ quality_full
-%% eunit-legacy 目标不进入本函数：它在 Makefile 两条分支都落
-%% eunit-local-legacy（强制 legacy，无需读取 MAKECMDGOALS）。
-entry_route(#{backend_acceptance := "1"}) ->
-    backend_acceptance;
-entry_route(Org) when is_map(Org) ->
-    case defined(inner, Org) of
-        true ->
-            native;
-        false ->
-            Legacy =
-                [t, eunit_config, eunit_mods, eunit_use_relay],
-            case lists:any(fun(K) -> defined(K, Org) end, Legacy) of
-                true -> legacy;
-                false -> quality_full
-            end
-    end.
-
-defined(K, Org) -> maps:get(K, Org, undefined) =/= undefined.
 
 %% ---- 构建收据（BUILD01 hit/miss） ----
 

@@ -1,43 +1,18 @@
-# 路由与 imboy_quality_build:entry_route/1 同序；必须早于 EUNIT_CONFIG 默认值。
-IMBOY_EUNIT_ROUTE := quality_full
-ifeq ($(IMBOY_BACKEND_ACCEPTANCE),1)
-IMBOY_EUNIT_ROUTE := backend_acceptance
-else ifneq ($(IMBOY_EUNIT_INNER),)
-IMBOY_EUNIT_ROUTE := native
-else ifneq ($(filter-out undefined,$(foreach name,t EUNIT_CONFIG EUNIT_MODS EUNIT_USE_RELAY,$(origin $(name)))),)
-IMBOY_EUNIT_ROUTE := legacy
-endif
+# 不覆盖 vendored erlang.mk 的 eunit 目标、配方或 EUNIT/EUNIT_MODS 变量（EUNIT 保持 system）。
+# 三个固定语义的公共入口：
+#   make eunit [t=模块]      —— erlang.mk 原生单 VM（仅通过官方 EUNIT_OPTS / EUNIT_ERL_OPTS / EUNIT_TEST_SPEC 配置）
+#   make eunit-local [t=..]  —— 本地隔离单 VM 包装器（私有 HTTP 端口 + 可选 PG 中继），内层直接调用原生 make eunit
+#   make eunit-full          —— 并行全量 quality-full 的别名（fail-closed，门控未供给时明确失败、不静默降级）
+# 兼容别名均为无配方的纯前置依赖，并行 make -j 下由 GNU make 去重。
 
-# 质量门控制目录解析，与 scripts/quality.escript resolve_control_dir/0 同源：
-# 显式 IMBOY_QUALITY_CTRL 优先，否则 <git-common-dir>/zcode-tasks/IMBOY_ERLANG_QUALITY。
-# 门控任务已于 2026-11-18 closeout 归档（RUNTIME_LOCATION.json CLOSED_ARCHIVED），
-# 活跃 STATE.json 不再存在；缺失时裸 make eunit 不得撞 quality-full 的
-# badmatch enoent（2026-12-17 main 实证），降级 eunit-local-legacy。
-IMBOY_QUALITY_CTRL_DIR ?= $(if $(IMBOY_QUALITY_CTRL),$(IMBOY_QUALITY_CTRL),$(shell git rev-parse --git-common-dir 2>/dev/null)/zcode-tasks/IMBOY_ERLANG_QUALITY)
-IMBOY_QUALITY_GATE_READY := $(if $(wildcard $(IMBOY_QUALITY_CTRL_DIR)/STATE.json),1,0)
-
-ifeq ($(IMBOYENV):$(IMBOY_EUNIT_ROUTE),local:quality_full)
-EUNIT = imboy_quality
-tests:: eunit
-endif
-ifeq ($(IMBOY_EUNIT_ROUTE),backend_acceptance)
-EUNIT = imboy_quality
-tests:: eunit
-endif
-ifneq ($(origin EUNIT_MODS),undefined)
-IMBOY_EUNIT_MODS := $(EUNIT_MODS)
-override EUNIT_MODS = $(IMBOY_EUNIT_MODS)
-export EUNIT_MODS
-endif
-
-# 显式参数走 legacy；本地无参走 quality-full；内层调用不再委派。
-.PHONY: eunit-local eunit-local-legacy
-# CI 可用 EUNIT_CONFIG=config/sys；relay 副本按 PID 隔离。
+# 本地包装器默认配置；CI 可覆盖为 EUNIT_CONFIG=config/sys。
 EUNIT_CONFIG ?= config/sys.local
 EUNIT_RELAY_CONF := config/sys.eunit-relay.$$$$
 EUNIT_PROCESS_LIMIT ?= 32768
 EUNIT_ERL ?= erl -noinput -boot no_dot_erlang +P $(EUNIT_PROCESS_LIMIT) +Q 1024
-eunit-local-legacy:
+
+.PHONY: eunit-local eunit-local-legacy eunit-legacy
+eunit-local:
 	@rm -f .erlang.mk/$(PROJECT).test
 	@rm -rf .erlang.mk/beam-cache/$(PROJECT)
 	@rm -f ebin/imboy.app
@@ -72,7 +47,7 @@ eunit-local-legacy:
 	  python3 test/common/pg_relay_supervisor.py "$$alias_root/relay.fifo" $(EUNIT_RELAY_PORT) $(EUNIT_RELAY_TARGET) 3>&- & \
 	  relay_pid=$$!; \
 	  sleep 1 3>&-; \
-	  IMBOYENV=local $(MAKE) eunit IMBOY_EUNIT_INNER=1 $(if $(t),t=$(t)) ERL="$(EUNIT_ERL)" \
+	  IMBOYENV=local $(MAKE) eunit $(if $(t),t=$(t)) ERL="$(EUNIT_ERL)" \
 	    EUNIT_ERL_OPTS="-config $(EUNIT_RELAY_CONF) -pa $$alias_root/imboy/ebin -pa ebin -pa test" 3>&-; \
 	  rc=$$?; \
 	  exit $$rc; \
@@ -82,7 +57,7 @@ eunit-local-legacy:
 	      "$(EUNIT_CONFIG).config" \
 	    > $(EUNIT_RELAY_CONF).config || exit 1; \
 	  echo "== EUNIT PG DIRECT: $(EUNIT_RELAY_TARGET) (http $(EUNIT_HTTP_PORT)/adm $(EUNIT_HTTP_ADM_PORT), EUNIT_USE_RELAY=0) =="; \
-	  IMBOYENV=local $(MAKE) eunit IMBOY_EUNIT_INNER=1 $(if $(t),t=$(t)) ERL="$(EUNIT_ERL)" \
+	  IMBOYENV=local $(MAKE) eunit $(if $(t),t=$(t)) ERL="$(EUNIT_ERL)" \
 	    EUNIT_ERL_OPTS="-config $(EUNIT_RELAY_CONF) -pa $$alias_root/imboy/ebin -pa ebin -pa test"; \
 	  rc=$$?; \
 	  exit $$rc; \
@@ -104,26 +79,8 @@ ifneq ($(filter-out file default undefined,$(origin EUNIT_RELAY_TARGET)),)
   endif
 endif
 
-eunit-legacy: eunit-local-legacy
-ifeq ($(IMBOYENV):$(IMBOY_EUNIT_ROUTE),local:quality_full)
-ifeq ($(IMBOY_QUALITY_GATE_READY),1)
-eunit eunit-local: quality-full
-else
-eunit eunit-local: quality-gate-absent
-endif
-else ifeq ($(IMBOY_EUNIT_ROUTE),backend_acceptance)
-eunit eunit-local: backend-acceptance
-else ifneq ($(IMBOYENV):$(IMBOY_EUNIT_ROUTE),local:native)
-eunit-local: eunit-local-legacy
-endif
-
-# 门控 STATE.json 缺失时的显式降级入口：提示后走 legacy 裸跑轨道。
-# 不改 quality-full 语义——门控就绪时仍原样进入，fail-closed 不变。
-.PHONY: quality-gate-absent
-quality-gate-absent:
-	@echo "== quality gate 未供给：$(IMBOY_QUALITY_CTRL_DIR)/STATE.json 不存在（IMBOY_ERLANG_QUALITY 已于 2026-11-18 归档）==" >&2
-	@echo "== 裸 make eunit 降级 eunit-local-legacy；需要门控时供给 STATE.json 或设 IMBOY_QUALITY_CTRL ==" >&2
-	@$(MAKE) eunit-local-legacy
+# 历史兼容别名：指向 eunit-local 单一实现，不再有独立规则或递归标记。
+eunit-legacy eunit-local-legacy: eunit-local
 
 # 构建选项经环境直传；内容指纹与逐 BEAM 收据验证命中，失败则重建。
 export IMBOY_QUALITY_PROJECT = $(PROJECT)
@@ -133,7 +90,7 @@ export IMBOY_QUALITY_FEATURES = $(ERLC_EXCLUDE)
 IMBOY_QUALITY_BUILD_RECEIPT = $(ERLANG_MK_TMP)/$(PROJECT).quality-test-build.receipt
 export IMBOY_QUALITY_BUILD_RECEIPT
 
-.PHONY: quality-selftest quality-test-build quality-test-rebuild quality-full eunit-all quality-group eunit-legacy
+.PHONY: quality-selftest quality-test-build quality-test-rebuild quality-full eunit-full eunit-all quality-group
 quality-selftest:
 	escript scripts/quality.escript selftest
 
@@ -171,16 +128,18 @@ backend-prepare-build:
 
 backend-acceptance:
 	@test "$(IMBOYENV)" = local || { echo "backend acceptance requires IMBOYENV=local" >&2; exit 2; }
-	@test -z "$(t)$(EUNIT_MODS)$(IMBOY_EUNIT_INNER)" || { echo "backend acceptance requires the complete root universe" >&2; exit 2; }
+	@test -z "$(t)$(EUNIT_MODS)" || { echo "backend acceptance requires the complete root universe" >&2; exit 2; }
 	IMBOY_BACKEND_MAKE="$(MAKE)" IMBOY_QUALITY_WORKERS=$(IMBOY_QUALITY_WORKERS) EUNIT_CONFIG="$(EUNIT_CONFIG)" escript scripts/quality.escript backend-acceptance
 
+# 并行质量全量（需供给质量门控控制上下文 IMBOY_QUALITY_CTRL / STATE.json）。
+# 显式入口为 eunit-full / quality-full；eunit 与 eunit-local 不再隐式跳入本目标。
 quality-full:
 	@sh scripts/ci/quality_timed.sh full_reserve escript scripts/quality.escript full-reserve
 	@sh scripts/ci/quality_timed.sh test_build $(MAKE) quality-test-build
 	@sh scripts/ci/quality_timed.sh full_build_complete escript scripts/quality.escript full-build-complete
 	@sh scripts/ci/quality_timed.sh eunit_full env IMBOY_QUALITY_WORKERS=$(IMBOY_QUALITY_WORKERS) escript scripts/quality.escript eunit --full
 
-eunit-all: quality-full
+eunit-full eunit-all: quality-full
 
 # P2 性能回归门禁：计时监听器 profile（IMBOY_EUNIT_PROFILE=<root-times.json>）按
 # IMBOY_QUALITY_WORKERS 建 LPT 车道模型，对照入仓棘轮 test/quality/eunit_perf_budget.json
