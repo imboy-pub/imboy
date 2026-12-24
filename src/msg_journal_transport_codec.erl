@@ -6,9 +6,10 @@
 `imboy_journal_transport:decode_op/3` 接受的显式 JSON 键；回复侧把 transport
 的 `jsonable` 结果还原成 facade 的原生返回形状（`{ok, Reply, ServerId}` /
 `{timeout, ServerId}` / `{error, Reason}`），使调用方的模式匹配与嵌入式模式
-逐字一致。还原只做结构化重建：map 键用 `binary_to_existing_atom/2`（本节点
-没有的键保持 binary，契约漂移显式暴露而不是静默等值），错误码用受限
-`binary_to_atom/2`（长度与字符集受限；只有经 mTLS 认证的对端才会到达这里）。
+逐字一致。还原只做结构化重建：map 键按 journal 数据键白名单还原（白名单外
+的键保持 binary，契约漂移显式暴露而不是静默等值；不依赖本节点的模块加载
+时序），错误码用受限 `binary_to_atom/2`（长度与字符集受限；只有经 mTLS 认证
+的对端才会到达这里）。
 
 Wire codec for the dedicated-Journal narrow transport (pure, stateless).
 
@@ -17,15 +18,16 @@ JSON keys accepted by `imboy_journal_transport:decode_op/3` on the Journal
 side. The reply side restores the transport's `jsonable` output into the
 facade's native return shapes (`{ok, Reply, ServerId}` / `{timeout, ServerId}`
 / `{error, Reason}`) so caller pattern matches stay identical with the
-embedded mode. Restoration is structural only: map keys go through
-`binary_to_existing_atom/2` (keys unknown to this node stay binary, so a
-contract drift surfaces instead of comparing equal by accident) and error
+embedded mode. Restoration is structural only: map keys are restored through
+the Journal data-key allowlist (keys outside it stay binary, so a contract
+drift surfaces instead of comparing equal by accident) and error
 codes through a bounded `binary_to_atom/2` (length and charset bounded; only
 an mTLS-authenticated peer can reach this path).
 """.
 
 -export([request/3]).
 -export([reply/2]).
+-export([decode/2]).
 -export([wire_args/2]).
 
 -define(PROTOCOL_VERSION, 1).
@@ -221,21 +223,34 @@ pick(Map, Keys) when is_map(Map) ->
 %% 幂等键重试——与嵌入式模式的 ra 超时同义。
 -spec reply(atom(), binary()) -> term().
 reply(Op, Line) ->
+    element(2, decode(Line, fun(_) -> Op end)).
+
+%% 一次 JSON 解码同时得到请求 id 与还原结果（连接层据此路由到在途调用）。
+%% op 由请求 id 反查：解析器返回 unknown 时只做通用结构还原。
+-spec decode(binary(), fun((binary()) -> atom() | unknown)) -> {binary() | undefined, term()}.
+decode(Line, Resolve) ->
     try json:decode(trim(Line)) of
-        #{<<"v">> := ?PROTOCOL_VERSION, <<"ok">> := true, <<"result">> := Result} ->
-            restore_op(Op, Result);
-        #{<<"v">> := ?PROTOCOL_VERSION, <<"ok">> := false, <<"error">> := Code} = Reply ->
-            case maps:get(<<"result_unknown">>, Reply, false) of
-                true -> {timeout, undefined};
-                false -> {error, code(Code)}
-            end;
+        #{<<"v">> := ?PROTOCOL_VERSION, <<"req">> := ReqId} = Reply when is_binary(ReqId) ->
+            {ReqId, restore_reply(Resolve(ReqId), Reply)};
+        #{<<"v">> := ?PROTOCOL_VERSION} ->
+            {undefined, {error, {journal_transport_bad_reply, no_request_id}}};
         #{<<"v">> := Other} ->
-            {error, {journal_transport_version, Other}};
+            {undefined, {error, {journal_transport_version, Other}}};
         _Other ->
-            {error, {journal_transport_bad_reply, truncated}}
+            {undefined, {error, {journal_transport_bad_reply, truncated}}}
     catch
-        _:_ -> {error, {journal_transport_bad_reply, truncated}}
+        _:_ -> {undefined, {error, {journal_transport_bad_reply, truncated}}}
     end.
+
+restore_reply(Op, #{<<"ok">> := true, <<"result">> := Result}) ->
+    restore_op(Op, Result);
+restore_reply(_Op, #{<<"ok">> := false, <<"error">> := Code} = Reply) ->
+    case maps:get(<<"result_unknown">>, Reply, false) of
+        true -> {timeout, undefined};
+        false -> {error, code(Code)}
+    end;
+restore_reply(_Op, _Reply) ->
+    {error, {journal_transport_bad_reply, malformed}}.
 
 trim(Line) ->
     string:trim(Line, both, "\r\n\t ").
@@ -303,13 +318,12 @@ state(State) ->
         false -> restore(State)
     end.
 
-%% 本节点已加载的键原子才还原；未见过的键保持 binary（不创建原子）。
+%% 键只按 journal 数据键白名单还原（msg_journal_transport_keys）。不用
+%% binary_to_existing_atom：那取决于本节点的模块加载时序——真实节点上
+%% cutover Mapping 的键曾因调用方模块尚未加载而留成 binary。白名单外的键
+%% 保持 binary，契约漂移显式暴露。
 key(K) when is_binary(K) ->
-    try
-        binary_to_existing_atom(K, utf8)
-    catch
-        error:badarg -> K
-    end;
+    msg_journal_transport_keys:to_atom(K);
 key(K) ->
     K.
 

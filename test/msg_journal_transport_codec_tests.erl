@@ -268,9 +268,36 @@ restore_creates_no_atoms_test_() ->
     Line = syn(<<"[\"ok\",[\"ok\",{\"", UnknownKey/binary, "\":1}],", (srv())/binary, "]">>),
     {ok, {ok, Map}, ?SERVER} = msg_journal_transport_codec:reply(partition_cutover, Line),
     [
-        ?_assertError(badarg, binary_to_existing_atom(UnknownKey, utf8)),
+        ?_assertEqual(UnknownKey, msg_journal_transport_keys:to_atom(UnknownKey)),
         ?_assert(maps:is_key(UnknownKey, Map)),
         ?_assertEqual(1, maps:get(UnknownKey, Map))
+    ].
+
+%% 键还原走 journal 数据键白名单，不依赖本节点的模块加载时序：live 测试里
+%% cutover Mapping 的四个序号键曾因调用方模块尚未加载而留成 binary，调用方
+%% 的 #{cutover_epoch := Epoch} 直接匹配失败。
+cutover_mapping_keys_restore_without_load_order_test_() ->
+    Mapping = <<
+        "{\"conv_start_seq\":1,\"cutover_epoch\":1,\"journal_start_seq\":1,"
+        "\"legacy_high_water_seq\":0,\"partition_key\":\"c2c:1:2\",\"tenant\":\"t\"}"
+    >>,
+    Line = syn(<<"[\"ok\",[\"ok\",", Mapping/binary, "],", (srv())/binary, "]">>),
+    {ok, {ok, Restored}, ?SERVER} = msg_journal_transport_codec:reply(partition_cutover, Line),
+    #{cutover_epoch := Epoch, journal_start_seq := Start, conv_start_seq := Base} = Restored,
+    [
+        ?_assertEqual(6, map_size(Restored)),
+        ?_assertEqual(
+            [
+                conv_start_seq,
+                cutover_epoch,
+                journal_start_seq,
+                legacy_high_water_seq,
+                partition_key,
+                tenant
+            ],
+            lists:sort(maps:keys(Restored))
+        ),
+        ?_assertEqual({1, 1, 1}, {Epoch, Start, Base})
     ].
 
 error_codes_are_bounded_test_() ->

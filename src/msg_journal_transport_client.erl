@@ -1,0 +1,355 @@
+-module(msg_journal_transport_client).
+-moduledoc """
+独立 Journal 窄传输客户端（ADR-0001 §2.2 dedicated 模式的 Backend 一侧）。
+
+一条经 mTLS 认证的持久连接，承载数十个并发调用方（WS 会话、发送逻辑、
+projector、离线补拉）：连接进程只负责成帧、按请求 id 路由回复与在途超时，
+不在连接进程里等待，所以慢调用不会阻塞其他调用。API 与 `imboy_journal`
+facade 同签名，返回值由 `msg_journal_transport_codec` 还原成 facade 的原生
+形状，调用方无需区分嵌入式与独立 Journal。
+
+结果未知语义：wire 超时、断链、发送失败都返回 `{timeout, ServerId}`——请求
+可能已被 Journal 提交，只是回复没回来。写路径据此按原幂等键重试（同
+`msg_journal_writer` 的 `outcome_unknown`），读路径按不可用处理；永远不会把
+未知结果当成"未提交"去创建新 ID。连接断开后按退避自动重连，在途请求一律
+按未知结清；本进程不因 Journal 不可用而退出，Backend 其余功能照常运行。
+
+Dedicated-Journal narrow transport client (Backend side of ADR-0001 §2.2).
+
+One authenticated mTLS connection multiplexes many concurrent callers (WS
+sessions, send logic, the projector, offline replay). The connection process
+only frames, routes replies by request id and times out in-flight calls; it
+never waits inside, so a slow call cannot block others. The API mirrors the
+`imboy_journal` facade and the codec restores native shapes, so callers do
+not distinguish embedded from dedicated Journal.
+
+Unknown-outcome semantics: wire timeout, disconnect and send failure all
+return `{timeout, ServerId}` — the request may already be committed with only
+the reply lost. Writers retry with the original idempotency key (same as
+`outcome_unknown` in `msg_journal_writer`); readers treat it as unavailable;
+an unknown outcome is never mistaken for "not committed" to mint a new id.
+The connection reconnects with backoff and settles in-flight calls as
+unknown; this process does not exit when the Journal is unavailable.
+""".
+
+-behaviour(gen_server).
+
+-export([start_link/0]).
+-export([child_spec/1]).
+-export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2]).
+%% facade 同签名 API（msg_journal_route 逐 op 转发）。
+-export([health/0, overview/0, list_partitions/0]).
+-export([check_c2c_lease/2, check_session_lease/2]).
+-export([current_lease_versions/3, ensure_lease_versions/3]).
+-export([activate_partition_cutover/7, partition_cutover/2]).
+-export([partition_head/2, read_partition_page/4]).
+-export([checkpoint_position/2, checkpoint/4]).
+-export([append_if_owner_and_lease/4, c2c_replay_refs/4]).
+-export([confirmed_c2c_devices/5, append_c2c_message_ack/3]).
+-export([get_event/2]).
+
+-define(SERVER, ?MODULE).
+-define(ENV_KEY, journal_transport_remote).
+-define(CONFIG_KEYS, [host, port, server_name, cacertfile, certfile, keyfile]).
+-define(CONNECT_TIMEOUT_MS, 3000).
+-define(DEFAULT_TIMEOUT_MS, 5000).
+%% 客户端等待 = 调用方 deadline + Journal 侧往返余量；再加 gen_server:call 余量。
+-define(WIRE_GRACE_MS, 500).
+-define(CALL_SLACK_MS, 1000).
+-define(RECONNECT_MIN_MS, 200).
+-define(RECONNECT_MAX_MS, 5000).
+
+%% ===================================================================
+%% API
+%% ===================================================================
+
+-spec start_link() -> {ok, pid()} | ignore | {error, term()}.
+start_link() ->
+    gen_server:start_link({local, ?SERVER}, ?MODULE, [], []).
+
+-spec child_spec(term()) -> supervisor:child_spec().
+child_spec(_) ->
+    #{
+        id => ?MODULE,
+        start => {?MODULE, start_link, []},
+        restart => permanent,
+        shutdown => 5000,
+        type => worker,
+        modules => [?MODULE]
+    }.
+
+health() -> call(health, [], ?DEFAULT_TIMEOUT_MS).
+overview() -> call(overview, [], ?DEFAULT_TIMEOUT_MS).
+list_partitions() -> call(list_partitions, [], ?DEFAULT_TIMEOUT_MS).
+check_c2c_lease(Proof, Timeout) -> call(check_c2c_lease, [Proof, Timeout], Timeout).
+check_session_lease(Proof, Timeout) -> call(check_session_lease, [Proof, Timeout], Timeout).
+current_lease_versions(Aud, Identity, Timeout) ->
+    call(current_lease_versions, [Aud, Identity, Timeout], Timeout).
+ensure_lease_versions(Aud, Identity, Timeout) ->
+    call(ensure_lease_versions, [Aud, Identity, Timeout], Timeout).
+activate_partition_cutover(Partition, Tenant, Epoch, JStart, CStart, High, Timeout) ->
+    call(
+        activate_partition_cutover,
+        [Partition, Tenant, Epoch, JStart, CStart, High, Timeout],
+        Timeout
+    ).
+partition_cutover(Partition, Timeout) -> call(partition_cutover, [Partition, Timeout], Timeout).
+partition_head(Partition, Timeout) -> call(partition_head, [Partition, Timeout], Timeout).
+read_partition_page(Partition, From, Limit, Timeout) ->
+    call(read_partition_page, [Partition, From, Limit, Timeout], Timeout).
+checkpoint_position(Consumer, Partition) ->
+    call(checkpoint_position, [Consumer, Partition], ?DEFAULT_TIMEOUT_MS).
+checkpoint(Consumer, Partition, Through, Timeout) ->
+    call(checkpoint, [Consumer, Partition, Through, Timeout], Timeout).
+append_if_owner_and_lease(Event, Epoch, Proof, Timeout) ->
+    call(append_if_owner_and_lease, [Event, Epoch, Proof, Timeout], Timeout).
+c2c_replay_refs(Proof, After, Limit, Timeout) ->
+    call(c2c_replay_refs, [Proof, After, Limit, Timeout], Timeout).
+confirmed_c2c_devices(Target, Tenant, To, Devices, Timeout) ->
+    call(confirmed_c2c_devices, [Target, Tenant, To, Devices, Timeout], Timeout).
+append_c2c_message_ack(MsgId, Proof, Timeout) ->
+    call(append_c2c_message_ack, [MsgId, Proof, Timeout], Timeout).
+get_event(EventId, Timeout) -> call(get_event, [EventId, Timeout], Timeout).
+
+%% facade 允许 infinity；wire 侧落到 Journal 的 deadline 上限。
+wait(infinity) -> ?DEFAULT_TIMEOUT_MS;
+wait(Timeout) when is_integer(Timeout), Timeout > 0 -> Timeout.
+
+%% 与 facade 一致：超时返回 {timeout, ServerId}，不向调用方抛 exit。
+call(Op, Args, Timeout) ->
+    Wait = wait(Timeout),
+    Result =
+        try
+            gen_server:call(?SERVER, {call, Op, Args, Wait}, Wait + ?WIRE_GRACE_MS + ?CALL_SLACK_MS)
+        catch
+            exit:{timeout, _} -> {timeout, known_server()};
+            exit:{noproc, _} -> {error, {journal_unavailable, client_not_started}};
+            exit:{normal, _} -> {error, {journal_unavailable, client_stopping}};
+            exit:{{shutdown, _}, _} -> {error, {journal_unavailable, client_stopping}}
+        end,
+    settle(Result).
+
+settle({timeout, undefined}) -> {timeout, known_server()};
+settle(Result) -> Result.
+
+%% 最近一次见到的 leader：调用方的 catch 路径拿不到进程内状态，用它补齐。
+known_server() ->
+    persistent_term:get({?MODULE, server_id}, undefined).
+
+%% ===================================================================
+%% gen_server
+%% ===================================================================
+
+init([]) ->
+    process_flag(trap_exit, true),
+    Config = load_config(),
+    self() ! connect,
+    {ok, #{
+        config => Config,
+        sock => undefined,
+        buf => <<>>,
+        pending => #{},
+        retries => 0,
+        epoch => new_epoch()
+    }}.
+
+handle_call({call, _Op, _Args, _Timeout}, _From, #{sock := undefined} = State) ->
+    {reply, {error, {journal_unavailable, disconnected}}, State};
+handle_call({call, Op, Args, Timeout}, From, #{sock := Sock} = State) ->
+    #{pending := Pending, epoch := Epoch} = State,
+    ReqId = <<Epoch/binary, "-", (integer_to_binary(erlang:unique_integer([positive])))/binary>>,
+    TRef = erlang:send_after(Timeout + ?WIRE_GRACE_MS, self(), {wire_timeout, ReqId}),
+    Line = msg_journal_transport_codec:request(ReqId, Op, Args),
+    case ssl:send(Sock, Line) of
+        ok ->
+            {noreply, State#{pending => Pending#{ReqId => {From, Op, TRef}}}};
+        {error, Reason} ->
+            _ = erlang:cancel_timer(TRef),
+            logger:warning("journal transport send failed op=~p reason=~p", [Op, Reason]),
+            %% 无法得知请求是否已部分到达：按未知结果交还。
+            {reply, {timeout, known_server()}, State}
+    end;
+handle_call(_Request, _From, State) ->
+    {reply, {error, bad_call}, State}.
+
+handle_cast(_Msg, State) ->
+    {noreply, State}.
+
+handle_info({ssl, Sock, Data}, #{sock := Sock} = State) ->
+    #{buf := Buf} = State,
+    {Lines, Rest} = split_lines(<<Buf/binary, Data/binary>>),
+    State1 = lists:foldl(fun deliver/2, State#{buf => Rest}, Lines),
+    case maps:get(sock, State1) of
+        Sock ->
+            _ = ssl:setopts(Sock, [{active, once}]),
+            {noreply, State1};
+        _ ->
+            {noreply, State1}
+    end;
+handle_info({ssl_closed, Sock}, #{sock := Sock} = State) ->
+    logger:warning("journal transport connection closed; in-flight calls settle as unknown", []),
+    {noreply, schedule_reconnect(fail_pending(State#{sock => undefined}))};
+handle_info({ssl_closed, _OldSock}, State) ->
+    {noreply, State};
+handle_info({ssl_error, Sock, Reason}, #{sock := Sock} = State) ->
+    logger:warning("journal transport socket error reason=~p", [Reason]),
+    {noreply, State};
+handle_info({ssl_error, _OldSock, _Reason}, State) ->
+    {noreply, State};
+handle_info({wire_timeout, ReqId}, #{pending := Pending} = State) ->
+    case maps:take(ReqId, Pending) of
+        error ->
+            {noreply, State};
+        {{From, _Op, TRef}, Pending1} ->
+            _ = erlang:cancel_timer(TRef),
+            %% 请求可能已提交、只是回复未归：UNKNOWN，而非"未提交"。
+            gen_server:reply(From, {timeout, known_server()}),
+            {noreply, State#{pending => Pending1}}
+    end;
+handle_info(connect, #{sock := undefined} = State) ->
+    connect(State);
+handle_info(connect, State) ->
+    {noreply, State};
+handle_info(_Info, State) ->
+    {noreply, State}.
+
+terminate(_Reason, #{sock := Sock}) when Sock =/= undefined ->
+    _ =
+        try
+            ssl:close(Sock)
+        catch
+            _:_ -> ok
+        end,
+    ok;
+terminate(_Reason, _State) ->
+    ok.
+
+%% ===================================================================
+%% 回复路由
+%% ===================================================================
+
+split_lines(Bin) ->
+    split_lines(Bin, []).
+
+split_lines(Bin, Acc) ->
+    case binary:split(Bin, <<"\n">>) of
+        [Line, Rest] -> split_lines(Rest, [Line | Acc]);
+        [Tail] -> {lists:reverse(Acc), Tail}
+    end.
+
+deliver(Line, #{pending := Pending} = State) ->
+    Resolve = fun(ReqId) ->
+        case maps:find(ReqId, Pending) of
+            {ok, {_From, Op, _TRef}} -> Op;
+            error -> unknown
+        end
+    end,
+    case msg_journal_transport_codec:decode(Line, Resolve) of
+        {ReqId, Result} when is_binary(ReqId) ->
+            case maps:take(ReqId, Pending) of
+                error ->
+                    %% 已超时结清后晚到的回复：调用方已按未知处理并重试。
+                    logger:warning("journal transport late reply dropped req=~s", [ReqId]),
+                    State;
+                {{From, _Op, TRef}, Pending1} ->
+                    _ = erlang:cancel_timer(TRef),
+                    Final = settle(Result),
+                    gen_server:reply(From, Final),
+                    remember_server(Final),
+                    State#{pending => Pending1}
+            end;
+        {undefined, {error, {journal_transport_bad_reply, Tag}} = Bad} ->
+            logger:warning("journal transport undecodable reply reason=~p bytes=~p", [
+                Tag, byte_size(Line)
+            ]),
+            fail_pending(State#{last_error => Bad});
+        {undefined, {error, _} = Bad} ->
+            logger:warning("journal transport rejected reply reason=~p", [Bad]),
+            State
+    end.
+
+%% 在途调用一律按未知结果结清（断链 / 不可解码的回复流）。
+fail_pending(#{pending := Pending} = State) ->
+    maps:fold(
+        fun(_ReqId, {From, _Op, TRef}, _Acc) ->
+            _ = erlang:cancel_timer(TRef),
+            gen_server:reply(From, {timeout, known_server()})
+        end,
+        ok,
+        Pending
+    ),
+    State#{pending => #{}}.
+
+remember_server(Result) ->
+    case server_of(Result) of
+        undefined ->
+            ok;
+        Server ->
+            case known_server() of
+                Server -> ok;
+                _ -> persistent_term:put({?MODULE, server_id}, Server)
+            end
+    end.
+
+server_of({ok, _, Server}) -> Server;
+server_of({timeout, Server}) -> Server;
+server_of(_) -> undefined.
+
+%% ===================================================================
+%% 连接管理
+%% ===================================================================
+
+%% remote 模式下配置缺失是部署错误：启动即失败（fail-fast），不降级。
+load_config() ->
+    case application:get_env(imboy, ?ENV_KEY, undefined) of
+        Config when is_map(Config) ->
+            Missing = [K || K <- ?CONFIG_KEYS, not maps:is_key(K, Config)],
+            case Missing of
+                [] -> Config;
+                _ -> erlang:error({invalid_config, ?ENV_KEY, {missing_keys, Missing}})
+            end;
+        Other ->
+            erlang:error({invalid_config, ?ENV_KEY, Other})
+    end.
+
+connect(#{config := Config} = State) ->
+    logger:info("journal transport connecting ~ts:~p", [
+        maps:get(host, Config), maps:get(port, Config)
+    ]),
+    case
+        ssl:connect(
+            maps:get(host, Config), maps:get(port, Config), ssl_opts(Config), ?CONNECT_TIMEOUT_MS
+        )
+    of
+        {ok, Sock} ->
+            _ = ssl:setopts(Sock, [{active, once}]),
+            {noreply, State#{sock => Sock, buf => <<>>, retries => 0, epoch => new_epoch()}};
+        {error, Reason} ->
+            logger:warning("journal transport connect failed reason=~p", [Reason]),
+            {noreply, schedule_reconnect(State)}
+    end.
+
+schedule_reconnect(#{retries := N} = State) ->
+    Retries = N + 1,
+    Delay = erlang:min(?RECONNECT_MAX_MS, ?RECONNECT_MIN_MS * (1 bsl erlang:min(Retries - 1, 5))),
+    _ = erlang:send_after(Delay, self(), connect),
+    State#{sock => undefined, retries => Retries}.
+
+ssl_opts(Config) ->
+    [
+        {verify, verify_peer},
+        {versions, ['tlsv1.3', 'tlsv1.2']},
+        {cacertfile, maps:get(cacertfile, Config)},
+        {certfile, maps:get(certfile, Config)},
+        {keyfile, maps:get(keyfile, Config)},
+        %% SNI + 服务端证书主机名校验：没有它 verify_peer 不校验对端身份。
+        {server_name_indication, unicode:characters_to_list(maps:get(server_name, Config))},
+        {active, false},
+        {packet, line},
+        {mode, binary},
+        {nodelay, true},
+        {keepalive, true}
+    ].
+
+new_epoch() ->
+    binary:encode_hex(crypto:strong_rand_bytes(4), lowercase).
