@@ -97,6 +97,10 @@ case "$cmd" in
     printf '{"status":"ok","node":"%s@127.0.0.1"}\n' "${MOCK_READY_WRONG_NODE:-$actual}"
     exit 0
     ;;
+  *": imboy-active-rpc-node"*)
+    printf "'%s'\n" "${MOCK_RPC_NODE_FULL:-$active_node@127.0.0.1}"
+    exit 0
+    ;;
   *"mindepth 1 -type d 2>/dev/null | sort -V"*)
     # 恢复点守卫：定位被拉起目录的版本目录（桩返回该目录自己的 $TEST_VSN）。
     dir=$(printf '%s\n' "$cmd" | sed -n "s/.*find '\([^']*\)'.*/\1/p")
@@ -418,6 +422,15 @@ case "$cmd" in
     exit 0
     ;;
   *"PID="*"lsof -ti:"*"/proc/"*)
+    if [ "${MOCK_PORT_DIR_RECHECK_MISMATCH:-0}" = 1 ]; then
+      calls=$(cat "$MOCK_LOG.portdir" 2>/dev/null || echo 0)
+      calls=$((calls + 1))
+      printf '%s\n' "$calls" >"$MOCK_LOG.portdir"
+      if [ "$calls" -gt 1 ]; then
+        printf '/usr/local/imboy-0.9.0-different-root\n'
+        exit 0
+      fi
+    fi
     if [ "${MOCK_ROLLBACK:-0}" = 1 ] && [[ "$cmd" == *'lsof -ti:9801 '* ]]; then
       [ "${MOCK_RB_NO_OWNER:-0}" = 0 ] || exit 2
       printf '/usr/local/imboy-1.0.0-running\n'
@@ -590,6 +603,19 @@ case "$*" in
     echo GIT_ARCHIVE >>"$MOCK_LOG"
     tar -C "$MOCK_PROJECT_DIR/immutable-source" -cf - .
     ;;
+  "cat-file -e $TEST_ACTIVE_HEAD^{commit}")
+    [ "${MOCK_GIT_ACTIVE_HEAD_MISSING:-0}" != 1 ]
+    ;;
+  rev-parse\ --verify\ --quiet\ *^{commit})
+    [ "${MOCK_NODE_ORIGIN_UNKNOWN:-0}" != 1 ] || exit 1
+    printf '%s\n' "${MOCK_NODE_ORIGIN_SHA:-a833bb49fb55c8c50107f93e5b7409db0f776935}"
+    ;;
+  merge-base\ --is-ancestor\ *" $TEST_ACTIVE_HEAD")
+    [ "${MOCK_ORIGIN_NOT_ANCESTOR:-0}" != 1 ]
+    ;;
+  merge-base\ --is-ancestor\ *" $TEST_SOURCE_HEAD")
+    [ "${MOCK_ACTIVE_NOT_ANCESTOR:-0}" != 1 ]
+    ;;
   *) exit 97 ;;
 esac
 MOCK
@@ -651,6 +677,7 @@ run_deploy() {
     *) store_line='JOURNAL_STORE=NEW data_dir=/var/lib/imboy/journal' ;;
   esac
   : >"$MOCK_LOG"
+  rm -f -- "$MOCK_LOG.portdir"
   if [ "${TEST_UNSET_EXPAND_MIGRATIONS:-0}" -eq 1 ]; then
     expand_env=(-u IMBOY_DEPLOY_EXPAND_MIGRATIONS)
   fi
@@ -702,6 +729,7 @@ run_deploy() {
     IMBOY_LOCAL_SRC_DIR="$MOCK_PROJECT_DIR" \
     IMBOY_DEPLOY_OFFLINE_WORKTREE=0 \
     IMBOY_DEPLOY_LEGACY_NAME_MIGRATION="${TEST_LEGACY_NAME_MIGRATION:-0}" \
+    IMBOY_DEPLOY_JOURNAL_MEMBER_NODE="${MOCK_JOURNAL_MEMBER_NODE-${journal_active_node}@127.0.0.1}" \
     IMBOY_DEPLOY_STOP_OLD=true \
     IMBOY_DEPLOY_DB_CONTAINER=postgres \
     IMBOY_DEPLOY_DB_NAME=imboy_test \
@@ -1159,6 +1187,51 @@ elif grep -q '不满足显式等长历史迁移' "$TMP_ROOT/output.log" \
 else
   bad '历史节点名长度门禁未阻断' "$(cat "$TMP_ROOT/output.log")"
 fi
+
+# 历史固定名 prod_a833bb49f（真实祖先提交前缀，source-head 为后代提交）：脚本自动核验全部证据，无需人工填节点名。
+if MOCK_ACTIVE_NODE=prod_a833bb49f run_deploy '' green --offline \
+   && grep -q '历史固定名旧节点自动核验通过' "$TMP_ROOT/output.log" \
+   && grep -qx STOP "$MOCK_LOG" && grep -qx DAEMON "$MOCK_LOG" && grep -qx SWITCH "$MOCK_LOG" \
+   && [ "$(grep -n -x STOP "$MOCK_LOG" | cut -d: -f1)" -lt "$(grep -n -x DAEMON "$MOCK_LOG" | head -n1 | cut -d: -f1)" ] \
+   && [ "$(grep -n -x DAEMON "$MOCK_LOG" | head -n1 | cut -d: -f1)" -lt "$(grep -n -x SWITCH "$MOCK_LOG" | head -n1 | cut -d: -f1)" ]; then
+  ok '历史固定名旧节点自动核验全证据闭合时按停旧→启新→切流接管'
+else
+  bad '历史固定名自动核验正向离线链路未通过或时序错误' "$(tr '\n' ',' <"$MOCK_LOG") $(cat "$TMP_ROOT/output.log")"
+fi
+rm -f -- "$MOCK_LOG.upgrade"
+
+# 同一入口非 --offline（蓝绿参数）必须仍拒绝，且拒绝点无任何停旧/构建/切流副作用。
+if MOCK_ACTIVE_NODE=prod_a833bb49f run_deploy '' green; then
+  bad '历史固定名自动核验在非离线模式下被放行' ""
+elif grep -q 'identity_diagnostic=historical_fixed_name_unverified .*verify_reason=offline_required' "$TMP_ROOT/output.log" \
+     && ! grep -qxE 'BUILD|DB_PROBE|STOP|DAEMON|SWITCH|OFFLINE_MIGRATE' "$MOCK_LOG"; then
+  ok '历史固定名自动核验在非离线模式拒绝且零启停副作用'
+else
+  bad '非离线模式拒绝原因或时序不符' "$(cat "$TMP_ROOT/output.log")"
+fi
+
+# 其余独立证据任一项不成立时，均在停旧前 fail-closed 并给出具体 verify_reason。
+run_historical_reject_case() {
+  local knob=$1 want_reason=$2
+  if ( export "${knob%%=*}=${knob#*=}"; MOCK_ACTIVE_NODE=prod_a833bb49f; export MOCK_ACTIVE_NODE; run_deploy '' green --offline ); then
+    bad "历史固定名自动核验误放行 ($knob)" ""
+  elif grep -q "identity_diagnostic=historical_fixed_name_unverified .*verify_reason=$want_reason" "$TMP_ROOT/output.log" \
+       && ! grep -qxE 'BUILD|DB_PROBE|STOP|DAEMON|SWITCH|OFFLINE_MIGRATE' "$MOCK_LOG"; then
+    ok "历史固定名自动核验拒绝 $knob ($want_reason)"
+  else
+    bad "历史固定名自动核验 ($knob) 拒绝原因或时序不符: 期望 $want_reason" "$(cat "$TMP_ROOT/output.log")"
+  fi
+  rm -f -- "$MOCK_LOG.upgrade"
+}
+run_historical_reject_case MOCK_RPC_NODE_FULL=prod_wrongnode@127.0.0.1 rpc_node_name_mismatch
+run_historical_reject_case MOCK_JOURNAL_MEMBER_NODE=prod_wrongnode@127.0.0.1 journal_member_not_active_node
+run_historical_reject_case MOCK_JOURNAL_MEMBER_NODE= journal_member_not_active_node
+run_historical_reject_case MOCK_NODE_ORIGIN_UNKNOWN=1 node_prefix_not_commit
+run_historical_reject_case MOCK_ORIGIN_NOT_ANCESTOR=1 node_origin_not_ancestor_of_active_source
+run_historical_reject_case MOCK_ACTIVE_NOT_ANCESTOR=1 active_source_not_ancestor_of_candidate
+run_historical_reject_case MOCK_GIT_ACTIVE_HEAD_MISSING=1 active_source_commit_missing
+run_historical_reject_case MOCK_PORT_DIR_RECHECK_MISMATCH=1 port_release_binding_mismatch
+
 if MOCK_CANDIDATE_VM_NODE=prod_deadcafe0 run_deploy '' blue --offline; then
   bad '与 SHA 不符的候选 vm.args 被放行' ""
 elif grep -q '候选 release 来源或实际 vm.args 节点名不匹配' "$TMP_ROOT/output.log" \

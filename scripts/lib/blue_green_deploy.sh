@@ -122,6 +122,8 @@ COOKIE="${IMBOY_DEPLOY_COOKIE:-imboy_local_dev_only}"
 BRANCH="${IMBOY_DEPLOY_BRANCH:-main}"
 SOURCE_HEAD="${IMBOY_DEPLOY_SOURCE_HEAD:-}"
 LEGACY_NAME_MIGRATION="${IMBOY_DEPLOY_LEGACY_NAME_MIGRATION:-0}"
+# 发布入口预检只读探得的 Journal 落盘成员完整名（仅作自动核验输入之一，非人工改名开关）
+JOURNAL_MEMBER_NODE_EXPECTED="${IMBOY_DEPLOY_JOURNAL_MEMBER_NODE:-}"
 # --local 模式下远端迁移 staging 目录（空 = 非 -l 模式，迁移读 release 内 priv/migrations）
 MIGRATE_STAGING=""
 STOP_OLD="${IMBOY_DEPLOY_STOP_OLD:-true}"
@@ -253,6 +255,10 @@ if [ "$ROLLBACK" -eq 0 ]; then
   [[ "${IMBOY_DEPLOY_OFFLINE_WORKTREE:-0}" == 0 ]] \
     || { echo "禁止未提交的 release 工作区来源" >&2; exit 1; }
   case "$LEGACY_NAME_MIGRATION" in 0|1) ;; *) echo "无效历史节点迁移状态" >&2; exit 1 ;; esac
+  if [ -n "$JOURNAL_MEMBER_NODE_EXPECTED" ] \
+     && [[ ! "$JOURNAL_MEMBER_NODE_EXPECTED" =~ ^[a-zA-Z0-9_-]+@127\.0\.0\.1$ ]]; then
+    echo "IMBOY_DEPLOY_JOURNAL_MEMBER_NODE 节点名非法" >&2; exit 1
+  fi
   if [ "$LOCAL_MODE" -eq 1 ]; then
     [ "$(git -C "$LOCAL_SRC_DIR" rev-parse --verify 'HEAD^{commit}')" = "$SOURCE_HEAD" ] \
       || { echo "发布源码检出的完整提交不匹配，拒绝建立 SSH" >&2; exit 1; }
@@ -788,6 +794,69 @@ require_running_release_identity() {
   [[ "$ready" == *'"status":"ok"'* ]] || return 1
   actual="$(printf '%s\n' "$ready" | sed -n 's/.*"node":"\([^"]*\)".*/\1/p')"
   [ "$actual" = "${identity#* }" ]
+}
+
+# 自动核验「历史固定 Journal 节点名」的活动 release（如 prod_a833bb49f 在 abd25ceab 之前
+# 被后续提交沿用为运行名，导致 vm.args 与 etc/source-head 前 9 位不一致）。
+# 不需要人工声明节点名、不改写线上任何文件；只在离线模式且以下独立证据全部闭合时返回 0：
+#   1) Git 来源链：active source-head 提交存在；节点名前缀解析到真实提交且为 active 源码的祖先
+#      （符合旧「固定节点名」规则）；active 源码又是候选提交的祖先（禁止借道发布更旧代码）。
+#   2) 运行绑定：Nginx 活动端口唯一监听 PID、-root 目录与 release RPC pid 同源（find_running_release_for_port），
+#      且 RPC node() 与 vm.args -name 完全一致（兼容无顶层 readyz.node 字段的旧包），/healthz 正常。
+#   3) Journal 落盘成员：入口只读预检探得的落盘成员必须等于该活动节点名；候选安装后、停旧前的
+#      启动守卫还会再次强制 PERSISTED_NODE == ACTIVE_NODE_FULL（见下文 L2802 同一检查）。
+# 任一失败返回非零并设置 HISTORICAL_VERIFY_FAIL_REASON，调用方在任何启停之前 fail-closed。
+verify_historical_fixed_active_node() {
+  local origin_prefix origin_sha rpc_node bound_dir
+  HISTORICAL_VERIFY_FAIL_REASON=""
+  HISTORICAL_VERIFY_ORIGIN_SHA=""
+  if [ "$OFFLINE_UPGRADE" -ne 1 ]; then
+    HISTORICAL_VERIFY_FAIL_REASON="offline_required"; return 1
+  fi
+  if [[ ! "$ACTIVE_NODE_FULL" =~ ^prod_[0-9a-f]{9}@127\.0\.0\.1$ ]]; then
+    HISTORICAL_VERIFY_FAIL_REASON="active_node_shape_invalid"; return 1
+  fi
+  if [ "${#ACTIVE_NODE_SHORT}" -ne "${#NODE_NAME}" ]; then
+    HISTORICAL_VERIFY_FAIL_REASON="node_name_length_mismatch"; return 1
+  fi
+  if [ "$NODE_NAME" = "$ACTIVE_NODE_SHORT" ]; then
+    HISTORICAL_VERIFY_FAIL_REASON="candidate_node_name_unchanged"; return 1
+  fi
+  if ! git -C "$LOCAL_SRC_DIR" cat-file -e "$ACTIVE_SOURCE_HEAD^{commit}" 2>/dev/null; then
+    HISTORICAL_VERIFY_FAIL_REASON="active_source_commit_missing"; return 1
+  fi
+  origin_prefix=${ACTIVE_NODE_SHORT#prod_}
+  origin_sha="$(git -C "$LOCAL_SRC_DIR" rev-parse --verify --quiet "$origin_prefix^{commit}" 2>/dev/null || true)"
+  if [[ ! "$origin_sha" =~ ^[0-9a-f]{40}$ ]] || [ "${origin_sha:0:9}" != "$origin_prefix" ]; then
+    HISTORICAL_VERIFY_FAIL_REASON="node_prefix_not_commit"; return 1
+  fi
+  if ! git -C "$LOCAL_SRC_DIR" merge-base --is-ancestor "$origin_sha" "$ACTIVE_SOURCE_HEAD" 2>/dev/null; then
+    HISTORICAL_VERIFY_FAIL_REASON="node_origin_not_ancestor_of_active_source"; return 1
+  fi
+  if ! git -C "$LOCAL_SRC_DIR" merge-base --is-ancestor "$ACTIVE_SOURCE_HEAD" "$SOURCE_HEAD" 2>/dev/null; then
+    HISTORICAL_VERIFY_FAIL_REASON="active_source_not_ancestor_of_candidate"; return 1
+  fi
+  bound_dir="$(find_running_release_for_port "$OLD_PORT" 2>/dev/null || true)"
+  if [ -z "$bound_dir" ] || [ "$bound_dir" != "$ACTIVE_DIR" ]; then
+    HISTORICAL_VERIFY_FAIL_REASON="port_release_binding_mismatch"; return 1
+  fi
+  rpc_node="$(ssh_capture "
+    : imboy-active-rpc-node
+    '$ACTIVE_DIR/bin/imboy' eval 'node().' 2>/dev/null
+  " 2>/dev/null || true)"
+  rpc_node="${rpc_node//\'/}"
+  rpc_node="${rpc_node//[[:space:]]/}"
+  if [ "$rpc_node" != "$ACTIVE_NODE_FULL" ]; then
+    HISTORICAL_VERIFY_FAIL_REASON="rpc_node_name_mismatch"; return 1
+  fi
+  if ! ssh_exec "curl -fsS --max-time 4 'http://127.0.0.1:$OLD_PORT/healthz' 2>/dev/null | grep -q '\"status\":\"ok\"'"; then
+    HISTORICAL_VERIFY_FAIL_REASON="active_healthz_not_ok"; return 1
+  fi
+  if [ -z "$JOURNAL_MEMBER_NODE_EXPECTED" ] || [ "$JOURNAL_MEMBER_NODE_EXPECTED" != "$ACTIVE_NODE_FULL" ]; then
+    HISTORICAL_VERIFY_FAIL_REASON="journal_member_not_active_node"; return 1
+  fi
+  HISTORICAL_VERIFY_ORIGIN_SHA="$origin_sha"
+  return 0
 }
 
 pin_release_for_port() {
@@ -2265,19 +2334,26 @@ if [ "$CURRENT_COLOR" != none ]; then
   ACTIVE_EXPECTED_NODE="prod_${ACTIVE_SOURCE_HEAD:0:9}@127.0.0.1"
   if [ "$ACTIVE_NODE_FULL" != "$ACTIVE_EXPECTED_NODE" ]; then
     ACTIVE_NODE_SHORT=${ACTIVE_NODE_FULL%@*}
-    if [[ "$ACTIVE_NODE_SHORT" =~ ^prod_[0-9a-f]{9}$ ]] || [ "$LEGACY_NAME_MIGRATION" -ne 1 ] \
-      || [ "$OFFLINE_UPGRADE" -ne 1 ] || [ "${#ACTIVE_NODE_SHORT}" -ne "${#NODE_NAME}" ]; then
-      # prod_<sha> 外形本身不是可信来源；旧固定名升级只能作为待核事实，
-      # 不能从目录后缀、提交祖先或相同 VSN 猜测旧包的实际部署身份。
-      ACTIVE_IDENTITY_DIAGNOSTIC="legacy_name_requirements_not_met"
-      ACTIVE_IDENTITY_HINT=""
-      if [[ "$ACTIVE_NODE_SHORT" =~ ^prod_[0-9a-f]{9}$ ]]; then
+    HISTORICAL_VERIFY_FAIL_REASON=""
+    ACTIVE_IDENTITY_DIAGNOSTIC=""
+    ACTIVE_IDENTITY_HINT=""
+    if [[ "$ACTIVE_NODE_SHORT" =~ ^prod_[0-9a-f]{9}$ ]]; then
+      # prod_<9hex> 外形本身不是可信来源，但满足全部自动核验证据时可证明它是旧固定名规则
+      # 沿用的真实 Journal 落盘节点；核验不过仍在停旧前拒绝，绝不改写线上信息凑相等。
+      if ! verify_historical_fixed_active_node; then
         ACTIVE_IDENTITY_DIAGNOSTIC="historical_fixed_name_unverified"
         ACTIVE_IDENTITY_HINT="
 当前不能自动接管历史固定节点：需要独立核验旧原生发布制品、运行安装绑定，以及可恢复备份和回退证据。
 请先在隔离副本核对；--offline 不会放行此身份冲突，请勿改写运行中 release 的信息、节点配置或槽位标记。"
+      else
+        log "历史固定名旧节点自动核验通过（${ACTIVE_NODE_FULL}）：目录/端口/RPC node()/healthz 与 Journal 落盘成员一致，前缀提交 ${HISTORICAL_VERIFY_ORIGIN_SHA:0:9} 为源码 ${ACTIVE_SOURCE_HEAD:0:9} 的祖先；进入离线重签接管"
       fi
-      fail "活动 release 节点名与其完整提交不相符，且不满足显式等长历史迁移；拒绝启停（identity_diagnostic=$ACTIVE_IDENTITY_DIAGNOSTIC active_source_head=$ACTIVE_SOURCE_HEAD active_node_observed=$ACTIVE_NODE_FULL active_node_expected=$ACTIVE_EXPECTED_NODE candidate_node=${NODE_NAME}@${NODE_HOST}）$ACTIVE_IDENTITY_HINT"
+    elif [ "$LEGACY_NAME_MIGRATION" -ne 1 ] || [ "$OFFLINE_UPGRADE" -ne 1 ] \
+      || [ "${#ACTIVE_NODE_SHORT}" -ne "${#NODE_NAME}" ]; then
+      ACTIVE_IDENTITY_DIAGNOSTIC="legacy_name_requirements_not_met"
+    fi
+    if [ -n "$ACTIVE_IDENTITY_DIAGNOSTIC" ]; then
+      fail "活动 release 节点名与其完整提交不相符，且不满足显式等长历史迁移；拒绝启停（identity_diagnostic=$ACTIVE_IDENTITY_DIAGNOSTIC active_source_head=$ACTIVE_SOURCE_HEAD active_node_observed=$ACTIVE_NODE_FULL active_node_expected=$ACTIVE_EXPECTED_NODE candidate_node=${NODE_NAME}@${NODE_HOST}${HISTORICAL_VERIFY_FAIL_REASON:+ verify_reason=$HISTORICAL_VERIFY_FAIL_REASON}）$ACTIVE_IDENTITY_HINT"
     fi
   fi
   if [ "$ACTIVE_NODE_FULL" = "${NODE_NAME}@${NODE_HOST}" ] && [ "$ACTIVE_SOURCE_HEAD" != "$SOURCE_HEAD" ]; then

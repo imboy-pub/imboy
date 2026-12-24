@@ -118,6 +118,12 @@ DB_PORT=5182                   # 宿主机映射端口
 - 首次接管同主机、等字节长的非标准历史 Journal 节点，须使用显式 `api --offline`
   （也可用 `all --offline -l`）并通过归属验证。长度不同则在停旧前拒绝，不能靠给
   `DEPLOY_NODE_NAME` 填旧值绕过，详见下文「Journal 数据目录与节点名」。
+- 旧固定名规则下形如 `prod_<9位hex>` 但与本包 `etc/source-head` 不同的活动节点，由脚本
+  在离线模式下自动核验（`all` 探测到落盘成员与候选异名时会自动转离线），无需人工填写节点名：
+  节点前缀可解析为真实提交且为该活动 `source-head` 的祖先（且 `source-head` 是候选提交的祖先）、
+  活动端口/RPC pid/目录归属一致且 RPC `node()` 等于 `vm.args`、活动 `/healthz` 正常、
+  预检落盘成员等于该节点名且等长。全部闭合才在停旧前放行进入原地重签；任一不符仍在启停前
+  拒绝（`identity_diagnostic=historical_fixed_name_unverified verify_reason=...`）。
 
 The production Backend node is `prod_<first 9 hex characters of the full release commit>@127.0.0.1`.
 Deploy a clean committed checkout; the optional node setting only asserts the derived name. A
