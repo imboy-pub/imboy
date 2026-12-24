@@ -48,7 +48,8 @@ setup() ->
     {ok, _} = application:ensure_all_started(lager),
     State = inttest_marker_db:provision(#{
         env_prefix => <<"C2C_ACTION_ACK">>,
-        connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]}
+        connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]},
+        candidate_template => true
     }),
     application:set_env(pooler, pools, []),
     {ok, _} = application:ensure_all_started(pooler),

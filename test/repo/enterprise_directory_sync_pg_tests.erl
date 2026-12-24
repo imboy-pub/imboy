@@ -45,7 +45,8 @@ run() ->
     elib_tsid:init(#{dc_id => 1, node_id => 1, dc_bits => 3}),
     State = inttest_marker_db:provision(#{
         env_prefix => <<"DIRECTORY_SYNC_INTTEST">>,
-        connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]}
+        connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]},
+        candidate_template => true
     }),
     %% Provisioning loads application env; install the peer-owned AEAD key after it.
     application:set_env(imboy, postgre_aes_key, crypto:strong_rand_bytes(32)),

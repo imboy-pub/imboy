@@ -10,7 +10,8 @@ lease_pg_facts_gate_test_() ->
         State = inttest_marker_db:provision(
             #{
                 env_prefix => <<"IMBOY_INTTEST">>,
-                connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]}
+                connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]},
+                candidate_template => true
             }
         ),
         %% msg_journal_lease_repo reads through the pooler "pgsql" pool:

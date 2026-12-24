@@ -78,7 +78,8 @@ setup_conn() ->
     {ok, _} = application:ensure_all_started(throttle),
     State = inttest_marker_db:provision(#{
         env_prefix => <<"EPGZ03_INTTEST">>,
-        connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]}
+        connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]},
+        candidate_template => true
     }),
     C = maps:get(conn, State),
     %% 基线夹具整体一次提交（业务用例 BEGIN/ROLLBACK 只读它）。

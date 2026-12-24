@@ -62,7 +62,8 @@ setup_conn() ->
         try
             inttest_marker_db:provision(#{
                 env_prefix => <<"EPGZ02_INTTEST">>,
-                connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]}
+                connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]},
+                candidate_template => true
             })
         catch
             Class:Reason:Stack ->

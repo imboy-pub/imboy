@@ -24,7 +24,8 @@ target_scope_pg_test_() ->
 setup() ->
     State = inttest_marker_db:provision(#{
         env_prefix => <<"T08_INTTEST">>,
-        connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]}
+        connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]},
+        candidate_template => true
     }),
     Conn = maps:get(conn, State),
     try

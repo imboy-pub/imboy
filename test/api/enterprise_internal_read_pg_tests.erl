@@ -84,7 +84,8 @@ setup_conn() ->
         inttest_marker_db:provision(
             #{
                 env_prefix => <<"EOV21A2_INTTEST">>,
-                connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]}
+                connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]},
+                candidate_template => true
             }
         ),
     C = maps:get(conn, State),

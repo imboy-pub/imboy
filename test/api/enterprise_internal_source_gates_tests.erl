@@ -228,7 +228,8 @@ setup_conn() ->
     State = inttest_marker_db:provision(
         #{
             env_prefix => <<"BE12_INTTEST">>,
-            connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]}
+            connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]},
+            candidate_template => true
         }
     ),
     State.

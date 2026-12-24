@@ -105,7 +105,8 @@ setup_conn_with_keys() ->
     ok = application:set_env(imboy, ?CURSOR_KEY_CFG, ?CURSOR_SECRET),
     State = inttest_marker_db:provision(#{
         env_prefix => <<"FULL03_INTTEST">>,
-        connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]}
+        connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]},
+        candidate_template => true
     }),
     ok = application:set_env(imboy, postgre_aes_key, <<"eunit-webhook-encryption-fixture-only">>),
     C = maps:get(conn, State),

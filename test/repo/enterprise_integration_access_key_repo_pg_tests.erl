@@ -54,7 +54,8 @@ setup_conn() ->
     State = inttest_marker_db:provision(
         #{
             env_prefix => <<"BE01_INTTEST">>,
-            connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]}
+            connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]},
+            candidate_template => true
         }
     ),
     %% AEAD master key：镜像 foundation 套件惯例（随机 key 只活本套件生命周期）

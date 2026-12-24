@@ -65,7 +65,8 @@ setup_conn() ->
     end,
     State = inttest_marker_db:provision(#{
         env_prefix => <<"FULL08B_INTTEST">>,
-        connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]}
+        connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]},
+        candidate_template => true
     }),
     C = maps:get(conn, State),
     _ = code:add_patha("deps/erlang_migrate/ebin"),

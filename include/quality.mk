@@ -47,8 +47,8 @@ eunit-local:
 	  python3 test/common/pg_relay_supervisor.py "$$alias_root/relay.fifo" $(EUNIT_RELAY_PORT) $(EUNIT_RELAY_TARGET) 3>&- & \
 	  relay_pid=$$!; \
 	  sleep 1 3>&-; \
-	  IMBOYENV=local $(MAKE) eunit $(if $(t),t=$(t)) ERL="$(EUNIT_ERL)" \
-	    EUNIT_ERL_OPTS="-config $(EUNIT_RELAY_CONF) -pa $$alias_root/imboy/ebin -pa ebin -pa test" 3>&-; \
+	  IMBOY_TEST_CONFIG="$(abspath $(EUNIT_RELAY_CONF)).config" IMBOYENV=local $(MAKE) eunit $(if $(t),t=$(t)) ERL="$(EUNIT_ERL)" \
+	    EUNIT_ERL_OPTS="-config $(abspath $(EUNIT_RELAY_CONF)) -pa $$alias_root/imboy/ebin -pa ebin -pa test" 3>&-; \
 	  rc=$$?; \
 	  exit $$rc; \
 	else \
@@ -57,8 +57,8 @@ eunit-local:
 	      "$(EUNIT_CONFIG).config" \
 	    > $(EUNIT_RELAY_CONF).config || exit 1; \
 	  echo "== EUNIT PG DIRECT: $(EUNIT_RELAY_TARGET) (http $(EUNIT_HTTP_PORT)/adm $(EUNIT_HTTP_ADM_PORT), EUNIT_USE_RELAY=0) =="; \
-	  IMBOYENV=local $(MAKE) eunit $(if $(t),t=$(t)) ERL="$(EUNIT_ERL)" \
-	    EUNIT_ERL_OPTS="-config $(EUNIT_RELAY_CONF) -pa $$alias_root/imboy/ebin -pa ebin -pa test"; \
+	  IMBOY_TEST_CONFIG="$(abspath $(EUNIT_RELAY_CONF)).config" IMBOYENV=local $(MAKE) eunit $(if $(t),t=$(t)) ERL="$(EUNIT_ERL)" \
+	    EUNIT_ERL_OPTS="-config $(abspath $(EUNIT_RELAY_CONF)) -pa $$alias_root/imboy/ebin -pa ebin -pa test"; \
 	  rc=$$?; \
 	  exit $$rc; \
 	fi

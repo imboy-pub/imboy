@@ -52,7 +52,8 @@ setup_conn() ->
     %% 只做裸 SQL 断言的既有套件（如其他纯 SQL 测试）不传也能过，故此处必须显式传。
     inttest_marker_db:provision(#{
         env_prefix => <<"MOYA_ITID">>,
-        connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]}
+        connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]},
+        candidate_template => true
     }).
 
 close_conn(State) ->

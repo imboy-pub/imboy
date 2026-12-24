@@ -37,7 +37,8 @@ setup() ->
     ok = elib_tsid:init(#{dc_id => 1, node_id => 31}),
     State = inttest_marker_db:provision(#{
         env_prefix => ?PREFIX,
-        connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]}
+        connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]},
+        candidate_template => true
     }),
     try
         ok = start_entry_pool(State),

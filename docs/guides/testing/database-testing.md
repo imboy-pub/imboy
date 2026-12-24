@@ -71,6 +71,7 @@ scripts/ci/eunit_owned_pg.sh down               # 按本项目标签拆除并删
 - 每一轮都必须是新 root：`up` 不接受 `--root`。镜像只从本机取，脚本从不 pull。
 - `run` 导出 `PGHOST/PGPORT/...`、`EUNIT_CONFIG`、`EUNIT_USE_RELAY=0` 与 Hird/目录同步/TextGuard 的 PG 前缀，并把 `IMBOY_EUNIT_AUDIO_WINDOW` 缺省设为 `short`（Client Audio 夹具走 20s 有界会话，不再自然等待 3600s）；调用方显式设置 `short`/`original` 则保留，其他取值在起跑前拒绝。应用启动时 `imboy_env:override_from_env/0` 会让 `IMBOY_PG_*` 盖过配置文件，所以 `run` 把它们（以及 `IMBOY_GARAGE_PUBLIC_ENDPOINT`）一律钉到本栈，并清除继承来的 `IMBOY_ATTACHMENT_REGISTRY` 与 `IMBOY_ALLOW_SHARED_PG`——外层 shell 残留这些变量不会把被测应用导向别的数据面。
 - 该栈只解除 PG/Garage 前置；附件 manifest（W403）、V5 槽位、TextGuard 服务二进制、`TALK_OWNED_*` 合同等独占前置仍由各自入口供给，不因此入口而满足。
+- 缺省全量 `run`（不带 CMD）会先在本栈构建或复用候选模板库（`imboy_quality_resources:ensure_candidate_template/3`），导出 `IMBOY_EUNIT_MARKER_TEMPLATE=<system_identifier>:<digest12>`；显式 opt-in `candidate_template => true` 的 marker 套件因此直接以 `CREATE DATABASE ... TEMPLATE` 克隆模板，不再逐库重跑扩展与迁移。调用方已给出该变量则沿用；模板前置或构建失败只在 `template.log` 记录并回退 fresh 供给，不改变套件结果口径。
 - 口令与 Garage 密钥只落运行根（0700）内的四个 0600 文件：`secret.env`、`compose.json`、`sys.config`、`garage/garage.toml`（后三个是 docker compose / Garage 读取所必需；Garage 自身另在 `garage/lib` 下写节点私钥与密钥表）；不进命令行、日志或 `identity.json`。`down` 在容器与卷确已清空后把这些文件连同 `garage/lib` 一并删除（`cleanup.json` 的 `secret_files_removed`）；`up` 中途失败或被中断时会自动拆掉半成品栈并删除这些文件，docker 不可达时打印确切的 `down` 命令。
 
 #### 在自有栈上采集逐根耗时 / Per-root timing on the owned stack
