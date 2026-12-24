@@ -260,6 +260,7 @@ render_backend_config() (
         printf 'IMBOY_GARAGE_BUCKET=%s\nIMBOY_GARAGE_PUBLIC_BUCKET=%s\n' "$private_bucket" "$public_bucket"
         printf 'IMBOY_GARAGE_ACCESS_KEY=%s\nIMBOY_GARAGE_SECRET_KEY=%s\n' "$GARAGE_ACCESS_KEY" "$GARAGE_SECRET_KEY"
         printf '%s\n' 'IMBOY_ATTACHMENT_REGISTRY_FROM_GARAGE=true'
+        printf '%s\n' 'IMBOY_TALK_RECORD_JOB_WORKER_ENABLED=true'
         printf '%s\n' 'IMBOY_TRUSTED_PROXY_IPS=127.0.0.1,::1'
         printf '%s\n' 'IMBOY_FEATURE_E2EE=false' 'IMBOY_E2EE_MODE=disabled'
         printf '%s\n' 'IMBOY_FEATURE_CHANNEL=true' 'IMBOY_FEATURE_CHANNEL_ORDER=false'

@@ -123,6 +123,7 @@ V10 has five runtime overrides and no persistent cursor/fence directory. Unique 
 | `IMBOY_GARAGE_PUBLIC_BUCKET` | `imboy-public` | 公开读桶（scope=public 资源：头像/表情/频道公开图）；未设置时 public 上传会被拒 |
 | `IMBOY_ATTACHMENT_REGISTRY` | 未设置（注释模板） | 显式附件存储 registry（单行 JSON，优先级最高；生产推荐，发版替换 release 不会丢失） |
 | `IMBOY_ATTACHMENT_REGISTRY_FROM_GARAGE` | `true` | registry 无根时由 Garage 四键派生；更换 Garage 地址/桶必须改显式 registry |
+| `IMBOY_TALK_RECORD_JOB_WORKER_ENABLED` | `true`（compose 生产档 / helm / native-shell 模板） | 面聊记录后台作业 worker：装配 / AI / 清理重试作业的消费；关闭时录完的记录停在 `assembling`、删除后的存储清理不推进。代码缺省 false（未设置即关闭，启动日志有 WARN）；dev/test compose 档缺省关闭（test 用例直驱 worker） |
 | `IMBOY_DIRECT_CLEANUP_PG_USER` / `IMBOY_DIRECT_CLEANUP_PG_PASSWORD` | 空 | direct-v1 清理任务专用 PG 账号（仅属 v5_worker，单独开通） |
 | `IMBOY_EB_DIRECT_ENABLED` 与 `EB_PROOF_*`（12 项） | `false` / 模板值 | 企业 direct 独立 proof 身份与探针（启用需 `COMPOSE_PROFILES=enterprise-direct`） |
 | `IMBOY_JVERIFICATION_RSA_PRIV_KEY_FILE` | 复用登录 RSA 私钥 | 极光认证私钥 |

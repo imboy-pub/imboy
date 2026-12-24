@@ -45,6 +45,9 @@
 %   IMBOY_ATTACHMENT_REGISTRY_FROM_GARAGE -> {imboy, attachment_storage_registry}
 %                              (true 且 registry 无根时，按覆盖后的 garage 配置登记
 %                               garage-primary-private / garage-primary-public 两个根)
+%   IMBOY_TALK_RECORD_JOB_WORKER_ENABLED -> {imboy, talk_record_job_worker_enabled}
+%                              (true | false；面聊记录装配 / AI / 清理重试作业的消费开关，
+%                               未配置即关闭——录完的记录停在 assembling)
 %   IMBOY_WECHAT_MCH_ID / IMBOY_WECHAT_APP_ID / IMBOY_WECHAT_API_V3_KEY
 %   IMBOY_WECHAT_CERT_SERIAL / IMBOY_WECHAT_PRIVATE_KEY / IMBOY_WECHAT_PLATFORM_PUBLIC_KEY
 %   IMBOY_ALIPAY_APP_ID / IMBOY_ALIPAY_PRIVATE_KEY / IMBOY_ALIPAY_PUBLIC_KEY
@@ -75,6 +78,8 @@
 -export([override_from_env/0]).
 %% 单独导出便于 EUnit 在不触发整套 override 的前提下驱动注册表派生。
 -export([override_attachment_storage_registry/0]).
+%% 单独导出便于 EUnit 直测面聊记录作业 worker 开关的 env 覆盖。
+-export([override_talk_record_job_worker/0]).
 %% 单独导出便于 EUnit 直测 env registry 的 JSON 解析/结构校验。
 -export([parse_attachment_registry_json/1]).
 %% 单独导出便于 EUnit 直测整数 env 解析（R0 容量参数 IMBOY_MAX_WS_CONNECTIONS）。
@@ -211,6 +216,9 @@ override_from_env() ->
 
     %% 附件存储注册表：容器部署无 sys.config 可写，按已覆盖的 garage 配置显式登记根
     ok = override_attachment_storage_registry(),
+
+    %% 面聊记录后台作业 worker：装配 / AI / 清理重试作业的消费开关（缺省关闭）
+    ok = override_talk_record_job_worker(),
 
     %% LiveKit SFU 凭证与信令地址
     ok = override_livekit(),
@@ -715,6 +723,17 @@ override_attachment_storage_registry() ->
         _ ->
             ok
     end.
+
+%% @doc 面聊记录后台作业 worker 开关（{imboy, talk_record_job_worker_enabled}）。
+%% worker 缺省关闭（dev/test 惯例，测试经 run_once 直驱）：关闭时 talk_record_job
+%% 队列里的装配 / AI / 清理重试作业不会被消费，录完的记录停在 assembling、
+%% 删除后的存储清理不推进。容器部署无 sys.config 可写，经本变量开启；
+%% 缺失保留部署配置，非法值 fail-fast（对齐其余布尔覆盖）。
+-spec override_talk_record_job_worker() -> ok.
+override_talk_record_job_worker() ->
+    override_boolean_key(
+        "IMBOY_TALK_RECORD_JOB_WORKER_ENABLED", talk_record_job_worker_enabled
+    ).
 
 -spec derive_attachment_registry_from_garage() -> ok.
 derive_attachment_registry_from_garage() ->
