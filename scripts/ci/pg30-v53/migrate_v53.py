@@ -74,6 +74,23 @@ def temporary_migration_privilege(sql):
         sql(f"ALTER ROLE {RUNTIME_ROLE} NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS", db="postgres")
 
 
+def bind_runtime_c2g_reader(sql, password):
+    # Reuse the frozen schema's existing runtime ACL; never grant its fence
+    # write/owner or projector authority to the Backend's connection pool.
+    p.require(sql("SELECT NOT (rolcanlogin OR rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls) "
+                  "FROM pg_roles WHERE rolname='v5_app_runtime'") == "t\n",
+              "fixture C2G runtime ACL role is missing or privileged")
+    sql(f"GRANT v5_app_runtime TO {RUNTIME_ROLE}")
+    p.require(sql("""SELECT pg_has_role(current_user,'v5_app_runtime','USAGE')
+      AND NOT pg_has_role(current_user,'v5_fn_owner','MEMBER')
+      AND NOT pg_has_role(current_user,'imboy_journal_role_projector','MEMBER')
+      AND has_table_privilege('public.msg_journal_c2g_cutover','SELECT')
+      AND NOT has_table_privilege('public.msg_journal_c2g_cutover','INSERT,UPDATE,DELETE,TRUNCATE')
+      AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)
+      FROM pg_roles WHERE rolname=current_user;""", RUNTIME_ROLE, password) == "t\n",
+              "fixture C2G runtime ACL is not read-only from the Backend login")
+
+
 def build_live_fixture(args):
     p.native_actions()
     repo = p.git_candidate(args.repo)
@@ -128,6 +145,7 @@ def build_live_fixture(args):
               "working candidate migration head is not clean 397")
     sql(f"GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO {RUNTIME_ROLE}")
     p.require(sql(bind, RUNTIME_ROLE, pw) == expected, "runtime SQL identity query is not admitted")
+    bind_runtime_c2g_reader(sql, pw)
     p.require(sql('SELECT count(*) FROM public."user" WHERE id BETWEEN 900101 AND 900104') == "0\n",
               "fixture already contains the PG30 synthetic accounts")
     # Stock seed can fire protected C2G owner triggers. Bootstrap owns fixture preparation;
@@ -145,6 +163,7 @@ def build_live_fixture(args):
     result = {"stage": "MIGRATED_AND_SEEDED_FIXTURE_ONLY", "backend_head": p.BACKEND,
               "pg_version": receipt["pg_version"], "migration_head": 397, "dirty": False,
               "runtime_role_non_superuser": True, "runtime_sql_matches": True,
+              "runtime_c2g_fence_acl_verified": True,
               "container_id": receipt["container_id"], "system_identifier": receipt["system_identifier"],
               "bridge_id": receipt["bridge_id"],
               "synthetic_users": 4, "synthetic_devices": 5, "synthetic_groups": 1, "extensions": 12,

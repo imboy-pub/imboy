@@ -80,6 +80,7 @@ pg30_classify() {
             fixture_migrations)
                 if match 'native strict migration failed'; then code=fixture_strict_migrator_failed
                 elif match 'clean 397|migration.*differs'; then code=fixture_migration_binding
+                elif match 'fixture C2G runtime ACL'; then code=fixture_c2g_runtime_acl
                 elif match 'owned PG migration prerequisite SQL|ownership|PG target identity'; then code=fixture_migration_sql_admission
                 fi ;;
             backend_host_policy) code=live_host_policy_unavailable ;;

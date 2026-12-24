@@ -170,6 +170,32 @@ class PrepTest(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         self.assertTrue(calls[-1].startswith("ALTER ROLE imboy NOSUPERUSER"))
 
+    def test_pg_c2g_reader_binds_existing_role_and_checks_actual_login(self):
+        from migrate_v53 import bind_runtime_c2g_reader
+        calls = []
+        def sql(query, *login):
+            calls.append((query, login))
+            return "t\n"
+        bind_runtime_c2g_reader(sql, "synthetic")
+        self.assertEqual(len(calls), 3)
+        self.assertIn("rolcanlogin", calls[0][0])
+        self.assertEqual(calls[1], ("GRANT v5_app_runtime TO imboy", ()))
+        self.assertEqual(calls[2][1], ("imboy", "synthetic"))
+        for term in ("SELECT", "INSERT,UPDATE,DELETE,TRUNCATE", "v5_fn_owner", "imboy_journal_role_projector"):
+            self.assertIn(term, calls[2][0])
+
+    def test_pg_c2g_reader_rejects_role_or_acl_mismatch(self):
+        from migrate_v53 import bind_runtime_c2g_reader
+        for before, after, expected_calls in [("f\n", "t\n", 1), ("t\n", "f\n", 3)]:
+            with self.subTest(before=before, after=after):
+                calls = []
+                def sql(query, *login):
+                    calls.append(query)
+                    return before if len(calls) == 1 else after
+                with self.assertRaisesRegex(ValueError, "fixture C2G runtime ACL"):
+                    bind_runtime_c2g_reader(sql, "synthetic")
+                self.assertEqual(len(calls), expected_calls)
+
 
 if __name__ == "__main__":
     unittest.main()

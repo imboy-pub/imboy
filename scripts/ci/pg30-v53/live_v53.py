@@ -494,6 +494,7 @@ def main():
         prep.require(migration_receipt.get("backend_head") == prep.BACKEND and
                      migration_receipt.get("migration_head") == 397 and migration_receipt.get("dirty") is False and
                      migration_receipt.get("runtime_role_non_superuser") is True and
+                     migration_receipt.get("runtime_c2g_fence_acl_verified") is True and
                      migration_receipt.get("system_identifier") == pg["system_identifier"] and
                      migration_receipt.get("container_id") == pg["container_id"] and
                      migration_receipt.get("bridge_id") == pg["bridge_id"],
