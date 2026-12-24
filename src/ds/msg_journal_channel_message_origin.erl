@@ -89,7 +89,7 @@ deliver_body(Channel, Message, User, Generation, Fences, PgAvailable) ->
     Timeout = msg_journal_projector:timeout_ms(),
     case partition(Channel) of
         {ok, Partition} ->
-            case imboy_journal:partition_head(Partition, Timeout) of
+            case msg_journal_route:partition_head(Partition, Timeout) of
                 {ok, {{_, _}, Head}, _} ->
                     Result = current_message(
                         Channel, Message, User, Generation, Head, Timeout, PgAvailable
@@ -203,7 +203,7 @@ confirm_delivery(
             ),
             case
                 {Valid, delivery_fences(Channel, User, Generation),
-                    imboy_journal:partition_head(Partition, Timeout)}
+                    msg_journal_route:partition_head(Partition, Timeout)}
             of
                 {true, {ok, Fences}, {ok, {{_, _}, Head}, _}} ->
                     case msg_journal_channel_cutover:publication_info(Channel) of
@@ -278,7 +278,7 @@ read_event(Channel, Message, Seq, Kind, Timeout) ->
     Deadline = erlang:monotonic_time(millisecond) + Timeout,
     case partition(Channel) of
         {ok, Partition} ->
-            case imboy_journal:read_partition_page(Partition, Seq, 1, Timeout) of
+            case msg_journal_route:read_partition_page(Partition, Seq, 1, Timeout) of
                 {ok, {ok, [#{partition_key := Partition, partition_seq := Seq} = Event]}, _} ->
                     verify_event(Event, Channel, Message, Kind, Deadline);
                 {ok, {error, {sequence_reclaimed, _}}, _} ->
@@ -411,7 +411,7 @@ scan(Partition, Channel, Message, Head, #{position := Position} = Origin, Deadli
             Size = min(
                 Head - Position, application:get_env(imboy_journal, max_read_page_size, 1000)
             ),
-            case imboy_journal:read_partition_page(Partition, Position + 1, Size, Time) of
+            case msg_journal_route:read_partition_page(Partition, Position + 1, Size, Time) of
                 {ok, {ok, [_ | _] = Page}, _} ->
                     case apply_page(Page, Partition, Channel, Message, Origin) of
                         {ok, Next} -> scan(Partition, Channel, Message, Head, Next, Deadline);

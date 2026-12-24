@@ -83,7 +83,7 @@ deadline() ->
 
 check_lease(Auth, Deadline) ->
     {ok, Proof} = msg_journal_ws_session:proof(Auth),
-    imboy_journal:check_session_lease(Proof, remaining(Deadline)).
+    msg_journal_route:check_session_lease(Proof, remaining(Deadline)).
 
 %% Old clients may have persisted the previous terminal action cursor.
 cursor(<<"walact:0:0">>) ->
@@ -140,7 +140,7 @@ scan([{Group, _, First, _} | _], Limit, Budget, _Auth, _Deadline, Rows) when
 scan([{Group, Epoch, First, Last} | Rest], Limit, Budget, Auth, Deadline, Rows) ->
     Count = min(min(Limit, Budget), Last - First + 1),
     Partition = <<"c2g:", (integer_to_binary(Group))/binary>>,
-    {ok, {ok, Events}, _} = imboy_journal:read_partition_page(
+    {ok, {ok, Events}, _} = msg_journal_route:read_partition_page(
         Partition, First, Count, remaining(Deadline)
     ),
     true = length(Events) =:= Count,
@@ -197,7 +197,7 @@ scan_actions([{Group, _, First, _} | _], Limit, Budget, _Auth, _Deadline, Rows) 
 scan_actions([{Group, Epoch, First, Last} | Rest], Limit, Budget, Auth, Deadline, Rows) ->
     Count = min(min(Limit, Budget), Last - First + 1),
     Partition = <<"c2gact:", (integer_to_binary(Group))/binary>>,
-    {ok, {ok, Events}, _} = imboy_journal:read_partition_page(
+    {ok, {ok, Events}, _} = msg_journal_route:read_partition_page(
         Partition, First, Count, remaining(Deadline)
     ),
     true = length(Events) =:= Count,

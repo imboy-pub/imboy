@@ -329,7 +329,7 @@ record_connection(_, _, _, Cursor) ->
 read_page(#{partition := Partition, sequence := Prev} = Cursor, Limit, Timeout) when
     is_integer(Limit), Limit > 0, Limit =< 256, is_integer(Timeout), Timeout > 0
 ->
-    case imboy_journal:read_partition_page(Partition, Prev + 1, Limit, Timeout) of
+    case msg_journal_route:read_partition_page(Partition, Prev + 1, Limit, Timeout) of
         {ok, {ok, Events}, _} when is_list(Events), length(Events) =< Limit ->
             case replay(Cursor, Events) of
                 {ok, Next} -> {ok, Next, length(Events)};

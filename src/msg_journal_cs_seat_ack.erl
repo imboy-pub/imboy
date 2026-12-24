@@ -78,7 +78,7 @@ submit_retained_target(
     Partition = imboy_journal:fenced_event_partition(Tenant, Scope),
     case Deadline - erlang:monotonic_time(millisecond) of
         Time when Time > 0 ->
-            case imboy_journal:read_partition_page(Partition, Seq, 1, Time) of
+            case msg_journal_route:read_partition_page(Partition, Seq, 1, Time) of
                 {ok,
                     {ok, [
                         #{event_id := Id, partition_key := Partition, partition_seq := Seq} = Source

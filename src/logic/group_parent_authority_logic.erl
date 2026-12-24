@@ -93,7 +93,7 @@ initialize_parent_hold(Group, Epoch, Tenant, HighWater, Members, Token, Timeout,
 
 finish_initial_parent(Group, Epoch, Tenant, HighWater, Token, Status, Timeout) ->
     Partition = <<"c2g:", (integer_to_binary(Group))/binary>>,
-    case imboy_journal:partition_cutover(Partition, Timeout) of
+    case msg_journal_route:partition_cutover(Partition, Timeout) of
         {ok,
             {ok,
                 #{tenant := Tenant, cutover_epoch := Epoch, legacy_high_water_seq := HighWater} =

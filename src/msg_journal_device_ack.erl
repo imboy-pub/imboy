@@ -401,12 +401,12 @@ committed_for_partition(PartitionKey, AppliedSeq, Timeout) ->
     end.
 
 journal_committed(PartitionKey, Timeout) ->
-    case journal_query(imboy_journal:list_partitions()) of
+    case journal_query(msg_journal_route:list_partitions()) of
         {ok, Partitions} when is_list(Partitions) ->
             HighSeq = high_water(Partitions, PartitionKey),
             %% wal_owner_command shape (same unwrap as msg_c2c_logic:journal_cutover_route/2):
             %% {ok, MachineResult, Leader}.
-            case imboy_journal:partition_cutover(PartitionKey, Timeout) of
+            case msg_journal_route:partition_cutover(PartitionKey, Timeout) of
                 {ok, {ok, #{journal_start_seq := JStart, conv_start_seq := CStart}}, _Leader} when
                     is_integer(JStart), JStart > 0, is_integer(CStart), CStart > 0
                 ->

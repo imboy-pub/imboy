@@ -72,7 +72,7 @@ rotate_block_pair(Actor, Peer, Timeout) ->
     end.
 
 advance_fence(Audience, Identity, VersionName, Key, Context) ->
-    case imboy_journal:ensure_lease_versions(Audience, Identity, remaining(Context)) of
+    case msg_journal_route:ensure_lease_versions(Audience, Identity, remaining(Context)) of
         {ok, {ok, #{VersionName := Version}}, _} when
             is_integer(Version), Version > 0, Version < ?MAX_INT
         ->
@@ -195,7 +195,7 @@ issue_locked(Conn, Token, Actor, #{subject := Peer} = Context) ->
     case grant(Context, Record) of
         State when State =:= missing; State =:= stale ->
             Identity = scope(Context, Actor),
-            case imboy_journal:ensure_lease_versions(c2c_send, Identity, remaining(Context)) of
+            case msg_journal_route:ensure_lease_versions(c2c_send, Identity, remaining(Context)) of
                 {ok, {ok, Versions}, _} ->
                     case bot_repo:authorize_direct_tx(Conn, Token, Peer) of
                         {ok, Actor} -> publish(Context, Record, Identity, Versions);
@@ -281,7 +281,7 @@ mac(Secret, Data) -> crypto:mac(hmac, sha256, Secret, Data).
 
 check(Context, #{actor := Actor, expires_at_ms := End} = Grant, Now) when Now < End ->
     Proof = msg_journal_auth_lease:ra_proof(Grant, Now),
-    case imboy_journal:check_c2c_lease(Proof, remaining(Context)) of
+    case msg_journal_route:check_c2c_lease(Proof, remaining(Context)) of
         {ok, ok, _} -> {ok, Actor, Proof};
         {ok, {error, lease_fence_mismatch}, _} -> stale;
         {ok, {error, _}, _} -> {error, denied};

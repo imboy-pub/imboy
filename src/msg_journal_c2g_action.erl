@@ -185,7 +185,7 @@ accept(Kind, MsgId, Uid, Auth, Group, TargetMsgId, Content) ->
 
 group_epoch(Group, Timeout) ->
     Partition = <<"c2g:", (integer_to_binary(Group))/binary>>,
-    case imboy_journal:partition_cutover(Partition, Timeout) of
+    case msg_journal_route:partition_cutover(Partition, Timeout) of
         {ok, {ok, #{cutover_epoch := Epoch}}, _} when is_integer(Epoch), Epoch > 0 ->
             {ok, Epoch};
         _ ->
@@ -301,7 +301,7 @@ notify(Proof, Group, Epoch, EventId, Timeout) ->
     ok.
 
 notify_members(Proof, Group, Epoch, EventId, Timeout) ->
-    case imboy_journal:get_event(EventId, Timeout) of
+    case msg_journal_route:get_event(EventId, Timeout) of
         {ok, {ok, #{schema_version := 2, partition_seq := Seq} = Event}, _} ->
             notify_user(maps:get(actor, Proof), {journal_c2g_action, Group, Epoch, Seq, Event});
         {ok, {ok, #{partition_seq := Seq} = Event}, _} ->

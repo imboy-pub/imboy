@@ -312,7 +312,7 @@ journal_partition_head(Partition) ->
     %% LIVE WIRE SHAPE (live-node verified 2026-12-08): the raw ra return is a
     %% 3-tuple {ok, {ClusterMeta, [{Partition, HighSeq}]}, Leader}; tolerate
     %% every wrapper arity so the verdict never degrades on shape alone.
-    try imboy_journal:list_partitions() of
+    try msg_journal_route:list_partitions() of
         {ok, {_Meta, Partitions}, _Leader} when is_list(Partitions) ->
             journal_head_from(Partitions, Partition);
         {ok, {_, Partitions}} when is_list(Partitions) ->

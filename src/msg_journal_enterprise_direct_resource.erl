@@ -218,7 +218,7 @@ provision_group_route(_, _) ->
 
 provision_owned_group(Resource, Tenant, Sender, Group, Expiry, Deadline) ->
     Partition = <<"c2g:", (integer_to_binary(Group))/binary>>,
-    case imboy_journal:partition_cutover(Partition, time_left(Deadline)) of
+    case msg_journal_route:partition_cutover(Partition, time_left(Deadline)) of
         {ok, {ok, #{tenant := Tenant, cutover_epoch := Epoch}}, _} ->
             Identity = lease_identity(Resource, Tenant, Sender),
             case issue_lease(Resource, session, Identity, Epoch, Expiry, Deadline) of
@@ -264,7 +264,7 @@ issue_lease(Resource, Audience, Identity, Epoch, Expiry, Deadline) ->
     case application:get_env(imboy, journal_lease_ttl_seconds, 2040) of
         Ttl when is_integer(Ttl), Ttl > 0, Ttl * 1000 =< ?MAX_LEASE_MS, Expiry > Now ->
             EffectiveExpiry = min(Expiry, Now + Ttl * 1000),
-            case imboy_journal:ensure_lease_versions(Audience, Identity, time_left(Deadline)) of
+            case msg_journal_route:ensure_lease_versions(Audience, Identity, time_left(Deadline)) of
                 {ok, {ok, Versions}, _} ->
                     Lease = Identity#{
                         aud => Audience,

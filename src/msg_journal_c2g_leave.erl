@@ -34,7 +34,7 @@ peer_status(
         ),
         {ok, Fresh} = msg_journal_ws_session:proof(Auth),
         true = msg_journal_ws_session:same_authority(Proof, Fresh),
-        {ok, ok, _} = imboy_journal:check_session_lease(Fresh, Timeout),
+        {ok, ok, _} = msg_journal_route:check_session_lease(Fresh, Timeout),
         {ok, Current} = msg_journal_ws_session:proof(Auth),
         true = msg_journal_ws_session:same_authority(Fresh, Current),
         peer_result(Result)
@@ -86,7 +86,7 @@ route(_, _, _, _) ->
 leave_owned(Group, Actor, Tenant, Proof) ->
     Timeout = msg_journal_projector:timeout_ms(),
     Key = msg_archive_repo:conv_key(<<"c2g">>, Actor, Group),
-    case imboy_journal:partition_cutover(Key, Timeout) of
+    case msg_journal_route:partition_cutover(Key, Timeout) of
         {ok, {ok, #{tenant := Tenant, cutover_epoch := Epoch}}, _} ->
             case imboy_journal:personal_group_scope_ready(Tenant, Group, Epoch, Timeout) of
                 {ok, {ok, true}, _} -> leave(Group, Epoch, Proof, Timeout);

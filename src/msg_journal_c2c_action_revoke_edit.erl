@@ -541,7 +541,7 @@ min_birth_ms(Min, _) ->
     Min.
 
 read_birth_page(Partition, FromSeq, Limit) ->
-    try imboy_journal:read_partition_page(Partition, FromSeq, Limit, journal_timeout()) of
+    try msg_journal_route:read_partition_page(Partition, FromSeq, Limit, journal_timeout()) of
         {ok, {ok, Events}, _Leader} when is_list(Events) -> {ok, Events};
         {ok, Events, _Leader} when is_list(Events) -> {ok, Events};
         _ -> error
@@ -553,7 +553,7 @@ journal_partition_head(Partition) ->
     %% LIVE WIRE SHAPE (live-node verified 2026-12-08): the raw ra return is a
     %% 3-tuple {ok, {ClusterMeta, [{Partition, HighSeq}]}, Leader}; tolerate
     %% every wrapper arity so the scan never degrades on shape alone.
-    try imboy_journal:list_partitions() of
+    try msg_journal_route:list_partitions() of
         {ok, {_Meta, Partitions}, _Leader} when is_list(Partitions) ->
             head_from_listing(Partitions, Partition);
         {ok, {_, Partitions}} when is_list(Partitions) ->

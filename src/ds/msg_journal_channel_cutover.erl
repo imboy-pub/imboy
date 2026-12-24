@@ -332,10 +332,12 @@ audience_command(Tenant, Operation, Timeout) ->
     end.
 
 recover_audience(Channel, Partition, Deadline) ->
-    case imboy_journal:partition_head(Partition, audience_time_left(Deadline)) of
+    case msg_journal_route:partition_head(Partition, audience_time_left(Deadline)) of
         {ok, {{_, _}, Head}, _} when is_integer(Head), Head > 0 ->
             case
-                imboy_journal:read_partition_page(Partition, Head, 1, audience_time_left(Deadline))
+                msg_journal_route:read_partition_page(
+                    Partition, Head, 1, audience_time_left(Deadline)
+                )
             of
                 {ok, {ok, [#{partition_key := Partition, partition_seq := Head} = Event]}, _} ->
                     verify_audience_event(Channel, Event, Deadline);

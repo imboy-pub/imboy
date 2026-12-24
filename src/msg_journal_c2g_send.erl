@@ -12,7 +12,7 @@
 route(Id, Uid, To, Group, Data) ->
     Timeout = application:get_env(imboy_journal, default_timeout, 5000),
     Partition = msg_archive_repo:conv_key(<<"c2g">>, Uid, Group),
-    case imboy_journal:partition_cutover(Partition, Timeout) of
+    case msg_journal_route:partition_cutover(Partition, Timeout) of
         {ok, {ok, #{cutover_epoch := Epoch} = Mapping}, _} ->
             append(Id, Uid, To, Group, Data, Mapping, Epoch, Timeout);
         _ ->
@@ -225,7 +225,7 @@ notify(new, Group, Epoch, EventId, Timeout) ->
     ok.
 
 notify_group(Group, Epoch, EventId, Timeout) ->
-    case imboy_journal:get_event(EventId, Timeout) of
+    case msg_journal_route:get_event(EventId, Timeout) of
         {ok, {ok, #{recipient_uids := Recipients} = Event}, _} ->
             push_group_new(Group, Event, Recipients),
             lists:foreach(
