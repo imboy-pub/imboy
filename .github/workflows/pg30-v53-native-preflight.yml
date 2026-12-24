@@ -1,0 +1,118 @@
+name: PG30 V5.3 native candidate preflight
+
+# This temporary test lane is never a deployment or an outage.
+on:
+  push:
+    branches: [ci/pg30-v53-x64-20261224]
+    paths: ['.github/workflows/pg30-v53-native-preflight.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pg30-v53-native-preflight
+  cancel-in-progress: false
+
+jobs:
+  native-candidate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 270
+    env:
+      CANDIDATE_SHA: d875dcc3207e6565f03badc709eccdaf1f2372eb
+      CANDIDATE_TREE: 79ed7a17848c596e68576e3d58013fe969c824de
+      JOURNAL_SHA: 9854dbab52bc8d6adfb9e334f47f24286cdbfee5
+    steps:
+      - name: Check out archived public V5.3 candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: d875dcc3207e6565f03badc709eccdaf1f2372eb
+          persist-credentials: false
+
+      - name: Verify Ubuntu x64, candidate tree, and socket isolation
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          . /etc/os-release
+          [[ "$ID:$VERSION_ID:$(uname -m):$RUNNER_ARCH" == ubuntu:24.04:x86_64:X64 ]]
+          [[ "$(git rev-parse HEAD)" == "$CANDIDATE_SHA" ]]
+          [[ "$(git rev-parse 'HEAD^{tree}')" == "$CANDIDATE_TREE" ]]
+          [[ "$(awk '/^dep_imboy_journal = / {print $NF}' include/deps.mk)" == "$JOURNAL_SHA" ]]
+          root=$(mktemp -d "$RUNNER_TEMP/pg30-v53-XXXXXXXX")
+          mkdir -m 700 "$root/evidence"
+          {
+            printf 'PG30_ROOT=%s\n' "$root"
+            printf 'PG30_EVIDENCE=%s\n' "$root/evidence"
+          } >> "$GITHUB_ENV"
+          python3 - "$root" <<'PY'
+          import os, socket, sys
+          endpoint = os.path.join(sys.argv[1], "pg-preflight.sock")
+          try:
+              with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                  s.bind(endpoint)
+                  s.listen(1)
+              with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                  s.bind(("127.0.0.1", 0))
+                  s.listen(1)
+          finally:
+              if os.path.exists(endpoint):
+                  os.unlink(endpoint)
+          PY
+          test "$(docker version --format '{{.Server.Arch}}')" = amd64
+          {
+            printf 'runner=ubuntu:24.04/x86_64\ncandidate_sha=%s\ncandidate_tree=%s\njournal_sha=%s\n' \
+              "$CANDIDATE_SHA" "$CANDIDATE_TREE" "$JOURNAL_SHA"
+            printf 'unix_socket=ok\ntcp_loopback=ok\ndocker_server_arch=amd64\n'
+            df -Pk "$root"
+          } | tee "$root/evidence/admission.txt"
+
+      - name: Install build prerequisites on the disposable runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo -n apt-get update -q
+          sudo -n apt-get install -qy --no-install-recommends \
+            build-essential make pkg-config curl ca-certificates git perl jq file \
+            bison flex m4 autoconf automake libtool cmake libncurses-dev libreadline-dev \
+            libssl-dev zlib1g-dev libicu-dev libxml2-dev uuid-dev libgeos-dev libproj-dev \
+            libjson-c-dev libprotobuf-c-dev protobuf-c-compiler protobuf-compiler \
+            libpcre2-dev liblz4-dev libzstd-dev libedit-dev xsltproc unzip xz-utils bzip2 \
+            libsctp-dev libpam0g-dev libsystemd-dev libcrypt-dev libtirpc-dev
+
+      - name: Build pinned native dependencies and Backend release without starting services
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          pg=/opt/imboy/runtime/postgresql
+          test ! -e /opt/imboy
+          sudo -n install -d -m 0755 -o "$(id -u)" -g "$(id -g)" /opt/imboy/runtime
+          bash deploy/native-shell/tools/build-native-dependencies.sh --repo "$GITHUB_WORKSPACE" \
+            --sha "$CANDIDATE_SHA" --work "$PG30_ROOT/native-deps" --otp-prefix "$PG30_ROOT/otp" \
+            --pg-prefix "$pg" --jobs 3
+          export PATH="$PG30_ROOT/otp/bin:$PATH"
+          bash deploy/native-shell/tools/build-backend.sh --repo "$GITHUB_WORKSPACE" \
+            --sha "$CANDIDATE_SHA" --out "$PG30_ROOT/backend-out" --jobs 3
+          backend="$PG30_ROOT/backend-out/backend"
+          (cd "$backend" && sha256sum --quiet -c BUILD_FILES.sha256)
+          pg_version=$("$pg/bin/postgres" --version)
+          [[ "$pg_version" == 'postgres (PostgreSQL) 18.7' ]]
+          sharedir=$("$pg/bin/pg_config" --sharedir)
+          for extension in pgcrypto pg_jieba timescaledb vector postgis pg_trgm btree_gin btree_gist citext unaccent intarray pg_stat_statements; do
+            test -f "$sharedir/extension/$extension.control"
+          done
+          {
+            printf 'postgres=%s\nextension_controls=12/12\n' "$pg_version"
+            printf 'backend_build_manifest_sha256='
+            sha256sum "$backend/BUILD_FILES.sha256" | cut -d ' ' -f 1
+            printf 'full_pg30=NOT_RUN\n'
+          } | tee "$PG30_EVIDENCE/build.txt"
+
+      - name: Upload platform and build-only evidence
+        if: always() && env.PG30_EVIDENCE != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: pg30-v53-native-preflight-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.PG30_EVIDENCE }}
+          if-no-files-found: warn
+          retention-days: 7
