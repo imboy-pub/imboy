@@ -93,11 +93,20 @@ clone_server_accepts_extensionless_make_config_test() ->
     end.
 
 temp_dir() ->
-    Base = filename:join(["/private/tmp", "inttest-marker-cfg"]),
+    %% /tmp exists on both macOS (symlink to /private/tmp) and Linux runners;
+    %% hardcoding /private/tmp broke all 9 cases on the nightly Linux runner.
+    %% Resolve the symlink so filename:absname/1 agrees with file:get_cwd/0.
+    Base = filename:join([canonical_tmp(), "inttest-marker-cfg"]),
     ok = filelib:ensure_dir(filename:join(Base, "x")),
     Sub = filename:join(Base, "d" ++ integer_to_list(erlang:unique_integer([positive, monotonic]))),
     ok = file:make_dir(Sub),
     Sub.
+
+canonical_tmp() ->
+    case file:read_link("/tmp") of
+        {ok, Target} -> filename:absname(Target, "/");
+        {error, _} -> "/tmp"
+    end.
 
 canonical_config_both_extensionless_test() ->
     Dir = temp_dir(),
