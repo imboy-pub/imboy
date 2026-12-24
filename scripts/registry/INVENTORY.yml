@@ -3679,7 +3679,7 @@
   disposition: keep
   purpose: "Check readiness of the exact frozen native V5.3 release on a disposable owned fixture"
   evidence: ".github/workflows/pg30-v53-native-preflight.yml"
-  notes: "No outage path; not formal A9. Do not upload private logs, fixture credentials or tokens."
+  notes: "Default readiness-only. The dedicated approved temporary ref alone can run the fixed synthetic 95s proof."
 
 - path: scripts/ci/pg30-v53/test_live.py
   category: acceptance
@@ -3691,7 +3691,7 @@
 - path: scripts/ci/pg30-v53/live_requirements.txt
   category: acceptance
   disposition: keep
-  purpose: "Hash-lock two universal Python wheels for disposable V5.3 readiness probes"
+  purpose: "Hash-lock Python wheels for V5.3 readiness and the fixed synthetic short probe"
   evidence: ".github/workflows/pg30-v53-native-preflight.yml"
   notes: "No bundled libpq; verify the same-job native 18.7 library"
 
@@ -3708,3 +3708,10 @@
   purpose: "Test loopback diagnostic classifications, private-data omission and shared PG policy"
   evidence: "scripts/ci/pg30-v53/live_readyz_diagnostics.py"
   notes: "No real Backend, PG mutation, or outage"
+
+- path: scripts/ci/pg30-v53/short_v53.py
+  category: acceptance
+  disposition: keep
+  purpose: "Run only the stock fixed 95s proof after verifying the same owned synthetic fixture"
+  evidence: ".github/workflows/pg30-v53-native-preflight.yml"
+  notes: "No production, formal A9 or arbitrary outage duration. Export only private-log-independent typed receipt."

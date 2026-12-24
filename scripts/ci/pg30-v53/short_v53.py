@@ -1,0 +1,229 @@
+"""Orchestrate one reviewed fixed short outage on the existing synthetic fixture only."""
+import json
+import math
+import os
+import signal
+import subprocess
+import sys
+import time
+
+import prepare_v53 as prep
+
+SHORT_REF = "refs/heads/ci/pg30-v53-x64-20261224-short"
+PROFILE = "short_rehearsal"
+OUTAGE_S = 95
+REQUIRED_TOKEN_S = OUTAGE_S + 300
+CLI_BUDGET_S = 600
+RUN_SUFFIX = "-short95"
+NATIVE_ROLES = ("alice", "bob", "carol", "dave")
+SHORT_OUTPUT = "short-proof.private.json"
+
+
+def authorize_short(requested, env):
+    chosen = env.get("GITHUB_REF") == SHORT_REF
+    prep.require(requested == chosen, "explicit short mode must match its dedicated review branch")
+    if requested:
+        prep.require(env.get("GITHUB_EVENT_NAME") == "push" and env.get("GITHUB_RUN_ATTEMPT") == "1",
+                     "short proof allows only the first job of an explicit reviewed branch push")
+
+
+def valid_tokens(tokens, decode, identities, now):
+    prep.require(set(tokens) == set(NATIVE_ROLES) | {"bob2"} == set(identities), "five exact devices required")
+    for role, (uid, did) in identities.items():
+        item = tokens[role]
+        claims = decode(item["token"])
+        expires = claims.get("exp")
+        prep.require(item["uid"] == uid and item["did"] == did and
+                     str(claims.get("uid")) == str(uid) and claims.get("did") == did and
+                     type(claims.get("ep")) is int and claims["ep"] > 0 and
+                     type(expires) in (int, float) and math.isfinite(expires) and expires > now + REQUIRED_TOKEN_S,
+                     "all five own fixture device tokens must cover more than 95+300 seconds")
+
+
+def cli_args(ctrl, cfg, root, pg, candidate, group, tokens_path, key_path, run_dir):
+    params = (("matrix", ctrl.with_name("send_matrix.json")), ("http-base", cfg.http_base),
+              ("ws-url", cfg.ws_url), ("node", cfg.node), ("epmd-port", cfg.epmd_port),
+              ("cookie-file", cfg.cookie_file), ("pg-host", "127.0.0.1"), ("pg-port", pg["port"]),
+              ("pg-user", "imboy"), ("pg-db", prep.PG_DB), ("pg-password-file", cfg.pg_password_file),
+              ("pg-container", cfg.pg_container), ("pg-container-id", pg["container_id"]),
+              ("pg-owner", pg["owner"]), ("candidate-tar", cfg.candidate_tar),
+              ("candidate-sha256", candidate["archive_sha256"]), ("tokens-file", root / tokens_path),
+              ("sign-key-file", root / key_path), ("run-id", pg["owner"] + RUN_SUFFIX),
+              ("run-dir", run_dir), ("group-id", group))
+    args = [sys.executable, "-B", str(ctrl), "run", "--profile", PROFILE]
+    for key, value in params:
+        args.extend(["--" + key, str(value)])
+    return args  # All other stock options (including probe timeouts) remain unmodified.
+
+
+def session_records(events, identities, pg, candidate):
+    def one(event):
+        rows = [row for row in events if row.get("event") == event]
+        prep.require(len(rows) == 1, "short ledger omits a unique controller event")
+        return rows[0]
+    start = one("run_start")
+    bound = one("pg_target_bound")
+    stop = one("pg_stop_command_started")
+    prep.require(start["profile"] == PROFILE and start["outage_seconds"] == OUTAGE_S
+                 and bound["container_id"] == stop["container_id"] == pg["container_id"]
+                 and bound["owner"] == pg["owner"] and bound["pg_system_id"] == pg["system_identifier"]
+                 and bound["pg_database"] == prep.PG_DB and bound["candidate"] == candidate
+                 and bound["signed_client_requests"] is True and bound["seq"] < stop["seq"],
+                 "short proof no longer matches its exact signed candidate and DB")
+    connected = [row for row in events if row.get("event") == "role_connected"]
+    ttls = [row for row in events if row.get("event") == "token_check"]
+    prep.require(len(connected) == len(ttls) == len(NATIVE_ROLES)
+                 and sorted(row["role"] for row in connected) == sorted(NATIVE_ROLES)
+                 and sorted(row["role"] for row in ttls) == sorted(NATIVE_ROLES),
+                 "all four live WS devices must be actually connected, while Bob2 stays offline")
+    for row in connected:
+        uid, did = identities[row["role"]]
+        prep.require(str(row["uid"]) == str(uid) and row["did"] == did and bound["seq"] < row["seq"] < stop["seq"],
+                     "WS device identity/ordering mismatch")
+    for row in ttls:
+        remaining = row["remaining_s"]
+        prep.require(type(remaining) in (int, float) and math.isfinite(remaining)
+                     and remaining > REQUIRED_TOKEN_S and bound["seq"] < row["seq"] < stop["seq"],
+                     "stock short TTL admission was not positively observed")
+    offline = one("offline_catchup")
+    prep.require(one("pg_ready")["seq"] < offline["seq"] and
+                 all(type(offline.get("expected_" + family)) is int and offline["expected_" + family] > 0
+                     and offline.get("missing_" + family) == [] and offline.get("duplicate_" + family) == []
+                     for family in ("c2c", "c2g", "s2c")) and offline.get("error") is None and
+                 all(offline.get(k) is True for k in ("c2c_ack_ok", "s2c_ack_ok", "c2c_repeat_ack_ok",
+                                                      "s2c_repeat_ack_ok", "drained_c2c", "drained_s2c")),
+                 "Bob2 actual signed replay/ack evidence did not close all required paths")
+
+
+def public_short(receipt, receipt_hash, plan, pg, candidate):
+    outage = receipt["outage"]
+    measured = outage["outage_measured_seconds"]
+    down = outage["confirmed_unavailability_s"]
+    reconcile = receipt["pg_ready_to_reconcile_s"]
+    prep.require(receipt["profile"] == PROFILE and receipt["run_id"] == pg["owner"] + RUN_SUFFIX
+                 and receipt["verdict"] == "PASS" and receipt["violations"] == [] and receipt["fault"] is None
+                 and receipt["reconcile_ok"] is True and receipt["pre_recovery_missing"] == 0
+                 and receipt["lease_check_1800s_continuity"] == "NOT_RUN"
+                 and receipt["candidate"] == candidate and plan["profile"] == PROFILE
+                 and plan["outage_seconds"] == OUTAGE_S and plan["matrix_id"] == receipt["matrix_id"]
+                 and receipt["planned_digest"] == plan["planned_digest"]
+                 and prep.HEX64.fullmatch(plan["planned_digest"])
+                 and prep.HEX64.fullmatch(receipt_hash)
+                 and receipt["actual_sent_total"] == receipt["planned_total"] == plan["planned_send_total"] == 112
+                 and all(type(value) in (int, float) and math.isfinite(value) for value in (down, measured, reconcile))
+                 and OUTAGE_S <= down <= measured <= 120 and reconcile >= 0,
+                 "stock short profile/recovery/attempts did not pass")
+    return {"stage": "NATIVE_PHASE1_FIXED_95S_SHORT", "profile": PROFILE, "verdict": "PASS",
+            "backend_head": prep.BACKEND, "backend_tree": prep.TREE, "journal_head": prep.JOURNAL,
+            "candidate": candidate, "stock_plan_sha256": plan["planned_digest"],
+            "observed_live_ws_devices": 4, "observed_online_and_offline_devices": 5, "offline_ack_replay": True,
+            "token_remaining_required_more_than_s": REQUIRED_TOKEN_S, "observed_unavailability_s": down,
+            "observed_sql_recovery_s": measured, "pg_ready_to_reconcile_s": reconcile,
+            "planned_sends": 112, "actual_sends": 112, "stock_receipt_sha256": receipt_hash,
+            "negative_controls": "NOT_RUN", "formal_pg30": "NOT_RUN", "a2_a3_a4": "NOT_ATTESTED"}
+
+
+def exact_state(pg, docker_env, original=None):
+    cid, owner = pg["container_id"], pg["owner"]
+    raw = json.loads(prep.command(["docker", "inspect", "--type", "container", cid],
+                                  "owned short PG state", env=docker_env))[0]
+    h, c, state = raw["HostConfig"], raw["Config"], raw["State"]
+    labels = c["Labels"]
+    prep.require(prep.HEX64.fullmatch(cid) and raw["Id"] == cid and raw["Name"] == "/" + owner + "-pg"
+                 and raw["Image"] == pg["image_id"] and labels.get("org.imboy.pg30.owner") == owner
+                 and labels.get("org.imboy.pg30.source") == prep.BACKEND
+                 and h["NetworkMode"] == owner + "-fixture" and h["Privileged"] is False
+                 and h["RestartPolicy"]["Name"] in ("", "no") and h["PortBindings"] ==
+                 {"5432/tcp": [{"HostIp": "127.0.0.1", "HostPort": str(pg["port"])}]}
+                 and [(m.get("Type"), m.get("Name")) for m in raw["Mounts"]] == [("volume", owner + "-pgdata")]
+                 and (state["Running"], state["Status"]) in ((True, "running"), (False, "exited")),
+                 "short recovery may only target the exact fixture and original publication")
+    refs = prep.command(["docker", "ps", "-aq", "--no-trunc", "--filter", "volume=" + owner + "-pgdata"],
+                        "owned short PG volume", env=docker_env)
+    prep.require(refs.split() == [cid], "short recovery PG volume is not exclusive")
+    net = json.loads(prep.command(["docker", "network", "inspect", owner + "-fixture"],
+                                  "owned short PG bridge", env=docker_env))[0]
+    prep.require(net["Id"] == pg["bridge_id"], "short fixture bridge ID changed")
+    if state["Running"]:
+        prep.verify_fixture_bridge(owner, net, cid, raw)
+    else:
+        # Daemon disconnects stopped bridge endpoints; no unrelated participant allowed.
+        prep.verify_fixture_bridge(owner, net)
+        prep.require(original and state["StartedAt"] == original["StartedAt"],
+                     "refusing to recover a changed stopped fixture")
+    return state
+
+
+def stop_child(child):
+    if child.poll() is not None:
+        return
+    try:
+        child.send_signal(signal.SIGINT)  # give stock rollback time to finish first
+    except ProcessLookupError:
+        child.wait(timeout=5)
+        return
+    try:
+        child.wait(timeout=90)
+    except subprocess.TimeoutExpired:
+        os.killpg(child.pid, signal.SIGTERM)
+        try:
+            child.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            os.killpg(child.pid, signal.SIGKILL)
+            child.wait(timeout=10)
+
+
+def run(ctrl_mod, cfg, root, docker_env, pg, candidate_source, candidate, group, identities, tokens_path, key_path, bind):
+    tokens = json.loads(prep.regular(root / tokens_path).read_text())
+    valid_tokens(tokens, ctrl_mod.decode_token_claims, identities, time.time())
+    original = exact_state(pg, docker_env)
+    prep.require(original["Running"] is True, "short profile requires a running owned fixture")
+    run_dir = root / "short.private"
+    run_dir.mkdir(mode=0o700)
+    cli = cli_args(ctrl_mod.DEFAULT_MATRIX.with_name("pg30v52_controller.py"), cfg, root, pg, candidate_source,
+                   group, tokens_path, key_path, run_dir)
+    child = None
+    def interrupted(_signal, _frame):
+        raise InterruptedError("owned short wrapper interrupted")
+    prior = signal.signal(signal.SIGTERM, interrupted)
+    fallback = False
+    try:
+        with (root / "short-controller.private.log").open("x", encoding="utf-8") as log:
+            child = subprocess.Popen(cli, env=docker_env, stdout=log, stderr=log, start_new_session=True)
+            code = child.wait(timeout=CLI_BUDGET_S)
+    finally:
+        # The exclusive stock controller normally restores before it exits. If
+        # it is interrupted, reap it completely before authorizing fallback.
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        old_int = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        try:
+            if child is not None:
+                stop_child(child)
+            state = exact_state(pg, docker_env, original)
+            if state["Running"] is False:
+                events = ctrl_mod.read_ledger(prep.regular(run_dir / "ledger.jsonl"))
+                starts = [r for r in events if r.get("event") == "pg_stop_command_started"]
+                prep.require(len(starts) == 1 and starts[0]["container_id"] == pg["container_id"]
+                             and starts[0]["container"] == cfg.pg_container,
+                             "cannot attribute stopped fixture to our stock controller; not restarting")
+                prep.command(["docker", "start", pg["container_id"]], "exact owned short fallback restore",
+                             env=docker_env, timeout=30)
+                fallback = True
+            client = ctrl_mod.PG(cfg.pg_host, cfg.pg_port, "imboy", cfg.pg_db, cfg.pg_password_file)
+            deadline = time.monotonic() + 45
+            while not client.ready():
+                prep.require(time.monotonic() < deadline, "owned short PG did not restore its authenticated SQL")
+                time.sleep(.25)
+            prep.require(exact_state(pg, docker_env, original)["Running"] is True and
+                         client.system_identity() == pg["system_identifier"], "owned short PG identity changed")
+        finally:
+            signal.signal(signal.SIGTERM, prior)
+            signal.signal(signal.SIGINT, old_int)
+    prep.require(code == 0 and not fallback, "short controller did not independently complete restoration")
+    prep.require(ctrl_mod.wait_http_readyz(cfg.http_base, cfg.node, 10) and bind() == candidate,
+                 "original candidate node or SQL/BEAM identity did not recover")
+    events = ctrl_mod.read_ledger(prep.regular(run_dir / "ledger.jsonl"))
+    session_records(events, identities, pg, candidate)
+    file = prep.regular(run_dir / "receipt.json")
+    plan = json.loads(prep.regular(run_dir / "plan.json").read_text())
+    return public_short(json.loads(file.read_text()), prep.digest(file), plan, pg, candidate)

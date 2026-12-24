@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prove readiness of the exact frozen phase1 lab runtime, with no outage path."""
+"""Prove phase1 readiness; only the explicitly approved CI ref may run the fixed 95s proof."""
 
 import argparse
 import json
@@ -22,6 +22,7 @@ import live_readyz_diagnostics as diag
 import migrate_v53 as migration
 import prepare_v53 as prep
 from pg_readiness import client_code
+import short_v53 as short
 
 FIXTURE = "test/acceptance/delivery/pg30v52"
 PROJECTOR = "pg30_role_projection"
@@ -470,16 +471,20 @@ def validate_public_receipt(raw: IO, pg, candidate):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check-host-policy", action="store_true")
+    parser.add_argument("--confirm-owned-short-95s", action="store_true")
     inputs = ("repo", "owned", "publisher", "archive", "psql", "otp")
     for name in inputs:
         parser.add_argument("--" + name, type=Path)
     args = parser.parse_args()
     available = sum(getattr(args, name) is not None for name in inputs)
-    if (args.check_host_policy and available != 0) or (not args.check_host_policy and available != len(inputs)):
+    if (args.check_host_policy and (available != 0 or args.confirm_owned_short_95s)) or (
+            not args.check_host_policy and available != len(inputs)):
         parser.error("choose host-policy preflight or supply all same-job readiness inputs")
     stage = "host"
     try:
         os.umask(0o077)
+        if not args.check_host_policy:
+            short.authorize_short(args.confirm_owned_short_95s, os.environ)
         prep.native_actions()
         stage = "loopback_policy"
         prove_backend_cgroup()
@@ -526,6 +531,9 @@ def main():
         import pg30v52_controller as controller
         os.environ["PSYCOPG_IMPL"] = "python"
         import psycopg
+        if args.confirm_owned_short_95s:
+            from websockets.asyncio.client import connect
+            prep.require(callable(connect), "missing stock short WebSocket runtime")
         prep.require(psycopg.pq.version() == 180007, "stock SQL runner must use native PG18.7 libpq")
         os.environ.update({"PATH": f"{native}/bin:{NATIVE_OS_PATH}",
                            "ERL_FLAGS": "+S 2:2 +SDcpu 1 +SDio 1", "PGSSLMODE": "disable",
@@ -595,10 +603,19 @@ def main():
                       "journal_c2g_fixture_groups": 1,
                       "signed_fixture_tokens_minted": len(TARGET_ROLES),
                       "short": "NOT_RUN", "formal_pg30": "NOT_RUN", "a2_a3_a4": "NOT_ATTESTED"}
+            if args.confirm_owned_short_95s:
+                stage = "fixed_short"
+                from io import StringIO
+                ready = validate_public_receipt(StringIO(json.dumps(report, sort_keys=True)), pg, candidate)
+                prep.write_json(job / "short-lane-readiness.private.json", ready)
+                short_proof = short.run(controller, cfg, root, env, pg, candidate, seen, GROUP, TARGET_ROLES, TOKENS,
+                                        HMAC_PATH, lambda: bind_stock(controller, cfg, pg, candidate))
         stage = "receipt"
         from io import StringIO
         validated = validate_public_receipt(StringIO(json.dumps(report, sort_keys=True)), pg, candidate)
         prep.write_json(root / "live-readiness.json", validated)
+        if args.confirm_owned_short_95s:
+            prep.write_json(job / short.SHORT_OUTPUT, short_proof)
         print(json.dumps(validated, sort_keys=True))
     except Exception:
         # Native dependency exceptions can contain connection metadata. The CI

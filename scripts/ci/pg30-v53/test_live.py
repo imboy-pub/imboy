@@ -10,8 +10,10 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 import live_v53 as live
+import short_v53 as short
 
 TEXT = '''[
  {imboy, [
@@ -177,6 +179,89 @@ class LiveConfig(unittest.TestCase):
         subprocess.run(args, env=dict(env, PG30_TRUST_EXPECTED="refused",
                                      IMBOY_PLUGIN_TRUSTED_PUBLIC_KEY_FILES=str(generated)),
                        check=True, capture_output=True, timeout=15)
+
+
+class ShortScope(unittest.TestCase):
+    def test_ref_first_attempt_and_opt_in_required(self):
+        authorized = {"GITHUB_REF": short.SHORT_REF, "GITHUB_EVENT_NAME": "push", "GITHUB_RUN_ATTEMPT": "1"}
+        short.authorize_short(True, authorized)
+        short.authorize_short(False, authorized | {"GITHUB_REF": "refs/heads/ci/readiness"})
+        for args in ((True, {}), (False, authorized), (True, authorized | {"GITHUB_RUN_ATTEMPT": "2"}),
+                     (True, authorized | {"GITHUB_EVENT_NAME": "workflow_dispatch"})):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                short.authorize_short(*args)
+
+    def test_all_tokens_including_bob2_require_strict_395s(self):
+        now = 20000
+        keys = {role: {"token": role, "uid": uid, "did": did}
+                for role, (uid, did) in live.TARGET_ROLES.items()}
+        claims = {role: {"uid": info["uid"], "did": info["did"], "ep": 3, "exp": now + 395.01}
+                  for role, info in keys.items()}
+        short.valid_tokens(keys, claims.__getitem__, live.TARGET_ROLES, now)
+        for wrong in (now + 395, now + 394, float("inf"), True, None):
+            with self.subTest(wrong=wrong), self.assertRaises(ValueError):
+                claims["bob2"]["exp"] = wrong
+                short.valid_tokens(keys, claims.__getitem__, live.TARGET_ROLES, now)
+
+    def test_stock_cli_fixed_has_no_durations_faults_or_threshold_changes(self):
+        cfg = SimpleNamespace(http_base="http://127.0.0.1:51321", ws_url="ws://127.0.0.1:51321/api/v1/ws",
+                              node="pg30_v53@127.0.0.1", epmd_port=43121, cookie_file="/tmp/demo/cookie",
+                              pg_password_file="/tmp/demo/pg-pw", pg_container="pg30-isolated-pg",
+                              candidate_tar="/tmp/demo/candidate.tar.gz")
+        path = Path("/tmp/demo/pg30v52_controller.py")
+        args = short.cli_args(path, cfg, path.parent,
+                              {"owner": "pg30v53-act-" + "a" * 16, "port": 52342, "container_id": "b" * 64},
+                              {"archive_sha256": "c" * 64}, live.GROUP, live.TOKENS, live.HMAC_PATH, path.parent)
+        self.assertEqual(args[2:8], [str(path), "run", "--profile", "short_rehearsal",
+                                     "--matrix", str(path.with_name("send_matrix.json"))])
+        for forbidden in ("--counts", "--fault", "--reply-timeout-s", "--projection-timeout-s", "--confirm-long-outage"):
+            self.assertNotIn(forbidden, args)
+
+    def test_receipt_bounds_fixed_stock_run_and_no_formal_pass(self):
+        pg = {"owner": "pg30v53-act-" + "a" * 16}
+        candidate = {"tar_sha256": "c" * 64, "beam_sha256": {}}
+        plan = {"matrix_id": "fixed", "profile": "short_rehearsal", "outage_seconds": 95,
+                "planned_send_total": 112, "planned_digest": "f" * 64}
+        receipt = {"run_id": pg["owner"] + short.RUN_SUFFIX, "profile": plan["profile"],
+                   "verdict": "PASS", "violations": [], "fault": None, "reconcile_ok": True,
+                   "pre_recovery_missing": 0, "lease_check_1800s_continuity": "NOT_RUN", "candidate": candidate,
+                   "matrix_id": plan["matrix_id"], "planned_digest": plan["planned_digest"],
+                   "actual_sent_total": 112, "planned_total": 112, "pg_ready_to_reconcile_s": 3.0,
+                   "outage": {"outage_measured_seconds": 96.0, "confirmed_unavailability_s": 95.4}}
+        success = short.public_short(receipt, "d" * 64, plan, pg, candidate)
+        self.assertEqual(success["formal_pg30"], "NOT_RUN")
+        for bad in ({"actual_sent_total": 111}, {"lease_check_1800s_continuity": "VERIFIED"},
+                    {"outage": {"outage_measured_seconds": 120.1, "confirmed_unavailability_s": 95.4}},
+                    {"outage": {"outage_measured_seconds": 96.0, "confirmed_unavailability_s": 94.999}}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                short.public_short(receipt | bad, "d" * 64, plan, pg, candidate)
+
+    def test_five_observed_devices_not_just_minted_tokens(self):
+        def event(name, seq, **kv):
+            return {"event": name, "seq": seq} | kv
+        pg = {"owner": "pg30v53-act-" + "a" * 16, "container_id": "b" * 64, "system_identifier": "5145"}
+        candidate = {"tar_sha256": "d" * 64, "beam_sha256": {}}
+        events = [event("run_start", 1, profile=short.PROFILE, outage_seconds=95),
+                  event("pg_target_bound", 2, owner=pg["owner"], container_id=pg["container_id"],
+                        pg_system_id=pg["system_identifier"], pg_database=live.prep.PG_DB,
+                        candidate=candidate, signed_client_requests=True)]
+        for i, role in enumerate(short.NATIVE_ROLES):
+            uid, did = live.TARGET_ROLES[role]
+            events += [event("role_connected", 3 + i, role=role, uid=uid, did=did),
+                       event("token_check", 7 + i, role=role, remaining_s=7200)]
+        events += [event("pg_stop_command_started", 12, container_id=pg["container_id"]), event("pg_ready", 13),
+                   event("offline_catchup", 14, expected_c2c=2, expected_c2g=3, expected_s2c=1,
+                         duplicate_c2c=[], duplicate_c2g=[], duplicate_s2c=[], missing_c2c=[], missing_c2g=[],
+                         missing_s2c=[], error=None, c2c_ack_ok=True, s2c_ack_ok=True, c2c_repeat_ack_ok=True,
+                         s2c_repeat_ack_ok=True, drained_c2c=True, drained_s2c=True)]
+        short.session_records(events, live.TARGET_ROLES, pg, candidate)
+        for bad in (events[:-1], events[:2] + events[3:],
+                    events[:-1] + [events[-1] | {"expected_s2c": 0}],
+                    events[:-1] + [events[-1] | {"c2c_repeat_ack_ok": False}],
+                    events[:-1] + [events[-1] | {"seq": 11}],
+                    events + [event("role_connected", 11, role="bob2", uid=900102, did="88021")]):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                short.session_records(bad, live.TARGET_ROLES, pg, candidate)
 
 
 if __name__ == "__main__":

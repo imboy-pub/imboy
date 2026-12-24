@@ -1,9 +1,10 @@
 name: PG30 V5.3 native phase1 readiness
 
-# This temporary disposable lane boots only the synthetic frozen phase1 lab. It never stops PostgreSQL.
+# Ordinary reviewed pushes are readiness-only. Only a deliberate first push to the
+# exact second temporary ref may run the stock 95-second synthetic short proof.
 on:
   push:
-    branches: [ci/pg30-v53-x64-20261224]
+    branches: [ci/pg30-v53-x64-20261224, ci/pg30-v53-x64-20261224-short]
     paths: ['.github/workflows/pg30-v53-native-preflight.yml', 'scripts/ci/pg30-v53/**']
 
 permissions:
@@ -50,6 +51,9 @@ jobs:
           set -euo pipefail
           umask 077
           . /etc/os-release
+          if [[ "$GITHUB_REF" == refs/heads/ci/pg30-v53-x64-20261224-short ]]; then
+            [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+          fi
           [[ "$ID:$VERSION_ID:$(uname -m):$RUNNER_ARCH" == ubuntu:24.04:x86_64:X64 ]]
           [[ "$(git rev-parse HEAD)" == "$CANDIDATE_SHA" ]]
           [[ "$(git rev-parse 'HEAD^{tree}')" == "$CANDIDATE_TREE" ]]
@@ -265,7 +269,7 @@ jobs:
           cp -- "$PG30_OWNED_DIR/migration-receipt.json" "$PG30_EVIDENCE/migration-receipt.json"
           printf 'phase1_live_readiness=NOT_RUN\nshort_window=NOT_RUN\nformal_pg30=NOT_RUN\n' > "$PG30_EVIDENCE/verdict.txt"
 
-      - name: Verify frozen phase1 Backend and Journal readiness on the same owned fixture (no outage)
+      - name: Verify frozen phase1 Backend and Journal readiness on the same owned fixture
         shell: bash
         run: |
           set -euo pipefail
@@ -293,11 +297,19 @@ jobs:
             pg30_capture live_renderer_contract "$PG30_ROOT/live-renderer.private.log" \
               "$python" -B -m unittest discover -s "$lane" -p 'test_live.py'
           rc=0
+          short_status=NOT_RUN
+          opts=()
+          ready="$PG30_ROOT/live-readiness.private.log"
+          if [[ "$GITHUB_REF" == refs/heads/ci/pg30-v53-x64-20261224-short ]]; then
+            short_status=FAIL
+            opts+=(--confirm-owned-short-95s)
+            ready="$PG30_ROOT/short-lane-readiness.private.json"
+          fi
           pg30_capture live_readiness "$PG30_ROOT/live-readiness.private.log" \
             "$python" -B "$lane/live_v53.py" --repo "$repo" --owned "$PG30_OWNED_DIR" \
               --publisher "$PG30_ROOT/publisher-payload" --archive "$archive" \
-              --psql "$pg/bin/psql" --otp "$PG30_ROOT/otp" || rc=$?
-          if ((rc)); then
+              --psql "$pg/bin/psql" --otp "$PG30_ROOT/otp" "${opts[@]}" || rc=$?
+          if ((rc)) && [[ "$short_status" == NOT_RUN || ! -O "$ready" || ! -f "$ready" || -L "$ready" ]]; then
             printf 'phase1_live_readiness=FAIL\nshort_window=NOT_RUN\nformal_pg30=NOT_RUN\n' > "$PG30_EVIDENCE/verdict.txt"
             diagnostic="$PG30_ROOT/live-readyz-diagnostic.private.json"
             if [[ -f "$diagnostic" && ! -L "$diagnostic" && -O "$diagnostic" ]]; then
@@ -317,7 +329,7 @@ jobs:
           fi
           # Re-encode only the schema-checked receipt; never upload mixed stdout/stderr.
           pg30_capture live_receipt "$PG30_ROOT/live-receipt-validation.private.log" \
-            "$python" -B - "$lane" "$PG30_OWNED_DIR" "$PG30_ROOT/live-readiness.private.log" \
+            "$python" -B - "$lane" "$PG30_OWNED_DIR" "$ready" \
               "$PG30_EVIDENCE/live-readiness.json" <<'PY'
           import json, sys
           from pathlib import Path
@@ -330,7 +342,14 @@ jobs:
               safe = live.validate_public_receipt(source, pg, candidate)
           live.prep.write_json(target, safe)
           PY
-          printf 'phase1_live_readiness=PASS\nshort_window=NOT_RUN\nformal_pg30=NOT_RUN\n' > "$PG30_EVIDENCE/verdict.txt"
+          if ((rc == 0)) && [[ "$short_status" == FAIL ]]; then
+            short_proof="$PG30_ROOT/short-proof.private.json"
+            [[ -O "$short_proof" && -f "$short_proof" && ! -L "$short_proof" ]]
+            cp -- "$short_proof" "$PG30_EVIDENCE/short-proof.json"
+            short_status=PASS
+          fi
+          printf 'phase1_live_readiness=PASS\nshort_window=%s\nformal_pg30=NOT_RUN\n' "$short_status" > "$PG30_EVIDENCE/verdict.txt"
+          exit "$rc"
 
       - name: Capture bounded compiler diagnostics from public source builds
         if: failure() && env.PG30_EVIDENCE != ''
@@ -373,6 +392,7 @@ jobs:
             ${{ env.PG30_EVIDENCE }}/migration-receipt.json
             ${{ env.PG30_EVIDENCE }}/live-readiness.json
             ${{ env.PG30_EVIDENCE }}/live-readyz-diagnostic.json
+            ${{ env.PG30_EVIDENCE }}/short-proof.json
             ${{ env.PG30_EVIDENCE }}/verdict.txt
             ${{ env.PG30_EVIDENCE }}/compiler-diagnostics.txt
             ${{ env.PG30_EVIDENCE }}/fixture-stages.tsv
