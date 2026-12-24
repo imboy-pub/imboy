@@ -121,16 +121,16 @@ host_only_legacy_url_unchanged() ->
 %% ---------------------------------------------------------------- head_bounded / copy_dispatch
 
 control_test_() ->
-    [
-        {timeout, 35, ?_test(pure_mock_fixture:run(fun head_bounded_parses_headers/0))},
-        {timeout, 35, ?_test(pure_mock_fixture:run(fun head_bounded_404/0))},
-        {timeout, 35, ?_test(pure_mock_fixture:run(fun head_bounded_metadata_only/0))},
-        {timeout, 35, ?_test(pure_mock_fixture:run(fun copy_dispatch_success_xml/0))},
-        {timeout, 35, ?_test(pure_mock_fixture:run(fun copy_dispatch_error_xml_not_confirmed/0))},
-        {timeout, 35, ?_test(pure_mock_fixture:run(fun copy_dispatch_oversized_body_rejected/0))},
-        {timeout, 35, ?_test(pure_mock_fixture:run(fun copy_dispatch_redirect_not_followed/0))},
-        {timeout, 35, ?_test(pure_mock_fixture:run(fun head_bounded_no_full_read/0))}
-    ].
+    peer_cases([
+        fun head_bounded_parses_headers/0,
+        fun head_bounded_404/0,
+        fun head_bounded_metadata_only/0,
+        fun copy_dispatch_success_xml/0,
+        fun copy_dispatch_error_xml_not_confirmed/0,
+        fun copy_dispatch_oversized_body_rejected/0,
+        fun copy_dispatch_redirect_not_followed/0,
+        fun head_bounded_no_full_read/0
+    ]).
 
 strict_head_length_test_() ->
     Cases = [
@@ -150,15 +150,10 @@ strict_head_length_test_() ->
         {[{"content-length", "0001"}], {ok, 1}},
         {[{"content-length", "9223372036854775807"}], {ok, 9223372036854775807}}
     ],
-    [
-        {timeout, 35,
-            ?_test(
-                pure_mock_fixture:run(fun() ->
-                    check_head_length(Entry, Headers, Expected)
-                end)
-            )}
+    peer_cases([
+        fun() -> check_head_length(Entry, Headers, Expected) end
      || Entry <- [head, bounded, snapshot, legacy], {Headers, Expected} <- Cases
-    ].
+    ]).
 
 check_head_length(Entry, Headers, Expected) ->
     Script = fun(head, _Url, [], Receiver, ReqId) ->
@@ -188,21 +183,18 @@ check_head_length(Entry, Headers, Expected) ->
     end).
 
 legacy_head_bounded_test_() ->
-    [
-        {timeout, 35,
-            ?_test(
-                pure_mock_fixture:run(fun() ->
-                    Script = fun(head, Url, [], Receiver, ReqId) ->
-                        ?assert(
-                            binary:match(list_to_binary(Url), <<"X-Amz-Signature=">>) =/= nomatch
-                        ),
-                        Receiver ! {http, {ReqId, Response}}
-                    end,
-                    with_ctrl_mocks(Script, fun() ->
-                        ?assertEqual(Expected, elib_oss:head_object(<<"bucket">>, <<"key">>))
-                    end)
-                end)
-            )}
+    peer_cases([
+        fun() ->
+            Script = fun(head, Url, [], Receiver, ReqId) ->
+                ?assert(
+                    binary:match(list_to_binary(Url), <<"X-Amz-Signature=">>) =/= nomatch
+                ),
+                Receiver ! {http, {ReqId, Response}}
+            end,
+            with_ctrl_mocks(Script, fun() ->
+                ?assertEqual(Expected, elib_oss:head_object(<<"bucket">>, <<"key">>))
+            end)
+        end
      || {Response, Expected} <- [
             {
                 {{"HTTP/1.1", 200, "OK"}, [{"content-length", "5"}], <<"hello">>},
@@ -213,7 +205,18 @@ legacy_head_bounded_test_() ->
             {{{"HTTP/1.1", 302, "Found"}, [], <<>>}, {error, {http_error, 302}}},
             {{error, timeout}, {error, timeout}}
         ]
-    ].
+    ]).
+
+%% One peer VM per generator instead of per case: with_ctrl_mocks/2 installs and
+%% tears down its own mocks on every case, so isolation and all assertions stay
+%% identical while amortizing ~3.5s peer boot across the whole generator.
+peer_cases(Funs) ->
+    {setup, fun pure_mock_fixture:start_peer/0, fun peer:stop/1, fun(Peer) ->
+        [
+            {timeout, 35, fun() -> pure_mock_fixture:call(Peer, Fun) end}
+         || Fun <- Funs
+        ]
+    end}.
 
 setup_ctrl() ->
     application:set_env(imboy, garage, ?CFG),
