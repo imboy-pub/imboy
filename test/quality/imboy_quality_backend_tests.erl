@@ -126,14 +126,6 @@ reservation_test() ->
         file:del_dir(Base)
     end.
 
-route_test() ->
-    ?assertEqual(backend_acceptance, imboy_quality_build:entry_route(#{backend_acceptance => "1"})),
-    ?assertEqual(
-        backend_acceptance,
-        imboy_quality_build:entry_route(#{backend_acceptance => "1", eunit_config => environment})
-    ),
-    ?assertEqual(native, imboy_quality_build:entry_route(#{inner => environment})).
-
 owned_directory_identity_test() ->
     Base = scratch_dir("directory"),
     Ctrl = Base ++ "/control",

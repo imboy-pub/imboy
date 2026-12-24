@@ -8,9 +8,7 @@
 %% 一律 miss、原子写无残留）；
 %% build_recipe_real_make_twice_test 以独立 erlang.mk 夹具跑真实构建管线：
 %% 同输入连续两轮 miss→hit（第二轮 0 条 ERLC 行=不全仓重编且报告命中键）、
-%% 改测试文件内容键失效触发第三轮重建。PLAN311 入口路由以
-%% entry_route_branches_test 覆盖全分支（Makefile 路由块是 entry_route/1 的
-%% 纯 Make 投影，分支顺序两侧同构）。
+%% 改测试文件内容键失效触发第三轮重建。
 -module(imboy_quality_build_tests).
 -include_lib("eunit/include/eunit.hrl").
 
@@ -74,50 +72,6 @@ up_to_date_missing_beam_test() ->
     after
         file:del_dir_r(Dir)
     end.
-
-%% PLAN311 入口路由：全分支（权威表 entry_route/1；Makefile 投影同序）。
-entry_route_branches_test() ->
-    %% native：内层调用（IMBOY_EUNIT_INNER 非空）优先于一切触发变量
-    ?assertEqual(native, imboy_quality_build:entry_route(#{inner => command_line})),
-    ?assertEqual(native, imboy_quality_build:entry_route(#{inner => environment})),
-    ?assertEqual(
-        native,
-        imboy_quality_build:entry_route(#{
-            inner => command_line, t => command_line, eunit_config => environment
-        })
-    ),
-    %% quality_full：裸调用（全部 undefined）——`make eunit` 与裸 `make eunit-local`
-    ?assertEqual(quality_full, imboy_quality_build:entry_route(#{})),
-    ?assertEqual(
-        quality_full, imboy_quality_build:entry_route(#{inner => undefined})
-    ),
-    %% legacy：t / EUNIT_CONFIG / EUNIT_MODS / EUNIT_USE_RELAY 任一 origin≠undefined
-    ?assertEqual(legacy, imboy_quality_build:entry_route(#{t => command_line})),
-    ?assertEqual(
-        legacy, imboy_quality_build:entry_route(#{eunit_config => command_line})
-    ),
-    ?assertEqual(
-        legacy, imboy_quality_build:entry_route(#{eunit_mods => command_line})
-    ),
-    ?assertEqual(
-        legacy, imboy_quality_build:entry_route(#{eunit_use_relay => environment})
-    ),
-    ?assertEqual(
-        legacy, imboy_quality_build:entry_route(#{eunit_use_relay => file})
-    ),
-    %% CI 形态逐字节对照（backend-ci.yml:154 / nightly.yml:197 的变量集）
-    ?assertEqual(
-        legacy,
-        imboy_quality_build:entry_route(#{
-            eunit_config => command_line, eunit_mods => command_line
-        })
-    ),
-    ?assertEqual(
-        legacy,
-        imboy_quality_build:entry_route(#{
-            eunit_config => command_line, eunit_use_relay => command_line
-        })
-    ).
 
 %% BUILD01 收据回归：真实编译 BEAM + 真实文件 IO（命中键报告 / mtime 只读 /
 %% 原子写无残留 / 键失效 / 缺 BEAM→重建恢复 / BEAM 漂移 / 收据损坏缺失 /

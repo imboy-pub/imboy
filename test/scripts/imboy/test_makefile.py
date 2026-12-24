@@ -34,7 +34,7 @@ main(Args) ->
         self.write("scripts/ci/quality_timed.sh", (ROOT / "scripts/ci/quality_timed.sh").read_text())
         self.write("probe.mk", '''.PHONY: probe
 probe:
-	@printf 'route=[%s] relx=[%s] sys=[%s] default=[%s] mods=[%s]\\n' '$(IMBOY_EUNIT_ROUTE)' '$(RELX_CONFIG)' '$(_SYS_RUNTIME_SRC)' '$(.DEFAULT_GOAL)' '$(EUNIT_MODS)'
+	@printf 'eunit_var=[%s] relx=[%s] sys=[%s] default=[%s] mods=[%s]\\n' '$(EUNIT)' '$(RELX_CONFIG)' '$(_SYS_RUNTIME_SRC)' '$(.DEFAULT_GOAL)' '$(EUNIT_MODS)'
 ''')
         self.environment = {
             name: value for name, value in os.environ.items()
@@ -322,41 +322,39 @@ exit "${SMOKE_EXIT:-0}"
         self.assertEqual(json.loads((self.root / "run.env").read_text())["BIGMODEL_API_KEY"],
                          "command$literal# with spaces")
 
-    def test_routes_distinguish_undefined_empty_and_inner(self):
-        for environment in ("", "local", "dev", "pro"):
-            for variable in (None, "t", "EUNIT_CONFIG", "EUNIT_MODS", "EUNIT_USE_RELAY"):
-                for inner in ("", "1"):
-                    with self.subTest(environment=environment, variable=variable, inner=inner):
-                        arguments = ["probe", "IMBOYENV=" + environment, "IMBOY_EUNIT_INNER=" + inner]
-                        if variable:
-                            arguments.append(variable + "=")
-                        route = "native" if inner else "legacy" if variable else "quality_full"
-                        self.assertIn("route=[" + route + "]", self.make(*arguments).stdout)
+    def test_eunit_always_uses_native_erlang_mk_rule(self):
+        # erlang.mk is vendored: `EUNIT` must stay `system` (its official switch), and
+        # neither quality.mk nor Makefile may add prerequisites/recipes that hijack `eunit`.
+        for environment in ("", "local", "dev"):
+            for arguments in ([], ["t=make_probe_tests"], ["EUNIT_CONFIG=config/sys.local"]):
+                with self.subTest(environment=environment, arguments=arguments):
+                    self.assertIn("eunit_var=[system]", self.make("probe", "IMBOYENV=" + environment, *arguments).stdout)
+        self.pure_tests()
+        self.write("config/sys.local.config", "[].\n")
+        bare = self.make("eunit", "IMBOYENV=local").stdout
+        self.assertIn("passed", bare)
+        self.assertNotIn("quality gate 未供给", bare)
+        self.assertNotIn("== EUNIT PG", bare)
 
-    def test_quality_aliases_do_not_run_native_tests(self):
-        quality_ctrl = self.root / "quality-ctrl"
-        quality_ctrl.mkdir()
-        (quality_ctrl / "STATE.json").write_text("{}\n")
-        self.environment["IMBOY_QUALITY_CTRL"] = str(quality_ctrl)
+    def test_parallel_aliases_do_not_run_native_tests_and_dedup(self):
         self.write("src/broken.erl", "invalid Erlang\n")
-        for target in ("eunit", "eunit-local", "eunit-all", "quality-full", "quality-group"):
+        for target in ("eunit-full", "eunit-all", "quality-full", "quality-group"):
             with self.subTest(target=target):
                 self.make(target, "IMBOYENV=local", "g=make_probe_tests")
                 self.assertFalse((self.root / "ebin/broken.beam").exists())
         calls = (self.root / "quality.calls").read_text()
-        self.assertEqual(calls.count('["eunit","--full"]'), 4)
+        self.assertEqual(calls.count('["eunit","--full"]'), 3)
         self.assertEqual(calls.count('["eunit","--group=make_probe_tests"]'), 1)
-        self.make("-j4", "eunit", "eunit-local", "eunit-all", "quality-full", "IMBOYENV=local")
-        self.assertEqual((self.root / "quality.calls").read_text().count('["eunit","--full"]'), 5)
+        self.make("-j4", "eunit-full", "eunit-all", "quality-full", "IMBOYENV=local")
+        self.assertEqual((self.root / "quality.calls").read_text().count('["eunit","--full"]'), 4)
 
     def test_native_module_function_and_test_failure(self):
         self.pure_tests()
         for environment in ("", "local"):
             for selection in ("make_probe_tests", "make_probe_tests:generator_test_"):
                 self.assertIn("passed", self.make("eunit", "IMBOYENV=" + environment, "t=" + selection).stdout)
-        self.environment["EUNIT_MODS"] = "make_probe_tests"
-        self.assertIn("mods=[make_probe_tests]", self.make("probe").stdout)
-        self.make("eunit", "IMBOY_EUNIT_INNER=1", "EUNIT_MODS=make_probe_tests")
+        self.assertIn("mods=[make_probe_tests]", self.make("probe", "EUNIT_MODS=make_probe_tests").stdout)
+        self.make("eunit", "EUNIT_MODS=make_probe_tests")
         self.make("eunit", "EUNIT_MODS=", success=False)
         self.write("test/make_probe_tests.erl", '''-module(make_probe_tests).
 -include_lib("eunit/include/eunit.hrl").
@@ -367,14 +365,27 @@ fails_test() -> ?assert(false).
 -export([helper/0]).
 helper() -> ok.
 ''')
-        self.make("eunit", "IMBOYENV=" + environment, "t=empty_probe_tests", success=False)
+        for environment in ("", "local"):
+            self.make("eunit", "IMBOYENV=" + environment, "t=empty_probe_tests", success=False)
+        self.assertFalse((self.root / "quality.calls").exists())
 
-    def test_legacy_aliases_forward_parameters_and_missing_config_fails(self):
+    def test_local_wrapper_aliases_are_fixed_and_forward_parameters(self):
         self.pure_tests()
         self.write("config/sys.local.config", "[].\n")
-        for target in ("eunit-local", "eunit-legacy"):
-            self.make(target, "EUNIT_USE_RELAY=0", "EUNIT_MODS=make_probe_tests")
-            self.assertFalse(list((self.root / "config").glob("sys.eunit-relay.*.config")))
+        for target in ("eunit-local", "eunit-legacy", "eunit-local-legacy"):
+            with self.subTest(target=target):
+                result = self.make(target, "IMBOYENV=local", "EUNIT_USE_RELAY=0", "EUNIT_MODS=make_probe_tests")
+                self.assertIn("passed", result.stdout)
+                self.assertIn("== EUNIT PG DIRECT:", result.stdout)
+                self.assertFalse(list((self.root / "config").glob("sys.eunit-relay.*.config")))
+        # Local wrapper semantics must not change when an archived gate STATE.json exists.
+        quality_ctrl = self.root / "quality-ctrl"
+        quality_ctrl.mkdir()
+        (quality_ctrl / "STATE.json").write_text("{}\n")
+        result = self.make("eunit-local", "IMBOYENV=local", "IMBOY_QUALITY_CTRL=" + str(quality_ctrl))
+        self.assertIn("passed", result.stdout)
+        self.assertIn("== EUNIT PG DIRECT:", result.stdout)
+        self.assertFalse((self.root / "quality.calls").exists())
         (self.root / "config/sys.local.config").unlink()
         self.make("eunit-local", "EUNIT_USE_RELAY=0", success=False)
 

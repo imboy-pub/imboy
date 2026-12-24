@@ -84,8 +84,9 @@ for configuration, profiles, data preservation and mobile testing.
 ```bash
 make compile                         # Compile
 IMBOYENV=local make run              # Start the local server
-make eunit                           # Run unit tests
-make eunit-local                     # Test with local PostgreSQL
+make eunit                           # Native erlang.mk EUnit (t=<module> to select)
+make eunit-local                     # Single-VM EUnit with isolated HTTP ports / PG relay
+make eunit-full                      # Parallel full EUnit (requires quality gate context)
 make dialyze                         # Run type analysis
 make ctl ARGS="node status"          # Check node status
 make ctl ARGS="db ping"              # Check the database

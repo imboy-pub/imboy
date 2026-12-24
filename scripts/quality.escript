@@ -140,7 +140,7 @@ backend_expected(["backend-expected", Source]) ->
 backend_main() ->
     "local" = os:getenv("IMBOYENV"),
     lists:foreach(fun(N)-> case os:getenv(N) of false->ok; ""->ok; _->error({partial_backend_selection,N}) end end,
-        ["t","EUNIT_MODS","IMBOY_EUNIT_INNER"]),
+        ["t","EUNIT_MODS"]),
     {ok,Repo}=file:get_cwd(),
     Ctrl=filename:join(required_backend_env("IMBOY_BACKEND_RUN_ROOT"),"control"),
     Workers=env_int("IMBOY_QUALITY_WORKERS",2),

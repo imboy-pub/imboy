@@ -47,11 +47,10 @@ Bare make retains the existing test-build default. Test compilation requires GNU
 
 | 命令 | 作用 |
 |------|------|
-| `IMBOYENV=local make eunit` | 委派 `quality-full`，由构建收据决定复用/重建，不重复运行原生 EUnit |
-| `IMBOYENV=local make eunit t=<模块名>` | 原生定向入口；支持 `t=模块:函数`，需要 DB 时使用 `eunit-local t=...` 或显式注入配置 |
-| `IMBOYENV=local make eunit-local` | 无显式测试参数时走 `quality-full`；显式 `t` / `EUNIT_CONFIG` / `EUNIT_MODS` / `EUNIT_USE_RELAY`（含空值）走 legacy |
-| `make eunit-legacy` | 强制 legacy：配置注入 + 可选 PG 中继 + 私有 HTTP 端口；`EUNIT_CONFIG` 默认 `config/sys.local` |
-| `make eunit-all` / `make quality-full` | 质量全量入口；保留许可、资源门和完整性判定 |
+| `make eunit` / `make eunit t=<模块名>` | 恒为 erlang.mk 原生单 VM EUnit（不改写规则）；`t=` 支持模块或 `模块:函数`，不过滤 `Excl` |
+| `make eunit-local` / `make eunit-local t=<模块名>` | 固定为本地隔离单 VM 包装器：私有 HTTP 端口 19980/19970 + 可选 PG 中继（`EUNIT_USE_RELAY=0` 直连）；`EUNIT_CONFIG` 默认 `config/sys.local` |
+| `make eunit-legacy` / `make eunit-local-legacy` | `eunit-local` 的兼容别名（纯前置依赖、无独立配方），行为与 `eunit-local` 完全一致 |
+| `make eunit-full`（别名 `make eunit-all` / `make quality-full`） | 显式并行质量全量入口；需供给质量门控控制上下文（`IMBOY_QUALITY_CTRL` / `STATE.json`），未供给时明确失败、不静默降级 legacy |
 | `make quality-group g=模块1,模块2` | 质量诊断分组，只产生部分执行结果 |
 | `make e2ee-verify` | E2EE 全套验证（安全门禁 + 专项 EUnit 套件） |
 | `make ct` | Common Test（`CT_CONFIG ?= config/sys.config`，`TEST_HTTP_PORT ?= 0`） |
@@ -152,9 +151,9 @@ The Makefile's compile_proto.erl hook generates src/imboy_pb.erl and src/textgua
 
 Use a shared feature prefix for the four templates. The handler requires an authenticated current_uid and POST; register its route separately. Logic translates business results and error codes; DS validates the positive user ID and two strings of 1–255 bytes. Adapt the repository's TSID key, JSONB data and audit columns to a real migration. The sample query returns at most 20 recent rows; implement pagination for a real list contract. find_by_id(Id, Uid), update(Id, Data, Uid) and delete(Id, Uid) restrict created_by in SQL. Reads preserve binary database keys and decode only data. Embedded EUnit tests use the native TEST define. These changes affect newly generated files only.
 
-非 local 环境的 `eunit` 和 `IMBOY_EUNIT_INNER` 非空的内层调用保留原生路由。全量原生列表保留 `talk_record_owned_eunit_fixture` 包装与独占套件排除；TSID 全局状态、AG31/HIRD 专属 PG、迁移 DDL、附件协议等排除项仍由各自专项门执行。定向 `t=` 不过滤；显式空 `EUNIT_MODS` 不能产生零用例成功。Make 路由与 `imboy_quality_build:entry_route/1` 的 origin 判定保持一致。
+`eunit` 不由 `Makefile` 或 `include/quality.mk` 重新定义（`EUNIT` 保持 `system`），也不随 `IMBOYENV` 或门控 `STATE.json` 改变路径。全量原生列表保留 `talk_record_owned_eunit_fixture` 包装与独占套件排除；TSID 全局状态、AG31/HIRD 专属 PG、迁移 DDL、附件协议等排除项仍由各自专项门执行。定向 `t=` 不过滤；显式空 `EUNIT_MODS=` 仍失败关闭。命令行传入的 `EUNIT_MODS` 由 GNU make 经 `MAKEFLAGS` 原生透传给 `eunit-local` 的内层调用。`IMBOY_BACKEND_ACCEPTANCE=1` 的全量验收请显式执行 `make backend-acceptance IMBOY_BACKEND_ACCEPTANCE=1`。
 
-Non-local and inner EUnit calls retain native routing. Excluded exclusive suites still belong to their specialized gates; targeted selections are unfiltered, while an empty explicit module selection fails. The Make routing follows the authoritative Erlang origin table.
+`eunit` is never redefined by `Makefile` or `include/quality.mk` (`EUNIT` stays `system`), and its execution path no longer depends on `IMBOYENV` or gate `STATE.json`. Bare native runs keep the `talk_record_owned_eunit_fixture` wrapper and `Excl` exclusions (owned by their specialized gates); targeted `t=` selections are unfiltered, and an explicit empty `EUNIT_MODS=` fails closed. Command-line `EUNIT_MODS` propagates to `eunit-local`'s inner `make` via `MAKEFLAGS`. For backend acceptance with `IMBOY_BACKEND_ACCEPTANCE=1`, run `make backend-acceptance IMBOY_BACKEND_ACCEPTANCE=1` explicitly.
 
 ## 相关文档
 
