@@ -26,6 +26,8 @@ jobs:
       JOURNAL_SHA: 9854dbab52bc8d6adfb9e334f47f24286cdbfee5
       # Official Docker Library Ubuntu 24.04, reviewed linux/amd64 child manifest.
       UBUNTU_IMAGE: docker.io/library/ubuntu@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a
+      # Canonical signed Noble archive used in both ephemeral roots below.
+      PG30_APT_SNAPSHOT: '20261224T100000Z'
     steps:
       - name: Check out CI-only acceptance helpers
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -107,12 +109,12 @@ jobs:
           (evidence / "short-plan.json").write_text(json.dumps(report, sort_keys=True) + "\n")
           PY
 
-      - name: Install build prerequisites on the disposable runner
+      - name: Install auxiliary host tools for SQL admission and migration
         shell: bash
         run: |
           set -euo pipefail
-          # Packaging inventories nginx as an installed runtime dependency. Never start
-          # it or expose port 80 merely to collect that package lock.
+          # These are auxiliary host tools only. The publisher observes only the
+          # independently isolated root pinned below; never start a host service.
           if systemctl is-active --quiet nginx.service; then
             echo 'Refusing active host nginx in the disposable runner' >&2
             exit 1
@@ -132,36 +134,61 @@ jobs:
             exit 1
           fi
 
-      - name: Build pinned native dependencies and Backend release without starting services
+      - name: Preflight the pinned Ubuntu package root before native compilation
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          lane="$GITHUB_WORKSPACE/acceptance-lane/scripts/ci/pg30-v53"
+          export PG30_DIAGNOSTICS_FILE="$PG30_EVIDENCE/fixture-stages.tsv"
+          printf 'stage\tstatus\texit\tcode\n' > "$PG30_DIAGNOSTICS_FILE"
+          source "$lane/diagnostics.sh"
+          pg30_capture base_pull "$PG30_ROOT/base-image.private.log" \
+            docker pull --platform linux/amd64 "$UBUNTU_IMAGE"
+          # shellcheck disable=SC2016  # expands inside the bash -c child
+          pg30_capture base_manifest "$PG30_ROOT/base-manifest.private.log" bash -c \
+            'test "$(docker image inspect --format "{{.Os}}/{{.Architecture}}" "$1")" = linux/amd64' \
+            pg30-base-manifest "$UBUNTU_IMAGE"
+          pg30_mark publisher_root START 0 not_finished
+          if bash "$lane/build_publisher_image.sh" "$UBUNTU_IMAGE" \
+                   > "$PG30_ROOT/publisher-image-id" 2> "$PG30_ROOT/publisher-image.private.log"; then
+            image=$(cat "$PG30_ROOT/publisher-image-id")
+            if [[ $image =~ ^sha256:[0-9a-f]{64}$ ]] &&
+               [[ "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" == linux/amd64 ]] &&
+               [[ "$(docker image inspect --format '{{index .Config.Labels "org.imboy.pg30.apt-snapshot"}}' "$image")" == "$PG30_APT_SNAPSHOT" ]]; then
+              pg30_mark publisher_root PASS 0 ok
+            else
+              pg30_mark publisher_root FAIL 1 fixture_image_architecture
+              exit 1
+            fi
+          else
+            rc=$?
+            code=$(pg30_classify fixture_image "$PG30_ROOT/publisher-image.private.log")
+            pg30_mark publisher_root FAIL "$rc" "$code"
+            exit "$rc"
+          fi
+
+      - name: Build pinned native dependencies and Backend in the reviewed root without starting services
         shell: bash
         run: |
           set -euo pipefail
           umask 077
           pg=/opt/imboy/runtime/postgresql
+          repo="$GITHUB_WORKSPACE/backend-frozen"
+          lane="$GITHUB_WORKSPACE/acceptance-lane/scripts/ci/pg30-v53"
           test ! -e /opt/imboy
-          sudo -n install -d -m 0755 -o "$(id -u)" -g "$(id -g)" /opt/imboy/runtime
-          # PostGIS 3.6.4 builds raster upgrade SQL through multiple recursive
-          # targets sharing rtpostgis.sql.tmp; do not run those targets concurrently.
-          bash deploy/native-shell/tools/build-native-dependencies.sh --repo "$GITHUB_WORKSPACE/backend-frozen" \
-            --sha "$CANDIDATE_SHA" --work "$PG30_ROOT/native-deps" --otp-prefix "$PG30_ROOT/otp" \
-            --pg-prefix "$pg" --jobs 1
-          export PATH="$PG30_ROOT/otp/bin:$PATH"
-          bash deploy/native-shell/tools/build-backend.sh --repo "$GITHUB_WORKSPACE/backend-frozen" \
-            --sha "$CANDIDATE_SHA" --out "$PG30_ROOT/backend-out" --jobs 3
-          backend="$PG30_ROOT/backend-out/backend"
-          (cd "$backend" && sha256sum --quiet -c BUILD_FILES.sha256)
-          pg_version=$("$pg/bin/postgres" --version)
-          [[ "$pg_version" == 'postgres (PostgreSQL) 18.7' ]]
-          sharedir=$("$pg/bin/pg_config" --sharedir)
-          for extension in pgcrypto pg_jieba timescaledb vector postgis pg_trgm btree_gin btree_gist citext unaccent intarray pg_stat_statements; do
-            test -f "$sharedir/extension/$extension.control"
-          done
-          {
-            printf 'postgres=%s\nextension_controls=12/12\n' "$pg_version"
-            printf 'backend_build_manifest_sha256='
-            sha256sum "$backend/BUILD_FILES.sha256" | cut -d ' ' -f 1
-            printf 'full_pg30=NOT_RUN\n'
-          } | tee "$PG30_EVIDENCE/build.txt"
+          # Mount the prefix parent: the frozen builder refuses an existing PG prefix.
+          sudo -n install -d -m 0755 -o "$(id -u)" -g "$(id -g)" "${pg%/*}"
+          mkdir -m 700 "$PG30_ROOT/build-home"
+          image=$(cat "$PG30_ROOT/publisher-image-id")
+          [[ $image =~ ^sha256:[0-9a-f]{64}$ ]]
+          docker run --rm --pull=never --platform linux/amd64 --user "$(id -u):$(id -g)" \
+            --mount "type=bind,src=$repo,dst=$repo,readonly" \
+            --mount "type=bind,src=$lane,dst=$lane,readonly" \
+            --mount "type=bind,src=$PG30_ROOT,dst=$PG30_ROOT" --mount "type=bind,src=${pg%/*},dst=${pg%/*}" \
+            -e "HOME=$PG30_ROOT/build-home" -e PG30_APT_SNAPSHOT "$image" \
+            bash "$lane/publish_in_pinned_root.sh" "$repo" "$CANDIDATE_SHA" "$PG30_ROOT" "$pg" build
+          cp -- "$PG30_ROOT/publisher-proof/build.txt" "$PG30_EVIDENCE/build.txt"
 
       - name: Assemble the publisher payload and build the owned native PG fixture
         shell: bash
@@ -171,22 +198,19 @@ jobs:
           repo="$GITHUB_WORKSPACE/backend-frozen"
           lane="$GITHUB_WORKSPACE/acceptance-lane/scripts/ci/pg30-v53"
           pg=/opt/imboy/runtime/postgresql
-          export PATH="$PG30_ROOT/otp/bin:$PATH"
-          export LD_LIBRARY_PATH="$pg/lib"
+          export PATH="$PG30_ROOT/otp/bin:$PATH" LD_LIBRARY_PATH="$pg/lib"
           export PG30_DIAGNOSTICS_FILE="$PG30_EVIDENCE/fixture-stages.tsv"
-          printf 'stage\tstatus\texit\tcode\n' > "$PG30_DIAGNOSTICS_FILE"
           source "$lane/diagnostics.sh"
+          image=$(cat "$PG30_ROOT/publisher-image-id")
+          [[ $image =~ ^sha256:[0-9a-f]{64}$ ]]
           pg30_capture publisher "$PG30_ROOT/publisher.private.log" \
-            bash deploy/native-shell/tools/prepare-payload.sh --repo "$repo" \
-            --sha "$CANDIDATE_SHA" --release-dir "$PG30_ROOT/backend-out/backend" \
-            --pg-prefix "$pg" --garage-bin "$PG30_ROOT/native-deps/garage" \
-            --release-id v53-d875dcc32-x64 --out "$PG30_ROOT/publisher-payload"
-          pg30_capture base_pull "$PG30_ROOT/base-image.private.log" \
-            docker pull --platform linux/amd64 "$UBUNTU_IMAGE"
-          # shellcheck disable=SC2016  # expands inside the bash -c child
-          pg30_capture base_manifest "$PG30_ROOT/base-manifest.private.log" bash -c \
-            'test "$(docker image inspect --format "{{.Os}}/{{.Architecture}}" "$1")" = linux/amd64' \
-            pg30-base-manifest "$UBUNTU_IMAGE"
+            docker run --rm --pull=never --platform linux/amd64 --user "$(id -u):$(id -g)" \
+              --mount "type=bind,src=$repo,dst=$repo,readonly" \
+              --mount "type=bind,src=$lane,dst=$lane,readonly" \
+              --mount "type=bind,src=$PG30_ROOT,dst=$PG30_ROOT" --mount "type=bind,src=${pg%/*},dst=${pg%/*}" \
+              -e "HOME=$PG30_ROOT/build-home" -e PG30_APT_SNAPSHOT "$image" \
+              bash "$lane/publish_in_pinned_root.sh" "$repo" "$CANDIDATE_SHA" "$PG30_ROOT" "$pg" publish
+          cp -- "$PG30_ROOT/publisher-proof/publisher-lock.txt" "$PG30_EVIDENCE/publisher-lock.txt"
           bash "$lane/stage_after_native_build.sh" "$repo" "$PG30_ROOT/publisher-payload" \
             "$UBUNTU_IMAGE" "$pg/bin/psql" > "$PG30_ROOT/fixture-stage.private.log" 2>&1
           pg30_mark fixture_receipts START 0 not_finished
@@ -266,5 +290,7 @@ jobs:
             ${{ env.PG30_EVIDENCE }}/verdict.txt
             ${{ env.PG30_EVIDENCE }}/compiler-diagnostics.txt
             ${{ env.PG30_EVIDENCE }}/fixture-stages.tsv
+            ${{ env.PG30_EVIDENCE }}/publisher-lock.txt
+            ${{ env.PG30_EVIDENCE }}/apt-missing-pins.tsv
           if-no-files-found: warn
           retention-days: 7

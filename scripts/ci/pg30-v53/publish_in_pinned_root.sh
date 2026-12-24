@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Invoked in the matching pinned Ubuntu publisher root, with read-only code mounts.
+set -euo pipefail
+umask 077
+[[ $# == 5 ]] || exit 2
+repo=$1
+sha=$2
+root=$3
+pg=$4
+phase=$5
+[[ "$phase" == build || "$phase" == publish ]]
+[[ "$pg" == /opt/imboy/runtime/postgresql && "$sha" =~ ^[a-f0-9]{40}$ ]]
+[[ $(git -C "$repo" rev-parse HEAD) == "$sha" && -d $root &&
+   -r /etc/apt/pg30-official.sources && -w $root ]]
+if [[ "$phase" == build ]]; then
+    [[ ! -e "$pg" && ! -L "$pg" && -w "${pg%/*}" ]]
+else
+    [[ -d "$pg" && -r "$pg/bin/pg_config" ]]
+fi
+mkdir -p "$root/publisher-proof"
+snapshot=$(sed -n 's|^URIs: https://snapshot.ubuntu.com/ubuntu/\([0-9TZ]*\)/$|\1|p' /etc/apt/pg30-official.sources)
+[[ "$snapshot" == "${PG30_APT_SNAPSHOT:?}" ]]
+export PATH="$root/otp/bin:$PATH" LD_LIBRARY_PATH="$pg/lib"
+backend="$root/backend-out/backend"
+if [[ "$phase" == build ]]; then
+    # No services, local DB, credential mounts or old payload.
+    bash "$repo/deploy/native-shell/tools/build-native-dependencies.sh" --repo "$repo" \
+        --sha "$sha" --work "$root/native-deps" --otp-prefix "$root/otp" --pg-prefix "$pg" --jobs 1
+    bash "$repo/deploy/native-shell/tools/build-backend.sh" --repo "$repo" \
+        --sha "$sha" --out "$root/backend-out" --jobs 3
+    (cd "$backend" && sha256sum --quiet -c BUILD_FILES.sha256)
+    pg_version=$("$pg/bin/postgres" --version)
+    [[ "$pg_version" == 'postgres (PostgreSQL) 18.7' ]]
+    sharedir=$("$pg/bin/pg_config" --sharedir)
+    for extension in pgcrypto pg_jieba timescaledb vector postgis pg_trgm btree_gin btree_gist citext unaccent intarray pg_stat_statements; do
+        test -f "$sharedir/extension/$extension.control"
+    done
+    {
+        printf 'postgres=%s\nextension_controls=12/12\napt_snapshot=%s\n' "$pg_version" "$snapshot"
+        printf 'backend_build_manifest_sha256='
+        sha256sum "$backend/BUILD_FILES.sha256" | cut -d ' ' -f 1
+        printf 'full_pg30=NOT_RUN\n'
+    } > "$root/publisher-proof/build.txt"
+    exit 0
+fi
+# Publisher tooling's installed-package receipts are now evaluated in exactly
+# the same immutable base + APT snapshot as the fixture. Never use host dpkg.
+bash "$repo/deploy/native-shell/tools/prepare-payload.sh" --repo "$repo" \
+    --sha "$sha" --release-dir "$backend" --pg-prefix "$pg" --garage-bin "$root/native-deps/garage" \
+    --release-id v53-d875dcc32-x64 --out "$root/publisher-payload"
+lock="$root/publisher-payload/metadata/host-runtime-packages.tsv"
+{
+    printf 'apt_snapshot=%s\npublisher_os=ubuntu:24.04/amd64\n' "$snapshot"
+    printf 'publisher_runtime_lock_sha256='
+    sha256sum "$lock" | cut -d ' ' -f1
+    printf 'publisher_runtime_lock_rows=%s\n' "$(awk 'NR>1 {n++} END {print n+0}' "$lock")"
+} > "$root/publisher-proof/publisher-lock.txt"

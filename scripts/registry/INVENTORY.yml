@@ -3624,3 +3624,24 @@
   purpose: "Regression test fixture milestone integrity and private-log redaction"
   evidence: ".github/workflows/pg30-v53-native-preflight.yml"
   notes: "Offline only; deliberately fails simulated phases and checks the actual rc"
+
+- path: scripts/ci/pg30-v53/configure_ubuntu_snapshot.sh
+  category: acceptance
+  disposition: keep
+  purpose: "Configure one fixed Canonical-signed Noble archive for the disposable publisher and fixture"
+  evidence: ".github/workflows/pg30-v53-native-preflight.yml"
+  notes: "Linux amd64 build root only; no fallback to rolling archive or third-party repositories"
+
+- path: scripts/ci/pg30-v53/build_publisher_image.sh
+  category: acceptance
+  disposition: keep
+  purpose: "Build the verified temporary Ubuntu amd64 package root before compiling candidate sources"
+  evidence: ".github/workflows/pg30-v53-native-preflight.yml"
+  notes: "Job-local Docker image; no push or service startup"
+
+- path: scripts/ci/pg30-v53/publish_in_pinned_root.sh
+  category: acceptance
+  disposition: keep
+  purpose: "Build and package the frozen source inside the runtime fixture's identical reviewed Ubuntu package root"
+  evidence: ".github/workflows/pg30-v53-native-preflight.yml"
+  notes: "Requires a read-only candidate mount; host installed package versions are not publisher provenance"

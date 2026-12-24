@@ -267,6 +267,10 @@ def pg_fixture(args, repo, mod, artifact):
     pgimg = json.loads(command(["docker", "image", "inspect", args.pg_image], "approved local PG image"))[0]
     require(pgimg.get("Os") == "linux" and pgimg.get("Architecture") == "amd64", "PG image must have linux/amd64 manifest")
     require(pgimg.get("Id") == args.pg_image, "missing immutable resolved PG image ID")
+    snap = os.environ.get("PG30_APT_SNAPSHOT", "")
+    labels = (pgimg.get("Config") or {}).get("Labels") or {}
+    require(re.fullmatch(r"20[0-9]{6}T[0-9]{6}Z", snap) and labels.get("org.imboy.pg30.apt-snapshot") == snap,
+            "fixture image provenance differs from the same publisher Ubuntu snapshot")
     # Use the reviewed ELF/runtime receipt host psql path, not a developer shell's PG aliases.
     psql_bin = regular(args.psql.resolve(strict=True))
     require(os.access(psql_bin, os.X_OK) and str(psql_bin).endswith("/psql"), "explicit executable psql required")
@@ -361,7 +365,7 @@ def pg_fixture(args, repo, mod, artifact):
                 label="owned PG extension functionality probe operation")
     require(check.splitlines() == ["t", "\t".join(["t"] * 9)], "owned PG extension functionality probe failed")
     prep.update({"container_id": exact, "image_id": pgimg["Id"], "pg_version": PG_VERSION, "system_identifier": sid,
-                 "ext_versions": versions, "ownership": "PHYSICAL_AND_LOOPBACK_SQL_MATCH",
+                 "ext_versions": versions, "ownership": "PHYSICAL_AND_LOOPBACK_SQL_MATCH", "apt_snapshot": snap,
                  "migration_status": "NOT_RUN", "live_app_binding": "NOT_RUN",
                  "pg30_outage": "NOT_RUN", "a2_a3_a4_s8": "NOT_ATTESTED_BY_THIS_STAGE"})
     write_json(root / "pg-prep-receipt.json", prep)

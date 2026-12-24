@@ -11,6 +11,8 @@ trap 'rc=$?; if ((rc)) && [[ -n "$stage" ]]; then pg30_mark "$stage" FAIL "$rc" 
 REPO=$(realpath -e -- "$1")
 PAYLOAD=$(realpath -e -- "$2")
 BASE=$3
+snap=${PG30_APT_SNAPSHOT:?}
+[[ $snap =~ ^20[0-9]{6}T[0-9]{6}Z$ ]]
 SHA=d875dcc3207e6565f03badc709eccdaf1f2372eb
 TREE=79ed7a17848c596e68576e3d58013fe969c824de
 [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_OS:-}" == Linux && "${RUNNER_ARCH:-}" == X64 ]]
@@ -34,6 +36,10 @@ payload_verify_hashes "$PG" FILES.sha256
 pg_hash=$(sha256sum "$PG/FILES.sha256" | cut -d ' ' -f 1)
 [[ $(payload_value "$PAYLOAD/metadata/release.env" PG_PAYLOAD_SHA256) == "$pg_hash" ]]
 cmp "$PAYLOAD/metadata/upstream-native-pins.json" "$REPO/scripts/ci/native-eunit-pins.json"
+lock="$PAYLOAD/metadata/host-runtime-packages.tsv"
+binding="${PG30_ROOT:?}/publisher-proof/publisher-lock.txt"
+[[ ! -L $binding && $(payload_value "$binding" apt_snapshot) == "$snap" &&
+   $(payload_value "$binding" publisher_runtime_lock_sha256) == "$(sha256sum "$lock" | cut -d ' ' -f 1)" ]]
 [[ -d "${RUNNER_TEMP:?}" && -O $RUNNER_TEMP ]]
 context=$(mktemp -d "$RUNNER_TEMP/pg30-v53-image.XXXXXXXX")
 mkdir -m 700 "$context/pg"
@@ -42,6 +48,8 @@ for sub in bin lib share; do cp -a -- "$PG/$sub" "$context/pg/"; done
 payload_check_tree "$context/pg"
 cp -- "$PAYLOAD/metadata/host-runtime-packages.tsv" "$context/packages.tsv"
 cp -- "$REPO/deploy/native-shell/tools/lib-host-packages.sh" "$context/"
+cp -- "$SELF/configure_ubuntu_snapshot.sh" "$context/"
+cp -L -- /etc/ssl/certs/ca-certificates.crt "$context/bootstrap-ca.crt"
 install -m 755 "$SELF/pg30-fixture-entrypoint.sh" "$context/entrypoint"
 (
     cd "$context/pg"
@@ -52,17 +60,30 @@ ARG BASE
 FROM ${BASE}
 ARG FROZEN_SOURCE
 ARG PG_PAYLOAD_SHA256
-LABEL org.imboy.pg30.source="${FROZEN_SOURCE}" org.imboy.pg30.pg-payload-sha256="${PG_PAYLOAD_SHA256}"
+ARG APT_SNAPSHOT
+LABEL org.imboy.pg30.source="${FROZEN_SOURCE}" org.imboy.pg30.pg-payload-sha256="${PG_PAYLOAD_SHA256}" org.imboy.pg30.apt-snapshot="${APT_SNAPSHOT}"
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
-COPY packages.tsv lib-host-packages.sh /tmp/pg30-build/
-RUN printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d && chmod 755 /usr/sbin/policy-rc.d && \
+COPY packages.tsv lib-host-packages.sh configure_ubuntu_snapshot.sh /tmp/pg30-build/
+COPY bootstrap-ca.crt /etc/apt/pg30-bootstrap-ca.crt
+RUN bash /tmp/pg30-build/configure_ubuntu_snapshot.sh "$APT_SNAPSHOT"; \
     payload_die() { echo "$*" >&2; exit 2; }; \
     payload_need() { command -v "$1" >/dev/null || payload_die "missing tool $1"; }; \
     source /tmp/pg30-build/lib-host-packages.sh; \
     HOST_NATIVE_ARCH=$(dpkg --print-architecture); [[ $HOST_NATIVE_ARCH == amd64 ]]; \
     host_load_lock /tmp/pg30-build/packages.tsv; \
-    apt-get update; export DEBIAN_FRONTEND=noninteractive; \
-    apt-get -s install --no-install-recommends "${HOST_LOCK_SPECS[@]}" > /tmp/pg30-build/apt-plan; \
+    export DEBIAN_FRONTEND=noninteractive; \
+    if ! apt-get -s install --no-install-recommends "${HOST_LOCK_SPECS[@]}" > /tmp/pg30-build/apt-plan; then \
+        for key in "${HOST_LOCK_KEYS[@]}"; do \
+            pkg=${key%:*}; arch=${key##*:}; version=${HOST_LOCK_VERSION[$key]}; \
+            row=$(host_dpkg_record "$pkg" || :); \
+            spec="$key=$version"; [[ $arch != all ]] || spec="$pkg=$version"; \
+            if [[ $row != "$pkg"$'\t'"$version"$'\t'"$arch" ]] && \
+               ! apt-cache show "$spec" 2>/dev/null | grep -Fx "Version: $version" >/dev/null; then \
+                printf 'PG30_APT_MISSING\t%s\t%s\t%s\n' "$pkg" "$version" "$arch" >&2; \
+            fi; \
+        done; \
+        exit 2; \
+    fi; \
     host_validate_apt_plan /tmp/pg30-build/apt-plan; \
     apt-get -y install --no-install-recommends "${HOST_LOCK_SPECS[@]}"; \
     for key in "${HOST_LOCK_KEYS[@]}"; do \
@@ -85,13 +106,28 @@ EXPOSE 5432
 ENTRYPOINT ["/usr/local/bin/pg30-fixture-entrypoint"]
 CMD ["postgres"]
 EOF
-# No build until user-authorized next job. Uses only signed Ubuntu apt and optional exact snapshot;
+# The separately authorized job uses only the signed, shared exact Ubuntu snapshot;
 # no package pins fall back to 'latest'. An unavailable exact package fails closed.
 printf 'local_fixture_image_context=%s\n' "$context"
 pg30_mark "$stage" PASS 0 ok
 stage=''
-pg30_capture fixture_image "$context/build.log" \
-    docker build --platform linux/amd64 --pull=false --iidfile "$context/image.iid" \
+if pg30_capture fixture_image "$context/build.log" \
+    docker build --platform linux/amd64 --pull=false --progress=plain --iidfile "$context/image.iid" \
       --build-arg "BASE=$BASE" --build-arg "FROZEN_SOURCE=$SHA" \
-      --build-arg "PG_PAYLOAD_SHA256=$pg_hash" "$context"
+      --build-arg "PG_PAYLOAD_SHA256=$pg_hash" --build-arg "APT_SNAPSHOT=$snap" "$context"; then
+    :
+else
+    rc=$?
+    # Export only exact rows already admitted in the public publisher lock
+    # and explicitly identified as absent. No text from BuildKit is forwarded.
+    awk -F '\t' 'NR==FNR {if(FNR>1) rows[$0]=1; next}
+      NF==4 && $1 ~ /^#[0-9]+ [0-9.]+ PG30_APT_MISSING$/ {
+        key=$2 FS $3 FS $4;
+        if (key in rows && !(key in emitted)) { print key; emitted[key]=1 }
+      }' "$lock" "$context/build.log" > "$context/missing.tsv"
+    if [[ -s $context/missing.tsv ]]; then
+        mv -- "$context/missing.tsv" "${PG30_DIAGNOSTICS_FILE%/*}/apt-missing-pins.tsv"
+    fi
+    exit "$rc"
+fi
 printf 'pg_fixture_image_id=%s\n' "$(cat "$context/image.iid")"

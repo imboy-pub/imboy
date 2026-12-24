@@ -3,7 +3,7 @@
 pg30_mark() {
     local stage=$1 status=$2 rc=$3 reason=$4 path=${PG30_DIAGNOSTICS_FILE:?}
     case "$stage" in
-        publisher|base_pull|base_manifest|publisher_receipts|candidate_archive|candidate_archive_admission|fixture_inputs|fixture_image|fixture_image_receipt|fixture_launch_admission|fixture_receipts|fixture_migrations) ;;
+        publisher|publisher_root|base_pull|base_manifest|publisher_receipts|candidate_archive|candidate_archive_admission|fixture_inputs|fixture_image|fixture_image_receipt|fixture_launch_admission|fixture_receipts|fixture_migrations) ;;
         *) return 2 ;;
     esac
     case "$status:$rc:$reason" in
