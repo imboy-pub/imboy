@@ -572,7 +572,9 @@ playback_ticket_test_() ->
         Now = os:system_time(second),
         ?assert(maps:get(<<"expiry">>, T1) > Now),
         ?assert(maps:get(<<"expiry">>, T1) =< Now + 3600),
-        ?assert(is_binary(maps:get(<<"expires_at">>, T1))),
+        %% V3 契约：expires_at 统一为 unix 秒（= minted URL 过期时刻；
+        %% 旧 RFC3339 binary 形态已退役，见 talk_record_grant_playback:open/3）。
+        ?assert(is_integer(maps:get(<<"expires_at">>, T1))),
         ?assertEqual(0, maps:get(<<"position_ms">>, T1)),
         %% 校验点（网关逐段/Range 重验）：验签 + ACL + acl_revision 通过
         {ok, Claims} = talk_record_grant_playback:verify_ticket(Ticket),
