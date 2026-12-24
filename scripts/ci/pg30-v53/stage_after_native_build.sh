@@ -50,9 +50,19 @@ if [[ ! $image =~ ^sha256:[0-9a-f]{64}$ ]]; then
     exit 1
 fi
 pg30_mark fixture_image_receipt PASS 0 ok
+rc=0
 pg30_capture fixture_launch_admission "$OUT/pg-prep-receipt.private.log" \
     python3 -B "$SELF/prepare_v53.py" fixture "${args[@]}" \
-    --pg-image "$image" --psql "$PSQL" --launch-synthetic-fixture
+    --pg-image "$image" --psql "$PSQL" --launch-synthetic-fixture || rc=$?
+if ((rc)); then
+    owned=$(sed -n 's/^owned_prep_directory=//p' "$OUT/pg-prep-receipt.private.log")
+    diag="$owned/pg-readiness-diagnostic.json"
+    if [[ "$owned" == "$RUNNER_TEMP"/pg30-v53-prep-* && "$owned" != *$'\n'* &&
+          -d "$owned" && ! -L "$owned" && -O "$owned" && -f "$diag" && ! -L "$diag" ]]; then
+        cp -- "$diag" "${PG30_DIAGNOSTICS_FILE%/*}/pg-readiness-diagnostic.json"
+    fi
+    exit "$rc"
+fi
 cat -- "$OUT/pg-prep-receipt.private.log"
 printf 'continuation_root=%s\n' "$OUT"
 printf 'status=PREP_ONLY_NOT_PG30_ACCEPTANCE\n'

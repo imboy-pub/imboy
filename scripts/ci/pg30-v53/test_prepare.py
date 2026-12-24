@@ -88,6 +88,47 @@ class PrepTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"one standard"):
             s.compose_spec(owner,27412,"irrelevant",bad,"ephemeral")
 
+    def test_exact_bridge_is_verified_before_and_after_start(self):
+        owner = "pg30v53-act-" + "a"*16
+        ident = "b"*64
+        netid = "c"*64
+        bridge = owner + "-fixture"
+        network = {"Name": bridge, "Driver": "bridge", "Id": netid,
+                   "Labels": {"org.imboy.pg30.owner": owner, "com.docker.compose.project": owner},
+                   "IPAM": {"Config": [{"Gateway": "172.26.1.1", "Subnet": "172.26.1.0/24"}]},
+                   "Containers": {}}
+        self.assertEqual(s.verify_fixture_bridge(owner, network), "172.26.1.1")
+        raw = {"NetworkSettings": {"Networks": {bridge: {"IPAddress":"172.26.1.2",
+                                                         "Gateway":"172.26.1.1", "NetworkID":netid}}}}
+        network["Containers"] = {ident: {}}
+        self.assertEqual(s.verify_fixture_bridge(owner, network, ident, raw), "172.26.1.1")
+        with self.assertRaisesRegex(ValueError, "membership"):
+            s.verify_fixture_bridge(owner, network)  # Already occupied is not prelaunch.
+        with self.assertRaisesRegex(ValueError, "membership"):
+            s.verify_fixture_bridge(owner, dict(network, Containers={ident:{}, "foreign":{}}), ident, raw)
+        route = ("Iface Destination Gateway Flags RefCnt Use Metric Mask\n"
+                 "eth0 00000000 01011AAC 0003 0 0 0 00000000\n")
+        self.assertEqual(s.pg_route_gateway(route), "172.26.1.1")
+        with self.assertRaisesRegex(ValueError, "unique"):
+            s.pg_route_gateway(route + route.splitlines()[1] + "\n")
+
+    def test_created_image_and_only_loopback_mount_are_bound_before_start(self):
+        owner = "pg30v53-act-" + "a"*16
+        ident = "b"*64
+        image = "sha256:" + "c"*64
+        check = {"Id": ident, "Name": "/" + owner + "-pg", "Image": image,
+                 "Config": {"Labels":{"org.imboy.pg30.owner":owner,"org.imboy.pg30.source":s.BACKEND}},
+                 "State":{"Status":"created","Running":False},
+                 "HostConfig": {"NetworkMode":owner+"-fixture", "Privileged":False,
+                                "RestartPolicy":{"Name":"no"},
+                                "PortBindings":{"5432/tcp":[{"HostIp":"127.0.0.1","HostPort":"27642"}]}},
+                 "Mounts": [{"Type":"volume","Name":owner+"-pgdata"}]}
+        self.assertEqual(s.prelaunch_fixture_container(check, owner, image, 27642), ident)
+        with self.assertRaisesRegex(ValueError, "compose create"):
+            s.prelaunch_fixture_container(dict(check, State={"Status":"running","Running":True}), owner, image, 27642)
+        with self.assertRaisesRegex(ValueError, "port publication"):
+            s.prelaunch_fixture_container(check, owner, image, 27643)
+
     def test_runtime_needs_genuine_actions_x64_context_first(self):
         with patch.dict(os.environ, {}, clear=True):
             with self.assertRaisesRegex(ValueError, "authorized Actions"):

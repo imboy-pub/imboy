@@ -4,6 +4,7 @@
 import argparse
 import hashlib
 import importlib.util
+import ipaddress
 import json
 import os
 import platform
@@ -14,8 +15,9 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-import time
 from pathlib import Path, PurePosixPath
+
+from pg_readiness import poll_owned_pg
 
 BACKEND = "d875dcc3207e6565f03badc709eccdaf1f2372eb"
 TREE = "79ed7a17848c596e68576e3d58013fe969c824de"
@@ -42,12 +44,10 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def command(args, label, *, timeout=30, cwd=None, env=None, data=None, ready_probe=False):
+def command(args, label, *, timeout=30, cwd=None, env=None, data=None):
     # Captured stderr may contain ephemeral credentials. Never print it.
     run = subprocess.run(args, cwd=cwd, env=env, input=data, capture_output=True,
                          text=True, timeout=timeout, check=False)
-    if ready_probe and run.returncode in (1, 2, 3):
-        return None
     require(run.returncode == 0, f"{label} exited {run.returncode}")
     return run.stdout
 
@@ -234,6 +234,68 @@ def compose_spec(owner, port, image, image_cfg, password):
     }
 
 
+
+def verify_fixture_bridge(owner, network, container_id=None, container=None):
+    name = owner + "-fixture"
+    labels = network.get("Labels") or {}
+    members = (network.get("Containers") or {})
+    require(network.get("Name") == name and network.get("Driver") == "bridge"
+            and bool(HEX64.fullmatch(str(network.get("Id", ""))))
+            and labels.get("org.imboy.pg30.owner") == owner
+            and labels.get("com.docker.compose.project") == owner
+            and set(members) == ({container_id} if container_id is not None else set()),
+            "fixture Docker bridge owner/membership differs")
+    configs = (network.get("IPAM") or {}).get("Config") or []
+    require(len(configs) == 1, "fixture bridge must have exactly one IPv4 subnet")
+    try:
+        address = ipaddress.IPv4Address(configs[0]["Gateway"])
+        subnet = ipaddress.IPv4Network(configs[0]["Subnet"])
+    except (TypeError, ValueError, KeyError):
+        raise ValueError("fixture bridge should have one exact IPv4 gateway and subnet") from None
+    private = any(subnet.subnet_of(ipaddress.IPv4Network(block))
+                  for block in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+    require(private and address in subnet and address not in (subnet.network_address, subnet.broadcast_address),
+            "fixture bridge gateway must belong to the exact private RFC1918 subnet")
+    if container_id is not None:
+        connections = ((container.get("NetworkSettings") or {}).get("Networks") or {})
+        require(set(connections) == {name}, "fixture container must join only its owned bridge")
+        attached = connections[name]
+        try:
+            member = ipaddress.IPv4Address(attached["IPAddress"])
+        except (TypeError, ValueError, KeyError):
+            raise ValueError("fixture bridge container must have an exact IPv4 assignment") from None
+        require(member in subnet and address != member and attached.get("Gateway") == str(address)
+                and attached.get("NetworkID") == network.get("Id"),
+                "fixture bridge gateway does not bind the exact owned container")
+    return str(address)
+
+
+def prelaunch_fixture_container(raw, owner, image_id, port):
+    cid = raw.get("Id", "")
+    cfg = raw.get("HostConfig") or {}
+    labels = (raw.get("Config") or {}).get("Labels") or {}
+    require(HEX64.fullmatch(cid) and raw.get("Name") == "/" + owner + "-pg"
+            and raw.get("Image") == image_id and labels.get("org.imboy.pg30.owner") == owner
+            and labels.get("org.imboy.pg30.source") == BACKEND
+            and (raw.get("State") or {}).get("Status") == "created"
+            and (raw.get("State") or {}).get("Running") is False,
+            "fixture compose create must precede starting the exact owned image")
+    require(cfg.get("NetworkMode") == owner + "-fixture" and cfg.get("Privileged") is False
+            and (cfg.get("RestartPolicy") or {}).get("Name") in ("", "no")
+            and cfg.get("PortBindings") == {"5432/tcp": [{"HostIp": "127.0.0.1", "HostPort": str(port)}]}
+            and [(m.get("Type"), m.get("Name")) for m in (raw.get("Mounts") or [])]
+                == [("volume", owner + "-pgdata")],
+            "fixture compose create has inadmissible network/mount/host port publication")
+    return cid
+
+
+def pg_route_gateway(routes):
+    rows = [parts[2] for row in routes.splitlines() if len(parts := row.split()) >= 8
+            and parts[1] == "00000000" and parts[3] == "0003" and parts[7] == "00000000"]
+    require(len(rows) == 1 and bool(re.fullmatch(r"[0-9A-F]{8}", rows[0])),
+            "fixture container route does not identify a unique IPv4 gateway")
+    return str(ipaddress.IPv4Address(bytes.fromhex(rows[0])[::-1]))
+
 def extensions(repo):
     pins = json.loads((repo / STOCK_PINS).read_text())
     exts = pins.get("extensions")
@@ -302,37 +364,62 @@ def pg_fixture(args, repo, mod, artifact):
     guard = ["bash", str(repo / "scripts/checks/check_resource_isolation.sh")]
     command(guard + ["compose-check", "-p", owner, "-f", str(cfg)], label, cwd=root, env=env)
 
-    # This is the only state-changing runtime operation. No reuse, stop, restart, rm, or existing data.
+    # Separate creation from start; prove the stopped resource's exact owning bridge
+    # and gateway before PostgreSQL initializes its SCRAM configuration.
     print(f"owned_prep_directory={root}", flush=True)
-    command(["docker", "compose", "-p", owner, "-f", str(cfg), "up", "-d", "--pull", "never", "pg"],
-            "new synthetic PG fixture startup", cwd=root, env=env, timeout=90)
-    raw = json.loads(command(["docker", "inspect", "--type", "container", owner + "-pg"], "owned PG inspect"))[0]
-    exact = raw.get("Id", "")
+    command(["docker", "compose", "-p", owner, "-f", str(cfg), "create", "--pull", "never", "pg"],
+            "new synthetic PG fixture compose create", cwd=root, env=env, timeout=90)
+    def inspect_container(target):
+        return json.loads(command(["docker", "inspect", "--type", "container", target],
+                                  "owned PG inspect", env=env))[0]
+    def inspect_bridge():
+        values = json.loads(command(["docker", "network", "inspect", owner + "-fixture"],
+                                    "fixture owned bridge inspect", env=env))
+        require(len(values) == 1, "fixture bridge inspect did not identify one exact network")
+        return values[0]
+    volume = owner + "-pgdata"
+    def verify_volume(exact):
+        refs = command(["docker", "ps", "-aq", "--no-trunc", "--filter", "volume=" + volume],
+                       "exclusive named volume check", env=env)
+        require(refs.split() == [exact], "data volume is not exclusive to this fixture")
+    exact = prelaunch_fixture_container(inspect_container(owner + "-pg"), owner, pgimg["Id"], port)
+    verify_volume(exact)
+    initial_bridge = inspect_bridge()
+    gateway = verify_fixture_bridge(owner, initial_bridge)
+    # Docker start by immutable ID cannot re-resolve a different Compose image.
+    command(["docker", "start", exact], "new synthetic PG fixture startup", env=env, timeout=90)
+    raw = inspect_container(exact)
     mod.pg_container_identity(raw, exact, "127.0.0.1", port, owner)
     require(raw.get("Image") == pgimg["Id"], "fixture image changed before launch")
     require((raw.get("Config") or {}).get("Labels", {}).get("org.imboy.pg30.source") == BACKEND, "fixture source label mismatch")
-    volume = owner + "-pgdata"
-    require([m.get("Name") for m in raw.get("Mounts", ()) if m.get("Type") == "volume"] == [volume],
-            "fixture must mount just the one owned data volume")
-    refs = command(["docker", "ps", "-aq", "--no-trunc", "--filter", "volume=" + volume], "exclusive named volume check")
-    require(refs.split() == [exact], "data volume is not exclusive to this fixture")
+    verify_volume(exact)
+    active_bridge = inspect_bridge()
+    require(initial_bridge.get("Id") == active_bridge.get("Id")
+            and verify_fixture_bridge(owner, active_bridge, exact, raw) == gateway,
+            "verified owned bridge changed during immutable container start")
+    route = command(["docker", "exec", exact, "cat", "/proc/net/route"],
+                    "fixture gateway kernel route readback", env=env)
+    require(pg_route_gateway(route) == gateway, "fixture kernel route differs from its owned bridge gateway")
 
-    host_env = dict(env, PGPASSWORD=password, PGCONNECT_TIMEOUT="2", PGPASSFILE="/dev/null", PGSSLMODE="disable")
+    host_env = dict(env, LC_ALL="C", PGPASSWORD=password, PGCONNECT_TIMEOUT="2",
+                    PGPASSFILE="/dev/null", PGSSLMODE="disable")
     psql = [str(psql_bin), "-XqAtw", "-F", "\t", "-v", "ON_ERROR_STOP=1",
             "-h", "127.0.0.1", "-p", str(port), "-U", PG_ADMIN]
-    def sql(q, *, db=PG_DB, wait=False, label="owned loopback PG SQL"):
+    def sql(q, *, db=PG_DB, label="owned loopback PG SQL"):
         require(db in ("postgres", PG_DB), "outside fixture database names")
-        return command(psql + ["-d", db, "-c", q], label, timeout=6 if wait else 30,
-                       env=host_env, ready_probe=wait)
-    try:
-        for _ in range(80):
-            if sql("SELECT 1", db="postgres", wait=True) == "1\n":
-                break
-            time.sleep(0.5)
-        else:
-            raise ValueError("approved owned PG fixture not ready on loopback")
-    except ValueError:
-        raise ValueError("owned PG startup/loopback readiness failed; inspect only this owned fixture") from None
+        return command(psql + ["-d", db, "-c", q], label, timeout=30, env=host_env)
+
+    ready = poll_owned_pg(psql + ["-d", "postgres", "-c", "SELECT 1"], host_env, exact, env,
+                          lambda record: write_json(root / "pg-readiness-diagnostic.json", record))
+    require(ready, "owned PG startup/loopback readiness failed; see the typed diagnostic")
+    host_source = sql("SELECT host(inet_client_addr())", db="postgres").strip()
+    require(host_source in (gateway, "127.0.0.1"),
+            "authenticated SQL source does not match the owned gateway or IPv4 loopback")
+    inside = command(["docker", "exec", "--env", "PGPASSWORD", exact, "psql",
+                      "-XqAtw", "-v", "ON_ERROR_STOP=1", "-h", "127.0.0.1", "-p", "5432",
+                      "-U", PG_ADMIN, "-d", "postgres", "-c", "SELECT host(inet_client_addr())"],
+                     "inside fixture password-authenticated loopback readback", env=host_env, timeout=10)
+    require(inside == "127.0.0.1\n", "inside fixture password-authenticated loopback differs")
     identity = sql("SELECT current_database(), current_setting('server_version_num'), system_identifier::text FROM pg_control_system()", db="postgres")
     db, vnum, sid = identity.strip().split("\t")
     require(db == "postgres" and vnum == "180007" and sid.isdigit(), "owned PG SQL DB/version/identity mismatch")
@@ -366,6 +453,9 @@ def pg_fixture(args, repo, mod, artifact):
     require(check.splitlines() == ["t", "\t".join(["t"] * 9)], "owned PG extension functionality probe failed")
     prep.update({"container_id": exact, "image_id": pgimg["Id"], "pg_version": PG_VERSION, "system_identifier": sid,
                  "ext_versions": versions, "ownership": "PHYSICAL_AND_LOOPBACK_SQL_MATCH", "apt_snapshot": snap,
+                 "dedicated_bridge_gateway_and_route_match": True,
+                 "published_authenticated_client_source": "owned_bridge_gateway" if host_source == gateway else "ipv4_loopback",
+                 "container_loopback_authenticated": True,
                  "migration_status": "NOT_RUN", "live_app_binding": "NOT_RUN",
                  "pg30_outage": "NOT_RUN", "a2_a3_a4_s8": "NOT_ATTESTED_BY_THIS_STAGE"})
     write_json(root / "pg-prep-receipt.json", prep)

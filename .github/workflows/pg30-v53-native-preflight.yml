@@ -291,6 +291,7 @@ jobs:
             ${{ env.PG30_EVIDENCE }}/verdict.txt
             ${{ env.PG30_EVIDENCE }}/compiler-diagnostics.txt
             ${{ env.PG30_EVIDENCE }}/fixture-stages.tsv
+            ${{ env.PG30_EVIDENCE }}/pg-readiness-diagnostic.json
             ${{ env.PG30_EVIDENCE }}/publisher-lock.txt
             ${{ env.PG30_EVIDENCE }}/apt-missing-pins.tsv
             ${{ env.PG30_EVIDENCE }}/apt-plan-conflicts.tsv

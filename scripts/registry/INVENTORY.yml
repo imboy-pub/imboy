@@ -3659,3 +3659,17 @@
   purpose: "Pin Ubuntu's installed libc-bin companion beside the exact libc6 fixture package"
   evidence: "scripts/ci/pg30-v53/build_pg_fixture.sh"
   notes: "No publisher payload mutation, wildcard, downgrades or generic Apt solver exceptions"
+
+- path: scripts/ci/pg30-v53/pg_readiness.py
+  category: acceptance
+  disposition: keep
+  purpose: "Diagnose the frozen owned PostgreSQL fixture using allowlisted startup and loopback facts"
+  evidence: "scripts/ci/pg30-v53/prepare_v53.py"
+  notes: "The original authenticated SELECT 1 gate remains authoritative; no raw logs or secrets"
+
+- path: scripts/ci/pg30-v53/test_pg_readiness.py
+  category: acceptance
+  disposition: keep
+  purpose: "Exercise typed PG readiness failure evidence and the unchanged strict host assertion"
+  evidence: "scripts/ci/pg30-v53/pg_readiness.py"
+  notes: "No service, database state or credentials required"
