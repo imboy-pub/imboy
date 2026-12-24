@@ -55,9 +55,9 @@ backend:
   talkRecordJobWorkerEnabled: true
 
   # ── 附件删除 worker ───────────────────────────────────────────────────────
-  # delete_intent 附件字节的物理删除（不可逆）。缺省关闭：关闭时删除后的存储清理
-  # 一直停在 pending；确认备份/保留策略后显式设为 true。
-  attachmentDeleteWorkerEnabled: false
+  # delete_intent 附件字节的物理删除（不可逆）。缺省开启：关闭时删除后的存储清理
+  # 一直停在 pending、已删内容滞留对象存储；不需物理清理的部署显式设为 false。
+  attachmentDeleteWorkerEnabled: true
 
   # ── TSID V10 generator（全非敏感，经 ConfigMap 明文注入）─────────────────
   # 无持久化状态卷。全集群 (dcId, nodeId) 必须唯一：V10 无跨实例互斥锁，

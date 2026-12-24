@@ -166,8 +166,8 @@ services:
       # 面聊记录作业 worker：本锚点被 api 档（开发后端）与 test 档共用，test 档须
       #   保持关闭（用例经 run_once 直驱），故缺省关闭；要用面聊记录时在 .env 设 true。
       IMBOY_TALK_RECORD_JOB_WORKER_ENABLED: ${IMBOY_TALK_RECORD_JOB_WORKER_ENABLED:-false}
-      # 附件删除 worker：物理删除 delete_intent 附件的字节（不可逆），缺省关闭；
-      #   关闭时删除记录/附件后的存储清理一直停在 pending。确需物理清理时在 .env 设 true。
+      # 附件删除 worker：物理删除 delete_intent 附件的字节（不可逆）。本锚点为 api（开发）/
+      #   test 档共用，缺省关闭（生产档缺省开启）；要用物理清理时在 .env 设 true。
       IMBOY_ATTACHMENT_DELETE_WORKER_ENABLED: ${IMBOY_ATTACHMENT_DELETE_WORKER_ENABLED:-false}
       IMBOY_DIRECT_CLEANUP_PG_USER: ${IMBOY_DIRECT_CLEANUP_PG_USER:-}
       IMBOY_DIRECT_CLEANUP_PG_PASSWORD: ${IMBOY_DIRECT_CLEANUP_PG_PASSWORD:-}
@@ -577,9 +577,9 @@ services:
       # 面聊记录后台作业 worker：装配 / AI / 清理重试作业的消费。关闭时录完的记录
       #   停在 assembling、删除后的存储清理不推进；默认开启。
       IMBOY_TALK_RECORD_JOB_WORKER_ENABLED: ${IMBOY_TALK_RECORD_JOB_WORKER_ENABLED:-true}
-      # 附件删除 worker：delete_intent 附件字节的物理删除（不可逆）。缺省关闭：关闭时删除后的
-      #   存储清理一直停在 pending；确认备份/保留策略后在 .env 设 true。
-      IMBOY_ATTACHMENT_DELETE_WORKER_ENABLED: ${IMBOY_ATTACHMENT_DELETE_WORKER_ENABLED:-false}
+      # 附件删除 worker：delete_intent 附件字节的物理删除（不可逆）。生产档缺省开启：关闭时
+      #   删除后的存储清理一直停在 pending、已删内容滞留对象存储；不需物理清理的在 .env 设 false。
+      IMBOY_ATTACHMENT_DELETE_WORKER_ENABLED: ${IMBOY_ATTACHMENT_DELETE_WORKER_ENABLED:-true}
       # ── LiveKit SFU（群通话/屏幕共享）/ LiveKit SFU ─────────────────────────
       # LK-01 域名收敛：信令默认走独立 RTC 域 WSS（wss://<RTC_DOMAIN>，由 nginx
       # 反代 7880），不再经 ${API_DOMAIN:-}/livekit 子路径。显式设置

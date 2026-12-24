@@ -742,9 +742,9 @@ override_talk_record_job_worker() ->
 
 %% @doc 附件删除 worker 开关（{imboy, attachment_delete_worker_enabled}）。
 %% 缺省关闭：关闭时 delete_intent 附件的字节不会被物理删除，删除记录后的
-%% 存储清理（面聊记录音频、聊天附件）一直停在 pending。开启即不可逆地删字节，
-%% 故仓内各部署模板一律不替运维缺省打开；容器部署无 sys.config 可写，经本变量
-%% 显式开启；缺失保留部署配置，非法值 fail-fast（对齐其余布尔覆盖）。
+%% 存储清理（面聊记录音频、聊天附件）一直停在 pending。开启即不可逆地删字节；
+%% 生产部署模板缺省开启（dev/test 档保持关闭），容器部署无 sys.config 可写，
+%% 经本变量覆盖；缺失保留部署配置，非法值 fail-fast（对齐其余布尔覆盖）。
 -spec override_attachment_delete_worker() -> ok.
 override_attachment_delete_worker() ->
     override_boolean_key(

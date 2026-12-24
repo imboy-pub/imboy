@@ -634,15 +634,17 @@ esac
 TALK_RECORD_JOB_WORKER=$(echo "${IMBOY_TALK_RECORD_JOB_WORKER_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
 case "$TALK_RECORD_JOB_WORKER" in
     true|1) ok "面聊记录后台作业 worker 已开启（IMBOY_TALK_RECORD_JOB_WORKER_ENABLED=true）" ;;
-    *) warn "IMBOY_TALK_RECORD_JOB_WORKER_ENABLED 已关闭：除非镜像内 sys.config 显式设置了 talk_record_job_worker_enabled，否则面聊记录的装配/清理作业不会被消费，录完的记录会停在 assembling" ;;
+    false|0) warn "IMBOY_TALK_RECORD_JOB_WORKER_ENABLED 已关闭：除非镜像内 sys.config 显式设置了 talk_record_job_worker_enabled，否则面聊记录的装配/清理作业不会被消费，录完的记录会停在 assembling" ;;
+    *) err "IMBOY_TALK_RECORD_JOB_WORKER_ENABLED 取值非法（「${IMBOY_TALK_RECORD_JOB_WORKER_ENABLED}」）：仅接受 true / 1 / false / 0（忽略大小写与首尾空白），后端节点会拒绝启动" ;;
 esac
 
-# 附件删除 worker：物理删除 delete_intent 附件字节（不可逆）。仓内各部署模板缺省关闭，
-# 与 docker-compose.yml（${IMBOY_ATTACHMENT_DELETE_WORKER_ENABLED:-false}）一致。
-ATTACHMENT_DELETE_WORKER=$(echo "${IMBOY_ATTACHMENT_DELETE_WORKER_ENABLED:-false}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
+# 附件删除 worker：物理删除 delete_intent 附件字节（不可逆）。缺省 true，与生产部署模板
+# （docker-compose.yml 生产档 ${IMBOY_ATTACHMENT_DELETE_WORKER_ENABLED:-true}）一致。
+ATTACHMENT_DELETE_WORKER=$(echo "${IMBOY_ATTACHMENT_DELETE_WORKER_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
 case "$ATTACHMENT_DELETE_WORKER" in
-    true|1) ok "附件删除 worker 已开启（IMBOY_ATTACHMENT_DELETE_WORKER_ENABLED=true）：delete_intent 附件字节会被物理删除" ;;
-    *) warn "IMBOY_ATTACHMENT_DELETE_WORKER_ENABLED 未开启：删除记录/附件后的存储字节不会物理清理，清理状态一直停在 pending（不可逆删除，确认备份/保留策略后在 .env 设 true）" ;;
+    true|1) ok "附件删除 worker 已开启（IMBOY_ATTACHMENT_DELETE_WORKER_ENABLED=true，不可逆）：delete_intent 附件字节会被物理删除" ;;
+    false|0) warn "IMBOY_ATTACHMENT_DELETE_WORKER_ENABLED 已关闭：删除记录/附件后的存储字节不会物理清理，清理状态一直停在 pending" ;;
+    *) err "IMBOY_ATTACHMENT_DELETE_WORKER_ENABLED 取值非法（「${IMBOY_ATTACHMENT_DELETE_WORKER_ENABLED}」）：仅接受 true / 1 / false / 0（忽略大小写与首尾空白），后端节点会拒绝启动" ;;
 esac
 
 # ── P0-04：monitoring 启用时 postgres_exporter 必须使用专用只读账号 ───────────
