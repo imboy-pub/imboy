@@ -42,8 +42,7 @@ setup() ->
     ok = epgsql:close(Guard),
     S = inttest_marker_db:provision(#{
         env_prefix => <<"ACK_FIX">>,
-        connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]},
-        candidate_template => true
+        connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]}
     }),
     try
         application:set_env(pooler, pools, []),
