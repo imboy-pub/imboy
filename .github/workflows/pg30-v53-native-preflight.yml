@@ -299,6 +299,20 @@ jobs:
               --psql "$pg/bin/psql" --otp "$PG30_ROOT/otp" || rc=$?
           if ((rc)); then
             printf 'phase1_live_readiness=FAIL\nshort_window=NOT_RUN\nformal_pg30=NOT_RUN\n' > "$PG30_EVIDENCE/verdict.txt"
+            diagnostic="$PG30_ROOT/live-readyz-diagnostic.private.json"
+            if [[ -f "$diagnostic" && ! -L "$diagnostic" && -O "$diagnostic" ]]; then
+              "$python" -B - "$lane" "$diagnostic" "$PG30_EVIDENCE/live-readyz-diagnostic.json" <<'PY'
+          import json, sys
+          from pathlib import Path
+          lane, private, public = map(Path, sys.argv[1:])
+          sys.path.insert(0, str(lane))
+          import live_readyz_diagnostics as diag
+          try:
+              diag.prep.write_json(public, diag.validate_diag(json.loads(private.read_text())))
+          except (OSError, TypeError, ValueError, KeyError):
+              raise SystemExit("allowlisted readyz diagnostic unavailable") from None
+          PY
+            fi
             exit "$rc"
           fi
           # Re-encode only the schema-checked receipt; never upload mixed stdout/stderr.
@@ -358,6 +372,7 @@ jobs:
             ${{ env.PG30_EVIDENCE }}/pg-prep-receipt.json
             ${{ env.PG30_EVIDENCE }}/migration-receipt.json
             ${{ env.PG30_EVIDENCE }}/live-readiness.json
+            ${{ env.PG30_EVIDENCE }}/live-readyz-diagnostic.json
             ${{ env.PG30_EVIDENCE }}/verdict.txt
             ${{ env.PG30_EVIDENCE }}/compiler-diagnostics.txt
             ${{ env.PG30_EVIDENCE }}/fixture-stages.tsv

@@ -3694,3 +3694,17 @@
   purpose: "Hash-lock two universal Python wheels for disposable V5.3 readiness probes"
   evidence: ".github/workflows/pg30-v53-native-preflight.yml"
   notes: "No bundled libpq; verify the same-job native 18.7 library"
+
+- path: scripts/ci/pg30-v53/live_readyz_diagnostics.py
+  category: acceptance
+  disposition: keep
+  purpose: "Report only typed Backend state after the original native readyz gate already failed"
+  evidence: ".github/workflows/pg30-v53-native-preflight.yml"
+  notes: "Observe only the independently owned synthetic runtime; never expose raw logs or change the verdict"
+
+- path: scripts/ci/pg30-v53/test_live_readyz_diagnostics.py
+  category: acceptance
+  disposition: keep
+  purpose: "Test loopback diagnostic classifications, private-data omission and shared PG policy"
+  evidence: "scripts/ci/pg30-v53/live_readyz_diagnostics.py"
+  notes: "No real Backend, PG mutation, or outage"

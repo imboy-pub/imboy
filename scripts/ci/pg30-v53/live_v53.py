@@ -18,8 +18,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import IO
 
+import live_readyz_diagnostics as diag
 import migrate_v53 as migration
 import prepare_v53 as prep
+from pg_readiness import client_code
 
 FIXTURE = "test/acceptance/delivery/pg30v52"
 PROJECTOR = "pg30_role_projection"
@@ -96,6 +98,41 @@ def portset(mod, pgport):
     return tuple(ports)
 
 
+def loopback_properties():
+    return [f"User={os.getuid()}", "IPAddressDeny=any", "IPAddressAllow=localhost", "NoNewPrivileges=yes"]
+
+
+def scoped_pg_connectivity(psql, job, root, pg, app, projector):
+    # The socket preflight uses a plain loopback server, not a Docker-published
+    # endpoint whose packet can have different forwarding semantics. Check
+    # both actual DB login roles from the same systemd policy as the Backend.
+    creds = root / "scoped-pg-probe.pw"
+    prep.write_private(creds, "".join(f'127.0.0.1:{pg["port"]}:{prep.PG_DB}:{role}:{password}\n'
+                                     for role, password in ((NATIVE_USER, app), (PROJECTOR, projector))))
+    opts = ["sudo", "-n", "systemd-run", "--quiet", "--wait", "--collect", "--pipe"]
+    for flag in loopback_properties() + ["UMask=0077"]:
+        opts += ["-p", flag]
+    cmd = [*opts, "--", "/usr/bin/env", "LC_ALL=C", "PGCONNECT_TIMEOUT=3", "PGSSLMODE=disable",
+           f"PGPASSFILE={creds}", "LD_LIBRARY_PATH=/opt/imboy/runtime/postgresql/lib", str(psql),
+           "-XqAtw", "-v", "ON_ERROR_STOP=1", "-h", "127.0.0.1", "-p", str(pg["port"]), "-d", prep.PG_DB]
+    for role in (NATIVE_USER, PROJECTOR):
+        query = "SELECT current_user,current_database()"
+        expected = f"{role}|{prep.PG_DB}"
+        if role == NATIVE_USER:
+            query += ",system_identifier::text FROM pg_control_system()"
+            expected += "|" + pg["system_identifier"]
+        try:
+            p = subprocess.run(cmd + ["-U", role, "-c", query], timeout=12, check=False, capture_output=True,
+                               text=True, encoding="utf-8", errors="replace")
+        except subprocess.TimeoutExpired:
+            return diag.scoped_pg_failure(job, role, "probe_timeout")
+        if p.returncode != 0:
+            return diag.scoped_pg_failure(job, role, client_code(p.stderr, p.returncode, p.stdout))
+        if p.stdout != expected + "\n":
+            return diag.scoped_pg_failure(job, role, "identity_mismatch")
+    return True
+
+
 def prove_backend_cgroup():
     # systemd may allow a unit to start even when cgroup-BPF is unavailable.
     # Compare host-loopback and this runner's own private interface (not an
@@ -127,10 +164,11 @@ except OSError as err:
     sys.exit(0 if err.errno in (errno.EPERM, errno.EACCES) else 2)
 sys.exit(2)
 """
-        prep.command(["sudo", "-n", "systemd-run", "--quiet", "--wait", "--collect",
-                      "-p", f"User={os.getuid()}", "-p", "IPAddressDeny=any",
-                      "-p", "IPAddressAllow=localhost", "--", "/usr/bin/python3", "-B",
-                      "-c", snippet, str(a), local, str(b)], "active loopback-only kernel policy")
+        preflight = ["sudo", "-n", "systemd-run", "--quiet", "--wait", "--collect"]
+        for flag in loopback_properties():
+            preflight += ["-p", flag]
+        prep.command(preflight + ["--", "/usr/bin/python3", "-B", "-c", snippet, str(a), local, str(b)],
+                     "active loopback-only kernel policy")
         with socket.create_connection((local, b), timeout=1):
             inbound, _ = denied.accept()
             inbound.close()
@@ -355,9 +393,8 @@ def start_backend(stack, root, node, dist, epmd, http, pg, keys, garage, release
     # Only host loopback allows this lab to reach its verified same-host Docker PG.
     # Keep the non-privileged Backend in a fresh disposable runtime unit; no install.
     unit = f"pg30-{secrets.token_hex(8)}.service"
-    props = ["Type=exec", f"User={os.getuid()}", f"WorkingDirectory={release}",
-             f"EnvironmentFile={envfile}", "IPAddressDeny=any", "IPAddressAllow=localhost",
-             "NoNewPrivileges=yes", "UMask=0077", "Restart=no", "TimeoutStopSec=20s",
+    props = loopback_properties() + ["Type=exec", f"WorkingDirectory={release}",
+             f"EnvironmentFile={envfile}", "UMask=0077", "Restart=no", "TimeoutStopSec=20s",
              f"StandardOutput=append:{root}/backend.private.log",
              f"StandardError=append:{root}/backend.private.log"]
     prep.write_private(root / "backend.private.log", "")
@@ -388,6 +425,7 @@ def start_backend(stack, root, node, dist, epmd, http, pg, keys, garage, release
                  "127.0.0.0/8" in parsed.get("IPAddressAllow", "") and
                  parsed.get("User") in {str(os.getuid()), pwd.getpwuid(os.getuid()).pw_name} and parsed.get("NoNewPrivileges") == "yes",
                  "systemd did not admit the owned nonprivileged loopback-only setup")
+    return unit
 
 
 def validate_public_receipt(raw: IO, pg, candidate):
@@ -485,7 +523,11 @@ def main():
         env = dict(prep.env_clean(), ERL_EPMD_PORT=str(epmd), ERL_FLAGS=os.environ["ERL_FLAGS"],
                    ERL_EPMD_ADDRESS="127.0.0.1", PGSSLMODE="disable", PGPASSFILE="/dev/null")
         stage = "pg_roles"
-        app, control, projector, sql = attest_pg(owned, pg, args.psql.resolve(strict=True), gateway)
+        psql = args.psql.resolve(strict=True)
+        app, control, projector, sql = attest_pg(owned, pg, psql, gateway)
+        stage = "scoped_pg"
+        prep.require(scoped_pg_connectivity(psql, job, root, pg, app, projector),
+                     "authenticated PG is not available to the owned Backend loopback policy")
         stage = "release_ownership"
         backend = payload / "payload/backend"
         prep.command(["sha256sum", "--quiet", "-c", "BUILD_FILES.sha256"], "fresh frozen publisher hash", cwd=backend)
@@ -500,11 +542,15 @@ def main():
             proc = foreground(stack, [str(native / "bin/epmd"), "-address", "127.0.0.1", "-port", str(epmd)],
                               env, root / "epmd.private.log", root)
             wait_port(epmd, proc)
-            start_backend(stack, root, node, dist, epmd, http, pg, (app, control, projector),
-                          (access, key, s3), release, repo)
+            unit = start_backend(stack, root, node, dist, epmd, http, pg, (app, control, projector),
+                                 (access, key, s3), release, repo)
             stage = "readyz"
-            prep.require(controller.wait_http_readyz(cfg.http_base, cfg.node, 120),
-                         "candidate /readyz did not prove exact isolated node")
+            if not controller.wait_http_readyz(cfg.http_base, cfg.node, 120):
+                # Probing after the original timeout is diagnostic only. It can
+                # never relabel this failed attempt or extend its readiness gate.
+                record = diag.diagnose(cfg.http_base, cfg.node, unit, root, native / "bin/epmd", epmd, dist, env)
+                prep.write_json(job / "live-readyz-diagnostic.private.json", diag.validate(record))
+                raise ValueError("candidate /readyz did not prove exact isolated node")
             stage = "live_binding"
             names = prep.command([str(native / "bin/epmd"), "-port", str(epmd), "-names"],
                                  "owned EPMD registration", env=env)
