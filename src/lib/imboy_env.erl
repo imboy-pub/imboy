@@ -80,6 +80,8 @@
 -export([override_attachment_storage_registry/0]).
 %% 单独导出便于 EUnit 直测面聊记录作业 worker 开关的 env 覆盖。
 -export([override_talk_record_job_worker/0]).
+%% 单独导出便于 EUnit 直测附件删除 worker 开关的 env 覆盖。
+-export([override_attachment_delete_worker/0]).
 %% 单独导出便于 EUnit 直测 env registry 的 JSON 解析/结构校验。
 -export([parse_attachment_registry_json/1]).
 %% 单独导出便于 EUnit 直测整数 env 解析（R0 容量参数 IMBOY_MAX_WS_CONNECTIONS）。
@@ -219,6 +221,9 @@ override_from_env() ->
 
     %% 面聊记录后台作业 worker：装配 / AI / 清理重试作业的消费开关（缺省关闭）
     ok = override_talk_record_job_worker(),
+
+    %% 附件删除 worker：delete_intent 附件字节的物理删除开关（缺省关闭，显式开启）
+    ok = override_attachment_delete_worker(),
 
     %% LiveKit SFU 凭证与信令地址
     ok = override_livekit(),
@@ -733,6 +738,17 @@ override_attachment_storage_registry() ->
 override_talk_record_job_worker() ->
     override_boolean_key(
         "IMBOY_TALK_RECORD_JOB_WORKER_ENABLED", talk_record_job_worker_enabled
+    ).
+
+%% @doc 附件删除 worker 开关（{imboy, attachment_delete_worker_enabled}）。
+%% 缺省关闭：关闭时 delete_intent 附件的字节不会被物理删除，删除记录后的
+%% 存储清理（面聊记录音频、聊天附件）一直停在 pending。开启即不可逆地删字节，
+%% 故仓内各部署模板一律不替运维缺省打开；容器部署无 sys.config 可写，经本变量
+%% 显式开启；缺失保留部署配置，非法值 fail-fast（对齐其余布尔覆盖）。
+-spec override_attachment_delete_worker() -> ok.
+override_attachment_delete_worker() ->
+    override_boolean_key(
+        "IMBOY_ATTACHMENT_DELETE_WORKER_ENABLED", attachment_delete_worker_enabled
     ).
 
 -spec derive_attachment_registry_from_garage() -> ok.

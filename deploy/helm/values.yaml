@@ -54,6 +54,11 @@ backend:
   # 存储清理不推进；启用面聊记录的部署必须为 true。
   talkRecordJobWorkerEnabled: true
 
+  # ── 附件删除 worker ───────────────────────────────────────────────────────
+  # delete_intent 附件字节的物理删除（不可逆）。缺省关闭：关闭时删除后的存储清理
+  # 一直停在 pending；确认备份/保留策略后显式设为 true。
+  attachmentDeleteWorkerEnabled: false
+
   # ── TSID V10 generator（全非敏感，经 ConfigMap 明文注入）─────────────────
   # 无持久化状态卷。全集群 (dcId, nodeId) 必须唯一：V10 无跨实例互斥锁，
   # 重复配置 = 同 CombinedNode 双写 = ID 碰撞，部署层负责保证。

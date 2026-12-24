@@ -125,6 +125,7 @@ V10 has five runtime overrides and no persistent cursor/fence directory. Unique 
 | `IMBOY_ATTACHMENT_REGISTRY_FROM_GARAGE` | `true` | registry 无根时由 Garage 四键派生；更换 Garage 地址/桶必须改显式 registry |
 | `IMBOY_TALK_RECORD_JOB_WORKER_ENABLED` | `true`（compose 生产档 / helm / native-shell 模板） | 面聊记录后台作业 worker：装配 / AI / 清理重试作业的消费；关闭时录完的记录停在 `assembling`、删除后的存储清理不推进。代码缺省 false（未设置即关闭，启动日志有 WARN）；dev/test compose 档缺省关闭（test 用例直驱 worker） |
 | `IMBOY_DIRECT_CLEANUP_PG_USER` / `IMBOY_DIRECT_CLEANUP_PG_PASSWORD` | 空 | direct-v1 清理任务专用 PG 账号（仅属 v5_worker，单独开通） |
+| `IMBOY_ATTACHMENT_DELETE_WORKER_ENABLED` | `false`（compose / helm / native-shell 模板均缺省关闭） | 附件删除 worker：物理删除 `delete_intent` 附件的字节（面聊记录音频、聊天附件）。开启即不可逆删除；关闭时删除后的存储清理一直停在 `pending`。代码缺省 false；仅接受精确的 `true` / `1`（忽略大小写与首尾空白），非法值拒启。确认备份/保留策略后显式开启 |
 | `IMBOY_EB_DIRECT_ENABLED` 与 `EB_PROOF_*`（12 项） | `false` / 模板值 | 企业 direct 独立 proof 身份与探针（启用需 `COMPOSE_PROFILES=enterprise-direct`） |
 | `IMBOY_JVERIFICATION_RSA_PRIV_KEY_FILE` | 复用登录 RSA 私钥 | 极光认证私钥 |
 | `LIVEKIT_RECORDING_BUCKET` | 未设置 | 录制输出桶（egress 录制当前不可用） |

@@ -637,6 +637,14 @@ case "$TALK_RECORD_JOB_WORKER" in
     *) warn "IMBOY_TALK_RECORD_JOB_WORKER_ENABLED 已关闭：除非镜像内 sys.config 显式设置了 talk_record_job_worker_enabled，否则面聊记录的装配/清理作业不会被消费，录完的记录会停在 assembling" ;;
 esac
 
+# 附件删除 worker：物理删除 delete_intent 附件字节（不可逆）。仓内各部署模板缺省关闭，
+# 与 docker-compose.yml（${IMBOY_ATTACHMENT_DELETE_WORKER_ENABLED:-false}）一致。
+ATTACHMENT_DELETE_WORKER=$(echo "${IMBOY_ATTACHMENT_DELETE_WORKER_ENABLED:-false}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
+case "$ATTACHMENT_DELETE_WORKER" in
+    true|1) ok "附件删除 worker 已开启（IMBOY_ATTACHMENT_DELETE_WORKER_ENABLED=true）：delete_intent 附件字节会被物理删除" ;;
+    *) warn "IMBOY_ATTACHMENT_DELETE_WORKER_ENABLED 未开启：删除记录/附件后的存储字节不会物理清理，清理状态一直停在 pending（不可逆删除，确认备份/保留策略后在 .env 设 true）" ;;
+esac
+
 # ── P0-04：monitoring 启用时 postgres_exporter 必须使用专用只读账号 ───────────
 # Compose 已删除 PG_EXPORTER_* → POSTGRES_* 回退；这里 fail-fast 保证 monitoring
 # 档不会带着空账号或复用主库账号上线（exporter 只需要 pg_monitor 只读角色，
