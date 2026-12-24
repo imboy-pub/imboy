@@ -85,6 +85,18 @@ class EnsureMarkerTemplateTests(unittest.TestCase):
         self.assertIn('env IMBOYENV=local make eunit-local EUNIT_CONFIG=config/sys EUNIT_USE_RELAY=0',
                       text)
 
+    def test_nightly_eb_proof_env_reaches_gate_command(self):
+        text = NIGHTLY.read_text(encoding='utf-8')
+        start = text.index('EB_PROOF_PG_HOST=127.0.0.1')
+        end = text.index('bash test/scripts/imboy/enterprise_asset_garage_gate.sh --with-eb-proof --')
+        # A comment or unrelated statement between the env prefix and the gate
+        # command terminates the continuation and drops EB_PROOF_PG_* from the
+        # child environment (nightly run 51541666161, step 11 failed in 13s).
+        for line in text[start:end].splitlines():
+            stripped = line.strip()
+            if stripped:
+                self.assertRegex(stripped, r'^EB_PROOF_PG_[A-Z_]+=.*\\$', stripped)
+
 
 if __name__ == '__main__':
     unittest.main()
