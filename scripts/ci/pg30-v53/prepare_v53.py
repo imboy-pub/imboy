@@ -316,9 +316,9 @@ def pg_fixture(args, repo, mod, artifact):
     host_env = dict(env, PGPASSWORD=password, PGCONNECT_TIMEOUT="2", PGPASSFILE="/dev/null", PGSSLMODE="disable")
     psql = [str(psql_bin), "-XqAtw", "-F", "\t", "-v", "ON_ERROR_STOP=1",
             "-h", "127.0.0.1", "-p", str(port), "-U", PG_ADMIN]
-    def sql(q, *, db=PG_DB, wait=False):
+    def sql(q, *, db=PG_DB, wait=False, label="owned loopback PG SQL"):
         require(db in ("postgres", PG_DB), "outside fixture database names")
-        return command(psql + ["-d", db, "-c", q], "owned loopback PG SQL", timeout=6 if wait else 30,
+        return command(psql + ["-d", db, "-c", q], label, timeout=6 if wait else 30,
                        env=host_env, ready_probe=wait)
     try:
         for _ in range(80):
@@ -345,7 +345,8 @@ def pg_fixture(args, repo, mod, artifact):
     available = sql("SELECT name, default_version, default_version FROM pg_available_extensions WHERE name IN (" +
                     ",".join("'" + n + "'" for n in names) + ")")
     attest_extensions(available, names)
-    sql("BEGIN;" + "".join(f'CREATE EXTENSION IF NOT EXISTS "{name}";' for name in names) + "COMMIT;")
+    sql("BEGIN;" + "".join(f'CREATE EXTENSION IF NOT EXISTS "{name}";' for name in names) + "COMMIT;",
+        label="owned PG extension create operation")
     ext_result = sql("SELECT e.extname, e.extversion, a.default_version FROM pg_extension e JOIN pg_available_extensions a "
                      "ON a.name=e.extname WHERE e.extname IN (" + ",".join("'" + n + "'" for n in names) + ") ORDER BY e.extname")
     versions = attest_extensions(ext_result, names)
@@ -356,7 +357,8 @@ def pg_fixture(args, repo, mod, artifact):
                 "length(encode(digest('pg30-explicit-test','sha256'),'hex')) = 64, "
                 "'A'::citext = 'a'::citext, unaccent('á') = 'a', similarity('abc','abc') = 1, "
                 "to_tsvector('jiebacfg','中文分词测试') <> ''::tsvector, "
-                "sort(ARRAY[2,1]) = ARRAY[1,2], true FROM (SELECT count(*) FROM pg_stat_statements) AS pgss; ROLLBACK;")
+                "sort(ARRAY[2,1]) = ARRAY[1,2], true FROM (SELECT count(*) FROM pg_stat_statements) AS pgss; ROLLBACK;",
+                label="owned PG extension functionality probe operation")
     require(check.splitlines() == ["t", "\t".join(["t"] * 9)], "owned PG extension functionality probe failed")
     prep.update({"container_id": exact, "image_id": pgimg["Id"], "pg_version": PG_VERSION, "system_identifier": sid,
                  "ext_versions": versions, "ownership": "PHYSICAL_AND_LOOPBACK_SQL_MATCH",

@@ -173,20 +173,36 @@ jobs:
           pg=/opt/imboy/runtime/postgresql
           export PATH="$PG30_ROOT/otp/bin:$PATH"
           export LD_LIBRARY_PATH="$pg/lib"
-          bash deploy/native-shell/tools/prepare-payload.sh --repo "$repo" \
+          export PG30_DIAGNOSTICS_FILE="$PG30_EVIDENCE/fixture-stages.tsv"
+          printf 'stage\tstatus\texit\tcode\n' > "$PG30_DIAGNOSTICS_FILE"
+          source "$lane/diagnostics.sh"
+          pg30_capture publisher "$PG30_ROOT/publisher.private.log" \
+            bash deploy/native-shell/tools/prepare-payload.sh --repo "$repo" \
             --sha "$CANDIDATE_SHA" --release-dir "$PG30_ROOT/backend-out/backend" \
             --pg-prefix "$pg" --garage-bin "$PG30_ROOT/native-deps/garage" \
-            --release-id v53-d875dcc32-x64 --out "$PG30_ROOT/publisher-payload" \
-            > "$PG30_ROOT/publisher.private.log" 2>&1
-          docker pull --platform linux/amd64 "$UBUNTU_IMAGE" > "$PG30_ROOT/base-image.private.log" 2>&1
-          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$UBUNTU_IMAGE")" = linux/amd64
+            --release-id v53-d875dcc32-x64 --out "$PG30_ROOT/publisher-payload"
+          pg30_capture base_pull "$PG30_ROOT/base-image.private.log" \
+            docker pull --platform linux/amd64 "$UBUNTU_IMAGE"
+          # shellcheck disable=SC2016  # expands inside the bash -c child
+          pg30_capture base_manifest "$PG30_ROOT/base-manifest.private.log" bash -c \
+            'test "$(docker image inspect --format "{{.Os}}/{{.Architecture}}" "$1")" = linux/amd64' \
+            pg30-base-manifest "$UBUNTU_IMAGE"
           bash "$lane/stage_after_native_build.sh" "$repo" "$PG30_ROOT/publisher-payload" \
             "$UBUNTU_IMAGE" "$pg/bin/psql" > "$PG30_ROOT/fixture-stage.private.log" 2>&1
+          pg30_mark fixture_receipts START 0 not_finished
           owned=$(sed -n 's/^owned_prep_directory=//p' "$PG30_ROOT/fixture-stage.private.log")
-          test -n "$owned" && test -f "$owned/pg-prep-receipt.json"
-          cp -- "$owned/candidate-binding.json" "$PG30_EVIDENCE/candidate-binding.json"
-          cp -- "$owned/pg-prep-receipt.json" "$PG30_EVIDENCE/pg-prep-receipt.json"
-          printf 'PG30_OWNED_DIR=%s\n' "$owned" >> "$GITHUB_ENV"
+          if [[ "$owned" == "$RUNNER_TEMP"/pg30-v53-prep-* && "$owned" != *$'\n'* &&
+                -d "$owned" && ! -L "$owned" && -O "$owned" &&
+                -f "$owned/pg-prep-receipt.json" && ! -L "$owned/pg-prep-receipt.json" &&
+                -f "$owned/candidate-binding.json" && ! -L "$owned/candidate-binding.json" ]] &&
+             cp -- "$owned/candidate-binding.json" "$PG30_EVIDENCE/candidate-binding.json" &&
+             cp -- "$owned/pg-prep-receipt.json" "$PG30_EVIDENCE/pg-prep-receipt.json"; then
+            printf 'PG30_OWNED_DIR=%s\n' "$owned" >> "$GITHUB_ENV"
+            pg30_mark fixture_receipts PASS 0 ok
+          else
+            pg30_mark fixture_receipts FAIL 1 fixture_receipt_missing_or_invalid
+            exit 1
+          fi
 
       - name: Run all pinned migrations and verify seeded non-superuser fixture
         shell: bash
@@ -196,10 +212,13 @@ jobs:
           lane="$GITHUB_WORKSPACE/acceptance-lane/scripts/ci/pg30-v53"
           pg=/opt/imboy/runtime/postgresql
           export LD_LIBRARY_PATH="$pg/lib"
-          python3 -B "$lane/migrate_v53.py" --repo "$GITHUB_WORKSPACE/backend-frozen" \
+          export PG30_DIAGNOSTICS_FILE="$PG30_EVIDENCE/fixture-stages.tsv"
+          source "$lane/diagnostics.sh"
+          pg30_capture fixture_migrations "$PG30_ROOT/migration-stage.private.log" \
+            python3 -B "$lane/migrate_v53.py" --repo "$GITHUB_WORKSPACE/backend-frozen" \
             --build "$PG30_ROOT/backend-out/work/imboy" --owned "$PG30_OWNED_DIR" \
-            --psql "$pg/bin/psql" --escript "$PG30_ROOT/otp/bin/escript" \
-            > "$PG30_EVIDENCE/migration-receipt.json"
+            --psql "$pg/bin/psql" --escript "$PG30_ROOT/otp/bin/escript"
+          cp -- "$PG30_OWNED_DIR/migration-receipt.json" "$PG30_EVIDENCE/migration-receipt.json"
           # The next run needs an isolated loopback application launch, exact live BEAM / PG
           # binding, signed clients, and Journal C2G prepare+activate. This workflow cannot
           # attest any of these or start an outage.
@@ -224,6 +243,14 @@ jobs:
           done
           if [[ -s "$out" ]]; then cat "$out"; else rm -f -- "$out"; fi
 
+      - name: Print public-safe fixture-stage milestones
+        if: always() && env.PG30_EVIDENCE != ''
+        shell: bash
+        run: |
+          if [[ -f "$PG30_EVIDENCE/fixture-stages.tsv" ]]; then
+            cat -- "$PG30_EVIDENCE/fixture-stages.tsv"
+          fi
+
       - name: Upload allowlisted short-prep evidence
         if: always() && env.PG30_EVIDENCE != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -238,5 +265,6 @@ jobs:
             ${{ env.PG30_EVIDENCE }}/migration-receipt.json
             ${{ env.PG30_EVIDENCE }}/verdict.txt
             ${{ env.PG30_EVIDENCE }}/compiler-diagnostics.txt
+            ${{ env.PG30_EVIDENCE }}/fixture-stages.tsv
           if-no-files-found: warn
           retention-days: 7

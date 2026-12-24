@@ -4,6 +4,10 @@ set -Eeuo pipefail
 umask 077
 [[ "$#" == 3 ]] || { echo "usage: $0 FROZEN_REPO VERIFIED_NATIVE_PAYLOAD_DIR REVIEWED_UBUNTU_REPODIGEST" >&2; exit 2; }
 SELF=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+source "$SELF/diagnostics.sh"
+stage=fixture_inputs
+pg30_mark "$stage" START 0 not_finished
+trap 'rc=$?; if ((rc)) && [[ -n "$stage" ]]; then pg30_mark "$stage" FAIL "$rc" invariant_refused; fi' EXIT
 REPO=$(realpath -e -- "$1")
 PAYLOAD=$(realpath -e -- "$2")
 BASE=$3
@@ -84,7 +88,10 @@ EOF
 # No build until user-authorized next job. Uses only signed Ubuntu apt and optional exact snapshot;
 # no package pins fall back to 'latest'. An unavailable exact package fails closed.
 printf 'local_fixture_image_context=%s\n' "$context"
-docker build --platform linux/amd64 --pull=false --iidfile "$context/image.iid" \
-    --build-arg "BASE=$BASE" --build-arg "FROZEN_SOURCE=$SHA" \
-    --build-arg "PG_PAYLOAD_SHA256=$pg_hash" "$context" > "$context/build.log" 2>&1
+pg30_mark "$stage" PASS 0 ok
+stage=''
+pg30_capture fixture_image "$context/build.log" \
+    docker build --platform linux/amd64 --pull=false --iidfile "$context/image.iid" \
+      --build-arg "BASE=$BASE" --build-arg "FROZEN_SOURCE=$SHA" \
+      --build-arg "PG_PAYLOAD_SHA256=$pg_hash" "$context"
 printf 'pg_fixture_image_id=%s\n' "$(cat "$context/image.iid")"

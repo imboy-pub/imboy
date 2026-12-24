@@ -7,6 +7,11 @@ umask 077
     exit 2
 }
 SELF=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+source "$SELF/diagnostics.sh"
+stage=publisher_receipts
+pg30_mark "$stage" START 0 not_finished
+# Keep original gate rc; publish only the named stage, never source stderr.
+trap 'rc=$?; if ((rc)) && [[ -n "$stage" ]]; then pg30_mark "$stage" FAIL "$rc" invariant_refused; fi' EXIT
 REPO=$(realpath -e -- "$1")
 PAYLOAD=$(realpath -e -- "$2")
 BASE=$3
@@ -23,18 +28,31 @@ payload_verify_hashes "$PAYLOAD" CHECKSUMS.sha256
 OUT=$(mktemp -d "$RUNNER_TEMP/pg30-v53-continuation.XXXXXXXX")
 BACKEND=$PAYLOAD/payload/backend
 payload_verify_hashes "$BACKEND" BUILD_FILES.sha256
+pg30_mark "$stage" PASS 0 ok
+stage=candidate_archive
+pg30_mark "$stage" START 0 not_finished
 # Use candidate-produced backend bytes, not the old Darwin/Rosetta packaged artifacts,
 # and not the stale metadata template from the checkout.
 tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -C "$BACKEND" \
     -cf - bin erts-17.1.4 lib releases | gzip -n > "$OUT/frozen-d875dcc32-relx.tar.gz"
 archive_sha=$(sha256sum "$OUT/frozen-d875dcc32-relx.tar.gz" | cut -d ' ' -f1)
+pg30_mark "$stage" PASS 0 ok
+stage=''
 args=(--repo "$REPO" --release "$OUT/frozen-d875dcc32-relx.tar.gz" --release-sha256 "$archive_sha"
       --build-receipt "$BACKEND/delivery-build/build.env" --scope core-lab)
-python3 -B "$SELF/prepare_v53.py" archive-check "${args[@]}" > "$OUT/candidate-binding.json"
+pg30_capture candidate_archive_admission "$OUT/candidate-binding.private.log" \
+    python3 -B "$SELF/prepare_v53.py" archive-check "${args[@]}"
 bash "$SELF/build_pg_fixture.sh" "$REPO" "$PAYLOAD" "$BASE" > "$OUT/pg-image-build.receipt"
+pg30_mark fixture_image_receipt START 0 not_finished
 image=$(sed -n 's/^pg_fixture_image_id=//p' "$OUT/pg-image-build.receipt")
-[[ $image =~ ^sha256:[0-9a-f]{64}$ ]]
-python3 -B "$SELF/prepare_v53.py" fixture "${args[@]}" \
-    --pg-image "$image" --psql "$PSQL" --launch-synthetic-fixture | tee "$OUT/pg-prep-receipt.log"
+if [[ ! $image =~ ^sha256:[0-9a-f]{64}$ ]]; then
+    pg30_mark fixture_image_receipt FAIL 1 invalid_fixture_image_id
+    exit 1
+fi
+pg30_mark fixture_image_receipt PASS 0 ok
+pg30_capture fixture_launch_admission "$OUT/pg-prep-receipt.private.log" \
+    python3 -B "$SELF/prepare_v53.py" fixture "${args[@]}" \
+    --pg-image "$image" --psql "$PSQL" --launch-synthetic-fixture
+cat -- "$OUT/pg-prep-receipt.private.log"
 printf 'continuation_root=%s\n' "$OUT"
 printf 'status=PREP_ONLY_NOT_PG30_ACCEPTANCE\n'

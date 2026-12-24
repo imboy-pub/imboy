@@ -3610,3 +3610,17 @@
   disposition: keep
   purpose: "Offline candidate archive, native fixture and scope guard regressions"
   evidence: ".github/workflows/pg30-v53-native-preflight.yml"
+
+- path: scripts/ci/pg30-v53/diagnostics.sh
+  category: acceptance
+  disposition: keep
+  purpose: "Expose only allowlisted PG30 fixture milestone and failure codes"
+  evidence: ".github/workflows/pg30-v53-native-preflight.yml"
+  notes: "Do not publish raw publisher, Docker, SQL or credential-bearing logs"
+
+- path: scripts/ci/pg30-v53/test_diagnostics.py
+  category: acceptance
+  disposition: keep
+  purpose: "Regression test fixture milestone integrity and private-log redaction"
+  evidence: ".github/workflows/pg30-v53-native-preflight.yml"
+  notes: "Offline only; deliberately fails simulated phases and checks the actual rc"
