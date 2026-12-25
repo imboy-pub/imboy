@@ -1,8 +1,20 @@
 -module(imboy_runtime_tests).
 -include_lib("eunit/include/eunit.hrl").
--export([init/1]).
+-export([init/1, start_limiter_fixture/0, init_limiter_fixture/0]).
 
-init([]) -> {ok, {#{strategy => one_for_one}, []}}.
+init([]) ->
+    Child = #{id => login_attempt_ds, start => {?MODULE, start_limiter_fixture, []}},
+    {ok, {#{strategy => one_for_one}, [Child]}}.
+
+start_limiter_fixture() ->
+    proc_lib:start_link(?MODULE, init_limiter_fixture, []).
+
+init_limiter_fixture() ->
+    true = register(login_attempt_ds, self()),
+    proc_lib:init_ack({ok, self()}),
+    receive
+        stop -> ok
+    end.
 
 pool_is_a_supervised_child_test() ->
     %% 2026-11-13 设计裁决：pooler 'pgsql' 池保持 pooler_sup 托管（不挂进
@@ -258,10 +270,19 @@ check_start(Mode) ->
         put(policy_warmed, true),
         ok
     end),
-    meck:expect(login_attempt_ds, activate_empty, fun(_) -> ok end),
+    meck:expect(login_attempt_ds, activate_empty, fun(Owner) ->
+        ?assertEqual(
+            [{login_attempt_ds, Owner, worker, [?MODULE]}],
+            supervisor:which_children(get(runtime_sup))
+        ),
+        put(limiter_activated, Owner),
+        ok
+    end),
     meck:expect(group_event_handler, attach, fun() -> ok end),
     meck:expect(enterprise_oa_bootstrap, maybe_seed, fun() -> ok end),
     meck:expect(cowboy, start_clear, fun(_, _, _) ->
+        ?assertEqual(whereis(login_attempt_ds), get(limiter_activated)),
+        ?assert(is_pid(get(limiter_activated))),
         ?assertEqual(true, erase(policy_warmed)),
         ?assert(is_pid(get(runtime_sup))),
         ?assertNot(imboy_app:accepting_requests()),
@@ -278,6 +299,7 @@ check_start(Mode) ->
                 ?assert(imboy_app:accepting_requests());
             core_failure ->
                 ?assertEqual({error, synthetic_core_failure}, imboy_app:start_runtime([], http)),
+                ?assertEqual(0, meck:num_calls(login_attempt_ds, activate_empty, 1)),
                 ?assertEqual(0, meck:num_calls(cowboy, start_clear, 3));
             listener_failure ->
                 ?assertError(
@@ -285,6 +307,7 @@ check_start(Mode) ->
                     imboy_app:start_runtime([], http)
                 ),
                 ?assertNot(is_process_alive(get(runtime_sup))),
+                ?assertNot(is_process_alive(get(limiter_activated))),
                 ?assertNot(imboy_app:accepting_requests()),
                 ?assertEqual(0, meck:num_calls(cowboy, stop_listener, 1))
         end
