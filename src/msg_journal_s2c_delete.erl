@@ -146,7 +146,7 @@ session_proof(Auth) ->
 
 append(Action, MsgId, _Uid, Scope, Target, Epoch, Proof) ->
     Timeout = journal_timeout(),
-    case imboy_journal:append_s2c_delete(Action, Scope, Target, Epoch, Proof, Timeout) of
+    case msg_journal_route:append_s2c_delete(Action, Scope, Target, Epoch, Proof, Timeout) of
         {ok, {ok, Outcome, EventId, Partition, Seq}, _Leader} when
             Outcome =:= committed; Outcome =:= duplicate
         ->

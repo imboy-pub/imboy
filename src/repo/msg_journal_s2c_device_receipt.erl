@@ -16,7 +16,7 @@ project(
         payload := Payload
     } = Event
 ) when is_binary(Payload), byte_size(Payload) =< 1024 ->
-    case imboy_journal:verify_s2c_device_ack(Event, msg_journal_projector:timeout_ms()) of
+    case msg_journal_route:verify_s2c_device_ack(Event, msg_journal_projector:timeout_ms()) of
         {ok, ok, _Leader} ->
             case binary_to_term(Payload, [safe, used]) of
                 {{_Tenant, User, Device, Target}, Used} when Used =:= byte_size(Payload) ->

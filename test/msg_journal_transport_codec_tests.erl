@@ -1150,3 +1150,158 @@ roundtrip_native(Op, Native) ->
     ]),
     {_, R} = msg_journal_transport_codec:decode(Line, fun(_) -> Op end),
     R.
+
+%% ===================================================================
+%% window 9: $etf_b64 envelope + 8 new ops wire_args / local guards
+%% ===================================================================
+
+window9_wire_args_journal_decode_test_() ->
+    Proof = session_proof(),
+    Event = #{
+        event_id => <<"c2g:4:1">>,
+        idempotency_key => <<"c2g:4:1">>,
+        partition_key => <<"c2g:4">>,
+        event_type => <<"message.c2g.accepted">>,
+        producer_id => <<"51">>,
+        schema_version => 1,
+        accepted_at_ms => 1700000000000,
+        payload => <<0, 255, 131, 7>>,
+        recipient_uids => [51, 56]
+    },
+    Target = #{
+        partition_key => <<"c2g:4">>,
+        partition_seq => 9,
+        event_id => <<"c2g:4:1">>,
+        payload => <<255, 0>>
+    },
+    {ok, {group_send_context, 60, 9, P1, 300}} =
+        decode_with_journal(group_send_context, [60, 9, Proof, 300]),
+    {ok, {append_group_with_sequence, Ev2, 60, 9, 3, _P2, 300}} =
+        decode_with_journal(append_group_with_sequence, [Event, 60, 9, 3, Proof, 300]),
+    {ok, {group_member_status_batch, <<"tn-1">>, 51, [{60, 9}, {61, 10}], 300}} =
+        decode_with_journal(group_member_status_batch, [<<"tn-1">>, 51, [{60, 9}, {61, 10}], 300]),
+    {ok, {append_group_device_ack, 60, 9, T2, _P3, 300}} =
+        decode_with_journal(append_group_device_ack, [60, 9, Target, Proof, 300]),
+    {ok, {append_s2c_device_ack, <<"s2cnotice:abc">>, _P4, 300}} =
+        decode_with_journal(append_s2c_device_ack, [<<"s2cnotice:abc">>, Proof, 300]),
+    VerifyAck = #{
+        event_id => <<"a1">>,
+        idempotency_key => <<"a1">>,
+        partition_key => <<"s2c:1">>,
+        partition_seq => 2
+    },
+    {ok, {verify_s2c_device_ack, VA2, 300}} =
+        decode_with_journal(verify_s2c_device_ack, [VerifyAck, 300]),
+    {ok, {append_s2c_delete, <<"C2C_DEL_EVERYONE">>, 56, <<"msg-9">>, 4, P5, 300}} =
+        decode_with_journal(append_s2c_delete, [
+            <<"C2C_DEL_EVERYONE">>, 56, <<"msg-9">>, 4, c2c_proof(), 300
+        ]),
+    {ok, {append_s2c_delete, <<"C2G_DEL_FOR_ME">>, 60, <<"msg-10">>, 4, P6, 300}} =
+        decode_with_journal(append_s2c_delete, [
+            <<"C2G_DEL_FOR_ME">>, 60, <<"msg-10">>, 4, session_proof(), 300
+        ]),
+    {ok, {verify_s2c_delete, VD2, 300}} =
+        decode_with_journal(verify_s2c_delete, [VerifyAck, 300]),
+    [
+        ?_assert(is_map(P1) andalso maps:get(aud, P1) =:= session),
+        ?_assertEqual(Event, Ev2),
+        ?_assertEqual(Target, T2),
+        ?_assertEqual(VerifyAck, VA2),
+        ?_assertEqual(VerifyAck, VD2),
+        ?_assert(is_map(P5) andalso maps:get(aud, P5) =:= c2c_send),
+        ?_assert(is_map(P6) andalso maps:get(aud, P6) =:= session)
+    ].
+
+etf_reply_line(_Op, Term) ->
+    Result = #{<<"$etf_b64">> => base64:encode(term_to_binary(Term, [deterministic]))},
+    iolist_to_binary(json:encode(#{v => 1, req => <<"w9-etf">>, ok => true, result => Result})).
+
+window9_etf_reply_roundtrip_test_() ->
+    Server = {imboy_journal, node()},
+    Ops = [
+        group_send_context,
+        append_group_with_sequence,
+        group_member_status_batch,
+        append_group_device_ack,
+        append_s2c_device_ack,
+        verify_s2c_device_ack,
+        append_s2c_delete,
+        verify_s2c_delete
+    ],
+    Terms = [
+        {ok, {ok, #{member_version => 3, recipient_uids => [51, 56], tags => {a, 1}}}, Server},
+        {ok, {ok, committed, <<"id-1">>, <<"c2g:60">>, 12, 34}, Server},
+        {ok, {ok, true}, Server},
+        {ok, {ok, duplicate, <<"rcpt-1">>, <<"c2g:60">>, 11}, Server},
+        {ok, {ok, committed, <<"rcpt-2">>, <<"s2cnotice">>, 5}, Server},
+        {ok, ok, Server},
+        {ok, {ok, committed, <<"ev-del">>, <<"s2cdel:9">>, 8}, Server},
+        {ok, ok, Server}
+    ],
+    [
+        begin
+            Line = etf_reply_line(Op, N),
+            {<<"w9-etf">>, R} = msg_journal_transport_codec:decode(Line, fun(_) -> Op end),
+            ?_assertEqual(N, R)
+        end
+     || {Op, N} <- lists:zip(Ops, Terms)
+    ].
+
+window9_etf_malformed_safe_test() ->
+    Bad1 = msg_journal_transport_codec:decode(
+        <<"{\"v\":1,\"req\":\"b1\",\"ok\":true,\"result\":{\"$etf_b64\":\"!!!not-b64\"}}">>,
+        fun(_) -> append_s2c_delete end
+    ),
+    BadBin = base64:encode(<<1, 2, 3, 4, 5>>),
+    Line2 = iolist_to_binary([
+        <<"{\"v\":1,\"req\":\"b2\",\"ok\":true,\"result\":{\"$etf_b64\":\"">>, BadBin, <<"\"}}">>
+    ]),
+    Bad2 = msg_journal_transport_codec:decode(Line2, fun(_) -> append_s2c_delete end),
+    ?assertMatch({<<"b1">>, _}, Bad1),
+    ?assertMatch({<<"b2">>, _}, Bad2).
+
+window9_client_local_guards_test_() ->
+    [
+        ?_assertEqual(
+            {error, invalid_lease_proof},
+            msg_journal_transport_client:group_send_context(60, 9, bad_proof, 500)
+        ),
+        ?_assertEqual(
+            {error, invalid_group_member_batch},
+            msg_journal_transport_client:group_member_status_batch(<<"tn">>, 51, [], 500)
+        ),
+        ?_assertEqual(
+            {error, invalid_lease_proof},
+            msg_journal_transport_client:append_group_device_ack(60, 9, #{}, bad_proof, 500)
+        ),
+        ?_assertEqual(
+            {error, invalid_lease_proof},
+            msg_journal_transport_client:append_s2c_device_ack(<<"s2cnotice:x">>, bad_proof, 500)
+        ),
+        ?_assertEqual(
+            {error, invalid_s2c_device_ack},
+            msg_journal_transport_client:verify_s2c_device_ack(<<"not-map">>, 500)
+        ),
+        ?_assertEqual(
+            {error, invalid_s2c_delete},
+            msg_journal_transport_client:verify_s2c_delete(<<"not-map">>, 500)
+        ),
+        ?_assertEqual(
+            {error, invalid_s2c_delete},
+            msg_journal_transport_client:append_s2c_delete(
+                <<"BAD_ACTION">>, 56, <<"t">>, 9, #{}, 500
+            )
+        ),
+        ?_assertEqual(
+            {error, invalid_s2c_delete},
+            msg_journal_transport_client:append_s2c_delete(
+                <<"C2C_DEL_EVERYONE">>, 56, binary:copy(<<"t">>, 41), 9, #{}, 500
+            )
+        ),
+        ?_assertEqual(
+            {error, invalid_timeout},
+            msg_journal_transport_client:append_s2c_delete(
+                <<"C2C_DEL_EVERYONE">>, 56, <<"t">>, 9, #{}, 0
+            )
+        )
+    ].

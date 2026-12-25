@@ -305,7 +305,102 @@ wire_args(expiring_grant, [Tenant, Operation, Timeout]) ->
             end,
         <<"operation">> => grant_operation_wire(Operation),
         <<"timeout_ms">> => timeout(Timeout)
+    };
+wire_args(group_send_context, [Group, Epoch, Proof, Timeout]) ->
+    #{
+        <<"group">> => Group,
+        <<"epoch">> => Epoch,
+        <<"proof">> => proof(session, Proof),
+        <<"timeout_ms">> => timeout(Timeout)
+    };
+wire_args(append_group_with_sequence, [Event, Group, Epoch, MemberVersion, Proof, Timeout]) ->
+    #{
+        <<"group">> => Group,
+        <<"epoch">> => Epoch,
+        <<"member_version">> => MemberVersion,
+        <<"event_b64">> => etf_b64(Event),
+        <<"proof">> => proof(session, Proof),
+        <<"timeout_ms">> => timeout(Timeout)
+    };
+wire_args(group_member_status_batch, [Tenant, Actor, Groups, Timeout]) ->
+    #{
+        <<"tenant">> =>
+            case is_binary(Tenant) of
+                true -> Tenant;
+                false -> <<>>
+            end,
+        <<"actor">> => Actor,
+        <<"groups">> => group_pairs_wire(Groups),
+        <<"timeout_ms">> => timeout(Timeout)
+    };
+wire_args(append_group_device_ack, [Group, Epoch, Target, Proof, Timeout]) ->
+    #{
+        <<"group">> => Group,
+        <<"epoch">> => Epoch,
+        <<"target_b64">> => etf_b64(Target),
+        <<"proof">> => proof(session, Proof),
+        <<"timeout_ms">> => timeout(Timeout)
+    };
+wire_args(append_s2c_device_ack, [Target, Proof, Timeout]) ->
+    #{
+        <<"target">> =>
+            case is_binary(Target) of
+                true -> Target;
+                false -> <<>>
+            end,
+        <<"proof">> => proof(session, Proof),
+        <<"timeout_ms">> => timeout(Timeout)
+    };
+wire_args(Op, [Event, Timeout]) when
+    Op =:= verify_s2c_device_ack;
+    Op =:= verify_s2c_delete
+->
+    #{
+        <<"event_b64">> => etf_b64(Event),
+        <<"timeout_ms">> => timeout(Timeout)
+    };
+wire_args(append_s2c_delete, [Action, Scope, Target, Epoch, Proof, Timeout]) ->
+    Aud =
+        case Action of
+            <<"C2C_DEL_EVERYONE">> -> c2c_send;
+            _ -> session
+        end,
+    #{
+        <<"action">> =>
+            case is_binary(Action) of
+                true -> Action;
+                false -> <<>>
+            end,
+        <<"scope">> => Scope,
+        <<"target">> =>
+            case is_binary(Target) of
+                true -> Target;
+                false -> <<>>
+            end,
+        <<"epoch">> => Epoch,
+        <<"proof">> => proof(Aud, Proof),
+        <<"timeout_ms">> => timeout(Timeout)
     }.
+
+%% Event/Target 含非 UTF-8 payload、精确键与内层值，经确定性 ETF 上 wire，
+%% Journal 侧用 binary_to_term(..., [safe]) 还原，指纹逐字节不变。
+etf_b64(Term) ->
+    base64:encode(term_to_binary(Term, [deterministic])).
+
+group_pairs_wire(Groups) when is_list(Groups) ->
+    Valid = lists:all(
+        fun
+            ({G, Ep}) -> is_integer(G) andalso is_integer(Ep);
+            (_) -> false
+        end,
+        Groups
+    ),
+    case Valid of
+        true -> [[G, Ep] || {G, Ep} <- Groups];
+        false -> [invalid]
+    end;
+group_pairs_wire(_) ->
+    [invalid].
 
 lease_status_wire(active) -> <<"active">>;
 lease_status_wire(revoked) -> <<"revoked">>;
@@ -715,6 +810,21 @@ partition_entry(Partition) ->
 %% 通用结构还原：标签 list → 元组；server id；map 键原子化；其余原样。
 %% Journal jsonable 对非 UTF-8 binary（如 c2cmut ETF payload）包的单键标记：
 %% 还原回原始字节，保证 read_partition_page 读回的事件与机器端哈希逐字节一致。
+%% Journal etf_success 对含多层普通元组的 facade 返回值直接编码完整 term：
+%% 还原后即为 facade 原生返回（{ok, Reply, Server} 等），不再走结构重建。
+%% 外层 try/catch 保证畸形字节只会回退到 map 结构还原，绝不使连接进程崩溃。
+restore(#{<<"$etf_b64">> := B64} = Map) when map_size(Map) =:= 1, is_binary(B64) ->
+    try base64:decode(B64) of
+        Bin when is_binary(Bin), byte_size(Bin) =< 8388608 ->
+            case decode_etf_safe(Bin) of
+                '$etf_decode_error' -> restore_map(Map);
+                Term -> Term
+            end;
+        _ ->
+            restore_map(Map)
+    catch
+        _:_ -> restore_map(Map)
+    end;
 restore(#{<<"$et_b64">> := B64} = Map) when map_size(Map) =:= 1, is_binary(B64) ->
     try base64:decode(B64) of
         Bin when is_binary(Bin) -> Bin
@@ -730,6 +840,20 @@ restore([Tag | _] = L) ->
     end;
 restore(Value) ->
     Value.
+
+decode_etf_safe(Bin) ->
+    try
+        binary_to_term(Bin, [safe])
+    catch
+        _:_ ->
+            %% Server 节点 atom 可能尚未在本节点 atom 表：对端经 mTLS 认证，
+            %% 兜底非 safe 解码；字节本身损坏时返回哨兵，绝不向外抛 badarg。
+            try
+                binary_to_term(Bin)
+            catch
+                _:_ -> '$etf_decode_error'
+            end
+    end.
 
 restore_map(Map) ->
     maps:fold(

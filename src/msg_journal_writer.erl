@@ -221,10 +221,10 @@ append_group_text_with_meta(
         payload => Payload
     },
     Deadline = erlang:monotonic_time(millisecond) + Timeout,
-    case imboy_journal:group_send_context(Group, Epoch, Proof, Timeout) of
+    case msg_journal_route:group_send_context(Group, Epoch, Proof, Timeout) of
         {ok, {ok, #{member_version := Version, recipient_uids := Uids}}, _} ->
             Append = fun(Request, Budget) ->
-                Result = imboy_journal:append_group_with_sequence(
+                Result = msg_journal_route:append_group_with_sequence(
                     Request, Group, Epoch, Version, Proof, Budget
                 ),
                 normalize_group_append_result(Result, EventId, Partition)

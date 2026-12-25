@@ -54,7 +54,15 @@ inventory wires each of them.
     group_action_recipients/4,
     set_lease_fence/4,
     partition_owner/2,
-    expiring_grant/3
+    expiring_grant/3,
+    group_send_context/4,
+    append_group_with_sequence/6,
+    group_member_status_batch/4,
+    append_group_device_ack/5,
+    append_s2c_device_ack/3,
+    verify_s2c_device_ack/2,
+    append_s2c_delete/6,
+    verify_s2c_delete/2
 ]).
 
 -define(MODE_KEY, {?MODULE, mode}).
@@ -155,6 +163,22 @@ partition_owner(Partition, Timeout) ->
     dispatch(partition_owner, [Partition, Timeout]).
 expiring_grant(Tenant, Operation, Timeout) ->
     dispatch(expiring_grant, [Tenant, Operation, Timeout]).
+group_send_context(Group, Epoch, Proof, Timeout) ->
+    dispatch(group_send_context, [Group, Epoch, Proof, Timeout]).
+append_group_with_sequence(Event, Group, Epoch, MV, Proof, Timeout) ->
+    dispatch(append_group_with_sequence, [Event, Group, Epoch, MV, Proof, Timeout]).
+group_member_status_batch(Tenant, Actor, Groups, Timeout) ->
+    dispatch(group_member_status_batch, [Tenant, Actor, Groups, Timeout]).
+append_group_device_ack(Group, Epoch, Target, Proof, Timeout) ->
+    dispatch(append_group_device_ack, [Group, Epoch, Target, Proof, Timeout]).
+append_s2c_device_ack(Target, Proof, Timeout) ->
+    dispatch(append_s2c_device_ack, [Target, Proof, Timeout]).
+verify_s2c_device_ack(Event, Timeout) ->
+    dispatch(verify_s2c_device_ack, [Event, Timeout]).
+append_s2c_delete(Action, Scope, Target, Epoch, Proof, Timeout) ->
+    dispatch(append_s2c_delete, [Action, Scope, Target, Epoch, Proof, Timeout]).
+verify_s2c_delete(Event, Timeout) ->
+    dispatch(verify_s2c_delete, [Event, Timeout]).
 
 -spec dispatch(atom(), [term()]) -> term().
 dispatch(Op, Args) ->

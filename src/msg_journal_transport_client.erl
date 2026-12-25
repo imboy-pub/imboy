@@ -65,7 +65,15 @@ unknown; this process does not exit when the Journal is unavailable.
     group_action_recipients/4,
     set_lease_fence/4,
     partition_owner/2,
-    expiring_grant/3
+    expiring_grant/3,
+    group_send_context/4,
+    append_group_with_sequence/6,
+    group_member_status_batch/4,
+    append_group_device_ack/5,
+    append_s2c_device_ack/3,
+    verify_s2c_device_ack/2,
+    append_s2c_delete/6,
+    verify_s2c_delete/2
 ]).
 
 -export([lines_within_limit/3]).
@@ -223,6 +231,76 @@ expiring_grant(Tenant, Operation, Timeout) ->
 %% facade 对静态形状非法的 expiring_grant 由机器 apply 返回 {ok, {error,
 %% invalid_expiring_grant}, Server}（不写坏状态）。此处静态形状连 wire
 %% 都无法合法表达时直接返回同一形状，避免通用 bad_request 漂移。
+%% window 9: C2G 群发送、群成员批量鉴权、群/S2C 设备 ACK 与 S2C 删除。
+%% 静态可判定的守卫在本地按 facade 原样 fail-closed，其余领域校验交给
+%% Journal 侧 facade 本体执行，保证 local/remote 领域错误码逐字一致。
+group_send_context(_Group, _Epoch, Proof, _Timeout) when not is_map(Proof) ->
+    {error, invalid_lease_proof};
+group_send_context(Group, Epoch, Proof, Timeout) ->
+    guarded_call(group_send_context, [Group, Epoch, Proof, Timeout], Timeout).
+
+append_group_with_sequence(_Event, _Group, _Epoch, _MV, Proof, _Timeout) when not is_map(Proof) ->
+    {error, invalid_lease_proof};
+append_group_with_sequence(Event, Group, Epoch, MV, Proof, Timeout) ->
+    guarded_call(append_group_with_sequence, [Event, Group, Epoch, MV, Proof, Timeout], Timeout).
+
+group_member_status_batch(Tenant, Actor, Groups, Timeout) ->
+    case is_list(Groups) andalso Groups =/= [] andalso length(Groups) =< 1000 of
+        false -> {error, invalid_group_member_batch};
+        true -> guarded_call(group_member_status_batch, [Tenant, Actor, Groups, Timeout], Timeout)
+    end.
+
+append_group_device_ack(_Group, _Epoch, _Target, Proof, _Timeout) when not is_map(Proof) ->
+    {error, invalid_lease_proof};
+append_group_device_ack(Group, Epoch, Target, Proof, Timeout) ->
+    guarded_call(append_group_device_ack, [Group, Epoch, Target, Proof, Timeout], Timeout).
+
+append_s2c_device_ack(_Target, Proof, _Timeout) when not is_map(Proof) ->
+    {error, invalid_lease_proof};
+append_s2c_device_ack(Target, Proof, Timeout) ->
+    guarded_call(append_s2c_device_ack, [Target, Proof, Timeout], Timeout).
+
+verify_s2c_device_ack(Event, _Timeout) when not is_map(Event) ->
+    {error, invalid_s2c_device_ack};
+verify_s2c_device_ack(Event, Timeout) ->
+    guarded_call(verify_s2c_device_ack, [Event, Timeout], Timeout).
+
+append_s2c_delete(Action, Scope, Target, Epoch, Proof, Timeout) ->
+    case valid_wire_timeout(Timeout) of
+        false ->
+            {error, invalid_timeout};
+        true ->
+            ValidStatic =
+                is_integer(Scope) andalso Scope > 0 andalso Scope =< 16#7fffffffffffffff andalso
+                    is_integer(Epoch) andalso Epoch > 0 andalso Epoch =< 16#7fffffffffffffff andalso
+                    is_binary(Target) andalso byte_size(Target) > 0 andalso byte_size(Target) =< 40 andalso
+                    lists:member(
+                        Action,
+                        [<<"C2C_DEL_EVERYONE">>, <<"C2G_DEL_EVERYONE">>, <<"C2G_DEL_FOR_ME">>]
+                    ),
+            case ValidStatic of
+                true ->
+                    call(
+                        append_s2c_delete,
+                        [Action, Scope, Target, Epoch, Proof, Timeout],
+                        Timeout
+                    );
+                false ->
+                    {error, invalid_s2c_delete}
+            end
+    end.
+
+verify_s2c_delete(Event, _Timeout) when not is_map(Event) ->
+    {error, invalid_s2c_delete};
+verify_s2c_delete(Event, Timeout) ->
+    guarded_call(verify_s2c_delete, [Event, Timeout], Timeout).
+
+guarded_call(Op, Args, Timeout) ->
+    case valid_wire_timeout(Timeout) of
+        true -> call(Op, Args, Timeout);
+        false -> {error, invalid_timeout}
+    end.
+
 valid_expiring_operation_arg(Tenant, {read, Key}) ->
     is_binary(Tenant) andalso byte_size(Tenant) > 0 andalso byte_size(Tenant) =< 128 andalso
         is_binary(Key) andalso byte_size(Key) > 0 andalso byte_size(Key) =< 256;
