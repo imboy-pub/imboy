@@ -21,6 +21,8 @@ parts_test_() ->
                 talk_record_playback_parts:recheck(7, 8, Ticket, 0)
             ),
             meck:expect(elib_pg, query, fun(_, _) -> {ok, [#{<<"id">> => 22}]} end),
+            %% 附件仍存活（lifecycle_state='live'）→ 受控分片重验通过。
+            ?assertEqual(ok, talk_record_playback_parts:recheck(7, 8, Ticket, 0)),
             meck:expect(talk_record_assembly_logic, confirmed_parts_tx, fun(_, _) -> {ok, []} end),
             ?assertMatch({error, _}, talk_record_playback_parts:metadata(7, 8, Ticket, 0)),
             ?assertMatch({error, _}, talk_record_playback_parts:open(7, 8)),
