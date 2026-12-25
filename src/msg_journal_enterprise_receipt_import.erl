@@ -165,7 +165,7 @@ require_ok(ok) -> ok;
 require_ok(_) -> throw(security_gate_closed).
 
 cutover(Tenant, Command, Deadline) ->
-    case imboy_journal:enterprise_receipt_cutover(Tenant, Command, remaining(Deadline)) of
+    case msg_journal_route:enterprise_receipt_cutover(Tenant, Command, remaining(Deadline)) of
         {ok, Result, _} -> Result;
         _ -> throw(security_gate_closed)
     end.

@@ -66,7 +66,9 @@ append_enterprise_c2c(Context, Epoch, Lease, Authority, Timeout) when
 ->
     case encode_enterprise_c2c(Context) of
         {ok, Event} ->
-            Result = imboy_journal:append_enterprise_c2c(Event, Epoch, Lease, Authority, Timeout),
+            Result = msg_journal_route:append_enterprise_c2c(
+                Event, Epoch, Lease, Authority, Timeout
+            ),
             normalize_enterprise_append_result(Result);
         {error, _} = Error ->
             Error
@@ -390,7 +392,7 @@ append(
         producer_id => ProducerId,
         payload => Payload
     },
-    normalize_append_result(imboy_journal:append(JournalEvent, Timeout), EventId, Partition);
+    normalize_append_result(msg_journal_route:append(JournalEvent, Timeout), EventId, Partition);
 append(_Event, _Timeout) ->
     {error, invalid_c2c_journal_event}.
 

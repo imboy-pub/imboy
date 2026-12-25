@@ -405,6 +405,152 @@ wire_args(channel_audience, [Tenant, Operation, Timeout]) ->
         <<"operation_b64">> => etf_b64(Operation),
         <<"timeout_ms">> => timeout(Timeout)
     };
+wire_args(Op, [Timeout]) when
+    Op =:= supports_channel_admission;
+    Op =:= supports_read_only_group_parent
+->
+    #{
+        <<"timeout_ms">> => timeout(Timeout)
+    };
+wire_args(Op, [A1, Timeout]) when
+    Op =:= append;
+    Op =:= c2c_read_source_positions;
+    Op =:= group_action_replay_ranges;
+    Op =:= group_replay_ranges;
+    Op =:= verify_cs_device_ack
+->
+    #{
+        <<"arg1_b64">> => etf_b64(A1),
+        <<"timeout_ms">> => timeout(Timeout)
+    };
+wire_args(Op, [A1, A2, Timeout]) when
+    Op =:= append_cs_device_ack;
+    Op =:= append_cs_widget_event;
+    Op =:= check_rtc_sender_at_head;
+    Op =:= cs_conversation_replay;
+    Op =:= cs_conversation_response;
+    Op =:= cs_widget_receipt;
+    Op =:= cs_widget_replay;
+    Op =:= cs_widget_response;
+    Op =:= enterprise_nonce_cutover;
+    Op =:= enterprise_receipt_cutover;
+    Op =:= group_alias_member_context;
+    Op =:= publish_enterprise_resource;
+    Op =:= read_rtc_call;
+    Op =:= revision_fence
+->
+    #{
+        <<"arg1_b64">> => etf_b64(A1),
+        <<"arg2_b64">> => etf_b64(A2),
+        <<"timeout_ms">> => timeout(Timeout)
+    };
+wire_args(Op, [A1, A2, A3, Timeout]) when
+    Op =:= append_authorized_group_mute;
+    Op =:= append_enterprise_channel;
+    Op =:= append_group_role_change;
+    Op =:= append_rtc_signal;
+    Op =:= c2c_mutation_replay_refs;
+    Op =:= check_rtc_delivery_leases;
+    Op =:= check_rtc_sibling_leases;
+    Op =:= claim_external_enterprise_receipt;
+    Op =:= cs_legacy_reservation;
+    Op =:= enterprise_group_send_context;
+    Op =:= group_role_receipt;
+    Op =:= personal_group_scope_ready;
+    Op =:= record_personal_group_scope;
+    Op =:= reserve_enterprise_nonce;
+    Op =:= s2c_replay_refs;
+    Op =:= settle_external_enterprise_receipt
+->
+    #{
+        <<"arg1_b64">> => etf_b64(A1),
+        <<"arg2_b64">> => etf_b64(A2),
+        <<"arg3_b64">> => etf_b64(A3),
+        <<"timeout_ms">> => timeout(Timeout)
+    };
+wire_args(Op, [A1, A2, A3, A4, Timeout]) when
+    Op =:= append_enterprise_c2c;
+    Op =:= append_group_mute;
+    Op =:= check_group_action_replay;
+    Op =:= check_group_parent_authority;
+    Op =:= check_group_replay_tenure;
+    Op =:= check_group_role_notice;
+    Op =:= check_s2c_group_recipient;
+    Op =:= dissolve_group;
+    Op =:= enable_group_encryption;
+    Op =:= group_parent_departure_ready;
+    Op =:= group_rejoin_context;
+    Op =:= leave_group;
+    Op =:= parent_group_moderation_roles_ready
+->
+    #{
+        <<"arg1_b64">> => etf_b64(A1),
+        <<"arg2_b64">> => etf_b64(A2),
+        <<"arg3_b64">> => etf_b64(A3),
+        <<"arg4_b64">> => etf_b64(A4),
+        <<"timeout_ms">> => timeout(Timeout)
+    };
+wire_args(Op, [A1, A2, A3, A4, A5, Timeout]) when
+    Op =:= activate_group_baseline;
+    Op =:= append_group_alias;
+    Op =:= hold_group_parent_authority;
+    Op =:= s2c_group_recipient_status;
+    Op =:= set_group_member
+->
+    #{
+        <<"arg1_b64">> => etf_b64(A1),
+        <<"arg2_b64">> => etf_b64(A2),
+        <<"arg3_b64">> => etf_b64(A3),
+        <<"arg4_b64">> => etf_b64(A4),
+        <<"arg5_b64">> => etf_b64(A5),
+        <<"timeout_ms">> => timeout(Timeout)
+    };
+wire_args(Op, [A1, A2, A3, A4, A5, A6, Timeout]) when
+    Op =:= activate_parent_group_baseline;
+    Op =:= append_enterprise_group;
+    Op =:= group_parent_departure_snapshot;
+    Op =:= publish_group_parent_authority
+->
+    #{
+        <<"arg1_b64">> => etf_b64(A1),
+        <<"arg2_b64">> => etf_b64(A2),
+        <<"arg3_b64">> => etf_b64(A3),
+        <<"arg4_b64">> => etf_b64(A4),
+        <<"arg5_b64">> => etf_b64(A5),
+        <<"arg6_b64">> => etf_b64(A6),
+        <<"timeout_ms">> => timeout(Timeout)
+    };
+wire_args(Op, [A1, A2, A3, A4, A5, A6, A7, Timeout]) when
+    Op =:= admit_channel_group_member;
+    Op =:= check_group_alias_notice;
+    Op =:= check_group_mute_notice;
+    Op =:= peer_leave_status;
+    Op =:= revoke_group_parent_member
+->
+    #{
+        <<"arg1_b64">> => etf_b64(A1),
+        <<"arg2_b64">> => etf_b64(A2),
+        <<"arg3_b64">> => etf_b64(A3),
+        <<"arg4_b64">> => etf_b64(A4),
+        <<"arg5_b64">> => etf_b64(A5),
+        <<"arg6_b64">> => etf_b64(A6),
+        <<"arg7_b64">> => etf_b64(A7),
+        <<"timeout_ms">> => timeout(Timeout)
+    };
+wire_args(Op, [A1, A2, A3, A4, A5, A6, A7, A8, Timeout]) when
+    Op =:= rejoin_group
+->
+    #{
+        <<"arg1_b64">> => etf_b64(A1),
+        <<"arg2_b64">> => etf_b64(A2),
+        <<"arg3_b64">> => etf_b64(A3),
+        <<"arg4_b64">> => etf_b64(A4),
+        <<"arg5_b64">> => etf_b64(A5),
+        <<"arg6_b64">> => etf_b64(A6),
+        <<"arg7_b64">> => etf_b64(A7),
+        <<"arg8_b64">> => etf_b64(A8),
+        <<"timeout_ms">> => timeout(Timeout)
+    };
 wire_args(fenced_partition_progress, [Consumer, Partition, Timeout]) ->
     #{
         <<"consumer">> =>

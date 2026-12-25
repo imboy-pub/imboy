@@ -252,7 +252,7 @@ alias_context(Group, #{current_uid := Actor, auth_did := Device} = Auth) when
     case msg_journal_ws_session:proof(Auth) of
         {ok, #{actor := Actor, device := Device} = Proof} ->
             Timeout = application:get_env(imboy_journal, default_timeout, 5000),
-            case imboy_journal:group_alias_member_context(Group, Proof, Timeout) of
+            case msg_journal_route:group_alias_member_context(Group, Proof, Timeout) of
                 {ok, {ok, unowned}, _} ->
                     {ok, #{<<"gid">> => integer_to_binary(Group), <<"journal_owned">> => false}};
                 {ok, {ok, Epoch, Version}, _} ->
@@ -297,7 +297,7 @@ alias_wal(
             Timeout = application:get_env(imboy_journal, default_timeout, 5000),
             alias_wal_result(
                 Group,
-                imboy_journal:append_group_alias(Group, Epoch, Version, Request, Proof, Timeout)
+                msg_journal_route:append_group_alias(Group, Epoch, Version, Request, Proof, Timeout)
             );
         _ ->
             {error, unavailable}
@@ -375,8 +375,8 @@ append_http_role_change(Group, Input, Proof) ->
     Timeout = msg_journal_projector:timeout_ms(),
     Reply =
         case imboy_pg_connection:role_projector_ready() of
-            true -> imboy_journal:append_group_role_change(Group, Input, Proof, Timeout);
-            false -> imboy_journal:group_role_receipt(Group, Input, Proof, Timeout)
+            true -> msg_journal_route:append_group_role_change(Group, Input, Proof, Timeout);
+            false -> msg_journal_route:group_role_receipt(Group, Input, Proof, Timeout)
         end,
     role_http_result(Reply).
 
@@ -493,7 +493,7 @@ mute_http(Group, Target, Duration, Request, #{current_uid := Actor, auth_did := 
             Input = #{target => Target, request_id => Id, until_ms => Until},
             Timeout = msg_journal_projector:timeout_ms(),
             mute_http_result(
-                imboy_journal:append_authorized_group_mute(Group, Input, Proof, Timeout),
+                msg_journal_route:append_authorized_group_mute(Group, Input, Proof, Timeout),
                 Actor,
                 Group,
                 Target,
@@ -614,7 +614,7 @@ append_mute_wal(Actor, Group, Target, Epoch, ActorVersion, TargetVersion, Until,
                 request_id => RequestId
             },
             case
-                imboy_journal:append_group_mute(
+                msg_journal_route:append_group_mute(
                     Tenant, Group, Epoch, Request, msg_journal_projector:timeout_ms()
                 )
             of

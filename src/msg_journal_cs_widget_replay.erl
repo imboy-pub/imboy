@@ -50,7 +50,7 @@ authorized(
         expected_revisions => Fences
     },
     Partition = imboy_journal:fenced_event_partition(Tenant, Key),
-    Reply = imboy_journal:cs_widget_replay(Request, Proof, msg_journal_projector:timeout_ms()),
+    Reply = msg_journal_route:cs_widget_replay(Request, Proof, msg_journal_projector:timeout_ms()),
     case msg_journal_cs_seat_replay:present_page(Reply, Scope, Session, Partition, Request) of
         {ok, #{messages := Rows, next_after := Next} = Page} ->
             {ok, (maps:remove(next_after, Page))#{

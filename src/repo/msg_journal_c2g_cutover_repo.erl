@@ -87,7 +87,9 @@ committed_fence(Gid) ->
     binary(), pos_integer(), pos_integer(), pos_integer(), workspace | channel | personal
 ) -> ok | {error, term()}.
 ensure_parent_moderation_roles(Tenant, Group, Epoch, Timeout, Scope) ->
-    case imboy_journal:parent_group_moderation_roles_ready(Tenant, Group, Epoch, Scope, Timeout) of
+    case
+        msg_journal_route:parent_group_moderation_roles_ready(Tenant, Group, Epoch, Scope, Timeout)
+    of
         {ok, {ok, true}, _} -> ok;
         {ok, {ok, false}, _} -> bind_moderation_roles(Tenant, Group, Epoch, Timeout, Scope);
         {ok, {error, unsupported_command}, _} -> ok;

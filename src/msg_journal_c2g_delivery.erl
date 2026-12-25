@@ -24,7 +24,7 @@ frame(
         {ok, #{expires_at_ms := Expires} = Proof} = msg_journal_ws_session:proof(State),
         Timeout = min(timeout(), Expires - erlang:system_time(millisecond)),
         true = Timeout > 0,
-        {ok, {ok, pending, ConvSeq, MemberVersion}, _Leader} = imboy_journal:check_group_replay_tenure(
+        {ok, {ok, pending, ConvSeq, MemberVersion}, _Leader} = msg_journal_route:check_group_replay_tenure(
             Group, Epoch, Event, Proof, Timeout
         ),
         {ok, CurrentProof} = msg_journal_ws_session:proof(State),
@@ -65,7 +65,7 @@ action_frame(_, _, _, _, _) ->
     {error, unavailable}.
 
 authorize_action_frame(Group, Epoch, #{schema_version := 2} = Event, Proof, _, Timeout) ->
-    {ok, {ok, pending, _}, _} = imboy_journal:check_group_action_replay(
+    {ok, {ok, pending, _}, _} = msg_journal_route:check_group_action_replay(
         Group, Epoch, Event, Proof, Timeout
     ),
     ok;

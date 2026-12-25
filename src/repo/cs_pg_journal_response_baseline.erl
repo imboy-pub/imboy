@@ -169,7 +169,7 @@ check_wal(
 open_handoff(Tenant, Scope, {ScopeKey, _, _} = Closed, Cutover, Session, Count, State, Deadline) ->
     case
         with_time(Deadline, fun(Time) ->
-            imboy_journal:cs_legacy_reservation(Tenant, ScopeKey, status, Time)
+            msg_journal_route:cs_legacy_reservation(Tenant, ScopeKey, status, Time)
         end)
     of
         {ok,

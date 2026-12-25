@@ -318,7 +318,7 @@ append_to_journal(Action, Uid, Did, To, Frame, JudgedAt, BirthMs) ->
         ),
         {reply, reject_reply(MsgId, To, Action, Target, action_journal_transient, now_ms())}
     end,
-    case imboy_journal:append(JournalEvent, journal_timeout()) of
+    case msg_journal_route:append(JournalEvent, journal_timeout()) of
         {ok, {ok, Outcome, EventId, _Partition, _Seq}, _Leader} when
             Outcome =:= committed; Outcome =:= duplicate
         ->

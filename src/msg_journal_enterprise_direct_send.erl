@@ -153,7 +153,7 @@ submit(
     case
         {
             GrantExpiry > Now,
-            imboy_journal:enterprise_receipt_cutover(Tenant, status, remaining(Deadline))
+            msg_journal_route:enterprise_receipt_cutover(Tenant, status, remaining(Deadline))
         }
     of
         {true, {ok, {ready, ReceiptEpoch, _, _}, _}} ->
@@ -330,10 +330,10 @@ submit_group(_, _, _) ->
 submit_group_snapshot(
     Group, Epoch, #{tenant := Tenant} = Lease, Resource, Witness, Now, Expiry, Deadline
 ) ->
-    case imboy_journal:enterprise_receipt_cutover(Tenant, status, remaining(Deadline)) of
+    case msg_journal_route:enterprise_receipt_cutover(Tenant, status, remaining(Deadline)) of
         {ok, {ready, ReceiptEpoch, _, _}, _} ->
             case
-                imboy_journal:enterprise_group_send_context(
+                msg_journal_route:enterprise_group_send_context(
                     Group, Epoch, Lease, remaining(Deadline)
                 )
             of
@@ -392,7 +392,7 @@ append_group(
     },
     case publish_exact_event_grant(Tenant, Event, Authority, Expiry, Deadline) of
         {ok, Key} ->
-            Result = imboy_journal:append_enterprise_group(
+            Result = msg_journal_route:append_enterprise_group(
                 Event,
                 Group,
                 Epoch,
@@ -513,7 +513,9 @@ submit_channel(
     case application:get_env(imboy, journal_lease_tenant) of
         {ok, {dedicated, Tenant}} when GrantExpiry > Now ->
             Deadline = erlang:monotonic_time(millisecond) + Timeout,
-            case imboy_journal:enterprise_receipt_cutover(Tenant, status, remaining(Deadline)) of
+            case
+                msg_journal_route:enterprise_receipt_cutover(Tenant, status, remaining(Deadline))
+            of
                 {ok, {ready, ReceiptEpoch, _, _}, _} ->
                     MsgId = elib_uuid:gen_v7(),
                     RowId = elib_tsid:generate(channel_message),
@@ -571,7 +573,7 @@ append_channel(
             case publish_exact_event_grant(Tenant, Event, Authority, Expiry, Deadline) of
                 {ok, Key} ->
                     channel_result(
-                        imboy_journal:append_enterprise_channel(
+                        msg_journal_route:append_enterprise_channel(
                             Request,
                             Lease,
                             Authority#{resource_grant_key => Key},

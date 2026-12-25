@@ -161,7 +161,9 @@ provision_route(
 ) ->
     case configured_tenant() of
         {ok, Tenant} ->
-            case imboy_journal:enterprise_receipt_cutover(Tenant, status, time_left(Deadline)) of
+            case
+                msg_journal_route:enterprise_receipt_cutover(Tenant, status, time_left(Deadline))
+            of
                 {ok, {ready, _, _, _}, _} ->
                     case msg_journal_c2c_cutover:ensure(Sender, Recipient, time_left(Deadline)) of
                         {ok, #{cutover_epoch := Epoch}} ->
@@ -224,7 +226,7 @@ provision_owned_group(Resource, Tenant, Sender, Group, Expiry, Deadline) ->
             case issue_lease(Resource, session, Identity, Epoch, Expiry, Deadline) of
                 {ok, #{route := {Epoch, Lease}} = Provisioned} ->
                     case
-                        imboy_journal:enterprise_group_send_context(
+                        msg_journal_route:enterprise_group_send_context(
                             Group, Epoch, Lease, time_left(Deadline)
                         )
                     of
@@ -584,7 +586,7 @@ ra_call(Command, Timeout) ->
 
 ra_publish(Publication, Timeout) ->
     case configured_tenant() of
-        {ok, Tenant} -> imboy_journal:publish_enterprise_resource(Tenant, Publication, Timeout);
+        {ok, Tenant} -> msg_journal_route:publish_enterprise_resource(Tenant, Publication, Timeout);
         Error -> Error
     end.
 

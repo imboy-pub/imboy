@@ -94,7 +94,7 @@ activate_committed_fence(Gid, Epoch, Tenant, Timeout) ->
         }} ->
             Members = msg_journal_c2g_cutover_repo:decode_baseline(Encoded),
             case
-                imboy_journal:activate_group_baseline(
+                msg_journal_route:activate_group_baseline(
                     Gid, Tenant, Epoch, HighWater, Members, Timeout
                 )
             of
@@ -118,7 +118,7 @@ activate_committed_fence(Gid, Epoch, Tenant, Timeout) ->
 bind_personal_scope(false, _Tenant, _Gid, _Epoch, Mapping, _Timeout) ->
     {ok, Mapping};
 bind_personal_scope(true, Tenant, Gid, Epoch, Mapping, Timeout) ->
-    case imboy_journal:record_personal_group_scope(Tenant, Gid, Epoch, Timeout) of
+    case msg_journal_route:record_personal_group_scope(Tenant, Gid, Epoch, Timeout) of
         {ok, ok, _} ->
             case
                 msg_journal_c2g_cutover_repo:bind_moderation_roles(

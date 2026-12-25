@@ -28,6 +28,73 @@ inventory wires each of them.
 """.
 
 -export([mode/0]).
+-export([
+    activate_group_baseline/6,
+    activate_parent_group_baseline/7,
+    admit_channel_group_member/8,
+    append/2,
+    append_authorized_group_mute/4,
+    append_cs_device_ack/3,
+    append_cs_widget_event/3,
+    append_enterprise_c2c/5,
+    append_enterprise_channel/4,
+    append_enterprise_group/7,
+    append_group_alias/6,
+    append_group_mute/5,
+    append_group_role_change/4,
+    append_rtc_signal/4,
+    c2c_mutation_replay_refs/4,
+    c2c_read_source_positions/2,
+    check_group_action_replay/5,
+    check_group_alias_notice/8,
+    check_group_mute_notice/8,
+    check_group_parent_authority/5,
+    check_group_replay_tenure/5,
+    check_group_role_notice/5,
+    check_rtc_delivery_leases/4,
+    check_rtc_sender_at_head/3,
+    check_rtc_sibling_leases/4,
+    check_s2c_group_recipient/5,
+    claim_external_enterprise_receipt/4,
+    cs_conversation_replay/3,
+    cs_conversation_response/3,
+    cs_legacy_reservation/4,
+    cs_widget_receipt/3,
+    cs_widget_replay/3,
+    cs_widget_response/3,
+    dissolve_group/5,
+    enable_group_encryption/5,
+    enterprise_group_send_context/4,
+    enterprise_nonce_cutover/3,
+    enterprise_receipt_cutover/3,
+    group_action_replay_ranges/2,
+    group_alias_member_context/3,
+    group_parent_departure_ready/5,
+    group_parent_departure_snapshot/7,
+    group_rejoin_context/5,
+    group_replay_ranges/2,
+    group_role_receipt/4,
+    hold_group_parent_authority/6,
+    leave_group/5,
+    parent_group_moderation_roles_ready/5,
+    peer_leave_status/8,
+    personal_group_scope_ready/4,
+    publish_enterprise_resource/3,
+    publish_group_parent_authority/7,
+    read_rtc_call/3,
+    record_personal_group_scope/4,
+    rejoin_group/9,
+    reserve_enterprise_nonce/4,
+    revision_fence/3,
+    revoke_group_parent_member/8,
+    s2c_group_recipient_status/6,
+    s2c_replay_refs/4,
+    set_group_member/6,
+    settle_external_enterprise_receipt/4,
+    supports_channel_admission/1,
+    supports_read_only_group_parent/1,
+    verify_cs_device_ack/2
+]).
 -export([health/0, overview/0, list_partitions/0]).
 -export([check_c2c_lease/2, check_session_lease/2]).
 -export([current_lease_versions/3, ensure_lease_versions/3]).
@@ -196,6 +263,136 @@ fenced_partition_progress(Consumer, Partition, Timeout) ->
     dispatch(fenced_partition_progress, [Consumer, Partition, Timeout]).
 
 -spec dispatch(atom(), [term()]) -> term().
+activate_group_baseline(Arg1, Arg2, Arg3, Arg4, Arg5, Arg6) ->
+    dispatch(activate_group_baseline, [Arg1, Arg2, Arg3, Arg4, Arg5, Arg6]).
+activate_parent_group_baseline(Arg1, Arg2, Arg3, Arg4, Arg5, Arg6, Arg7) ->
+    dispatch(activate_parent_group_baseline, [Arg1, Arg2, Arg3, Arg4, Arg5, Arg6, Arg7]).
+admit_channel_group_member(Arg1, Arg2, Arg3, Arg4, Arg5, Arg6, Arg7, Arg8) ->
+    dispatch(admit_channel_group_member, [Arg1, Arg2, Arg3, Arg4, Arg5, Arg6, Arg7, Arg8]).
+append(Arg1, Arg2) ->
+    dispatch(append, [Arg1, Arg2]).
+append_authorized_group_mute(Arg1, Arg2, Arg3, Arg4) ->
+    dispatch(append_authorized_group_mute, [Arg1, Arg2, Arg3, Arg4]).
+append_cs_device_ack(Arg1, Arg2, Arg3) ->
+    dispatch(append_cs_device_ack, [Arg1, Arg2, Arg3]).
+append_cs_widget_event(Arg1, Arg2, Arg3) ->
+    dispatch(append_cs_widget_event, [Arg1, Arg2, Arg3]).
+append_enterprise_c2c(Arg1, Arg2, Arg3, Arg4, Arg5) ->
+    dispatch(append_enterprise_c2c, [Arg1, Arg2, Arg3, Arg4, Arg5]).
+append_enterprise_channel(Arg1, Arg2, Arg3, Arg4) ->
+    dispatch(append_enterprise_channel, [Arg1, Arg2, Arg3, Arg4]).
+append_enterprise_group(Arg1, Arg2, Arg3, Arg4, Arg5, Arg6, Arg7) ->
+    dispatch(append_enterprise_group, [Arg1, Arg2, Arg3, Arg4, Arg5, Arg6, Arg7]).
+append_group_alias(Arg1, Arg2, Arg3, Arg4, Arg5, Arg6) ->
+    dispatch(append_group_alias, [Arg1, Arg2, Arg3, Arg4, Arg5, Arg6]).
+append_group_mute(Arg1, Arg2, Arg3, Arg4, Arg5) ->
+    dispatch(append_group_mute, [Arg1, Arg2, Arg3, Arg4, Arg5]).
+append_group_role_change(Arg1, Arg2, Arg3, Arg4) ->
+    dispatch(append_group_role_change, [Arg1, Arg2, Arg3, Arg4]).
+append_rtc_signal(Arg1, Arg2, Arg3, Arg4) ->
+    dispatch(append_rtc_signal, [Arg1, Arg2, Arg3, Arg4]).
+c2c_mutation_replay_refs(Arg1, Arg2, Arg3, Arg4) ->
+    dispatch(c2c_mutation_replay_refs, [Arg1, Arg2, Arg3, Arg4]).
+c2c_read_source_positions(Arg1, Arg2) ->
+    dispatch(c2c_read_source_positions, [Arg1, Arg2]).
+check_group_action_replay(Arg1, Arg2, Arg3, Arg4, Arg5) ->
+    dispatch(check_group_action_replay, [Arg1, Arg2, Arg3, Arg4, Arg5]).
+check_group_alias_notice(Arg1, Arg2, Arg3, Arg4, Arg5, Arg6, Arg7, Arg8) ->
+    dispatch(check_group_alias_notice, [Arg1, Arg2, Arg3, Arg4, Arg5, Arg6, Arg7, Arg8]).
+check_group_mute_notice(Arg1, Arg2, Arg3, Arg4, Arg5, Arg6, Arg7, Arg8) ->
+    dispatch(check_group_mute_notice, [Arg1, Arg2, Arg3, Arg4, Arg5, Arg6, Arg7, Arg8]).
+check_group_parent_authority(Arg1, Arg2, Arg3, Arg4, Arg5) ->
+    dispatch(check_group_parent_authority, [Arg1, Arg2, Arg3, Arg4, Arg5]).
+check_group_replay_tenure(Arg1, Arg2, Arg3, Arg4, Arg5) ->
+    dispatch(check_group_replay_tenure, [Arg1, Arg2, Arg3, Arg4, Arg5]).
+check_group_role_notice(Arg1, Arg2, Arg3, Arg4, Arg5) ->
+    dispatch(check_group_role_notice, [Arg1, Arg2, Arg3, Arg4, Arg5]).
+check_rtc_delivery_leases(Arg1, Arg2, Arg3, Arg4) ->
+    dispatch(check_rtc_delivery_leases, [Arg1, Arg2, Arg3, Arg4]).
+check_rtc_sender_at_head(Arg1, Arg2, Arg3) ->
+    dispatch(check_rtc_sender_at_head, [Arg1, Arg2, Arg3]).
+check_rtc_sibling_leases(Arg1, Arg2, Arg3, Arg4) ->
+    dispatch(check_rtc_sibling_leases, [Arg1, Arg2, Arg3, Arg4]).
+check_s2c_group_recipient(Arg1, Arg2, Arg3, Arg4, Arg5) ->
+    dispatch(check_s2c_group_recipient, [Arg1, Arg2, Arg3, Arg4, Arg5]).
+claim_external_enterprise_receipt(Arg1, Arg2, Arg3, Arg4) ->
+    dispatch(claim_external_enterprise_receipt, [Arg1, Arg2, Arg3, Arg4]).
+cs_conversation_replay(Arg1, Arg2, Arg3) ->
+    dispatch(cs_conversation_replay, [Arg1, Arg2, Arg3]).
+cs_conversation_response(Arg1, Arg2, Arg3) ->
+    dispatch(cs_conversation_response, [Arg1, Arg2, Arg3]).
+cs_legacy_reservation(Arg1, Arg2, Arg3, Arg4) ->
+    dispatch(cs_legacy_reservation, [Arg1, Arg2, Arg3, Arg4]).
+cs_widget_receipt(Arg1, Arg2, Arg3) ->
+    dispatch(cs_widget_receipt, [Arg1, Arg2, Arg3]).
+cs_widget_replay(Arg1, Arg2, Arg3) ->
+    dispatch(cs_widget_replay, [Arg1, Arg2, Arg3]).
+cs_widget_response(Arg1, Arg2, Arg3) ->
+    dispatch(cs_widget_response, [Arg1, Arg2, Arg3]).
+dissolve_group(Arg1, Arg2, Arg3, Arg4, Arg5) ->
+    dispatch(dissolve_group, [Arg1, Arg2, Arg3, Arg4, Arg5]).
+enable_group_encryption(Arg1, Arg2, Arg3, Arg4, Arg5) ->
+    dispatch(enable_group_encryption, [Arg1, Arg2, Arg3, Arg4, Arg5]).
+enterprise_group_send_context(Arg1, Arg2, Arg3, Arg4) ->
+    dispatch(enterprise_group_send_context, [Arg1, Arg2, Arg3, Arg4]).
+enterprise_nonce_cutover(Arg1, Arg2, Arg3) ->
+    dispatch(enterprise_nonce_cutover, [Arg1, Arg2, Arg3]).
+enterprise_receipt_cutover(Arg1, Arg2, Arg3) ->
+    dispatch(enterprise_receipt_cutover, [Arg1, Arg2, Arg3]).
+group_action_replay_ranges(Arg1, Arg2) ->
+    dispatch(group_action_replay_ranges, [Arg1, Arg2]).
+group_alias_member_context(Arg1, Arg2, Arg3) ->
+    dispatch(group_alias_member_context, [Arg1, Arg2, Arg3]).
+group_parent_departure_ready(Arg1, Arg2, Arg3, Arg4, Arg5) ->
+    dispatch(group_parent_departure_ready, [Arg1, Arg2, Arg3, Arg4, Arg5]).
+group_parent_departure_snapshot(Arg1, Arg2, Arg3, Arg4, Arg5, Arg6, Arg7) ->
+    dispatch(group_parent_departure_snapshot, [Arg1, Arg2, Arg3, Arg4, Arg5, Arg6, Arg7]).
+group_rejoin_context(Arg1, Arg2, Arg3, Arg4, Arg5) ->
+    dispatch(group_rejoin_context, [Arg1, Arg2, Arg3, Arg4, Arg5]).
+group_replay_ranges(Arg1, Arg2) ->
+    dispatch(group_replay_ranges, [Arg1, Arg2]).
+group_role_receipt(Arg1, Arg2, Arg3, Arg4) ->
+    dispatch(group_role_receipt, [Arg1, Arg2, Arg3, Arg4]).
+hold_group_parent_authority(Arg1, Arg2, Arg3, Arg4, Arg5, Arg6) ->
+    dispatch(hold_group_parent_authority, [Arg1, Arg2, Arg3, Arg4, Arg5, Arg6]).
+leave_group(Arg1, Arg2, Arg3, Arg4, Arg5) ->
+    dispatch(leave_group, [Arg1, Arg2, Arg3, Arg4, Arg5]).
+parent_group_moderation_roles_ready(Arg1, Arg2, Arg3, Arg4, Arg5) ->
+    dispatch(parent_group_moderation_roles_ready, [Arg1, Arg2, Arg3, Arg4, Arg5]).
+peer_leave_status(Arg1, Arg2, Arg3, Arg4, Arg5, Arg6, Arg7, Arg8) ->
+    dispatch(peer_leave_status, [Arg1, Arg2, Arg3, Arg4, Arg5, Arg6, Arg7, Arg8]).
+personal_group_scope_ready(Arg1, Arg2, Arg3, Arg4) ->
+    dispatch(personal_group_scope_ready, [Arg1, Arg2, Arg3, Arg4]).
+publish_enterprise_resource(Arg1, Arg2, Arg3) ->
+    dispatch(publish_enterprise_resource, [Arg1, Arg2, Arg3]).
+publish_group_parent_authority(Arg1, Arg2, Arg3, Arg4, Arg5, Arg6, Arg7) ->
+    dispatch(publish_group_parent_authority, [Arg1, Arg2, Arg3, Arg4, Arg5, Arg6, Arg7]).
+read_rtc_call(Arg1, Arg2, Arg3) ->
+    dispatch(read_rtc_call, [Arg1, Arg2, Arg3]).
+record_personal_group_scope(Arg1, Arg2, Arg3, Arg4) ->
+    dispatch(record_personal_group_scope, [Arg1, Arg2, Arg3, Arg4]).
+rejoin_group(Arg1, Arg2, Arg3, Arg4, Arg5, Arg6, Arg7, Arg8, Arg9) ->
+    dispatch(rejoin_group, [Arg1, Arg2, Arg3, Arg4, Arg5, Arg6, Arg7, Arg8, Arg9]).
+reserve_enterprise_nonce(Arg1, Arg2, Arg3, Arg4) ->
+    dispatch(reserve_enterprise_nonce, [Arg1, Arg2, Arg3, Arg4]).
+revision_fence(Arg1, Arg2, Arg3) ->
+    dispatch(revision_fence, [Arg1, Arg2, Arg3]).
+revoke_group_parent_member(Arg1, Arg2, Arg3, Arg4, Arg5, Arg6, Arg7, Arg8) ->
+    dispatch(revoke_group_parent_member, [Arg1, Arg2, Arg3, Arg4, Arg5, Arg6, Arg7, Arg8]).
+s2c_group_recipient_status(Arg1, Arg2, Arg3, Arg4, Arg5, Arg6) ->
+    dispatch(s2c_group_recipient_status, [Arg1, Arg2, Arg3, Arg4, Arg5, Arg6]).
+s2c_replay_refs(Arg1, Arg2, Arg3, Arg4) ->
+    dispatch(s2c_replay_refs, [Arg1, Arg2, Arg3, Arg4]).
+set_group_member(Arg1, Arg2, Arg3, Arg4, Arg5, Arg6) ->
+    dispatch(set_group_member, [Arg1, Arg2, Arg3, Arg4, Arg5, Arg6]).
+settle_external_enterprise_receipt(Arg1, Arg2, Arg3, Arg4) ->
+    dispatch(settle_external_enterprise_receipt, [Arg1, Arg2, Arg3, Arg4]).
+supports_channel_admission(Arg1) ->
+    dispatch(supports_channel_admission, [Arg1]).
+supports_read_only_group_parent(Arg1) ->
+    dispatch(supports_read_only_group_parent, [Arg1]).
+verify_cs_device_ack(Arg1, Arg2) ->
+    dispatch(verify_cs_device_ack, [Arg1, Arg2]).
 dispatch(Op, Args) ->
     case mode() of
         local -> apply(imboy_journal, Op, Args);

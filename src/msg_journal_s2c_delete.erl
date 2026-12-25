@@ -325,7 +325,7 @@ authorize_delivery(_, _, _, _) ->
 delivery_authority(#{action := <<"C2C_DEL_EVERYONE">>}, Proof, Timeout) ->
     msg_journal_route:check_session_lease(Proof, Timeout);
 delivery_authority(#{scope := Group, source_epoch := Epoch, source_index := Index}, Proof, Timeout) ->
-    imboy_journal:check_s2c_group_recipient(Group, Epoch, Index, Proof, Timeout).
+    msg_journal_route:check_s2c_group_recipient(Group, Epoch, Index, Proof, Timeout).
 
 %% ===================================================================
 %% Replies

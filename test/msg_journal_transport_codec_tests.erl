@@ -1409,3 +1409,342 @@ window10_client_local_guards_test_() ->
                 {error, invalid_fenced_partition_progress_request}
         )
     ].
+
+window11_all65_wire_args_journal_decode_and_exports_test() ->
+    Cases = [
+        {activate_group_baseline, [
+            #{status => <<0, 159, 255>>, mode => active},
+            {ok, <<"two-v">>},
+            [1, 2, <<"tri">>],
+            <<"four">>,
+            5,
+            250
+        ]},
+        {activate_parent_group_baseline, [
+            #{status => <<0, 159, 255>>, mode => active},
+            {ok, <<"two-v">>},
+            [1, 2, <<"tri">>],
+            <<"four">>,
+            5,
+            <<"six">>,
+            250
+        ]},
+        {admit_channel_group_member, [
+            #{status => <<0, 159, 255>>, mode => active},
+            {ok, <<"two-v">>},
+            [1, 2, <<"tri">>],
+            <<"four">>,
+            5,
+            <<"six">>,
+            {read, 7},
+            250
+        ]},
+        {append, [#{status => <<0, 159, 255>>, mode => active}, 250]},
+        {append_authorized_group_mute, [
+            #{status => <<0, 159, 255>>, mode => active}, {ok, <<"two-v">>}, [1, 2, <<"tri">>], 250
+        ]},
+        {append_cs_device_ack, [
+            #{status => <<0, 159, 255>>, mode => active}, {ok, <<"two-v">>}, 250
+        ]},
+        {append_cs_widget_event, [
+            #{status => <<0, 159, 255>>, mode => active}, {ok, <<"two-v">>}, 250
+        ]},
+        {append_enterprise_c2c, [
+            #{status => <<0, 159, 255>>, mode => active},
+            {ok, <<"two-v">>},
+            [1, 2, <<"tri">>],
+            <<"four">>,
+            250
+        ]},
+        {append_enterprise_channel, [
+            #{status => <<0, 159, 255>>, mode => active}, {ok, <<"two-v">>}, [1, 2, <<"tri">>], 250
+        ]},
+        {append_enterprise_group, [
+            #{status => <<0, 159, 255>>, mode => active},
+            {ok, <<"two-v">>},
+            [1, 2, <<"tri">>],
+            <<"four">>,
+            5,
+            <<"six">>,
+            250
+        ]},
+        {append_group_alias, [
+            #{status => <<0, 159, 255>>, mode => active},
+            {ok, <<"two-v">>},
+            [1, 2, <<"tri">>],
+            <<"four">>,
+            5,
+            250
+        ]},
+        {append_group_mute, [
+            #{status => <<0, 159, 255>>, mode => active},
+            {ok, <<"two-v">>},
+            [1, 2, <<"tri">>],
+            <<"four">>,
+            250
+        ]},
+        {append_group_role_change, [
+            #{status => <<0, 159, 255>>, mode => active}, {ok, <<"two-v">>}, [1, 2, <<"tri">>], 250
+        ]},
+        {append_rtc_signal, [
+            #{status => <<0, 159, 255>>, mode => active}, {ok, <<"two-v">>}, [1, 2, <<"tri">>], 250
+        ]},
+        {c2c_mutation_replay_refs, [
+            #{status => <<0, 159, 255>>, mode => active}, {ok, <<"two-v">>}, [1, 2, <<"tri">>], 250
+        ]},
+        {c2c_read_source_positions, [#{status => <<0, 159, 255>>, mode => active}, 250]},
+        {check_group_action_replay, [
+            #{status => <<0, 159, 255>>, mode => active},
+            {ok, <<"two-v">>},
+            [1, 2, <<"tri">>],
+            <<"four">>,
+            250
+        ]},
+        {check_group_alias_notice, [
+            #{status => <<0, 159, 255>>, mode => active},
+            {ok, <<"two-v">>},
+            [1, 2, <<"tri">>],
+            <<"four">>,
+            5,
+            <<"six">>,
+            {read, 7},
+            250
+        ]},
+        {check_group_mute_notice, [
+            #{status => <<0, 159, 255>>, mode => active},
+            {ok, <<"two-v">>},
+            [1, 2, <<"tri">>],
+            <<"four">>,
+            5,
+            <<"six">>,
+            {read, 7},
+            250
+        ]},
+        {check_group_parent_authority, [
+            #{status => <<0, 159, 255>>, mode => active},
+            {ok, <<"two-v">>},
+            [1, 2, <<"tri">>],
+            <<"four">>,
+            250
+        ]},
+        {check_group_replay_tenure, [
+            #{status => <<0, 159, 255>>, mode => active},
+            {ok, <<"two-v">>},
+            [1, 2, <<"tri">>],
+            <<"four">>,
+            250
+        ]},
+        {check_group_role_notice, [
+            #{status => <<0, 159, 255>>, mode => active},
+            {ok, <<"two-v">>},
+            [1, 2, <<"tri">>],
+            <<"four">>,
+            250
+        ]},
+        {check_rtc_delivery_leases, [
+            #{status => <<0, 159, 255>>, mode => active}, {ok, <<"two-v">>}, [1, 2, <<"tri">>], 250
+        ]},
+        {check_rtc_sender_at_head, [
+            #{status => <<0, 159, 255>>, mode => active}, {ok, <<"two-v">>}, 250
+        ]},
+        {check_rtc_sibling_leases, [
+            #{status => <<0, 159, 255>>, mode => active}, {ok, <<"two-v">>}, [1, 2, <<"tri">>], 250
+        ]},
+        {check_s2c_group_recipient, [
+            #{status => <<0, 159, 255>>, mode => active},
+            {ok, <<"two-v">>},
+            [1, 2, <<"tri">>],
+            <<"four">>,
+            250
+        ]},
+        {claim_external_enterprise_receipt, [
+            #{status => <<0, 159, 255>>, mode => active}, {ok, <<"two-v">>}, [1, 2, <<"tri">>], 250
+        ]},
+        {cs_conversation_replay, [
+            #{status => <<0, 159, 255>>, mode => active}, {ok, <<"two-v">>}, 250
+        ]},
+        {cs_conversation_response, [
+            #{status => <<0, 159, 255>>, mode => active}, {ok, <<"two-v">>}, 250
+        ]},
+        {cs_legacy_reservation, [
+            #{status => <<0, 159, 255>>, mode => active}, {ok, <<"two-v">>}, [1, 2, <<"tri">>], 250
+        ]},
+        {cs_widget_receipt, [#{status => <<0, 159, 255>>, mode => active}, {ok, <<"two-v">>}, 250]},
+        {cs_widget_replay, [#{status => <<0, 159, 255>>, mode => active}, {ok, <<"two-v">>}, 250]},
+        {cs_widget_response, [#{status => <<0, 159, 255>>, mode => active}, {ok, <<"two-v">>}, 250]},
+        {dissolve_group, [
+            #{status => <<0, 159, 255>>, mode => active},
+            {ok, <<"two-v">>},
+            [1, 2, <<"tri">>],
+            <<"four">>,
+            250
+        ]},
+        {enable_group_encryption, [
+            #{status => <<0, 159, 255>>, mode => active},
+            {ok, <<"two-v">>},
+            [1, 2, <<"tri">>],
+            <<"four">>,
+            250
+        ]},
+        {enterprise_group_send_context, [
+            #{status => <<0, 159, 255>>, mode => active}, {ok, <<"two-v">>}, [1, 2, <<"tri">>], 250
+        ]},
+        {enterprise_nonce_cutover, [
+            #{status => <<0, 159, 255>>, mode => active}, {ok, <<"two-v">>}, 250
+        ]},
+        {enterprise_receipt_cutover, [
+            #{status => <<0, 159, 255>>, mode => active}, {ok, <<"two-v">>}, 250
+        ]},
+        {group_action_replay_ranges, [#{status => <<0, 159, 255>>, mode => active}, 250]},
+        {group_alias_member_context, [
+            #{status => <<0, 159, 255>>, mode => active}, {ok, <<"two-v">>}, 250
+        ]},
+        {group_parent_departure_ready, [
+            #{status => <<0, 159, 255>>, mode => active},
+            {ok, <<"two-v">>},
+            [1, 2, <<"tri">>],
+            <<"four">>,
+            250
+        ]},
+        {group_parent_departure_snapshot, [
+            #{status => <<0, 159, 255>>, mode => active},
+            {ok, <<"two-v">>},
+            [1, 2, <<"tri">>],
+            <<"four">>,
+            5,
+            <<"six">>,
+            250
+        ]},
+        {group_rejoin_context, [
+            #{status => <<0, 159, 255>>, mode => active},
+            {ok, <<"two-v">>},
+            [1, 2, <<"tri">>],
+            <<"four">>,
+            250
+        ]},
+        {group_replay_ranges, [#{status => <<0, 159, 255>>, mode => active}, 250]},
+        {group_role_receipt, [
+            #{status => <<0, 159, 255>>, mode => active}, {ok, <<"two-v">>}, [1, 2, <<"tri">>], 250
+        ]},
+        {hold_group_parent_authority, [
+            #{status => <<0, 159, 255>>, mode => active},
+            {ok, <<"two-v">>},
+            [1, 2, <<"tri">>],
+            <<"four">>,
+            5,
+            250
+        ]},
+        {leave_group, [
+            #{status => <<0, 159, 255>>, mode => active},
+            {ok, <<"two-v">>},
+            [1, 2, <<"tri">>],
+            <<"four">>,
+            250
+        ]},
+        {parent_group_moderation_roles_ready, [
+            #{status => <<0, 159, 255>>, mode => active},
+            {ok, <<"two-v">>},
+            [1, 2, <<"tri">>],
+            <<"four">>,
+            250
+        ]},
+        {peer_leave_status, [
+            #{status => <<0, 159, 255>>, mode => active},
+            {ok, <<"two-v">>},
+            [1, 2, <<"tri">>],
+            <<"four">>,
+            5,
+            <<"six">>,
+            {read, 7},
+            250
+        ]},
+        {personal_group_scope_ready, [
+            #{status => <<0, 159, 255>>, mode => active}, {ok, <<"two-v">>}, [1, 2, <<"tri">>], 250
+        ]},
+        {publish_enterprise_resource, [
+            #{status => <<0, 159, 255>>, mode => active}, {ok, <<"two-v">>}, 250
+        ]},
+        {publish_group_parent_authority, [
+            #{status => <<0, 159, 255>>, mode => active},
+            {ok, <<"two-v">>},
+            [1, 2, <<"tri">>],
+            <<"four">>,
+            5,
+            <<"six">>,
+            250
+        ]},
+        {read_rtc_call, [#{status => <<0, 159, 255>>, mode => active}, {ok, <<"two-v">>}, 250]},
+        {record_personal_group_scope, [
+            #{status => <<0, 159, 255>>, mode => active}, {ok, <<"two-v">>}, [1, 2, <<"tri">>], 250
+        ]},
+        {rejoin_group, [
+            #{status => <<0, 159, 255>>, mode => active},
+            {ok, <<"two-v">>},
+            [1, 2, <<"tri">>],
+            <<"four">>,
+            5,
+            <<"six">>,
+            {read, 7},
+            <<"eight">>,
+            250
+        ]},
+        {reserve_enterprise_nonce, [
+            #{status => <<0, 159, 255>>, mode => active}, {ok, <<"two-v">>}, [1, 2, <<"tri">>], 250
+        ]},
+        {revision_fence, [#{status => <<0, 159, 255>>, mode => active}, {ok, <<"two-v">>}, 250]},
+        {revoke_group_parent_member, [
+            #{status => <<0, 159, 255>>, mode => active},
+            {ok, <<"two-v">>},
+            [1, 2, <<"tri">>],
+            <<"four">>,
+            5,
+            <<"six">>,
+            {read, 7},
+            250
+        ]},
+        {s2c_group_recipient_status, [
+            #{status => <<0, 159, 255>>, mode => active},
+            {ok, <<"two-v">>},
+            [1, 2, <<"tri">>],
+            <<"four">>,
+            5,
+            250
+        ]},
+        {s2c_replay_refs, [
+            #{status => <<0, 159, 255>>, mode => active}, {ok, <<"two-v">>}, [1, 2, <<"tri">>], 250
+        ]},
+        {set_group_member, [
+            #{status => <<0, 159, 255>>, mode => active},
+            {ok, <<"two-v">>},
+            [1, 2, <<"tri">>],
+            <<"four">>,
+            5,
+            250
+        ]},
+        {settle_external_enterprise_receipt, [
+            #{status => <<0, 159, 255>>, mode => active}, {ok, <<"two-v">>}, [1, 2, <<"tri">>], 250
+        ]},
+        {supports_channel_admission, [250]},
+        {supports_read_only_group_parent, [250]},
+        {verify_cs_device_ack, [#{status => <<0, 159, 255>>, mode => active}, 250]}
+    ],
+    ?assertEqual(65, length(Cases)),
+    lists:foreach(
+        fun({Op, Args}) ->
+            Timeout = lists:last(Args),
+            Expected = list_to_tuple([Op | lists:sublist(Args, length(Args) - 1) ++ [Timeout]]),
+            ?assertEqual({ok, Expected}, decode_with_journal(Op, Args)),
+            {module, _} = code:ensure_loaded(msg_journal_route),
+            {module, _} = code:ensure_loaded(msg_journal_transport_client),
+            ?assert(erlang:function_exported(msg_journal_route, Op, length(Args))),
+            ?assert(erlang:function_exported(msg_journal_transport_client, Op, length(Args)))
+        end,
+        Cases
+    ),
+    %% Local timeout guard on client does not reach network
+    ?assertEqual({error, invalid_timeout}, msg_journal_transport_client:append(#{}, 0)),
+    ?assertEqual(
+        {error, invalid_timeout},
+        msg_journal_transport_client:revision_fence(<<"t">>, {read, <<"k">>}, -1)
+    ),
+    ok.

@@ -66,7 +66,9 @@ project(_, _, _, _) ->
 project_verified(Conn, <<"cs-conversation:", Rest/binary>> = Scope, Suffix, Tenant, Event, Ack) ->
     case {scope_ids(Rest), imboy_journal:fenced_event_partition(Tenant, Scope)} of
         {{ok, Org, Workspace, Conversation}, <<"fenced:", Suffix/binary>>} ->
-            case imboy_journal:verify_cs_device_ack(Event, msg_journal_projector:timeout_ms()) of
+            case
+                msg_journal_route:verify_cs_device_ack(Event, msg_journal_projector:timeout_ms())
+            of
                 {ok, ok, _} ->
                     project_delivery_ack(Conn, Org, Workspace, Conversation, Ack);
                 _ ->

@@ -38,6 +38,73 @@ unknown; this process does not exit when the Journal is unavailable.
 -export([child_spec/1]).
 -export([load_config/0]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2]).
+-export([
+    activate_group_baseline/6,
+    activate_parent_group_baseline/7,
+    admit_channel_group_member/8,
+    append/2,
+    append_authorized_group_mute/4,
+    append_cs_device_ack/3,
+    append_cs_widget_event/3,
+    append_enterprise_c2c/5,
+    append_enterprise_channel/4,
+    append_enterprise_group/7,
+    append_group_alias/6,
+    append_group_mute/5,
+    append_group_role_change/4,
+    append_rtc_signal/4,
+    c2c_mutation_replay_refs/4,
+    c2c_read_source_positions/2,
+    check_group_action_replay/5,
+    check_group_alias_notice/8,
+    check_group_mute_notice/8,
+    check_group_parent_authority/5,
+    check_group_replay_tenure/5,
+    check_group_role_notice/5,
+    check_rtc_delivery_leases/4,
+    check_rtc_sender_at_head/3,
+    check_rtc_sibling_leases/4,
+    check_s2c_group_recipient/5,
+    claim_external_enterprise_receipt/4,
+    cs_conversation_replay/3,
+    cs_conversation_response/3,
+    cs_legacy_reservation/4,
+    cs_widget_receipt/3,
+    cs_widget_replay/3,
+    cs_widget_response/3,
+    dissolve_group/5,
+    enable_group_encryption/5,
+    enterprise_group_send_context/4,
+    enterprise_nonce_cutover/3,
+    enterprise_receipt_cutover/3,
+    group_action_replay_ranges/2,
+    group_alias_member_context/3,
+    group_parent_departure_ready/5,
+    group_parent_departure_snapshot/7,
+    group_rejoin_context/5,
+    group_replay_ranges/2,
+    group_role_receipt/4,
+    hold_group_parent_authority/6,
+    leave_group/5,
+    parent_group_moderation_roles_ready/5,
+    peer_leave_status/8,
+    personal_group_scope_ready/4,
+    publish_enterprise_resource/3,
+    publish_group_parent_authority/7,
+    read_rtc_call/3,
+    record_personal_group_scope/4,
+    rejoin_group/9,
+    reserve_enterprise_nonce/4,
+    revision_fence/3,
+    revoke_group_parent_member/8,
+    s2c_group_recipient_status/6,
+    s2c_replay_refs/4,
+    set_group_member/6,
+    settle_external_enterprise_receipt/4,
+    supports_channel_admission/1,
+    supports_read_only_group_parent/1,
+    verify_cs_device_ack/2
+]).
 %% facade 同签名 API（msg_journal_route 逐 op 转发）。
 -export([health/0, overview/0, list_partitions/0]).
 -export([check_c2c_lease/2, check_session_lease/2]).
@@ -351,6 +418,140 @@ fenced_static_profile_error(Request) when is_map(Request) ->
 fenced_static_profile_error(_) ->
     {error, invalid_fenced_event_request}.
 
+activate_group_baseline(Arg1, Arg2, Arg3, Arg4, Arg5, Arg6) ->
+    guarded_call(activate_group_baseline, [Arg1, Arg2, Arg3, Arg4, Arg5, Arg6], Arg6).
+activate_parent_group_baseline(Arg1, Arg2, Arg3, Arg4, Arg5, Arg6, Arg7) ->
+    guarded_call(activate_parent_group_baseline, [Arg1, Arg2, Arg3, Arg4, Arg5, Arg6, Arg7], Arg7).
+admit_channel_group_member(Arg1, Arg2, Arg3, Arg4, Arg5, Arg6, Arg7, Arg8) ->
+    guarded_call(
+        admit_channel_group_member, [Arg1, Arg2, Arg3, Arg4, Arg5, Arg6, Arg7, Arg8], Arg8
+    ).
+append(Arg1, Arg2) ->
+    guarded_call(append, [Arg1, Arg2], Arg2).
+append_authorized_group_mute(Arg1, Arg2, Arg3, Arg4) ->
+    guarded_call(append_authorized_group_mute, [Arg1, Arg2, Arg3, Arg4], Arg4).
+append_cs_device_ack(Arg1, Arg2, Arg3) ->
+    guarded_call(append_cs_device_ack, [Arg1, Arg2, Arg3], Arg3).
+append_cs_widget_event(Arg1, Arg2, Arg3) ->
+    guarded_call(append_cs_widget_event, [Arg1, Arg2, Arg3], Arg3).
+append_enterprise_c2c(Arg1, Arg2, Arg3, Arg4, Arg5) ->
+    guarded_call(append_enterprise_c2c, [Arg1, Arg2, Arg3, Arg4, Arg5], Arg5).
+append_enterprise_channel(Arg1, Arg2, Arg3, Arg4) ->
+    guarded_call(append_enterprise_channel, [Arg1, Arg2, Arg3, Arg4], Arg4).
+append_enterprise_group(Arg1, Arg2, Arg3, Arg4, Arg5, Arg6, Arg7) ->
+    guarded_call(append_enterprise_group, [Arg1, Arg2, Arg3, Arg4, Arg5, Arg6, Arg7], Arg7).
+append_group_alias(Arg1, Arg2, Arg3, Arg4, Arg5, Arg6) ->
+    guarded_call(append_group_alias, [Arg1, Arg2, Arg3, Arg4, Arg5, Arg6], Arg6).
+append_group_mute(Arg1, Arg2, Arg3, Arg4, Arg5) ->
+    guarded_call(append_group_mute, [Arg1, Arg2, Arg3, Arg4, Arg5], Arg5).
+append_group_role_change(Arg1, Arg2, Arg3, Arg4) ->
+    guarded_call(append_group_role_change, [Arg1, Arg2, Arg3, Arg4], Arg4).
+append_rtc_signal(Arg1, Arg2, Arg3, Arg4) ->
+    guarded_call(append_rtc_signal, [Arg1, Arg2, Arg3, Arg4], Arg4).
+c2c_mutation_replay_refs(Arg1, Arg2, Arg3, Arg4) ->
+    guarded_call(c2c_mutation_replay_refs, [Arg1, Arg2, Arg3, Arg4], Arg4).
+c2c_read_source_positions(Arg1, Arg2) ->
+    guarded_call(c2c_read_source_positions, [Arg1, Arg2], Arg2).
+check_group_action_replay(Arg1, Arg2, Arg3, Arg4, Arg5) ->
+    guarded_call(check_group_action_replay, [Arg1, Arg2, Arg3, Arg4, Arg5], Arg5).
+check_group_alias_notice(Arg1, Arg2, Arg3, Arg4, Arg5, Arg6, Arg7, Arg8) ->
+    guarded_call(check_group_alias_notice, [Arg1, Arg2, Arg3, Arg4, Arg5, Arg6, Arg7, Arg8], Arg8).
+check_group_mute_notice(Arg1, Arg2, Arg3, Arg4, Arg5, Arg6, Arg7, Arg8) ->
+    guarded_call(check_group_mute_notice, [Arg1, Arg2, Arg3, Arg4, Arg5, Arg6, Arg7, Arg8], Arg8).
+check_group_parent_authority(Arg1, Arg2, Arg3, Arg4, Arg5) ->
+    guarded_call(check_group_parent_authority, [Arg1, Arg2, Arg3, Arg4, Arg5], Arg5).
+check_group_replay_tenure(Arg1, Arg2, Arg3, Arg4, Arg5) ->
+    guarded_call(check_group_replay_tenure, [Arg1, Arg2, Arg3, Arg4, Arg5], Arg5).
+check_group_role_notice(Arg1, Arg2, Arg3, Arg4, Arg5) ->
+    guarded_call(check_group_role_notice, [Arg1, Arg2, Arg3, Arg4, Arg5], Arg5).
+check_rtc_delivery_leases(Arg1, Arg2, Arg3, Arg4) ->
+    guarded_call(check_rtc_delivery_leases, [Arg1, Arg2, Arg3, Arg4], Arg4).
+check_rtc_sender_at_head(Arg1, Arg2, Arg3) ->
+    guarded_call(check_rtc_sender_at_head, [Arg1, Arg2, Arg3], Arg3).
+check_rtc_sibling_leases(Arg1, Arg2, Arg3, Arg4) ->
+    guarded_call(check_rtc_sibling_leases, [Arg1, Arg2, Arg3, Arg4], Arg4).
+check_s2c_group_recipient(Arg1, Arg2, Arg3, Arg4, Arg5) ->
+    guarded_call(check_s2c_group_recipient, [Arg1, Arg2, Arg3, Arg4, Arg5], Arg5).
+claim_external_enterprise_receipt(Arg1, Arg2, Arg3, Arg4) ->
+    guarded_call(claim_external_enterprise_receipt, [Arg1, Arg2, Arg3, Arg4], Arg4).
+cs_conversation_replay(Arg1, Arg2, Arg3) ->
+    guarded_call(cs_conversation_replay, [Arg1, Arg2, Arg3], Arg3).
+cs_conversation_response(Arg1, Arg2, Arg3) ->
+    guarded_call(cs_conversation_response, [Arg1, Arg2, Arg3], Arg3).
+cs_legacy_reservation(Arg1, Arg2, Arg3, Arg4) ->
+    guarded_call(cs_legacy_reservation, [Arg1, Arg2, Arg3, Arg4], Arg4).
+cs_widget_receipt(Arg1, Arg2, Arg3) ->
+    guarded_call(cs_widget_receipt, [Arg1, Arg2, Arg3], Arg3).
+cs_widget_replay(Arg1, Arg2, Arg3) ->
+    guarded_call(cs_widget_replay, [Arg1, Arg2, Arg3], Arg3).
+cs_widget_response(Arg1, Arg2, Arg3) ->
+    guarded_call(cs_widget_response, [Arg1, Arg2, Arg3], Arg3).
+dissolve_group(Arg1, Arg2, Arg3, Arg4, Arg5) ->
+    guarded_call(dissolve_group, [Arg1, Arg2, Arg3, Arg4, Arg5], Arg5).
+enable_group_encryption(Arg1, Arg2, Arg3, Arg4, Arg5) ->
+    guarded_call(enable_group_encryption, [Arg1, Arg2, Arg3, Arg4, Arg5], Arg5).
+enterprise_group_send_context(Arg1, Arg2, Arg3, Arg4) ->
+    guarded_call(enterprise_group_send_context, [Arg1, Arg2, Arg3, Arg4], Arg4).
+enterprise_nonce_cutover(Arg1, Arg2, Arg3) ->
+    guarded_call(enterprise_nonce_cutover, [Arg1, Arg2, Arg3], Arg3).
+enterprise_receipt_cutover(Arg1, Arg2, Arg3) ->
+    guarded_call(enterprise_receipt_cutover, [Arg1, Arg2, Arg3], Arg3).
+group_action_replay_ranges(Arg1, Arg2) ->
+    guarded_call(group_action_replay_ranges, [Arg1, Arg2], Arg2).
+group_alias_member_context(Arg1, Arg2, Arg3) ->
+    guarded_call(group_alias_member_context, [Arg1, Arg2, Arg3], Arg3).
+group_parent_departure_ready(Arg1, Arg2, Arg3, Arg4, Arg5) ->
+    guarded_call(group_parent_departure_ready, [Arg1, Arg2, Arg3, Arg4, Arg5], Arg5).
+group_parent_departure_snapshot(Arg1, Arg2, Arg3, Arg4, Arg5, Arg6, Arg7) ->
+    guarded_call(group_parent_departure_snapshot, [Arg1, Arg2, Arg3, Arg4, Arg5, Arg6, Arg7], Arg7).
+group_rejoin_context(Arg1, Arg2, Arg3, Arg4, Arg5) ->
+    guarded_call(group_rejoin_context, [Arg1, Arg2, Arg3, Arg4, Arg5], Arg5).
+group_replay_ranges(Arg1, Arg2) ->
+    guarded_call(group_replay_ranges, [Arg1, Arg2], Arg2).
+group_role_receipt(Arg1, Arg2, Arg3, Arg4) ->
+    guarded_call(group_role_receipt, [Arg1, Arg2, Arg3, Arg4], Arg4).
+hold_group_parent_authority(Arg1, Arg2, Arg3, Arg4, Arg5, Arg6) ->
+    guarded_call(hold_group_parent_authority, [Arg1, Arg2, Arg3, Arg4, Arg5, Arg6], Arg6).
+leave_group(Arg1, Arg2, Arg3, Arg4, Arg5) ->
+    guarded_call(leave_group, [Arg1, Arg2, Arg3, Arg4, Arg5], Arg5).
+parent_group_moderation_roles_ready(Arg1, Arg2, Arg3, Arg4, Arg5) ->
+    guarded_call(parent_group_moderation_roles_ready, [Arg1, Arg2, Arg3, Arg4, Arg5], Arg5).
+peer_leave_status(Arg1, Arg2, Arg3, Arg4, Arg5, Arg6, Arg7, Arg8) ->
+    guarded_call(peer_leave_status, [Arg1, Arg2, Arg3, Arg4, Arg5, Arg6, Arg7, Arg8], Arg8).
+personal_group_scope_ready(Arg1, Arg2, Arg3, Arg4) ->
+    guarded_call(personal_group_scope_ready, [Arg1, Arg2, Arg3, Arg4], Arg4).
+publish_enterprise_resource(Arg1, Arg2, Arg3) ->
+    guarded_call(publish_enterprise_resource, [Arg1, Arg2, Arg3], Arg3).
+publish_group_parent_authority(Arg1, Arg2, Arg3, Arg4, Arg5, Arg6, Arg7) ->
+    guarded_call(publish_group_parent_authority, [Arg1, Arg2, Arg3, Arg4, Arg5, Arg6, Arg7], Arg7).
+read_rtc_call(Arg1, Arg2, Arg3) ->
+    guarded_call(read_rtc_call, [Arg1, Arg2, Arg3], Arg3).
+record_personal_group_scope(Arg1, Arg2, Arg3, Arg4) ->
+    guarded_call(record_personal_group_scope, [Arg1, Arg2, Arg3, Arg4], Arg4).
+rejoin_group(Arg1, Arg2, Arg3, Arg4, Arg5, Arg6, Arg7, Arg8, Arg9) ->
+    guarded_call(rejoin_group, [Arg1, Arg2, Arg3, Arg4, Arg5, Arg6, Arg7, Arg8, Arg9], Arg9).
+reserve_enterprise_nonce(Arg1, Arg2, Arg3, Arg4) ->
+    guarded_call(reserve_enterprise_nonce, [Arg1, Arg2, Arg3, Arg4], Arg4).
+revision_fence(Arg1, Arg2, Arg3) ->
+    guarded_call(revision_fence, [Arg1, Arg2, Arg3], Arg3).
+revoke_group_parent_member(Arg1, Arg2, Arg3, Arg4, Arg5, Arg6, Arg7, Arg8) ->
+    guarded_call(
+        revoke_group_parent_member, [Arg1, Arg2, Arg3, Arg4, Arg5, Arg6, Arg7, Arg8], Arg8
+    ).
+s2c_group_recipient_status(Arg1, Arg2, Arg3, Arg4, Arg5, Arg6) ->
+    guarded_call(s2c_group_recipient_status, [Arg1, Arg2, Arg3, Arg4, Arg5, Arg6], Arg6).
+s2c_replay_refs(Arg1, Arg2, Arg3, Arg4) ->
+    guarded_call(s2c_replay_refs, [Arg1, Arg2, Arg3, Arg4], Arg4).
+set_group_member(Arg1, Arg2, Arg3, Arg4, Arg5, Arg6) ->
+    guarded_call(set_group_member, [Arg1, Arg2, Arg3, Arg4, Arg5, Arg6], Arg6).
+settle_external_enterprise_receipt(Arg1, Arg2, Arg3, Arg4) ->
+    guarded_call(settle_external_enterprise_receipt, [Arg1, Arg2, Arg3, Arg4], Arg4).
+supports_channel_admission(Arg1) ->
+    guarded_call(supports_channel_admission, [Arg1], Arg1).
+supports_read_only_group_parent(Arg1) ->
+    guarded_call(supports_read_only_group_parent, [Arg1], Arg1).
+verify_cs_device_ack(Arg1, Arg2) ->
+    guarded_call(verify_cs_device_ack, [Arg1, Arg2], Arg2).
 guarded_call(Op, Args, Timeout) ->
     case valid_wire_timeout(Timeout) of
         true -> call(Op, Args, Timeout);

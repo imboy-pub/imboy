@@ -41,7 +41,14 @@ replay(#{current_uid := Uid, auth_did := Did} = Auth, After, Limit, PgAvailable,
     try
         {ok, #{actor := Uid, device := Did} = Proof} = msg_journal_ws_session:proof(Auth),
         {ok, {ok, Refs, Last, More}, _Leader} =
-            imboy_journal:References(Proof, After, Limit, remaining(Deadline)),
+            case References of
+                s2c_replay_refs ->
+                    msg_journal_route:s2c_replay_refs(Proof, After, Limit, remaining(Deadline));
+                c2c_mutation_replay_refs ->
+                    msg_journal_route:c2c_mutation_replay_refs(
+                        Proof, After, Limit, remaining(Deadline)
+                    )
+            end,
         {Rows, Deferred} = collect_rows(Refs, Uid, Proof, Deadline, PgAvailable),
         {ok, FreshProof} = msg_journal_ws_session:proof(Auth),
         true = msg_journal_ws_session:same_authority(Proof, FreshProof),
@@ -149,7 +156,7 @@ event_row(Id, Seq, Event, Uid, Proof, Deadline, _Retry) ->
 
 mutation_source_payload(read, Sender, Reader, Sender, Event, Payload, Deadline) ->
     {ok, {ok, Partition, Positions}, _} =
-        imboy_journal:c2c_read_source_positions(Event, remaining(Deadline)),
+        msg_journal_route:c2c_read_source_positions(Event, remaining(Deadline)),
     {ok, {ok, #{journal_start_seq := Start, conv_start_seq := Base}}, _} =
         msg_journal_route:partition_cutover(Partition, remaining(Deadline)),
     Sources = lists:filtermap(
