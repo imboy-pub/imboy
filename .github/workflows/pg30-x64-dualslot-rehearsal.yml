@@ -334,7 +334,8 @@ jobs:
               assert w["journal_machine_version_loaded"] == 62
               lines += ["dualslot=PASS", "dualslot_kind=DUALSLOT_PASS", "readiness=PASS",
                         "dualslot_rehearsal=PASS", "formal_pg30=NOT_RUN",
-                        "formal_a2_a3_a4=NOT_ATTESTED"]
+                        "formal_a2_a3_a4=NOT_ATTESTED", "pg_stopped_or_restarted=false",
+                        "journal_stopped_or_restarted_during_rehearsal=false"]
               exit_rc = 0
           elif rc == 3:
               doc = read_valid("dualslot-failure.json")
