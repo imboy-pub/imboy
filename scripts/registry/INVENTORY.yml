@@ -3757,3 +3757,17 @@
   purpose: "Offline regression tests for diagnostic-only sequential-restart receipts, fresh unit identity validation, bounded validate_diagnostic projection and no-outage guards"
   evidence: "scripts/ci/pg30-v53/bluegreen_v53.py; scripts/ci/pg30-v53/live_v53.py; scripts/ci/pg30-v53/formal_v53.py"
   notes: "Offline, no services, Docker, database or stop commands; proves diagnostic receipts cannot authorize formal A2/A3/A4 PASS, 95s, negatives or long_default"
+
+- path: scripts/ci/pg30-v53/dualslot_x64.py
+  category: acceptance
+  disposition: keep
+  purpose: "Non-stop native x64 two-artifact blue-green rehearsal with independent Journal, real Nginx ingress, drain/switchback and PG/Journal uptime witnesses"
+  evidence: ".github/workflows/pg30-x64-dualslot-rehearsal.yml"
+  notes: "Dedicated branch first push only; never stops PostgreSQL, never restarts independent Journal, never runs 95s window, negative outage controls or 1800s window; distinguishes HOLD (exit 3) from FAIL (exit 2)."
+
+- path: scripts/ci/pg30-v53/test_dualslot_x64.py
+  category: acceptance
+  disposition: keep
+  purpose: "Offline pure-function and workflow contract tests for non-stop dual-slot rehearsal and diagnostic HOLD vs readiness FAIL separation"
+  evidence: "scripts/ci/pg30-v53/dualslot_x64.py; .github/workflows/pg30-x64-dualslot-rehearsal.yml"
+  notes: "Offline only; no services, Docker, database, nginx runtime or outage"

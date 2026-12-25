@@ -39,6 +39,17 @@ BUCKETS = ("pg30-private", "pg30-public")
 REGION = "pg30-lab"
 MACHINE = "imboy_journal_wal_machine"
 MACHINE_VERSION = 62
+EXIT_DIAGNOSTIC_HOLD = 3
+
+
+class DiagnosticHold(Exception):
+    """Readiness passed, sequential-restart diagnostic collected; formal stays HOLD."""
+
+    def __init__(self, receipt):
+        super().__init__("sequential restart diagnostic cannot admit formal blue-green")
+        self.receipt = receipt
+
+
 TOKENS = "session.private.json"
 TARGET_ROLES = {"alice": (900101, "88011"), "bob": (900102, "88012"),
                 "carol": (900103, "88013"), "dave": (900104, "88014"), "bob2": (900102, "88021")}
@@ -749,12 +760,23 @@ def main():
                     pass
                 else:
                     raise ValueError("sequential restart diagnostic was accepted by the formal gate")
-                prep.require(False, "sequential restart diagnostic cannot admit formal blue-green; formal HOLD")
+                from io import StringIO
+                hold_report = validate_public_receipt(
+                    StringIO(json.dumps(report, sort_keys=True)), pg, candidate)
+                raise DiagnosticHold(hold_report)
         stage = "receipt"
         from io import StringIO
         validated = validate_public_receipt(StringIO(json.dumps(report, sort_keys=True)), pg, candidate)
         prep.write_json(root / "live-readiness.json", validated)
         print(json.dumps(validated, sort_keys=True))
+    except DiagnosticHold as hold:
+        # Exit code 3 is the dedicated HOLD signal: phase-1 readiness succeeded
+        # and a diagnostic receipt exists on disk, but formal admission stays
+        # refused. Readiness failures (and every other exception) exit 2.
+        prep.write_json(root / "live-readiness.json", hold.receipt)
+        print(json.dumps(hold.receipt, sort_keys=True), flush=True)
+        parser.exit(EXIT_DIAGNOSTIC_HOLD,
+                    "PG30_DIAGNOSTIC_HOLD stage=sequential_restart_diagnostic formal_pg30=NOT_RUN\n")
     except Exception:
         # Native dependency exceptions can contain connection metadata. The CI
         # receipt sees only this fixed operation, never an exception or raw log.

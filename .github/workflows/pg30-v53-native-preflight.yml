@@ -308,12 +308,17 @@ jobs:
               "$python" -B -m unittest discover -s "$lane" -p 'test_live.py'
           rc=0
           ready="$PG30_ROOT/live-readiness.private.log"
-          pg30_capture live_readiness "$PG30_ROOT/live-readiness.private.log" \
-            "$python" -B "$lane/live_v53.py" --repo "$repo" --owned "$PG30_OWNED_DIR" \
-              --publisher "$PG30_ROOT/publisher-payload" --archive "$archive" \
-              --psql "$pg/bin/psql" --otp "$PG30_ROOT/otp" --confirm-owned-short-95s || rc=$?
-          if ((rc)); then
-            printf 'phase1_live_readiness=FAIL\nshort_window=NOT_RUN\nformal_pg30=NOT_RUN\nblue_green_rollback=NOT_RUN\na2_a3_a4=NOT_ATTESTED\n' > "$PG30_EVIDENCE/verdict.txt"
+          ready_err="$PG30_ROOT/live-readiness.private.stderr.log"
+          # Do not wrap in pg30_capture: exit code 3 is a post-readiness diagnostic
+          # HOLD (readiness succeeded), distinct from readiness failure (other rc).
+          "$python" -B "$lane/live_v53.py" --repo "$repo" --owned "$PG30_OWNED_DIR" \
+            --publisher "$PG30_ROOT/publisher-payload" --archive "$archive" \
+            --psql "$pg/bin/psql" --otp "$PG30_ROOT/otp" --confirm-owned-short-95s \
+            > "$ready" 2> "$ready_err" || rc=$?
+          if ((rc != 0 && rc != 3)); then
+            reason=$(pg30_classify live_readiness "$ready_err")
+            pg30_mark live_readiness FAIL "$rc" "$reason"
+            printf 'phase1_live_readiness=FAIL\ndiagnostic_hold=NONE\nshort_window=NOT_RUN\nformal_pg30=NOT_RUN\nblue_green_rollback=NOT_RUN\na2_a3_a4=NOT_ATTESTED\n' > "$PG30_EVIDENCE/verdict.txt"
             diagnostic="$PG30_ROOT/live-readyz-diagnostic.private.json"
             if [[ -f "$diagnostic" && ! -L "$diagnostic" && -O "$diagnostic" ]]; then
               "$python" -B - "$lane" "$diagnostic" "$PG30_EVIDENCE/live-readyz-diagnostic.json" <<'PY'
@@ -328,75 +333,44 @@ jobs:
               raise SystemExit("allowlisted readyz diagnostic unavailable") from None
           PY
             fi
-            formal_failure="$PG30_ROOT/formal-failure.private.json"
-            if [[ -O "$formal_failure" && -f "$formal_failure" && ! -L "$formal_failure" ]]; then
-              cp -- "$formal_failure" "$PG30_EVIDENCE/formal-failure.json" || true
-            fi
-            short_failure="$PG30_ROOT/short-failure.private.json"
-            if [[ -O "$short_failure" && -f "$short_failure" && ! -L "$short_failure" ]]; then
-              "$python" -B - "$lane" "$short_failure" "$PG30_EVIDENCE/short-failure.json" \
-                <<'PY' > "$PG30_ROOT/short-failure-validation.private.log" 2>&1 || true
-          import json, sys
-          from pathlib import Path
-          sys.path.insert(0, sys.argv[1])
-          import short_v53 as short
-          with Path(sys.argv[2]).open(encoding="utf-8") as f:
-              doc = short.validate_failure(json.load(f))
-          short.prep.write_json(Path(sys.argv[3]), doc)
-          PY
-            fi
             bluegreen_failure="$PG30_ROOT/bluegreen-failure.private.json"
             if [[ -O "$bluegreen_failure" && -f "$bluegreen_failure" && ! -L "$bluegreen_failure" ]]; then
               cp -- "$bluegreen_failure" "$PG30_EVIDENCE/bluegreen-failure.json" || true
             fi
-            bluegreen_diagnostic="$PG30_ROOT/bluegreen-diagnostic.private.json"
-            if [[ -O "$bluegreen_diagnostic" && -f "$bluegreen_diagnostic" && ! -L "$bluegreen_diagnostic" ]]; then
-              "$python" -B - "$lane" "$PG30_OWNED_DIR" "$bluegreen_diagnostic" \
-                "$PG30_EVIDENCE/bluegreen-diagnostic.json" <<'PY' || true
-          import json, sys
-          from pathlib import Path
-          lane, owned, raw, target = map(Path, sys.argv[1:])
-          sys.path.insert(0, str(lane))
-          import bluegreen_v53 as bluegreen
-          doc = bluegreen.validate_diagnostic(json.loads(raw.read_text()))
-          bluegreen.prep.write_json(target, doc)
-          PY
-            fi
             exit "$rc"
           fi
-          # Re-encode only the schema-checked receipt; never upload mixed stdout/stderr.
-          pg30_capture live_receipt "$PG30_ROOT/live-receipt-validation.private.log" \
-            "$python" -B - "$lane" "$PG30_OWNED_DIR" "$ready" \
-              "$PG30_EVIDENCE/live-readiness.json" <<'PY'
+          # rc=0 (defensive) or rc=3: readiness receipt and diagnostic receipt
+          # must both validate before reporting phase1_live_readiness=PASS.
+          # Even then formal admission remains HOLD; never exit 0 here.
+          pg30_mark live_readiness PASS 0 ok
+          if ! "$python" -B - "$lane" "$PG30_OWNED_DIR" "$ready" \
+              "$PG30_EVIDENCE/live-readiness.json" \
+              "$PG30_ROOT/bluegreen-diagnostic.private.json" \
+              "$PG30_EVIDENCE/bluegreen-diagnostic.json" <<'PY'
           import json, sys
           from pathlib import Path
-          lane, owned, raw, target = map(Path, sys.argv[1:])
+          lane, owned, raw, target, bg_raw, bg_target = map(Path, sys.argv[1:])
           sys.path.insert(0, str(lane))
+          import bluegreen_v53 as bluegreen
           import live_v53 as live
           pg = json.loads((owned / "pg-prep-receipt.json").read_text())
           candidate = json.loads((owned / "candidate-binding.json").read_text())
           with raw.open() as source:
               safe = live.validate_public_receipt(source, pg, candidate)
           live.prep.write_json(target, safe)
+          doc = bluegreen.validate_diagnostic(json.loads(bg_raw.read_text()))
+          bluegreen.prep.write_json(bg_target, doc)
           PY
+          then
+            printf 'phase1_live_readiness=FAIL\ndiagnostic_hold=INVALID\nshort_window=NOT_RUN\nnegative_controls=NOT_RUN\nformal_pg30=NOT_RUN\nblue_green_rollback=NOT_RUN\na2_a3_a4=NOT_ATTESTED\n' \
+              > "$PG30_EVIDENCE/verdict.txt"
+            exit 2
+          fi
           # A sequential-restart diagnostic can never attest formal blue-green
           # or A2-A4. Hold before membership, the 95s window, the negative
           # controls and long_default; never translate a diagnostic or missing
           # receipt into a passing verdict.
-          diagnostic_proof="$PG30_ROOT/bluegreen-diagnostic.private.json"
-          if [[ -O "$diagnostic_proof" && -f "$diagnostic_proof" && ! -L "$diagnostic_proof" ]]; then
-            "$python" -B - "$lane" "$PG30_OWNED_DIR" "$diagnostic_proof" \
-              "$PG30_EVIDENCE/bluegreen-diagnostic.json" <<'PY'
-          import json, sys
-          from pathlib import Path
-          lane, owned, raw, target = map(Path, sys.argv[1:])
-          sys.path.insert(0, str(lane))
-          import bluegreen_v53 as bluegreen
-          doc = bluegreen.validate_diagnostic(json.loads(raw.read_text()))
-          bluegreen.prep.write_json(target, doc)
-          PY
-          fi
-          printf 'phase1_live_readiness=PASS\nshort_window=NOT_RUN\nnegative_controls=NOT_RUN\nformal_pg30=NOT_RUN\nblue_green_rollback=NOT_RUN\na2_a3_a4=NOT_ATTESTED\n' \
+          printf 'phase1_live_readiness=PASS\ndiagnostic_hold=HOLD\nshort_window=NOT_RUN\nnegative_controls=NOT_RUN\nformal_pg30=NOT_RUN\nblue_green_rollback=NOT_RUN\na2_a3_a4=NOT_ATTESTED\n' \
             > "$PG30_EVIDENCE/verdict.txt"
           exit 2
 
