@@ -148,7 +148,14 @@ class WorkflowAndHoldSplitTests(unittest.TestCase):
         self.assertIn(dsl.BLUE_SHA, text)
         self.assertIn("artifact-binding.json", text)
         self.assertIn("dualslot-proof.json", text)
+        self.assertIn("dualslot-hold.json", text)
+        self.assertIn("dualslot-native-evidence.json", text)
         self.assertIn("dualslot-failure.json", text)
+        self.assertIn('read_valid("dualslot-hold.json")', text)
+        self.assertIn('"inflight_persistent_ack=" + ev_status(', text)
+        self.assertIn('"single_projection_owner=" + ev_status(', text)
+        self.assertIn("inflight_persistent_ack=ATTESTED", text)
+        self.assertIn("single_projection_owner=ATTESTED", text)
         # Exit-code separation in workflow verdict mapping.
         self.assertIn("elif rc == 3:", text)
         self.assertIn("kind == \"READINESS_FAIL\"", text)
@@ -173,6 +180,182 @@ class WorkflowAndHoldSplitTests(unittest.TestCase):
         for forbidden in ("short_window=PASS", "formal_pg30=PASS", "blue_green_rollback=PASS",
                           "a2_a3_a4=PASS"):
             self.assertNotIn(forbidden, wf)
+
+
+class NativeEvidenceTests(unittest.TestCase):
+    def _base_inflight_facts(self):
+        return {
+            "msg_id": "dslif1-abc123",
+            "sender_uid": 900101,
+            "sender_did": "did-alice-1",
+            "delivered_before_cutover": True,
+            "no_ack_before_drain": True,
+            "nginx_node_before": dsl.BLUE_NODE,
+            "nginx_node_after_cutover": dsl.GREEN_NODE,
+            "old_slot_drain_readyz_503": True,
+            "socket_open_after_reload_cutover": True,
+            "socket_open_before_ack": True,
+            "local_port_before": 45001,
+            "local_port_after": 45001,
+            "ack_confirm_received": True,
+            "ack_replay_confirm_received": True,
+            "same_msg_id_verified": True,
+            "ack_error_seen": False,
+            "pg_receipt_row_count": 1,
+            "pg_receipt_target_matches": True,
+            "pg_device_id_matches": True,
+            "stored_message_copies": 1,
+        }
+
+    def _window(self, name, nginx_node):
+        snap = dsl.parse_projector_snapshot_line("proj_snap|1|10|0|1|0|0|ready\n")
+        snap_after = dict(snap, projected_batches=14)
+        return {
+            "window_name": name, "partition_key": "c2c:900101:900102",
+            "nginx_target_node": nginx_node, "both_slots_online": True,
+            "blue_before": snap, "blue_after": snap_after,
+            "green_before": snap, "green_after": snap_after,
+            "lease_generation": None,
+            "chain_contiguous": True, "no_double_write_observed": True,
+            "blue_advancing_commits": 2, "green_advancing_commits": 2,
+            "unattributed_advancing_commits": 0,
+        }
+
+    def test_expected_ack_target_canonical_and_guarded(self):
+        target = dsl.expected_ack_target(900101, "did-alice-1", "dslif1-abc123")
+        self.assertEqual(
+            target, "c2c:900101:11:did-alice-1:13:dslif1-abc123")
+        with self.assertRaises(ValueError):
+            dsl.expected_ack_target(900101, "bad'did", "m1")
+        with self.assertRaises(ValueError):
+            dsl.expected_ack_target(0, "did-a", "m1")
+        with self.assertRaises(ValueError):
+            dsl.expected_ack_target(1, "did-a", "x" * 41)
+
+    def test_evaluate_inflight_ack_attested_vs_hold_vs_contradiction(self):
+        ok = dsl.evaluate_inflight_ack(self._base_inflight_facts())
+        self.assertEqual(ok["status"], "ATTESTED")
+        self.assertFalse(ok["substitutes_new_conn_drain"])
+        self.assertEqual(ok["expected_target_event_id"],
+                         dsl.expected_ack_target(900101, "did-alice-1", "dslif1-abc123"))
+        # Dropped pre-cutover socket during reload/cutover/drain -> NOT_ATTESTED (never PASS).
+        dropped = self._base_inflight_facts()
+        dropped.update({"socket_open_before_ack": False, "local_port_after": -1,
+                        "ack_confirm_received": False, "ack_replay_confirm_received": False,
+                        "same_msg_id_verified": False})
+        self.assertEqual(dsl.evaluate_inflight_ack(dropped)["status"], "NOT_ATTESTED")
+        # Same local port reused by a new socket is still fine only if socket stayed open;
+        # local port change always blocks ATTESTED.
+        port_changed = self._base_inflight_facts() | {"local_port_after": 45002}
+        self.assertEqual(dsl.evaluate_inflight_ack(port_changed)["status"], "NOT_ATTESTED")
+        # Explicit server error / duplicate receipt / duplicate message are real FAILs.
+        with self.assertRaises(ValueError):
+            dsl.evaluate_inflight_ack(self._base_inflight_facts() | {"ack_error_seen": True})
+        with self.assertRaises(ValueError):
+            dsl.evaluate_inflight_ack(self._base_inflight_facts() | {"pg_receipt_row_count": 2})
+        with self.assertRaises(ValueError):
+            dsl.evaluate_inflight_ack(self._base_inflight_facts() | {"stored_message_copies": 2})
+
+    def test_new_conn_drain_never_substitutes_persistent_ack(self):
+        rec = dsl._new_conn_drain_record(1, "blue", {
+            "old_drain_readyz_503": True, "old_drain_http_503": True,
+            "old_drain_new_ws_refused_503": True, "old_drain_ack_confirmed": True,
+            "old_drain_new_write_1012": True,
+        })
+        self.assertFalse(rec["is_persistent_nginx_inflight_ack"])
+        self.assertFalse(rec["substitutes_persistent_ack"])
+        self.assertTrue(rec["old_drain_ack_confirmed"])
+
+    def test_pg_client_port_mapping_and_attribution(self):
+        # local port 0xB001 = 45057, remote 0x1538 = 5432; inode 111 matches, 222 does not.
+        tcp = (
+            "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+            "   0: 0100007F:B001 0100007F:1538 01 00000000:00000000 00:00000000 00000000  1000        0 111 1 0000000000000000 20 4 30 10 -1\n"
+            "   1: 0100007F:B002 0100007F:1538 01 00000000:00000000 00:00000000 00000000  1000        0 222 1 0000000000000000 20 4 30 10 -1\n"
+            "   2: 0100007F:B003 0100007F:1538 0A 00000000:00000000 00:00000000 00000000  1000        0 333 1 0000000000000000 20 4 30 10 -1\n"
+        )
+        ports = dsl.pg_client_ports_from_proc_tcp(tcp, {111, 333}, 5432)
+        self.assertEqual(ports, [0xB001])
+        self.assertEqual(dsl.attribute_client_port(0xB001, {0xB001}, {0xB100}), "blue")
+        self.assertEqual(dsl.attribute_client_port(0xB100, {0xB001}, {0xB100}), "green")
+        self.assertEqual(dsl.attribute_client_port(0xB001, {0xB001}, {0xB001}), "unattributed")
+        self.assertEqual(dsl.attribute_client_port(9999, set(), set()), "unattributed")
+
+    def test_overlap_chain_contiguous_and_fork_rejected(self):
+        rows = [
+            {"seq_id": 1, "consumer_id": dsl.PROJECTOR_CONSUMER, "partition_key": "c2c:1:2",
+             "old_seq": 5, "new_seq": 6, "client_port": 40001, "slot": "blue"},
+            {"seq_id": 2, "consumer_id": dsl.PROJECTOR_CONSUMER, "partition_key": "c2c:1:2",
+             "old_seq": 6, "new_seq": 6, "client_port": 40002, "slot": "green"},
+            {"seq_id": 3, "consumer_id": dsl.PROJECTOR_CONSUMER, "partition_key": "c2c:1:2",
+             "old_seq": 6, "new_seq": 8, "client_port": 40002, "slot": "green"},
+        ]
+        out = dsl.evaluate_overlap_chain(rows, dsl.PROJECTOR_CONSUMER, "c2c:1:2")
+        self.assertTrue(out["chain_contiguous"])
+        self.assertEqual((out["blue_advancing_commits"], out["green_advancing_commits"]), (1, 1))
+        self.assertEqual(out["lock_touch_updates"], 1)
+        self.assertEqual(out["last_new_seq"], 8)
+        forked = [dict(r) for r in rows]
+        forked[2] = dict(forked[2], old_seq=7)
+        with self.assertRaises(ValueError):
+            dsl.evaluate_overlap_chain(forked, dsl.PROJECTOR_CONSUMER, "c2c:1:2")
+        regressed = [dict(r) for r in rows] + [
+            {"seq_id": 4, "consumer_id": dsl.PROJECTOR_CONSUMER, "partition_key": "c2c:1:2",
+             "old_seq": 8, "new_seq": 7, "client_port": 40001, "slot": "blue"}]
+        with self.assertRaises(ValueError):
+            dsl.evaluate_overlap_chain(regressed, dsl.PROJECTOR_CONSUMER, "c2c:1:2")
+
+    def test_single_projection_owner_stays_not_attested_despite_overlap(self):
+        cols = ["consumer_id", "last_partition_seq", "partition_key", "updated_at"]
+        windows = [
+            self._window("pre_cutover_overlap", dsl.BLUE_NODE),
+            self._window("cutover_overlap", dsl.GREEN_NODE),
+            self._window("switchback_overlap", dsl.BLUE_NODE),
+        ]
+        ev = dsl.evaluate_single_projection_owner(cols, windows)
+        self.assertEqual(ev["status"], "NOT_ATTESTED")
+        self.assertTrue(ev["both_slots_ownership_verified_same_window"])
+        self.assertTrue(ev["no_double_write_observed"])
+        self.assertTrue(ev["same_window_overlap_measured"])
+        self.assertFalse(ev["exclusive_lease_owner_attested"])
+        self.assertFalse(ev["sequential_ownership_verified_accepted_as_proof"])
+        self.assertFalse(ev["lease_generation_column_present"])
+        self.assertIsNone(ev["windows"][0]["lease_generation"])
+
+    def test_hold_and_native_evidence_receipts_pass_schema(self):
+        inflight = dsl.evaluate_inflight_ack(self._base_inflight_facts())
+        single = dsl.evaluate_single_projection_owner(
+            ["consumer_id", "last_partition_seq", "partition_key", "updated_at"],
+            [self._window("pre_cutover_overlap", dsl.BLUE_NODE),
+             self._window("cutover_overlap", dsl.GREEN_NODE),
+             self._window("switchback_overlap", dsl.BLUE_NODE)])
+        base = dsl._public_base()
+        hold_doc = dsl.make_public_receipt("HOLD", "HOLD", "complete", base, {
+            "inflight_persistent_ack": inflight, "single_projection_owner": single,
+            "separate_new_conn_drain": [dsl._new_conn_drain_record(1, "blue", {})],
+            "evidence_status": "EVIDENCE_INCOMPLETE_HOLD",
+            "missing_evidence": ["single_projection_owner"], "formal_pg30": "NOT_RUN",
+            "cutover_attempted": True,
+        })
+        self.assertTrue(dsl.validate_public_receipt(hold_doc))
+        state = {
+            "cutover_started": True,
+            "journal_identity": {"unit": "pg30-0123456789abcdef.service", "node": dsl.JOURNAL_NODE},
+            "native_evidence": {
+                "inflight_persistent_ack": inflight, "single_projection_owner": single,
+                "separate_new_conn_drain": [], "windows_list": [], "audit_cleanup_verified": True,
+            },
+        }
+        nat = dsl._native_evidence_doc("HOLD", "HOLD", "complete", base, state)
+        self.assertTrue(dsl.validate_public_receipt(nat))
+        self.assertEqual(nat["formal_pg30"], "NOT_RUN")
+        self.assertEqual(nat["evidence_status"], "EVIDENCE_INCOMPLETE_HOLD")
+        # Complete run emits PASS only when BOTH statuses are ATTESTED; script source check.
+        src = Path(dsl.__file__).read_text()
+        self.assertIn('if doc.get("verdict") == "HOLD":', src)
+        self.assertIn("return EXIT_HOLD", src)
+        self.assertNotIn('"formal_pg30": "PASS"', src)
+        self.assertIn("_drop_checkpoint_audit(admin_sql)\n        audit_cleanup_verified = True", src)
 
 
 if __name__ == "__main__":

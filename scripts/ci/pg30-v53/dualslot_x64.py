@@ -11,6 +11,7 @@ negative controls or the 1800s formal window.
 
 import argparse
 import asyncio
+import concurrent.futures
 import hashlib
 import json
 import os
@@ -80,9 +81,17 @@ CONTRACT_KEY_RE = re.compile(r"[a-z0-9_]{1,64}")
 PHASES = frozenset({
     "preflight", "fixture_attest", "garage_start", "journal_start", "slot_start",
     "readiness", "tokens_mint", "nginx_start", "hold_after_ready",
+    "inflight_persistent", "single_owner_overlap",
     "round_cutover", "round_drain", "round_switchback", "round_business",
     "negative_controls", "final_witness", "receipt", "complete",
 })
+
+CHECKPOINT_TABLE = "public.msg_journal_projector_checkpoint"
+AUDIT_TABLE = "public.pg30_dsl_ckpt_audit"
+AUDIT_FUNCTION = "public.pg30_dsl_ckpt_audit_fn"
+AUDIT_TRIGGER = "pg30_dsl_ckpt_audit_trg"
+PROJECTOR_CONSUMER = "postgres-projector-v1"
+OVERLAP_BURST_MSGS = 4
 
 VERDICT_KINDS = frozenset({
     ("PASS", "DUALSLOT_PASS"), ("FAIL", "READINESS_FAIL"),
@@ -328,6 +337,275 @@ def summarize_samples(samples, from_node, to_node):
         "from_node_seen": from_node in nodes,
         "to_node_seen": to_node in nodes,
         "final_node_matches_target": final_is_target,
+    }
+
+
+DID_CHARSET_RE = re.compile(r"[A-Za-z0-9._:-]{1,120}")
+PART_KEY_RE = re.compile(r"(?:c2c|c2cack|act|devack|csack|s2cack):[A-Za-z0-9_:-]{1,160}")
+TARGET_EVENT_RE = re.compile(
+    r"c2c:[0-9]{1,18}:[0-9]{1,3}:[A-Za-z0-9._:-]{1,120}:[0-9]{1,2}:[A-Za-z0-9._-]{1,40}")
+
+
+def expected_ack_target(from_uid, sender_did, mid):
+    """Canonical stored C2C event_id matched by c2c_device_receipt.target_event_id.
+
+    Mirrors imboy_journal_c2c_receipt:wire_message_id/4:
+    c2c:<SenderUid>:<byte_size(SenderDid)>:<SenderDid>:<byte_size(MsgId)>:<MsgId>.
+    """
+    prep.require(isinstance(from_uid, int) and not isinstance(from_uid, bool)
+                 and 0 < from_uid < 10**18, "sender uid outside positive integer range")
+    prep.require(isinstance(sender_did, str) and bool(DID_CHARSET_RE.fullmatch(sender_did)),
+                 "sender did outside bounded charset")
+    prep.require(isinstance(mid, str) and bool(MID_RE.fullmatch(mid)), "invalid msg_id for target")
+    did_len = len(sender_did.encode("utf-8"))
+    mid_len = len(mid.encode("utf-8"))
+    target = f"c2c:{from_uid}:{did_len}:{sender_did}:{mid_len}:{mid}"
+    prep.require(len(target) <= 240 and bool(TARGET_EVENT_RE.fullmatch(target)),
+                 "constructed target_event_id outside bounded shape")
+    return target
+
+
+def local_port_unchanged(port_before, port_after):
+    return (
+        isinstance(port_before, int) and not isinstance(port_before, bool)
+        and 1024 < port_before <= 65535 and port_after == port_before
+    )
+
+
+def evaluate_inflight_ack(facts):
+    """Pure evaluation of pre-cutover Nginx WS in-flight ACK evidence.
+
+    Contradictory server/PG facts (explicit CLIENT_ACK_ERROR, >1 receipt rows, >1 stored
+    copies) raise ValueError. Incomplete/transport-lost evidence yields NOT_ATTESTED,
+    never PASS. New-connection drain probes are never accepted as input substitutes.
+    """
+    prep.require(isinstance(facts, dict), "in-flight facts must be a dict")
+    if facts.get("ack_error_seen") is True:
+        raise ValueError("explicit CLIENT_ACK_ERROR observed on persistent in-flight ACK")
+    pg_count = facts.get("pg_receipt_row_count")
+    stored = facts.get("stored_message_copies")
+    prep.require(isinstance(pg_count, int) and not isinstance(pg_count, bool) and 0 <= pg_count <= 2,
+                 "pg receipt row count outside bounded range")
+    if pg_count > 1:
+        raise ValueError("multiple device receipt rows for same (user, device, target_event_id)")
+    prep.require(isinstance(stored, int) and not isinstance(stored, bool) and 0 <= stored <= 2,
+                 "stored message copies outside bounded range")
+    if stored > 1:
+        raise ValueError("multiple stored message rows for in-flight msg_id")
+    nginx_before = facts.get("nginx_node_before")
+    nginx_after = facts.get("nginx_node_after_cutover")
+    prep.require(nginx_before in (BLUE_NODE, GREEN_NODE) and nginx_after in (BLUE_NODE, GREEN_NODE),
+                 "unexpected Nginx target node labels in in-flight facts")
+    port_before, port_after = facts.get("local_port_before"), facts.get("local_port_after")
+    port_ok = local_port_unchanged(port_before, port_after)
+    mid = facts.get("msg_id")
+    prep.require(isinstance(mid, str) and bool(MID_RE.fullmatch(mid)), "msg_id shape invalid")
+    target = expected_ack_target(facts.get("sender_uid"), facts.get("sender_did"), mid)
+    checks = {
+        "delivered_before_cutover": facts.get("delivered_before_cutover") is True,
+        "no_ack_before_drain": facts.get("no_ack_before_drain") is True,
+        "nginx_on_old_before_cutover": nginx_before == BLUE_NODE,
+        "nginx_on_new_after_cutover": nginx_after == GREEN_NODE,
+        "old_slot_drain_readyz_503": facts.get("old_slot_drain_readyz_503") is True,
+        "socket_open_after_reload_cutover": facts.get("socket_open_after_reload_cutover") is True,
+        "socket_open_before_ack": facts.get("socket_open_before_ack") is True,
+        "local_port_unchanged": port_ok,
+        "ack_confirm_received": facts.get("ack_confirm_received") is True,
+        "ack_replay_confirm_received": facts.get("ack_replay_confirm_received") is True,
+        "same_msg_id_verified": facts.get("same_msg_id_verified") is True,
+        "pg_receipt_exactly_once": pg_count == 1 and facts.get("pg_receipt_target_matches") is True,
+        "pg_device_id_matches": facts.get("pg_device_id_matches") is True,
+        "stored_message_once": stored == 1,
+    }
+    attested = all(checks.values())
+    out = {
+        "status": "ATTESTED" if attested else "NOT_ATTESTED",
+        "via": "nginx_pre_cutover_persistent_socket",
+        "old_slot_node": BLUE_NODE,
+        "msg_id": mid,
+        "expected_target_event_id": target,
+        "local_port_before": port_before if isinstance(port_before, int) and not isinstance(port_before, bool) else -1,
+        "local_port_after": port_after if isinstance(port_after, int) and not isinstance(port_after, bool) else -1,
+        "pg_receipt_row_count": pg_count,
+        "stored_message_copies": stored,
+        "substitutes_new_conn_drain": False,
+        "distinct_from_new_conn_drain": True,
+        **checks,
+    }
+    return out
+
+
+def parse_projector_snapshot_line(text):
+    """Parse bounded pipe-separated projector status probe output (never raw terms)."""
+    line = str(text).strip()
+    parts = line.split("|")
+    prep.require(len(parts) == 8 and parts[0] == "proj_snap", "malformed projector snapshot probe line")
+    prep.require(parts[1] in ("0", "1") and all(p in ("0", "1") for p in parts[3:7]),
+                 "projector snapshot boolean field not 0/1")
+    prep.require(parts[2].isdigit() and len(parts[2]) <= 12 and int(parts[2]) >= 0,
+                 "projected_batches counter out of range")
+    prep.require(parts[7] in ("ready", "draining"), "projector slot lifecycle label unexpected")
+    return {
+        "pid_present": parts[1] == "1",
+        "projected_batches": int(parts[2]),
+        "halted": parts[3] == "1",
+        "ownership_verified": parts[4] == "1",
+        "running": parts[5] == "1",
+        "lease_generation_present": parts[6] == "1",
+        "lifecycle": parts[7],
+    }
+
+
+def pg_client_ports_from_proc_tcp(text, inodes, pg_port):
+    """Map /proc/net/tcp rows to local client ports for socket inodes to pg_port."""
+    prep.require(isinstance(pg_port, int) and not isinstance(pg_port, bool) and 1024 < pg_port <= 65535,
+                 "invalid PG server port for socket attribution")
+    inode_set = {int(i) for i in inodes if isinstance(i, int) and not isinstance(i, bool) and i > 0}
+    ports = set()
+    for line in str(text).splitlines()[1:]:
+        parts = line.split()
+        if len(parts) < 10 or parts[3] == "0A":
+            continue
+        try:
+            inode = int(parts[9])
+            local_port = int(parts[1].rsplit(":", 1)[1], 16)
+            remote_port = int(parts[2].rsplit(":", 1)[1], 16)
+        except (ValueError, IndexError):
+            continue
+        if remote_port == pg_port and inode in inode_set and 1024 < local_port <= 65535:
+            ports.add(local_port)
+    return sorted(ports)
+
+
+def attribute_client_port(port, blue_ports, green_ports):
+    """Classify a PG client source port as blue, green, or unattributed (never guess)."""
+    if not isinstance(port, int) or isinstance(port, bool) or port < 1024:
+        return "unattributed"
+    in_blue = port in blue_ports
+    in_green = port in green_ports
+    if in_blue and not in_green:
+        return "blue"
+    if in_green and not in_blue:
+        return "green"
+    return "unattributed"
+
+
+def parse_checkpoint_audit_lines(text, blue_ports, green_ports, consumer_id=PROJECTOR_CONSUMER):
+    """Parse audit SELECT rows and attach non-guessing per-slot port attribution."""
+    rows = []
+    for line in str(text).splitlines():
+        if not line.strip():
+            continue
+        parts = line.strip().split("|")
+        prep.require(len(parts) == 6, "audit row column count mismatch")
+        seq_s, cons, part, old_s, new_s, port_s = parts
+        prep.require(bool(PART_KEY_RE.fullmatch(part)), "audit partition key outside safe shape")
+        prep.require(seq_s.isdigit() and old_s.isdigit() and new_s.isdigit()
+                     and (port_s.isdigit() or port_s == "-1"), "audit numeric column malformed")
+        port = int(port_s)
+        rows.append({
+            "seq_id": int(seq_s),
+            "consumer_id": cons,
+            "partition_key": part,
+            "old_seq": int(old_s),
+            "new_seq": int(new_s),
+            "client_port": port,
+            "slot": attribute_client_port(port, blue_ports, green_ports),
+            "consumer_matches": cons == consumer_id,
+        })
+    return rows
+
+
+def evaluate_overlap_chain(audit_rows, consumer_id=PROJECTOR_CONSUMER, partition_key=None):
+    """Verify serialized checkpoint UPDATE chain on one partition and attribute commits.
+
+    Under SELECT ... FOR UPDATE row locking, each UPDATE's OLD.last_partition_seq must
+    equal the previous committed new_seq (seq_id allocated inside the trigger while the
+    row lock is held). A fork/regression raises ValueError (genuine invariant failure).
+    """
+    prep.require(isinstance(audit_rows, list), "audit rows must be a list")
+    if partition_key is not None:
+        prep.require(bool(PART_KEY_RE.fullmatch(partition_key)), "unsafe target partition key")
+        selected = [r for r in audit_rows if r.get("partition_key") == partition_key]
+    else:
+        selected = [r for r in audit_rows if r.get("consumer_id") == consumer_id]
+    selected = sorted(selected, key=lambda r: r["seq_id"])
+    cur = None
+    for r in selected:
+        old_seq, new_seq = r["old_seq"], r["new_seq"]
+        if cur is not None and old_seq != cur:
+            raise ValueError("checkpoint chain non-contiguous (fork or lost lock serialization)")
+        if new_seq < old_seq:
+            raise ValueError("checkpoint sequence regressed despite monotonic WHERE guard")
+        cur = new_seq
+    advancing = [r for r in selected if r["new_seq"] > r["old_seq"]]
+    touches = len(selected) - len(advancing)
+    blue_adv = sum(1 for r in advancing if r.get("slot") == "blue")
+    green_adv = sum(1 for r in advancing if r.get("slot") == "green")
+    return {
+        "chain_contiguous": True,
+        "row_count": len(selected),
+        "first_old_seq": selected[0]["old_seq"] if selected else 0,
+        "last_new_seq": cur if cur is not None else 0,
+        "advancing_commits": len(advancing),
+        "blue_advancing_commits": blue_adv,
+        "green_advancing_commits": green_adv,
+        "unattributed_advancing_commits": len(advancing) - blue_adv - green_adv,
+        "lock_touch_updates": touches,
+    }
+
+
+def evaluate_single_projection_owner(schema_columns, windows):
+    """Evaluate per-slot exclusive projection ownership / lease generation evidence.
+
+    Product ground truth: msg_journal_projector ownership_verified only checks
+    consumer_id membership in required_consumers (true on both slots simultaneously);
+    msg_journal_projector_checkpoint has only (consumer_id, partition_key,
+    last_partition_seq, updated_at). Therefore exclusive owner / non-owner distinction
+    and lease generation are NOT_ATTESTED even when overlap commits and no-double-write
+    are observed. Never upgrade from blue-then-green ownership_verified.
+    """
+    cols = sorted({str(c) for c in schema_columns if isinstance(c, str)})
+    owner_col = "owner_node" in cols
+    lease_cols = [c for c in cols if c in ("lease_epoch", "lease_generation", "lease_version")]
+    lease_col = bool(lease_cols)
+    both_ov = bool(windows) and all(
+        w["blue_after"]["ownership_verified"] is True and w["green_after"]["ownership_verified"] is True
+        for w in windows
+    )
+    both_online = bool(windows) and all(w.get("both_slots_online") is True for w in windows)
+    no_double_write = bool(windows) and all(
+        w.get("chain_contiguous") is True and w.get("no_double_write_observed") is True
+        for w in windows
+    )
+    windows_measured = (
+        len(windows) >= 3
+        and {w.get("window_name") for w in windows} == {
+            "pre_cutover_overlap", "cutover_overlap", "switchback_overlap"}
+        and both_online and no_double_write
+    )
+    return {
+        "status": "NOT_ATTESTED",
+        "reason": (
+            "projector ownership_verified checks consumer membership on both slots; "
+            "checkpoint table has no owner_node or lease_generation column"
+        ),
+        "exclusive_lease_owner_attested": False,
+        "non_owner_exclusion_attested": False,
+        "lease_generation_attested": False,
+        "lease_generation_column_present": lease_col,
+        "owner_node_column_present": owner_col,
+        "lease_generation_status_key_present": any(
+            w["blue_after"].get("lease_generation_present") or w["green_after"].get("lease_generation_present")
+            for w in windows
+        ),
+        "both_slots_ownership_verified_same_window": both_ov,
+        "sequential_ownership_verified_accepted_as_proof": False,
+        "both_slots_online_in_all_windows": both_online,
+        "no_double_write_observed": no_double_write,
+        "same_window_overlap_measured": windows_measured,
+        "schema_columns": cols,
+        "windows": windows,
     }
 
 
@@ -1309,6 +1587,398 @@ def _poll_stored_once(sql_run, mid, from_uid, to_uid, timeout_s=RETRY_POLL_TIMEO
         time.sleep(0.25)
 
 
+# ---------------------------------------------------------------------------
+# Evidence 1: pre-cutover Nginx persistent socket in-flight device ACK
+# ---------------------------------------------------------------------------
+
+def _ws_is_open(client):
+    return bool(client is not None and not client.closed and client.ws is not None
+                and getattr(client.ws, "close_code", None) is None)
+
+
+def _ws_local_port(client):
+    ws = getattr(client, "ws", None)
+    transport = getattr(ws, "transport", None)
+    if transport is None:
+        transport = getattr(getattr(ws, "protocol", None), "transport", None)
+    if transport is None:
+        return None
+    sockname = transport.get_extra_info("sockname")
+    if isinstance(sockname, tuple) and len(sockname) >= 2 and isinstance(sockname[1], int):
+        return sockname[1]
+    return None
+
+
+async def _inflight_open_and_deliver_async(controller_mod, domain_ws, domain_base, tokens,
+                                           signing_key, raw_dir, tag):
+    """Open bob WS via Nginx to blue pre-cutover, deliver msg, leave it UN-ACKed and open."""
+    prep.require(domain_ws.startswith("ws://127.0.0.1:"), "in-flight WS must use loopback Nginx URL")
+    alice_tok, bob_tok = tokens["alice"], tokens["bob"]
+    sender = bob = None
+    try:
+        sender = controller_mod.WSClient("inflight_sender", alice_tok["uid"], alice_tok["did"],
+                                         alice_tok["token"], domain_ws, raw_dir, signing_key=signing_key)
+        bob = controller_mod.WSClient("inflight_bob_nginx", bob_tok["uid"], bob_tok["did"],
+                                      bob_tok["token"], domain_ws, raw_dir, signing_key=signing_key)
+        await sender.connect()
+        await bob.connect()
+        st, body = await asyncio.to_thread(_http_json, domain_base + "/readyz", 5.0)
+        nginx_node = body.get("node") if st == 200 and isinstance(body, dict) else None
+        prep.require(nginx_node == BLUE_NODE, "domain /readyz not on blue at in-flight open")
+        mid = new_mid(tag)
+        frame = make_frame(alice_tok["uid"], bob_tok["uid"], mid, "pre-cutover in-flight ACK target")
+        mark_b = bob.mark()
+        reply, _ = await controller_mod.req_reply(sender, frame, mid, REPLY_TIMEOUT_S)
+        ok, _ = controller_mod.is_accepted_reply(reply, "c2c_send", {"msg_id": mid})
+        prep.require(ok, "in-flight pre-cutover message not accepted via Nginx")
+        deliv = await controller_mod.wait_delivery(bob, mid, REPLY_TIMEOUT_S, mark_b,
+                                                   expect_from=str(alice_tok["uid"]),
+                                                   expect_to=str(bob_tok["uid"]))
+        prep.require(deliv is not None, "in-flight message was not delivered before cutover")
+        no_ack = not any(
+            controller_mod.is_confirm(f, mid) or controller_mod.is_ack_error(f, mid)
+            for f in bob.frames
+        )
+        prep.require(no_ack, "in-flight message unexpectedly ACKed before cutover")
+        local_port = _ws_local_port(bob)
+        prep.require(isinstance(local_port, int) and local_port > 1024,
+                     "could not read local TCP port of persistent Nginx WS")
+        result = (bob, mid, {
+            "delivered_before_cutover": True,
+            "no_ack_before_drain": True,
+            "local_port_before": local_port,
+            "nginx_node_before": nginx_node,
+        })
+        bob = None  # ownership transferred to caller; caller closes in finally
+        return result
+    finally:
+        for c in (sender, bob):
+            await _safe_close_client(c)
+
+
+def _receipt_query_result(text, bob_did):
+    lines = [ln for ln in str(text).splitlines() if ln.strip()]
+    prep.require(len(lines) == 1, "receipt count query did not return one line")
+    parts = lines[0].split("|")
+    prep.require(len(parts) == 2 and parts[0].isdigit() and len(parts[0]) <= 6,
+                 "receipt count line malformed")
+    count = int(parts[0])
+    device_matches = count > 0 and parts[1] == bob_did
+    if count > 0:
+        prep.require(bool(DID_CHARSET_RE.fullmatch(parts[1])), "stored device_id outside safe charset")
+    return count, device_matches
+
+
+async def _complete_inflight_ack_async(controller_mod, bob, mid, facts, tokens, sql_run):
+    """On the SAME pre-cutover Nginx socket, while old blue slot is draining, ACK msg."""
+    bob_tok = tokens["bob"]
+    bob_uid, bob_did = int(bob_tok["uid"]), str(bob_tok["did"])
+    prep.require(bool(DID_CHARSET_RE.fullmatch(bob_did)), "bob device id outside safe charset")
+    out = dict(facts)
+    out["socket_open_before_ack"] = _ws_is_open(bob)
+    out["local_port_after"] = _ws_local_port(bob)
+    conf = replay = None
+    ack_error = False
+    try:
+        if out["socket_open_before_ack"] and out["local_port_after"] == out["local_port_before"]:
+            conf, replay = await controller_mod.send_client_ack(
+                bob, "C2C", mid, bob_did, REPLY_TIMEOUT_S, repeat=True)
+            ack_error = any(controller_mod.is_ack_error(f, mid) for f in (conf, replay))
+            if not ack_error:
+                # Also scan frames received since cutover for any explicit ACK error.
+                ack_error = any(controller_mod.is_ack_error(f, mid) for f in bob.frames)
+    except Exception:
+        # Transport drop on persistent socket is an evidence miss (NOT_ATTESTED), not a forged PASS.
+        conf, replay = None, None
+    out["ack_error_seen"] = bool(ack_error)
+    out["ack_confirm_received"] = bool(conf and controller_mod.is_confirm(conf, mid))
+    out["ack_replay_confirm_received"] = bool(replay and controller_mod.is_confirm(replay, mid))
+    out["same_msg_id_verified"] = bool(
+        out["ack_confirm_received"] and out["ack_replay_confirm_received"]
+        and conf.get("id") == mid and conf.get("in_reply_to") == mid
+        and replay.get("id") == mid and replay.get("in_reply_to") == mid
+    )
+    target = expected_ack_target(tokens["alice"]["uid"], tokens["alice"]["did"], mid)
+    # Poll c2c_device_receipt for exact canonical target (projector c2cack lane commits async).
+    count, dev_ok = 0, False
+    deadline = time.monotonic() + RETRY_POLL_TIMEOUT_S
+    while True:
+        q = (f"SELECT count(*),COALESCE(max(device_id),'') FROM public.c2c_device_receipt "
+             f"WHERE user_id={bob_uid} AND target_event_id='{target}'")
+        count, dev_ok = _receipt_query_result(sql_run(q), bob_did)
+        if count > 1 or count == 1:
+            break
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(0.5)
+    out["pg_receipt_row_count"] = count
+    out["pg_receipt_target_matches"] = count == 1
+    out["pg_device_id_matches"] = dev_ok if count == 1 else False
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Evidence 2: overlap-window projector commit attribution and lease-owner probe
+# ---------------------------------------------------------------------------
+
+def projector_slot_snapshot(otp_dir, epmd_port, cookie, slot_node):
+    body = (
+        f"N = '{slot_node}', "
+        "Pid = rpc:call(N, erlang, whereis, [msg_journal_projector], 5000), "
+        "S = rpc:call(N, msg_journal_projector, status, [], 10000), "
+        "{ok, Lc} = rpc:call(N, application, get_env, [imboy, lifecycle], 5000), "
+        "IsMap = is_map(S), "
+        "B = case IsMap of true -> maps:get(projected_batches, S, 0); false -> 0 end, "
+        "B0 = case is_integer(B) andalso B >= 0 of true -> B; false -> 0 end, "
+        "H = case IsMap andalso maps:get(halted, S, true) of true -> 1; false -> 0 end, "
+        "OV = case IsMap andalso maps:get(ownership_verified, S, false) of true -> 1; false -> 0 end, "
+        "Rn = case IsMap andalso maps:get(running, S, false) of true -> 1; false -> 0 end, "
+        "LK = case IsMap andalso (maps:is_key(lease_generation, S) orelse maps:is_key(lease_epoch, S) "
+        "orelse maps:is_key(owner_node, S)) of true -> 1; false -> 0 end, "
+        "P1 = case is_pid(Pid) of true -> 1; false -> 0 end, "
+        'io:format("proj_snap|~B|~B|~B|~B|~B|~B|~s~n", [P1, B0, H, OV, Rn, LK, Lc])'
+    )
+    return parse_projector_snapshot_line(remote_eval(otp_dir, epmd_port, cookie, slot_node, body))
+
+
+def _projector_run_once_ok(otp_dir, epmd_port, cookie, slot_node, partition_key):
+    prep.require(bool(PART_KEY_RE.fullmatch(partition_key)), "unsafe partition for run_partition_once")
+    body = (
+        f"N = '{slot_node}', P = <<\"{partition_key}\">>, "
+        "R = rpc:call(N, msg_journal_projector, run_partition_once, [P], 20000), "
+        "case R of ok -> io:format(\"run_ok~n\"); {ok, _} -> io:format(\"run_ok~n\"); "
+        "Other -> io:format(\"run_err~n\", []) end"
+    )
+    try:
+        out = remote_eval(otp_dir, epmd_port, cookie, slot_node, body, timeout=35).strip()
+    except ValueError:
+        return False
+    return out == "run_ok"
+
+
+def slot_pg_client_ports(unit, fallback_pid, pg_port):
+    """Collect established TCP local ports to pg_port belonging to a slot unit's processes."""
+    inodes = set()
+    for pid in _unit_cgroup_pids(unit, fallback_pid or _unit_main_pid(unit)):
+        fd_dir = Path(f"/proc/{pid}/fd")
+        try:
+            entries = list(fd_dir.iterdir())
+        except OSError:
+            continue
+        for entry in entries:
+            try:
+                target = os.readlink(entry)
+            except OSError:
+                continue
+            if target.startswith("socket:[") and target.endswith("]"):
+                digits = target[8:-1]
+                if digits.isdigit():
+                    inodes.add(int(digits))
+    if not inodes:
+        return []
+    try:
+        tcp_text = Path("/proc/net/tcp").read_text()
+    except OSError:
+        return []
+    return pg_client_ports_from_proc_tcp(tcp_text, inodes, pg_port)
+
+
+def _install_checkpoint_audit(admin_sql):
+    admin_sql(f"""
+DROP TRIGGER IF EXISTS {AUDIT_TRIGGER} ON {CHECKPOINT_TABLE};
+DROP FUNCTION IF EXISTS {AUDIT_FUNCTION}();
+DROP TABLE IF EXISTS {AUDIT_TABLE};
+CREATE TABLE {AUDIT_TABLE} (
+  seq_id bigserial PRIMARY KEY,
+  consumer_id text NOT NULL,
+  partition_key text NOT NULL,
+  old_seq bigint NOT NULL,
+  new_seq bigint NOT NULL,
+  client_port integer
+);
+CREATE FUNCTION {AUDIT_FUNCTION}() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+BEGIN
+  INSERT INTO {AUDIT_TABLE}
+    (consumer_id, partition_key, old_seq, new_seq, client_port)
+  VALUES (NEW.consumer_id, NEW.partition_key, OLD.last_partition_seq,
+          NEW.last_partition_seq, inet_client_port());
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER {AUDIT_TRIGGER} AFTER UPDATE ON {CHECKPOINT_TABLE}
+  FOR EACH ROW EXECUTE FUNCTION {AUDIT_FUNCTION}();
+""")
+
+
+def _drop_checkpoint_audit(admin_sql):
+    admin_sql(f"""
+DROP TRIGGER IF EXISTS {AUDIT_TRIGGER} ON {CHECKPOINT_TABLE};
+DROP FUNCTION IF EXISTS {AUDIT_FUNCTION}();
+DROP TABLE IF EXISTS {AUDIT_TABLE};
+""")
+    left = admin_sql(f"SELECT CASE WHEN to_regclass('{AUDIT_TABLE}') IS NULL THEN 'clean' ELSE 'dirty' END")
+    prep.require(left.strip() == "clean", "audit table cleanup not verified")
+
+
+def _checkpoint_max_seq(admin_sql):
+    out = admin_sql(f"SELECT COALESCE(MAX(seq_id), 0) FROM {AUDIT_TABLE}").strip()
+    prep.require(out.isdigit() and len(out) <= 18, "audit max seq query malformed")
+    return int(out)
+
+
+def _partition_checkpoint_seq(admin_sql, partition_key):
+    prep.require(bool(PART_KEY_RE.fullmatch(partition_key)), "unsafe partition key for checkpoint query")
+    out = admin_sql(
+        f"SELECT last_partition_seq FROM {CHECKPOINT_TABLE} "
+        f"WHERE consumer_id='{PROJECTOR_CONSUMER}' AND partition_key='{partition_key}'").strip()
+    if not out:
+        return 0
+    prep.require(out.isdigit() and len(out) <= 18, "checkpoint seq query malformed")
+    return int(out)
+
+
+def _schema_columns(admin_sql):
+    out = admin_sql(
+        "SELECT column_name FROM information_schema.columns "
+        "WHERE table_schema='public' AND table_name='msg_journal_projector_checkpoint' "
+        "ORDER BY column_name")
+    cols = sorted({ln.strip() for ln in out.splitlines() if ln.strip()})
+    prep.require(cols and all(re.fullmatch(r"[a-z_]{1,64}", c) for c in cols),
+                 "checkpoint schema column names outside bounded shape")
+    return cols
+
+
+async def _nginx_burst_async(controller_mod, domain_ws, tokens, signing_key, raw_dir, count, tag):
+    """Send `count` distinct C2C messages alice->bob via Nginx (no device ACK sent)."""
+    alice_tok, bob_tok = tokens["alice"], tokens["bob"]
+    alice = controller_mod.WSClient("overlap_sender", alice_tok["uid"], alice_tok["did"],
+                                    alice_tok["token"], domain_ws, raw_dir, signing_key=signing_key)
+    mids = []
+    try:
+        await alice.connect()
+        for i in range(count):
+            mid = new_mid(f"{tag}{i}")
+            frame = make_frame(alice_tok["uid"], bob_tok["uid"], mid, f"overlap window burst {tag} {i}")
+            reply, _ = await controller_mod.req_reply(alice, frame, mid, REPLY_TIMEOUT_S)
+            ok, _ = controller_mod.is_accepted_reply(reply, "c2c_send", {"msg_id": mid})
+            prep.require(ok, "overlap burst message not accepted via Nginx")
+            mids.append(mid)
+        return mids
+    finally:
+        await _safe_close_client(alice)
+
+
+def _run_overlap_window(window_name, partition_key, nginx_expected_node, blue, green,
+                        admin_sql, sql_run, otp_dir, epmd_port, cookie, pg_port,
+                        controller_mod, domain_ws, domain_base, tokens, signing_key, raw_dir, tag):
+    prep.require(window_name in ("pre_cutover_overlap", "cutover_overlap", "switchback_overlap"),
+                 "unexpected overlap window name")
+    blue_ports_pre = set(slot_pg_client_ports(blue["unit"], None, pg_port))
+    green_ports_pre = set(slot_pg_client_ports(green["unit"], None, pg_port))
+    blue_before = projector_slot_snapshot(otp_dir, epmd_port, cookie, BLUE_NODE)
+    green_before = projector_slot_snapshot(otp_dir, epmd_port, cookie, GREEN_NODE)
+    st_b, body_b = _http_json(blue["base_url"] + "/readyz", 5.0)
+    st_g, body_g = _http_json(green["base_url"] + "/readyz", 5.0)
+    both_online = (st_b == 200 and isinstance(body_b, dict) and body_b.get("node") == BLUE_NODE
+                   and st_g == 200 and isinstance(body_g, dict) and body_g.get("node") == GREEN_NODE
+                   and blue_before["lifecycle"] == "ready" and green_before["lifecycle"] == "ready")
+    seq_start = _checkpoint_max_seq(admin_sql)
+    seq_before = _partition_checkpoint_seq(admin_sql, partition_key)
+
+    mids = asyncio.run(_nginx_burst_async(
+        controller_mod, domain_ws, tokens, signing_key, raw_dir, OVERLAP_BURST_MSGS, tag))
+
+    # Concurrent explicit projector runs from BOTH slots on the SAME partition, racing
+    # with each slot's own background poll loop on the shared FOR UPDATE row lock.
+    run_ok_count = 0
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        for k in range(3):
+            futs = [
+                pool.submit(_projector_run_once_ok, otp_dir, epmd_port, cookie, BLUE_NODE, partition_key),
+                pool.submit(_projector_run_once_ok, otp_dir, epmd_port, cookie, GREEN_NODE, partition_key),
+            ]
+            for fut in futs:
+                if fut.result():
+                    run_ok_count += 1
+
+    stored_once_count = 0
+    alice_uid, bob_uid = tokens["alice"]["uid"], tokens["bob"]["uid"]
+    for m in mids:
+        res = _poll_stored_once(sql_run, m, alice_uid, bob_uid, timeout_s=RETRY_POLL_TIMEOUT_S)
+        if res["a3_stored_copies"] == 1:
+            stored_once_count += 1
+    time.sleep(1.2)  # bounded settle for background 1s poll touch updates inside window
+
+    seq_end = _checkpoint_max_seq(admin_sql)
+    seq_after = _partition_checkpoint_seq(admin_sql, partition_key)
+    blue_after = projector_slot_snapshot(otp_dir, epmd_port, cookie, BLUE_NODE)
+    green_after = projector_slot_snapshot(otp_dir, epmd_port, cookie, GREEN_NODE)
+    blue_ports = blue_ports_pre | set(slot_pg_client_ports(blue["unit"], None, pg_port))
+    green_ports = green_ports_pre | set(slot_pg_client_ports(green["unit"], None, pg_port))
+    st_d, body_d = _http_json(domain_base + "/readyz", 5.0)
+    nginx_node = body_d.get("node") if st_d == 200 and isinstance(body_d, dict) else None
+
+    raw_audit = admin_sql(
+        f"SELECT seq_id, consumer_id, partition_key, old_seq, new_seq, COALESCE(client_port, -1) "
+        f"FROM {AUDIT_TABLE} WHERE consumer_id='{PROJECTOR_CONSUMER}' "
+        f"AND seq_id > {seq_start} AND seq_id <= {seq_end} ORDER BY seq_id ASC")
+    rows = parse_checkpoint_audit_lines(raw_audit, blue_ports, green_ports, PROJECTOR_CONSUMER)
+    target_chain = evaluate_overlap_chain(rows, PROJECTOR_CONSUMER, partition_key)
+    win_adv = [r for r in rows if r["consumer_matches"] and r["new_seq"] > r["old_seq"]]
+    win_blue = sum(1 for r in win_adv if r["slot"] == "blue")
+    win_green = sum(1 for r in win_adv if r["slot"] == "green")
+    target_rows = sorted((r for r in rows if r["partition_key"] == partition_key), key=lambda r: r["seq_id"])
+    chain_digest = hashlib.sha256(json.dumps(
+        [[r["seq_id"], r["old_seq"], r["new_seq"], r["client_port"]] for r in target_rows],
+        separators=(",", ":")).encode()).hexdigest()
+    no_double = (
+        target_chain["chain_contiguous"] is True
+        and stored_once_count == len(mids) and len(mids) == OVERLAP_BURST_MSGS
+        and seq_after >= seq_before + OVERLAP_BURST_MSGS
+    )
+    return {
+        "window_name": window_name,
+        "partition_key": partition_key,
+        "nginx_target_node": nginx_node if nginx_node in (BLUE_NODE, GREEN_NODE) else None,
+        "nginx_target_matches_expected": nginx_node == nginx_expected_node,
+        "both_slots_online": bool(both_online),
+        "both_slots_lifecycle_ready": all(
+            s["lifecycle"] == "ready" for s in (blue_before, blue_after, green_before, green_after)),
+        "lease_generation": None,
+        "blue_before": blue_before, "blue_after": blue_after,
+        "green_before": green_before, "green_after": green_after,
+        "blue_projected_batches_delta": max(0, blue_after["projected_batches"] - blue_before["projected_batches"]),
+        "green_projected_batches_delta": max(0, green_after["projected_batches"] - green_before["projected_batches"]),
+        "run_once_ok_calls": run_ok_count,
+        "checkpoint_seq_before": seq_before,
+        "checkpoint_seq_after": seq_after,
+        "checkpoint_advanced": seq_after >= seq_before + OVERLAP_BURST_MSGS,
+        **target_chain,
+        "window_blue_advancing_total": win_blue,
+        "window_green_advancing_total": win_green,
+        "port_sets_disjoint": not (blue_ports & green_ports),
+        "burst_message_count": len(mids),
+        "burst_stored_once_count": stored_once_count,
+        "no_double_write_observed": bool(no_double),
+        "audit_commit_chain_sha256": chain_digest,
+    }
+
+
+def _new_conn_drain_record(round_no, slot_label, drain):
+    return {
+        "round": int(round_no), "slot_label": slot_label,
+        "probe_kind": "post_cutover_new_direct_connection",
+        "is_persistent_nginx_inflight_ack": False,
+        "substitutes_persistent_ack": False,
+        "old_drain_readyz_503": drain.get("old_drain_readyz_503") is True,
+        "old_drain_http_503": drain.get("old_drain_http_503") is True,
+        "old_drain_new_ws_refused_503": drain.get("old_drain_new_ws_refused_503") is True,
+        "old_drain_ack_confirmed": drain.get("old_drain_ack_confirmed") is True,
+        "old_drain_new_write_1012": drain.get("old_drain_new_write_1012") is True,
+    }
+
+
 def _slot_fd_and_app_witness(slot_info, journal_data_dir, otp_dir, epmd_port, cookie, pg_owner):
     fds = _open_journal_data_fds(slot_info["unit"], journal_data_dir)
     prep.require(fds == [], f"{slot_info['slot']} process holds open fd inside Journal data dir")
@@ -1445,6 +2115,11 @@ def _rehearse_inner(args, job_root, stack, state, base):
     j_storage_uid0 = Path(journal_data_dir).stat().st_uid
     j_proc_uid0 = _proc_uid(j_pid0)
     j_server_repr0 = journal_server_repr(otp_dir, ports["epmd"], cookie)
+    state["journal_identity"] = {
+        "unit": journal_unit, "node": JOURNAL_NODE, "pid": j_pid0,
+        "storage_uid": j_storage_uid0, "machine_version": MACHINE_VERSION,
+        "server_repr": j_server_repr0[:120],
+    }
 
     state["phase"] = "slot_start"
     shared = {
@@ -1546,103 +2221,171 @@ def _rehearse_inner(args, job_root, stack, state, base):
     current_upstream = blue["http_port"]
     rounds_public = []
     state["rounds_public"] = rounds_public
+    ne = state["native_evidence"]
+    new_conn_drains = ne["separate_new_conn_drain"]
+    overlap_windows = ne["windows_list"]
+    schema_columns = _schema_columns(admin_sql)
+    ne["schema_columns"] = schema_columns
+    partition_key = f"c2c:{min(alice_uid, bob_uid)}:{max(alice_uid, bob_uid)}"
+    prep.require(bool(PART_KEY_RE.fullmatch(partition_key)), "partition key outside safe shape")
+    inflight_public = None
+    single_owner_public = None
+    bob_persist = None
+    audit_cleanup_verified = False
+    _install_checkpoint_audit(admin_sql)
+    try:
+        for r in range(1, ROUNDS + 1):
+            # Round invariant: blue active & both slots lifecycle=ready before cutover.
+            if current_upstream != blue["http_port"]:
+                set_lifecycle(otp_dir, ports["epmd"], cookie, BLUE_NODE, "ready")
+                ingress.switch(blue["http_port"])
+                current_upstream = blue["http_port"]
+                _wait_domain_node(domain_base, BLUE_NODE)
+            for slot in (blue, green):
+                set_lifecycle(otp_dir, ports["epmd"], cookie, slot["node"], "ready")
+                _wait_slot_ready(controller_mod, slot)
 
-    for r in range(1, ROUNDS + 1):
-        # Round invariant: blue active & both slots lifecycle=ready before cutover.
-        if current_upstream != blue["http_port"]:
-            set_lifecycle(otp_dir, ports["epmd"], cookie, BLUE_NODE, "ready")
-            ingress.switch(blue["http_port"])
-            current_upstream = blue["http_port"]
-            _wait_domain_node(domain_base, BLUE_NODE)
-        for slot in (blue, green):
-            set_lifecycle(otp_dir, ports["epmd"], cookie, slot["node"], "ready")
-            _wait_slot_ready(controller_mod, slot)
+            # Message committed on blue before cutover (for cross-slot same-ID retry).
+            pre_frame, pre_seq, _pre_biz = asyncio.run(
+                _business_async(controller_mod, domain_ws, tokens, signing_key, raw_dir, f"r{r}pre"))
+            _poll_stored_once(sql_run, pre_frame["id"], alice_uid, bob_uid)
 
-        # Message committed on blue before cutover (for cross-slot same-ID retry).
-        pre_frame, pre_seq, _pre_biz = asyncio.run(
-            _business_async(controller_mod, domain_ws, tokens, signing_key, raw_dir, f"r{r}pre"))
-        _poll_stored_once(sql_run, pre_frame["id"], alice_uid, bob_uid)
+            if r == 1:
+                state["phase"] = "inflight_persistent"
+                bob_persist, inflight_mid, inflight_pre = asyncio.run(
+                    _inflight_open_and_deliver_async(
+                        controller_mod, domain_ws, domain_base, tokens, signing_key, raw_dir, "if1"))
+                state["phase"] = "single_owner_overlap"
+                overlap_windows.append(_run_overlap_window(
+                    "pre_cutover_overlap", partition_key, BLUE_NODE, blue, green, admin_sql, sql_run,
+                    otp_dir, ports["epmd"], cookie, pg["port"], controller_mod, domain_ws, domain_base,
+                    tokens, signing_key, raw_dir, "ovpre"))
 
-        state["phase"] = "round_cutover"
-        state["cutover_started"] = True
-        cut_summary = asyncio.run(_switch_and_sample_async(
-            controller_mod, ingress, domain_base, domain_ws, tokens, signing_key, raw_dir,
-            blue["node"], green["http_port"], green["node"]))
-        current_upstream = green["http_port"]
-        _wait_domain_node(domain_base, GREEN_NODE)
-        ingress.assert_master_unchanged()
+            state["phase"] = "round_cutover"
+            state["cutover_started"] = True
+            cut_summary = asyncio.run(_switch_and_sample_async(
+                controller_mod, ingress, domain_base, domain_ws, tokens, signing_key, raw_dir,
+                blue["node"], green["http_port"], green["node"]))
+            current_upstream = green["http_port"]
+            _wait_domain_node(domain_base, GREEN_NODE)
+            ingress.assert_master_unchanged()
 
-        green_lease = lease_fence_and_projector_proof(otp_dir, ports["epmd"], cookie, GREEN_NODE, 990010 + r)
+            if r == 1 and bob_persist is not None:
+                st_d, body_d = _http_json(domain_base + "/readyz", 5.0)
+                after_node = (body_d.get("node") if st_d == 200 and isinstance(body_d, dict)
+                              and body_d.get("node") in (BLUE_NODE, GREEN_NODE) else BLUE_NODE)
+                inflight_pre["nginx_node_after_cutover"] = after_node
+                inflight_pre["socket_open_after_reload_cutover"] = _ws_is_open(bob_persist)
+                state["phase"] = "single_owner_overlap"
+                overlap_windows.append(_run_overlap_window(
+                    "cutover_overlap", partition_key, GREEN_NODE, blue, green, admin_sql, sql_run,
+                    otp_dir, ports["epmd"], cookie, pg["port"], controller_mod, domain_ws, domain_base,
+                    tokens, signing_key, raw_dir, "ovcut"))
 
-        state["phase"] = "round_drain"
-        try:
-            drain_blue = asyncio.run(_drain_async(
-                controller_mod, BLUE_NODE, blue["ws_url"], blue["base_url"], tokens,
-                signing_key, raw_dir, otp_dir, ports["epmd"], cookie, f"db{r}"))
-        finally:
+            green_lease = lease_fence_and_projector_proof(otp_dir, ports["epmd"], cookie, GREEN_NODE, 990010 + r)
+
+            state["phase"] = "round_drain"
+            try:
+                set_lifecycle(otp_dir, ports["epmd"], cookie, BLUE_NODE, "draining")
+                if r == 1 and bob_persist is not None:
+                    state["phase"] = "inflight_persistent"
+                    st_ib, body_ib = _http_json(blue["base_url"] + "/readyz", 5.0)
+                    inflight_pre["old_slot_drain_readyz_503"] = (
+                        st_ib == 503 and isinstance(body_ib, dict) and body_ib.get("node") == BLUE_NODE)
+                    inflight_facts = asyncio.run(_complete_inflight_ack_async(
+                        controller_mod, bob_persist, inflight_mid, inflight_pre, tokens, sql_run))
+                    stored_poll = _poll_stored_once(sql_run, inflight_mid, alice_uid, bob_uid)
+                    inflight_public = evaluate_inflight_ack({
+                        **inflight_facts, "stored_message_copies": stored_poll["a3_stored_copies"]})
+                    ne["inflight_persistent_ack"] = inflight_public
+                state["phase"] = "round_drain"
+                drain_blue = asyncio.run(_drain_async(
+                    controller_mod, BLUE_NODE, blue["ws_url"], blue["base_url"], tokens,
+                    signing_key, raw_dir, otp_dir, ports["epmd"], cookie, f"db{r}"))
+            finally:
+                if r == 1 and bob_persist is not None:
+                    asyncio.run(_safe_close_client(bob_persist))
+                    bob_persist = None
+                set_lifecycle(otp_dir, ports["epmd"], cookie, BLUE_NODE, "ready")
+                _wait_slot_ready(controller_mod, blue)
+            new_conn_drains.append(_new_conn_drain_record(r, "blue", drain_blue))
+
+            state["phase"] = "round_business"
+            g_frame, _g_seq, g_biz = asyncio.run(
+                _business_async(controller_mod, domain_ws, tokens, signing_key, raw_dir, f"r{r}g"))
+            g_poll = _poll_stored_once(sql_run, g_frame["id"], alice_uid, bob_uid)
+            active_green_business = {**g_biz, "a3_stored_copies": g_poll["a3_stored_copies"],
+                                     "a4_catchup_wall_s": g_poll["catchup_wall_s"]}
+            _require_business_summary(active_green_business)
+
+            x_res = asyncio.run(_cross_slot_retry_async(
+                controller_mod, domain_ws, tokens, signing_key, raw_dir,
+                pre_frame, pre_seq, f"xs{r}t"))
+            x_poll = _poll_stored_once(sql_run, pre_frame["id"], alice_uid, bob_uid)
+            cross_retry = {**x_res, "stored_copies": x_poll["a3_stored_copies"],
+                           "catchup_wall_s": x_poll["catchup_wall_s"]}
+            prep.require(cross_retry["stored_copies"] == 1, "cross-slot retry changed stored copy count")
+
+            state["phase"] = "round_switchback"
             set_lifecycle(otp_dir, ports["epmd"], cookie, BLUE_NODE, "ready")
             _wait_slot_ready(controller_mod, blue)
+            sb_summary = asyncio.run(_switch_and_sample_async(
+                controller_mod, ingress, domain_base, domain_ws, tokens, signing_key, raw_dir,
+                GREEN_NODE, blue["http_port"], BLUE_NODE))
+            current_upstream = blue["http_port"]
+            _wait_domain_node(domain_base, BLUE_NODE)
+            ingress.assert_master_unchanged()
+            switchback = {**sb_summary, "switchback_readyz_200": True,
+                          "switchback_domain_node_blue": True}
 
-        state["phase"] = "round_business"
-        g_frame, _g_seq, g_biz = asyncio.run(
-            _business_async(controller_mod, domain_ws, tokens, signing_key, raw_dir, f"r{r}g"))
-        g_poll = _poll_stored_once(sql_run, g_frame["id"], alice_uid, bob_uid)
-        active_green_business = {**g_biz, "a3_stored_copies": g_poll["a3_stored_copies"],
-                                 "a4_catchup_wall_s": g_poll["catchup_wall_s"]}
-        _require_business_summary(active_green_business)
+            if r == 1:
+                state["phase"] = "single_owner_overlap"
+                overlap_windows.append(_run_overlap_window(
+                    "switchback_overlap", partition_key, BLUE_NODE, blue, green, admin_sql, sql_run,
+                    otp_dir, ports["epmd"], cookie, pg["port"], controller_mod, domain_ws, domain_base,
+                    tokens, signing_key, raw_dir, "ovsb"))
 
-        x_res = asyncio.run(_cross_slot_retry_async(
-            controller_mod, domain_ws, tokens, signing_key, raw_dir,
-            pre_frame, pre_seq, f"xs{r}t"))
-        x_poll = _poll_stored_once(sql_run, pre_frame["id"], alice_uid, bob_uid)
-        cross_retry = {**x_res, "stored_copies": x_poll["a3_stored_copies"],
-                       "catchup_wall_s": x_poll["catchup_wall_s"]}
-        prep.require(cross_retry["stored_copies"] == 1, "cross-slot retry changed stored copy count")
+            state["phase"] = "round_drain"
+            try:
+                drain_green = asyncio.run(_drain_async(
+                    controller_mod, GREEN_NODE, green["ws_url"], green["base_url"], tokens,
+                    signing_key, raw_dir, otp_dir, ports["epmd"], cookie, f"dg{r}"))
+            finally:
+                set_lifecycle(otp_dir, ports["epmd"], cookie, GREEN_NODE, "ready")
+                _wait_slot_ready(controller_mod, green)
+            new_conn_drains.append(_new_conn_drain_record(r, "green", drain_green))
 
-        state["phase"] = "round_switchback"
-        set_lifecycle(otp_dir, ports["epmd"], cookie, BLUE_NODE, "ready")
-        _wait_slot_ready(controller_mod, blue)
-        sb_summary = asyncio.run(_switch_and_sample_async(
-            controller_mod, ingress, domain_base, domain_ws, tokens, signing_key, raw_dir,
-            GREEN_NODE, blue["http_port"], BLUE_NODE))
-        current_upstream = blue["http_port"]
-        _wait_domain_node(domain_base, BLUE_NODE)
-        ingress.assert_master_unchanged()
-        switchback = {**sb_summary, "switchback_readyz_200": True,
-                      "switchback_domain_node_blue": True}
+            state["phase"] = "round_business"
+            sb_b_frame, _sb_seq, sb_biz = asyncio.run(
+                _business_async(controller_mod, domain_ws, tokens, signing_key, raw_dir, f"r{r}sb"))
+            sb_b_poll = _poll_stored_once(sql_run, sb_b_frame["id"], alice_uid, bob_uid)
+            switchback_business = {**sb_biz, "a3_stored_copies": sb_b_poll["a3_stored_copies"],
+                                   "a4_catchup_wall_s": sb_b_poll["catchup_wall_s"]}
+            _require_business_summary(switchback_business)
+            prep.require(admin_sql(postmaster_q, live.NATIVE_USER, app_key).strip() == initial_postmaster,
+                         "PG postmaster restarted during dual-slot round")
 
-        state["phase"] = "round_drain"
-        try:
-            drain_green = asyncio.run(_drain_async(
-                controller_mod, GREEN_NODE, green["ws_url"], green["base_url"], tokens,
-                signing_key, raw_dir, otp_dir, ports["epmd"], cookie, f"dg{r}"))
-        finally:
-            set_lifecycle(otp_dir, ports["epmd"], cookie, GREEN_NODE, "ready")
-            _wait_slot_ready(controller_mod, green)
-
-        state["phase"] = "round_business"
-        sb_b_frame, _sb_seq, sb_biz = asyncio.run(
-            _business_async(controller_mod, domain_ws, tokens, signing_key, raw_dir, f"r{r}sb"))
-        sb_b_poll = _poll_stored_once(sql_run, sb_b_frame["id"], alice_uid, bob_uid)
-        switchback_business = {**sb_biz, "a3_stored_copies": sb_b_poll["a3_stored_copies"],
-                               "a4_catchup_wall_s": sb_b_poll["catchup_wall_s"]}
-        _require_business_summary(switchback_business)
-        prep.require(admin_sql(postmaster_q, live.NATIVE_USER, app_key).strip() == initial_postmaster,
-                     "PG postmaster restarted during dual-slot round")
-
-        rounds_public.append({
-            "round": r,
-            "cutover": cut_summary,
-            "drain_old_blue": drain_blue,
-            "active_green_business": active_green_business,
-            "cross_slot_retry": cross_retry,
-            "switchback": switchback,
-            "drain_green": drain_green,
-            "switchback_business": switchback_business,
-            "green_lease_fence_monotonic": green_lease["lease_fence_monotonic"],
-            "green_stale_lease_fence_rejected": green_lease["stale_lease_fence_rejected"],
-        })
-        state["rounds_completed"] = r
+            rounds_public.append({
+                "round": r,
+                "cutover": cut_summary,
+                "drain_old_blue": drain_blue,
+                "active_green_business": active_green_business,
+                "cross_slot_retry": cross_retry,
+                "switchback": switchback,
+                "drain_green": drain_green,
+                "switchback_business": switchback_business,
+                "green_lease_fence_monotonic": green_lease["lease_fence_monotonic"],
+                "green_stale_lease_fence_rejected": green_lease["stale_lease_fence_rejected"],
+            })
+            state["rounds_completed"] = r
+        single_owner_public = evaluate_single_projection_owner(schema_columns, overlap_windows)
+        ne["single_projection_owner"] = single_owner_public
+    finally:
+        if bob_persist is not None:
+            asyncio.run(_safe_close_client(bob_persist))
+        _drop_checkpoint_audit(admin_sql)
+        audit_cleanup_verified = True
+    ne["audit_cleanup_verified"] = audit_cleanup_verified
 
     state["phase"] = "negative_controls"
     neg_nginx = _bad_nginx_negative(ingress, domain_base, BLUE_NODE)
@@ -1703,6 +2446,8 @@ def _rehearse_inner(args, job_root, stack, state, base):
         "cutover_all_200": all(rd["cutover"]["all_200"] and rd["switchback"]["all_200"] for rd in rounds_public),
         "cross_slot_stored_once": all(rd["cross_slot_retry"]["stored_copies"] == 1 for rd in rounds_public),
         "open_journal_data_fds": [], "imboy_journal_app_started": False,
+        "inflight_persistent_ack_attested": bool(inflight_public and inflight_public.get("status") == "ATTESTED"),
+        "single_projection_owner_attested": bool(single_owner_public and single_owner_public.get("status") == "ATTESTED"),
     }
     prep.require(summary["cutover_all_200"] and summary["cross_slot_stored_once"],
                  "aggregate summary invariants failed")
@@ -1736,14 +2481,37 @@ def _rehearse_inner(args, job_root, stack, state, base):
         "blue_open_journal_data_fds": blue_initial_fds,
         "green_open_journal_data_fds": green_initial_fds,
     }
-    doc = make_public_receipt("PASS", "DUALSLOT_PASS", "complete", base, {
+    both_ev_attested = (inflight_public is not None and inflight_public.get("status") == "ATTESTED"
+                        and single_owner_public is not None and single_owner_public.get("status") == "ATTESTED")
+    missing_ev = (
+        ([] if inflight_public is not None and inflight_public.get("status") == "ATTESTED" else ["inflight_persistent_ack"])
+        + ([] if single_owner_public is not None and single_owner_public.get("status") == "ATTESTED" else ["single_projection_owner"])
+    )
+    sections = {
         "bindings": bindings, "slots": slots_public, "journal": journal_public,
         "lease_and_projector": lease_public, "rounds": rounds_public,
         "witnesses": witnesses, "summary": summary,
         "negative_controls": {**neg_ro, **neg_nginx},
+        "inflight_persistent_ack": inflight_public if inflight_public is not None else _unmeasured_inflight_ack(),
+        "single_projection_owner": (
+            single_owner_public if single_owner_public is not None
+            else evaluate_single_projection_owner(schema_columns, overlap_windows)),
+        "separate_new_conn_drain": new_conn_drains,
+        "evidence_status": "COMPLETE_ATTESTED" if both_ev_attested else "EVIDENCE_INCOMPLETE_HOLD",
+        "missing_evidence": missing_ev, "audit_cleanup_verified": audit_cleanup_verified,
+        "cutover_attempted": True,
         "short_window": "NOT_RUN", "formal_window": "NOT_RUN", "long_default": "NOT_RUN",
+        "formal_pg30": "NOT_RUN",
         "pg_stopped_or_restarted": False, "journal_stopped_or_restarted_during_rehearsal": False,
-    })
+    }
+    if both_ev_attested:
+        doc = make_public_receipt("PASS", "DUALSLOT_PASS", "complete", base, sections)
+    else:
+        doc = make_public_receipt("HOLD", "HOLD", "complete", base, {
+            **sections,
+            "cutover_completed": True, "dualslot_integration_rehearsed": True,
+            "hold_reason": "native_evidence_incomplete_not_attested",
+        })
     return doc, {
         "job_root": str(job_root), "journal_data_dir": str(journal_data_dir),
         "blue_log": str(job_root / "blue/backend.private.log"),
@@ -1840,6 +2608,42 @@ def _public_base():
     }
 
 
+def _unmeasured_inflight_ack():
+    return {
+        "status": "NOT_ATTESTED", "via": "nginx_pre_cutover_persistent_socket",
+        "measured": False, "substitutes_new_conn_drain": False,
+        "distinct_from_new_conn_drain": True,
+    }
+
+
+def _native_evidence_doc(verdict, kind, phase, base, state):
+    ne = state.get("native_evidence", {})
+    inflight = ne.get("inflight_persistent_ack") or _unmeasured_inflight_ack()
+    single = ne.get("single_projection_owner") or evaluate_single_projection_owner(
+        ne.get("schema_columns", ["consumer_id", "last_partition_seq", "partition_key", "updated_at"]),
+        ne.get("windows_list", []))
+    missing = (
+        ([] if inflight.get("status") == "ATTESTED" else ["inflight_persistent_ack"])
+        + ([] if single.get("status") == "ATTESTED" else ["single_projection_owner"])
+    )
+    evidence_status = (
+        "COMPLETE_ATTESTED" if not missing
+        else ("EVIDENCE_INCOMPLETE_HOLD" if state.get("cutover_started") else "NOT_RUN")
+    )
+    return make_public_receipt(verdict, kind, phase, base, {
+        "inflight_persistent_ack": inflight,
+        "single_projection_owner": single,
+        "separate_new_conn_drain": ne.get("separate_new_conn_drain", []),
+        "evidence_status": evidence_status,
+        "missing_evidence": missing,
+        "audit_cleanup_verified": ne.get("audit_cleanup_verified") is True,
+        "journal_identity": state.get("journal_identity", {}),
+        "cutover_attempted": bool(state.get("cutover_started")),
+        "pg_stopped_or_restarted": False,
+        "short_window": "NOT_RUN", "long_default": "NOT_RUN", "formal_pg30": "NOT_RUN",
+    })
+
+
 def _run(args):
     tmp_parent = os.environ.get("RUNNER_TEMP")
     if not (tmp_parent and Path(tmp_parent).is_dir()):
@@ -1850,7 +2654,12 @@ def _run(args):
     out.mkdir(parents=True, exist_ok=True)
     state = {
         "phase": "preflight", "cutover_started": False, "rounds_completed": 0,
-        "rounds_public": [], "hold_facts": {},
+        "rounds_public": [], "hold_facts": {}, "journal_identity": {},
+        "native_evidence": {
+            "inflight_persistent_ack": None, "single_projection_owner": None,
+            "separate_new_conn_drain": [], "windows_list": [],
+            "audit_cleanup_verified": False,
+        },
     }
     base = _public_base()
     private_info = {}
@@ -1859,8 +2668,20 @@ def _run(args):
     try:
         with ExitStack() as stack:
             doc, private_info = _rehearse_inner(args, job_root, stack, state, base)
+        if doc.get("verdict") == "HOLD":
+            proof_path = out / "dualslot-hold.json"
+            _write_json_private_replace(proof_path, doc)
+            _write_json_private_replace(out / "dualslot-native-evidence.json",
+                                        _native_evidence_doc("HOLD", "HOLD", "complete", base, state))
+            _write_json_private_replace(job_root / "dualslot-receipt.private.json",
+                                        {**doc, "private_paths": private_info})
+            print(json.dumps({"verdict": "HOLD", "kind": "HOLD",
+                              "receipt": str(proof_path)}, sort_keys=True))
+            return EXIT_HOLD
         proof_path = out / "dualslot-proof.json"
         _write_json_private_replace(proof_path, doc)
+        _write_json_private_replace(out / "dualslot-native-evidence.json",
+                                    _native_evidence_doc("PASS", "DUALSLOT_PASS", "complete", base, state))
         _write_json_private_replace(job_root / "dualslot-receipt.private.json",
                                     {**doc, "private_paths": private_info})
         print(json.dumps({"verdict": "PASS", "kind": "DUALSLOT_PASS",
@@ -1875,11 +2696,26 @@ def _run(args):
                 **state.get("hold_facts", {}),
             },
             "rounds_completed": state["rounds_completed"], "rounds": state["rounds_public"],
+            "cutover_attempted": False, "formal_pg30": "NOT_RUN",
             "short_window": "NOT_RUN", "formal_window": "NOT_RUN",
         }
         phase = state["phase"] if state["phase"] in PHASES else "hold_after_ready"
         doc = make_public_receipt("HOLD", "HOLD", phase, base, sections)
         rc = EXIT_HOLD
+        try:
+            _write_json_private_replace(out / "dualslot-native-evidence.json",
+                                        _native_evidence_doc("HOLD", "HOLD", phase, base, state))
+        except Exception:
+            pass
+        try:
+            _write_json_private_replace(out / "dualslot-hold.json", doc)
+            _write_json_private_replace(job_root / "dualslot-receipt.private.json",
+                                        {**doc, "private_debug": private_info})
+        except Exception:
+            pass
+        print(json.dumps({"verdict": doc["verdict"], "kind": doc["kind"],
+                          "phase": doc["phase"]}, sort_keys=True))
+        return rc
     except Exception as err:
         try:
             _write_private_replace(job_root / "dualslot-private-failure.log",
@@ -1889,6 +2725,7 @@ def _run(args):
         private_info["failure_exception_type"] = type(err).__name__
         sections = {
             "rounds_completed": state["rounds_completed"], "rounds": state["rounds_public"],
+            "cutover_attempted": bool(state["cutover_started"]), "formal_pg30": "NOT_RUN",
             "short_window": "NOT_RUN", "formal_window": "NOT_RUN",
         }
         phase = state["phase"] if state["phase"] in PHASES else "preflight"
@@ -1907,6 +2744,8 @@ def _run(args):
 
     try:
         _write_json_private_replace(out / "dualslot-failure.json", doc)
+        _write_json_private_replace(out / "dualslot-native-evidence.json",
+                                    _native_evidence_doc(doc["verdict"], doc["kind"], phase, base, state))
         _write_json_private_replace(job_root / "dualslot-receipt.private.json",
                                     {**doc, "private_debug": private_info})
     except Exception:

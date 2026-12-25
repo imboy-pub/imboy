@@ -304,12 +304,22 @@ jobs:
           import dualslot_x64 as dsl
 
           def read_valid(name):
-              p = ev / name
-              if not p.is_file() or p.is_symlink():
+              try:
+                  p = ev / name
+                  if not p.is_file() or p.is_symlink():
+                      return None
+                  doc = json.loads(p.read_text())
+                  dsl.validate_public_receipt(doc)
+                  return doc
+              except Exception:
                   return None
-              doc = json.loads(p.read_text())
-              dsl.validate_public_receipt(doc)
-              return doc
+
+          def ev_status(doc, nat, key):
+              for src in (doc, nat):
+                  val = (src or {}).get(key)
+                  if isinstance(val, dict) and val.get("status") in ("ATTESTED", "NOT_ATTESTED"):
+                      return val["status"]
+              return "NOT_RUN"
 
           lines = [
               "short_window=NOT_RUN", "formal_window=NOT_RUN",
@@ -317,10 +327,16 @@ jobs:
           ]
           exit_rc = 2
           if rc == 0:
-              doc = read_valid("dualslot-proof.json")
+              doc = read_valid("dualslot-proof.json") or {}
+              nat = read_valid("dualslot-native-evidence.json") or {}
               s = doc.get("summary", {})
               w = doc.get("witnesses", {})
-              assert doc["verdict"] == "PASS" and doc["kind"] == "DUALSLOT_PASS"
+              assert doc.get("verdict") == "PASS" and doc.get("kind") == "DUALSLOT_PASS"
+              assert nat.get("verdict") == "PASS" and nat.get("kind") == "DUALSLOT_PASS"
+              assert doc.get("inflight_persistent_ack", {}).get("status") == "ATTESTED"
+              assert doc.get("single_projection_owner", {}).get("status") == "ATTESTED"
+              assert s.get("inflight_persistent_ack_attested") is True
+              assert s.get("single_projection_owner_attested") is True
               assert len(doc.get("rounds", [])) >= 2
               for key in ("pg_postmaster_unchanged", "journal_pid_unchanged", "contracts_compatible",
                           "lease_fence_monotonic", "stale_lease_fence_rejected",
@@ -331,20 +347,28 @@ jobs:
               assert s["journal_restarted"] is False and s["a3_stored_copies"] == 1
               assert doc["pg_stopped_or_restarted"] is False
               assert doc["journal_stopped_or_restarted_during_rehearsal"] is False
+              assert doc.get("formal_pg30") == "NOT_RUN"
               assert w["journal_machine_version_loaded"] == 62
               lines += ["dualslot=PASS", "dualslot_kind=DUALSLOT_PASS", "readiness=PASS",
-                        "dualslot_rehearsal=PASS", "formal_pg30=NOT_RUN",
+                        "dualslot_rehearsal=PASS", "inflight_persistent_ack=ATTESTED",
+                        "single_projection_owner=ATTESTED", "formal_pg30=NOT_RUN",
                         "formal_a2_a3_a4=NOT_ATTESTED", "pg_stopped_or_restarted=false",
                         "journal_stopped_or_restarted_during_rehearsal=false"]
               exit_rc = 0
           elif rc == 3:
-              doc = read_valid("dualslot-failure.json")
+              doc = read_valid("dualslot-hold.json")
+              nat = read_valid("dualslot-native-evidence.json")
               if doc is None or doc["verdict"] != "HOLD" or doc["kind"] != "HOLD":
-                  lines += ["dualslot=FAIL", "dualslot_kind=HOLD_RECEIPT_INVALID", "readiness=UNKNOWN"]
+                  lines += ["dualslot=FAIL", "dualslot_kind=HOLD_RECEIPT_INVALID", "readiness=UNKNOWN",
+                            "inflight_persistent_ack=NOT_RUN", "single_projection_owner=NOT_RUN",
+                            "formal_pg30=NOT_RUN"]
                   exit_rc = 2
               else:
+                  cut = "true" if doc.get("cutover_attempted") is True else "false"
                   lines += ["dualslot=HOLD", "dualslot_kind=HOLD", "readiness=PASS",
-                            "dualslot_rehearsal=HOLD", "cutover_attempted=false",
+                            "dualslot_rehearsal=HOLD", "cutover_attempted=" + cut,
+                            "inflight_persistent_ack=" + ev_status(doc, nat, "inflight_persistent_ack"),
+                            "single_projection_owner=" + ev_status(doc, nat, "single_projection_owner"),
                             "formal_pg30=NOT_RUN"]
                   exit_rc = 3
           else:
@@ -391,6 +415,8 @@ jobs:
             ${{ env.PG30_EVIDENCE }}/migration-receipt.json
             ${{ env.PG30_EVIDENCE }}/publisher-lock.txt
             ${{ env.PG30_EVIDENCE }}/dualslot-proof.json
+            ${{ env.PG30_EVIDENCE }}/dualslot-hold.json
+            ${{ env.PG30_EVIDENCE }}/dualslot-native-evidence.json
             ${{ env.PG30_EVIDENCE }}/dualslot-failure.json
             ${{ env.PG30_EVIDENCE }}/verdict.txt
             ${{ env.PG30_EVIDENCE }}/fixture-stages.tsv

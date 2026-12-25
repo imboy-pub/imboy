@@ -3763,11 +3763,11 @@
   disposition: keep
   purpose: "Non-stop native x64 two-artifact blue-green rehearsal with independent Journal, real Nginx ingress, drain/switchback and PG/Journal uptime witnesses"
   evidence: ".github/workflows/pg30-x64-dualslot-rehearsal.yml"
-  notes: "Dedicated branch first push only; never stops PostgreSQL, never restarts independent Journal, never runs 95s window, negative outage controls or 1800s window; distinguishes HOLD (exit 3) from FAIL (exit 2)."
+  notes: "Dedicated branch first push only; never stops PostgreSQL, never restarts independent Journal, never runs 95s window, negative outage controls or 1800s window; distinguishes HOLD (exit 3) from FAIL (exit 2). Adds pre-cutover Nginx persistent-socket in-flight ACK and overlap projection-owner probe; projector lacks per-slot lease owner/epoch so single_projection_owner stays NOT_ATTESTED and complete rehearsal holds (exit 3) with formal_pg30=NOT_RUN; temporary PG checkpoint audit trigger/table dropped in finally."
 
 - path: scripts/ci/pg30-v53/test_dualslot_x64.py
   category: acceptance
   disposition: keep
-  purpose: "Offline pure-function and workflow contract tests for non-stop dual-slot rehearsal and diagnostic HOLD vs readiness FAIL separation"
+  purpose: "Offline pure-function and workflow contract tests for non-stop dual-slot rehearsal, diagnostic HOLD vs readiness FAIL separation, in-flight ACK and single projection owner NOT_ATTESTED rules"
   evidence: "scripts/ci/pg30-v53/dualslot_x64.py; .github/workflows/pg30-x64-dualslot-rehearsal.yml"
-  notes: "Offline only; no services, Docker, database, nginx runtime or outage"
+  notes: "Offline only; no services, Docker, database, nginx runtime or outage; proves new-connection drain cannot substitute in-flight ACK and sequential ownership_verified cannot attest exclusive lease owner"
