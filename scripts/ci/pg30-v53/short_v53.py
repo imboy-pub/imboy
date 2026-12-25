@@ -2,7 +2,9 @@
 import json
 import math
 import os
+import re
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -17,6 +19,100 @@ CLI_BUDGET_S = 600
 RUN_SUFFIX = "-short95"
 NATIVE_ROLES = ("alice", "bob", "carol", "dave")
 SHORT_OUTPUT = "short-proof.private.json"
+SHORT_FAILURE = "short-failure.private.json"
+FAILURE_PHASES = frozenset({"token_admission", "fixture_admission", "controller_launch",
+                            "controller_wait", "controller_result", "candidate_recovery",
+                            "ledger_binding", "receipt"})
+LEDGER_STATES = frozenset({"NOT_STARTED", "UNAVAILABLE", "BOUND_PREFIX", "UNBOUND_PREFIX"})
+MARKS = {"pg_stop_command_started": "stop_command", "pg_down_detected": "pg_down",
+         "pg_restart_command_started": "restart_command", "pg_ready": "pg_ready"}
+OBSERVED = frozenset({"OBSERVED", "NOT_OBSERVED", "UNKNOWN"})
+PG_CHECKS = frozenset({"NOT_CHECKED", "UNVERIFIED", "EXACT_SQL_RUNNING"})
+WS_STATUS_CODES = frozenset({400, 401, 403, 404, 409, 429, 500, 502, 503, 504})
+REFUSALS = frozenset({"missing_roles", "token_expired", "baseline_rejected", "driver_failed"})
+
+
+def observed_ledger(path, state, pg, candidate):
+    initial = dict(ledger="UNAVAILABLE", connected=None, ws_http_codes=[], refusal=None,
+                   **{value: "UNKNOWN" for value in MARKS.values()})
+    if not state["child_started"]:
+        return dict(initial, ledger="NOT_STARTED", connected=0,
+                    **{value: "NOT_OBSERVED" for value in MARKS.values()})
+    if not state["child_reaped"]:
+        return initial
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as file:
+            info = os.fstat(file.fileno())
+            prep.require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+                         and info.st_mode & 0o077 == 0 and 0 < info.st_size <= 4 * 1024 * 1024,
+                         "short ledger missing its private bounded source")
+            data = file.read(4 * 1024 * 1024 + 1)
+        prep.require(0 < len(data) <= 4 * 1024 * 1024 and data.endswith(b"\n"),
+                     "short ledger is incomplete")
+        rows = [json.loads(line) for line in data.splitlines()]
+        prep.require(all(isinstance(row, dict) and type(row.get("seq")) is int and row["seq"] == i
+                         and isinstance(row.get("event"), str) for i, row in enumerate(rows, 1)),
+                     "short ledger sequence mismatch")
+        start = rows[0]
+        prep.require(start["event"] == "run_start" and start.get("profile") == PROFILE
+                     and start.get("outage_seconds") == OUTAGE_S
+                     and start.get("run_id") == pg["owner"] + RUN_SUFFIX, "wrong short ledger")
+        bound = [r for r in rows if r["event"] == "pg_target_bound"]
+        if not bound:
+            prep.require(all(r["event"] not in MARKS for r in rows), "unbound PG events")
+            return dict(initial, ledger="UNBOUND_PREFIX", connected=0,
+                        **{value: "NOT_OBSERVED" for value in MARKS.values()})
+        prep.require(len(bound) == 1 and bound[0].get("container_id") == pg["container_id"]
+                     and bound[0].get("owner") == pg["owner"]
+                     and bound[0].get("pg_system_id") == pg["system_identifier"]
+                     and bound[0].get("candidate") == candidate
+                     and bound[0].get("signed_client_requests") is True, "wrong short target")
+        markers = {name: [r for r in rows if r["event"] == name] for name in MARKS}
+        stop = markers["pg_stop_command_started"]
+        for name, events in markers.items():
+            prep.require(len(events) <= 1, "duplicate short milestone")
+            if events:
+                prep.require(stop and bound[0]["seq"] < stop[0]["seq"] <= events[0]["seq"]
+                             and (name not in {"pg_stop_command_started", "pg_restart_command_started"}
+                                  or events[0].get("container_id") == pg["container_id"])
+                             and (name != "pg_ready" or events[0].get("pg_system_id") == pg["system_identifier"]),
+                             "unbound or unordered short milestone")
+        roles = {r.get("role") for r in rows if r["event"] == "role_connected"}
+        prep.require(roles <= set(NATIVE_ROLES), "unknown short client role")
+        ws_codes = {int(m.group(1)) for r in rows if r["event"] == "role_connect_failed"
+                    and isinstance(r.get("error"), str) for m in
+                    [re.fullmatch(r"InvalidStatus:server rejected WebSocket connection: HTTP ([45][0-9]{2})",
+                                  r["error"])] if m}
+        codes = {r.get("code") for r in rows if r["event"] == "violation"}
+        why = ("missing_roles" if "sender_or_recipient_not_started" in codes
+               else "token_expired" if "token_or_lease_expired_early" in codes else None)
+        for row in rows:
+            if row["event"] == "outage_driver_error" and isinstance(row.get("error"), str):
+                why = "baseline_rejected" if row["error"].startswith("RuntimeError:PG stop refused: ") else "driver_failed"
+        return dict(ledger="BOUND_PREFIX", connected=len(roles), refusal=why,
+                    ws_http_codes=sorted(ws_codes & WS_STATUS_CODES),
+                    **{key: "OBSERVED" if markers[name] else "NOT_OBSERVED" for name, key in MARKS.items()})
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
+        return initial
+
+
+def validate_failure(record):
+    prep.require(isinstance(record, dict) and set(record) == {
+        "stage", "phase", "stock_exit", "ledger", "connected", "ws_http_codes", "refusal",
+        "pg_check", "fallback_restore", *MARKS.values()}, "unexpected short failure schema")
+    code, connected, statuses = record["stock_exit"], record["connected"], record["ws_http_codes"]
+    prep.require(record["stage"] == "FIXED_95S_FAILED_NOT_ACCEPTANCE"
+                 and record["phase"] in FAILURE_PHASES and record["ledger"] in LEDGER_STATES
+                 and record["pg_check"] in PG_CHECKS and type(record["fallback_restore"]) is bool
+                 and (code is None or (type(code) is int and -255 <= code <= 255))
+                 and (connected is None or (type(connected) is int and 0 <= connected <= len(NATIVE_ROLES)))
+                 and isinstance(statuses, list) and len(statuses) <= len(WS_STATUS_CODES)
+                 and all(type(i) is int and i in WS_STATUS_CODES for i in statuses)
+                 and (record["refusal"] is None or record["refusal"] in REFUSALS)
+                 and all(record[key] in OBSERVED for key in MARKS.values()),
+                 "unexpected short failure value")
+    return record
 
 
 def authorize_short(requested, env):
@@ -173,12 +269,34 @@ def stop_child(child):
             child.wait(timeout=10)
 
 
-def run(ctrl_mod, cfg, root, docker_env, pg, candidate_source, candidate, group, identities, tokens_path, key_path, bind):
+def run(ctrl_mod, cfg, root, docker_env, pg, candidate_source, candidate, group, identities,
+        tokens_path, key_path, bind, failure_path):
+    state = dict(phase="token_admission", stock_exit=None, pg_check="NOT_CHECKED", fallback_restore=False,
+                 child_started=False, child_reaped=False)
+    run_dir = root / "short.private"
+    try:
+        return execute(ctrl_mod, cfg, root, docker_env, pg, candidate_source, candidate, group, identities,
+                       tokens_path, key_path, bind, state, run_dir)
+    except Exception:
+        # Diagnostics are observation only. Never emit exception text, raw ledger
+        # lines, credentials, filenames, or a successful proof for a failed run.
+        try:
+            evidence = {key: state[key] for key in ("phase", "stock_exit", "pg_check", "fallback_restore")}
+            evidence.update(observed_ledger(run_dir / "ledger.jsonl", state, pg, candidate))
+            evidence["stage"] = "FIXED_95S_FAILED_NOT_ACCEPTANCE"
+            prep.write_json(failure_path, validate_failure(evidence))
+        except (OSError, ValueError, KeyError, TypeError):
+            pass  # preserve the original failure and all original recovery guards
+        raise
+
+
+def execute(ctrl_mod, cfg, root, docker_env, pg, candidate_source, candidate, group, identities,
+            tokens_path, key_path, bind, state, run_dir):
     tokens = json.loads(prep.regular(root / tokens_path).read_text())
     valid_tokens(tokens, ctrl_mod.decode_token_claims, identities, time.time())
+    state["phase"] = "fixture_admission"
     original = exact_state(pg, docker_env)
     prep.require(original["Running"] is True, "short profile requires a running owned fixture")
-    run_dir = root / "short.private"
     run_dir.mkdir(mode=0o700)
     cli = cli_args(ctrl_mod.DEFAULT_MATRIX.with_name("pg30v52_controller.py"), cfg, root, pg, candidate_source,
                    group, tokens_path, key_path, run_dir)
@@ -188,19 +306,24 @@ def run(ctrl_mod, cfg, root, docker_env, pg, candidate_source, candidate, group,
     prior = signal.signal(signal.SIGTERM, interrupted)
     fallback = False
     try:
+        state["phase"] = "controller_launch"
         with (root / "short-controller.private.log").open("x", encoding="utf-8") as log:
             child = subprocess.Popen(cli, env=docker_env, stdout=log, stderr=log, start_new_session=True)
+            state.update(phase="controller_wait", child_started=True)
             code = child.wait(timeout=CLI_BUDGET_S)
+            state["stock_exit"] = code
     finally:
         # The exclusive stock controller normally restores before it exits. If
         # it is interrupted, reap it completely before authorizing fallback.
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         old_int = signal.signal(signal.SIGINT, signal.SIG_IGN)
         try:
+            state["pg_check"] = "UNVERIFIED"
             if child is not None:
                 stop_child(child)
-            state = exact_state(pg, docker_env, original)
-            if state["Running"] is False:
+                state.update(child_reaped=child.poll() is not None, stock_exit=child.poll())
+            pg_state = exact_state(pg, docker_env, original)
+            if pg_state["Running"] is False:
                 events = ctrl_mod.read_ledger(prep.regular(run_dir / "ledger.jsonl"))
                 starts = [r for r in events if r.get("event") == "pg_stop_command_started"]
                 prep.require(len(starts) == 1 and starts[0]["container_id"] == pg["container_id"]
@@ -209,6 +332,7 @@ def run(ctrl_mod, cfg, root, docker_env, pg, candidate_source, candidate, group,
                 prep.command(["docker", "start", pg["container_id"]], "exact owned short fallback restore",
                              env=docker_env, timeout=30)
                 fallback = True
+                state["fallback_restore"] = True
             client = ctrl_mod.PG(cfg.pg_host, cfg.pg_port, "imboy", cfg.pg_db, cfg.pg_password_file)
             deadline = time.monotonic() + 45
             while not client.ready():
@@ -216,14 +340,19 @@ def run(ctrl_mod, cfg, root, docker_env, pg, candidate_source, candidate, group,
                 time.sleep(.25)
             prep.require(exact_state(pg, docker_env, original)["Running"] is True and
                          client.system_identity() == pg["system_identifier"], "owned short PG identity changed")
+            state["pg_check"] = "EXACT_SQL_RUNNING"
         finally:
             signal.signal(signal.SIGTERM, prior)
             signal.signal(signal.SIGINT, old_int)
+    state["phase"] = "controller_result"
     prep.require(code == 0 and not fallback, "short controller did not independently complete restoration")
+    state["phase"] = "candidate_recovery"
     prep.require(ctrl_mod.wait_http_readyz(cfg.http_base, cfg.node, 10) and bind() == candidate,
                  "original candidate node or SQL/BEAM identity did not recover")
+    state["phase"] = "ledger_binding"
     events = ctrl_mod.read_ledger(prep.regular(run_dir / "ledger.jsonl"))
     session_records(events, identities, pg, candidate)
+    state["phase"] = "receipt"
     file = prep.regular(run_dir / "receipt.json")
     plan = json.loads(prep.regular(run_dir / "plan.json").read_text())
     return public_short(json.loads(file.read_text()), prep.digest(file), plan, pg, candidate)

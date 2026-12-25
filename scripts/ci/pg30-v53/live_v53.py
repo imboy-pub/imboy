@@ -609,7 +609,8 @@ def main():
                 ready = validate_public_receipt(StringIO(json.dumps(report, sort_keys=True)), pg, candidate)
                 prep.write_json(job / "short-lane-readiness.private.json", ready)
                 short_proof = short.run(controller, cfg, root, env, pg, candidate, seen, GROUP, TARGET_ROLES, TOKENS,
-                                        HMAC_PATH, lambda: bind_stock(controller, cfg, pg, candidate))
+                                        HMAC_PATH, lambda: bind_stock(controller, cfg, pg, candidate),
+                                        job / short.SHORT_FAILURE)
         stage = "receipt"
         from io import StringIO
         validated = validate_public_receipt(StringIO(json.dumps(report, sort_keys=True)), pg, candidate)

@@ -264,5 +264,67 @@ class ShortScope(unittest.TestCase):
                 short.session_records(bad, live.TARGET_ROLES, pg, candidate)
 
 
+class ShortFailureDiagnostics(unittest.TestCase):
+    pg = {"owner": "pg30v53-act-0123456789abcdef", "container_id": "a" * 64,
+          "system_identifier": "7722450000000000000"}
+    candidate = {"tar_sha256": "b" * 64}
+    state = {"child_started": True, "child_reaped": True}
+
+    def with_ledger(self, directory, events):
+        start = {"event": "run_start", "profile": short.PROFILE,
+                 "outage_seconds": short.OUTAGE_S, "run_id": self.pg["owner"] + short.RUN_SUFFIX}
+        prefix = [start, {"event": "pg_target_bound", "container_id": self.pg["container_id"],
+                          "owner": self.pg["owner"], "pg_system_id": self.pg["system_identifier"],
+                          "candidate": self.candidate, "signed_client_requests": True}]
+        path = Path(directory) / "ledger.jsonl"
+        path.write_text("".join(json.dumps(row | {"seq": i}) + "\n"
+                                for i, row in enumerate(prefix + events, 1)))
+        path.chmod(0o600)
+        return path
+
+    def test_baseline_refusal_distinguishes_no_stop_and_does_not_publish_raw(self):
+        with tempfile.TemporaryDirectory() as t:
+            path = self.with_ledger(t, [{"event": "role_connected", "role": "alice"},
+                                        {"event": "role_connect_failed",
+                                         "error": "InvalidStatus:server rejected WebSocket connection: HTTP 403"},
+                                        {"event": "outage_driver_error",
+                                         "error": "RuntimeError:PG stop refused: private-detail-never-published"}])
+            d = short.observed_ledger(path, self.state, self.pg, self.candidate)
+            self.assertEqual((d["ledger"], d["connected"], d["refusal"], d["stop_command"]),
+                             ("BOUND_PREFIX", 1, "baseline_rejected", "NOT_OBSERVED"))
+            self.assertEqual(d["ws_http_codes"], [403])
+            self.assertNotIn("private-detail", json.dumps(d))
+
+    def test_stop_and_down_are_independent_and_exact_owner_bound(self):
+        with tempfile.TemporaryDirectory() as t:
+            stop = {"event": "pg_stop_command_started", "container_id": self.pg["container_id"]}
+            for rows, want in (([stop], ("OBSERVED", "NOT_OBSERVED", "NOT_OBSERVED")),
+                               ([stop, {"event": "pg_down_detected"}],
+                                ("OBSERVED", "OBSERVED", "NOT_OBSERVED")),
+                               ([stop | {"container_id": "c" * 64}], ("UNKNOWN", "UNKNOWN", "UNKNOWN"))):
+                path = self.with_ledger(t, rows)
+                d = short.observed_ledger(path, self.state, self.pg, self.candidate)
+                self.assertEqual(tuple(d[key] for key in ("stop_command", "pg_down", "pg_ready")), want)
+            path.chmod(0o644)
+            self.assertEqual(short.observed_ledger(path, self.state, self.pg, self.candidate)["ledger"],
+                             "UNAVAILABLE")
+
+    def test_pre_child_token_refusal_emits_only_typed_failure_and_preserves_failure(self):
+        with tempfile.TemporaryDirectory() as t:
+            path = Path(t)
+            (path / "tokens.private.json").write_text('{"private-token": "arbitrary-should-not-leak"}')
+            output = path / "short-failure.private.json"
+            with self.assertRaisesRegex(ValueError, "five exact devices"):
+                short.run(SimpleNamespace(decode_token_claims=lambda t: {}), None, path, {}, self.pg,
+                          self.candidate, self.candidate, "group", live.TARGET_ROLES,
+                          "tokens.private.json", "key", None, output)
+            receipt = short.validate_failure(json.loads(output.read_text()))
+            self.assertEqual((receipt["phase"], receipt["pg_check"], receipt["stop_command"]),
+                             ("token_admission", "NOT_CHECKED", "NOT_OBSERVED"))
+            self.assertNotIn("arbitrary", json.dumps(receipt))
+            with self.assertRaises(ValueError):
+                short.validate_failure(receipt | {"raw": "forbidden"})
+
+
 if __name__ == "__main__":
     unittest.main()

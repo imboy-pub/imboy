@@ -342,6 +342,21 @@ jobs:
               safe = live.validate_public_receipt(source, pg, candidate)
           live.prep.write_json(target, safe)
           PY
+          if ((rc)) && [[ "$short_status" == FAIL ]]; then
+            failure_file="$PG30_ROOT/short-failure.private.json"
+            if [[ -O "$failure_file" && -f "$failure_file" && ! -L "$failure_file" ]]; then
+              "$python" -B - "$lane" "$failure_file" "$PG30_EVIDENCE/short-failure.json" \
+                <<'PY' > "$PG30_ROOT/short-failure-validation.private.log" 2>&1 || true
+          import json, sys
+          from pathlib import Path
+          sys.path.insert(0, sys.argv[1])
+          import short_v53 as short
+          with Path(sys.argv[2]).open(encoding="utf-8") as f:
+              doc = short.validate_failure(json.load(f))
+          short.prep.write_json(Path(sys.argv[3]), doc)
+          PY
+            fi
+          fi
           if ((rc == 0)) && [[ "$short_status" == FAIL ]]; then
             short_proof="$PG30_ROOT/short-proof.private.json"
             [[ -O "$short_proof" && -f "$short_proof" && ! -L "$short_proof" ]]
@@ -393,6 +408,7 @@ jobs:
             ${{ env.PG30_EVIDENCE }}/live-readiness.json
             ${{ env.PG30_EVIDENCE }}/live-readyz-diagnostic.json
             ${{ env.PG30_EVIDENCE }}/short-proof.json
+            ${{ env.PG30_EVIDENCE }}/short-failure.json
             ${{ env.PG30_EVIDENCE }}/verdict.txt
             ${{ env.PG30_EVIDENCE }}/compiler-diagnostics.txt
             ${{ env.PG30_EVIDENCE }}/fixture-stages.tsv
