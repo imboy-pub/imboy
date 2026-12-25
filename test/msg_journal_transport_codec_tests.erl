@@ -448,6 +448,11 @@ journal_side_accepts_every_op_test_() ->
             {append_recipient, <<"uirv1-tenant">>, 900002, <<"uirv1-m-9">>,
                 <<"{\"from_id\":900001,\"action\":\"friend_apply\"}">>}
         },
+        {
+            verify_recipient,
+            [verify_recipient_event(), 400],
+            {verify_recipient, verify_recipient_event()}
+        },
         {get_event, [<<"e-1">>, 500], {get_event, <<"e-1">>}}
     ],
     [?_assertMatch({ok, _}, journal_side(Op, Args, Expected)) || {Op, Args, Expected} <- Cases].
@@ -597,3 +602,51 @@ request_carries_recipient_scalars_test_() ->
         ?_assertEqual(<<"{\"from_id\":900001,\"action\":\"friend_apply\"}">>, P),
         ?_assertEqual(400, Timeout)
     ].
+
+%% ===================================================================
+%% verify_recipient（投影前机器校验）
+%% ===================================================================
+
+verify_recipient_event() ->
+    #{
+        event_id => <<"s2cnotice:AB">>,
+        idempotency_key => <<"s2cnotice:AB">>,
+        partition_key => <<"s2cnotice:92">>,
+        partition_seq => 1,
+        schema_version => 1,
+        event_type => <<"delivery.recipient.v1">>,
+        payload => <<"{\"from_id\":900001}">>
+    }.
+
+%% partition_seq 必须上 wire（机器哈希含该键之外的全部字段——event/1 会把它
+%% 当 reserved 丢掉，verify_recipient 事件序列化不能复用它）。
+%% partition_seq must go on the wire: the machine hash covers every other
+%% field, and event/1 would drop partition_seq as reserved — the verify event
+%% serialization cannot reuse it.
+request_carries_full_verify_event_test_() ->
+    {_, _, #{<<"event">> := E, <<"timeout_ms">> := T}} =
+        decode_request(
+            msg_journal_transport_codec:request(<<"r-1">>, verify_recipient, [
+                verify_recipient_event(), 400
+            ])
+        ),
+    [
+        ?_assertEqual(7, map_size(E)),
+        ?_assertEqual(1, maps:get(<<"partition_seq">>, E)),
+        ?_assertEqual(<<"s2cnotice:AB">>, maps:get(<<"event_id">>, E)),
+        ?_assertEqual(400, T)
+    ].
+
+%% 机器 verify 的 {Tenant, Recipient} 普通元组按 op 重建（通用还原留成 list）。
+reply_restores_verify_recipient_tuple_test_() ->
+    Server = [<<"imboy_journal">>, <<"uirv1journal@127.0.0.1">>],
+    Line = iolist_to_binary([
+        <<"{\"ok\":true,\"v\":1,\"req\":\"r-1\",\"result\":">>,
+        json:encode([<<"ok">>, [<<"ok">>, [<<"uirv1-tenant">>, 900002]], Server]),
+        <<",\"result_unknown\":false}">>
+    ]),
+    ?_assertEqual(
+        {<<"r-1">>,
+            {ok, {ok, {<<"uirv1-tenant">>, 900002}}, {imboy_journal, 'uirv1journal@127.0.0.1'}}},
+        msg_journal_transport_codec:decode(Line, fun(_) -> verify_recipient end)
+    ).

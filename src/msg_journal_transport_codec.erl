@@ -172,6 +172,16 @@ wire_args(append_recipient, [Tenant, Recipient, Source, Payload, Timeout]) ->
         <<"payload">> => Payload,
         <<"timeout_ms">> => timeout(Timeout)
     };
+%% verify_recipient 的事件不能用 event/1——它按 reserved 字段丢弃
+%% partition_seq，而机器哈希恰含该键之外的全部字段。
+%% verify_recipient's event cannot go through event/1 — that drops
+%% partition_seq as a reserved field, while the machine hash covers exactly
+%% every other field of the read-back event.
+wire_args(verify_recipient, [Event, Timeout]) ->
+    #{
+        <<"event">> => verify_recipient_event(Event),
+        <<"timeout_ms">> => timeout(Timeout)
+    };
 wire_args(get_event, [EventId, Timeout]) ->
     #{<<"event_id">> => EventId, <<"timeout_ms">> => timeout(Timeout)}.
 
@@ -229,6 +239,23 @@ identity(Aud, Identity) ->
 
 event(Event) ->
     pick(Event, ?EVENT_KEYS).
+
+%% verify_recipient 的事件序列化：读回事件的全字段（含 partition_seq），
+%% 未知键丢弃。
+%% verify_recipient event serialization: every field of the read-back event
+%% (partition_seq included), unknown keys dropped.
+-define(VERIFY_RECIPIENT_EVENT_KEYS, [
+    event_id,
+    idempotency_key,
+    partition_key,
+    partition_seq,
+    schema_version,
+    event_type,
+    payload
+]).
+
+verify_recipient_event(Event) ->
+    pick(Event, ?VERIFY_RECIPIENT_EVENT_KEYS).
 
 pick(Map, Keys) when is_map(Map) ->
     maps:fold(
@@ -290,6 +317,20 @@ restore_op(Op, Result) when
     case Result of
         [<<"ok">>, [[Idx, Term], Value], Server] when is_integer(Idx), is_integer(Term) ->
             {ok, {{Idx, Term}, leader_query_value(Op, Value)}, restore(Server)};
+        _ ->
+            restore(Result)
+    end;
+%% verify_recipient：机器 verify 返回 {ok, {Tenant, Recipient}}——普通 2 元
+%% 组不在 TUPLE_TAGS，通用还原会留成 list，按 op 重建。
+%% verify_recipient: the machine verify returns {ok, {Tenant, Recipient}} — a
+%% plain 2-tuple outside TUPLE_TAGS that the generic restore leaves as a
+%% list, so rebuild it per op.
+restore_op(verify_recipient, Result) ->
+    case Result of
+        [<<"ok">>, [<<"ok">>, [Tenant, Recipient]], Server] when
+            is_binary(Tenant), is_integer(Recipient)
+        ->
+            {ok, {ok, {Tenant, Recipient}}, restore(Server)};
         _ ->
             restore(Result)
     end;

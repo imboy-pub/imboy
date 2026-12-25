@@ -38,6 +38,7 @@ inventory wires each of them.
 -export([confirmed_c2c_devices/5, append_c2c_message_ack/3]).
 -export([append_device_ack/4]).
 -export([append_recipient/5]).
+-export([verify_recipient/2]).
 -export([get_event/2]).
 
 -define(MODE_KEY, {?MODULE, mode}).
@@ -96,6 +97,13 @@ append_device_ack(Proof, Event, PayloadMap, Timeout) ->
 %% (authorization = backend cert role + server-side event derivation).
 append_recipient(Tenant, Recipient, Source, Payload, Timeout) ->
     dispatch(append_recipient, [Tenant, Recipient, Source, Payload, Timeout]).
+%% 投影前的收件人事件校验（机器一致查询）：facade 同名同 arity，local 直通、
+%% remote 走 wire。
+%% Pre-projection recipient event verification (machine consistent query):
+%% same facade name and arity, so local dispatches straight through and
+%% remote goes on the wire.
+verify_recipient(Event, Timeout) ->
+    dispatch(verify_recipient, [Event, Timeout]).
 get_event(EventId, Timeout) -> dispatch(get_event, [EventId, Timeout]).
 
 -spec dispatch(atom(), [term()]) -> term().
