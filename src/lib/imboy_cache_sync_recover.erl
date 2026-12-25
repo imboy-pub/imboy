@@ -362,11 +362,8 @@ changed_compensation(registered, _Key) ->
 maybe_complete_round(#state{snapshot_round = RoundSt0} = State0) when
     is_map(RoundSt0)
 ->
-    State = select_cohort(State0),
-    case State#state.snapshot_round of
-        RoundSt when is_map(RoundSt) -> complete_round(RoundSt, State);
-        _ -> request_next_source(State)
-    end;
+    {RoundSt, State} = select_cohort(State0),
+    complete_round(RoundSt, State);
 maybe_complete_round(State) ->
     State.
 
@@ -405,14 +402,15 @@ request_next_source(#state{snapshot_round = #{peers := Peers, cohort_epoch := Ta
 request_next_source(State) ->
     State.
 %% 报告分类全部完成后冻结最高合法同代来源，首份报告不能启动传输。
-select_cohort(#state{snapshot_round = #{cohort_epoch := _}} = State) ->
-    State;
+-spec select_cohort(#state{}) -> {map(), #state{}}.
+select_cohort(#state{snapshot_round = #{cohort_epoch := _} = Round} = State) ->
+    {Round, State};
 select_cohort(#state{snapshot_round = #{peers := Peers} = R} = State) ->
     Epochs = [maps:get(source_epoch, P) || P = #{authority := true} <- maps:values(Peers)],
     Classified = lists:all(fun(P) -> maps:get(reported, P) end, maps:values(Peers)),
     case Classified andalso Epochs =/= [] of
         true -> select_cohort(lists:max(Epochs), R, State);
-        false -> State
+        false -> {R, State}
     end.
 select_cohort(Target, R, State) ->
     case Target >= imboy_cache_sync_apply:required_epoch() of
@@ -430,9 +428,10 @@ select_cohort(Target, R, State) ->
                 true -> ok = imboy_cache_sync_apply:adopt_epoch(Target);
                 false -> ok
             end,
-            State#state{snapshot_round = R#{peers := Selected, cohort_epoch => Target}};
+            Round = R#{peers := Selected, cohort_epoch => Target},
+            {Round, State#state{snapshot_round = Round}};
         false ->
-            State
+            {R, State}
     end.
 pull_next_page(Node, PageNo, #{peers := Peers, round := Round}) ->
     case maps:find(Node, Peers) of

@@ -138,9 +138,11 @@ bump_in_tx(Conn, Uid) ->
         {ok, _, _, [_]} ->
             elib_pg:after_commit(
                 Conn, {auth_session_epoch, Uid}, fun() ->
-                    evict(Uid),
+                    CacheResult = evict(Uid),
                     %% M04-C：同上——事务提交成功后才轮换 Journal 围栏。
-                    msg_journal_lease_revoke:rotate_user(Uid)
+                    RotationResult = msg_journal_lease_revoke:rotate_user(Uid),
+                    ok = observe_epoch_eviction(CacheResult),
+                    RotationResult
                 end
             );
         {error, Reason} ->
@@ -161,8 +163,20 @@ kick_all_sessions(Uid) ->
     ok.
 
 %% @private bump 后失效本节点缓存并跨节点广播
--spec evict(integer()) -> ok.
+-spec evict(integer()) -> ok | {error, sync_unavailable}.
 evict(Uid) ->
     %% W1-05：统一失效入口，替代 delete+手动 broadcast 的重复广播
-    imboy_cache:invalidate({auth_session_epoch, Uid}),
-    ok.
+    imboy_cache:invalidate({auth_session_epoch, Uid}).
+
+%% Report the uncertain cache outcome only after dispatching the existing
+%% Journal rotation. Neither an ambiguous cache reply nor a logging failure
+%% changes the known DB commit or the callback's original return value.
+-spec observe_epoch_eviction(ok | {error, sync_unavailable}) -> ok.
+observe_epoch_eviction(ok) ->
+    ok;
+observe_epoch_eviction({error, sync_unavailable}) ->
+    try ?WARN_LOG(auth_session_epoch_invalidation_unavailable) of
+        _ -> ok
+    catch
+        _:_ -> ok
+    end.

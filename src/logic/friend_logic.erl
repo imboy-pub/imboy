@@ -234,8 +234,7 @@ confirm_friend_do(From, To, Payload) ->
     case Result of
         ok ->
             _ = friend_ds:invalidate_cache(From, To),
-            imboy_cache:invalidate({is_friend, From, To}),
-            imboy_cache:invalidate({is_friend, To, From}),
+            ok = invalidate_legacy_friend_cache(From, To),
             add_friend_tags(From, To, maps:get(tag, Forward)),
             add_friend_tags(To, From, maps:get(tag, Reverse)),
             {ok, From, maps:get(remark, Reverse), Source};
@@ -339,11 +338,21 @@ delete_friend(CurrentUid, Uid) ->
     case friend_ds:delete(CurrentUid, Uid) of
         ok ->
             % 为了简单，删除好友关系清理两个缓存
-            imboy_cache:invalidate({is_friend, CurrentUid, Uid}),
-            imboy_cache:invalidate({is_friend, Uid, CurrentUid}),
+            ok = invalidate_legacy_friend_cache(CurrentUid, Uid),
             ok;
         {error, _} ->
             friend_request_error(delete_refused)
+    end.
+
+%% The authoritative write already returned success; keep both broadcasts
+%% in order and observe a cache-only failure without changing the write result.
+-spec invalidate_legacy_friend_cache(integer(), integer()) -> ok.
+invalidate_legacy_friend_cache(From, To) ->
+    Forward = imboy_cache:invalidate({is_friend, From, To}),
+    Reverse = imboy_cache:invalidate({is_friend, To, From}),
+    case lists:member({error, sync_unavailable}, [Forward, Reverse]) of
+        true -> elib_metric:increment(friend_legacy_cache_invalidate_unavailable_total);
+        false -> ok
     end.
 
 %% @doc 移动好友到分组

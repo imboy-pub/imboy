@@ -5,8 +5,10 @@ device_delete_test_() ->
     {foreach, fun setup/0, fun cleanup/1, [
         fun(_) -> ?_test(failed_delete_does_not_revoke_or_purge()) end,
         fun(_) -> ?_test(committed_delete_reaches_invalidation()) end,
+        fun(_) -> ?_test(committed_delete_continues_after_display_projection_failure()) end,
         fun(_) -> ?_test(failed_rename_does_not_invalidate()) end,
-        fun(_) -> ?_test(committed_rename_invalidates_after_write()) end
+        fun(_) -> ?_test(committed_rename_invalidates_after_write()) end,
+        fun(_) -> ?_test(committed_rename_keeps_success_when_cache_sync_is_unavailable()) end
     ]}.
 setup() ->
     Old = application:get_env(imboy, sql_driver),
@@ -42,6 +44,24 @@ committed_delete_reaches_invalidation() ->
     ?assertEqual(2, meck:num_calls(imboy_cache, invalidate, 1)),
     ?assertEqual(1, meck:num_calls(imboy_syn, list_by_uid, 1)).
 
+committed_delete_continues_after_display_projection_failure() ->
+    meck:expect(elib_pg, execute, fun(_, _) -> {ok, 1} end),
+    meck:expect(imboy_cache, invalidate, fun
+        ({user_device_name, 2, 1, <<"fixture_device">>}) -> {error, sync_unavailable};
+        ({user_device_active, 1, <<"fixture_device">>}) -> ok
+    end),
+    ?assertEqual(ok, user_device_logic:delete(1, <<"fixture_device">>)),
+    ?assertEqual(1, meck:num_calls(olm_identity_repo, delete_by_device, 2)),
+    ?assertMatch(
+        [
+            {_, {imboy_cache, invalidate, [{user_device_name, 2, 1, <<"fixture_device">>}]},
+                {error, sync_unavailable}},
+            {_, {imboy_cache, invalidate, [{user_device_active, 1, <<"fixture_device">>}]}, ok}
+        ],
+        meck:history(imboy_cache)
+    ),
+    ?assertEqual(1, meck:num_calls(imboy_syn, list_by_uid, 1)).
+
 failed_rename_does_not_invalidate() ->
     ?assertError(
         device_rename_failed,
@@ -54,6 +74,19 @@ committed_rename_invalidates_after_write() ->
         ?assertEqual({user_device_name, 2, 1, <<"fixture_device">>}, Key),
         ?assertEqual(1, meck:num_calls(elib_pg, execute_count, 2)),
         ok
+    end),
+    ?assertEqual(
+        ok,
+        user_device_logic:change_name(1, <<"fixture_device">>, <<"fixture_name">>)
+    ),
+    ?assertEqual(1, meck:num_calls(imboy_cache, invalidate, 1)).
+
+committed_rename_keeps_success_when_cache_sync_is_unavailable() ->
+    meck:expect(elib_pg, execute_count, fun(_, _) -> {ok, 1} end),
+    meck:expect(imboy_cache, invalidate, fun(Key) ->
+        ?assertEqual({user_device_name, 2, 1, <<"fixture_device">>}, Key),
+        ?assertEqual(1, meck:num_calls(elib_pg, execute_count, 2)),
+        {error, sync_unavailable}
     end),
     ?assertEqual(
         ok,

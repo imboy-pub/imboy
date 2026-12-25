@@ -203,9 +203,7 @@ hmac_sha512_test_() ->
 %% Internal Function Definitions
 %% ===================================================================
 
--spec verify
-    (iodata(), default_md5, term(), iodata()) -> {ok, []} | {error, binary()};
-    (iodata(), hmac_sha512, iodata(), iodata()) -> {ok, []} | {error, binary()}.
+-spec verify(iodata(), default_md5, term(), iodata()) -> {ok, []} | {error, binary()}.
 verify(Plaintext, default_md5, Salt, Ciphertext) when is_list(Plaintext) ->
     verify(list_to_binary(Plaintext), default_md5, Salt, Ciphertext);
 verify(Plaintext, default_md5, Salt, Ciphertext) when is_list(Ciphertext) ->
@@ -217,10 +215,7 @@ verify(Plaintext, default_md5, Salt, Ciphertext) when is_binary(Salt) ->
     % ?DEBUG_LOG([default_md5, Ciphertext2, Ciphertext]),
     eq(Ciphertext, Ciphertext2);
 verify(_, default_md5, _, _) ->
-    erlang:error(badarg);
-verify(Plaintext, hmac_sha512, Salt, Ciphertext) ->
-    Ciphertext2 = elib_hasher:hmac_sha512(iolist_to_binary(Plaintext), Salt),
-    eq(iolist_to_binary(Ciphertext), Ciphertext2).
+    erlang:error(badarg).
 
 %% @private 验证 HMAC-SHA512 格式密码（按预哈希变体依次尝试，全部走 eq/2 常数时间比较）
 %% ① 直值：与 generate/1 存储的 hmac(P, Salt) 成对，必须最先尝试——

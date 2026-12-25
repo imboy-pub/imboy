@@ -94,7 +94,7 @@ delete(Uid, ConversationId, Type) ->
         {ok, noop} ->
             ok;
         {ok, changed} ->
-            imboy_cache:invalidate({conv_deleted, Uid, ConversationId, Type}),
+            ok = invalidate_visibility_cache(Uid, ConversationId, Type),
             notify_conversation_change(
                 Uid, ConversationId, Type, <<"conversation_deleted">>
             ),
@@ -141,7 +141,7 @@ restore(Uid, ConversationId, Type) ->
         {ok, noop} ->
             ok;
         {ok, changed} ->
-            imboy_cache:invalidate({conv_deleted, Uid, ConversationId, Type}),
+            ok = invalidate_visibility_cache(Uid, ConversationId, Type),
             notify_conversation_change(
                 Uid, ConversationId, Type, <<"conversation_restored">>
             ),
@@ -205,6 +205,18 @@ filter_deleted_conversations(Uid, MsgList) ->
 %% ===================================================================
 %% Internal Function Definitions
 %% ===================================================================
+
+%% Visibility is a presentation hint; a failed cache broadcast does not
+%% undo a durable change or authorize a retry of the transaction.
+-spec invalidate_visibility_cache(integer(), integer(), binary()) -> ok.
+invalidate_visibility_cache(Uid, ConversationId, Type) ->
+    case imboy_cache:invalidate({conv_deleted, Uid, ConversationId, Type}) of
+        ok ->
+            ok;
+        {error, sync_unavailable} ->
+            ?WARN_LOG(conversation_visibility_cache_sync_unavailable),
+            ok
+    end.
 
 %% @doc 向用户的所有在线设备推送会话变更通知
 %% @private

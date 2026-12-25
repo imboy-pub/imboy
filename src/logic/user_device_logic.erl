@@ -80,9 +80,22 @@ change_name(Uid, DID, Name) ->
         {error, _} -> erlang:error(device_rename_failed)
     end,
 
-    Key = {user_device_name, 2, Uid, DID},
-    imboy_cache:invalidate(Key),
-    ok.
+    invalidate_device_name(Uid, DID).
+
+%% A committed write cannot be undone by a failure of the display projection.
+%% Do not let reporting that failure affect the post-write flow.
+-spec invalidate_device_name(integer(), binary()) -> ok.
+invalidate_device_name(Uid, DID) ->
+    case imboy_cache:invalidate({user_device_name, 2, Uid, DID}) of
+        ok ->
+            ok;
+        {error, sync_unavailable} ->
+            try logger:warning(#{event => device_name_cache_invalidation_unavailable}) of
+                ok -> ok
+            catch
+                _:_ -> ok
+            end
+    end.
 
 %% @doc 设备是否活跃（未被移除）
 %% 存在的理由：Handler 层不得直调 DS（分层约束，见 scripts/check_module_boundaries.sh），
@@ -113,8 +126,7 @@ is_active_native(Uid, DID) ->
 -spec delete(integer(), binary()) -> ok.
 delete(Uid, DID) ->
     ok = user_device_ds:delete(Uid, DID),
-    Key = {user_device_name, 2, Uid, DID},
-    imboy_cache:invalidate(Key),
+    ok = invalidate_device_name(Uid, DID),
     %% 吊销判据缓存必须立刻失效；W5-01 迁移后 user_device_name 也走统一
     %% 失效入口（本地清理+跨节点扇出一步完成，不再受 dsync_enabled 门控
     %% 造成"仅本地失效"的滞后缺口）。

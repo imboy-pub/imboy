@@ -348,6 +348,74 @@ init_subscribers_success_test_() ->
         end
     ).
 
+flush_channel_cache_observes_unavailable_test_() ->
+    pure_mock_fixture:isolated(fun() ->
+        ChannelId = 123,
+        Cases = [
+            {ok, ok, [{invalidate, channel_subs}, {invalidate, channel}]},
+            {{error, sync_unavailable}, ok, [
+                {invalidate, channel_subs},
+                {warn, channel_subs},
+                {invalidate, channel}
+            ]},
+            {ok, {error, sync_unavailable}, [
+                {invalidate, channel_subs},
+                {invalidate, channel},
+                {warn, channel}
+            ]},
+            {{error, sync_unavailable}, {error, sync_unavailable}, [
+                {invalidate, channel_subs},
+                {warn, channel_subs},
+                {invalidate, channel},
+                {warn, channel}
+            ]}
+        ],
+        lists:foreach(
+            fun({SubsResult, ChannelResult, Expect}) ->
+                record_channel_cache_observations(ChannelId, SubsResult, ChannelResult, Expect)
+            end,
+            Cases
+        )
+    end).
+
+record_channel_cache_observations(ChannelId, SubsResult, ChannelResult, Expect) ->
+    TraceKey = {?MODULE, channel_cache_trace},
+    put(TraceKey, []),
+    Record = fun(E) -> put(TraceKey, [E | get(TraceKey)]) end,
+    try
+        pure_mock_fixture:with_mocks(
+            [
+                {imboy_cache, [
+                    {invalidate, 1, fun
+                        ({channel_subs, Id}) when Id =:= ChannelId ->
+                            Record({invalidate, channel_subs}),
+                            SubsResult;
+                        ({channel, Id}) when Id =:= ChannelId ->
+                            Record({invalidate, channel}),
+                            ChannelResult
+                    end}
+                ]},
+                {elib_log, [
+                    {internal_log, 4, fun(
+                        warning,
+                        {adm_channel_cache_invalidation_unavailable, Namespace},
+                        adm_channel_handler,
+                        _Line
+                    ) ->
+                        Record({warn, Namespace}),
+                        ok
+                    end}
+                ]}
+            ],
+            fun() ->
+                ?assertEqual(ok, adm_channel_handler:flush_channel_cache(ChannelId)),
+                ?assertEqual(Expect, lists:reverse(get(TraceKey)))
+            end
+        )
+    after
+        erase(TraceKey)
+    end.
+
 init_remove_subscriber_success_test_() ->
     ?WITH_MECKS(
         channel_admin_feature_enabled_mocks() ++

@@ -17,6 +17,7 @@
 -ifdef(TEST).
 -export([validate_price_inputs/4]).
 -export([validate_price_channel/1]).
+-export([flush_channel_cache/1]).
 -endif.
 
 -define(ADM_CHANNEL_AUDIT_TYPE, 901).
@@ -1129,9 +1130,19 @@ to_lower_binary(Bin) when is_binary(Bin) ->
 
 -spec flush_channel_cache(integer()) -> ok.
 flush_channel_cache(ChannelId) ->
-    imboy_cache:invalidate(?CHANNEL_SUBS_KEY(ChannelId)),
-    imboy_cache:invalidate(?CHANNEL_CACHE_KEY(ChannelId)),
-    ok.
+    ok = observe_channel_cache_invalidation(?CHANNEL_SUBS_KEY(ChannelId)),
+    observe_channel_cache_invalidation(?CHANNEL_CACHE_KEY(ChannelId)).
+
+%% The DB outcome is already known; an unavailable cache sync is not a
+%% rollback. Record it without skipping the other invalidation or the audit.
+-spec observe_channel_cache_invalidation({channel_subs | channel, integer()}) -> ok.
+observe_channel_cache_invalidation({Namespace, _} = Key) ->
+    case imboy_cache:invalidate(Key) of
+        ok ->
+            ok;
+        {error, sync_unavailable} ->
+            ?WARN_LOG({adm_channel_cache_invalidation_unavailable, Namespace})
+    end.
 
 -spec audit_channel_governance(integer(), integer(), binary(), integer(), map()) -> ok.
 audit_channel_governance(AdmUserId, ChannelId, Action, TargetId, Extra) ->

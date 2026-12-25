@@ -71,11 +71,7 @@ add(Uid, DeniedUserId) ->
     Now = elib_dt:now(),
     case user_denylist_ds:add(Uid, DeniedUserId, Now) of
         {ok, _} ->
-            Key = {in_denylist, Uid, DeniedUserId},
-            imboy_cache:invalidate(Key),
-            %% B-01：check_relationship3 旁路缓存（TTL 300s）含 in_denylist 结果，
-            %% 拉黑后必须立即失效，否则转发等旁路场景最长 5 分钟漏拦。
-            friend_ds:invalidate_cache(Uid, DeniedUserId),
+            ok = invalidate_after_denylist_write(Uid, DeniedUserId),
             {ok, Now};
         {error, Reason} ->
             ?LOG_ERROR([denylist_write_failed, Uid, DeniedUserId, Reason]),
@@ -96,10 +92,7 @@ add(Uid, DeniedUserId, _Remark) ->
 remove(Uid, DeniedUserId) ->
     case user_denylist_ds:remove(Uid, DeniedUserId) of
         ok ->
-            Key = {in_denylist, Uid, DeniedUserId},
-            imboy_cache:invalidate(Key),
-            %% B-01：解除拉黑同样立即使关系旁路缓存失效（对称）
-            friend_ds:invalidate_cache(Uid, DeniedUserId),
+            ok = invalidate_after_denylist_write(Uid, DeniedUserId),
             ok;
         {error, Reason} ->
             ?LOG_ERROR([denylist_remove_failed, Uid, DeniedUserId, Reason]),
@@ -142,6 +135,20 @@ blocked_between(UidA, UidB) ->
 %% ===================================================================
 %% Internal Function Definitions
 %% ===================================================================
+
+%% B-01: both add and remove clear the cached deny state and its related
+%% relationship result in the existing order. This is after the durable
+%% write/fences; observe cache sync failure without retrying the mutation.
+-spec invalidate_after_denylist_write(integer(), integer()) -> ok.
+invalidate_after_denylist_write(Uid, DeniedUserId) ->
+    CacheResult = imboy_cache:invalidate({in_denylist, Uid, DeniedUserId}),
+    _ = friend_ds:invalidate_cache(Uid, DeniedUserId),
+    case CacheResult of
+        ok ->
+            ok;
+        {error, sync_unavailable} ->
+            logger:warning(#{event => denylist_cache_sync_unavailable_after_write})
+    end.
 
 %% ===================================================================
 %% EUnit tests.

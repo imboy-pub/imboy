@@ -2,6 +2,92 @@
 -include_lib("eunit/include/eunit.hrl").
 -include("eunit_setup.hrl").
 
+member_removed_observes_cache_failures_test_() ->
+    pure_mock_fixture:isolated(fun() ->
+        Leaves = [{leave, 7, 10}, {leave, 7, 11}],
+        Event = {publish, [{member_removed, 10, 7}, {member_removed, 11, 7}]},
+        Sub21 = {invalidate, {channel_subs, 21}},
+        Ch21 = {invalidate, {channel, 21}},
+        Sub22 = {invalidate, {channel_subs, 22}},
+        Ch22 = {invalidate, {channel, 22}},
+        Cases = [
+            {[], Leaves ++ [Sub21, Ch21, Sub22, Ch22, Event]},
+            {
+                [{channel_subs, 21}, {channel, 22}],
+                Leaves ++
+                    [
+                        Sub21,
+                        {warn, channel_subs},
+                        Ch21,
+                        Sub22,
+                        Ch22,
+                        {warn, channel},
+                        Event
+                    ]
+            }
+        ],
+        lists:foreach(
+            fun({Unavailable, Expected}) ->
+                check_member_removed_cache_observation(Unavailable, Expected)
+            end,
+            Cases
+        )
+    end).
+
+check_member_removed_cache_observation(Unavailable, Expected) ->
+    TraceKey = {?MODULE, member_removed_cache_trace},
+    put(TraceKey, []),
+    Record = fun(Event) -> put(TraceKey, [Event | get(TraceKey)]) end,
+    Result = #{
+        user_id => 7,
+        affected_groups => [#{group_id => 10}, #{group_id => 11}],
+        affected_channels => [#{channel_id => 21}, #{channel_id => 22}]
+    },
+    try
+        pure_mock_fixture:with_mocks(
+            [
+                {group_ds, [
+                    {leave, 2, fun(Uid, Gid) ->
+                        Record({leave, Uid, Gid}),
+                        ok
+                    end}
+                ]},
+                {imboy_cache, [
+                    {invalidate, 1, fun(Key) ->
+                        Record({invalidate, Key}),
+                        case lists:member(Key, Unavailable) of
+                            true -> {error, sync_unavailable};
+                            false -> ok
+                        end
+                    end}
+                ]},
+                {imboy_domain_event, [
+                    {publish, 1, fun(Events) ->
+                        Record({publish, Events}),
+                        ok
+                    end}
+                ]},
+                {elib_log, [
+                    {internal_log, 4, fun(
+                        warning,
+                        {workspace_removed_channel_cache_invalidation_unavailable, Namespace},
+                        workspace_ds,
+                        _Line
+                    ) ->
+                        Record({warn, Namespace}),
+                        ok
+                    end}
+                ]}
+            ],
+            fun() ->
+                ?assertEqual(ok, workspace_ds:member_removed(Result)),
+                ?assertEqual(Expected, lists:reverse(get(TraceKey)))
+            end
+        )
+    after
+        erase(TraceKey)
+    end.
+
 channel_removal_test_() ->
     [
         removal_case(success),
