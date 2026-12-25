@@ -169,27 +169,61 @@ flush_and_delete_forward_to_depcache_test_() ->
     end).
 
 start_link_extracts_memory_max_test_() ->
-    ?WITH_MECK(
-        depcache,
-        [
-            {'start_link', 2, fun(
-                imboy_cache,
-                #{
-                    memory_max := 2048,
-                    callback :=
-                        {imboy_cache, record_depcache_event, [[{depcache_memory_max, 2048}]]}
-                }
-            ) ->
-                {ok, spawned}
-            end}
-        ],
-        fun() ->
-            %% 契约（2026-08-29 修复）：start_link 必须把真实 depcache 实例
-            %% pid 透传给 supervisor（此前错误地返回 {ok, self()}，sup 记
-            %% child pid 失真导致实例被杀后永不重启）。
-            ?assertEqual({ok, spawned}, imboy_cache:start_link([{depcache_memory_max, 2048}]))
+    pure_mock_fixture:isolated(fun() ->
+        {Child, Monitor} = spawn_monitor(fun() ->
+            receive
+                stop -> ok
+            end
+        end),
+        try
+            pure_mock_fixture:with_mocks(
+                [
+                    {depcache, [
+                        {'start_link', 2, fun(
+                            imboy_cache,
+                            #{
+                                memory_max := 2048,
+                                callback :=
+                                    {imboy_cache, record_depcache_event, [
+                                        [{depcache_memory_max, 2048}]
+                                    ]}
+                            }
+                        ) ->
+                            {ok, Child}
+                        end}
+                    ]}
+                ],
+                fun() ->
+                    %% Supervisor must receive the actual child PID, not the caller.
+                    ?assertNotEqual(self(), Child),
+                    ?assertEqual(
+                        {ok, Child}, imboy_cache:start_link([{depcache_memory_max, 2048}])
+                    ),
+                    ?assertEqual(1, meck:num_calls(depcache, start_link, 2))
+                end
+            )
+        after
+            Child ! stop,
+            receive
+                {'DOWN', Monitor, process, Child, normal} -> ok
+            after 1000 ->
+                error(depcache_fixture_child_did_not_exit)
+            end
         end
-    ).
+    end).
+
+start_link_returns_the_live_depcache_child_test_() ->
+    pure_mock_fixture:isolated(fun() ->
+        Options = [{depcache_memory_max, 64}],
+        {ok, Pid} = imboy_cache:start_link(Options),
+        try
+            ?assertEqual(Pid, whereis(imboy_cache)),
+            ?assertNotEqual(self(), Pid),
+            ?assertEqual({ok, Pid}, imboy_cache:start_link(Options))
+        after
+            gen_server:stop(Pid)
+        end
+    end).
 
 size_and_process_helpers_forward_test_() ->
     ?WITH_MECKS(

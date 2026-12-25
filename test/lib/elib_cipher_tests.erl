@@ -1,5 +1,6 @@
 -module(elib_cipher_tests).
 -include_lib("eunit/include/eunit.hrl").
+-include_lib("public_key/include/public_key.hrl").
 -include("eunit_setup.hrl").
 
 %%%===================================================================
@@ -157,6 +158,32 @@ aes_decrypt_removes_padding_test_() ->
 %% RSA 加密/解密测试
 %% ===================================================================
 
+%% Shapes returned by OTP PEM decoding. These sentinels never reach a real
+%% RSA operation; actual OTP interoperability uses a generated key below.
+-define(MOCK_RSA_PUBLIC, #'RSAPublicKey'{modulus = 1, publicExponent = 65537}).
+-define(MOCK_RSA_PRIVATE, #'RSAPrivateKey'{modulus = 1, publicExponent = 65537}).
+
+rsa_otp_roundtrip_preserves_public_input_contract_test_() ->
+    {timeout, 15, fun() ->
+        Private = public_key:generate_key({rsa, 2048, 65537}),
+        #'RSAPrivateKey'{modulus = N, publicExponent = E} = Private,
+        Public = #'RSAPublicKey'{modulus = N, publicExponent = E},
+        PublicPem = public_key:pem_encode([public_key:pem_entry_encode('RSAPublicKey', Public)]),
+        PrivatePem = public_key:pem_encode([public_key:pem_entry_encode('RSAPrivateKey', Private)]),
+        Plaintext = <<"ordinary synthetic roundtrip">>,
+        Ciphertext = elib_cipher:rsa_encrypt(Plaintext, PublicPem),
+        ?assert(is_binary(Ciphertext)),
+        ?assertNotEqual(Plaintext, Ciphertext),
+        OaepSha256 = [
+            {rsa_padding, rsa_pkcs1_oaep_padding}, {rsa_oaep_md, sha256}, {rsa_mgf1_md, sha256}
+        ],
+        ?assertEqual(
+            Plaintext, public_key:decrypt_private(base64:decode(Ciphertext), Private, OaepSha256)
+        ),
+        OtpCiphertext = base64:encode(public_key:encrypt_public(Plaintext, Public, OaepSha256)),
+        ?assertEqual(Plaintext, elib_cipher:rsa_decrypt(OtpCiphertext, PrivatePem))
+    end}.
+
 rsa_encrypt_with_binary_input_test_() ->
     ?TEST_WITH_APP(fun() ->
         meck:new(config_ds, [no_link]),
@@ -165,8 +192,10 @@ rsa_encrypt_with_binary_input_test_() ->
             TestPubKey = <<"-----BEGIN PUBLIC KEY-----\ntest\n-----END PUBLIC KEY-----">>,
             meck:expect(config_ds, env, fun(login_rsa_pub_key) -> TestPubKey end),
             meck:expect(public_key, pem_decode, fun(_) -> [mock_pub_entry] end),
-            meck:expect(public_key, pem_entry_decode, fun(mock_pub_entry) -> mock_public_key end),
-            meck:expect(public_key, encrypt_public, fun(<<"test password">>, mock_public_key, Opts) ->
+            meck:expect(public_key, pem_entry_decode, fun(mock_pub_entry) -> ?MOCK_RSA_PUBLIC end),
+            meck:expect(public_key, encrypt_public, fun(
+                <<"test password">>, ?MOCK_RSA_PUBLIC, Opts
+            ) ->
                 ?assertEqual(
                     [
                         {rsa_padding, rsa_pkcs1_oaep_padding},
@@ -197,8 +226,8 @@ rsa_encrypt_with_list_input_test_() ->
             TestPubKey = <<"-----BEGIN PUBLIC KEY-----\ntest\n-----END PUBLIC KEY-----">>,
             meck:expect(config_ds, env, fun(login_rsa_pub_key) -> TestPubKey end),
             meck:expect(public_key, pem_decode, fun(_) -> [mock_pub_entry] end),
-            meck:expect(public_key, pem_entry_decode, fun(mock_pub_entry) -> mock_public_key end),
-            meck:expect(public_key, encrypt_public, fun(<<"password">>, mock_public_key, _Opts) ->
+            meck:expect(public_key, pem_entry_decode, fun(mock_pub_entry) -> ?MOCK_RSA_PUBLIC end),
+            meck:expect(public_key, encrypt_public, fun(<<"password">>, ?MOCK_RSA_PUBLIC, _Opts) ->
                 <<"encrypted">>
             end),
 
@@ -216,8 +245,8 @@ rsa_encrypt_with_custom_key_test_() ->
         try
             CustomKey = <<"-----BEGIN PUBLIC KEY-----\ntest key\n-----END PUBLIC KEY-----">>,
             meck:expect(public_key, pem_decode, fun(_) -> [mock_pub_entry] end),
-            meck:expect(public_key, pem_entry_decode, fun(mock_pub_entry) -> mock_public_key end),
-            meck:expect(public_key, encrypt_public, fun(<<"data">>, mock_public_key, _Opts) ->
+            meck:expect(public_key, pem_entry_decode, fun(mock_pub_entry) -> ?MOCK_RSA_PUBLIC end),
+            meck:expect(public_key, encrypt_public, fun(<<"data">>, ?MOCK_RSA_PUBLIC, _Opts) ->
                 <<"custom_encrypted">>
             end),
 
@@ -235,14 +264,15 @@ rsa_encrypt_error_handling_test_() ->
         try
             CustomKey = <<"invalid key">>,
             meck:expect(public_key, pem_decode, fun(_) -> [mock_pub_entry] end),
-            meck:expect(public_key, pem_entry_decode, fun(mock_pub_entry) -> mock_public_key end),
-            meck:expect(public_key, encrypt_public, fun(_Data, _Key, _Opts) ->
-                error(badarg)
+            meck:expect(public_key, pem_entry_decode, fun(mock_pub_entry) -> ?MOCK_RSA_PUBLIC end),
+            meck:expect(public_key, encrypt_public, fun(<<"data">>, ?MOCK_RSA_PUBLIC, _Opts) ->
+                meck:exception(error, badarg)
             end),
 
             Result = elib_cipher:rsa_encrypt(<<"data">>, CustomKey),
 
-            ?assertMatch({error, encrypt_failed}, Result)
+            ?assertMatch({error, encrypt_failed}, Result),
+            ?assertEqual(1, meck:num_calls(public_key, encrypt_public, 3))
         after
             meck:unload(public_key)
         end
@@ -257,8 +287,8 @@ rsa_decrypt_with_config_key_test_() ->
                 <<"-----BEGIN RSA PRIVATE KEY-----\ntest\n-----END RSA PRIVATE KEY-----">>,
             meck:expect(config_ds, env, fun(login_rsa_priv_key) -> TestPrivKey end),
             meck:expect(public_key, pem_decode, fun(_) -> [mock_priv_entry] end),
-            meck:expect(public_key, pem_entry_decode, fun(mock_priv_entry) -> mock_private_key end),
-            meck:expect(public_key, decrypt_private, fun(<<"encrypted">>, mock_private_key, Opts) ->
+            meck:expect(public_key, pem_entry_decode, fun(mock_priv_entry) -> ?MOCK_RSA_PRIVATE end),
+            meck:expect(public_key, decrypt_private, fun(<<"encrypted">>, ?MOCK_RSA_PRIVATE, Opts) ->
                 ?assertEqual(
                     [
                         {rsa_padding, rsa_pkcs1_oaep_padding},
@@ -300,8 +330,8 @@ rsa_decrypt_with_custom_key_test_() ->
         try
             CustomKey = <<"-----BEGIN RSA PRIVATE KEY-----\nkey\n-----END RSA PRIVATE KEY-----">>,
             meck:expect(public_key, pem_decode, fun(_) -> [mock_priv_entry] end),
-            meck:expect(public_key, pem_entry_decode, fun(mock_priv_entry) -> mock_private_key end),
-            meck:expect(public_key, decrypt_private, fun(<<"data">>, mock_private_key, _Opts) ->
+            meck:expect(public_key, pem_entry_decode, fun(mock_priv_entry) -> ?MOCK_RSA_PRIVATE end),
+            meck:expect(public_key, decrypt_private, fun(<<"data">>, ?MOCK_RSA_PRIVATE, _Opts) ->
                 <<"custom_decrypted">>
             end),
 
@@ -319,8 +349,8 @@ rsa_decrypt_url_safe_base64_test_() ->
         try
             CustomKey = <<"-----BEGIN RSA PRIVATE KEY-----\nkey\n-----END RSA PRIVATE KEY-----">>,
             meck:expect(public_key, pem_decode, fun(_) -> [mock_priv_entry] end),
-            meck:expect(public_key, pem_entry_decode, fun(mock_priv_entry) -> mock_private_key end),
-            meck:expect(public_key, decrypt_private, fun(<<251, 255>>, mock_private_key, _Opts) ->
+            meck:expect(public_key, pem_entry_decode, fun(mock_priv_entry) -> ?MOCK_RSA_PRIVATE end),
+            meck:expect(public_key, decrypt_private, fun(<<251, 255>>, ?MOCK_RSA_PRIVATE, _Opts) ->
                 <<"url_safe_decrypted">>
             end),
 
@@ -338,8 +368,8 @@ rsa_decrypt_url_encoded_test_() ->
         try
             CustomKey = <<"-----BEGIN RSA PRIVATE KEY-----\nkey\n-----END RSA PRIVATE KEY-----">>,
             meck:expect(public_key, pem_decode, fun(_) -> [mock_priv_entry] end),
-            meck:expect(public_key, pem_entry_decode, fun(mock_priv_entry) -> mock_private_key end),
-            meck:expect(public_key, decrypt_private, fun(<<251, 255>>, mock_private_key, _Opts) ->
+            meck:expect(public_key, pem_entry_decode, fun(mock_priv_entry) -> ?MOCK_RSA_PRIVATE end),
+            meck:expect(public_key, decrypt_private, fun(<<251, 255>>, ?MOCK_RSA_PRIVATE, _Opts) ->
                 <<"url_decoded_decrypted">>
             end),
 
@@ -357,8 +387,8 @@ rsa_decrypt_space_replaced_plus_test_() ->
         try
             CustomKey = <<"-----BEGIN RSA PRIVATE KEY-----\nkey\n-----END RSA PRIVATE KEY-----">>,
             meck:expect(public_key, pem_decode, fun(_) -> [mock_priv_entry] end),
-            meck:expect(public_key, pem_entry_decode, fun(mock_priv_entry) -> mock_private_key end),
-            meck:expect(public_key, decrypt_private, fun(<<251, 255>>, mock_private_key, _Opts) ->
+            meck:expect(public_key, pem_entry_decode, fun(mock_priv_entry) -> ?MOCK_RSA_PRIVATE end),
+            meck:expect(public_key, decrypt_private, fun(<<251, 255>>, ?MOCK_RSA_PRIVATE, _Opts) ->
                 <<"space_fixed">>
             end),
 
@@ -376,8 +406,8 @@ rsa_decrypt_missing_padding_test_() ->
         try
             CustomKey = <<"-----BEGIN RSA PRIVATE KEY-----\nkey\n-----END RSA PRIVATE KEY-----">>,
             meck:expect(public_key, pem_decode, fun(_) -> [mock_priv_entry] end),
-            meck:expect(public_key, pem_entry_decode, fun(mock_priv_entry) -> mock_private_key end),
-            meck:expect(public_key, decrypt_private, fun(<<"hello">>, mock_private_key, _Opts) ->
+            meck:expect(public_key, pem_entry_decode, fun(mock_priv_entry) -> ?MOCK_RSA_PRIVATE end),
+            meck:expect(public_key, decrypt_private, fun(<<"hello">>, ?MOCK_RSA_PRIVATE, _Opts) ->
                 <<"padding_added">>
             end),
 
@@ -402,8 +432,8 @@ safe_rsa_decrypt_version_1_success_test_() ->
                 <<"-----BEGIN RSA PRIVATE KEY-----\nkey\n-----END RSA PRIVATE KEY-----">>,
             meck:expect(config_ds, env, fun(login_rsa_priv_key) -> PrivateKeyPem end),
             meck:expect(public_key, pem_decode, fun(_) -> [mock_priv_entry] end),
-            meck:expect(public_key, pem_entry_decode, fun(mock_priv_entry) -> mock_private_key end),
-            meck:expect(public_key, decrypt_private, fun(<<"encrypted">>, mock_private_key, _Opts) ->
+            meck:expect(public_key, pem_entry_decode, fun(mock_priv_entry) -> ?MOCK_RSA_PRIVATE end),
+            meck:expect(public_key, decrypt_private, fun(<<"encrypted">>, ?MOCK_RSA_PRIVATE, _Opts) ->
                 <<"decrypted_value">>
             end),
 
