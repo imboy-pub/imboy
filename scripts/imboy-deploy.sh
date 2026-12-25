@@ -813,11 +813,9 @@ if [[ "$BACKEND_RELEASE" -eq 1 ]]; then
     [[ "$JOURNAL_MEMBER_NODE" =~ ^[a-zA-Z0-9_-]+@127\.0\.0\.1$ ]] \
       || fail "Journal 落盘成员不属于本机 127.0.0.1，拒绝启停节点"
     journal_member_name="${JOURNAL_MEMBER_NODE%@*}"
-    [[ ${#journal_member_name} -eq ${#RELEASE_NODE_NAME} ]] \
-      || fail "Journal 落盘成员 $journal_member_name 与提交派生名 $RELEASE_NODE_NAME 不等长：原地重签要求等长名，拒绝启停节点；先按 Journal 运维流程迁移数据目录"
     if [[ ! "$journal_member_name" =~ ^prod_[0-9a-f]{9}$ ]]; then
       [[ "$OFFLINE_UPGRADE" -eq 1 ]] \
-        || fail "等长历史 Journal 节点 $journal_member_name 迁移必须显式使用 api --offline，并验证活动 release 与落盘成员；拒绝自动停机"
+        || fail "历史 Journal 节点 $journal_member_name 迁移必须显式使用 api --offline，并验证活动 release 与落盘成员；拒绝自动停机"
       RELEASE_LEGACY_NAME_MIGRATION=1
     fi
     if [[ "$journal_member_name" == "$RELEASE_NODE_NAME" ]]; then

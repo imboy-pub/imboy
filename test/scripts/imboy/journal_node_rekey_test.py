@@ -204,7 +204,7 @@ class JournalNodeRekeyTest(unittest.TestCase):
             old, "crash-mid", [os.urandom(5 * 1024 * 1024), os.urandom(1024 * 1024)]
         )
         crash = self.run_tool(
-            ["apply", store, new], fault_after="dat:ra/UIDVARLEN1/snapshots/100/snapshot.dat:pwrite"
+            ["apply", store, new], fault_after="dat:/ra/UIDVARLEN1/snapshots/100/snapshot.dat:pwrite"
         )
         self.assertEqual(crash.returncode, 9, crash.stdout + crash.stderr)
         st = self.run_tool(["status", store])

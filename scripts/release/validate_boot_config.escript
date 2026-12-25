@@ -29,9 +29,9 @@
 %% --rekey-pending：只在离线升级时序（api --offline）传入。落盘成员与候选名不同、但落盘
 %%   身份本身完全一致合法（单成员、选民集、保留策略、旁证逐项按落盘节点名自洽）时，
 %%   输出 BOOT_CONFIG=PASS + JOURNAL_STORE=REKEY_REQUIRED persisted=<old@host>
-%%   candidate=<new@host>（换名由发布链在停旧节点之后原地重签）；变长名且目录里存在
-%%   RASN *.dat 文件时不得 PASS（BOOT_CONFIG=FAIL journal_rekey_length_mismatch_with_rasn_files，
-%%   确保在停旧节点之前拒绝）。不带该标志时对落盘身份的判定与既有行为完全一致（严格）。
+%%   candidate=<new@host>（换名由发布链在停旧节点之后原地重签，变长名含 RASN *.dat
+%%   由重签工具流式原子重写支持）；节点名上限为 BEAM atom 物理边界 255 字符。不带
+%%   该标志时对落盘身份的判定与既有行为完全一致（严格）。
 %%
 %% 输出契约 / Output contract（每项一行，调用方按前缀解析）：
 %%   CONFIG_KEYS_OK | CONFIG_KEYS_FAIL missing=[..] empty_binary=[..] | CONFIG_KEYS_ERROR <reason>
@@ -588,11 +588,10 @@ store_check(Evaluation, _Terms, _Node, _Pending, _RelLib, _MvOverride) ->
 
 is_rekey_fail({journal_rekey_txn_incomplete, _}) -> true;
 is_rekey_fail(journal_rekey_txn_incomplete) -> true;
-is_rekey_fail({journal_rekey_length_mismatch_with_rasn_files, _, _, _, _}) -> true;
 is_rekey_fail(_) -> false.
 
 %% 落盘存储身份（只读）。Pending=pending（--rekey-pending）时：候选≠落盘成员但落盘身份
-%% 自洽 → REKEY_REQUIRED（发布链停旧节点后原地重签）；变长且存在 RASN dat → 拒。
+%% 自洽 → REKEY_REQUIRED（发布链停旧节点后原地重签，支持变长含 RASN dat）。
 %% RelLib / MvOverride：B-31 机器版本守卫的输入（候选 release 的 lib 目录与显式版本覆盖）。
 %% 既有落盘成员路径下 release 侧无法判定（含 undefined）一律拒绝（fail-closed）；全新目录
 %% 仅在调用方提供了 release 侧输入时核对 release 元数据。
@@ -649,24 +648,14 @@ store_rules(DataDir, JEnv, Node, Pending, RelLib, MvOverride) ->
                                     andalso is_atom(PersistedNode)
                                 of
                                     true ->
-                                        %% 变长 + RASN：原地重签要求等长名，必须在停旧节点之前拒绝。
-                                        case
-                                            length(atom_to_list(PersistedNode)) =/= length(atom_to_list(Candidate))
-                                            andalso rasn_dat_files(RaDir, Uid) =/= []
-                                        of
-                                            true ->
-                                                throw({journal_rekey_length_mismatch_with_rasn_files,
-                                                    persisted, PersistedNode, candidate, Candidate});
-                                            false ->
-                                                %% 以落盘节点名为期望重验选民集/保留策略/旁证：
-                                                %% 只有落盘身份本身完全自洽才允许 REKEY_REQUIRED。
-                                                ok = verify_member_voters_retention(
-                                                    Id, Ids, [Id], Machine, JEnv,
-                                                    Sidecar, System, Cluster, Uid, [PersistedNode]),
-                                                ok = check_machine_version(RaDir, Uid, RelLib, MvOverride),
-                                                %% candidate 用原始字符串形态（与 store_bound 同约定）。
-                                                {ok, {store_rekey_pending, PersistedNode, Node, DataDir}}
-                                        end;
+                                        %% 以落盘节点名为期望重验选民集/保留策略/旁证：
+                                        %% 只有落盘身份本身完全自洽才允许 REKEY_REQUIRED。
+                                        ok = verify_member_voters_retention(
+                                            Id, Ids, [Id], Machine, JEnv,
+                                            Sidecar, System, Cluster, Uid, [PersistedNode]),
+                                        ok = check_machine_version(RaDir, Uid, RelLib, MvOverride),
+                                        %% candidate 用原始字符串形态（与 store_bound 同约定）。
+                                        {ok, {store_rekey_pending, PersistedNode, Node, DataDir}};
                                     _ ->
                                         throw({journal_member_node_mismatch,
                                             persisted, PersistedNode, candidate, Candidate})
@@ -774,16 +763,13 @@ manifest_status(Path, Acc) ->
         {Prev, _} -> Prev
     end.
 
-%% RASN 文件（ra/<uid>/ 下任意 *.dat）存在性：变长名 + 有 RASN = 原地重签必拒。
-rasn_dat_files(RaDir, Uid) ->
-    filelib:wildcard(filename:join([RaDir, uid_to_list(Uid), "**", "*.dat"])).
-
 uid_to_list(U) when is_binary(U) -> unicode:characters_to_list(U);
 uid_to_list(U) when is_atom(U) -> atom_to_list(U);
 uid_to_list(U) when is_list(U) -> U.
 
-%% 节点名会进判定行，也用于构造 atom：只接受 name@host 形态的部署标识字符。
-check_node(Node) when is_list(Node), length(Node) =< 128 ->
+%% 节点名会进判定行，也用于构造 atom：只接受 name@host 形态的部署标识字符，
+%% 长度上限 255 字符（BEAM atom 物理硬上限；ASCII 字符集下字符数即字节数）。
+check_node(Node) when is_list(Node), length(Node) =< 255 ->
     case re:run(Node, "^[A-Za-z0-9_-]+@[A-Za-z0-9._-]+$") of
         {match, _} -> list_to_atom(Node);
         nomatch -> throw(journal_node_name_invalid)
@@ -2038,10 +2024,6 @@ store_self_test() ->
                           "candidate prod_1289b2f6d@127.0.0.1">>},
                     {{boot_fail, {journal_rekey_txn_incomplete, lock_present}},
                         <<"BOOT_CONFIG=FAIL journal_rekey_txn_incomplete lock_present">>},
-                    {{boot_fail, {journal_rekey_length_mismatch_with_rasn_files,
-                        persisted, 'prod_a833bb49f@127.0.0.1', candidate, "shorty@h"}},
-                        <<"BOOT_CONFIG=FAIL journal_rekey_length_mismatch_with_rasn_files "
-                          "persisted prod_a833bb49f@127.0.0.1 candidate shorty@h">>},
                     {{boot_fail, {journal_machine_version_ahead_of_release,
                         persisted, 60, release, 58}},
                         <<"BOOT_CONFIG=FAIL journal_machine_version_ahead_of_release "
@@ -2412,9 +2394,12 @@ store_fixture(Dir, {txn, backup}) ->
     ok = filelib:ensure_dir(P),
     ok = file:write_file(P, <<"stale-backup">>);
 store_fixture(Dir, rasn_dat) ->
-    P = filename:join([Dir, "ra", "UID1", "wal", "1.dat"]),
+    %% 合法 RASN 头 + 有效 ETF Meta（含 machine_version => 60，与 RelLib=Rel60 一致），
+    %% 确保放行变长 REKEY_REQUIRED 后 B-31 机器版本守卫能正常解析落盘版本。
+    Meta = term_to_binary(#{index => 1, term => 1, cluster => #{}, machine_version => 60}),
+    P = filename:join([Dir, "ra", "UID1", "snapshots", "100", "snapshot.dat"]),
     ok = filelib:ensure_dir(P),
-    ok = file:write_file(P, <<"RASN", 1:8, 0:32, 0:32>>);
+    ok = file:write_file(P, [<<"RASN", 1:8, 0:32, (byte_size(Meta)):32/integer>>, Meta]);
 %% B-31 机器版本守卫夹具：快照 meta（RASN，machine_version=N）与 ra/wal 里带
 %% {machine_version, Old, New} 升级条目的假 .wal（真实 ETF 字节，走同一扫描路径）。
 store_fixture(Dir, {mv_snapshot, N}) ->

@@ -1203,13 +1203,14 @@ done
 
 # 缺少显式迁移开关或缺少 --offline 时，变长历史名仍必须在任何构建/启停前拒绝。
 for missing_gate in flag offline; do
-  legacy_env=(TEST_LEGACY_NAME_MIGRATION=0)
+  legacy_flag=0
   legacy_args=(--offline)
   if [ "$missing_gate" = offline ]; then
-    legacy_env=(TEST_LEGACY_NAME_MIGRATION=1)
+    legacy_flag=1
     legacy_args=()
   fi
-  if env "${legacy_env[@]}" MOCK_ACTIVE_NODE=legacy_old run_deploy '' blue ${legacy_args[@]+"${legacy_args[@]}"}; then
+  if MOCK_ACTIVE_NODE=legacy_old TEST_LEGACY_NAME_MIGRATION="$legacy_flag" \
+     run_deploy '' blue ${legacy_args[@]+"${legacy_args[@]}"}; then
     bad "历史节点变长迁移缺少 $missing_gate 门控时被放行" ""
   elif grep -q 'identity_diagnostic=legacy_name_requirements_not_met' "$TMP_ROOT/output.log" \
        && ! grep -qxE 'BUILD|STOP|DAEMON|SWITCH|JOURNAL_REKEY_MUTATION' "$MOCK_LOG"; then
