@@ -21,6 +21,10 @@ class ManifestGateTests(unittest.TestCase):
         work = Path(tmp) / "repo-mirror"
         (work / "scripts" / "test" / "fixtures").mkdir(parents=True)
         (work / "deploy").mkdir()
+        # Layout markers required by the gate's and compose_test_support's
+        # ROOT detection (Makefile + src + scripts), mirroring the real repo.
+        (work / "Makefile").write_text("")
+        (work / "src").mkdir()
         shutil.copy2(GATE, work / "scripts" / "check_compose_manifest.py")
         shutil.copy2(ROOT / "scripts" / "test" / "compose_test_support.py",
                      work / "scripts" / "test" / "compose_test_support.py")

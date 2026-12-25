@@ -143,7 +143,8 @@
           "user": null,
           "volumes": [
             "backend_logs->/opt/imboy/log",
-            "backend_runtime->/opt/imboy/priv_runtime"
+            "backend_runtime->/opt/imboy/priv_runtime",
+            "journal_data->/var/lib/imboy/journal"
           ]
         },
         "imboy_livekit": {
@@ -431,7 +432,8 @@
         "backend_logs",
         "backend_runtime",
         "garage_data",
-        "imboy_pg18_data"
+        "imboy_pg18_data",
+        "journal_data"
       ]
     },
     "prod_base": {
@@ -467,7 +469,7 @@
           "cap_drop": [],
           "container_name": "imboy_admin",
           "healthcheck": false,
-          "image": "ghcr.io/imboy-pub/imboy-admin:1.0.0-alpha.85",
+          "image": "ghcr.io/imboy-pub/imboy-admin:1.0.0-alpha.86",
           "mem_limit": "268435456",
           "pid": null,
           "ports": [],
@@ -487,8 +489,8 @@
             "ALL"
           ],
           "container_name": "imboy_backend",
-          "healthcheck": false,
-          "image": "ghcr.io/imboy-pub/imboy-backend:1.0.0-alpha.85",
+          "healthcheck": true,
+          "image": "ghcr.io/imboy-pub/imboy-backend:1.0.0-alpha.86",
           "mem_limit": "8589934592",
           "pid": null,
           "ports": [
@@ -507,7 +509,8 @@
           "user": null,
           "volumes": [
             "<REPO_ROOT>/deploy/data/backend_log->/opt/imboy/log",
-            "<REPO_ROOT>/deploy/data/backend_priv->/opt/imboy/priv_runtime#ro"
+            "<REPO_ROOT>/deploy/data/backend_priv->/opt/imboy/priv_runtime#ro",
+            "<REPO_ROOT>/deploy/data/journal->/var/lib/imboy/journal"
           ]
         },
         "prod_imboy_certbot": {
@@ -536,7 +539,7 @@
           "cap_drop": [],
           "container_name": "prod_imboy_pg18",
           "healthcheck": true,
-          "image": "ghcr.io/imboy-pub/imboy-pg18:1.0.0-alpha.85",
+          "image": "imboy/pg18:3.7.0-2",
           "mem_limit": "4294967296",
           "pid": null,
           "ports": [
@@ -560,7 +563,7 @@
           "cap_drop": [],
           "container_name": "imboy_widget",
           "healthcheck": true,
-          "image": "ghcr.io/imboy-pub/imboy-widget:1.0.0-alpha.85",
+          "image": "ghcr.io/imboy-pub/imboy-widget:1.0.0-alpha.86",
           "mem_limit": "134217728",
           "pid": null,
           "ports": [],
@@ -612,7 +615,7 @@
           "cap_drop": [],
           "container_name": "imboy_admin",
           "healthcheck": false,
-          "image": "ghcr.io/imboy-pub/imboy-admin:1.0.0-alpha.85",
+          "image": "ghcr.io/imboy-pub/imboy-admin:1.0.0-alpha.86",
           "mem_limit": "268435456",
           "pid": null,
           "ports": [],
@@ -632,8 +635,8 @@
             "ALL"
           ],
           "container_name": "imboy_backend",
-          "healthcheck": false,
-          "image": "ghcr.io/imboy-pub/imboy-backend:1.0.0-alpha.85",
+          "healthcheck": true,
+          "image": "ghcr.io/imboy-pub/imboy-backend:1.0.0-alpha.86",
           "mem_limit": "8589934592",
           "pid": null,
           "ports": [
@@ -652,7 +655,8 @@
           "user": null,
           "volumes": [
             "<REPO_ROOT>/deploy/data/backend_log->/opt/imboy/log",
-            "<REPO_ROOT>/deploy/data/backend_priv->/opt/imboy/priv_runtime#ro"
+            "<REPO_ROOT>/deploy/data/backend_priv->/opt/imboy/priv_runtime#ro",
+            "<REPO_ROOT>/deploy/data/journal->/var/lib/imboy/journal"
           ]
         },
         "prod_imboy_certbot": {
@@ -683,7 +687,7 @@
           ],
           "container_name": null,
           "healthcheck": true,
-          "image": "ghcr.io/imboy-pub/imboy-backend:1.0.0-alpha.85",
+          "image": "ghcr.io/imboy-pub/imboy-backend:1.0.0-alpha.86",
           "mem_limit": null,
           "pid": null,
           "ports": [],
@@ -965,7 +969,7 @@
           "cap_drop": [],
           "container_name": "prod_imboy_pg18",
           "healthcheck": true,
-          "image": "ghcr.io/imboy-pub/imboy-pg18:1.0.0-alpha.85",
+          "image": "imboy/pg18:3.7.0-2",
           "mem_limit": "4294967296",
           "pid": null,
           "ports": [
@@ -1050,7 +1054,7 @@
           "cap_drop": [],
           "container_name": "imboy_widget",
           "healthcheck": true,
-          "image": "ghcr.io/imboy-pub/imboy-widget:1.0.0-alpha.85",
+          "image": "ghcr.io/imboy-pub/imboy-widget:1.0.0-alpha.86",
           "mem_limit": "134217728",
           "pid": null,
           "ports": [],
@@ -1180,7 +1184,7 @@
           "cap_drop": [],
           "container_name": "imboy_admin",
           "healthcheck": false,
-          "image": "ghcr.io/imboy-pub/imboy-admin:1.0.0-alpha.85",
+          "image": "ghcr.io/imboy-pub/imboy-admin:1.0.0-alpha.86",
           "mem_limit": "268435456",
           "pid": null,
           "ports": [],
@@ -1200,8 +1204,8 @@
             "ALL"
           ],
           "container_name": "imboy_backend",
-          "healthcheck": false,
-          "image": "ghcr.io/imboy-pub/imboy-backend:1.0.0-alpha.85",
+          "healthcheck": true,
+          "image": "ghcr.io/imboy-pub/imboy-backend:1.0.0-alpha.86",
           "mem_limit": "8589934592",
           "pid": null,
           "ports": [
@@ -1220,7 +1224,8 @@
           "user": null,
           "volumes": [
             "<REPO_ROOT>/deploy/data/backend_log->/opt/imboy/log",
-            "<REPO_ROOT>/deploy/data/backend_priv->/opt/imboy/priv_runtime#ro"
+            "<REPO_ROOT>/deploy/data/backend_priv->/opt/imboy/priv_runtime#ro",
+            "<REPO_ROOT>/deploy/data/journal->/var/lib/imboy/journal"
           ]
         },
         "prod_imboy_certbot": {
@@ -1821,7 +1826,7 @@
           "cap_drop": [],
           "container_name": "prod_imboy_pg18",
           "healthcheck": true,
-          "image": "ghcr.io/imboy-pub/imboy-pg18:1.0.0-alpha.85",
+          "image": "imboy/pg18:3.7.0-2",
           "mem_limit": "4294967296",
           "pid": null,
           "ports": [
@@ -1845,7 +1850,7 @@
           "cap_drop": [],
           "container_name": "imboy_widget",
           "healthcheck": true,
-          "image": "ghcr.io/imboy-pub/imboy-widget:1.0.0-alpha.85",
+          "image": "ghcr.io/imboy-pub/imboy-widget:1.0.0-alpha.86",
           "mem_limit": "134217728",
           "pid": null,
           "ports": [],
@@ -1896,7 +1901,7 @@
           "cap_drop": [],
           "container_name": "imboy_admin",
           "healthcheck": false,
-          "image": "ghcr.io/imboy-pub/imboy-admin:1.0.0-alpha.85",
+          "image": "ghcr.io/imboy-pub/imboy-admin:1.0.0-alpha.86",
           "mem_limit": "268435456",
           "pid": null,
           "ports": [],
@@ -1916,8 +1921,8 @@
             "ALL"
           ],
           "container_name": "imboy_backend",
-          "healthcheck": false,
-          "image": "ghcr.io/imboy-pub/imboy-backend:1.0.0-alpha.85",
+          "healthcheck": true,
+          "image": "ghcr.io/imboy-pub/imboy-backend:1.0.0-alpha.86",
           "mem_limit": "8589934592",
           "pid": null,
           "ports": [
@@ -1936,7 +1941,8 @@
           "user": null,
           "volumes": [
             "<REPO_ROOT>/deploy/data/backend_log->/opt/imboy/log",
-            "<REPO_ROOT>/deploy/data/backend_priv->/opt/imboy/priv_runtime#ro"
+            "<REPO_ROOT>/deploy/data/backend_priv->/opt/imboy/priv_runtime#ro",
+            "<REPO_ROOT>/deploy/data/journal->/var/lib/imboy/journal"
           ]
         },
         "prod_imboy_certbot": {
@@ -2520,7 +2526,7 @@
           "cap_drop": [],
           "container_name": "prod_imboy_pg18",
           "healthcheck": true,
-          "image": "ghcr.io/imboy-pub/imboy-pg18:1.0.0-alpha.85",
+          "image": "imboy/pg18:3.7.0-2",
           "mem_limit": "4294967296",
           "pid": null,
           "ports": [
@@ -2544,7 +2550,7 @@
           "cap_drop": [],
           "container_name": "imboy_widget",
           "healthcheck": true,
-          "image": "ghcr.io/imboy-pub/imboy-widget:1.0.0-alpha.85",
+          "image": "ghcr.io/imboy-pub/imboy-widget:1.0.0-alpha.86",
           "mem_limit": "134217728",
           "pid": null,
           "ports": [],
@@ -2591,7 +2597,8 @@
           "user": null,
           "volumes": [
             "test_backend_logs->/opt/imboy/log",
-            "test_backend_runtime->/opt/imboy/priv_runtime"
+            "test_backend_runtime->/opt/imboy/priv_runtime",
+            "test_journal_data->/var/lib/imboy/journal"
           ]
         },
         "test_garage": {
@@ -2955,6 +2962,7 @@
         "test_backend_logs",
         "test_backend_runtime",
         "test_garage_data",
+        "test_journal_data",
         "test_pg_data",
         "test_prometheus_data",
         "test_uptrace_clickhouse_data"
@@ -2963,8 +2971,8 @@
   },
   "fixture_version": 2,
   "notes": [
-    "Controlled manifest for scripts/check_compose_manifest.py (P2-05).",
-    "Regenerate deliberately after intentional compose changes: python3 scripts/check_compose_manifest.py --regenerate",
+    "Controlled manifest for scripts/checks/operations/check_compose_manifest.py (P2-05).",
+    "Regenerate deliberately after intentional compose changes: python3 scripts/checks/operations/check_compose_manifest.py --regenerate",
     "services_doc_inventory is the docs-lane (A2) hook: when non-empty, it must equal the union of all rendered service names."
   ],
   "services_doc_inventory": []
