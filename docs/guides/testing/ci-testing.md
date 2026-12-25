@@ -37,7 +37,7 @@ GitHub Actions(现用)+ matrix(OTP 版本)+ 缓存(deps/PLT)+ artifact(覆盖率
 ## Mock / Fixture / 数据准备
 
 - Stage 1 全 mock;Stage 2 起真 PG 服务容器 + 迁移到最新 + 幂等播种。
-- 播种用 `scripts/seed_demo`(后端)、`setup_test_data.sh`(Flutter)。
+- 播种用 `scripts/dev/seeds/seed_demo.sh`(后端)、`setup_test_data.sh`(Flutter)。
 - 凭证经 GitHub Secrets 注入,绝不硬编码;PII 绝不进 CI。
 
 ## CI 执行方式（收紧路线）
