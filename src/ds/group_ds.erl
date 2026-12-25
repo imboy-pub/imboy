@@ -756,7 +756,7 @@ submit_journal_dissolution(Gid, Epoch, Uid) ->
     case application:get_env(imboy, journal_lease_tenant) of
         {ok, {dedicated, Tenant}} when is_binary(Tenant), byte_size(Tenant) > 0 ->
             Timeout = application:get_env(imboy_journal, default_timeout, 5000),
-            try msg_journal_route:dissolve_group(Tenant, Gid, Epoch, Uid, Timeout) of
+            try msg_journal_route_group_write:dissolve_group(Tenant, Gid, Epoch, Uid, Timeout) of
                 {ok, {ok, Status, _, _, _}, _} when Status =:= committed; Status =:= duplicate ->
                     {ok, journal_dissolution};
                 _ ->
@@ -847,7 +847,11 @@ enable_journal_encryption(Gid, Epoch, Uid) ->
     case application:get_env(imboy, journal_lease_tenant) of
         {ok, {dedicated, Tenant}} ->
             Timeout = application:get_env(imboy_journal, default_timeout, 5000),
-            try msg_journal_route:enable_group_encryption(Tenant, Gid, Epoch, Uid, Timeout) of
+            try
+                msg_journal_route_group_write:enable_group_encryption(
+                    Tenant, Gid, Epoch, Uid, Timeout
+                )
+            of
                 {ok, {ok, Kind, _, _, _}, _} when Kind =:= committed; Kind =:= duplicate ->
                     {journal, Epoch};
                 _ ->

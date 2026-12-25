@@ -160,7 +160,7 @@ ready(Tenant, Scope, Cutover, Count, Deadline) ->
             Key = msg_journal_cs_conversation_revision:scope_key(Scope),
             require(
                 ready_reply(
-                    msg_journal_route:cs_legacy_reservation(Tenant, Key, status, Budget),
+                    msg_journal_route_cs:cs_legacy_reservation(Tenant, Key, status, Budget),
                     Cutover,
                     Count
                 )

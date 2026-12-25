@@ -276,7 +276,11 @@ publish(Key, Version, Status, Deadline, Next) ->
         true ->
             {retry, Version, rotation_deadline};
         false ->
-            case msg_journal_route:set_lease_fence(Key, Version, Status, min(Budget, timeout())) of
+            case
+                msg_journal_route_lease:set_lease_fence(
+                    Key, Version, Status, min(Budget, timeout())
+                )
+            of
                 {ok, ok, _Leader} ->
                     {ok, Version};
                 {ok, {error, stale_lease_fence}, _Leader} ->
@@ -358,7 +362,7 @@ restore_publish(Key, LandedVersion, Deadline) ->
             {error, rotation_deadline};
         false ->
             case
-                msg_journal_route:set_lease_fence(
+                msg_journal_route_lease:set_lease_fence(
                     Key, LandedVersion + 1, active, min(Budget, timeout())
                 )
             of
@@ -417,7 +421,11 @@ retry_loop(Key, Version, Status, LastError, Deadline, Backoff) ->
             ),
             ok;
         false ->
-            case msg_journal_route:set_lease_fence(Key, Version, Status, min(Budget, timeout())) of
+            case
+                msg_journal_route_lease:set_lease_fence(
+                    Key, Version, Status, min(Budget, timeout())
+                )
+            of
                 {ok, ok, _Leader} when Status =:= revoked ->
                     restore(Key, Version, Deadline);
                 {ok, ok, _Leader} ->

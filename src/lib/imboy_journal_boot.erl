@@ -26,6 +26,8 @@ journal_ready/0 供 imboy_app:readiness/0 聚合。
 
 -define(ROUTE_MODE_KEY, {msg_journal_route, mode}).
 
+%% 导出（elvis export_used_types：被导出函数 spec 引用的类型应一并导出）。
+-export_type([mode/0]).
 -type mode() :: local | remote.
 
 %% 读部署配置而不是 persistent_term：rekey 守卫在 start_journal/0 之前
@@ -47,24 +49,25 @@ start_journal() ->
     end.
 
 start_embedded() ->
-    case application:load(imboy_journal) of
-        ok -> ok;
-        {error, {already_loaded, imboy_journal}} -> ok;
-        {error, LoadReason} -> erlang:error({journal_load_failed, LoadReason})
-    end,
+    ensure_journal_app_loaded(),
     ok = validate_journal_runtime_config(),
     case application:ensure_all_started(imboy_journal) of
         {ok, _Started} -> ok;
         {error, Reason} -> erlang:error({journal_start_failed, Reason})
     end.
 
-%% 独立 Journal：本节点只借用 imboy_journal 的纯函数，不启动它。
-start_remote() ->
+%% 两形态共用的应用装载：已装载视为成功，其余装载失败按
+%% journal_load_failed 崩溃（原两处重复块抽取，行为逐字保留）。
+ensure_journal_app_loaded() ->
     case application:load(imboy_journal) of
         ok -> ok;
         {error, {already_loaded, imboy_journal}} -> ok;
         {error, LoadReason} -> erlang:error({journal_load_failed, LoadReason})
-    end,
+    end.
+
+%% 独立 Journal：本节点只借用 imboy_journal 的纯函数，不启动它。
+start_remote() ->
+    ensure_journal_app_loaded(),
     %% 走到这里端点配置已由 validate_transport_config/0 在迁移前校验过；
     %% 保留一次是为了让直接调用 start_journal/0 的路径同样 fail-fast。
     _ = msg_journal_transport_client:load_config(),
@@ -88,7 +91,7 @@ validate_transport_config() ->
 %% imboy_sup 的 child 入口：嵌入式形态下不占 supervision tree 的位置。
 -spec start_transport_client() -> {ok, pid()} | ignore | {error, term()}.
 start_transport_client() ->
-    case msg_journal_route:mode() of
+    case msg_journal_route_dispatch:mode() of
         remote -> msg_journal_transport_client:start_link();
         local -> ignore
     end.
@@ -133,7 +136,7 @@ validate_journal_members() ->
 %% 就绪判定只说明"有 leader 可达"——A3 的并存发布门还要叠上业务契约与
 %% 写路径校验，不允许只凭它放行写流量。
 journal_ready() ->
-    case msg_journal_route:health() of
+    case msg_journal_route_ops:health() of
         {ok, Members, Leader} when is_list(Members), Leader =/= undefined ->
             true;
         _ ->

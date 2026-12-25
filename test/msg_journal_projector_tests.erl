@@ -5,10 +5,13 @@
 %% 经 msg_journal_route 分流（嵌入式/独立 Journal 的唯一入口）、绕过 route
 %% 直连窄传输客户端——外加 PG checkpoint 表名。新增调用形态必须在此登记，
 %% 否则写点清单会漏项。
+%% 调用形态自 r26 分域拆族后更新：静态入口=msg_journal_route_lease:checkpoint，
+%% 远端中介=msg_journal_transport_client:call_op（msg_journal_route_dispatch
+%% 的 remote 臂）；直调 imboy_journal:checkpoint 与 PG checkpoint 表名保留。
 -define(CHECKPOINT_CALL_NEEDLES, [
     <<"imboy_journal:checkpoint">>,
-    <<"msg_journal_route:checkpoint">>,
-    <<"msg_journal_transport_client:checkpoint">>,
+    <<"msg_journal_route_lease:checkpoint">>,
+    <<"msg_journal_transport_client:call_op">>,
     <<"msg_journal_projector_checkpoint">>
 ]).
 
@@ -549,7 +552,8 @@ device_ack_never_touches_projector_checkpoint_test() ->
         <<"src/lib/imboy_pg_connection.erl">>,
         <<"src/msg_journal_channel_removal_relay.erl">>,
         <<"src/repo/channel_message_repo.erl">>,
-        <<"src/repo/msg_s2c_delete_repo.erl">>
+        <<"src/repo/msg_s2c_delete_repo.erl">>,
+        <<"src/msg_journal_route_dispatch.erl">>
     ]),
     %% projector checkpoint 的写点（journal checkpoint 调用，直调或经
     %% msg_journal_route 分流 / PG checkpoint 表）

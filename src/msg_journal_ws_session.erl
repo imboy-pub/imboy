@@ -373,7 +373,7 @@ check_lease_authority(State) ->
         {ok, #{expires_at_ms := Expires} = Proof} = proof(State),
         Timeout = min(timeout(), Expires - erlang:system_time(millisecond)),
         true = Timeout > 0,
-        case msg_journal_route:check_session_lease(Proof, Timeout) of
+        case msg_journal_route_ops:check_session_lease(Proof, Timeout) of
             {ok, ok, _Leader} ->
                 %% Include the quorum wait in the local absolute/monotonic expiry.
                 {ok, CurrentProof} = proof(State),

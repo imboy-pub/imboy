@@ -402,7 +402,11 @@ request_next_source(#state{snapshot_round = #{peers := Peers, cohort_epoch := Ta
 request_next_source(State) ->
     State.
 %% 报告分类全部完成后冻结最高合法同代来源，首份报告不能启动传输。
--spec select_cohort(#state{}) -> {map(), #state{}}.
+%% elvis no_spec_with_records：新 spec 以类型引用 state 记录（既有 13 处
+%% record spec 仍在基线内，不在本轮范围）。
+-type sync_state() :: #state{}.
+-type cohort_pair() :: {map(), #state{}}.
+-spec select_cohort(sync_state()) -> cohort_pair().
 select_cohort(#state{snapshot_round = #{cohort_epoch := _} = Round} = State) ->
     {Round, State};
 select_cohort(#state{snapshot_round = #{peers := Peers} = R} = State) ->
@@ -867,7 +871,7 @@ sweep_entry(_) ->
 -spec is_sweepable(term(), term(), non_neg_integer(), non_neg_integer()) -> boolean().
 %% 过期墓碑：再保留一个 Tmax 写窗（陈旧事件防复活），之后连同 rindex 淘汰
 is_sweepable({rev, _}, {_Rev, _C, ExpiresAt, Kind, _Epoch}, NowMs, TTLms) when
-    is_integer(ExpiresAt), (Kind =:= deleted orelse Kind =:= live)
+    is_integer(ExpiresAt) andalso (Kind =:= deleted orelse Kind =:= live)
 ->
     ExpiresAt + TTLms < NowMs;
 is_sweepable(_, _, _, _) ->

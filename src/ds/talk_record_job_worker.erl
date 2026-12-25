@@ -545,7 +545,9 @@ init(_Opts) ->
             ok;
         false ->
             ?WARN_LOG(
-                "[imboy] talk_record_job_worker disabled ({imboy, talk_record_job_worker_enabled, false}): queued talk_record jobs (assemble/AI/cleanup) will not be consumed and records stay in assembling. Set IMBOY_TALK_RECORD_JOB_WORKER_ENABLED=true to enable.",
+                "[imboy] talk_record_job_worker disabled ({imboy, talk_record_job_worker_enabled, false}): "
+                "queued talk_record jobs (assemble/AI/cleanup) will not be consumed and records stay in "
+                "assembling. Set IMBOY_TALK_RECORD_JOB_WORKER_ENABLED=true to enable.",
                 []
             )
     end,

@@ -7,7 +7,7 @@ is verified before decoding. A generic append is never a deletion authority.
 -export([project/5, payload/3]).
 
 project(Conn, Consumer, Partition, _Seq, Event) ->
-    case msg_journal_route:verify_s2c_delete(Event, msg_journal_projector:timeout_ms()) of
+    case msg_journal_route_s2c:verify_s2c_delete(Event, msg_journal_projector:timeout_ms()) of
         {ok, ok, _} -> project_verified(Conn, Consumer, Partition, Event);
         Other -> elib_pg:abort({rollback, {unverified_s2c_delete, Other}})
     end.

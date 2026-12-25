@@ -162,7 +162,9 @@ provision_route(
     case configured_tenant() of
         {ok, Tenant} ->
             case
-                msg_journal_route:enterprise_receipt_cutover(Tenant, status, time_left(Deadline))
+                msg_journal_route_enterprise:enterprise_receipt_cutover(
+                    Tenant, status, time_left(Deadline)
+                )
             of
                 {ok, {ready, _, _, _}, _} ->
                     case msg_journal_c2c_cutover:ensure(Sender, Recipient, time_left(Deadline)) of
@@ -220,13 +222,13 @@ provision_group_route(_, _) ->
 
 provision_owned_group(Resource, Tenant, Sender, Group, Expiry, Deadline) ->
     Partition = <<"c2g:", (integer_to_binary(Group))/binary>>,
-    case msg_journal_route:partition_cutover(Partition, time_left(Deadline)) of
+    case msg_journal_route_lease:partition_cutover(Partition, time_left(Deadline)) of
         {ok, {ok, #{tenant := Tenant, cutover_epoch := Epoch}}, _} ->
             Identity = lease_identity(Resource, Tenant, Sender),
             case issue_lease(Resource, session, Identity, Epoch, Expiry, Deadline) of
                 {ok, #{route := {Epoch, Lease}} = Provisioned} ->
                     case
-                        msg_journal_route:enterprise_group_send_context(
+                        msg_journal_route_enterprise:enterprise_group_send_context(
                             Group, Epoch, Lease, time_left(Deadline)
                         )
                     of
@@ -266,7 +268,9 @@ issue_lease(Resource, Audience, Identity, Epoch, Expiry, Deadline) ->
     case application:get_env(imboy, journal_lease_ttl_seconds, 2040) of
         Ttl when is_integer(Ttl), Ttl > 0, Ttl * 1000 =< ?MAX_LEASE_MS, Expiry > Now ->
             EffectiveExpiry = min(Expiry, Now + Ttl * 1000),
-            case msg_journal_route:ensure_lease_versions(Audience, Identity, time_left(Deadline)) of
+            case
+                msg_journal_route_ops:ensure_lease_versions(Audience, Identity, time_left(Deadline))
+            of
                 {ok, {ok, Versions}, _} ->
                     Lease = Identity#{
                         aud => Audience,
@@ -580,14 +584,16 @@ with_key(_, _, _, _) ->
 
 ra_call(Command, Timeout) ->
     case configured_tenant() of
-        {ok, Tenant} -> msg_journal_route:expiring_grant(Tenant, Command, Timeout);
+        {ok, Tenant} -> msg_journal_route_lease:expiring_grant(Tenant, Command, Timeout);
         Error -> Error
     end.
 
 ra_publish(Publication, Timeout) ->
     case configured_tenant() of
-        {ok, Tenant} -> msg_journal_route:publish_enterprise_resource(Tenant, Publication, Timeout);
-        Error -> Error
+        {ok, Tenant} ->
+            msg_journal_route_enterprise:publish_enterprise_resource(Tenant, Publication, Timeout);
+        Error ->
+            Error
     end.
 
 configured_tenant() ->

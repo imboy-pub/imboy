@@ -482,15 +482,17 @@ guard_group_notice_id(Uid, NoticeId) ->
 -spec group_scope(term()) -> {ok, integer()} | personal | {error, not_found}.
 group_scope(Gid) ->
     %% "group" 是保留字表名，SQL 中必须双引号（T3-④）
-    case row_scope(<<"\"group\"">>, Gid) of
-        {ok, <<"workspace">>, WsId} when WsId =/= null -> {ok, db_workspace_id(WsId)};
-        {ok, _, _} -> personal;
-        Else -> Else
-    end.
+    scope_via_row(<<"\"group\"">>, Gid).
 
 -spec channel_scope(term()) -> {ok, integer()} | personal | {error, not_found}.
 channel_scope(ChannelId) ->
-    case row_scope(<<"channel">>, ChannelId) of
+    scope_via_row(<<"channel">>, ChannelId).
+
+%% row_scope 结果的统一裁定：workspace 引用（非空）经 db_workspace_id 校验
+%% 后取整；其余非空 scope 一律 personal；not_found/DB 错误原样透传。
+-spec scope_via_row(binary(), term()) -> {ok, integer()} | personal | {error, not_found}.
+scope_via_row(Tb, Id) ->
+    case row_scope(Tb, Id) of
         {ok, <<"workspace">>, WsId} when WsId =/= null -> {ok, db_workspace_id(WsId)};
         {ok, _, _} -> personal;
         Else -> Else

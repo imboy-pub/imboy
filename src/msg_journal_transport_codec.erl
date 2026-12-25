@@ -883,30 +883,30 @@ restore_op(scheduled_recipient_holds, Result) ->
 %% 或 {ok, {error, Reason}, Server}；{active/retired, E} 不在 TUPLE_TAGS，
 %% retired 也不在 STATE_TAGS，按 op 精确重建，不走通用 list 还原。
 restore_op(partition_owner, Result) ->
-    case Result of
-        [<<"ok">>, Inner, Server] when is_list(Inner) ->
-            case restore_owner_reply(Inner) of
-                {ok, Reply} -> {ok, Reply, restore(Server)};
-                error -> restore(Result)
-            end;
-        _ ->
-            restore(Result)
-    end;
+    %% 原 is_list 守卫由 restore_owner_reply/1 的 catch-all error 兜底，等价。
+    restore_via_reply(fun restore_owner_reply/1, Result);
 %% expiring_grant：{ok, missing | ok | {grant, Expires, Value} | {error, Reason}, Server}。
 %% 注意与多数写 op 不同：facade 外层是 {ok, Reply, Server} 而非 {ok, {ok, ...}, Server}，
 %% 且 missing 必须还原成 atom missing 供 credential_warm 直接回填 {put, ..., Prior, ...}。
 restore_op(expiring_grant, Result) ->
+    restore_via_reply(fun restore_grant_reply/1, Result);
+restore_op(_Op, Result) ->
+    restore(Result).
+
+%% 通用 {ok, Inner, Server} 还原骨架（原 partition_owner / expiring_grant 两处
+%% 同构块抽取，elvis dont_repeat_yourself）：Reply 还原成功返回
+%% {ok, Reply, Server}；还原失败（error）或形态不符一律按原语义回落整个
+%% Result 透传。
+restore_via_reply(RestoreFun, Result) ->
     case Result of
-        [<<"ok">>, ReplyJ, Server] ->
-            case restore_grant_reply(ReplyJ) of
+        [<<"ok">>, Inner, Server] ->
+            case RestoreFun(Inner) of
                 {ok, Reply} -> {ok, Reply, restore(Server)};
                 error -> restore(Result)
             end;
         _ ->
             restore(Result)
-    end;
-restore_op(_Op, Result) ->
-    restore(Result).
+    end.
 
 restore_owner_reply([<<"ok">>, <<"unowned">>]) ->
     {ok, {ok, unowned}};
@@ -934,43 +934,54 @@ restore_grant_reply(_) ->
     error.
 
 hint_entries(L) ->
-    try
-        {ok, [hint_entry(E) || E <- L]}
-    catch
-        throw:bad_hint -> error
-    end.
+    entries_via(L, fun hint_entry/1).
 
 hint_entry([Due, Id, Tenant, Rec]) when is_integer(Due), is_binary(Id), is_binary(Tenant) ->
-    {Due, Id, Tenant, hint_recipient(Rec)};
+    case hint_recipient(Rec) of
+        {ok, R} -> {ok, {Due, Id, Tenant, R}};
+        error -> error
+    end;
 hint_entry(_) ->
-    throw(bad_hint).
+    error.
 
 hint_recipient(Rec) when is_integer(Rec) ->
-    Rec;
+    {ok, Rec};
 hint_recipient([<<"c2c_mutation">>, A, P]) when is_integer(A), is_integer(P) ->
-    {c2c_mutation, A, P};
+    {ok, {c2c_mutation, A, P}};
 hint_recipient([<<"wal_group">>, L]) when is_list(L) ->
-    {wal_group, L};
+    {ok, {wal_group, L}};
 hint_recipient([<<"group_terminal">>, R]) when is_integer(R) ->
-    {group_terminal, R};
+    {ok, {group_terminal, R}};
 hint_recipient([<<"wal_recipient">>, R]) when is_integer(R) ->
-    {wal_recipient, R};
+    {ok, {wal_recipient, R}};
+%% elvis no_throw：bad_hint 原以 throw 传播、由 hint_entries 捕获；改为返回值
+%% 传播（error），对外结果逐字等价。
 hint_recipient(_) ->
-    throw(bad_hint).
+    error.
 
 hold_entries(L) ->
-    try
-        {ok, [hold_entry(E) || E <- L]}
-    catch
-        throw:bad_hold -> error
-    end.
+    entries_via(L, fun hold_entry/1).
 
 hold_entry([Id, [Recipient, Source, Token, Now]]) when
     is_binary(Id), is_integer(Recipient), is_binary(Source), is_binary(Token), is_integer(Now)
 ->
-    {Id, {Recipient, Source, Token, Now}};
+    {ok, {Id, {Recipient, Source, Token, Now}}};
+%% elvis no_throw：bad_hold 原以 throw 传播；改为返回值传播，对外结果等价。
 hold_entry(_) ->
-    throw(bad_hold).
+    error.
+
+%% 列表逐项还原（原 try/comprehension + throw 捕获的等价返回值形态）：
+%% 任一项 error 即整体 error；顺序与原 comprehension 一致。
+entries_via([E | Rest], Fun, Acc) ->
+    case Fun(E) of
+        {ok, V} -> entries_via(Rest, Fun, [V | Acc]);
+        error -> error
+    end;
+entries_via([], _Fun, Acc) ->
+    {ok, lists:reverse(Acc)}.
+
+entries_via(L, Fun) ->
+    entries_via(L, Fun, []).
 
 %% list_partitions 返回 [Partition | {Partition, HighSeq}]：两元素且首位为
 %% binary 的是元组，其余保持分区名。

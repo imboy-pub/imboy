@@ -23,6 +23,9 @@
     rsa_decrypt/2
 ]).
 -export([safe_rsa_decrypt/2]).
+%% 导出给 aes_encrypt/aes_decrypt 的调用方与 dialyzer 使用（elvis
+%% export_used_types：被导出函数 spec 引用的类型应一并导出）。
+-export_type([otp_iv_cipher/0]).
 -export([num_random/1]).
 
 %% AES-256-GCM 通用 AEAD 加解密

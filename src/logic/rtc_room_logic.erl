@@ -85,7 +85,7 @@ admit_call(Cursor, Sender, Recipient, Deadline) ->
             true =
                 active_connection(Sender, Bindings) andalso active_connection(Recipient, Bindings),
             case
-                msg_journal_route:check_rtc_delivery_leases(
+                msg_journal_route_rtc:check_rtc_delivery_leases(
                     Sender, Recipient, Head, remaining(Deadline)
                 )
             of

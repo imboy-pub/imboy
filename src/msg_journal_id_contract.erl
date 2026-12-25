@@ -26,7 +26,7 @@ contract).
   = `{ClusterName, node()}`, where `node()` is the local Journal node.
 * In remote (dedicated) Journal mode the Backend node never hosts the Ra
   server, so `imboy_journal:server_id/0` locally is always `not_started`.
-  Instead it reads `msg_journal_route:health()` (the narrow transport's
+  Instead it reads `msg_journal_route_ops:health()` (the narrow transport's
   `ra:members` result) and renders the lexicographically smallest member
   server identity `{ClusterName, JournalNode}`. This identity belongs to the
   dedicated Journal (not the rotating Backend node name), is deterministic
@@ -100,7 +100,7 @@ supply() ->
 %% @end
 -spec instance_id() -> {ok, binary()} | {error, Reason :: term()}.
 instance_id() ->
-    case msg_journal_route:mode() of
+    case msg_journal_route_dispatch:mode() of
         remote -> remote_instance_id();
         _ -> local_instance_id()
     end.
@@ -117,7 +117,7 @@ local_instance_id() ->
     end.
 
 remote_instance_id() ->
-    try msg_journal_route:health() of
+    try msg_journal_route_ops:health() of
         {ok, Members, Leader} when is_list(Members), Members =/= [], Leader =/= undefined ->
             remote_instance_from_members(Members);
         {error, _Reason} = Error ->

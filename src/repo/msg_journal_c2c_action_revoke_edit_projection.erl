@@ -164,7 +164,7 @@ apply_event_tx(ConsumerId, Conn, Partition, JournalSeq, Event) when is_binary(Co
 
 apply_guarded_event_tx(ConsumerId, Conn, Partition, JournalSeq, Event) ->
     JournalSeq = validate_event_position(Event, Partition),
-    case msg_journal_route:verify_c2c_mutation(Event, msg_journal_projector:timeout_ms()) of
+    case msg_journal_route_ops:verify_c2c_mutation(Event, msg_journal_projector:timeout_ms()) of
         {ok, ok, _} ->
             project_guarded(ConsumerId, Conn, Partition, JournalSeq, Event);
         {ok, {error, untrusted_c2c_mutation}, _} ->
@@ -218,7 +218,7 @@ project_read(Consumer, Conn, Event, EventId, Uid, Peer, Device, Targets, Accepte
 read_target_disposition(Consumer, Conn, Event, Uid, Peer, MsgId) ->
     Source = msg_journal_writer:c2c_partition_key(Uid, Peer),
     case
-        msg_journal_route:c2c_projected_read_source_positions(
+        msg_journal_route_c2c:c2c_projected_read_source_positions(
             Event, msg_journal_projector:timeout_ms()
         )
     of
@@ -314,7 +314,7 @@ journal_partition_head(Partition) ->
     %% LIVE WIRE SHAPE (live-node verified 2026-12-08): the raw ra return is a
     %% 3-tuple {ok, {ClusterMeta, [{Partition, HighSeq}]}, Leader}; tolerate
     %% every wrapper arity so the verdict never degrades on shape alone.
-    try msg_journal_route:list_partitions() of
+    try msg_journal_route_ops:list_partitions() of
         {ok, {_Meta, Partitions}, _Leader} when is_list(Partitions) ->
             journal_head_from(Partitions, Partition);
         {ok, {_, Partitions}} when is_list(Partitions) ->

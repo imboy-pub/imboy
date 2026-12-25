@@ -422,7 +422,9 @@ der_sn_rsa(Der) ->
 is_rsa_family({1, 2, 840, 113549, 1, 1, N}) -> lists:member(N, [1, 2, 4, 5, 11, 12, 13]);
 is_rsa_family(_) -> false.
 
--spec sn_from_cert(#'OTPCertificate'{}) -> binary().
+%% elvis no_spec_with_records：spec 用类型引用 OTP 证书记录，不直写记录。
+-type otp_certificate() :: #'OTPCertificate'{}.
+-spec sn_from_cert(otp_certificate()) -> binary().
 sn_from_cert(Cert) ->
     Tbs = Cert#'OTPCertificate'.tbsCertificate,
     Issuer = issuer_str(Tbs#'OTPTBSCertificate'.issuer),

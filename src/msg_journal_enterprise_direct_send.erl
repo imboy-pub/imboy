@@ -153,7 +153,9 @@ submit(
     case
         {
             GrantExpiry > Now,
-            msg_journal_route:enterprise_receipt_cutover(Tenant, status, remaining(Deadline))
+            msg_journal_route_enterprise:enterprise_receipt_cutover(
+                Tenant, status, remaining(Deadline)
+            )
         }
     of
         {true, {ok, {ready, ReceiptEpoch, _, _}, _}} ->
@@ -254,7 +256,7 @@ publish_exact_event_grant(Tenant, Event, Authority, Expiry, Deadline) ->
     case imboy_journal_expiring_grant:enterprise_resource_binding(Authority, Event) of
         {ok, Key, Digest} ->
             case
-                msg_journal_route:expiring_grant(
+                msg_journal_route_lease:expiring_grant(
                     Tenant, {put, Key, missing, Expiry, Digest}, remaining(Deadline)
                 )
             of
@@ -330,10 +332,12 @@ submit_group(_, _, _) ->
 submit_group_snapshot(
     Group, Epoch, #{tenant := Tenant} = Lease, Resource, Witness, Now, Expiry, Deadline
 ) ->
-    case msg_journal_route:enterprise_receipt_cutover(Tenant, status, remaining(Deadline)) of
+    case
+        msg_journal_route_enterprise:enterprise_receipt_cutover(Tenant, status, remaining(Deadline))
+    of
         {ok, {ready, ReceiptEpoch, _, _}, _} ->
             case
-                msg_journal_route:enterprise_group_send_context(
+                msg_journal_route_enterprise:enterprise_group_send_context(
                     Group, Epoch, Lease, remaining(Deadline)
                 )
             of
@@ -392,7 +396,7 @@ append_group(
     },
     case publish_exact_event_grant(Tenant, Event, Authority, Expiry, Deadline) of
         {ok, Key} ->
-            Result = msg_journal_route:append_enterprise_group(
+            Result = msg_journal_route_enterprise:append_enterprise_group(
                 Event,
                 Group,
                 Epoch,
@@ -514,7 +518,9 @@ submit_channel(
         {ok, {dedicated, Tenant}} when GrantExpiry > Now ->
             Deadline = erlang:monotonic_time(millisecond) + Timeout,
             case
-                msg_journal_route:enterprise_receipt_cutover(Tenant, status, remaining(Deadline))
+                msg_journal_route_enterprise:enterprise_receipt_cutover(
+                    Tenant, status, remaining(Deadline)
+                )
             of
                 {ok, {ready, ReceiptEpoch, _, _}, _} ->
                     MsgId = elib_uuid:gen_v7(),
@@ -573,7 +579,7 @@ append_channel(
             case publish_exact_event_grant(Tenant, Event, Authority, Expiry, Deadline) of
                 {ok, Key} ->
                     channel_result(
-                        msg_journal_route:append_enterprise_channel(
+                        msg_journal_route_enterprise:append_enterprise_channel(
                             Request,
                             Lease,
                             Authority#{resource_grant_key => Key},

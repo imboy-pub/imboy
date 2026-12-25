@@ -65,7 +65,7 @@ verify_authority(Request, Signed, Timeout) ->
     try
         Tenant = configured_tenant(),
         {ok, Key} = require_key(msg_journal_enterprise_credential:wire_key(Signed)),
-        case msg_journal_route:expiring_grant(Tenant, {read, Key}, remaining(Deadline)) of
+        case msg_journal_route_lease:expiring_grant(Tenant, {read, Key}, remaining(Deadline)) of
             {ok, {grant, Expires, Value}, _} ->
                 verify_grant(Tenant, Key, Request, Signed, Expires, Value, Deadline);
             {ok, missing, _} ->
@@ -207,7 +207,7 @@ organization_revisions(integration_system, Source, Org, Headers, {Revision, Expi
 
 check_revisions(Tenant, Rules, Deadline) ->
     Keys = [Key || {Key, _, _} <- Rules],
-    case msg_journal_route:revision_fence(Tenant, {read_many, Keys}, remaining(Deadline)) of
+    case msg_journal_route_ops:revision_fence(Tenant, {read_many, Keys}, remaining(Deadline)) of
         {ok, {ok, Values}, _} -> match_revisions(Rules, Values);
         _ -> {error, security_gate_closed}
     end.

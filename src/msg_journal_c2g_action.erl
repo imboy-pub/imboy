@@ -185,7 +185,7 @@ accept(Kind, MsgId, Uid, Auth, Group, TargetMsgId, Content) ->
 
 group_epoch(Group, Timeout) ->
     Partition = <<"c2g:", (integer_to_binary(Group))/binary>>,
-    case msg_journal_route:partition_cutover(Partition, Timeout) of
+    case msg_journal_route_lease:partition_cutover(Partition, Timeout) of
         {ok, {ok, #{cutover_epoch := Epoch}}, _} when is_integer(Epoch), Epoch > 0 ->
             {ok, Epoch};
         _ ->
@@ -208,7 +208,7 @@ append(Kind, MsgId, Uid, Auth, Group, Epoch, TargetMsgId, Content, Timeout) ->
     end.
 
 action_request(read, Id, Target, Ids, Group, Epoch, #{tenant := Tenant, actor := Actor}, Timeout) ->
-    case msg_journal_route:group_member_status(Group, Tenant, Epoch, Actor, Timeout) of
+    case msg_journal_route_group_read:group_member_status(Group, Tenant, Epoch, Actor, Timeout) of
         {ok, {ok, active, Version}, _} ->
             Request = base_request(read, Id, Target, <<>>),
             %% Keep the cursor target last, even if the input repeats it.
@@ -235,7 +235,7 @@ base_request(Kind, Id, Target, Content) ->
     }.
 
 commit_action(Kind, MsgId, Group, Epoch, TargetMsgId, Request, Proof, Timeout) ->
-    case msg_journal_route:append_group_action(Group, Epoch, Request, Proof, Timeout) of
+    case msg_journal_route_group_write:append_group_action(Group, Epoch, Request, Proof, Timeout) of
         {ok, {ok, Outcome, EventId, Partition, Seq}, _Leader} when
             Outcome =:= committed; Outcome =:= duplicate
         ->
@@ -301,11 +301,13 @@ notify(Proof, Group, Epoch, EventId, Timeout) ->
     ok.
 
 notify_members(Proof, Group, Epoch, EventId, Timeout) ->
-    case msg_journal_route:get_event(EventId, Timeout) of
+    case msg_journal_route_ops:get_event(EventId, Timeout) of
         {ok, {ok, #{schema_version := 2, partition_seq := Seq} = Event}, _} ->
             notify_user(maps:get(actor, Proof), {journal_c2g_action, Group, Epoch, Seq, Event});
         {ok, {ok, #{partition_seq := Seq} = Event}, _} ->
-            case msg_journal_route:group_action_recipients(Group, Epoch, Proof, Timeout) of
+            case
+                msg_journal_route_group_read:group_action_recipients(Group, Epoch, Proof, Timeout)
+            of
                 {ok, {ok, Recipients}, _} ->
                     Delivery = {journal_c2g_action, Group, Epoch, Seq, Event},
                     lists:foreach(fun(Uid) -> notify_user(Uid, Delivery) end, Recipients);

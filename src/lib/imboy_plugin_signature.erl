@@ -60,9 +60,11 @@
 %% **生产环境私钥应离线生成**。Production keys MUST be generated offline.
 -spec generate_keypair() -> {ok, public_key(), private_key()}.
 generate_keypair() ->
-    case crypto:generate_key(eddsa, ed25519) of
-        {Pub, Priv} when is_binary(Pub), is_binary(Priv) -> {ok, Pub, Priv}
-    end.
+    {Pub, Priv} = crypto:generate_key(eddsa, ed25519),
+    %% 形状断言（原单子句 case）：密钥对必须为 binary 二元组，否则 fail-closed。
+    true = is_binary(Pub),
+    true = is_binary(Priv),
+    {ok, Pub, Priv}.
 
 %% @doc 用 Ed25519 私钥签名任意数据。
 %% Sign arbitrary data with Ed25519 private key.

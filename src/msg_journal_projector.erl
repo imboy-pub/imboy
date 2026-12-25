@@ -219,7 +219,7 @@ poll_partitions(State) ->
 ensure_ownership(#{ownership_verified := true} = State) ->
     {ok, State};
 ensure_ownership(#{consumer_id := Consumer} = State) ->
-    case query_reply(msg_journal_route:overview()) of
+    case query_reply(msg_journal_route_ops:overview()) of
         {ok, #{required_consumers := Required}} when is_list(Required) ->
             case lists:member(Consumer, Required) of
                 true ->
@@ -270,15 +270,17 @@ timeout_ms() ->
 partition_caught_up(Partition) ->
     Consumer = env(projector_consumer_id, <<"postgres-projector-v1">>),
     try
-        {ok, Head} = query_reply(msg_journal_route:partition_head(Partition, timeout_ms())),
-        {ok, Through} = query_reply(msg_journal_route:checkpoint_position(Consumer, Partition)),
+        {ok, Head} = query_reply(msg_journal_route_lease:partition_head(Partition, timeout_ms())),
+        {ok, Through} = query_reply(
+            msg_journal_route_lease:checkpoint_position(Consumer, Partition)
+        ),
         is_integer(Head) andalso Head >= 0 andalso is_integer(Through) andalso Through >= Head
     catch
         _:_ -> false
     end.
 
 require_source_checkpoint(Consumer, Partition, Seq) ->
-    case query_reply(msg_journal_route:checkpoint_position(Consumer, Partition)) of
+    case query_reply(msg_journal_route_lease:checkpoint_position(Consumer, Partition)) of
         {ok, Last} when is_integer(Last), Last >= Seq -> ok;
         {ok, Last} when is_integer(Last), Last >= 0 ->
             elib_pg:abort({rollback, s2c_source_checkpoint_pending});
@@ -291,7 +293,7 @@ project_partition(Partition, State) ->
 
 project_partition(Partition, HighSeq, State) ->
     Consumer = maps:get(consumer_id, State),
-    case query_reply(msg_journal_route:checkpoint_position(Consumer, Partition)) of
+    case query_reply(msg_journal_route_lease:checkpoint_position(Consumer, Partition)) of
         {ok, Position} when is_integer(Position), Position >= 0 ->
             case is_integer(HighSeq) andalso Position >= HighSeq of
                 true -> {ok, State};
@@ -308,7 +310,7 @@ project_validated_page(Callback, Consumer, Partition, Events, State) ->
     case apply_projection(Callback, Consumer, Partition, Events) of
         ok ->
             LastSeq = maps:get(partition_seq, lists:last(Events)),
-            case msg_journal_route:checkpoint(Consumer, Partition, LastSeq, Timeout) of
+            case msg_journal_route_lease:checkpoint(Consumer, Partition, LastSeq, Timeout) of
                 {ok, {ok, checkpointed, LastSeq}, _Leader} ->
                     %% Retry/error state is cleared by clear_partition_retry/2
                     %% for this partition only; keep other partitions' errors visible.
@@ -408,7 +410,7 @@ read_page(Partition, FromSeq, BatchSize, Timeout) ->
     %% 才是硬上限（max_read_page_size 默认 1000）。
     Effective = min(BatchSize, journal_max_read_page_size()),
     normalize_page_result(
-        msg_journal_route:read_partition_page(Partition, FromSeq, Effective, Timeout)
+        msg_journal_route_ops:read_partition_page(Partition, FromSeq, Effective, Timeout)
     ).
 
 normalize_page_result({ok, {ok, Events}, _ServerId}) when is_list(Events) ->
@@ -437,7 +439,7 @@ apply_projection(_Callback, _Consumer, _Partition, _Events) ->
     {error, projector_callback_not_configured}.
 
 journal_partitions(_State) ->
-    case query_reply(msg_journal_route:list_partitions()) of
+    case query_reply(msg_journal_route_ops:list_partitions()) of
         {ok, Partitions} when is_list(Partitions) ->
             partition_watermarks(c2c_domain_partitions(Partitions), []);
         Error ->

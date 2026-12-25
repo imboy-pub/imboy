@@ -130,7 +130,7 @@ offline_lease_grant(State, Ttl, Timeout, Clock) ->
     Purpose = restricted_offline_purpose(State),
     {Scope, Ep, TkExp, _Peer} = identity(State, Purpose),
     Base = {Scope, Ep, TkExp, Purpose, State},
-    case msg_journal_route:current_lease_versions(session, maps:remove(aud, Scope), Timeout) of
+    case msg_journal_route_ops:current_lease_versions(session, maps:remove(aud, Scope), Timeout) of
         %% wal_owner_command 形态：{ok, MachineReply, Leader}
         {ok, {ok, Versions}, _Leader} when is_map(Versions), map_size(Versions) > 0 ->
             validate_versions(Scope, Versions),
@@ -331,7 +331,7 @@ purpose_binding(_, _) -> chat.
 versions(#{aud := Aud} = Scope, current, Deadline) ->
     Remaining = Deadline - erlang:monotonic_time(millisecond),
     require(Remaining > 0, unavailable),
-    case msg_journal_route:ensure_lease_versions(Aud, maps:remove(aud, Scope), Remaining) of
+    case msg_journal_route_ops:ensure_lease_versions(Aud, maps:remove(aud, Scope), Remaining) of
         {ok, {ok, V}, _} -> V;
         {ok, {error, _}, _} -> error({deny, fence_rejected});
         _ -> error({deny, unavailable})
@@ -439,8 +439,8 @@ ra_proof(#{issued_at_ms := Issued, expires_at_ms := Expires} = Proof, Wall) ->
 active(#{aud := Aud} = Proof, Timeout) ->
     Result =
         case Aud of
-            session -> msg_journal_route:check_session_lease(Proof, Timeout);
-            c2c_send -> msg_journal_route:check_c2c_lease(Proof, Timeout)
+            session -> msg_journal_route_ops:check_session_lease(Proof, Timeout);
+            c2c_send -> msg_journal_route_ops:check_c2c_lease(Proof, Timeout)
         end,
     case Result of
         {ok, ok, _} -> ok;

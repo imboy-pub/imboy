@@ -17,7 +17,7 @@ project(
         payload := Payload
     } = Event
 ) when is_integer(Stamp), Stamp > 0, is_binary(Producer), is_binary(Payload) ->
-    case msg_journal_route:verify_fenced_event(Event, msg_journal_projector:timeout_ms()) of
+    case msg_journal_route_lease:verify_fenced_event(Event, msg_journal_projector:timeout_ms()) of
         {ok, ok, _} ->
             project_verified(
                 Conn,

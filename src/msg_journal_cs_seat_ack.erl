@@ -63,7 +63,7 @@ submit(Scope, Actor, Recipient, Event, Seq, Message, Proof) ->
 
 submit_ack(Request, Proof, Timeout) ->
     Deadline = erlang:monotonic_time(millisecond) + Timeout,
-    case msg_journal_route:append_cs_device_ack(Request, Proof, Timeout) of
+    case msg_journal_route_cs:append_cs_device_ack(Request, Proof, Timeout) of
         {ok, {error, cs_ack_legacy_target_required}, _} ->
             submit_retained_target(Request, Proof, Deadline);
         Reply ->
@@ -78,7 +78,7 @@ submit_retained_target(
     Partition = imboy_journal:fenced_event_partition(Tenant, Scope),
     case Deadline - erlang:monotonic_time(millisecond) of
         Time when Time > 0 ->
-            case msg_journal_route:read_partition_page(Partition, Seq, 1, Time) of
+            case msg_journal_route_ops:read_partition_page(Partition, Seq, 1, Time) of
                 {ok,
                     {ok, [
                         #{event_id := Id, partition_key := Partition, partition_seq := Seq} = Source
@@ -87,7 +87,7 @@ submit_retained_target(
                     case Deadline - erlang:monotonic_time(millisecond) of
                         Remaining when Remaining > 0 ->
                             result(
-                                msg_journal_route:append_cs_device_ack(
+                                msg_journal_route_cs:append_cs_device_ack(
                                     Request#{legacy_target => Source}, Proof, Remaining
                                 )
                             );

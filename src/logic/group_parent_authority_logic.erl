@@ -47,7 +47,7 @@ initialize_parent(Group, Epoch, Tenant, HighWater, Members, Timeout, Scope, Stag
     Token =
         <<Scope/binary, "-initial:", (integer_to_binary(Group))/binary, ":",
             (integer_to_binary(Epoch))/binary>>,
-    case msg_journal_route:supports_read_only_group_parent(Timeout) of
+    case msg_journal_route_group_read:supports_read_only_group_parent(Timeout) of
         {ok, ok, _} ->
             case
                 elib_pg:with_tx(fun(Conn) ->
@@ -71,7 +71,7 @@ initialize_parent(Group, Epoch, Tenant, HighWater, Members, Timeout, Scope, Stag
 
 initialize_parent_hold(Group, Epoch, Tenant, HighWater, Members, Token, Timeout, Stage) ->
     case
-        msg_journal_route:activate_parent_group_baseline(
+        msg_journal_route_group_write:activate_parent_group_baseline(
             Group, Tenant, Epoch, HighWater, Members, Token, Timeout
         )
     of
@@ -93,7 +93,7 @@ initialize_parent_hold(Group, Epoch, Tenant, HighWater, Members, Token, Timeout,
 
 finish_initial_parent(Group, Epoch, Tenant, HighWater, Token, Status, Timeout) ->
     Partition = <<"c2g:", (integer_to_binary(Group))/binary>>,
-    case msg_journal_route:partition_cutover(Partition, Timeout) of
+    case msg_journal_route_lease:partition_cutover(Partition, Timeout) of
         {ok,
             {ok,
                 #{tenant := Tenant, cutover_epoch := Epoch, legacy_high_water_seq := HighWater} =
@@ -107,7 +107,11 @@ finish_initial_parent(Group, Epoch, Tenant, HighWater, Token, Status, Timeout) -
     end.
 
 finish_initial_snapshot(Group, Epoch, Tenant, Token, <<"published">>, Mapping, Timeout) ->
-    case msg_journal_route:group_parent_departure_ready(Tenant, Group, Epoch, Token, Timeout) of
+    case
+        msg_journal_route_group_read:group_parent_departure_ready(
+            Tenant, Group, Epoch, Token, Timeout
+        )
+    of
         {ok, {ok, true}, _} -> {ok, Mapping};
         _ -> {error, group_parent_authority_unavailable}
     end;
@@ -137,7 +141,7 @@ hold(Tenant, Group, Epoch, Token, Timeout) ->
     of
         {ok, Revision, Status} when Status =:= <<"reserved">>; Status =:= <<"held">> ->
             case
-                msg_journal_route:hold_group_parent_authority(
+                msg_journal_route_group_write:hold_group_parent_authority(
                     Tenant, Group, Epoch, Revision, Token, Timeout
                 )
             of
@@ -162,7 +166,11 @@ hold(Tenant, Group, Epoch, Token, Timeout) ->
 %% The caller checks the workspace operation's business constraints and uses
 %% a token stable across retries. Every subsequent step uses this exact proof.
 prepare_departure(Tenant, Group, Epoch, Uid, Version, Token, Timeout) ->
-    case msg_journal_route:group_parent_departure_ready(Tenant, Group, Epoch, Token, Timeout) of
+    case
+        msg_journal_route_group_read:group_parent_departure_ready(
+            Tenant, Group, Epoch, Token, Timeout
+        )
+    of
         {ok, {ok, true}, _} ->
             prepare_departure_ready(Tenant, Group, Epoch, Uid, Version, Token, Timeout);
         _ ->
@@ -173,7 +181,7 @@ prepare_departure_ready(Tenant, Group, Epoch, Uid, Version, Token, Timeout) ->
     case hold(Tenant, Group, Epoch, Token, Timeout) of
         {ok, held, Revision} ->
             case
-                msg_journal_route:revoke_group_parent_member(
+                msg_journal_route_group_write:revoke_group_parent_member(
                     Tenant, Group, Epoch, Uid, Version, Revision, Token, Timeout
                 )
             of
@@ -199,7 +207,7 @@ prepare_revoked_departure(Tenant, Group, Epoch, Uid, Version, Seq, Token, Timeou
 
 fetch_departure(Tenant, {Group, Epoch, Uid, Version, Seq, Revision, Token}, Timeout) ->
     case
-        msg_journal_route:group_parent_departure_snapshot(
+        msg_journal_route_group_read:group_parent_departure_snapshot(
             Tenant, Group, Epoch, Revision, Token, Uid, Timeout
         )
     of
@@ -300,7 +308,7 @@ recover_page(AfterGroup, Timeout) ->
 
 publish({Tenant, Group, Epoch, Revision, Token, Grants}, Timeout) ->
     case
-        msg_journal_route:publish_group_parent_authority(
+        msg_journal_route_group_write:publish_group_parent_authority(
             Tenant, Group, Epoch, Revision, Token, Grants, Timeout
         )
     of

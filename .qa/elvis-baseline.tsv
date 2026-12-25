@@ -4,6 +4,12 @@
 # 2026-12-13: PG30 lane (PR #255) re-synced from an elvis 5.0.3 rock on the candidate tree (local run, counts identical to CI run 49091533733): 167 keys / 315 findings admitted on lane modules and lane-touched files; 43 keys / 75 findings tightened where splits and fixes removed them. classify NEW=0 FIXED=0 after re-sync.
 # Only findings proven removed or reduced are tightened; unresolved historical findings remain unchanged.
 # Format: repository-relative-path<TAB>elvis-rule<TAB>allowed-finding-count
+# 2026-12-25: r26 收紧（RC v2.2 r26 车道，elvis 5.0.3 rock on fix/enterprise-release-rc-v2.2）：
+# 5 条 FIXED 收口——elib_uri no_boolean_in_comparison、enterprise_cursor_v2
+# simplify_anonymous_functions、msg_journal_s2c_delete_offline
+# no_invalid_dynamic_calls 三键归零移除；elib_param dont_repeat_yourself 2->1、
+# imboy_cache_sync_recover dont_repeat_yourself 3->2 降数。当轮 NEW=31 全部修码
+# （mirror 宏生成/拆族/共享校验器抽取），零白名单扩张。
 # 2026-12-22: elvis 5.0.3 rock re-sync on ci/quality-gate-greenup-20261222 (base 6e2975424,
 #   local run /tmp/elvis-503, counts identical to CI run 51052429359 elvis job:
 #   NEW=141 KNOWN=3472 FIXED=99). Absorbs the 12-15..12-21 enterprise/journal/org-direct
@@ -540,7 +546,7 @@ src/lib/elib_multipart.erl	export_used_types	2
 src/lib/elib_multipart.erl	no_throw	2
 src/lib/elib_oss.erl	dont_repeat_yourself	1
 src/lib/elib_oss.erl	no_god_modules	1
-src/lib/elib_param.erl	dont_repeat_yourself	2
+src/lib/elib_param.erl	dont_repeat_yourself	1
 src/lib/elib_param.erl	no_deep_nesting	3
 src/lib/elib_password.erl	dont_repeat_yourself	2
 src/lib/elib_pg.erl	dont_repeat_yourself	4
@@ -565,9 +571,7 @@ src/lib/elib_s3_sign.erl	guard_operators	2
 src/lib/elib_tsid.erl	no_receive_without_timeout	1
 src/lib/elib_type.erl	dont_repeat_yourself	1
 src/lib/elib_uri.erl	consistent_variable_naming	1
-src/lib/elib_uri.erl	no_boolean_in_comparison	1
 src/lib/elib_wechat_msg.erl	export_used_types	2
-src/lib/enterprise_cursor_v2.erl	simplify_anonymous_functions	1
 src/lib/imboy_cache.erl	no_boolean_in_comparison	2
 src/lib/imboy_cache.erl	no_deep_nesting	1
 src/lib/imboy_cache_policy.erl	dont_repeat_yourself	1
@@ -586,7 +590,7 @@ src/lib/imboy_cache_sync_coverage.erl	no_deep_nesting	9
 src/lib/imboy_cache_sync_proto.erl	dont_repeat_yourself	5
 src/lib/imboy_cache_sync_proto.erl	no_block_expressions	2
 src/lib/imboy_cache_sync_proto.erl	no_god_modules	1
-src/lib/imboy_cache_sync_recover.erl	dont_repeat_yourself	3
+src/lib/imboy_cache_sync_recover.erl	dont_repeat_yourself	2
 src/lib/imboy_cache_sync_recover.erl	max_function_arity	2
 src/lib/imboy_cache_sync_recover.erl	no_block_expressions	1
 src/lib/imboy_cache_sync_recover.erl	no_boolean_in_comparison	4
@@ -1046,7 +1050,6 @@ src/msg_journal_enterprise_nonce.erl	no_throw	5
 src/msg_journal_enterprise_receipt_import.erl	no_throw	12
 src/msg_journal_s2c_delete.erl	dont_repeat_yourself	1
 src/msg_journal_s2c_delete.erl	no_deep_nesting	2
-src/msg_journal_s2c_delete_offline.erl	no_invalid_dynamic_calls	1
 src/msg_journal_s2c_notice.erl	dont_repeat_yourself	3
 src/msg_journal_s2c_notice.erl	guard_operators	3
 src/msg_journal_s2c_reminder.erl	guard_operators	1

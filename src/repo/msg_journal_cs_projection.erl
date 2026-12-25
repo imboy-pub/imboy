@@ -69,7 +69,7 @@ verify_and_project(
             of
                 {Partition, {ok, Id}} ->
                     case
-                        msg_journal_route:verify_fenced_event(
+                        msg_journal_route_lease:verify_fenced_event(
                             Event, msg_journal_projector:timeout_ms()
                         )
                     of
