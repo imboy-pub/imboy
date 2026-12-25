@@ -51,7 +51,10 @@ inventory wires each of them.
     scheduled_recipient_holds/4,
     group_member_status/5,
     append_group_action/5,
-    group_action_recipients/4
+    group_action_recipients/4,
+    set_lease_fence/4,
+    partition_owner/2,
+    expiring_grant/3
 ]).
 
 -define(MODE_KEY, {?MODULE, mode}).
@@ -91,12 +94,6 @@ append_c2c_message_ack(MsgId, Proof, Timeout) ->
 %% 设备 ACK 的类型受限追加（A2 租约收紧）：local 与 remote 均落机器端原子
 %% append_if_session_lease（校验会话租约 fence/时效 + proof 身份分区绑定 +
 %% 幂等追加）；local 忽略 PayloadMap，与 remote 上 wire 重建事件语义一致。
-%% Type-restricted device-ACK append. local: the facade has no
-%% append_device_ack/4 — the wire op is the transport decomposition of facade
-%% append/2, so it lands on append(Event, Timeout) (Proof/PayloadMap unused,
-%% byte-for-byte the direct append). remote: the client goes on the wire with
-%% proof + payload scalars; the Journal rebuilds the same event from the
-%% proof identity.
 append_device_ack(Proof, Event, PayloadMap, Timeout) ->
     case mode() of
         local -> imboy_journal:append_if_session_lease(Proof, Event, Timeout);
@@ -118,9 +115,6 @@ verify_recipient(Event, Timeout) ->
     dispatch(verify_recipient, [Event, Timeout]).
 %% C2C read/ack 动作（act: 通道）的类型受限追加（A2 租约收紧）：local 与
 %% remote 均落机器端原子 append_if_session_lease；local 忽略 PayloadMap。
-%% Type-restricted C2C read/ack action append (act: channel): local lands on
-%% facade append/2 (Proof/PayloadMap unused, byte-for-byte the direct append);
-%% remote goes on the wire with proof + scalars.
 append_c2c_action(Proof, Event, PayloadMap, Timeout) ->
     case mode() of
         local -> imboy_journal:append_if_session_lease(Proof, Event, Timeout);
@@ -155,6 +149,12 @@ append_group_action(Group, Epoch, Request, Proof, Timeout) ->
     dispatch(append_group_action, [Group, Epoch, Request, Proof, Timeout]).
 group_action_recipients(Group, Epoch, Proof, Timeout) ->
     dispatch(group_action_recipients, [Group, Epoch, Proof, Timeout]).
+set_lease_fence(Key, Version, Status, Timeout) ->
+    dispatch(set_lease_fence, [Key, Version, Status, Timeout]).
+partition_owner(Partition, Timeout) ->
+    dispatch(partition_owner, [Partition, Timeout]).
+expiring_grant(Tenant, Operation, Timeout) ->
+    dispatch(expiring_grant, [Tenant, Operation, Timeout]).
 
 -spec dispatch(atom(), [term()]) -> term().
 dispatch(Op, Args) ->

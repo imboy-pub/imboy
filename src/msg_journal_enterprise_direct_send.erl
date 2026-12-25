@@ -254,7 +254,7 @@ publish_exact_event_grant(Tenant, Event, Authority, Expiry, Deadline) ->
     case imboy_journal_expiring_grant:enterprise_resource_binding(Authority, Event) of
         {ok, Key, Digest} ->
             case
-                imboy_journal:expiring_grant(
+                msg_journal_route:expiring_grant(
                     Tenant, {put, Key, missing, Expiry, Digest}, remaining(Deadline)
                 )
             of

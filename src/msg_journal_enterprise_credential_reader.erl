@@ -65,7 +65,7 @@ verify_authority(Request, Signed, Timeout) ->
     try
         Tenant = configured_tenant(),
         {ok, Key} = require_key(msg_journal_enterprise_credential:wire_key(Signed)),
-        case imboy_journal:expiring_grant(Tenant, {read, Key}, remaining(Deadline)) of
+        case msg_journal_route:expiring_grant(Tenant, {read, Key}, remaining(Deadline)) of
             {ok, {grant, Expires, Value}, _} ->
                 verify_grant(Tenant, Key, Request, Signed, Expires, Value, Deadline);
             {ok, missing, _} ->

@@ -357,7 +357,7 @@ delivery_allowed(
     is_integer(Group), Group > 0, is_integer(Epoch), Epoch > 0, map_size(Payload) =:= 2
 ->
     Partition = <<"c2g:", (integer_to_binary(Group))/binary>>,
-    case imboy_journal:partition_owner(Partition, msg_journal_projector:timeout_ms()) of
+    case msg_journal_route:partition_owner(Partition, msg_journal_projector:timeout_ms()) of
         {ok, {ok, {retired, Epoch}}, _} -> {ok, true};
         {ok, {ok, {active, Epoch}}, _} -> {error, group_dissolution_not_committed};
         {ok, {ok, _}, _} -> {ok, false};
@@ -616,7 +616,7 @@ positive_decimal(Bin) when is_binary(Bin), byte_size(Bin) =< 19 ->
 
 current_leave_notice(Group, Tenant, Epoch, Actor, Version) ->
     Timeout = msg_journal_projector:timeout_ms(),
-    case imboy_journal:group_member_status(Group, Tenant, Epoch, Actor, Timeout) of
+    case msg_journal_route:group_member_status(Group, Tenant, Epoch, Actor, Timeout) of
         {ok, {ok, revoked, Version}, _} ->
             {ok, true};
         {ok, {ok, _, _}, _} ->
@@ -625,7 +625,7 @@ current_leave_notice(Group, Tenant, Epoch, Actor, Version) ->
             {ok, false};
         {ok, {error, group_owner_mismatch}, _} ->
             Partition = <<"c2g:", (integer_to_binary(Group))/binary>>,
-            case imboy_journal:partition_owner(Partition, Timeout) of
+            case msg_journal_route:partition_owner(Partition, Timeout) of
                 {ok, {ok, {retired, Epoch}}, _} -> {ok, false};
                 {ok, {ok, {active, Current}}, _} when Current > Epoch -> {ok, false};
                 _ -> {error, group_leave_authority_unavailable}

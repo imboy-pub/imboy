@@ -62,8 +62,15 @@ unknown; this process does not exit when the Journal is unavailable.
     scheduled_recipient_holds/4,
     group_member_status/5,
     append_group_action/5,
-    group_action_recipients/4
+    group_action_recipients/4,
+    set_lease_fence/4,
+    partition_owner/2,
+    expiring_grant/3
 ]).
+
+-export([lines_within_limit/3]).
+
+-define(DEFAULT_MAX_RESPONSE_BYTES, 8388608).
 
 -define(SERVER, ?MODULE).
 -define(ENV_KEY, journal_transport_remote).
@@ -176,6 +183,73 @@ group_action_recipients(_Group, _Epoch, Proof, _Timeout) when not is_map(Proof) 
 group_action_recipients(Group, Epoch, Proof, Timeout) ->
     call(group_action_recipients, [Group, Epoch, Proof, Timeout], Timeout).
 
+%% 以下三个 API 的本地参数守卫与 facade 完全一致（非法 Key/Partition/Timeout
+%% 不发 wire 直接返回同一 error），保证 local/remote 错误语义逐字对齐。
+set_lease_fence(Key, Version, Status, Timeout) ->
+    case imboy_journal_lease:valid_control(Key, Version, Status) of
+        false ->
+            {error, invalid_lease_fence};
+        true ->
+            case valid_wire_timeout(Timeout) of
+                true -> call(set_lease_fence, [Key, Version, Status, Timeout], Timeout);
+                false -> {error, invalid_timeout}
+            end
+    end.
+
+partition_owner(Partition, Timeout) ->
+    case
+        is_binary(Partition) andalso byte_size(Partition) > 0 andalso byte_size(Partition) =< 256
+    of
+        false ->
+            {error, invalid_partition_key};
+        true ->
+            case valid_wire_timeout(Timeout) of
+                true -> call(partition_owner, [Partition, Timeout], Timeout);
+                false -> {error, invalid_timeout}
+            end
+    end.
+
+expiring_grant(Tenant, Operation, Timeout) ->
+    case valid_wire_timeout(Timeout) of
+        false ->
+            {error, invalid_timeout};
+        true ->
+            case valid_expiring_operation_arg(Tenant, Operation) of
+                true -> call(expiring_grant, [Tenant, Operation, Timeout], Timeout);
+                false -> {ok, {error, invalid_expiring_grant}, known_server()}
+            end
+    end.
+
+%% facade 对静态形状非法的 expiring_grant 由机器 apply 返回 {ok, {error,
+%% invalid_expiring_grant}, Server}（不写坏状态）。此处静态形状连 wire
+%% 都无法合法表达时直接返回同一形状，避免通用 bad_request 漂移。
+valid_expiring_operation_arg(Tenant, {read, Key}) ->
+    is_binary(Tenant) andalso byte_size(Tenant) > 0 andalso byte_size(Tenant) =< 128 andalso
+        is_binary(Key) andalso byte_size(Key) > 0 andalso byte_size(Key) =< 256;
+valid_expiring_operation_arg(Tenant, {put, Key, Expected, Expires, Value}) ->
+    is_binary(Tenant) andalso byte_size(Tenant) > 0 andalso byte_size(Tenant) =< 128 andalso
+        is_binary(Key) andalso byte_size(Key) > 0 andalso byte_size(Key) =< 256 andalso
+        valid_expected_arg(Expected) andalso
+        is_integer(Expires) andalso Expires > 0 andalso Expires < (1 bsl 63) andalso
+        is_binary(Value) andalso byte_size(Value) > 0 andalso byte_size(Value) =< 256;
+valid_expiring_operation_arg(_, _) ->
+    false.
+
+valid_expected_arg(missing) ->
+    true;
+valid_expected_arg({grant, Exp, V}) ->
+    is_integer(Exp) andalso Exp > 0 andalso Exp < (1 bsl 63) andalso
+        is_binary(V) andalso byte_size(V) > 0 andalso byte_size(V) =< 256;
+valid_expected_arg(_) ->
+    false.
+
+valid_wire_timeout(infinity) -> true;
+valid_wire_timeout(T) -> is_integer(T) andalso T > 0.
+
+lines_within_limit(Lines, Rest, MaxBytes) ->
+    is_integer(MaxBytes) andalso MaxBytes > 0 andalso byte_size(Rest) =< MaxBytes andalso
+        lists:all(fun(L) -> byte_size(L) =< MaxBytes end, Lines).
+
 %% facade 允许 infinity；wire 侧落到 Journal 的 deadline 上限。
 wait(infinity) -> ?DEFAULT_TIMEOUT_MS;
 wait(Timeout) when is_integer(Timeout), Timeout > 0 -> Timeout.
@@ -241,15 +315,27 @@ handle_cast(_Msg, State) ->
     {noreply, State}.
 
 handle_info({ssl, Sock, Data}, #{sock := Sock} = State) ->
-    #{buf := Buf} = State,
+    #{buf := Buf, config := Config} = State,
+    MaxLine = erlang:max(
+        1024, maps:get(max_response_bytes, Config, ?DEFAULT_MAX_RESPONSE_BYTES)
+    ),
     {Lines, Rest} = split_lines(<<Buf/binary, Data/binary>>),
-    State1 = lists:foldl(fun deliver/2, State#{buf => Rest}, Lines),
-    case maps:get(sock, State1) of
-        Sock ->
-            _ = ssl:setopts(Sock, [{active, once}]),
-            {noreply, State1};
-        _ ->
-            {noreply, State1}
+    case lines_within_limit(Lines, Rest, MaxLine) of
+        true ->
+            State1 = lists:foldl(fun deliver/2, State#{buf => Rest}, Lines),
+            case maps:get(sock, State1) of
+                Sock ->
+                    _ = ssl:setopts(Sock, [{active, once}]),
+                    {noreply, State1};
+                _ ->
+                    {noreply, State1}
+            end;
+        false ->
+            %% 响应行超过硬上限：不能再安全解析后续帧，关连并按未知结果结清在途。
+            logger:warning("journal transport response line exceeds limit (~p), closing", [MaxLine]),
+            _ = ssl:close(Sock),
+            Clean = State#{sock => undefined, buf => <<>>},
+            {noreply, schedule_reconnect(fail_pending(Clean))}
     end;
 handle_info({ssl_closed, Sock}, #{sock := Sock} = State) ->
     logger:warning("journal transport connection closed; in-flight calls settle as unknown", []),
@@ -410,7 +496,8 @@ ssl_opts(Config) ->
         %% SNI + 服务端证书主机名校验：没有它 verify_peer 不校验对端身份。
         {server_name_indication, unicode:characters_to_list(maps:get(server_name, Config))},
         {active, false},
-        {packet, line},
+        %% raw 块配合 handle_info 中 Buf/split_lines 自行分帧并施加响应行硬上限。
+        {packet, raw},
         {mode, binary},
         {nodelay, true},
         {keepalive, true}

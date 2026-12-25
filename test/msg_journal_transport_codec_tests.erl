@@ -1047,3 +1047,106 @@ verify_recipient_wire_args_preserve_not_before_ms_test_() ->
             decode_with_journal(verify_recipient, [E7, 500])
         )
     ].
+
+set_lease_fence_wire_and_local_guard_test_() ->
+    Keys = [
+        {user, <<"tn-a">>, 51},
+        {device, <<"tn-a">>, 51, <<"dev-1">>},
+        {session, <<"tn-a">>, 51, <<"sess-1">>},
+        {relation, <<"tn-a">>, 51, 56}
+    ],
+    Decoded = [decode_with_journal(set_lease_fence, [K, 3, revoked, 500]) || K <- Keys],
+    [
+        ?_assertEqual(
+            [{ok, {set_lease_fence, K, 3, revoked, 500}} || K <- Keys],
+            Decoded
+        ),
+        %% 本地守卫不发 wire：非法 key/status/timeout 返回 facade 同一错误
+        ?_assertEqual(
+            {error, invalid_lease_fence},
+            msg_journal_transport_client:set_lease_fence(
+                {relation, <<"tn-a">>, 51, 51}, 3, revoked, 500
+            )
+        ),
+        ?_assertEqual(
+            {error, invalid_lease_fence},
+            msg_journal_transport_client:set_lease_fence(
+                {user, <<"tn-a">>, 51}, 3, bad_status, 500
+            )
+        ),
+        ?_assertEqual(
+            {error, invalid_timeout},
+            msg_journal_transport_client:set_lease_fence(
+                {user, <<"tn-a">>, 51}, 3, revoked, 0
+            )
+        ),
+        ?_assertEqual(
+            {error, invalid_partition_key},
+            msg_journal_transport_client:partition_owner(
+                <<>>, 500
+            )
+        ),
+        ?_assertEqual(
+            {error, invalid_timeout},
+            msg_journal_transport_client:partition_owner(
+                <<"c2g:880001">>, 0
+            )
+        ),
+        ?_assertEqual(
+            {error, invalid_timeout},
+            msg_journal_transport_client:expiring_grant(
+                <<"tn-a">>, {read, <<"k1">>}, -1
+            )
+        )
+    ].
+
+partition_owner_roundtrip_test_() ->
+    {ok, _} = decode_with_journal(partition_owner, [<<"c2g:880001">>, 500]),
+    Server = {imboy_journal, node()},
+    Natives = [
+        {ok, {ok, unowned}, Server},
+        {ok, {ok, {active, 3}}, Server},
+        {ok, {ok, {retired, 7}}, Server},
+        {ok, {error, invalid_partition_key}, Server},
+        {error, invalid_partition_key}
+    ],
+    [?_assertEqual(N, roundtrip_native(partition_owner, N)) || N <- Natives].
+
+expiring_grant_wire_and_roundtrip_test_() ->
+    RawBin = <<0, 255, 131, 13, 10, 1>>,
+    PutOp = {put, <<"bot-direct:99">>, {grant, 1800000000000, RawBin}, 1800000060000, RawBin},
+    {ok, {expiring_grant, <<"tn-a">>, DecodedPut, 500}} =
+        decode_with_journal(expiring_grant, [<<"tn-a">>, PutOp, 500]),
+    {ok, {expiring_grant, <<"tn-a">>, {read, <<"bot-direct:99">>}, 500}} =
+        decode_with_journal(expiring_grant, [<<"tn-a">>, {read, <<"bot-direct:99">>}, 500]),
+    Server = {imboy_journal, node()},
+    Natives = [
+        {ok, missing, Server},
+        {ok, {grant, 1800000000000, RawBin}, Server},
+        {ok, ok, Server},
+        {ok, {error, invalid_expiring_grant}, Server},
+        {error, invalid_timeout}
+    ],
+    [
+        ?_assertEqual(PutOp, DecodedPut),
+        ?_assertEqual(Natives, [roundtrip_native(expiring_grant, N) || N <- Natives])
+    ].
+
+lines_within_limit_test_() ->
+    [
+        ?_assert(msg_journal_transport_client:lines_within_limit([<<"abc">>], <<>>, 4)),
+        ?_assert(msg_journal_transport_client:lines_within_limit([<<"abcd">>], <<>>, 4)),
+        ?_assertNot(msg_journal_transport_client:lines_within_limit([<<"abcde">>], <<>>, 4)),
+        ?_assertNot(msg_journal_transport_client:lines_within_limit([], <<"abcde">>, 4)),
+        ?_assert(msg_journal_transport_client:lines_within_limit([], <<"abcd">>, 4))
+    ].
+
+roundtrip_native(Op, Native) ->
+    J = imboy_journal_transport:jsonable(Native),
+    Line = iolist_to_binary([
+        <<"{\"ok\":true,\"v\":1,\"req\":\"rt-1\",\"result\":">>,
+        json:encode(J),
+        <<"}">>
+    ]),
+    {_, R} = msg_journal_transport_codec:decode(Line, fun(_) -> Op end),
+    R.

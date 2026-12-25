@@ -114,7 +114,7 @@ event_row(<<"c2cmut:", _/binary>> = Id, _, Event, Uid, #{tenant := Tenant}, Dead
     ),
     {row, Frame#{<<"msg_id">> => Id}};
 event_row(<<"s2cnotice:", _/binary>> = Id, _, Event, Uid, #{tenant := Tenant}, Deadline, Retry) ->
-    {ok, {ok, {Tenant, Uid}}, _} = imboy_journal:verify_recipient(Event, remaining(Deadline)),
+    {ok, {ok, {Tenant, Uid}}, _} = msg_journal_route:verify_recipient(Event, remaining(Deadline)),
     #{payload := Encoded} = Event,
     #{<<"from_id">> := Sender, <<"action">> := Action, <<"payload">> := Payload} = json:decode(
         Encoded

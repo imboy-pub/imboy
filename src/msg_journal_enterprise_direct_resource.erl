@@ -578,7 +578,7 @@ with_key(_, _, _, _) ->
 
 ra_call(Command, Timeout) ->
     case configured_tenant() of
-        {ok, Tenant} -> imboy_journal:expiring_grant(Tenant, Command, Timeout);
+        {ok, Tenant} -> msg_journal_route:expiring_grant(Tenant, Command, Timeout);
         Error -> Error
     end.
 

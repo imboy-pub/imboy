@@ -296,10 +296,10 @@ publish(
         }
     of
         {{ok, Key}, {ok, Value}} ->
-            case imboy_journal:expiring_grant(Tenant, {read, Key}, remaining(Deadline)) of
+            case msg_journal_route:expiring_grant(Tenant, {read, Key}, remaining(Deadline)) of
                 {ok, Prior, _} ->
                     case
-                        imboy_journal:expiring_grant(
+                        msg_journal_route:expiring_grant(
                             Tenant, {put, Key, Prior, Expires, Value}, remaining(Deadline)
                         )
                     of

@@ -293,7 +293,7 @@ stage_reserved_admission_tx(Conn, Gid, Epoch, Uid, NeedsWal) ->
 admission_journal_status(Gid, Epoch, Uid) ->
     case application:get_env(imboy, journal_lease_tenant) of
         {ok, {dedicated, Tenant}} when is_binary(Tenant), byte_size(Tenant) > 0 ->
-            imboy_journal:group_member_status(Gid, Tenant, Epoch, Uid, admission_timeout());
+            msg_journal_route:group_member_status(Gid, Tenant, Epoch, Uid, admission_timeout());
         _ ->
             {error, journal_tenant_unavailable}
     end.

@@ -76,7 +76,7 @@ advance_fence(Audience, Identity, VersionName, Key, Context) ->
         {ok, {ok, #{VersionName := Version}}, _} when
             is_integer(Version), Version > 0, Version < ?MAX_INT
         ->
-            case imboy_journal:set_lease_fence(Key, Version + 1, active, remaining(Context)) of
+            case msg_journal_route:set_lease_fence(Key, Version + 1, active, remaining(Context)) of
                 {ok, ok, _} -> ok;
                 _ -> {error, unavailable}
             end;
@@ -149,7 +149,7 @@ read(#{key := Key} = Context) ->
     request_grant(Context, {read, Key}).
 
 request_grant(#{tenant := Tenant} = Context, Command) ->
-    case imboy_journal:expiring_grant(Tenant, Command, remaining(Context)) of
+    case msg_journal_route:expiring_grant(Tenant, Command, remaining(Context)) of
         {ok, Reply, _} -> Reply;
         _ -> throw(unavailable)
     end.

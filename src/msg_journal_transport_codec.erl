@@ -279,7 +279,73 @@ wire_args(group_action_recipients, [Group, Epoch, Proof, Timeout]) ->
         <<"epoch">> => Epoch,
         <<"proof">> => proof(session, Proof),
         <<"timeout_ms">> => timeout(Timeout)
+    };
+wire_args(set_lease_fence, [Key, Version, Status, Timeout]) ->
+    #{
+        <<"key">> => lease_key_wire(Key),
+        <<"version">> => Version,
+        <<"status">> => lease_status_wire(Status),
+        <<"timeout_ms">> => timeout(Timeout)
+    };
+wire_args(partition_owner, [Partition, Timeout]) ->
+    #{
+        <<"partition_key">> =>
+            case is_binary(Partition) of
+                true -> Partition;
+                false -> <<>>
+            end,
+        <<"timeout_ms">> => timeout(Timeout)
+    };
+wire_args(expiring_grant, [Tenant, Operation, Timeout]) ->
+    #{
+        <<"tenant">> =>
+            case is_binary(Tenant) of
+                true -> Tenant;
+                false -> <<>>
+            end,
+        <<"operation">> => grant_operation_wire(Operation),
+        <<"timeout_ms">> => timeout(Timeout)
     }.
+
+lease_status_wire(active) -> <<"active">>;
+lease_status_wire(revoked) -> <<"revoked">>;
+lease_status_wire(B) when is_binary(B) -> B;
+lease_status_wire(_) -> <<>>.
+
+lease_key_wire({user, T, U}) ->
+    #{<<"kind">> => <<"user">>, <<"tenant">> => T, <<"user">> => U};
+lease_key_wire({Kind, T, U, Id}) when Kind =:= session; Kind =:= device ->
+    #{<<"kind">> => atom_to_binary(Kind, utf8), <<"tenant">> => T, <<"user">> => U, <<"id">> => Id};
+lease_key_wire({relation, T, U, Peer}) ->
+    #{<<"kind">> => <<"relation">>, <<"tenant">> => T, <<"user">> => U, <<"peer">> => Peer};
+lease_key_wire(_) ->
+    #{}.
+
+grant_operation_wire({read, Key}) when is_binary(Key) ->
+    #{<<"op">> => <<"read">>, <<"key">> => Key};
+grant_operation_wire({put, Key, Expected, Expires, Value}) when
+    is_binary(Key), is_integer(Expires), is_binary(Value)
+->
+    #{
+        <<"op">> => <<"put">>,
+        <<"key">> => Key,
+        <<"expected">> => grant_expected_wire(Expected),
+        <<"expires_at">> => Expires,
+        <<"value_b64">> => base64:encode(Value)
+    };
+grant_operation_wire(_) ->
+    #{}.
+
+grant_expected_wire(missing) ->
+    #{<<"kind">> => <<"missing">>};
+grant_expected_wire({grant, Expires, Value}) when is_binary(Value) ->
+    #{
+        <<"kind">> => <<"grant">>,
+        <<"expires_at">> => Expires,
+        <<"value_b64">> => base64:encode(Value)
+    };
+grant_expected_wire(_) ->
+    #{}.
 
 reminder_action(hold) -> <<"hold">>;
 reminder_action(release) -> <<"release">>;
@@ -534,8 +600,59 @@ restore_op(scheduled_recipient_holds, Result) ->
         _ ->
             restore(Result)
     end;
+%% partition_owner：{ok, {ok, unowned | {active|retired, Epoch}}, Server}
+%% 或 {ok, {error, Reason}, Server}；{active/retired, E} 不在 TUPLE_TAGS，
+%% retired 也不在 STATE_TAGS，按 op 精确重建，不走通用 list 还原。
+restore_op(partition_owner, Result) ->
+    case Result of
+        [<<"ok">>, Inner, Server] when is_list(Inner) ->
+            case restore_owner_reply(Inner) of
+                {ok, Reply} -> {ok, Reply, restore(Server)};
+                error -> restore(Result)
+            end;
+        _ ->
+            restore(Result)
+    end;
+%% expiring_grant：{ok, missing | ok | {grant, Expires, Value} | {error, Reason}, Server}。
+%% 注意与多数写 op 不同：facade 外层是 {ok, Reply, Server} 而非 {ok, {ok, ...}, Server}，
+%% 且 missing 必须还原成 atom missing 供 credential_warm 直接回填 {put, ..., Prior, ...}。
+restore_op(expiring_grant, Result) ->
+    case Result of
+        [<<"ok">>, ReplyJ, Server] ->
+            case restore_grant_reply(ReplyJ) of
+                {ok, Reply} -> {ok, Reply, restore(Server)};
+                error -> restore(Result)
+            end;
+        _ ->
+            restore(Result)
+    end;
 restore_op(_Op, Result) ->
     restore(Result).
+
+restore_owner_reply([<<"ok">>, <<"unowned">>]) ->
+    {ok, {ok, unowned}};
+restore_owner_reply([<<"ok">>, [<<"active">>, Epoch]]) when is_integer(Epoch), Epoch > 0 ->
+    {ok, {ok, {active, Epoch}}};
+restore_owner_reply([<<"ok">>, [<<"retired">>, Epoch]]) when is_integer(Epoch), Epoch > 0 ->
+    {ok, {ok, {retired, Epoch}}};
+restore_owner_reply([<<"error">>, Reason]) ->
+    {ok, {error, code(Reason)}};
+restore_owner_reply(_) ->
+    error.
+
+restore_grant_reply(<<"missing">>) ->
+    {ok, missing};
+restore_grant_reply(<<"ok">>) ->
+    {ok, ok};
+restore_grant_reply([<<"grant">>, Expires, ValueJ]) when is_integer(Expires) ->
+    case restore(ValueJ) of
+        V when is_binary(V) -> {ok, {grant, Expires, V}};
+        _ -> error
+    end;
+restore_grant_reply([<<"error">>, Reason]) ->
+    {ok, {error, code(Reason)}};
+restore_grant_reply(_) ->
+    error.
 
 hint_entries(L) ->
     try

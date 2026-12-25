@@ -50,7 +50,7 @@ join_invited(Gid, Uid, Issuer, RequestId) ->
 stage_invited_tx(Conn, Gid, Epoch, Uid, Issuer, Capacity, RequestId) ->
     case application:get_env(imboy, journal_lease_tenant) of
         {ok, {dedicated, Tenant}} when is_binary(Tenant), byte_size(Tenant) > 0 ->
-            case imboy_journal:group_member_status(Gid, Tenant, Epoch, Issuer, timeout()) of
+            case msg_journal_route:group_member_status(Gid, Tenant, Epoch, Issuer, timeout()) of
                 {ok, {ok, active, IssuerVersion}, _} ->
                     stage_for_member_tx(
                         Conn, Tenant, Gid, Epoch, Uid, {Issuer, IssuerVersion, RequestId}, Capacity
@@ -75,7 +75,7 @@ stage_for_member_tx(Conn, Tenant, Gid, Epoch, Uid, {Issuer, _, RequestId} = Auth
                 {error, _} = Error -> Error
             end;
         {ok, {error, group_member_version_mismatch}, _} ->
-            case imboy_journal:group_member_status(Gid, Tenant, Epoch, Uid, timeout()) of
+            case msg_journal_route:group_member_status(Gid, Tenant, Epoch, Uid, timeout()) of
                 {ok, {ok, active, Version}, _} when Version > 2 ->
                     Key = {Gid, Epoch, Uid, Version - 1},
                     case
@@ -100,7 +100,7 @@ stage_for_member_tx(Conn, Tenant, Gid, Epoch, Uid, {Issuer, _, RequestId} = Auth
 stage_channel_tx(Conn, Gid, Epoch, Uid, Capacity) ->
     case application:get_env(imboy, journal_lease_tenant) of
         {ok, {dedicated, Tenant}} when is_binary(Tenant), byte_size(Tenant) > 0 ->
-            case imboy_journal:group_member_status(Gid, Tenant, Epoch, Uid, timeout()) of
+            case msg_journal_route:group_member_status(Gid, Tenant, Epoch, Uid, timeout()) of
                 {ok, {ok, active, _}, _} ->
                     case
                         imboy_journal:check_group_parent_authority(
@@ -225,7 +225,7 @@ lock_channel_admission_tx(
             "WHERE group_id=$1 AND cutover_epoch=$2 AND user_id=$3 AND token=$4">>,
     case elib_pg:query(Conn, Sql, [Gid, Epoch, Uid, Token]) of
         {ok, [_]} ->
-            case imboy_journal:group_member_status(Gid, Tenant, Epoch, Uid, Timeout) of
+            case msg_journal_route:group_member_status(Gid, Tenant, Epoch, Uid, Timeout) of
                 {ok, {ok, absent}, _} ->
                     apply_channel_admission_tx(
                         Conn, Tenant, Gid, Epoch, Uid, Capacity, Token, Revision, Timeout, Channel
@@ -478,7 +478,7 @@ submit_member_admission(
 needs_wal_status(_Tenant, _Gid, _Epoch, _Uid, false) ->
     {ok, active};
 needs_wal_status(Tenant, Gid, Epoch, Uid, true) ->
-    case imboy_journal:group_member_status(Gid, Tenant, Epoch, Uid, timeout()) of
+    case msg_journal_route:group_member_status(Gid, Tenant, Epoch, Uid, timeout()) of
         {ok, {ok, absent}, _} -> {ok, absent};
         {ok, {ok, active, _}, _} -> {ok, active};
         {ok, {ok, revoked, _}, _} -> {error, group_member_requires_rejoin};
@@ -564,7 +564,7 @@ recover_member_admissions(Tenant) when is_binary(Tenant) ->
 recover_member_admission(Tenant, #{
     <<"group_id">> := Gid, <<"cutover_epoch">> := Epoch, <<"user_id">> := Uid, <<"token">> := Token
 }) ->
-    case imboy_journal:group_member_status(Gid, Tenant, Epoch, Uid, timeout()) of
+    case msg_journal_route:group_member_status(Gid, Tenant, Epoch, Uid, timeout()) of
         {ok, {ok, absent}, _} ->
             case
                 imboy_journal:set_group_member(
