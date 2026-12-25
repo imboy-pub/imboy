@@ -449,9 +449,14 @@ with_read_barrier(T, Fun) ->
     Gate = ets:new(w403_barrier, [public, set]),
     meck:new(Mod, [passthrough, no_link]),
     try
-        meck:expect(Mod, read_snapshot, fun(I) ->
+        %% 确认路径的字节观察点：企业应用链 confirm 的 object_integrity 经
+        %% eb_asset_store:verify_content_size_and_hash 调有界 HEAD
+        %% （attachment_storage_garage:head_bounded/1，即场景名中的 stat），
+        %% 不再走全量 GET read_snapshot（BEAM 零字节）。屏障挂在真实 HEAD
+        %% 上；暂停点语义（观察到已存字节之后、换体写入之前）与原断言不变。
+        meck:expect(Mod, head_bounded, fun(I) ->
             Result = meck:passthrough([I]),
-            case maps:get(key, I) =:= Key andalso Result =:= {ok, ?BODY} of
+            case maps:get(key, I) =:= Key andalso element(1, Result) =:= ok of
                 true -> pause_once(Parent, Barrier, Gate);
                 false -> ok
             end,
