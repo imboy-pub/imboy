@@ -538,6 +538,17 @@ release_leases_best_effort(Job) ->
 %%%===================================================================
 
 init(_Opts) ->
+    %% 关闭态必须一眼可见：worker 不消费时录完的记录停在 assembling、清理不
+    %% 推进（fail-closed 不等于静默，对齐 attachment_storage 的 no-roots 告警）。
+    case enabled() of
+        true ->
+            ok;
+        false ->
+            ?WARN_LOG(
+                "[imboy] talk_record_job_worker disabled ({imboy, talk_record_job_worker_enabled, false}): queued talk_record jobs (assemble/AI/cleanup) will not be consumed and records stay in assembling. Set IMBOY_TALK_RECORD_JOB_WORKER_ENABLED=true to enable.",
+                []
+            )
+    end,
     erlang:send_after(tick_ms(), self(), tick),
     {ok, #{enabled => enabled(), fails => 0}}.
 

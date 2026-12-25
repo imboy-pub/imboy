@@ -5,7 +5,10 @@ _find_repo_root() {
     local dir
     dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)" || return 1
     while [[ "$dir" != "/" ]]; do
-        if [[ -f "$dir/Makefile" && -d "$dir/src" && -d "$dir/scripts" ]]; then
+        if [[ -d "$dir/scripts" ]] && {
+            [[ -f "$dir/Makefile" && -d "$dir/src" ]] ||
+            [[ -f "$dir/deploy/preflight.sh" && -f "$dir/deploy/install.sh" && -f "$dir/deploy/.env.example" ]]
+        }; then
             printf '%s\n' "$dir"
             return 0
         fi

@@ -54,6 +54,11 @@ data:
   IMBOY_GARAGE_PUBLIC_BUCKET: {{ .Values.garage.publicBucket | default "imboy-public" | quote }}
   # 附件存储注册表 fail-closed：按运行时 IMBOY_GARAGE_* 登记两个根（与 compose 相同）。
   IMBOY_ATTACHMENT_REGISTRY_FROM_GARAGE: "true"
+  # 面聊记录后台作业 worker：装配 / AI / 清理重试作业的消费（关闭时记录停在 assembling）。
+  # 缺省值在 values.yaml；布尔 false 必须能原样渲染，不能套 `default true`（false 会被当空值）。
+  IMBOY_TALK_RECORD_JOB_WORKER_ENABLED: {{ .Values.backend.talkRecordJobWorkerEnabled | toString | quote }}
+  # 附件删除 worker：delete_intent 附件字节的物理删除（不可逆，缺省关闭；缺省值在 values.yaml）。
+  IMBOY_ATTACHMENT_DELETE_WORKER_ENABLED: {{ .Values.backend.attachmentDeleteWorkerEnabled | toString | quote }}
 
   # ---------- TSID V10 generator（全非敏感：节点号/时序参数）----------
   # 全集群 (DC_ID, NODE_ID) 必须唯一（V10 无跨实例互斥锁）；非法值由

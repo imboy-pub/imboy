@@ -151,9 +151,10 @@ async def run() -> int:
     deadline = time.monotonic() + TIMEOUT_SEC
     matched = False
     msg_id: Optional[str] = None
+    received: list[str] = []
 
     try:
-        while time.monotonic() < deadline:
+        while time.monotonic() < deadline and not matched:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
@@ -166,6 +167,7 @@ async def run() -> int:
                 continue
 
             print(f"[bob<-] {raw}")
+            received.append(raw)
 
             if msg_id is None and send_task.done():
                 msg_id = msg_id_holder[0] if msg_id_holder else None
@@ -178,6 +180,10 @@ async def run() -> int:
         await send_task
         if msg_id is None:
             msg_id = msg_id_holder[0] if msg_id_holder else None
+        if msg_id and not matched:
+            # 目标帧常先于 escript 子进程退出到达（此时 MSG_ID 尚未回填）；
+            # 仅对等待窗口内已收到的帧补做精确匹配，不放宽超时窗口与断言。
+            matched = any(frame_contains_msg_id(r, msg_id) for r in received)
     finally:
         try:
             await ws.close()

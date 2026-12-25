@@ -629,6 +629,24 @@ case "$REGISTRY_FROM_GARAGE" in
     *) warn "IMBOY_ATTACHMENT_REGISTRY_FROM_GARAGE 已关闭：除非镜像内 sys.config 显式登记了 attachment_storage_registry 根，否则附件上传将返回 503 upload_root_unavailable" ;;
 esac
 
+# 面聊记录后台作业 worker：关闭时装配 / 清理重试作业不消费，录完的记录停在 assembling。
+# 缺省 true 与 docker-compose.yml 生产档（${IMBOY_TALK_RECORD_JOB_WORKER_ENABLED:-true}）一致。
+TALK_RECORD_JOB_WORKER=$(echo "${IMBOY_TALK_RECORD_JOB_WORKER_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
+case "$TALK_RECORD_JOB_WORKER" in
+    true|1) ok "面聊记录后台作业 worker 已开启（IMBOY_TALK_RECORD_JOB_WORKER_ENABLED=true）" ;;
+    false|0) warn "IMBOY_TALK_RECORD_JOB_WORKER_ENABLED 已关闭：除非镜像内 sys.config 显式设置了 talk_record_job_worker_enabled，否则面聊记录的装配/清理作业不会被消费，录完的记录会停在 assembling" ;;
+    *) err "IMBOY_TALK_RECORD_JOB_WORKER_ENABLED 取值非法（「${IMBOY_TALK_RECORD_JOB_WORKER_ENABLED}」）：仅接受 true / 1 / false / 0（忽略大小写与首尾空白），后端节点会拒绝启动" ;;
+esac
+
+# 附件删除 worker：物理删除 delete_intent 附件字节（不可逆）。缺省 true，与生产部署模板
+# （docker-compose.yml 生产档 ${IMBOY_ATTACHMENT_DELETE_WORKER_ENABLED:-true}）一致。
+ATTACHMENT_DELETE_WORKER=$(echo "${IMBOY_ATTACHMENT_DELETE_WORKER_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
+case "$ATTACHMENT_DELETE_WORKER" in
+    true|1) ok "附件删除 worker 已开启（IMBOY_ATTACHMENT_DELETE_WORKER_ENABLED=true，不可逆）：delete_intent 附件字节会被物理删除" ;;
+    false|0) warn "IMBOY_ATTACHMENT_DELETE_WORKER_ENABLED 已关闭：删除记录/附件后的存储字节不会物理清理，清理状态一直停在 pending" ;;
+    *) err "IMBOY_ATTACHMENT_DELETE_WORKER_ENABLED 取值非法（「${IMBOY_ATTACHMENT_DELETE_WORKER_ENABLED}」）：仅接受 true / 1 / false / 0（忽略大小写与首尾空白），后端节点会拒绝启动" ;;
+esac
+
 # ── P0-04：monitoring 启用时 postgres_exporter 必须使用专用只读账号 ───────────
 # Compose 已删除 PG_EXPORTER_* → POSTGRES_* 回退；这里 fail-fast 保证 monitoring
 # 档不会带着空账号或复用主库账号上线（exporter 只需要 pg_monitor 只读角色，
