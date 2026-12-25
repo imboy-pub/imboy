@@ -550,7 +550,7 @@ journal_side_accepts_append_device_ack_test_() ->
         [session_proof(), device_ack_event(), device_ack_payload_map(), 400]
     ),
     {_, OpBin, WArgs} = decode_request(Line),
-    {ok, {append_device_ack, Event, 400}} =
+    {ok, {append_device_ack, _, Event, 400}} =
         imboy_journal_transport:decode_op(OpBin, WArgs, 5000),
     Restored = Event#{payload := json:decode(maps:get(payload, Event))},
     [
@@ -718,7 +718,7 @@ journal_side_accepts_append_c2c_action_test_() ->
         [session_proof(), c2c_action_local_event(), Payload, 400]
     ),
     {_, OpBin, WArgs} = decode_request(Line),
-    {ok, {append_c2c_action, Event, 400}} =
+    {ok, {append_c2c_action, _, Event, 400}} =
         imboy_journal_transport:decode_op(OpBin, WArgs, 5000),
     DecodedPayload = json:decode(maps:get(payload, Event)),
     [
@@ -811,7 +811,7 @@ journal_side_accepts_c2c_mutation_read_and_verify_test_() ->
 c2c_action_client_requires_proof_test_() ->
     [
         ?_assertEqual(
-            {error, {journal_unavailable, session_proof_unavailable}},
+            {error, invalid_lease_proof},
             msg_journal_transport_client:append_c2c_action(
                 undefined, c2c_action_local_event(), c2c_action_payload_map(), 100
             )
@@ -885,3 +885,142 @@ non_tag_map_is_not_decoded_as_binary_test() ->
     {<<"r-28">>, {ok, {ok, M}, _}} =
         msg_journal_transport_codec:decode(Line, fun(_) -> get_event end),
     ?assertEqual(#{<<"$et_b64">> => <<"YQ==">>, <<"extra">> => 1}, M).
+
+%% ===================================================================
+%% A2: S2C 提醒族 + C2G action 窄传输契约互操作
+%% ===================================================================
+
+reminder_wire_args_roundtrip_through_journal_decode_test_() ->
+    [
+        ?_assertMatch(
+            {ok, {due_recipient_hints, 64, 400}},
+            decode_with_journal(due_recipient_hints, [64, 400])
+        ),
+        ?_assertMatch(
+            {ok, {complete_recipient_hint, 1700000000000, <<"hint-1">>, 400}},
+            decode_with_journal(complete_recipient_hint, [1700000000000, <<"hint-1">>, 400])
+        ),
+        ?_assertMatch(
+            {ok,
+                {append_recipient_at, <<"tn-a">>, 1000000091, <<"schedule-remind:7">>,
+                    <<"{\"k\":1}">>, 1700000001000, 400}},
+            decode_with_journal(append_recipient_at, [
+                <<"tn-a">>, 1000000091, <<"schedule-remind:7">>, <<"{\"k\":1}">>, 1700000001000, 400
+            ])
+        ),
+        ?_assertMatch(
+            {ok,
+                {scheduled_recipient_mutation, <<"tn-a">>, 1000000091, <<"s:1">>, hold, <<"tok-1">>,
+                    400}},
+            decode_with_journal(scheduled_recipient_mutation, [
+                <<"tn-a">>, 1000000091, <<"s:1">>, hold, <<"tok-1">>, 400
+            ])
+        ),
+        ?_assertMatch(
+            {ok,
+                {scheduled_recipient_mutation, <<"tn-a">>, 1000000091, <<"s:1">>, release,
+                    <<"tok-1">>, 400}},
+            decode_with_journal(scheduled_recipient_mutation, [
+                <<"tn-a">>, 1000000091, <<"s:1">>, release, <<"tok-1">>, 400
+            ])
+        ),
+        ?_assertMatch(
+            {ok, {scheduled_recipient_holds, <<"tn-a">>, <<"cur-0">>, 64, 400}},
+            decode_with_journal(scheduled_recipient_holds, [<<"tn-a">>, <<"cur-0">>, 64, 400])
+        )
+    ].
+
+decode_with_journal(Op, Args) ->
+    Line = msg_journal_transport_codec:request(<<"rq-1">>, Op, Args),
+    {_, OpBin, WArgs} = decode_request(Line),
+    imboy_journal_transport:decode_op(OpBin, WArgs, 5000).
+
+c2g_action_wire_args_roundtrip_through_journal_decode_test_() ->
+    Proof = session_proof(),
+    ReadReq = #{
+        id => <<"m1">>,
+        kind => read,
+        target => <<"te-1">>,
+        target_msg_id => <<"m1">>,
+        content => <<>>,
+        window_ms => 0,
+        member_version => 4,
+        read_msg_ids => [<<"m0">>, <<"m1">>]
+    },
+    RevokeReq = #{
+        id => <<"m2">>,
+        kind => revoke,
+        target => <<"te-2">>,
+        target_msg_id => <<"m2">>,
+        content => <<>>,
+        window_ms => 120000
+    },
+    {ok, {append_group_action, 55, 3, R1, _, 400}} =
+        decode_with_journal(append_group_action, [55, 3, ReadReq, Proof, 400]),
+    {ok, {append_group_action, 55, 3, R2, _, 400}} =
+        decode_with_journal(append_group_action, [55, 3, RevokeReq, Proof, 400]),
+    [
+        ?_assertEqual(ReadReq, R1),
+        ?_assertEqual(RevokeReq, R2),
+        ?_assertMatch(
+            {ok, {group_member_status, 55, <<"tn-a">>, 3, 1000000091, 400}},
+            decode_with_journal(group_member_status, [55, <<"tn-a">>, 3, 1000000091, 400])
+        ),
+        ?_assertMatch(
+            {ok, {group_action_recipients, 55, 3, _, 400}},
+            decode_with_journal(group_action_recipients, [55, 3, Proof, 400])
+        )
+    ].
+
+server_reply_wire() ->
+    [<<"imboy_journal">>, <<"uirv1journal@127.0.0.1">>].
+
+reply_restores_due_recipient_hint_tuples_test() ->
+    HintsWire = [
+        [1700000000001, <<"h1">>, <<"tn-a">>, [<<"c2c_mutation">>, 11, 22]],
+        [1700000000002, <<"h2">>, <<"tn-a">>, [<<"wal_group">>, [101, 102]]],
+        [1700000000003, <<"h3">>, <<"tn-a">>, [<<"group_terminal">>, 103]],
+        [1700000000004, <<"h4">>, <<"tn-a">>, [<<"wal_recipient">>, 104]],
+        [1700000000005, <<"h5">>, <<"tn-a">>, 105]
+    ],
+    Line = iolist_to_binary([
+        <<"{\"ok\":true,\"v\":1,\"req\":\"r-h1\",\"result\":">>,
+        json:encode([<<"ok">>, [<<"ok">>, HintsWire], server_reply_wire()]),
+        <<"}">>
+    ]),
+    {_, {ok, {ok, Hints}, _}} =
+        msg_journal_transport_codec:decode(Line, fun(_) -> due_recipient_hints end),
+    Expected = [
+        {1700000000001, <<"h1">>, <<"tn-a">>, {c2c_mutation, 11, 22}},
+        {1700000000002, <<"h2">>, <<"tn-a">>, {wal_group, [101, 102]}},
+        {1700000000003, <<"h3">>, <<"tn-a">>, {group_terminal, 103}},
+        {1700000000004, <<"h4">>, <<"tn-a">>, {wal_recipient, 104}},
+        {1700000000005, <<"h5">>, <<"tn-a">>, 105}
+    ],
+    ?assertEqual(Expected, Hints).
+
+reply_restores_scheduled_holds_and_member_status_test_() ->
+    HoldsWire = [[<<"hid1">>, [1000000091, <<"schedule-remind:7">>, <<"tok">>, 1700000000000]]],
+    Line1 = iolist_to_binary([
+        <<"{\"ok\":true,\"v\":1,\"req\":\"r-h2\",\"result\":">>,
+        json:encode([<<"ok">>, [<<"ok">>, HoldsWire, <<"hid1">>], server_reply_wire()]),
+        <<"}">>
+    ]),
+    {_, R1} = msg_journal_transport_codec:decode(Line1, fun(_) -> scheduled_recipient_holds end),
+    Line2 = iolist_to_binary([
+        <<"{\"ok\":true,\"v\":1,\"req\":\"r-h3\",\"result\":">>,
+        json:encode([<<"ok">>, [<<"ok">>, <<"active">>, 4], server_reply_wire()]),
+        <<"}">>
+    ]),
+    {_, R2} = msg_journal_transport_codec:decode(Line2, fun(_) -> group_member_status end),
+    [
+        ?_assertMatch(
+            {ok,
+                {ok,
+                    [{<<"hid1">>, {1000000091, <<"schedule-remind:7">>, <<"tok">>, 1700000000000}}],
+                    <<"hid1">>},
+                _},
+            R1
+        ),
+        ?_assertMatch({ok, {ok, active, 4}, _}, R2)
+    ].

@@ -54,10 +54,12 @@ frame_data(PayloadOverrides) ->
 
 %% The event map is the first argument of the single append/2 call.
 captured_event() ->
-    meck:capture(first, imboy_journal, append, ['_', '_'], 1).
+    meck:capture(first, imboy_journal, append_if_session_lease, ['_', '_', '_'], 2).
 
 expect_append(Result) ->
-    meck:expect(imboy_journal, append, 2, fun(_Event, _Timeout) -> Result end).
+    meck:expect(imboy_journal, append_if_session_lease, 3, fun(_Proof, _Event, _Timeout) ->
+        Result
+    end).
 
 committed_ok() ->
     expect_append(
@@ -119,7 +121,7 @@ duplicate_append_confirms_with_same_shape_test_() ->
             ?assertEqual(<<"c2c_action_confirm">>, maps:get(<<"action">>, Reply)),
             ?assertEqual(event_id_read(), maps:get(<<"event_id">>, Reply)),
             ?assertEqual(?PARTITION, maps:get(<<"partition_key">>, Reply)),
-            ?assertEqual(1, meck:num_calls(imboy_journal, append, 2))
+            ?assertEqual(1, meck:num_calls(imboy_journal, append_if_session_lease, 3))
         end
     end}.
 
@@ -138,7 +140,7 @@ missing_auth_context_fails_closed_test_() ->
                 }),
             ?assertEqual(<<"c2c_action_rejected">>, maps:get(<<"action">>, Reply)),
             ?assertEqual(<<"ACT_REJECTED_TRANSIENT">>, maps:get(<<"reason">>, Reply)),
-            ?assertEqual(0, meck:num_calls(imboy_journal, append, 2))
+            ?assertEqual(0, meck:num_calls(imboy_journal, append_if_session_lease, 3))
         end
     end}.
 
@@ -155,7 +157,7 @@ auth_context_mismatch_fails_closed_test_() ->
             {reply, Reply} =
                 msg_journal_c2c_action:c2c_action(<<"xid-4">>, ?UID, Foreign),
             ?assertEqual(<<"ACT_REJECTED_TRANSIENT">>, maps:get(<<"reason">>, Reply)),
-            ?assertEqual(0, meck:num_calls(imboy_journal, append, 2))
+            ?assertEqual(0, meck:num_calls(imboy_journal, append_if_session_lease, 3))
         end
     end}.
 
@@ -170,7 +172,7 @@ empty_did_fails_closed_test_() ->
             {reply, Reply} =
                 msg_journal_c2c_action:c2c_action(<<"xid-5">>, ?UID, EmptyDid),
             ?assertEqual(<<"ACT_REJECTED_TRANSIENT">>, maps:get(<<"reason">>, Reply)),
-            ?assertEqual(0, meck:num_calls(imboy_journal, append, 2))
+            ?assertEqual(0, meck:num_calls(imboy_journal, append_if_session_lease, 3))
         end
     end}.
 
@@ -190,7 +192,7 @@ invalid_action_rejected_test_() ->
                 ),
             ?assertEqual(<<"c2c_action_rejected">>, maps:get(<<"action">>, Reply)),
             ?assertEqual(<<"ACT_REJECTED_INVALID">>, maps:get(<<"reason">>, Reply)),
-            ?assertEqual(0, meck:num_calls(imboy_journal, append, 2))
+            ?assertEqual(0, meck:num_calls(imboy_journal, append_if_session_lease, 3))
         end
     end}.
 
@@ -205,7 +207,7 @@ empty_targets_rejected_test_() ->
                     frame_data(#{<<"msg_ids">> => []})
                 ),
             ?assertEqual(<<"ACT_REJECTED_INVALID">>, maps:get(<<"reason">>, Reply)),
-            ?assertEqual(0, meck:num_calls(imboy_journal, append, 2))
+            ?assertEqual(0, meck:num_calls(imboy_journal, append_if_session_lease, 3))
         end
     end}.
 
@@ -221,7 +223,7 @@ oversized_batch_rejected_test_() ->
                     frame_data(#{<<"msg_ids">> => TooMany})
                 ),
             ?assertEqual(<<"ACT_REJECTED_INVALID">>, maps:get(<<"reason">>, Reply)),
-            ?assertEqual(0, meck:num_calls(imboy_journal, append, 2))
+            ?assertEqual(0, meck:num_calls(imboy_journal, append_if_session_lease, 3))
         end
     end}.
 
@@ -241,7 +243,7 @@ foreign_cursor_key_rejected_test_() ->
                     })
                 ),
             ?assertEqual(<<"ACT_REJECTED_INVALID">>, maps:get(<<"reason">>, Reply)),
-            ?assertEqual(0, meck:num_calls(imboy_journal, append, 2))
+            ?assertEqual(0, meck:num_calls(imboy_journal, append_if_session_lease, 3))
         end
     end}.
 
@@ -279,7 +281,7 @@ self_peer_rejected_test_() ->
                     frame_data(#{<<"peer">> => ?UID})
                 ),
             ?assertEqual(<<"ACT_REJECTED_INVALID">>, maps:get(<<"reason">>, Reply)),
-            ?assertEqual(0, meck:num_calls(imboy_journal, append, 2))
+            ?assertEqual(0, meck:num_calls(imboy_journal, append_if_session_lease, 3))
         end
     end}.
 
@@ -299,7 +301,7 @@ client_claimed_act_partition_is_not_a_coordinate_test_() ->
                     })
                 ),
             ?assertEqual(<<"ACT_REJECTED_INVALID">>, maps:get(<<"reason">>, Reply)),
-            ?assertEqual(0, meck:num_calls(imboy_journal, append, 2))
+            ?assertEqual(0, meck:num_calls(imboy_journal, append_if_session_lease, 3))
         end
     end}.
 

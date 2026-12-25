@@ -54,6 +54,16 @@ unknown; this process does not exit when the Journal is unavailable.
 -export([append_c2c_mutation/4, c2c_mutation_accepted_at/2]).
 -export([verify_c2c_mutation/2, c2c_projected_read_source_positions/2]).
 -export([get_event/2]).
+-export([
+    due_recipient_hints/2,
+    complete_recipient_hint/3,
+    append_recipient_at/6,
+    scheduled_recipient_mutation/6,
+    scheduled_recipient_holds/4,
+    group_member_status/5,
+    append_group_action/5,
+    group_action_recipients/4
+]).
 
 -define(SERVER, ?MODULE).
 -define(ENV_KEY, journal_transport_remote).
@@ -117,10 +127,8 @@ confirmed_c2c_devices(Target, Tenant, To, Devices, Timeout) ->
 append_c2c_message_ack(MsgId, Proof, Timeout) ->
     call(append_c2c_message_ack, [MsgId, Proof, Timeout], Timeout).
 append_device_ack(Proof, _Event, _PayloadMap, _Timeout) when not is_map(Proof) ->
-    %% remote 必须有会话 proof 才能上 wire；local 分流忽略 Proof，不走这里。
-    %% remote requires a session proof to go on the wire; the local dispatch
-    %% ignores Proof and never reaches this clause.
-    {error, {journal_unavailable, session_proof_unavailable}};
+    %% local/remote 均走 append_if_session_lease，Proof 非 map 返回一致 fail-closed。
+    {error, invalid_lease_proof};
 append_device_ack(Proof, Event, PayloadMap, Timeout) ->
     call(append_device_ack, [Proof, Event, PayloadMap, Timeout], Timeout).
 append_recipient(Tenant, Recipient, Source, Payload, Timeout) ->
@@ -128,10 +136,7 @@ append_recipient(Tenant, Recipient, Source, Payload, Timeout) ->
 verify_recipient(Event, Timeout) ->
     call(verify_recipient, [Event, Timeout], Timeout).
 append_c2c_action(Proof, _Event, _PayloadMap, _Timeout) when not is_map(Proof) ->
-    %% remote 必须有会话 proof 才能上 wire；local 分流忽略 Proof，不走这里。
-    %% remote requires a session proof to go on the wire; the local dispatch
-    %% ignores Proof and never reaches this clause.
-    {error, {journal_unavailable, session_proof_unavailable}};
+    {error, invalid_lease_proof};
 append_c2c_action(Proof, Event, PayloadMap, Timeout) ->
     call(append_c2c_action, [Proof, Event, PayloadMap, Timeout], Timeout).
 %% c2c_mutation 是 proof-carrying 的型化 op：proof 非 map 时按 facade 的
@@ -149,6 +154,27 @@ verify_c2c_mutation(Event, Timeout) ->
 c2c_projected_read_source_positions(Event, Timeout) ->
     call(c2c_projected_read_source_positions, [Event, Timeout], Timeout).
 get_event(EventId, Timeout) -> call(get_event, [EventId, Timeout], Timeout).
+due_recipient_hints(Limit, Timeout) -> call(due_recipient_hints, [Limit, Timeout], Timeout).
+complete_recipient_hint(Due, Id, Timeout) ->
+    call(complete_recipient_hint, [Due, Id, Timeout], Timeout).
+append_recipient_at(Tenant, Recipient, Source, Payload, Due, Timeout) ->
+    call(append_recipient_at, [Tenant, Recipient, Source, Payload, Due, Timeout], Timeout).
+scheduled_recipient_mutation(Tenant, Recipient, Source, Action, Token, Timeout) ->
+    call(
+        scheduled_recipient_mutation, [Tenant, Recipient, Source, Action, Token, Timeout], Timeout
+    ).
+scheduled_recipient_holds(Tenant, After, Limit, Timeout) ->
+    call(scheduled_recipient_holds, [Tenant, After, Limit, Timeout], Timeout).
+group_member_status(Group, Tenant, Epoch, Actor, Timeout) ->
+    call(group_member_status, [Group, Tenant, Epoch, Actor, Timeout], Timeout).
+append_group_action(_Group, _Epoch, _Request, Proof, _Timeout) when not is_map(Proof) ->
+    {error, invalid_lease_proof};
+append_group_action(Group, Epoch, Request, Proof, Timeout) ->
+    call(append_group_action, [Group, Epoch, Request, Proof, Timeout], Timeout).
+group_action_recipients(_Group, _Epoch, Proof, _Timeout) when not is_map(Proof) ->
+    {error, invalid_lease_proof};
+group_action_recipients(Group, Epoch, Proof, Timeout) ->
+    call(group_action_recipients, [Group, Epoch, Proof, Timeout], Timeout).
 
 %% facade 允许 infinity；wire 侧落到 Journal 的 deadline 上限。
 wait(infinity) -> ?DEFAULT_TIMEOUT_MS;

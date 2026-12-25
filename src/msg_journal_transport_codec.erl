@@ -41,7 +41,13 @@ an mTLS-authenticated peer can reach this path).
 -define(TUPLE_TAGS, [<<"ok">>, <<"error">>, <<"timeout">>, <<"journal_unavailable">>]).
 %% {ok, Tag, ...} 第二位的状态词（有限集合，不创建新原子）。
 -define(STATE_TAGS, [
-    <<"ok">>, <<"unowned">>, <<"committed">>, <<"duplicate">>, <<"checkpointed">>
+    <<"ok">>,
+    <<"unowned">>,
+    <<"committed">>,
+    <<"duplicate">>,
+    <<"checkpointed">>,
+    <<"active">>,
+    <<"revoked">>
 ]).
 %% ra:leader_query 的 Reply 带 {{Index, Term}, Value} 包装。
 -define(LEADER_QUERY_OPS, [overview, list_partitions, partition_head, checkpoint_position]).
@@ -221,7 +227,92 @@ wire_args(Op, [Event, Timeout]) when
         <<"timeout_ms">> => timeout(Timeout)
     };
 wire_args(get_event, [EventId, Timeout]) ->
-    #{<<"event_id">> => EventId, <<"timeout_ms">> => timeout(Timeout)}.
+    #{<<"event_id">> => EventId, <<"timeout_ms">> => timeout(Timeout)};
+wire_args(due_recipient_hints, [Limit, Timeout]) ->
+    #{<<"limit">> => Limit, <<"timeout_ms">> => timeout(Timeout)};
+wire_args(complete_recipient_hint, [Due, Id, Timeout]) ->
+    #{<<"due">> => Due, <<"id">> => Id, <<"timeout_ms">> => timeout(Timeout)};
+wire_args(append_recipient_at, [Tenant, Recipient, Source, Payload, Due, Timeout]) ->
+    #{
+        <<"tenant">> => Tenant,
+        <<"recipient">> => Recipient,
+        <<"source">> => Source,
+        <<"payload">> => Payload,
+        <<"due">> => Due,
+        <<"timeout_ms">> => timeout(Timeout)
+    };
+wire_args(scheduled_recipient_mutation, [Tenant, Recipient, Source, Action, Token, Timeout]) ->
+    #{
+        <<"tenant">> => Tenant,
+        <<"recipient">> => Recipient,
+        <<"source">> => Source,
+        <<"action">> => reminder_action(Action),
+        <<"token">> => Token,
+        <<"timeout_ms">> => timeout(Timeout)
+    };
+wire_args(scheduled_recipient_holds, [Tenant, After, Limit, Timeout]) ->
+    #{
+        <<"tenant">> => Tenant,
+        <<"after">> => After,
+        <<"limit">> => Limit,
+        <<"timeout_ms">> => timeout(Timeout)
+    };
+wire_args(group_member_status, [Group, Tenant, Epoch, Actor, Timeout]) ->
+    #{
+        <<"group">> => Group,
+        <<"tenant">> => Tenant,
+        <<"epoch">> => Epoch,
+        <<"actor">> => Actor,
+        <<"timeout_ms">> => timeout(Timeout)
+    };
+wire_args(append_group_action, [Group, Epoch, Request, Proof, Timeout]) ->
+    #{
+        <<"group">> => Group,
+        <<"epoch">> => Epoch,
+        <<"request">> => group_action_request(Request),
+        <<"proof">> => proof(session, Proof),
+        <<"timeout_ms">> => timeout(Timeout)
+    };
+wire_args(group_action_recipients, [Group, Epoch, Proof, Timeout]) ->
+    #{
+        <<"group">> => Group,
+        <<"epoch">> => Epoch,
+        <<"proof">> => proof(session, Proof),
+        <<"timeout_ms">> => timeout(Timeout)
+    }.
+
+reminder_action(hold) -> <<"hold">>;
+reminder_action(release) -> <<"release">>;
+reminder_action(cancel) -> <<"cancel">>;
+reminder_action(Other) when is_binary(Other) -> Other;
+reminder_action(_) -> <<>>.
+
+group_action_kind_bin(read) -> <<"read">>;
+group_action_kind_bin(revoke) -> <<"revoke">>;
+group_action_kind_bin(edit) -> <<"edit">>;
+group_action_kind_bin(Bin) when is_binary(Bin) -> Bin;
+group_action_kind_bin(_) -> <<>>.
+
+group_action_request(Request) when is_map(Request) ->
+    Base = #{
+        <<"id">> => maps:get(id, Request, <<>>),
+        <<"kind">> => group_action_kind_bin(maps:get(kind, Request, undefined)),
+        <<"target">> => maps:get(target, Request, <<>>),
+        <<"target_msg_id">> => maps:get(target_msg_id, Request, <<>>),
+        <<"content">> => maps:get(content, Request, <<>>),
+        <<"window_ms">> => maps:get(window_ms, Request, 0)
+    },
+    case maps:is_key(member_version, Request) orelse maps:is_key(read_msg_ids, Request) of
+        true ->
+            Base#{
+                <<"member_version">> => maps:get(member_version, Request, 0),
+                <<"read_msg_ids">> => maps:get(read_msg_ids, Request, [])
+            };
+        false ->
+            Base
+    end;
+group_action_request(_) ->
+    #{}.
 
 mutation_request(#{kind := Kind} = Request) when is_atom(Kind) ->
     #{
@@ -419,8 +510,70 @@ restore_op(c2c_projected_read_source_positions, Result) ->
         _ ->
             restore(Result)
     end;
+%% due_recipient_hints：{ok, {ok, [{Due, Id, Tenant, Recipient}]}, Server}；
+%% Recipient 在 jsonable 中由原子/元组降为 binary/list，按有限标签精确还原。
+restore_op(due_recipient_hints, Result) ->
+    case Result of
+        [<<"ok">>, [<<"ok">>, Hints], Server] when is_list(Hints) ->
+            case hint_entries(Hints) of
+                {ok, Restored} -> {ok, {ok, Restored}, restore(Server)};
+                error -> restore(Result)
+            end;
+        _ ->
+            restore(Result)
+    end;
+%% scheduled_recipient_holds：{ok, {ok, [{Id, {Recipient, Source, Token, Now}}], Last}, Server}
+restore_op(scheduled_recipient_holds, Result) ->
+    case Result of
+        [<<"ok">>, [<<"ok">>, Holds, Last], Server] when is_list(Holds) ->
+            case hold_entries(Holds) of
+                {ok, Restored} -> {ok, {ok, Restored, restore(Last)}, restore(Server)};
+                error -> restore(Result)
+            end;
+        _ ->
+            restore(Result)
+    end;
 restore_op(_Op, Result) ->
     restore(Result).
+
+hint_entries(L) ->
+    try
+        {ok, [hint_entry(E) || E <- L]}
+    catch
+        throw:bad_hint -> error
+    end.
+
+hint_entry([Due, Id, Tenant, Rec]) when is_integer(Due), is_binary(Id), is_binary(Tenant) ->
+    {Due, Id, Tenant, hint_recipient(Rec)};
+hint_entry(_) ->
+    throw(bad_hint).
+
+hint_recipient(Rec) when is_integer(Rec) ->
+    Rec;
+hint_recipient([<<"c2c_mutation">>, A, P]) when is_integer(A), is_integer(P) ->
+    {c2c_mutation, A, P};
+hint_recipient([<<"wal_group">>, L]) when is_list(L) ->
+    {wal_group, L};
+hint_recipient([<<"group_terminal">>, R]) when is_integer(R) ->
+    {group_terminal, R};
+hint_recipient([<<"wal_recipient">>, R]) when is_integer(R) ->
+    {wal_recipient, R};
+hint_recipient(_) ->
+    throw(bad_hint).
+
+hold_entries(L) ->
+    try
+        {ok, [hold_entry(E) || E <- L]}
+    catch
+        throw:bad_hold -> error
+    end.
+
+hold_entry([Id, [Recipient, Source, Token, Now]]) when
+    is_binary(Id), is_integer(Recipient), is_binary(Source), is_binary(Token), is_integer(Now)
+->
+    {Id, {Recipient, Source, Token, Now}};
+hold_entry(_) ->
+    throw(bad_hold).
 
 %% list_partitions 返回 [Partition | {Partition, HighSeq}]：两元素且首位为
 %% binary 的是元组，其余保持分区名。

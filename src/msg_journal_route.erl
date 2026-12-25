@@ -43,6 +43,16 @@ inventory wires each of them.
 -export([append_c2c_mutation/4, c2c_mutation_accepted_at/2]).
 -export([verify_c2c_mutation/2, c2c_projected_read_source_positions/2]).
 -export([get_event/2]).
+-export([
+    due_recipient_hints/2,
+    complete_recipient_hint/3,
+    append_recipient_at/6,
+    scheduled_recipient_mutation/6,
+    scheduled_recipient_holds/4,
+    group_member_status/5,
+    append_group_action/5,
+    group_action_recipients/4
+]).
 
 -define(MODE_KEY, {?MODULE, mode}).
 
@@ -78,10 +88,9 @@ confirmed_c2c_devices(Target, Tenant, To, Devices, Timeout) ->
     dispatch(confirmed_c2c_devices, [Target, Tenant, To, Devices, Timeout]).
 append_c2c_message_ack(MsgId, Proof, Timeout) ->
     dispatch(append_c2c_message_ack, [MsgId, Proof, Timeout]).
-%% 设备 ACK 的类型受限追加。local：facade 没有 append_device_ack/4——wire op
-%% 是 facade append/2 的传输分解，故落到 append(Event, Timeout)（Proof/
-%% PayloadMap 不用，行为与直调 append 逐字节一致）；remote：client 按
-%% proof + payload 标量上 wire，Journal 端从 proof 身份重建同一事件。
+%% 设备 ACK 的类型受限追加（A2 租约收紧）：local 与 remote 均落机器端原子
+%% append_if_session_lease（校验会话租约 fence/时效 + proof 身份分区绑定 +
+%% 幂等追加）；local 忽略 PayloadMap，与 remote 上 wire 重建事件语义一致。
 %% Type-restricted device-ACK append. local: the facade has no
 %% append_device_ack/4 — the wire op is the transport decomposition of facade
 %% append/2, so it lands on append(Event, Timeout) (Proof/PayloadMap unused,
@@ -90,7 +99,7 @@ append_c2c_message_ack(MsgId, Proof, Timeout) ->
 %% proof identity.
 append_device_ack(Proof, Event, PayloadMap, Timeout) ->
     case mode() of
-        local -> imboy_journal:append(Event, Timeout);
+        local -> imboy_journal:append_if_session_lease(Proof, Event, Timeout);
         remote -> msg_journal_transport_client:append_device_ack(Proof, Event, PayloadMap, Timeout)
     end.
 %% S2C 收件人通知（系统侧写入）：facade 同名同 arity，local 直通、remote 走
@@ -107,14 +116,14 @@ append_recipient(Tenant, Recipient, Source, Payload, Timeout) ->
 %% remote goes on the wire.
 verify_recipient(Event, Timeout) ->
     dispatch(verify_recipient, [Event, Timeout]).
-%% C2C read/ack 动作（act: 通道）的类型受限追加：local 落 facade append/2
-%% （Proof/PayloadMap 不用，行为与直调逐字节一致）；remote 走 proof+标量。
+%% C2C read/ack 动作（act: 通道）的类型受限追加（A2 租约收紧）：local 与
+%% remote 均落机器端原子 append_if_session_lease；local 忽略 PayloadMap。
 %% Type-restricted C2C read/ack action append (act: channel): local lands on
 %% facade append/2 (Proof/PayloadMap unused, byte-for-byte the direct append);
 %% remote goes on the wire with proof + scalars.
 append_c2c_action(Proof, Event, PayloadMap, Timeout) ->
     case mode() of
-        local -> imboy_journal:append(Event, Timeout);
+        local -> imboy_journal:append_if_session_lease(Proof, Event, Timeout);
         remote -> msg_journal_transport_client:append_c2c_action(Proof, Event, PayloadMap, Timeout)
     end.
 %% C2C 撤回/编辑/已读耐久通道（c2cmut:）：facade 同名同 arity，local 直通、
@@ -132,6 +141,20 @@ verify_c2c_mutation(Event, Timeout) ->
 c2c_projected_read_source_positions(Event, Timeout) ->
     dispatch(c2c_projected_read_source_positions, [Event, Timeout]).
 get_event(EventId, Timeout) -> dispatch(get_event, [EventId, Timeout]).
+due_recipient_hints(Limit, Timeout) -> dispatch(due_recipient_hints, [Limit, Timeout]).
+complete_recipient_hint(Due, Id, Timeout) -> dispatch(complete_recipient_hint, [Due, Id, Timeout]).
+append_recipient_at(Tenant, Recipient, Source, Payload, Due, Timeout) ->
+    dispatch(append_recipient_at, [Tenant, Recipient, Source, Payload, Due, Timeout]).
+scheduled_recipient_mutation(Tenant, Recipient, Source, Action, Token, Timeout) ->
+    dispatch(scheduled_recipient_mutation, [Tenant, Recipient, Source, Action, Token, Timeout]).
+scheduled_recipient_holds(Tenant, After, Limit, Timeout) ->
+    dispatch(scheduled_recipient_holds, [Tenant, After, Limit, Timeout]).
+group_member_status(Group, Tenant, Epoch, Actor, Timeout) ->
+    dispatch(group_member_status, [Group, Tenant, Epoch, Actor, Timeout]).
+append_group_action(Group, Epoch, Request, Proof, Timeout) ->
+    dispatch(append_group_action, [Group, Epoch, Request, Proof, Timeout]).
+group_action_recipients(Group, Epoch, Proof, Timeout) ->
+    dispatch(group_action_recipients, [Group, Epoch, Proof, Timeout]).
 
 -spec dispatch(atom(), [term()]) -> term().
 dispatch(Op, Args) ->

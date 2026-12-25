@@ -1092,9 +1092,17 @@ validate_message_by_type(<<"S2C">>, Msg) ->
 %% C2C/C2G 持久化消息 ID 均为 varchar(40)：保留 legacy xid 与 Journal
 %% 前缀形态，只拒绝必然无法落库的 >40 字节 ID；不增加格式硬拒。
 validate_message_by_type(Type, Msg) when Type =:= <<"C2G">>; Type =:= <<"C2C">> ->
-    case byte_size(maps:get(<<"id">>, Msg)) =< 40 of
-        true -> validate_content_message(Type, Msg);
-        false -> {error, <<"invalid_msgid">>}
+    case maps:get(<<"action">>, Msg, <<>>) of
+        <<"device_ack">> ->
+            %% device_ack 是游标控制帧（注册表含 c2c/c2g device_ack），App 原生
+            %% 信封不带聊天消息字段；身份权威在会话门（journal_auth_context），
+            %% 不信任客户端 from/to。
+            validate_device_ack_envelope(Msg);
+        _ ->
+            case byte_size(maps:get(<<"id">>, Msg)) =< 40 of
+                true -> validate_content_message(Type, Msg);
+                false -> {error, <<"invalid_msgid">>}
+            end
     end;
 validate_message_by_type(<<"C2S">> = Type, Msg) ->
     validate_content_message(Type, Msg);
@@ -1111,6 +1119,23 @@ validate_message_by_type(Type, Msg) when is_binary(Type) ->
     end;
 validate_message_by_type(_Type, _Msg) ->
     {error, <<"invalid_message_format">>}.
+
+-spec validate_device_ack_envelope(map()) -> {ok, map()} | {error, binary()}.
+validate_device_ack_envelope(Msg) ->
+    case byte_size(maps:get(<<"id">>, Msg)) =< 40 of
+        false ->
+            {error, <<"invalid_msgid">>};
+        true ->
+            case maps:get(<<"payload">>, Msg, undefined) of
+                Payload when is_map(Payload) ->
+                    case validate_e2ee_envelope(maps:get(<<"e2ee">>, Msg, null)) of
+                        ok -> {ok, Msg};
+                        {error, _} = Err -> Err
+                    end;
+                _ ->
+                    {error, <<"invalid_device_ack_payload">>}
+            end
+    end.
 
 -spec validate_content_message(binary(), map()) -> {ok, map()} | {error, binary()}.
 validate_content_message(_Type, Msg) ->
