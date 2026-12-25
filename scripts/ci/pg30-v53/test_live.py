@@ -217,24 +217,57 @@ class ShortScope(unittest.TestCase):
         for forbidden in ("--counts", "--fault", "--reply-timeout-s", "--projection-timeout-s", "--confirm-long-outage"):
             self.assertNotIn(forbidden, args)
 
-    def test_receipt_bounds_fixed_stock_run_and_no_formal_pass(self):
+    def test_receipt_binds_distinct_stock_unit_and_primary_send_counts(self):
         pg = {"owner": "pg30v53-act-" + "a" * 16}
         candidate = {"tar_sha256": "c" * 64, "beam_sha256": {}}
         plan = {"matrix_id": "fixed", "profile": "short_rehearsal", "outage_seconds": 95,
-                "planned_send_total": 112, "planned_digest": "f" * 64}
+                "planned_send_total": 112, "planned_digest": "f" * 64, "units": []}
+        events = []
+        for i in range(112):
+            family, steps = (("s2c_notice", ("c2c_send", "s2c_delete")) if i < 42
+                             else ("device_ack", ("c2c_send", "device_ack")))
+            plan["units"].append({"unit_key": str(i), "family": family,
+                                  "steps": [{"step": step} for step in steps]})
+            events.append({"event": "unit_finished", "unit_key": str(i), "family": family,
+                           "sent_count": 2 if i < 42 else 1})
+        # Stock deliberately excludes control units and ACK-only requests
+        # from this counter; other stock evidence still guards them.
+        plan["units"].append({"unit_key": "control", "family": "control"})
+        events.append({"event": "unit_finished", "unit_key": "control", "family": "control", "sent_count": 1})
         receipt = {"run_id": pg["owner"] + short.RUN_SUFFIX, "profile": plan["profile"],
                    "verdict": "PASS", "violations": [], "fault": None, "reconcile_ok": True,
                    "pre_recovery_missing": 0, "lease_check_1800s_continuity": "NOT_RUN", "candidate": candidate,
                    "matrix_id": plan["matrix_id"], "planned_digest": plan["planned_digest"],
-                   "actual_sent_total": 112, "planned_total": 112, "pg_ready_to_reconcile_s": 3.0,
+                   "actual_sent_total": 154, "planned_total": 112, "pg_ready_to_reconcile_s": 3.0,
                    "outage": {"outage_measured_seconds": 96.0, "confirmed_unavailability_s": 95.4}}
-        success = short.public_short(receipt, "d" * 64, plan, pg, candidate)
+        success = short.public_short(receipt, "d" * 64, plan, pg, candidate, events)
         self.assertEqual(success["formal_pg30"], "NOT_RUN")
-        for bad in ({"actual_sent_total": 111}, {"lease_check_1800s_continuity": "VERIFIED"},
-                    {"outage": {"outage_measured_seconds": 120.1, "confirmed_unavailability_s": 95.4}},
-                    {"outage": {"outage_measured_seconds": 96.0, "confirmed_unavailability_s": 94.999}}):
-            with self.subTest(bad=bad), self.assertRaises(ValueError):
-                short.public_short(receipt | bad, "d" * 64, plan, pg, candidate)
+        self.assertEqual(success["observed_business_units"], 112)
+        self.assertEqual(success["observed_primary_sends"], 154)
+        for bad, expected_assertion in (
+            ({"actual_sent_total": 112}, "REPORTED_COUNTS"),
+            ({"actual_sent_total": 153}, "REPORTED_COUNTS"),
+            ({"actual_sent_total": 155}, "REPORTED_COUNTS"),
+            ({"planned_total": 111}, "REPORTED_COUNTS"),
+            ({"lease_check_1800s_continuity": "VERIFIED"}, "VERDICT"),
+            ({"candidate": {}}, "IDENTITY"),
+            ({"reconcile_ok": False}, "RECOVERY"),
+            ({"outage": {"outage_measured_seconds": 120.1, "confirmed_unavailability_s": 95.4}}, "TIMING"),
+            ({"outage": {"outage_measured_seconds": 96.0, "confirmed_unavailability_s": 94.999}}, "TIMING"),
+        ):
+            with self.subTest(bad=bad):
+                observed = short.describe_receipt(receipt | bad, plan, events)
+                with self.assertRaises(ValueError):
+                    short.public_short(receipt | bad, "d" * 64, plan, pg, candidate, events, observed)
+                self.assertEqual(observed["assertion"], expected_assertion)
+                self.assertIs(short.validate_receipt_observation(observed), observed)
+        for bad in (events[1:], [events[0]] + events,
+                    [events[0] | {"sent_count": 1}] + events[1:42] +
+                    [events[42] | {"sent_count": 2}] + events[43:]):
+            observed = short.describe_receipt(receipt, plan, bad)
+            with self.assertRaises(ValueError):
+                short.public_short(receipt, "d" * 64, plan, pg, candidate, bad, observed)
+            self.assertEqual(observed["assertion"], "LEDGER_COUNTS")
 
     def test_five_observed_devices_not_just_minted_tokens(self):
         def event(name, seq, **kv):
@@ -324,6 +357,54 @@ class ShortFailureDiagnostics(unittest.TestCase):
             self.assertNotIn("arbitrary", json.dumps(receipt))
             with self.assertRaises(ValueError):
                 short.validate_failure(receipt | {"raw": "forbidden"})
+
+
+    def test_receipt_observation_is_bounded_and_only_emitted_on_failure(self):
+        from unittest.mock import patch
+
+        def fail_after_receipt(_mod, _cfg, _root, _env, _pg, _source, _candidate,
+                               _group, _ids, _tokens, _key, _bind, state, _run_dir):
+            state["phase"] = "receipt"
+            state["stock_exit"] = 0
+            state["pg_check"] = "EXACT_SQL_RUNNING"
+            detail = short.describe_receipt(
+                {"actual_sent_total": 154, "planned_total": 112, "raw": "never-export-mark",
+                 "outage": {"confirmed_unavailability_s": 95.125, "outage_measured_seconds": 120.1234},
+                 "pg_ready_to_reconcile_s": "not-an-allowed-number"},
+                {"planned_send_total": 112},
+                [{"event": "unit_finished", "family": "c2c", "sent_count": 1, "uid": 900000007},
+                 {"event": "unit_finished", "family": "c2c", "sent_count": 1 << 31},
+                 {"event": "unit_finished", "family": "control", "sent_count": 2}],
+            )
+            detail["assertion"] = "TIMING"
+            state["receipt_observation"] = detail
+            raise ValueError("private-error-mark")
+
+        with tempfile.TemporaryDirectory() as t, patch.object(short, "execute", fail_after_receipt):
+            path = Path(t)
+            output = path / "short-failure.private.json"
+            with self.assertRaises(ValueError):
+                short.run(None, None, path, {}, self.pg, self.candidate, self.candidate,
+                          None, None, None, None, None, output)
+            exported = output.read_text()
+            info = short.validate_failure(json.loads(exported))
+            obs = info["receipt_observation"]
+            self.assertEqual(info["stage"], "FIXED_95S_FAILED_NOT_ACCEPTANCE")
+            self.assertEqual(obs, {"assertion": "TIMING",
+                                   "plan_business_units": 112, "reported_business_units": 112,
+                                   "reported_primary_sends": 154, "ledger_business_units": 2,
+                                   "ledger_primary_sends": None, "reported_unavailable_ms": 95125,
+                                   "reported_sql_ready_ms": 120123, "reported_reconcile_ms": None})
+            self.assertNotIn("never-export-mark", exported)
+            self.assertNotIn("private-error-mark", exported)
+            self.assertNotIn("900000007", exported)
+            for bad in ({"assertion": "private/path"}, {"raw": "cannot export"},
+                        {"reported_unavailable_ms": -1}, {"reported_reconcile_ms": 600001},
+                        {"reported_primary_sends": True}, {"reported_business_units": 4097}):
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    short.validate_failure(info | {"receipt_observation": obs | bad})
+            with self.assertRaises(ValueError):
+                short.validate_failure(info | {"phase": "token_admission"})
 
 
 
