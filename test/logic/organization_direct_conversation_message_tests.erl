@@ -61,22 +61,26 @@ encrypted_deployment_accepts_e2ee_envelope_test() ->
     end).
 
 encrypted_attachments_are_admitted_without_an_outer_payload_test() ->
-    lists:foreach(
-        fun(Type) ->
-            with_mocks(fun() ->
+    %% The two independent cases exercise identical mocked boundaries. Install
+    %% them once under the unchanged EUnit timer, and reset per-case state.
+    with_mocks(fun() ->
+        lists:foreach(
+            fun(Type) ->
+                put_defaults(),
+                MsgId = <<"org-attachment-", Type/binary>>,
                 Data = attachment_data(Type),
-                ?assertEqual(
-                    ok, ?LOGIC:send(<<"org-attachment">>, ?SENDER, <<"202">>, ?PEER, Data)
-                ),
-                assert_ack(<<"org-attachment">>),
+                ?assertEqual(ok, ?LOGIC:send(MsgId, ?SENDER, <<"202">>, ?PEER, Data)),
+                assert_ack(MsgId),
                 Context = get(captured_context),
                 ?assertEqual(Type, maps:get(msg_type, Context)),
                 ?assertEqual(<<>>, maps:get(payload_json, Context)),
-                ?assertEqual(?CONV, maps:get(conversation_id, Context))
-            end)
-        end,
-        [<<"file">>, <<"image">>]
-    ).
+                ?assertEqual(?CONV, maps:get(conversation_id, Context)),
+                ?assertEqual(maps:get(<<"e2ee">>, Data), maps:get(e2ee, Context))
+            end,
+            [<<"file">>, <<"image">>]
+        ),
+        ?assertEqual(2, meck:num_calls(msg_journal_writer, append_context_with_lease, 4))
+    end).
 
 attachments_with_visible_payload_are_rejected_test() ->
     with_mocks(fun() ->
