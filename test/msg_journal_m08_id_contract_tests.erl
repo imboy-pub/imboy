@@ -185,6 +185,96 @@ manifest_real_build_stays_consistent_with_supply_test_() ->
     end}.
 
 %% ===================================================================
+%% Remote (dedicated) Journal instance identity
+%% ===================================================================
+
+remote_instance_id_uses_dedicated_journal_member_not_backend_node_test_() ->
+    {setup, fun wire_setup/0, fun wire_cleanup/1, fun(_) ->
+        fun() ->
+            JNode = 'uirv1journal@127.0.0.1',
+            meck_helper:setup_mock(msg_journal_route, [
+                {mode, 0, fun() -> remote end},
+                {health, 0, fun() -> {ok, [{imboy_journal, JNode}], {imboy_journal, JNode}} end}
+            ]),
+            ?assertEqual(
+                {ok, <<"imboy_journal@uirv1journal@127.0.0.1">>},
+                msg_journal_id_contract:instance_id()
+            ),
+            ?assertMatch(
+                {ok, #{
+                    <<"journal_c2c_text">> := 1,
+                    <<"instance_id">> := <<"imboy_journal@uirv1journal@127.0.0.1">>
+                }},
+                msg_journal_id_contract:supply()
+            ),
+            %% Local imboy_journal:server_id/0 must never be consulted in remote mode.
+            meck_helper:setup_mock(imboy_journal, [
+                {server_id, 0, fun() -> error(local_journal_called_in_remote_mode) end}
+            ]),
+            ?assertMatch(
+                {ok, <<"imboy_journal@uirv1journal@127.0.0.1">>},
+                msg_journal_id_contract:instance_id()
+            )
+        end
+    end}.
+
+remote_instance_id_stable_across_member_order_and_release_drift_test_() ->
+    {setup, fun wire_setup/0, fun wire_cleanup/1, fun(_) ->
+        fun() ->
+            N1 = 'j-a@127.0.0.1',
+            N2 = 'j-b@127.0.0.1',
+            N3 = 'j-c@127.0.0.1',
+            M1 = {imboy_journal, N1},
+            M2 = {imboy_journal, N2},
+            M3 = {imboy_journal, N3},
+            meck_helper:setup_mock(msg_journal_route, [
+                {mode, 0, fun() -> remote end},
+                {health, 0, fun() -> {ok, [M3, M1, M2], M3} end}
+            ]),
+            R1 = msg_journal_id_contract:instance_id(),
+            ?assertEqual({ok, <<"imboy_journal@j-a@127.0.0.1">>}, R1),
+            %% Leader rotation / member order change must not rotate instance_id.
+            meck_helper:setup_mock(msg_journal_route, [
+                {mode, 0, fun() -> remote end},
+                {health, 0, fun() -> {ok, [M2, M1, M3], M1} end}
+            ]),
+            ?assertEqual(R1, msg_journal_id_contract:instance_id())
+        end
+    end}.
+
+remote_instance_id_withholds_when_journal_not_ready_test_() ->
+    {setup, fun wire_setup/0, fun wire_cleanup/1, fun(_) ->
+        fun() ->
+            meck_helper:setup_mock(msg_journal_route, [
+                {mode, 0, fun() -> remote end},
+                {health, 0, fun() -> {ok, [], undefined} end}
+            ]),
+            ?assertMatch({error, _}, msg_journal_id_contract:instance_id()),
+            ?assertMatch({error, _}, msg_journal_id_contract:supply()),
+            meck_helper:setup_mock(msg_journal_route, [
+                {mode, 0, fun() -> remote end},
+                {health, 0, fun() -> {error, timeout} end}
+            ]),
+            ?assertEqual({error, timeout}, msg_journal_id_contract:instance_id())
+        end
+    end}.
+
+local_instance_id_still_uses_local_server_id_test_() ->
+    {setup, fun wire_setup/0, fun wire_cleanup/1, fun(_) ->
+        fun() ->
+            meck_helper:setup_mock(msg_journal_route, [
+                {mode, 0, fun() -> local end}
+            ]),
+            meck_helper:setup_mock(imboy_journal, [
+                {server_id, 0, fun() -> {ok, {imboy_journal, 'localnode@127.0.0.1'}} end}
+            ]),
+            ?assertEqual(
+                {ok, <<"imboy_journal@localnode@127.0.0.1">>}, msg_journal_id_contract:instance_id()
+            )
+        end
+    end}.
+
+%% ===================================================================
 %% GAP-6: lenient validation matrix
 %% ===================================================================
 
@@ -300,5 +390,5 @@ wire_setup() ->
     ok.
 
 wire_cleanup(_) ->
-    catch meck_helper:cleanup_mocks([msg_journal_id_contract]),
+    catch meck_helper:cleanup_mocks([msg_journal_id_contract, msg_journal_route, imboy_journal]),
     ok.
