@@ -3681,6 +3681,13 @@
   evidence: ".github/workflows/pg30-v53-native-preflight.yml"
   notes: "Default readiness-only. The dedicated approved temporary ref alone can run the fixed synthetic 95s proof."
 
+- path: scripts/ci/pg30-v53/baseline_v53.py
+  category: acceptance
+  disposition: keep
+  purpose: "Observe the stock V5.3 phase1 before-outage baseline without running an outage"
+  evidence: "scripts/ci/pg30-v53/live_v53.py"
+  notes: "Dedicated native runner ref, disposable fixture, no raw frames or lifecycle commands; does not attest short or formal outage."
+
 - path: scripts/ci/pg30-v53/test_live.py
   category: acceptance
   disposition: keep

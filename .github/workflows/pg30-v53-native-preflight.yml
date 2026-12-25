@@ -1,10 +1,10 @@
 name: PG30 V5.3 native phase1 readiness
 
-# Ordinary reviewed pushes are readiness-only. Only a deliberate first push to the
-# exact second temporary ref may run the stock 95-second synthetic short proof.
+# Ordinary reviewed pushes are readiness-only. The dedicated baseline ref can
+# only observe the no-outage stock baseline; the separate short ref enables 95s.
 on:
   push:
-    branches: [ci/pg30-v53-x64-20261224, ci/pg30-v53-x64-20261224-short]
+    branches: [ci/pg30-v53-x64-20261224, ci/pg30-v53-x64-20261224-short, ci/pg30-v53-x64-20261224-baseline]
     paths: ['.github/workflows/pg30-v53-native-preflight.yml', 'scripts/ci/pg30-v53/**']
 
 permissions:
@@ -51,7 +51,8 @@ jobs:
           set -euo pipefail
           umask 077
           . /etc/os-release
-          if [[ "$GITHUB_REF" == refs/heads/ci/pg30-v53-x64-20261224-short ]]; then
+          if [[ "$GITHUB_REF" == refs/heads/ci/pg30-v53-x64-20261224-short ||
+                "$GITHUB_REF" == refs/heads/ci/pg30-v53-x64-20261224-baseline ]]; then
             [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_RUN_ATTEMPT" == 1 ]]
           fi
           [[ "$ID:$VERSION_ID:$(uname -m):$RUNNER_ARCH" == ubuntu:24.04:x86_64:X64 ]]
@@ -298,18 +299,24 @@ jobs:
               "$python" -B -m unittest discover -s "$lane" -p 'test_live.py'
           rc=0
           short_status=NOT_RUN
+          baseline_status=NOT_RUN
           opts=()
           ready="$PG30_ROOT/live-readiness.private.log"
           if [[ "$GITHUB_REF" == refs/heads/ci/pg30-v53-x64-20261224-short ]]; then
             short_status=FAIL
             opts+=(--confirm-owned-short-95s)
             ready="$PG30_ROOT/short-lane-readiness.private.json"
+          elif [[ "$GITHUB_REF" == refs/heads/ci/pg30-v53-x64-20261224-baseline ]]; then
+            baseline_status=FAIL
+            opts+=(--diagnose-owned-baseline)
+            ready="$PG30_ROOT/baseline-lane-readiness.private.json"
           fi
           pg30_capture live_readiness "$PG30_ROOT/live-readiness.private.log" \
             "$python" -B "$lane/live_v53.py" --repo "$repo" --owned "$PG30_OWNED_DIR" \
               --publisher "$PG30_ROOT/publisher-payload" --archive "$archive" \
               --psql "$pg/bin/psql" --otp "$PG30_ROOT/otp" "${opts[@]}" || rc=$?
-          if ((rc)) && [[ "$short_status" == NOT_RUN || ! -O "$ready" || ! -f "$ready" || -L "$ready" ]]; then
+          if ((rc)) && [[ "$short_status:$baseline_status" == NOT_RUN:NOT_RUN ||
+                          ! -O "$ready" || ! -f "$ready" || -L "$ready" ]]; then
             printf 'phase1_live_readiness=FAIL\nshort_window=NOT_RUN\nformal_pg30=NOT_RUN\n' > "$PG30_EVIDENCE/verdict.txt"
             diagnostic="$PG30_ROOT/live-readyz-diagnostic.private.json"
             if [[ -f "$diagnostic" && ! -L "$diagnostic" && -O "$diagnostic" ]]; then
@@ -363,7 +370,34 @@ jobs:
             cp -- "$short_proof" "$PG30_EVIDENCE/short-proof.json"
             short_status=PASS
           fi
+          if [[ "$baseline_status" == FAIL ]]; then
+            baseline_file="$PG30_ROOT/baseline-diagnostic.private.json"
+            if [[ -O "$baseline_file" && -f "$baseline_file" && ! -L "$baseline_file" ]]; then
+              if baseline_result=$("$python" -B - "$lane" "$baseline_file" "$PG30_EVIDENCE/baseline-diagnostic.json" \
+                    <<'PY' 2> "$PG30_ROOT/baseline-diagnostic-validation.private.log"
+          import json, sys
+          from pathlib import Path
+          sys.path.insert(0, sys.argv[1])
+          import baseline_v53 as baseline
+          with Path(sys.argv[2]).open(encoding="utf-8") as source:
+              data = source.read(8193)
+          baseline.prep.require(0 < len(data) <= 8192, "baseline diagnostic size mismatch")
+          doc = baseline.validate(json.loads(data))
+          baseline.prep.write_json(Path(sys.argv[3]), doc)
+          print(doc["outcome"])
+          PY
+              ); then
+                baseline_status="$baseline_result"
+              fi
+            fi
+            # The baseline is diagnostic only. No outage can be credited here
+            # and a missing/failed observation can never make the job green.
+            [[ "$baseline_status" == BASELINE_MET ]] || rc=2
+          fi
           printf 'phase1_live_readiness=PASS\nshort_window=%s\nformal_pg30=NOT_RUN\n' "$short_status" > "$PG30_EVIDENCE/verdict.txt"
+          if [[ "$baseline_status" != NOT_RUN ]]; then
+            printf 'baseline_diagnostic=%s\n' "$baseline_status" >> "$PG30_EVIDENCE/verdict.txt"
+          fi
           exit "$rc"
 
       - name: Capture bounded compiler diagnostics from public source builds
@@ -409,6 +443,7 @@ jobs:
             ${{ env.PG30_EVIDENCE }}/live-readyz-diagnostic.json
             ${{ env.PG30_EVIDENCE }}/short-proof.json
             ${{ env.PG30_EVIDENCE }}/short-failure.json
+            ${{ env.PG30_EVIDENCE }}/baseline-diagnostic.json
             ${{ env.PG30_EVIDENCE }}/verdict.txt
             ${{ env.PG30_EVIDENCE }}/compiler-diagnostics.txt
             ${{ env.PG30_EVIDENCE }}/fixture-stages.tsv

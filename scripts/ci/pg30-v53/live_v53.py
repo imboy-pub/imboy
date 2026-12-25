@@ -18,6 +18,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import IO
 
+import baseline_v53 as baseline
 import live_readyz_diagnostics as diag
 import migrate_v53 as migration
 import prepare_v53 as prep
@@ -471,13 +472,16 @@ def validate_public_receipt(raw: IO, pg, candidate):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check-host-policy", action="store_true")
-    parser.add_argument("--confirm-owned-short-95s", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--confirm-owned-short-95s", action="store_true")
+    mode.add_argument("--diagnose-owned-baseline", action="store_true")
     inputs = ("repo", "owned", "publisher", "archive", "psql", "otp")
     for name in inputs:
         parser.add_argument("--" + name, type=Path)
     args = parser.parse_args()
     available = sum(getattr(args, name) is not None for name in inputs)
-    if (args.check_host_policy and (available != 0 or args.confirm_owned_short_95s)) or (
+    if (args.check_host_policy and (available != 0 or args.confirm_owned_short_95s
+                                    or args.diagnose_owned_baseline)) or (
             not args.check_host_policy and available != len(inputs)):
         parser.error("choose host-policy preflight or supply all same-job readiness inputs")
     stage = "host"
@@ -485,6 +489,7 @@ def main():
         os.umask(0o077)
         if not args.check_host_policy:
             short.authorize_short(args.confirm_owned_short_95s, os.environ)
+            baseline.authorize(args.diagnose_owned_baseline, os.environ)
         prep.native_actions()
         stage = "loopback_policy"
         prove_backend_cgroup()
@@ -531,7 +536,7 @@ def main():
         import pg30v52_controller as controller
         os.environ["PSYCOPG_IMPL"] = "python"
         import psycopg
-        if args.confirm_owned_short_95s:
+        if args.confirm_owned_short_95s or args.diagnose_owned_baseline:
             from websockets.asyncio.client import connect
             prep.require(callable(connect), "missing stock short WebSocket runtime")
         prep.require(psycopg.pq.version() == 180007, "stock SQL runner must use native PG18.7 libpq")
@@ -611,6 +616,25 @@ def main():
                 short_proof = short.run(controller, cfg, root, env, pg, candidate, seen, GROUP, TARGET_ROLES, TOKENS,
                                         HMAC_PATH, lambda: bind_stock(controller, cfg, pg, candidate),
                                         job / short.SHORT_FAILURE)
+            elif args.diagnose_owned_baseline:
+                stage = "baseline_diagnostic"
+                from io import StringIO
+                ready = validate_public_receipt(StringIO(json.dumps(report, sort_keys=True)), pg, candidate)
+                prep.write_json(job / "baseline-lane-readiness.private.json", ready)
+                tokens = json.loads(prep.regular(root / TOKENS).read_text())
+                short.valid_tokens(tokens, controller.decode_token_claims, TARGET_ROLES, time.time())
+                # Parse stock defaults/inputs; do not invoke the stock run entry.
+                args_only = short.cli_args(controller.DEFAULT_MATRIX.with_name("pg30v52_controller.py"),
+                                           cfg, root, pg, candidate, GROUP, TOKENS, HMAC_PATH,
+                                           root / "baseline.private")
+                stock = controller.make_cfg(controller.build_parser().parse_args(args_only[3:]))
+                prep.require(bind_stock(controller, cfg, pg, candidate) == seen,
+                             "baseline fixture changed before observation")
+                result = baseline.run(controller, stock, pg, tokens)
+                prep.require(bind_stock(controller, cfg, pg, candidate) == seen,
+                             "baseline fixture changed after observation")
+                prep.write_json(job / baseline.OUTPUT, result)
+                prep.require(result["outcome"] == "BASELINE_MET", "stock baseline refused without an outage")
         stage = "receipt"
         from io import StringIO
         validated = validate_public_receipt(StringIO(json.dumps(report, sort_keys=True)), pg, candidate)

@@ -326,5 +326,169 @@ class ShortFailureDiagnostics(unittest.TestCase):
                 short.validate_failure(receipt | {"raw": "forbidden"})
 
 
+
+class BaselineDiagnostics(unittest.TestCase):
+    def plan(self, baseline):
+        return {"profile": "short_rehearsal", "outage_seconds": 95,
+                "phase_offsets_s": {"baseline": [-10, 0]}, "preheat_c2c_leases": True,
+                "heartbeat_interval_s": 5, "run_id": "synthetic-test",
+                "units": [dict(phase="baseline", family=f, unit_key=f"{f}-{i}", planned_offset_s=-8)
+                          for f, n in baseline.FAMILIES.items() for i in range(n)]}
+
+    def witness(self, baseline):
+        units = baseline.baseline_units(self.plan(baseline))
+        w = baseline.Witness(units)
+        w.connected = dict.fromkeys(baseline.ROLES, True)
+        w.preheat = dict.fromkeys(baseline.PEERS, "EXPECTED")
+        w.timing_at(0.5, 100.5, 110)
+        for role in baseline.ROLES:
+            w.emit("baseline_heartbeat", role=role, pong=True, details="must not expose")
+        for unit in units:
+            f, k = unit["family"], unit["unit_key"]
+            w.emit("unit_started", unit_key=k)
+            w.emit("unit_finished", unit_key=k, sent_count=1, accepted=f != "control",
+                   rejected=f == "control", token="raw-field-must-not-expose")
+        return w, units
+
+    def test_explicit_separate_ref_and_cli_mutual_exclusion(self):
+        import baseline_v53 as baseline
+        env = {"GITHUB_REF": baseline.REF, "GITHUB_EVENT_NAME": "push", "GITHUB_RUN_ATTEMPT": "1"}
+        baseline.authorize(True, env)
+        short.authorize_short(False, env)
+        for requested, value in ((False, env), (True, env | {"GITHUB_REF": short.SHORT_REF}),
+                                 (True, env | {"GITHUB_RUN_ATTEMPT": "2"})):
+            with self.assertRaises(ValueError):
+                baseline.authorize(requested, value)
+        p = subprocess.run([sys.executable, "-B", live.__file__, "--diagnose-owned-baseline",
+                            "--confirm-owned-short-95s"], capture_output=True)
+        self.assertEqual(p.returncode, 2)
+        self.assertIn(b"not allowed with argument", p.stderr)
+
+    def test_restricts_stock_window_and_typed_receipt(self):
+        import baseline_v53 as baseline
+        plan = self.plan(baseline)
+        for change in ({"phase_offsets_s": {"baseline": [-11, 0]}}, {"outage_seconds": 96},
+                       {"units": plan["units"][:-1]}):
+            with self.assertRaises(ValueError):
+                baseline.baseline_units(plan | change)
+        w, units = self.witness(baseline)
+        r = baseline.receipt(w, units, True)
+        self.assertEqual((r["outcome"], r["short_outage"], r["formal_pg30"]),
+                         ("BASELINE_MET", "NOT_RUN", "NOT_RUN"))
+        self.assertNotIn("must-not-expose", json.dumps(r))
+        for change in ({"raw": "not exported"}, {"short_outage": "PASS"},
+                       {"business": [r["business"][0]] * len(r["business"])},
+                       {"pongs": {**r["pongs"], "bob": "private wrong reply"}}):
+            with self.assertRaises(ValueError):
+                baseline.validate(r | change)
+        with self.assertRaises(ValueError):
+            baseline.receipt(w, units, False)
+
+    def test_separates_preheat_pong_and_pending_business(self):
+        import baseline_v53 as baseline
+        w, units = self.witness(baseline)
+        w.preheat["alice"] = "MISMATCH"
+        self.assertEqual(baseline.receipt(w, units, False)["outcome"], "PREHEAT")
+        w.preheat["alice"] = "EXPECTED"
+        w.pongs["carol"] = "NOT_OBSERVED"
+        self.assertEqual(baseline.receipt(w, units, False)["outcome"], "PONG")
+        w.pongs["carol"] = "EXPECTED"
+        del w.finished[units[0]["unit_key"]]
+        w.timing_at(10.5, 110.5, 110)
+        r = baseline.receipt(w, units, False)
+        self.assertEqual((r["outcome"], r["business"][0]["state"], r["preheat_elapsed"],
+                          r["units_scheduled_after_window"]), ("BUSINESS_UNIT", "PENDING", "GE_10S", True))
+
+    def test_requires_original_running_pg_without_restarts(self):
+        import baseline_v53 as baseline
+        owner = "pg30v53-act-" + "a" * 16
+        cid = "a" * 64
+        state = {"Running": True, "Status": "running", "StartedAt": "same"}
+        old = {"Id": cid, "State": state, "RestartCount": 0}
+        pg = {"container_id": cid, "system_identifier": "123"}
+        cfg = SimpleNamespace(pg_container_id=cid, pg_host="127.0.0.1", pg_port=23450, pg_owner=owner)
+        sql = SimpleNamespace(system_identity=lambda: "123")
+        for new, ok in ((old, True), (old | {"State": state | {"StartedAt": "changed"}}, False),
+                        (old | {"RestartCount": 1}, False), (old | {"Id": "b" * 64}, False),
+                        (old | {"State": state | {"Running": False}}, False)):
+            ctrl = SimpleNamespace(docker_inspect=lambda _cid: new, pg_container_identity=lambda *_a: None)
+            if ok:
+                baseline.verify_unchanged(ctrl, cfg, sql, pg, old)
+            else:
+                with self.assertRaises(ValueError):
+                    baseline.verify_unchanged(ctrl, cfg, sql, pg, old)
+
+    def test_baseline_exec_calls_only_stock_probe_primitives(self):
+        import asyncio
+        import baseline_v53 as baseline
+
+        activity = []
+
+        class FakeClient:
+            def __init__(self, role, *_args, **_kwargs):
+                self.role = role
+
+            async def connect(self):
+                activity.append(("connect", self.role))
+
+            def raw_record(self, *_args, **_kwargs):
+                raise AssertionError("the diagnostic must not record raw frames")
+
+            def mark(self):
+                return 0
+
+            async def send(self, _frame):
+                self.raw_record("test-no-raw")
+
+            async def wait_for(self, accept, **_kwargs):
+                frame = dict(raw="pong")
+                return frame if accept(frame) else None
+
+            async def close(self):
+                activity.append(("close", self.role))
+
+        class FakeContext:
+            def __init__(self, cfg, plan, ledger, clients, t_stop):
+                self.ledger = ledger
+                self.t_stop = t_stop
+
+            async def sleep_until(self, _when):
+                await asyncio.sleep(0)
+
+        async def preheat(client, frame, _msg_id, timeout):
+            self.assertEqual((frame["action"], timeout), ("journal_c2c_lease", 8.0))
+            activity.append(("preheat", client.role))
+            return {"type": "C2C_SERVER_ACK"}, 0
+
+        async def exec_unit(ctx, unit):
+            activity.append(("exec_unit", unit["family"]))
+            ctx.ledger.emit("unit_started", unit_key=unit["unit_key"])
+            ctx.ledger.emit("unit_finished", unit_key=unit["unit_key"], sent_count=1,
+                            accepted=unit["family"] != "control", rejected=unit["family"] == "control")
+
+        async def quiet(*_args):
+            pass
+
+        ctrl = SimpleNamespace(WSClient=FakeClient, RunCtx=FakeContext, req_reply=preheat,
+                               BODY_UID={r: i for i, r in enumerate(baseline.ROLES)},
+                               sha_short=lambda *_a, **_k: "id", exec_unit=exec_unit,
+                               heartbeat_loop=quiet, lease_probe_task=quiet,
+                               decode_token_claims=lambda _token: {"exp": 4102444800},
+                               baseline_failure=lambda _plan, rows, ok: None if ok and len(rows) == 22 else "bad")
+        cfg = SimpleNamespace(ws_url="ws://127.0.0.1:42100/api/v1/ws", reply_timeout_s=8.0)
+        tokens = {r: {"uid": i, "did": r, "token": "fake"}
+                  for i, r in enumerate((*baseline.ROLES, "bob2"))}
+        plan = self.plan(baseline)
+        units = baseline.baseline_units(plan)
+        witness = baseline.Witness(units)
+        got = asyncio.run(baseline.baseline(ctrl, cfg, plan, tokens, b"fake", Path("/unused"), units,
+                                            witness, lambda: activity.append(("check_pg", None))))
+        self.assertIs(got, True)
+        self.assertEqual([r for name, r in activity if name == "connect"], list(baseline.ROLES))
+        self.assertEqual([r for name, r in activity if name == "preheat"], list(baseline.PEERS))
+        self.assertEqual(sum(name == "exec_unit" for name, _ in activity), 18)
+        self.assertEqual(sum(name == "check_pg" for name, _ in activity), 1)
+        self.assertEqual(sum(name == "close" for name, _ in activity), 4)
+        self.assertEqual(baseline.receipt(witness, units, got)["outcome"], "BASELINE_MET")
 if __name__ == "__main__":
     unittest.main()
