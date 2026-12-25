@@ -209,46 +209,171 @@ seat_legacy_roundtrip(S, Driver, Bytes) ->
 %% A 类映射（W403_V1_MIGRATION_AUDIT.md「roundtrip」行）：退役 multipart
 %% POST（410）→ Direct V1 attempt 链 register/declare/grant → 真实签名
 %% staging PUT（直连 Garage，不经 BEAM）→ 服务端 finalize/copy → attempt
-%% confirm；「确认后不得换体」按审计口径表达为「同 attempt 签名能力换体
-%% 仅落 staging 变更，WINNER 唯一胜者字节不变」——不把 bearer 存储合同
-%% 的 200 伪造为应用层拒绝。
+%% confirm。读回主证据走用户业务入口（view_url 归属鉴权签发后取字节）。
+%% 发布点 = 协议 §1.2 direct_state CONFIRMED（「进入业务生命周期」）：由
+%% finalize 的短事务落地（COPY_COMPLETED→PROOF_VERIFIED→attachment 行→
+%% winner pin），故 finalize 前 view_url 业务码拒绝、finalize 后可读。
+%% 旧断言「put 后存储层即可读」在 Direct V1 不适用（staging 不是发布物），
+%% 等价替代 = CONFIRMED 后业务入口可读且字节一致；WINNER 存储回读仅作补充。
 ordinary_direct_roundtrip(S, Bytes) ->
     W2 = attachment_lifecycle_v5_w601_w2_upload_tests,
     W2:with_ordinary_direct_grant(S, Bytes, #{}, fun(Key, Attempt, _Hash, Url, Headers) ->
-        %% 发布前无胜者投影（原 read=not_found 的 attempt 链等价）
         ?assertEqual({ok, []}, winner_attempt_rows(Key)),
-        W2:put_and_confirm_ordinary_direct(S, Key, Attempt, Url, Headers, Bytes),
-        %% 「确认后不得换体」的 attempt 链等价（原 ?assertNot(success)）：同
-        %% attempt 签名能力对换体字节被 provider 内容契约拒绝（签名绑定长度
-        %% /校验 → 非 200；审计映射「provider checksum reject or only staging
-        %% mutation」），WINNER 唯一胜者字节不变。
+        ?assertMatch({unreadable, _}, ordinary_business_read(S, Key)),
+        ?assertEqual(200, W2:garage_put_status(Url, Headers, Bytes)),
+        ?assertMatch({unreadable, _}, ordinary_business_read(S, Key)),
+        Done = W2:ordinary_direct_post(
+            S, <<"finalize">>, #{object_key => Key, attempt_id => Attempt}
+        ),
+        ?assert(?F:success(Done)),
+        #{<<"state">> := <<"CONFIRMED">>} = ?F:payload(Done),
+        ?assertEqual({ok, Bytes}, ordinary_business_read(S, Key)),
+        Checked = W2:ordinary_direct_post(S, <<"confirm">>, #{object_key => Key}),
+        ?assert(?F:success(Checked)),
+        ?assertEqual({ok, Bytes}, ordinary_business_read(S, Key)),
+        %% 「确认后不得换体」（原 ?assertNot(success)）：同 attempt 签名能力
+        %% 对换体字节被 provider 内容契约拒绝（签名绑定长度/校验 → 非 200；
+        %% 审计映射「provider checksum reject or only staging mutation」）。
         ?assertNotEqual(200, W2:garage_put_status(Url, Headers, <<"different bytes">>)),
-        {ok, [#{<<"target_key">> := Target, <<"target_container">> := Container}]} =
-            winner_attempt_rows(Key),
-        ?assertEqual(
-            {ok, Bytes}, attachment_storage_garage:read(<<"w403-garage">>, Container, Target)
-        )
+        ?assertEqual({ok, Bytes}, ordinary_business_read(S, Key)),
+        ?assertEqual({ok, Bytes}, winner_read(Key))
     end).
 
 %% C 类映射（W403_V1_MIGRATION_AUDIT.md「roundtrip」行）：widget 注册现返回
 %% Direct V1 attempt 描述符（object_key/upload PUT 描述符/attempt_id），旧叶
 %% 读 asset_id/upload_ref badkey。正向发布链与 sealed-body 正 witness 同源：
 %% 真实签名 staging PUT→proof_pending→真实受限 worker→attempt confirm→
-%% active/WINNER 回读；确认后换体语义同 ordinary_direct_roundtrip。
+%% active。读回主证据走 widget 业务入口（GET .../assets/<id>/content）：
+%% 访客主体只读已绑定到本会话消息的资产（eb_asset_app content_binding_gate
+%% —— 仅 active 未发送按设计 not_found，不枚举），绑定走正常业务入口
+%% （访客发送带 asset_ids 的消息）。旧「存储层回读」同 ordinary 口径降为补充。
 widget_direct_roundtrip(S, Bytes) ->
     W2 = attachment_lifecycle_v5_w601_w2_upload_tests,
     W2:with_widget_registration(S, garage, Bytes, fun(_Fixture, _Cid, Key, Grant) ->
         ?assertEqual({ok, []}, winner_attempt_rows(Key)),
-        W2:put_and_confirm_widget(S, Key, Grant, Bytes),
-        %% 确认后不得换体：同 ordinary_direct_roundtrip（provider 内容契约拒）。
+        Asset = reserved_asset(Key),
+        assert_widget_unreadable(S, Asset),
         {Url, Headers, _Bucket, _Staging} = W2:garage_put_grant(Grant),
+        ?assertEqual(200, W2:garage_put_status(Url, Headers, Bytes)),
+        #{<<"attempt_id">> := Attempt} = Grant,
+        ?assertEqual(409, maps:get(status, W2:widget_confirm(S, Key, Attempt))),
+        assert_widget_unreadable(S, Asset),
+        W2:assert_widget_direct_confirmation(S, Key, Grant, Bytes),
+        assert_widget_unreadable(S, Asset),
+        ?assert(?F:success(widget_send_asset(S, Asset))),
+        assert_widget_readable(S, Asset, Bytes),
+        %% 确认后不得换体：同 ordinary_direct_roundtrip（provider 内容契约拒）。
         ?assertNotEqual(200, W2:garage_put_status(Url, Headers, <<"different bytes">>)),
-        {ok, [#{<<"target_key">> := Target, <<"target_container">> := Container}]} =
-            winner_attempt_rows(Key),
-        ?assertEqual(
-            {ok, Bytes}, attachment_storage_garage:read(<<"w403-garage">>, Container, Target)
-        )
+        assert_widget_readable(S, Asset, Bytes),
+        ?assertEqual({ok, Bytes}, winner_read(Key))
     end).
+
+%% 普通面用户读回入口：GET /api/v1/attachment/view_url?object_key=（归属
+%% 鉴权后签短时 presigned GET），再按签发 URL 取字节。签发被拒 = 不可读。
+ordinary_business_read(S, Key) ->
+    Issued =
+        ?F:request(
+            S,
+            get,
+            <<"/api/v1/attachment/view_url?object_key=", Key/binary>>,
+            <<>>,
+            maps:get(ordinary_headers, S),
+            <<"application/json">>
+        ),
+    case ?F:success(Issued) of
+        false ->
+            {unreadable, maps:get(status, Issued)};
+        true ->
+            #{<<"url">> := Url, <<"method">> := <<"GET">>} = ?F:payload(Issued),
+            {ok, {{_, 200, _}, _, Body}} =
+                httpc:request(
+                    get,
+                    {binary_to_list(Url), []},
+                    [{timeout, 30000}, {autoredirect, false}],
+                    [{body_format, binary}]
+                ),
+            {ok, Body}
+    end.
+
+%% Widget 用户读回入口：GET .../assets/<id>/content?installation_id=。
+widget_business_read(S, Asset) ->
+    Base = ?F:widget_path(S, <<"content">>),
+    [PrefixPath, _] = binary:split(Base, <<"/content">>),
+    AssetB = integer_to_binary(Asset),
+    InstallB = integer_to_binary(maps:get(installation_id, S)),
+    ?F:request(
+        S,
+        get,
+        <<PrefixPath/binary, "/", AssetB/binary, "/content?installation_id=", InstallB/binary>>,
+        <<>>,
+        maps:get(widget_headers, S),
+        <<"application/json">>
+    ).
+
+assert_widget_unreadable(S, Asset) ->
+    ?assertMatch(#{status := St} when St =:= 403; St =:= 404, widget_business_read(S, Asset)).
+
+%% 发布后的绑定入口（正常业务路由）：访客在本会话发送带 asset_ids 的附件
+%% 消息 POST .../cs/widget/sessions/<id>/messages（cs_visit 令牌面）。
+widget_send_asset(S, Asset) ->
+    [SessionPath, _] = binary:split(?F:widget_path(S, <<"content">>), <<"/assets/">>),
+    ?F:request(
+        S,
+        post,
+        <<SessionPath/binary, "/messages">>,
+        #{
+            installation_id => maps:get(installation_id, S),
+            client_msg_id => elib_uuid:gen_v7(),
+            body => <<>>,
+            asset_ids => [integer_to_binary(Asset)]
+        },
+        maps:get(widget_headers, S),
+        <<"application/json">>
+    ).
+
+%% content 入口是有界鉴权壳（V3 下载直连）：302 的 Location 是冻结位置直签
+%% 的 presigned GET。第一跳经 fixture 保留 evidence 观测，再按正常客户端
+%% 行为跟随重定向取体——这才是用户实际能否回读的证据。
+assert_widget_readable(S, Asset, Bytes) ->
+    ?assertEqual(302, maps:get(status, widget_business_read(S, Asset))),
+    ?assertEqual(Bytes, widget_follow_redirect(S, Asset)).
+
+widget_follow_redirect(S, Asset) ->
+    [SessionPath, _] = binary:split(?F:widget_path(S, <<"content">>), <<"/assets/">>),
+    InstallB = integer_to_binary(maps:get(installation_id, S)),
+    Path = <<
+        SessionPath/binary,
+        "/assets/",
+        (integer_to_binary(Asset))/binary,
+        "/content?installation_id=",
+        InstallB/binary
+    >>,
+    Headers = [
+        {binary_to_list(K), binary_to_list(V)}
+     || {K, V} <- maps:to_list(maps:get(widget_headers, S))
+    ],
+    Url = binary_to_list(<<(maps:get(http_base, S))/binary, Path/binary>>),
+    {ok, {{_, 200, _}, _, Body}} =
+        httpc:request(
+            get,
+            {Url, Headers},
+            [{timeout, 30000}, {autoredirect, true}],
+            [{body_format, binary}]
+        ),
+    Body.
+
+reserved_asset(Key) ->
+    {ok, Rows} =
+        elib_pg:query(
+            <<
+                "SELECT asset_id FROM enterprise_asset_direct_link "
+                "WHERE object_key=$1 AND binding_state='reserved'"
+            >>,
+            [Key]
+        ),
+    ?assertMatch([#{<<"asset_id">> := _}], Rows),
+    [#{<<"asset_id">> := Asset}] = Rows,
+    Asset.
 
 winner_attempt_rows(Key) ->
     elib_pg:query(
@@ -258,6 +383,13 @@ winner_attempt_rows(Key) ->
         >>,
         [Key]
     ).
+
+%% 补充证据：按 WINNER 行冻结的 target 位置做存储层回读。
+winner_read(Key) ->
+    {ok, Rows} = winner_attempt_rows(Key),
+    ?assertMatch([#{<<"target_key">> := _, <<"target_container">> := _}], Rows),
+    [#{<<"target_key">> := Target, <<"target_container">> := Container}] = Rows,
+    attachment_storage_garage:read(<<"w403-garage">>, Container, Target).
 
 run_leaf(S0, Surface, Driver, Scenario) ->
     Leaf = <<
