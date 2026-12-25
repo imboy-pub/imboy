@@ -240,14 +240,19 @@ mutation_request(_) ->
     schema_version,
     event_type,
     producer_id,
-    payload,
     partition_seq,
     accepted_at_ms,
     request_time_ms
 ]).
 
+%% payload 是 c2cmut 的 ETF 原二进制（非 UTF-8），wire 上走 payload_b64 纯 ASCII，
+%% Journal decode_op 解码回原始字节；raw payload 不进 wire。
 mutation_verify_event(Event) when is_map(Event) ->
-    pick(Event, ?C2C_MUTATION_VERIFY_KEYS);
+    Base = pick(Event, ?C2C_MUTATION_VERIFY_KEYS),
+    case maps:get(payload, Event, undefined) of
+        P when is_binary(P) -> Base#{<<"payload_b64">> => base64:encode(P)};
+        _ -> Base
+    end;
 mutation_verify_event(_) ->
     #{}.
 
@@ -437,12 +442,16 @@ partition_entry(Partition) ->
     Partition.
 
 %% 通用结构还原：标签 list → 元组；server id；map 键原子化；其余原样。
+%% Journal jsonable 对非 UTF-8 binary（如 c2cmut ETF payload）包的单键标记：
+%% 还原回原始字节，保证 read_partition_page 读回的事件与机器端哈希逐字节一致。
+restore(#{<<"$et_b64">> := B64} = Map) when map_size(Map) =:= 1, is_binary(B64) ->
+    try base64:decode(B64) of
+        Bin when is_binary(Bin) -> Bin
+    catch
+        _:_ -> restore_map(Map)
+    end;
 restore(Map) when is_map(Map) ->
-    maps:fold(
-        fun(K, V, Acc) -> Acc#{key(K) => restore(V)} end,
-        #{},
-        Map
-    );
+    restore_map(Map);
 restore([Tag | _] = L) ->
     case lists:member(Tag, ?TUPLE_TAGS) of
         true -> restore_tuple(L);
@@ -450,6 +459,13 @@ restore([Tag | _] = L) ->
     end;
 restore(Value) ->
     Value.
+
+restore_map(Map) ->
+    maps:fold(
+        fun(K, V, Acc) -> Acc#{key(K) => restore(V)} end,
+        #{},
+        Map
+    ).
 
 restore_list([<<"imboy_journal">>, Node]) ->
     {imboy_journal, node_name(Node)};

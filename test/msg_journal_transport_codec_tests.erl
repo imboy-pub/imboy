@@ -706,7 +706,7 @@ c2c_mutation_verify_event() ->
         schema_version => 1,
         event_type => <<"message.c2c.mutation.v1">>,
         producer_id => <<"c2c_mutation_service">>,
-        payload => binary:copy(<<0>>, 1200),
+        payload => term_to_binary({read, lists:seq(1, 120)}),
         accepted_at_ms => 1700000000100
     }.
 
@@ -785,19 +785,26 @@ journal_side_accepts_c2c_mutation_read_and_verify_test_() ->
         ]
     ),
     {_, Op3, W3} = decode_request(L3),
+    RawPayload = maps:get(payload, Ev),
     [
         ?_assertEqual(
             {ok, {c2c_mutation_accepted_at, Id, 350}},
             imboy_journal_transport:decode_op(Op1, W1, 5000)
         ),
         ?_assertMatch(
-            {ok, {verify_c2c_mutation, #{payload := Payload1200}, 350}} when
-                byte_size(Payload1200) =:= 1200,
+            {ok, {verify_c2c_mutation, #{payload := PayloadDecoded}, 350}} when
+                PayloadDecoded =:= RawPayload,
             imboy_journal_transport:decode_op(Op2, W2, 5000)
         ),
         ?_assertMatch(
             {ok, {c2c_projected_read_source_positions, #{request_time_ms := 1700000000050}, 350}},
             imboy_journal_transport:decode_op(Op3, W3, 5000)
+        ),
+        %% wire 上只有 payload_b64（纯 ASCII base64），不带原始 ETF payload
+        ?_assertNot(maps:is_key(<<"payload">>, maps:get(<<"event">>, W2))),
+        ?_assertEqual(
+            base64:encode(maps:get(payload, Ev)),
+            maps:get(<<"payload_b64">>, maps:get(<<"event">>, W2))
         )
     ].
 
@@ -839,3 +846,42 @@ reply_restores_projected_read_source_positions_test_() ->
             Line, fun(_) -> c2c_projected_read_source_positions end
         )
     ).
+
+%% Journal jsonable 的非 UTF-8 标记对象在 read_partition_page 回包里还原为原始
+%% ETF 二进制 payload，事件其余键经白名单还原为原子键（供 verify/投影直接使用）。
+reply_restores_non_utf8_etf_payload_tag_test_() ->
+    RawEtf = term_to_binary({read, [1, 2, 3], <<0, 131, 255>>}),
+    EvWire = #{
+        <<"event_id">> =>
+            <<"c2cmut:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa">>,
+        <<"idempotency_key">> =>
+            <<"c2cmut:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa">>,
+        <<"partition_key">> => <<"c2cmut:1000000091:1000000096">>,
+        <<"partition_seq">> => 1,
+        <<"schema_version">> => 1,
+        <<"event_type">> => <<"message.c2c.mutation.v1">>,
+        <<"producer_id">> => <<"1000000091">>,
+        <<"payload">> => #{<<"$et_b64">> => base64:encode(RawEtf)},
+        <<"accepted_at_ms">> => 1798163141043
+    },
+    Server = [<<"imboy_journal">>, <<"uirv1journal@127.0.0.1">>],
+    Line = iolist_to_binary([
+        <<"{\"ok\":true,\"v\":1,\"req\":\"r-27\",\"result\":">>,
+        json:encode([<<"ok">>, [<<"ok">>, [EvWire]], Server]),
+        <<"}">>
+    ]),
+    {<<"r-27">>, {ok, {ok, [Ev]}, _}} =
+        msg_journal_transport_codec:decode(Line, fun(_) -> read_partition_page end),
+    [
+        ?_assertEqual(RawEtf, maps:get(payload, Ev)),
+        ?_assertEqual(1798163141043, maps:get(accepted_at_ms, Ev)),
+        ?_assertEqual(1, maps:get(partition_seq, Ev))
+    ].
+
+non_tag_map_is_not_decoded_as_binary_test() ->
+    %% 非单键 map（形似标记但含多余键）按普通 map 还原，不触发 base64 解码。
+    Line =
+        <<"{\"ok\":true,\"v\":1,\"req\":\"r-28\",\"result\":[\"ok\",[\"ok\",{\"$et_b64\":\"YQ==\",\"extra\":1}],[\"imboy_journal\",\"uirv1journal@127.0.0.1\"]]}\n">>,
+    {<<"r-28">>, {ok, {ok, M}, _}} =
+        msg_journal_transport_codec:decode(Line, fun(_) -> get_event end),
+    ?assertEqual(#{<<"$et_b64">> => <<"YQ==">>, <<"extra">> => 1}, M).
