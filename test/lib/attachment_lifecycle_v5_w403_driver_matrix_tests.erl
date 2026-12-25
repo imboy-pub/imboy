@@ -192,8 +192,8 @@ maybe_overlap(_Surface, _Leaf, _Worker, _Competing) ->
 roundtrip(S, Surface, Driver) ->
     Bytes = <<"w403 authenticated immutable content">>,
     case Surface of
-        cs_widget -> attachment_lifecycle_v5_w403_direct_witness:roundtrip(S, cs_widget, Bytes);
-        ordinary -> attachment_lifecycle_v5_w403_direct_witness:roundtrip(S, ordinary, Bytes);
+        cs_widget -> attachment_lifecycle_v5_w403_direct_witness:roundtrip(cs_widget, S, Bytes);
+        ordinary -> attachment_lifecycle_v5_w403_direct_witness:roundtrip(ordinary, S, Bytes);
         enterprise_seat -> seat_legacy_roundtrip(S, Driver, Bytes)
     end.
 

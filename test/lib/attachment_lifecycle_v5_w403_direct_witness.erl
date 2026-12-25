@@ -8,7 +8,9 @@
 
 -export([
     roundtrip/3,
-    scenario/3
+    scenario/3,
+    publish/4,
+    publish/5
 ]).
 
 -include_lib("eunit/include/eunit.hrl").
@@ -229,24 +231,39 @@ scenario(_, _, _) ->
 
 %% 面适配：真实签名 staging PUT → 发布链（ordinary：finalize/confirm；
 %% cs_widget：proof_pending → 受限 worker → confirm → active → 经正常业务
-%% 入口绑定到会话）。上下文携带后续场景复用的 key/能力/asset。
-publish(ordinary, S, Bytes, Fun) ->
+%% 入口绑定到会话）。上下文携带后续场景复用的 key/能力/asset；measured 是
+%% Wrap 包住「上传 + 发布」步骤的返回值（budget 用它把读回留在计量窗口外，
+%% 同时保持在 garage registry 作用域内）。
+publish(Surface, S, Bytes, Fun) ->
+    publish(Surface, S, Bytes, fun(Steps) -> Steps() end, Fun).
+
+publish(ordinary, S, Bytes, Wrap, Fun) ->
     W2 = attachment_lifecycle_v5_w601_w2_upload_tests,
     W2:with_ordinary_direct_grant(S, Bytes, #{}, fun(Key, Attempt, _Hash, Url, Headers) ->
-        ?assertEqual(200, W2:garage_put_status(Url, Headers, Bytes)),
-        W2:assert_ordinary_direct_confirmation(S, Key, Attempt, Bytes),
-        Fun(#{key => Key, url => Url, headers => Headers, asset => undefined})
+        Measured =
+            Wrap(fun() ->
+                ?assertEqual(200, W2:garage_put_status(Url, Headers, Bytes)),
+                W2:assert_ordinary_direct_confirmation(S, Key, Attempt, Bytes)
+            end),
+        Fun(#{
+            key => Key, url => Url, headers => Headers, asset => undefined, measured => Measured
+        })
     end);
-publish(cs_widget, S, Bytes, Fun) ->
+publish(cs_widget, S, Bytes, Wrap, Fun) ->
     W2 = attachment_lifecycle_v5_w601_w2_upload_tests,
     W2:with_widget_registration(S, garage, Bytes, fun(_Fixture, _Cid, Key, Grant) ->
         {Url, Headers, _Bucket, _Staging} = W2:garage_put_grant(Grant),
-        ?assertEqual(200, W2:garage_put_status(Url, Headers, Bytes)),
-        W2:assert_widget_direct_confirmation(S, Key, Grant, Bytes),
+        Measured =
+            Wrap(fun() ->
+                ?assertEqual(200, W2:garage_put_status(Url, Headers, Bytes)),
+                W2:assert_widget_direct_confirmation(S, Key, Grant, Bytes)
+            end),
         Asset = linked_asset(Key),
         %% 发布后经正常业务入口绑定到会话，访客读回才可用（见 roundtrip）。
         ?assert(?F:success(widget_send_asset(S, Asset))),
-        Fun(#{key => Key, url => Url, headers => Headers, asset => Asset})
+        Fun(#{
+            key => Key, url => Url, headers => Headers, asset => Asset, measured => Measured
+        })
     end).
 
 %% 用户实际读回（主证据）：ordinary 走 view_url 签发后取字节；cs_widget 走
@@ -344,21 +361,27 @@ provider_put(Url, Headers, Body) ->
 budget(S, Surface) ->
     Size = ?F:max_bytes(Surface),
     Bytes = binary:copy(<<"a">>, Size),
-    {Elapsed, Delta, Ctx} =
-        with_budget(fun() -> publish(Surface, S, Bytes, fun(Published) -> Published end) end),
-    io:format(user, "W403_GATEWAY_BUDGET ~s~n", [
-        jsone:encode(#{
-            leaf => maps:get(leaf, S),
-            payload_bytes => Size,
-            peak_binary_delta_bytes => Delta,
-            elapsed_ms => Elapsed,
-            throughput_bytes_per_second => (Size * 1000) div max(1, Elapsed),
-            peak_binary_delta_per_payload => Delta / Size
-        })
-    ]),
-    ?assert(Elapsed < 120000),
-    user_read(Surface, S, Ctx, Bytes),
-    ?assertEqual({ok, Bytes}, winner_read(maps:get(key, Ctx))).
+    publish(
+        Surface,
+        S,
+        Bytes,
+        fun(Steps) -> with_budget(Steps) end,
+        fun(#{measured := {Elapsed, Delta, _}} = Ctx) ->
+            io:format(user, "W403_GATEWAY_BUDGET ~s~n", [
+                jsone:encode(#{
+                    leaf => maps:get(leaf, S),
+                    payload_bytes => Size,
+                    peak_binary_delta_bytes => Delta,
+                    elapsed_ms => Elapsed,
+                    throughput_bytes_per_second => (Size * 1000) div max(1, Elapsed),
+                    peak_binary_delta_per_payload => Delta / Size
+                })
+            ]),
+            ?assert(Elapsed < 120000),
+            user_read(Surface, S, Ctx, Bytes),
+            ?assertEqual({ok, Bytes}, winner_read(maps:get(key, Ctx)))
+        end
+    ).
 
 with_budget(Fun) ->
     erlang:garbage_collect(),
