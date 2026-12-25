@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Prove exact latest-main phase1 readiness with the owned PG left available."""
+"""Prove exact latest-main phase1 readiness; only the dedicated reviewed branch
+may continue into the fixed 95s window, the reviewed negative controls and the
+formal 1800s long window on the same owned fixture and release."""
 
 import argparse
 import json
@@ -19,9 +21,11 @@ from types import SimpleNamespace
 from typing import IO
 
 import baseline_fixture_v53 as membership
+import formal_v53 as formal
 import live_readyz_diagnostics as diag
 import migrate_v53 as migration
 import prepare_v53 as prep
+import short_v53 as short
 from pg_readiness import client_code
 
 FIXTURE = "test/acceptance/delivery/pg30v52"
@@ -513,20 +517,36 @@ def validate_public_receipt(raw: IO, pg, candidate):
     return expected
 
 
+def rtc_seed_sql(psql, pg, admin):
+    env = dict(prep.env_clean(), PGSSLMODE="disable", PGPASSFILE="/dev/null", PGCONNECT_TIMEOUT="3")
+    base = [str(psql), "-XqAtw", "-v", "ON_ERROR_STOP=1", "-h", "127.0.0.1",
+            "-p", str(pg["port"]), "-d", prep.PG_DB, "-U", prep.PG_ADMIN]
+    def seed_sql(code, vars=()):
+        call = list(base)
+        for name, value in vars:
+            call += ["-v", f"{name}={value}"]
+        return prep.command(call, "fresh owned RTC fixture seed",
+                            env=dict(env, PGPASSWORD=admin), data=code + "\n", timeout=60)
+    return seed_sql
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check-host-policy", action="store_true")
+    parser.add_argument("--confirm-owned-short-95s", action="store_true")
     inputs = ("repo", "owned", "publisher", "archive", "psql", "otp")
     for name in inputs:
         parser.add_argument("--" + name, type=Path)
     args = parser.parse_args()
     available = sum(getattr(args, name) is not None for name in inputs)
-    if (args.check_host_policy and available != 0) or (
+    if (args.check_host_policy and (available != 0 or args.confirm_owned_short_95s)) or (
             not args.check_host_policy and available != len(inputs)):
         parser.error("choose host-policy preflight or supply all same-job readiness inputs")
     stage = "host"
     try:
         os.umask(0o077)
+        if not args.check_host_policy:
+            formal.authorize(args.confirm_owned_short_95s, os.environ)
         prep.native_actions()
         stage = "loopback_policy"
         prove_backend_cgroup()
@@ -575,6 +595,9 @@ def main():
         import pg30v52_controller as controller
         os.environ["PSYCOPG_IMPL"] = "python"
         import psycopg
+        if args.confirm_owned_short_95s:
+            from websockets.asyncio.client import connect
+            prep.require(callable(connect), "missing stock short WebSocket runtime")
         prep.require(psycopg.pq.version() == 180007, "stock SQL runner must use native PG18.7 libpq")
         os.environ.update({"PATH": f"{native}/bin:{NATIVE_OS_PATH}",
                            "ERL_FLAGS": "+S 2:2 +SDcpu 1 +SDio 1", "PGSSLMODE": "disable",
@@ -660,10 +683,42 @@ def main():
                       "journal_effective_machine_version": effective_machine,
                       "pg_postmaster_unchanged": True,
                       "short": "NOT_RUN", "formal_pg30": "NOT_RUN", "a2_a3_a4": "NOT_ATTESTED"}
+            if args.confirm_owned_short_95s:
+                stage = "baseline_membership"
+                from io import StringIO
+                ready = validate_public_receipt(StringIO(json.dumps(report, sort_keys=True)), pg, candidate)
+                prep.write_json(job / "formal-lane-readiness.private.json", ready)
+                tokens = json.loads(prep.regular(root / TOKENS).read_text())
+                short.valid_tokens(tokens, controller.decode_token_claims, TARGET_ROLES, time.time())
+                bind = lambda: bind_stock(controller, cfg, pg, candidate)
+                admit_owned_membership(
+                    bind, seen,
+                    lambda query: sql(query, NATIVE_USER, app),
+                    lambda epoch: membership.journal_roster(native / "bin/erl", cfg, pg, env,
+                                                            private_value(root / "cookie", 48), epoch),
+                    lambda: membership.self_leave(controller, cfg, tokens["dave"],
+                                                 controller.fixture_signing_key(root / HMAC_PATH),
+                                                 root / "empty-membership-frames"),
+                    lambda record: prep.write_json(job / membership.PROOF, record),
+                )
+                stage = "fixed_short"
+                # The fixed controller still repeats all stock baseline
+                # checks on this fixture before its first owned PG stop.
+                short_proof = short.run(controller, cfg, root, env, pg, candidate, seen, GROUP, TARGET_ROLES, TOKENS,
+                                        HMAC_PATH, bind, job / short.SHORT_FAILURE)
+                stage = "fixed_formal"
+                # Same package: reviewed negatives, then the stock long_default
+                # window with the reviewed sidecar on the same owned fixture.
+                formal_proof = formal.run(controller, cfg, root, env, pg, candidate, seen, GROUP,
+                                          repo, Path(sys.executable), rtc_seed_sql(psql, pg, control),
+                                          TOKENS, HMAC_PATH, bind, job / formal.FORMAL_FAILURE)
+                prep.write_json(job / formal.FORMAL_OUTPUT, formal_proof)
         stage = "receipt"
         from io import StringIO
         validated = validate_public_receipt(StringIO(json.dumps(report, sort_keys=True)), pg, candidate)
         prep.write_json(root / "live-readiness.json", validated)
+        if args.confirm_owned_short_95s:
+            prep.write_json(job / short.SHORT_OUTPUT, short_proof)
         print(json.dumps(validated, sort_keys=True))
     except Exception:
         # Native dependency exceptions can contain connection metadata. The CI

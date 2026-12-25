@@ -1,15 +1,16 @@
-name: PG30 latest main native x64 readiness (no outage)
+name: PG30 latest main native x64 formal admission
 
-# Readiness only; no invocation of the outage path.
+# One reviewed branch, one job: same-job native release, readiness, the fixed
+# 95s window, the reviewed negative controls and the formal 1800s window.
 on:
   push:
-    branches: [ci/pg30-latest-main-x64-readiness]
+    branches: [ci/pg30-latest-main-x64-formal]
 
 permissions:
   contents: read
 
 concurrency:
-  group: pg30-latest-main-x64-readiness
+  group: pg30-latest-main-x64-formal
   cancel-in-progress: false
 
 jobs:
@@ -50,7 +51,7 @@ jobs:
           set -euo pipefail
           umask 077
           . /etc/os-release
-          [[ "$GITHUB_REF" == refs/heads/ci/pg30-latest-main-x64-readiness &&
+          [[ "$GITHUB_REF" == refs/heads/ci/pg30-latest-main-x64-formal &&
              "$GITHUB_EVENT_NAME" == push && "$GITHUB_RUN_ATTEMPT" == 1 ]]
           [[ "$ID:$VERSION_ID:$(uname -m):$RUNNER_ARCH" == ubuntu:24.04:x86_64:X64 ]]
           [[ "$(git rev-parse HEAD)" == "$CANDIDATE_SHA" ]]
@@ -84,7 +85,7 @@ jobs:
             df -Pk "$root"
           } | tee "$root/evidence/admission.txt"
 
-      - name: Verify CI guards and materialize only the stock short plan
+      - name: Verify CI guards and materialize the stock short and long plans
         shell: bash
         run: |
           set -euo pipefail
@@ -95,18 +96,25 @@ jobs:
           python3 -B test/acceptance/delivery/pg30v52/pg30v52_controller.py plan \
             --profile short_rehearsal --run-id "pg30v53-plan-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
             --run-dir "$PG30_ROOT/controller-plan" > "$PG30_ROOT/short-plan.private-summary.json"
+          python3 -B test/acceptance/delivery/pg30v52/pg30v52_controller.py plan \
+            --profile long_default --run-id "pg30v53-longplan-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            --run-dir "$PG30_ROOT/controller-long-plan" > "$PG30_ROOT/long-plan.private-summary.json"
           python3 - "$PG30_ROOT" "$PG30_EVIDENCE" <<'PY'
           import json, pathlib, re, sys
           root, evidence = map(pathlib.Path, sys.argv[1:])
-          summary = json.loads((root / "short-plan.private-summary.json").read_text())
-          assert summary["profile"] == "short_rehearsal" and summary["units"] > 0 and summary["planned_send_total"] > 0
+          short = json.loads((root / "short-plan.private-summary.json").read_text())
+          long = json.loads((root / "long-plan.private-summary.json").read_text())
+          assert short["profile"] == "short_rehearsal" and short["units"] > 0 and short["planned_send_total"] > 0
+          assert long["profile"] == "long_default" and long["units"] > 0 and long["planned_send_total"] > 0
           def count(name):
               log = (root / name).read_text()
               matches = re.findall(r"(?m)^Ran ([0-9]+) tests? ", log)
               assert len(matches) == 1 and re.search(r"(?m)^OK$", log)
               return int(matches[0])
-          report = {"stage":"OFFLINE_SHORT_PLAN_ONLY", "profile":"short_rehearsal", "short_outage":"NOT_RUN",
-                    "planned_units":summary["units"], "planned_sends":summary["planned_send_total"],
+          report = {"stage":"OFFLINE_PLANS_ONLY", "profile":"short_rehearsal+long_default",
+                    "short_outage":"NOT_RUN", "formal_pg30":"NOT_RUN",
+                    "planned_units":short["units"], "planned_sends":short["planned_send_total"],
+                    "long_planned_units":long["units"], "long_planned_sends":long["planned_send_total"],
                     "helper_offline_tests":count("helper-tests.private.log"),
                     "controller_offline_tests":count("controller-tests.private.log")}
           (evidence / "short-plan.json").write_text(json.dumps(report, sort_keys=True) + "\n")
@@ -267,7 +275,7 @@ jobs:
           cp -- "$PG30_OWNED_DIR/migration-receipt.json" "$PG30_EVIDENCE/migration-receipt.json"
           printf 'phase1_live_readiness=NOT_RUN\nshort_window=NOT_RUN\nformal_pg30=NOT_RUN\n' > "$PG30_EVIDENCE/verdict.txt"
 
-      - name: Verify latest-main phase1 readiness on the same owned fixture without stopping PG
+      - name: Verify readiness, the fixed 95s window, negatives and the formal window
         shell: bash
         run: |
           set -euo pipefail
@@ -299,7 +307,7 @@ jobs:
           pg30_capture live_readiness "$PG30_ROOT/live-readiness.private.log" \
             "$python" -B "$lane/live_v53.py" --repo "$repo" --owned "$PG30_OWNED_DIR" \
               --publisher "$PG30_ROOT/publisher-payload" --archive "$archive" \
-              --psql "$pg/bin/psql" --otp "$PG30_ROOT/otp" || rc=$?
+              --psql "$pg/bin/psql" --otp "$PG30_ROOT/otp" --confirm-owned-short-95s || rc=$?
           if ((rc)); then
             printf 'phase1_live_readiness=FAIL\nshort_window=NOT_RUN\nformal_pg30=NOT_RUN\n' > "$PG30_EVIDENCE/verdict.txt"
             diagnostic="$PG30_ROOT/live-readyz-diagnostic.private.json"
@@ -314,6 +322,23 @@ jobs:
               diag.prep.write_json(public, diag.validate_diag(json.loads(private.read_text())))
           except (OSError, TypeError, ValueError, KeyError):
               raise SystemExit("allowlisted readyz diagnostic unavailable") from None
+          PY
+            fi
+            formal_failure="$PG30_ROOT/formal-failure.private.json"
+            if [[ -O "$formal_failure" && -f "$formal_failure" && ! -L "$formal_failure" ]]; then
+              cp -- "$formal_failure" "$PG30_EVIDENCE/formal-failure.json" || true
+            fi
+            short_failure="$PG30_ROOT/short-failure.private.json"
+            if [[ -O "$short_failure" && -f "$short_failure" && ! -L "$short_failure" ]]; then
+              "$python" -B - "$lane" "$short_failure" "$PG30_EVIDENCE/short-failure.json" \
+                <<'PY' > "$PG30_ROOT/short-failure-validation.private.log" 2>&1 || true
+          import json, sys
+          from pathlib import Path
+          sys.path.insert(0, sys.argv[1])
+          import short_v53 as short
+          with Path(sys.argv[2]).open(encoding="utf-8") as f:
+              doc = short.validate_failure(json.load(f))
+          short.prep.write_json(Path(sys.argv[3]), doc)
           PY
             fi
             exit "$rc"
@@ -333,7 +358,19 @@ jobs:
               safe = live.validate_public_receipt(source, pg, candidate)
           live.prep.write_json(target, safe)
           PY
-          printf 'phase1_live_readiness=PASS\nshort_window=NOT_RUN\nformal_pg30=NOT_RUN\n' > "$PG30_EVIDENCE/verdict.txt"
+          short_proof="$PG30_ROOT/short-proof.private.json"
+          formal_proof="$PG30_ROOT/formal-proof.private.json"
+          if [[ -O "$short_proof" && -f "$short_proof" && ! -L "$short_proof" &&
+                -O "$formal_proof" && -f "$formal_proof" && ! -L "$formal_proof" ]]; then
+            cp -- "$short_proof" "$PG30_EVIDENCE/short-proof.json"
+            cp -- "$formal_proof" "$PG30_EVIDENCE/formal-proof.json"
+            printf 'phase1_live_readiness=PASS\nshort_window=PASS\nnegative_controls=PASS\nformal_pg30=PASS\n' \
+              > "$PG30_EVIDENCE/verdict.txt"
+          else
+            printf 'phase1_live_readiness=PASS\nshort_window=MISSING\nformal_pg30=MISSING\n' \
+              > "$PG30_EVIDENCE/verdict.txt"
+            exit 2
+          fi
 
       - name: Print public-safe fixture-stage milestones
         if: always() && env.PG30_EVIDENCE != ''
@@ -347,7 +384,7 @@ jobs:
         if: always() && env.PG30_EVIDENCE != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: pg30-latest-main-native-readiness-${{ github.run_id }}-${{ github.run_attempt }}
+          name: pg30-latest-main-native-formal-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ env.PG30_EVIDENCE }}/admission.txt
             ${{ env.PG30_EVIDENCE }}/short-plan.json
@@ -357,6 +394,10 @@ jobs:
             ${{ env.PG30_EVIDENCE }}/migration-receipt.json
             ${{ env.PG30_EVIDENCE }}/live-readiness.json
             ${{ env.PG30_EVIDENCE }}/live-readyz-diagnostic.json
+            ${{ env.PG30_EVIDENCE }}/short-proof.json
+            ${{ env.PG30_EVIDENCE }}/formal-proof.json
+            ${{ env.PG30_EVIDENCE }}/short-failure.json
+            ${{ env.PG30_EVIDENCE }}/formal-failure.json
             ${{ env.PG30_EVIDENCE }}/verdict.txt
             ${{ env.PG30_EVIDENCE }}/fixture-stages.tsv
             ${{ env.PG30_EVIDENCE }}/pg-readiness-diagnostic.json

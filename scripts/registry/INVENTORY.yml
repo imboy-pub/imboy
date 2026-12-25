@@ -3729,3 +3729,17 @@
   purpose: "Run only the stock fixed 95s proof after verifying the same owned synthetic fixture"
   evidence: ".github/workflows/pg30-v53-native-preflight.yml"
   notes: "No production, formal A9 or arbitrary outage duration. Export only private-log-independent typed receipt."
+
+- path: scripts/ci/pg30-v53/formal_v53.py
+  category: acceptance
+  disposition: keep
+  purpose: "Orchestrate the reviewed negative controls and the stock long_default 1800s window with the reviewed sidecar on the same owned fixture"
+  evidence: ".github/workflows/pg30-v53-native-preflight.yml; scripts/ci/pg30-v53/live_v53.py"
+  notes: "Dedicated approved temporary ref only; no controller assertion is relaxed or re-implemented; exports bounded typed receipts only."
+
+- path: scripts/ci/pg30-v53/test_formal.py
+  category: acceptance
+  disposition: keep
+  purpose: "Offline contract tests for the formal lane authorization, receipt bounds, negative summary and handoff argv"
+  evidence: "scripts/ci/pg30-v53/formal_v53.py"
+  notes: "No services, Docker, database or outage"
