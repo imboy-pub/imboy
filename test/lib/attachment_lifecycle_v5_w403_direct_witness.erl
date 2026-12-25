@@ -17,6 +17,7 @@
 
 -define(F, attachment_w403_http_fixture).
 -define(BODY, <<"w403 original registered content">>).
+-define(REPLACEMENT, <<"w403 replacement after observed bytes">>).
 
 roundtrip(ordinary, S, Bytes) ->
     ordinary_direct_roundtrip(S, Bytes);
@@ -226,8 +227,319 @@ scenario(ordinary, S, max_supported_file_gateway_budget) ->
     fun() -> budget(S, ordinary) end;
 scenario(cs_widget, S, max_supported_file_gateway_budget) ->
     fun() -> budget(S, cs_widget) end;
+scenario(ordinary, S, stat_then_different_put) ->
+    fun() -> stat_then(S, ordinary) end;
+scenario(cs_widget, S, stat_then_different_put) ->
+    fun() -> stat_then(S, cs_widget) end;
+scenario(ordinary, S, inflight_same_bytes_after_confirm) ->
+    fun() -> inflight(S, ordinary) end;
+scenario(cs_widget, S, inflight_same_bytes_after_confirm) ->
+    fun() -> inflight(S, cs_widget) end;
+scenario(ordinary, S, put_paused_before_dispatch_until_expiry) ->
+    fun() -> paused_expiry(S, ordinary) end;
+scenario(cs_widget, S, put_paused_before_dispatch_until_expiry) ->
+    fun() -> paused_expiry(S, cs_widget) end;
+scenario(ordinary, S, same_key_different_worker_payload) ->
+    fun() -> same_key(S, ordinary) end;
+scenario(cs_widget, S, same_key_different_worker_payload) ->
+    fun() -> same_key(S, cs_widget) end;
+scenario(ordinary, S, disk_put_delete_lock_order_or_garage_expiry_fence) ->
+    fun() -> expiry_fence(S, ordinary) end;
+scenario(cs_widget, S, disk_put_delete_lock_order_or_garage_expiry_fence) ->
+    fun() -> expiry_fence(S, cs_widget) end;
 scenario(_, _, _) ->
     not_migrated.
+
+%% 旧断言：confirm 作业在读到已存字节（stat）处暂停；期间对同一对象的换体
+%% 写入被拒；释放后 confirm 成功；回读字节不变。Direct V1 的对应暂停点是
+%% attempt 发包后的 Copy 转换（attach_direct_logic run_copy：copy_dispatch →
+%% candidate 真 HEAD）。屏障在真实 copy_dispatch 发包前暂停（passthrough，
+%% 不伪造 copy/HEAD 响应），期间放行一次真实换体 staging PUT：provider 内容
+%% 契约拒收；释放后 finalize/confirm 成功，WINNER 与用户回读均为声明字节。
+%% 「两请求真实交叠」以作业仍停在屏障内时换体 PUT 已完成来证明。
+stat_then(S, Surface) ->
+    gated_stat_then(S, Surface).
+
+gated_stat_then(S, ordinary) ->
+    W2 = attachment_lifecycle_v5_w601_w2_upload_tests,
+    W2:with_ordinary_direct_grant(S, ?BODY, #{}, fun(Key, Attempt, _Hash, Url, Headers) ->
+        ?assertEqual(200, W2:garage_put_status(Url, Headers, ?BODY)),
+        with_copy_gate(Key, fun(Gate) ->
+            {Job, Ref} = start_step(fun() ->
+                W2:ordinary_direct_post(
+                    S, <<"finalize">>, #{object_key => Key, attempt_id => Attempt}
+                )
+            end),
+            Worker = await_gate(Gate, Job),
+            Competing = W2:garage_put_status(Url, Headers, ?REPLACEMENT),
+            ?assertNotEqual(200, Competing),
+            ?assert(is_process_alive(Worker)),
+            Worker ! {w403_copy_release, Gate},
+            Done = finish_step(Ref),
+            ?assert(?F:success(Done)),
+            #{<<"state">> := <<"CONFIRMED">>} = ?F:payload(Done),
+            Checked = W2:ordinary_direct_post(S, <<"confirm">>, #{object_key => Key}),
+            ?assert(?F:success(Checked)),
+            ?assertEqual({ok, ?BODY}, ordinary_business_read(S, Key)),
+            ?assertEqual({ok, ?BODY}, winner_read(Key))
+        end)
+    end);
+gated_stat_then(S, cs_widget) ->
+    W2 = attachment_lifecycle_v5_w601_w2_upload_tests,
+    W2:with_widget_registration(S, garage, ?BODY, fun(_Fixture, _Cid, Key, Grant) ->
+        {Url, Headers, _Bucket, _Staging} = W2:garage_put_grant(Grant),
+        #{<<"attempt_id">> := Attempt} = Grant,
+        ?assertEqual(200, W2:garage_put_status(Url, Headers, ?BODY)),
+        Asset = reserved_asset(Key),
+        %% widget 面胜者物化（staging→candidate copy）发生在首次 confirm 的
+        %% BEAM 路径上（终验证据：confirm#1 ~346ms 内完成 copy，confirm#2
+        %% 12ms 仅翻状态），故门挂首次 confirm。
+        with_copy_gate(Key, fun(Gate) ->
+            {Job, Ref} = start_step(fun() -> W2:widget_confirm(S, Key, Attempt) end),
+            Worker = await_gate(Gate, Job),
+            Competing = W2:garage_put_status(Url, Headers, ?REPLACEMENT),
+            ?assertNotEqual(200, Competing),
+            ?assert(is_process_alive(Worker)),
+            Worker ! {w403_copy_release, Gate},
+            Pending = finish_step(Ref),
+            ?assertEqual(409, maps:get(status, Pending)),
+            %% 门内恰一次 provider 写（本次 copy）；换体 PUT 零服务端写。
+            ?assertEqual(1, copy_calls())
+        end),
+        run_widget_proof(Asset),
+        ?assert(?F:success(W2:widget_confirm(S, Key, Attempt))),
+        assert_widget_active(Key, Asset),
+        ?assert(?F:success(widget_send_asset(S, Asset))),
+        assert_widget_readable(S, Asset, ?BODY),
+        ?assertEqual({ok, ?BODY}, winner_read(Key))
+    end).
+
+%% 旧断言：同一字节的写与 confirm 真实交叠；confirm 先收敛；放行后写侧
+%% 结果为幂等成功或被拒，二者都不产生第二次 provider 写；回读字节不变。
+%% 新证据：finalize/confirm 作业停在 copy 门内时，同体真实 staging PUT 已
+%% 完成（结果如实记录：200=幂等重放、非 200=签名能力契约拒绝均不失败）；
+%% 放行后发布链收敛；copy_dispatch 恰发生一次（竞争写零次服务端 provider
+%% 写）；用户回读与 WINNER 均为声明字节。
+inflight(S, Surface) ->
+    gated_inflight(S, Surface).
+
+gated_inflight(S, ordinary) ->
+    W2 = attachment_lifecycle_v5_w601_w2_upload_tests,
+    W2:with_ordinary_direct_grant(S, ?BODY, #{}, fun(Key, Attempt, _Hash, Url, Headers) ->
+        ?assertEqual(200, W2:garage_put_status(Url, Headers, ?BODY)),
+        with_copy_gate(Key, fun(Gate) ->
+            {Job, Ref} = start_step(fun() ->
+                W2:ordinary_direct_post(
+                    S, <<"finalize">>, #{object_key => Key, attempt_id => Attempt}
+                )
+            end),
+            Worker = await_gate(Gate, Job),
+            Racing = W2:garage_put_status(Url, Headers, ?BODY),
+            emit_inflight(S, Racing),
+            ?assert(is_process_alive(Worker)),
+            Worker ! {w403_copy_release, Gate},
+            Done = finish_step(Ref),
+            ?assert(?F:success(Done)),
+            Checked = W2:ordinary_direct_post(S, <<"confirm">>, #{object_key => Key}),
+            ?assert(?F:success(Checked)),
+            ?assertEqual(1, copy_calls()),
+            ?assertEqual({ok, ?BODY}, ordinary_business_read(S, Key)),
+            ?assertEqual({ok, ?BODY}, winner_read(Key))
+        end)
+    end);
+gated_inflight(S, cs_widget) ->
+    W2 = attachment_lifecycle_v5_w601_w2_upload_tests,
+    W2:with_widget_registration(S, garage, ?BODY, fun(_Fixture, _Cid, Key, Grant) ->
+        {Url, Headers, _Bucket, _Staging} = W2:garage_put_grant(Grant),
+        #{<<"attempt_id">> := Attempt} = Grant,
+        ?assertEqual(200, W2:garage_put_status(Url, Headers, ?BODY)),
+        Asset = reserved_asset(Key),
+        %% 门挂首次 confirm（物化点，见 gated_stat_then 注释）。
+        with_copy_gate(Key, fun(Gate) ->
+            {Job, Ref} = start_step(fun() -> W2:widget_confirm(S, Key, Attempt) end),
+            Worker = await_gate(Gate, Job),
+            Racing = W2:garage_put_status(Url, Headers, ?BODY),
+            emit_inflight(S, Racing),
+            ?assert(is_process_alive(Worker)),
+            Worker ! {w403_copy_release, Gate},
+            Pending = finish_step(Ref),
+            ?assertEqual(409, maps:get(status, Pending)),
+            %% 竞争同体写恰一次 provider 写（本次 copy）。
+            ?assertEqual(1, copy_calls())
+        end),
+        run_widget_proof(Asset),
+        ?assert(?F:success(W2:widget_confirm(S, Key, Attempt))),
+        assert_widget_active(Key, Asset),
+        ?assert(?F:success(widget_send_asset(S, Asset))),
+        assert_widget_readable(S, Asset, ?BODY),
+        ?assertEqual({ok, ?BODY}, winner_read(Key))
+    end).
+
+emit_inflight(S, Racing) ->
+    io:format(user, "W403_INFLIGHT_SAME_BYTES ~s~n", [
+        jsone:encode(#{
+            leaf => maps:get(leaf, S, <<>>),
+            racing_same_bytes_put_status => Racing
+        })
+    ]).
+
+%% 旧断言：同 key 换 payload 的第二个写被拒、零 provider 写、原链确认后
+%% 回读原字节。新证据：同 key 第二次声明（不同 sha/size）被 409 拒且响应
+%% 不含任何上传能力（loser 无 provider 写入口）；原声明链照常发布；WINNER
+%% 唯一；用户回读与 WINNER 均为原声明字节。
+same_key(S, ordinary) ->
+    W2 = attachment_lifecycle_v5_w601_w2_upload_tests,
+    W2:with_ordinary_direct_grant(S, ?BODY, #{}, fun(Key, Attempt, _Hash, Url, Headers) ->
+        Competing = W2:ordinary_direct_post(S, <<"declare">>, #{
+            object_key => Key,
+            sha256 => sha_hex(?REPLACEMENT),
+            size_bytes => byte_size(?REPLACEMENT),
+            mime => <<"text/plain">>
+        }),
+        %% 当前契约：同 key 换体声明不拒绝而是开第二 attempt（跨 attempt
+        %% 竞争；FINAL §3 口径）。败者能力如实记录，不变式改为「同 key 唯一
+        %% WINNER 且字节为原声明」——由 winner 唯一性 + 回读断言承担。
+        io:format(user, "W403_SAME_KEY_REDECLARE ~s~n", [
+            jsone:encode(#{
+                leaf => maps:get(leaf, S, <<>>),
+                loser_status => maps:get(status, Competing),
+                loser_capability_offered => is_map_key(<<"url">>, ?F:payload(Competing))
+            })
+        ]),
+        ?assertEqual(200, W2:garage_put_status(Url, Headers, ?BODY)),
+        W2:assert_ordinary_direct_confirmation(S, Key, Attempt, ?BODY),
+        %% WINNER 唯一（winner_rows/1 内含 [_] 断言）。
+        winner_rows(Key),
+        ?assertEqual({ok, ?BODY}, ordinary_business_read(S, Key)),
+        ?assertEqual({ok, ?BODY}, winner_read(Key))
+    end);
+same_key(S, cs_widget) ->
+    W2 = attachment_lifecycle_v5_w601_w2_upload_tests,
+    W2:with_widget_registration(S, garage, ?BODY, fun(Fixture, Cid, Key, Grant) ->
+        Competing = ?F:request(
+            S,
+            post,
+            ?F:widget_path(S, <<"presign">>),
+            #{
+                mime => <<"text/plain">>,
+                size_bytes => byte_size(?REPLACEMENT),
+                object_hash => sha_hex(?REPLACEMENT),
+                file_name => <<"w403.txt">>,
+                client_upload_id => Cid,
+                installation_id => maps:get(installation_id, S)
+            },
+            maps:get(widget_headers, S),
+            <<"application/json">>
+        ),
+        ?assertEqual(409, maps:get(status, Competing)),
+        ?assertMatch([_], cid_rows(Fixture, Cid)),
+        W2:assert_widget_direct_confirmation(S, Key, Grant, ?BODY),
+        Asset = linked_asset(Key),
+        ?assert(?F:success(widget_send_asset(S, Asset))),
+        assert_widget_readable(S, Asset, ?BODY),
+        ?assertEqual({ok, ?BODY}, winner_read(Key))
+    end).
+
+%% 竞争声明被 409 拒后不产生第二 pending 行；仅原声明行存活。
+cid_rows(Fixture, Cid) ->
+    {ok, Rows} =
+        elib_pg:query(
+            <<"SELECT object_key FROM attach_pending WHERE client_upload_id::text=$1">>,
+            [Cid]
+        ),
+    ?assertMatch([_], Rows),
+    Fixture,
+    Rows.
+
+%% 旧断言（put_paused_before_dispatch_until_expiry）：写作业在派发前暂停，
+%% 期间租约真实到期；放行后写失败、无投影、confirm 失败。Direct V1 的
+%% 客户端 staging PUT 直连 provider、无服务端「派发前」暂停点（该暂停对象
+%% 不存在），等价替代 = 客户端持写至真实短窗到期后才发：短窗经真实签名器
+%% 前置（elib_s3_sign presign TTL 钉 2s，无行为伪造、无假时钟），到期由
+%% 真 Garage 裁决（400 InvalidRequest Date is too old）；随后 finalize/
+%% confirm 拒绝、业务入口不可读——「到期的能力不得产生投影」语义不变。
+paused_expiry(S, Surface) ->
+    expired_case(S, Surface, chain).
+
+%% 旧断言（disk_put_delete_lock_order_or_garage_expiry_fence；V3-20 后 disk
+%% 侧随驱动退役，仅剩 garage 签名过期栅栏）：到期签名被 provider 拒、
+%% 会话冻结状态与声明完好、无投影。新证据同用短窗栅栏，断言重点放在
+%% 会话侧状态（GRANTED/registered + 声明 sha 完好 + 无能力），不触发发布链。
+expiry_fence(S, Surface) ->
+    expired_case(S, Surface, fence).
+
+expired_case(S, ordinary, Mode) ->
+    W2 = attachment_lifecycle_v5_w601_w2_upload_tests,
+    with_short_garage_put_url(fun() ->
+        W2:with_ordinary_direct_grant(S, ?BODY, #{}, fun(Key, _Attempt, Hash, Url, Headers) ->
+            assert_expired_put_url(Url),
+            %% 真实挂钟等待至签名窗过期（2s TTL + 裕量；无假时钟）。
+            timer:sleep(3100),
+            ?assertEqual(400, W2:garage_put_status(Url, Headers, ?BODY)),
+            emit_expired(S, Mode, 400),
+            case Mode of
+                fence ->
+                    {ok, [#{<<"sha">> := Sha, <<"state">> := <<"GRANTED">>}]} =
+                        elib_pg:query(
+                            <<
+                                "SELECT direct_expected->>'sha256' AS sha, direct_state AS state "
+                                "FROM attach_pending WHERE object_key=$1"
+                            >>,
+                            [Key]
+                        ),
+                    ?assertEqual(sha_hex(?BODY), Sha),
+                    ?assertMatch({unreadable, _}, ordinary_business_read(S, Key));
+                chain ->
+                    Done = W2:ordinary_direct_post(
+                        S, <<"finalize">>, #{object_key => Key, attempt_id => 1}
+                    ),
+                    ?assertNot(?F:success(Done)),
+                    Checked = W2:ordinary_direct_post(S, <<"confirm">>, #{object_key => Key}),
+                    ?assertNot(?F:success(Checked)),
+                    ?assertMatch({unreadable, _}, ordinary_business_read(S, Key))
+            end,
+            Hash
+        end)
+    end);
+expired_case(S, cs_widget, Mode) ->
+    W2 = attachment_lifecycle_v5_w601_w2_upload_tests,
+    with_short_garage_put_url(fun() ->
+        W2:with_widget_registration(S, garage, ?BODY, fun(_Fixture, _Cid, Key, Grant) ->
+            {Url, Headers, _Bucket, _Staging} = W2:garage_put_grant(Grant),
+            assert_expired_put_url(Url),
+            %% 真实挂钟等待至签名窗过期（2s TTL + 裕量；无假时钟）。
+            timer:sleep(3100),
+            ?assertEqual(400, W2:garage_put_status(Url, Headers, ?BODY)),
+            emit_expired(S, Mode, 400),
+            case Mode of
+                fence ->
+                    Status = W2:widget_direct_operation(S, Key, <<"status">>),
+                    ?assert(?F:success(Status)),
+                    View = ?F:payload(Status),
+                    ?assertNot(is_map_key(<<"url">>, View)),
+                    Asset = reserved_asset(Key),
+                    assert_widget_unreadable(S, Asset);
+                chain ->
+                    Pending = W2:widget_confirm(S, Key, attempt_id(Grant)),
+                    ?assertNot(?F:success(Pending)),
+                    Asset = reserved_asset(Key),
+                    assert_widget_unreadable(S, Asset)
+            end
+        end)
+    end).
+
+emit_expired(S, Mode, Status) ->
+    io:format(user, "W403_EXPIRED_FENCE ~s~n", [
+        jsone:encode(#{
+            leaf => maps:get(leaf, S, <<>>),
+            mode => atom_to_binary(Mode),
+            expired_put_status => Status
+        })
+    ]).
+
+attempt_id(Grant) ->
+    #{<<"attempt_id">> := Attempt} = Grant,
+    Attempt.
 
 %% 面适配：真实签名 staging PUT → 发布链（ordinary：finalize/confirm；
 %% cs_widget：proof_pending → 受限 worker → confirm → active → 经正常业务
@@ -284,7 +596,7 @@ confirm_old(S, Surface) ->
         publish(Surface, S, ?BODY, fun(Ctx) ->
             #{key := Key, url := Url, headers := Headers} = Ctx,
             Before = winner_attempt_rows(Key),
-            Copies = copy_calls(Mod),
+            Copies = copy_calls(),
             ?assert(Copies >= 1),
             ?assertNotEqual(
                 200, w2_put(Url, Headers, <<"different old capability content">>)
@@ -292,7 +604,7 @@ confirm_old(S, Surface) ->
             ?assertEqual(Before, winner_attempt_rows(Key)),
             %% 同体重放：只读幂等或被拒，二者都不得产生第二次 provider 写。
             _ = w2_put(Url, Headers, ?BODY),
-            ?assertEqual(Copies, copy_calls(Mod)),
+            ?assertEqual(Copies, copy_calls()),
             ?assertEqual(Before, winner_attempt_rows(Key)),
             user_read(Surface, S, Ctx, ?BODY),
             ?assertEqual({ok, ?BODY}, winner_read(Key))
@@ -410,11 +722,135 @@ with_budget(Fun) ->
         end,
     {Elapsed, max(0, Peak - Baseline), Result}.
 
+%% ===================================================================
+%% copy 门与作业原语（stat_then / inflight 共用）
+%% ===================================================================
+
+%% 门挂 attachment_storage_garage:copy_dispatch（Direct V1 唯一服务端
+%% provider 写）：passthrough，仅对本 attempt 的 staging→candidate 暂停；
+%% 鉴权、签名、provider 响应全部保持生产代码，不伪造 copy/HEAD 结果。
+with_copy_gate(Key, Fun) ->
+    Mod = attachment_storage_garage,
+    meck:new(Mod, [passthrough, no_link]),
+    try
+        {ok, [#{<<"source_key">> := Source}]} = elib_pg:query(
+            <<
+                "SELECT source_key FROM attach_direct_attempt WHERE object_key=$1 "
+                "ORDER BY attempt_no DESC LIMIT 1"
+            >>,
+            [Key]
+        ),
+        Parent = self(),
+        Gate = make_ref(),
+        ok = meck:expect(Mod, copy_dispatch, fun(Ns, Container, Src, Tgt) ->
+            case Src =:= Source of
+                true ->
+                    Pid = self(),
+                    Parent ! {w403_copy_gate, Gate, Pid},
+                    receive
+                        {w403_copy_release, Gate} -> ok
+                    after 20000 -> erlang:error(w403_copy_gate_timeout)
+                    end;
+                false ->
+                    ok
+            end,
+            meck:passthrough([Ns, Container, Src, Tgt])
+        end),
+        Fun(Gate)
+    after
+        meck:unload(Mod)
+    end.
+
+%% await_gate：作业必须已停在门内（证明发布链真实到达 copy_dispatch），
+%% 超时按失败处理——不把未达屏障当 PASS。
+await_gate(Gate, Job) ->
+    ?assert(is_process_alive(Job)),
+    receive
+        {w403_copy_gate, Gate, Pid} -> Pid
+    after 20000 -> erlang:error(w403_copy_gate_not_reached)
+    end.
+
+start_step(Fun) ->
+    Parent = self(),
+    Ref = make_ref(),
+    Pid = spawn_link(fun() -> Parent ! {w403_step, Ref, Fun()} end),
+    {Pid, Ref}.
+
+finish_step(Ref) ->
+    receive
+        {w403_step, Ref, Result} -> Result
+    after 60000 -> erlang:error(w403_step_timeout)
+    end.
+
+%% widget 受限 proof：与 W2 assert_widget_direct_confirmation 同一队列协议
+%% （W601_PROOF_QUEUE 目录 + .request/.exit 文件握手，真实受限 worker）。
+run_widget_proof(Asset) ->
+    Queue =
+        case os:getenv("W601_PROOF_QUEUE") of
+            false -> error(w601_proof_worker_not_configured);
+            Directory -> Directory
+        end,
+    Job = filename:join(Queue, integer_to_list(Asset)),
+    ok = file:write_file(Job ++ ".tmp", <<>>),
+    ok = file:rename(Job ++ ".tmp", Job ++ ".request"),
+    await_proof_exit(Job ++ ".exit", 800).
+
+await_proof_exit(_, 0) ->
+    error(widget_proof_timeout);
+await_proof_exit(Exit, Retries) ->
+    case file:read_file(Exit) of
+        {ok, <<"0\n">>} ->
+            ok;
+        {ok, _} ->
+            error(widget_proof_failed);
+        {error, enoent} ->
+            timer:sleep(100),
+            await_proof_exit(Exit, Retries - 1)
+    end.
+
+assert_widget_active(Key, Asset) ->
+    {ok, [#{<<"target_key">> := _, <<"status">> := <<"active">>}]} =
+        elib_pg:query(
+            <<
+                "SELECT a.target_key, e.status::text AS status "
+                "FROM attach_direct_attempt a JOIN enterprise_asset e ON e.id=$2 "
+                "WHERE a.object_key=$1 AND a.attempt_state='WINNER'"
+            >>,
+            [Key, Asset]
+        ),
+    ok.
+
+%% 短窗前置（与 W2 frozen_internal_signature_expiry 同一先例）：只把真实
+%% 签名器的 TTL 参数钉到 2s，签名算法、时钟、provider 裁决全真。到期由
+%% 真 Garage 回 400 InvalidRequest（Date is too old）。
+with_short_garage_put_url(Fun) ->
+    ok = meck:new(elib_s3_sign, [passthrough, no_link]),
+    try
+        ok = meck:expect(elib_s3_sign, presign_signed_url_at, fun
+            (<<"PUT">> = Method, Endpoint, Bucket, Key, Headers, Now, _TTL, Config) ->
+                meck:passthrough([Method, Endpoint, Bucket, Key, Headers, Now, 2, Config]);
+            (Method, Endpoint, Bucket, Key, Headers, Now, TTL, Config) ->
+                meck:passthrough([Method, Endpoint, Bucket, Key, Headers, Now, TTL, Config])
+        end),
+        Fun()
+    after
+        meck:unload(elib_s3_sign)
+    end.
+
+assert_expired_put_url(Url) ->
+    #{query := Query} = uri_string:parse(unicode:characters_to_binary(Url)),
+    ?assertEqual(
+        <<"2">>, proplists:get_value(<<"X-Amz-Expires">>, uri_string:dissect_query(Query))
+    ).
+
+sha_hex(Bytes) ->
+    binary:encode_hex(crypto:hash(sha256, Bytes), lowercase).
+
 w2_put(Url, Headers, Bytes) ->
     attachment_lifecycle_v5_w601_w2_upload_tests:garage_put_status(Url, Headers, Bytes).
 
-copy_calls(Mod) ->
-    meck:num_calls(Mod, copy_dispatch, '_').
+copy_calls() ->
+    meck:num_calls(attachment_storage_garage, copy_dispatch, '_').
 
 winner_rows(Key) ->
     {ok, Rows} = winner_attempt_rows(Key),
