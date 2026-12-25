@@ -28,7 +28,7 @@
 | 组件 | 版本 |
 |---|---|
 | PostgreSQL | 18.7（Trixie，pgdg `18.7-1.pgdg13+2`） |
-| PostGIS | 3.7.0（pgdg `3.7.0+dfsg-1.pgdg13+2`） |
+| PostGIS | 3.7.0（pgdg `3.7.0+dfsg-3.pgdg13+1`） |
 | TimescaleDB | 2.32.3 |
 | pgRouting | 4.0.2 |
 | pg_roaringbitmap | 1.3.0 |
@@ -89,7 +89,7 @@ docker build -f docker/pg18_Dockerfile -t imboy/pg18:dev .
 docker build \
   -f docker/pg18_Dockerfile \
   --build-arg PG_MAJOR=18 \
-  --build-arg POSTGIS_VERSION='3.7.0+dfsg-1.pgdg13+2' \
+  --build-arg POSTGIS_VERSION='3.7.0+dfsg-3.pgdg13+1' \
   --build-arg PGVECTOR_VERSION='1.0.0-1.pgdg13+1' \
   -t imboy/pg18:dev .
 ```
