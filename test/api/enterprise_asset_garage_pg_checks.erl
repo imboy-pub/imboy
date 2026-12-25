@@ -1021,6 +1021,7 @@ migration_roundtrip() ->
 %% Instrument only the scheduling boundary; every read/write/delete stays native.
 purge_regressions() ->
     ok = eb_pg_test_fixture:ensure_purge_role(),
+    ok = ensure_purge_execute_grant(),
     purge_confirm_before_claim(),
     purge_confirm_after_commit(),
     purge_shared_live_reference(),
@@ -1519,7 +1520,7 @@ put_fixture(Org, Ws, D) ->
     ).
 
 %% Synthetic confirmed ledger; retirement, worker claim, hold and S3 I/O are real.
-direct_retirement_scope_checks(Conn) ->
+direct_retirement_scope_checks_inner(Conn) ->
     lists:foreach(
         fun(Scope) -> direct_retirement_hold_first(Scope) end,
         [workspace, conversation, message]
@@ -1601,9 +1602,20 @@ direct_scope_hold(S, Msg, Scope) ->
         reason_code => <<"synthetic-direct">>
     }.
 
+%% direct_retirement 检查先于 purge_regressions 执行；受限清理角色与迁移同口径
+%% EXECUTE 授权必须在此入口先行落地（幂等），否则 SET LOCAL ROLE 直接失败。
+direct_retirement_scope_checks(Prior) ->
+    ok = eb_pg_test_fixture:ensure_purge_role(),
+    ok = ensure_purge_execute_grant(),
+    direct_retirement_scope_checks_inner(Prior).
+
 direct_retire(S, Id) ->
     elib_pg:with_tx(fun(C) ->
         {ok, _} = elib_pg:query(C, <<"SELECT set_config('imboy.enterprise_purge','on',true)">>, []),
+        %% 迁移 264 契约：purge 函数不公开，仅 imboy_enterprise_purge_worker 可执行。
+        %% 本池会话经显式 membership（SET TRUE, INHERIT FALSE）在事务内采用清理
+        %% 角色，不继承、不扩大应用池权限；事务结束角色自动回落。
+        {ok, _, _} = epgsql:squery(C, <<"SET LOCAL ROLE imboy_enterprise_purge_worker">>),
         case
             elib_pg:query(C, <<"SELECT fn_eb_direct_retire($1,$2,$3)">>, [
                 maps:get(org_id, S), maps:get(workspace_id, S), Id
@@ -1613,6 +1625,39 @@ direct_retire(S, Id) ->
             {error, R} -> throw({abort_tx, R})
         end
     end).
+
+%% 迁移 264 对 imboy_enterprise_purge_worker 的条件 GRANT 只在迁移时角色已存在
+%% 才生效；本夹具事后补建角色，故按迁移同一授权集合在此补齐（与
+%% scripts/ops/database/grant_enterprise_direct_purge.sql 的 DBA 脚本同口径），
+%% 并给应用池账号一个不继承的 SET 成员资格，供 direct_retire/2 采用受限角色。
+ensure_purge_execute_grant() ->
+    elib_pg:execute(
+        <<
+            "GRANT EXECUTE ON FUNCTION public.fn_eb_direct_retire(bigint,bigint,bigint) "
+            "TO imboy_enterprise_purge_worker"
+        >>,
+        []
+    ),
+    case
+        elib_pg:query(
+            <<"SELECT pg_has_role(current_user,'imboy_enterprise_purge_worker','MEMBER') AS member">>,
+            []
+        )
+    of
+        {ok, [#{<<"member">> := true}]} ->
+            ok;
+        {ok, [#{<<"member">> := false}]} ->
+            elib_pg:execute(
+                <<
+                    "GRANT imboy_enterprise_purge_worker TO current_user "
+                    "WITH SET TRUE, INHERIT FALSE"
+                >>,
+                []
+            ),
+            ok;
+        {error, R} ->
+            throw({purge_grant_failed, R})
+    end.
 
 direct_retirement_hold_first(Scope) ->
     {S, Id, _Key, Phys, Bytes, Msg} = direct_retirement_fixture(),
