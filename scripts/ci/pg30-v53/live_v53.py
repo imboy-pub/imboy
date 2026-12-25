@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prove phase1 readiness; only the explicitly approved CI ref may run the fixed 95s proof."""
+"""Prove exact latest-main phase1 readiness with the owned PG left available."""
 
 import argparse
 import json
@@ -19,12 +19,10 @@ from types import SimpleNamespace
 from typing import IO
 
 import baseline_fixture_v53 as membership
-import baseline_v53 as baseline
 import live_readyz_diagnostics as diag
 import migrate_v53 as migration
 import prepare_v53 as prep
 from pg_readiness import client_code
-import short_v53 as short
 
 FIXTURE = "test/acceptance/delivery/pg30v52"
 PROJECTOR = "pg30_role_projection"
@@ -34,6 +32,8 @@ NATIVE_OS_PATH = "/usr/bin:/bin"
 HMAC_PATH = "native-signing-key"
 BUCKETS = ("pg30-private", "pg30-public")
 REGION = "pg30-lab"
+MACHINE = "imboy_journal_wal_machine"
+MACHINE_VERSION = 62
 TOKENS = "session.private.json"
 TARGET_ROLES = {"alice": (900101, "88011"), "bob": (900102, "88012"),
                 "carol": (900103, "88013"), "dave": (900104, "88014"), "bob2": (900102, "88021")}
@@ -458,6 +458,38 @@ def start_backend(stack, root, node, dist, epmd, http, pg, keys, garage, release
     return unit
 
 
+def verify_machine(erl, node, cookie, env, digest, owner):
+    # Fixed read-only calls on the already admitted local runtime node only.
+    prep.require(re.fullmatch(r"pg30v53_[a-f0-9]{12}@127\.0\.0\.1", node) and
+                 re.fullmatch(r"[a-f0-9]{48}", cookie) and prep.HEX64.fullmatch(digest) and
+                 re.fullmatch(r"pg30v53-act-[a-f0-9]{16}", owner),
+                 "machine verification requires exact owned runtime inputs")
+    expr = f"""
+    N = '{node}', M = {MACHINE},
+    V = rpc:call(N, M, version, [], 3000),
+    {{file, _}} = rpc:call(N, code, is_loaded, [M], 3000),
+    {{M, Bytes, _}} = rpc:call(N, code, get_object_code, [M], 3000),
+    {{ok, {{M, LoadedId}}}} = beam_lib:md5(Bytes),
+    LoadedId = rpc:call(N, M, module_info, [md5], 3000),
+    SHA = string:lowercase(binary:encode_hex(crypto:hash(sha256, Bytes))),
+    {{ok, single}} = rpc:call(N, application, get_env, [imboy_journal, mode], 3000),
+    {{ok, {{dedicated, <<"{owner}">>}}}} = rpc:call(N, application, get_env, [imboy, journal_lease_tenant], 3000),
+    {{ok, {{imboy_journal, N}} = Server}} = rpc:call(N, imboy_journal, server_id, [], 3000),
+    {{ok, [Server], Server}} = rpc:call(N, ra, members, [Server, 3000], 4000),
+    {{ok, #{{effective_machine_version := Effective}}, Server}} =
+        rpc:call(N, ra, member_overview, [Server, 3000], 4000),
+    io:format("~B|~s|~B~n", [V, SHA, Effective]), halt(0).
+    """
+    args = [str(erl), "-no_dot_erlang", "-noshell", "-start_epmd", "false",
+            "-kernel", "inet_dist_use_interface", "{127,0,0,1}", "-name",
+            f"pg30_mv_{secrets.token_hex(4)}@127.0.0.1", "-setcookie", cookie,
+            "-eval", expr]
+    observed = prep.command(args, "owned loaded Journal machine verifier", env=env, timeout=30)
+    prep.require(observed == f"{MACHINE_VERSION}|{digest}|{MACHINE_VERSION}\n",
+                 "loaded/effective Journal machine versions or BEAM bytes differ")
+    return MACHINE_VERSION, MACHINE_VERSION
+
+
 def validate_public_receipt(raw: IO, pg, candidate):
     expected = {"stage": "NATIVE_PHASE1_LIVE_READINESS", "backend_head": prep.BACKEND,
                 "backend_tree": prep.TREE, "journal_head": prep.JOURNAL,
@@ -465,6 +497,8 @@ def validate_public_receipt(raw: IO, pg, candidate):
                 "pg_container_id": pg["container_id"], "pg_system_identifier": pg["system_identifier"],
                 "phase": "phase1_delivery", "owned_app_pg_matches": True, "loopback_only": True,
                 "journal_c2g_fixture_groups": 1, "signed_fixture_tokens_minted": 5,
+                "journal_loaded_machine_version": MACHINE_VERSION, "journal_effective_machine_version": MACHINE_VERSION,
+                "pg_postmaster_unchanged": True,
                 "short": "NOT_RUN", "formal_pg30": "NOT_RUN", "a2_a3_a4": "NOT_ATTESTED"}
     observed = json.load(raw)
     prep.require(json.dumps(observed, sort_keys=True) == json.dumps(expected, sort_keys=True),
@@ -482,24 +516,17 @@ def validate_public_receipt(raw: IO, pg, candidate):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check-host-policy", action="store_true")
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--confirm-owned-short-95s", action="store_true")
-    mode.add_argument("--diagnose-owned-baseline", action="store_true")
     inputs = ("repo", "owned", "publisher", "archive", "psql", "otp")
     for name in inputs:
         parser.add_argument("--" + name, type=Path)
     args = parser.parse_args()
     available = sum(getattr(args, name) is not None for name in inputs)
-    if (args.check_host_policy and (available != 0 or args.confirm_owned_short_95s
-                                    or args.diagnose_owned_baseline)) or (
+    if (args.check_host_policy and available != 0) or (
             not args.check_host_policy and available != len(inputs)):
         parser.error("choose host-policy preflight or supply all same-job readiness inputs")
     stage = "host"
     try:
         os.umask(0o077)
-        if not args.check_host_policy:
-            short.authorize_short(args.confirm_owned_short_95s, os.environ)
-            baseline.authorize(args.diagnose_owned_baseline, os.environ)
         prep.native_actions()
         stage = "loopback_policy"
         prove_backend_cgroup()
@@ -527,7 +554,7 @@ def main():
         prep.require(native == job / "otp" and payload == job / "publisher-payload" and
                      archive.parent.parent == Path(os.environ["RUNNER_TEMP"]).resolve(strict=True) and
                      archive.parent.name.startswith("pg30-v53-continuation.") and
-                     archive.name == "frozen-d875dcc32-relx.tar.gz",
+                     archive.name == "frozen-1334e9395-relx.tar.gz",
                      "expected verified same-job owned native inputs")
         expect = prep.build_receipt(payload / "payload/backend/delivery-build/build.env")
         prep.require(expect.get("PRODUCT_PROFILE") == "phase1_delivery" and expect.get("BUILD_FORMAT") == "1",
@@ -537,7 +564,9 @@ def main():
                         if line.startswith("imboy_journal\t")]
         prep.require(journal_rows == [["imboy_journal", prep.JOURNAL]],
                      "actual built Journal dependency does not match the frozen source")
-        archived = prep.archive_evidence(archive, candidate["archive_sha256"], mod.CANDIDATE_BEAMS)
+        archived = prep.archive_evidence(archive, candidate["archive_sha256"],
+                                         (*mod.CANDIDATE_BEAMS, MACHINE))
+        machine_digest = archived.pop(MACHINE)
         prep.require(archived == candidate["archive_beam_sha256"] and candidate["backend_head"] == prep.BACKEND
                      and candidate["backend_tree"] == prep.TREE and candidate["journal_head"] == prep.JOURNAL,
                      "expected exact frozen archive/source/BEAM set")
@@ -546,9 +575,6 @@ def main():
         import pg30v52_controller as controller
         os.environ["PSYCOPG_IMPL"] = "python"
         import psycopg
-        if args.confirm_owned_short_95s or args.diagnose_owned_baseline:
-            from websockets.asyncio.client import connect
-            prep.require(callable(connect), "missing stock short WebSocket runtime")
         prep.require(psycopg.pq.version() == 180007, "stock SQL runner must use native PG18.7 libpq")
         os.environ.update({"PATH": f"{native}/bin:{NATIVE_OS_PATH}",
                            "ERL_FLAGS": "+S 2:2 +SDcpu 1 +SDio 1", "PGSSLMODE": "disable",
@@ -567,6 +593,10 @@ def main():
         stage = "pg_roles"
         psql = args.psql.resolve(strict=True)
         app, control, projector, sql = attest_pg(owned, pg, psql, gateway)
+        started_query = "SELECT pg_postmaster_start_time()::text"
+        postmaster = sql(started_query, NATIVE_USER, app)
+        prep.require(len(postmaster.splitlines()) == 1 and bool(postmaster.strip()),
+                     "PG uptime witness unavailable")
         stage = "scoped_pg"
         prep.require(scoped_pg_connectivity(psql, job, root, pg, app, projector),
                      "authenticated PG is not available to the owned Backend loopback policy")
@@ -608,8 +638,17 @@ def main():
                 prep.require("C2G_CUTOVER=OK groups=1" in out.splitlines(), "C2G committed fence/Ra readback mismatch")
             prep.require(sql(f"SELECT count(*) FROM public.msg_journal_c2g_cutover WHERE group_id={GROUP}") == "1\n",
                          "committed C2G PG fence absent")
+            # c2g-cutover-check above verified the exact fixture tenant/group
+            # fence in the Journal. This single local Journal server is the
+            # same configured server backing that partition.
+            stage = "journal_machine_version"
+            loaded_machine, effective_machine = verify_machine(
+                native / "bin/erl", node, private_value(root / "cookie", 48), env, machine_digest, pg["owner"])
             stage = "live_fixture_tokens"
             token_file(repo, cfg, root, env, controller)
+            prep.require(sql(started_query, NATIVE_USER, app) == postmaster and
+                         bind_stock(controller, cfg, pg, candidate) == seen,
+                         "PG uptime or loaded candidate changed during readiness")
             report = {"stage": "NATIVE_PHASE1_LIVE_READINESS", "backend_head": prep.BACKEND,
                       "backend_tree": prep.TREE, "journal_head": prep.JOURNAL,
                       "candidate": seen, "pg_container_id": pg["container_id"],
@@ -617,50 +656,14 @@ def main():
                       "owned_app_pg_matches": True, "loopback_only": True,
                       "journal_c2g_fixture_groups": 1,
                       "signed_fixture_tokens_minted": len(TARGET_ROLES),
+                      "journal_loaded_machine_version": loaded_machine,
+                      "journal_effective_machine_version": effective_machine,
+                      "pg_postmaster_unchanged": True,
                       "short": "NOT_RUN", "formal_pg30": "NOT_RUN", "a2_a3_a4": "NOT_ATTESTED"}
-            if args.confirm_owned_short_95s or args.diagnose_owned_baseline:
-                stage = "baseline_membership"
-                from io import StringIO
-                ready = validate_public_receipt(StringIO(json.dumps(report, sort_keys=True)), pg, candidate)
-                lane = "short" if args.confirm_owned_short_95s else "baseline"
-                prep.write_json(job / f"{lane}-lane-readiness.private.json", ready)
-                tokens = json.loads(prep.regular(root / TOKENS).read_text())
-                short.valid_tokens(tokens, controller.decode_token_claims, TARGET_ROLES, time.time())
-                bind = lambda: bind_stock(controller, cfg, pg, candidate)
-                admit_owned_membership(
-                    bind, seen,
-                    lambda query: sql(query, NATIVE_USER, app),
-                    lambda epoch: membership.journal_roster(native / "bin/erl", cfg, pg, env,
-                                                            private_value(root / "cookie", 48), epoch),
-                    lambda: membership.self_leave(controller, cfg, tokens["dave"],
-                                                 controller.fixture_signing_key(root / HMAC_PATH),
-                                                 root / "empty-membership-frames"),
-                    lambda record: prep.write_json(job / membership.PROOF, record),
-                )
-            if args.confirm_owned_short_95s:
-                stage = "fixed_short"
-                # The fixed controller still repeats all stock baseline
-                # checks on this fixture before its first owned PG stop.
-                short_proof = short.run(controller, cfg, root, env, pg, candidate, seen, GROUP, TARGET_ROLES, TOKENS,
-                                        HMAC_PATH, bind, job / short.SHORT_FAILURE)
-            elif args.diagnose_owned_baseline:
-                stage = "baseline_diagnostic"
-                # Parse stock defaults/inputs; do not invoke the stock run entry.
-                args_only = short.cli_args(controller.DEFAULT_MATRIX.with_name("pg30v52_controller.py"),
-                                           cfg, root, pg, candidate, GROUP, TOKENS, HMAC_PATH,
-                                           root / "baseline.private")
-                stock = controller.make_cfg(controller.build_parser().parse_args(args_only[3:]))
-                result = baseline.run(controller, stock, pg, tokens)
-                prep.require(bind_stock(controller, cfg, pg, candidate) == seen,
-                             "baseline fixture changed after observation")
-                prep.write_json(job / baseline.OUTPUT, result)
-                prep.require(result["outcome"] == "BASELINE_MET", "stock baseline refused without an outage")
         stage = "receipt"
         from io import StringIO
         validated = validate_public_receipt(StringIO(json.dumps(report, sort_keys=True)), pg, candidate)
         prep.write_json(root / "live-readiness.json", validated)
-        if args.confirm_owned_short_95s:
-            prep.write_json(job / short.SHORT_OUTPUT, short_proof)
         print(json.dumps(validated, sort_keys=True))
     except Exception:
         # Native dependency exceptions can contain connection metadata. The CI

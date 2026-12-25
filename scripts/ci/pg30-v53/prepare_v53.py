@@ -19,9 +19,9 @@ from pathlib import Path, PurePosixPath
 
 from pg_readiness import poll_owned_pg
 
-BACKEND = "d875dcc3207e6565f03badc709eccdaf1f2372eb"
-TREE = "79ed7a17848c596e68576e3d58013fe969c824de"
-JOURNAL = "9854dbab52bc8d6adfb9e334f47f24286cdbfee5"
+BACKEND = "1334e93955c86e865aaf2f69363545864bda7555"
+TREE = "e3252d499285fa972a1a3558e7ec9810fff7631e"
+JOURNAL = "d42b0928c64e9d2f778400c574891b42493c0c12"
 PG_VERSION = "18.7"
 PG_DB = "imboy_pg30_isolated"
 PG_ADMIN = "pg30_bootstrap"

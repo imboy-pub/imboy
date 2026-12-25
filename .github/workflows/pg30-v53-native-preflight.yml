@@ -1,30 +1,29 @@
-name: PG30 V5.3 native phase1 readiness
+name: PG30 latest main native x64 readiness (no outage)
 
-# Ordinary reviewed pushes are readiness-only. The dedicated baseline ref can
-# only observe the no-outage stock baseline; the separate short ref enables 95s.
+# Readiness only; no invocation of the outage path.
 on:
   push:
-    branches: [ci/pg30-v53-x64-20261224, ci/pg30-v53-x64-20261224-short, ci/pg30-v53-x64-20261224-baseline]
-    paths: ['.github/workflows/pg30-v53-native-preflight.yml', 'scripts/ci/pg30-v53/**']
+    branches: [ci/pg30-latest-main-x64-readiness]
 
 permissions:
   contents: read
 
 concurrency:
-  group: pg30-v53-native-preflight
+  group: pg30-latest-main-x64-readiness
   cancel-in-progress: false
 
 jobs:
   native-candidate:
+    if: github.repository == 'imboy-pub/imboy' && github.event.created && !github.event.forced && !github.event.deleted && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 300
     defaults:
       run:
         working-directory: backend-frozen
     env:
-      CANDIDATE_SHA: d875dcc3207e6565f03badc709eccdaf1f2372eb
-      CANDIDATE_TREE: 79ed7a17848c596e68576e3d58013fe969c824de
-      JOURNAL_SHA: 9854dbab52bc8d6adfb9e334f47f24286cdbfee5
+      CANDIDATE_SHA: 1334e93955c86e865aaf2f69363545864bda7555
+      CANDIDATE_TREE: e3252d499285fa972a1a3558e7ec9810fff7631e
+      JOURNAL_SHA: d42b0928c64e9d2f778400c574891b42493c0c12
       # Official Docker Library Ubuntu 24.04, reviewed linux/amd64 child manifest.
       UBUNTU_IMAGE: docker.io/library/ubuntu@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a
       # Canonical signed Noble archive used in both ephemeral roots below.
@@ -38,10 +37,10 @@ jobs:
           path: acceptance-lane
           persist-credentials: false
 
-      - name: Check out archived public V5.3 candidate
+      - name: Check out exact latest-main candidate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: d875dcc3207e6565f03badc709eccdaf1f2372eb
+          ref: 1334e93955c86e865aaf2f69363545864bda7555
           path: backend-frozen
           persist-credentials: false
 
@@ -51,10 +50,8 @@ jobs:
           set -euo pipefail
           umask 077
           . /etc/os-release
-          if [[ "$GITHUB_REF" == refs/heads/ci/pg30-v53-x64-20261224-short ||
-                "$GITHUB_REF" == refs/heads/ci/pg30-v53-x64-20261224-baseline ]]; then
-            [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_RUN_ATTEMPT" == 1 ]]
-          fi
+          [[ "$GITHUB_REF" == refs/heads/ci/pg30-latest-main-x64-readiness &&
+             "$GITHUB_EVENT_NAME" == push && "$GITHUB_RUN_ATTEMPT" == 1 ]]
           [[ "$ID:$VERSION_ID:$(uname -m):$RUNNER_ARCH" == ubuntu:24.04:x86_64:X64 ]]
           [[ "$(git rev-parse HEAD)" == "$CANDIDATE_SHA" ]]
           [[ "$(git rev-parse 'HEAD^{tree}')" == "$CANDIDATE_TREE" ]]
@@ -270,7 +267,7 @@ jobs:
           cp -- "$PG30_OWNED_DIR/migration-receipt.json" "$PG30_EVIDENCE/migration-receipt.json"
           printf 'phase1_live_readiness=NOT_RUN\nshort_window=NOT_RUN\nformal_pg30=NOT_RUN\n' > "$PG30_EVIDENCE/verdict.txt"
 
-      - name: Verify frozen phase1 Backend and Journal readiness on the same owned fixture
+      - name: Verify latest-main phase1 readiness on the same owned fixture without stopping PG
         shell: bash
         run: |
           set -euo pipefail
@@ -282,7 +279,7 @@ jobs:
           export PG30_DIAGNOSTICS_FILE="$PG30_EVIDENCE/fixture-stages.tsv"
           source "$lane/diagnostics.sh"
           continuation=$(sed -n 's/^continuation_root=//p' "$PG30_ROOT/fixture-stage.private.log")
-          archive="$continuation/frozen-d875dcc32-relx.tar.gz"
+          archive="$continuation/frozen-1334e9395-relx.tar.gz"
           pg30_mark live_inputs START 0 not_finished
           if [[ "$continuation" == "$RUNNER_TEMP"/pg30-v53-continuation.* &&
                 "$continuation" != *$'\n'* && -O "$continuation" && -d "$continuation" && ! -L "$continuation" &&
@@ -298,25 +295,12 @@ jobs:
             pg30_capture live_renderer_contract "$PG30_ROOT/live-renderer.private.log" \
               "$python" -B -m unittest discover -s "$lane" -p 'test_live.py'
           rc=0
-          short_status=NOT_RUN
-          baseline_status=NOT_RUN
-          opts=()
           ready="$PG30_ROOT/live-readiness.private.log"
-          if [[ "$GITHUB_REF" == refs/heads/ci/pg30-v53-x64-20261224-short ]]; then
-            short_status=FAIL
-            opts+=(--confirm-owned-short-95s)
-            ready="$PG30_ROOT/short-lane-readiness.private.json"
-          elif [[ "$GITHUB_REF" == refs/heads/ci/pg30-v53-x64-20261224-baseline ]]; then
-            baseline_status=FAIL
-            opts+=(--diagnose-owned-baseline)
-            ready="$PG30_ROOT/baseline-lane-readiness.private.json"
-          fi
           pg30_capture live_readiness "$PG30_ROOT/live-readiness.private.log" \
             "$python" -B "$lane/live_v53.py" --repo "$repo" --owned "$PG30_OWNED_DIR" \
               --publisher "$PG30_ROOT/publisher-payload" --archive "$archive" \
-              --psql "$pg/bin/psql" --otp "$PG30_ROOT/otp" "${opts[@]}" || rc=$?
-          if ((rc)) && [[ "$short_status:$baseline_status" == NOT_RUN:NOT_RUN ||
-                          ! -O "$ready" || ! -f "$ready" || -L "$ready" ]]; then
+              --psql "$pg/bin/psql" --otp "$PG30_ROOT/otp" || rc=$?
+          if ((rc)); then
             printf 'phase1_live_readiness=FAIL\nshort_window=NOT_RUN\nformal_pg30=NOT_RUN\n' > "$PG30_EVIDENCE/verdict.txt"
             diagnostic="$PG30_ROOT/live-readyz-diagnostic.private.json"
             if [[ -f "$diagnostic" && ! -L "$diagnostic" && -O "$diagnostic" ]]; then
@@ -349,107 +333,7 @@ jobs:
               safe = live.validate_public_receipt(source, pg, candidate)
           live.prep.write_json(target, safe)
           PY
-          if ((rc)) && [[ "$short_status" == FAIL ]]; then
-            failure_file="$PG30_ROOT/short-failure.private.json"
-            if [[ -O "$failure_file" && -f "$failure_file" && ! -L "$failure_file" ]]; then
-              "$python" -B - "$lane" "$failure_file" "$PG30_EVIDENCE/short-failure.json" \
-                <<'PY' > "$PG30_ROOT/short-failure-validation.private.log" 2>&1 || true
-          import json, sys
-          from pathlib import Path
-          sys.path.insert(0, sys.argv[1])
-          import short_v53 as short
-          with Path(sys.argv[2]).open(encoding="utf-8") as f:
-              doc = short.validate_failure(json.load(f))
-          short.prep.write_json(Path(sys.argv[3]), doc)
-          PY
-            fi
-          fi
-          owned_membership=NOT_RUN
-          if [[ "$short_status" == FAIL || "$baseline_status" == FAIL ]]; then
-            owned_membership=MISSING
-            membership_file="$PG30_ROOT/baseline-membership.private.json"
-            if [[ -O "$membership_file" && -f "$membership_file" && ! -L "$membership_file" ]]; then
-              if membership_result=$("$python" -B - "$lane" "$membership_file" "$PG30_EVIDENCE/baseline-membership.json" \
-                    <<'PY' 2> "$PG30_ROOT/baseline-membership-validation.private.log"
-          import json, sys
-          from pathlib import Path
-          sys.path.insert(0, sys.argv[1])
-          import baseline_fixture_v53 as membership
-          with Path(sys.argv[2]).open(encoding="utf-8") as source:
-              data = source.read(1025)
-          membership.prep.require(0 < len(data) <= 1024, "membership receipt size mismatch")
-          doc = membership.validate_receipt(json.loads(data))
-          membership.prep.write_json(Path(sys.argv[3]), doc)
-          print(doc["class"])
-          PY
-              ); then
-                owned_membership="$membership_result"
-              fi
-            fi
-          fi
-          if ((rc == 0)) && [[ "$short_status" == FAIL ]]; then
-            short_proof="$PG30_ROOT/short-proof.private.json"
-            if [[ "$owned_membership" == READY && -O "$short_proof" &&
-                  -f "$short_proof" && ! -L "$short_proof" ]]; then
-              cp -- "$short_proof" "$PG30_EVIDENCE/short-proof.json"
-              short_status=PASS
-            else
-              rc=2
-            fi
-          fi
-          if [[ "$baseline_status" == FAIL ]]; then
-            baseline_file="$PG30_ROOT/baseline-diagnostic.private.json"
-            if [[ "$owned_membership" == READY && -O "$baseline_file" &&
-                  -f "$baseline_file" && ! -L "$baseline_file" ]]; then
-              if baseline_result=$("$python" -B - "$lane" "$baseline_file" "$PG30_EVIDENCE/baseline-diagnostic.json" \
-                    <<'PY' 2> "$PG30_ROOT/baseline-diagnostic-validation.private.log"
-          import json, sys
-          from pathlib import Path
-          sys.path.insert(0, sys.argv[1])
-          import baseline_v53 as baseline
-          with Path(sys.argv[2]).open(encoding="utf-8") as source:
-              data = source.read(8193)
-          baseline.prep.require(0 < len(data) <= 8192, "baseline diagnostic size mismatch")
-          doc = baseline.validate(json.loads(data))
-          baseline.prep.write_json(Path(sys.argv[3]), doc)
-          print(doc["outcome"])
-          PY
-              ); then
-                baseline_status="$baseline_result"
-              fi
-            fi
-            # The baseline is diagnostic only. No outage can be credited here
-            # and a missing/failed observation can never make the job green.
-            [[ "$baseline_status" == BASELINE_MET ]] || rc=2
-          fi
-          printf 'phase1_live_readiness=PASS\nshort_window=%s\nformal_pg30=NOT_RUN\n' "$short_status" > "$PG30_EVIDENCE/verdict.txt"
-          if [[ "$short_status" != NOT_RUN ]]; then
-            printf 'short_membership=%s\n' "$owned_membership" >> "$PG30_EVIDENCE/verdict.txt"
-          fi
-          if [[ "$baseline_status" != NOT_RUN ]]; then
-            printf 'baseline_membership=%s\nbaseline_diagnostic=%s\n' "$owned_membership" "$baseline_status" \
-              >> "$PG30_EVIDENCE/verdict.txt"
-          fi
-          exit "$rc"
-
-      - name: Capture bounded compiler diagnostics from public source builds
-        if: failure() && env.PG30_EVIDENCE != ''
-        shell: bash
-        run: |
-          set -euo pipefail
-          umask 077
-          out="$PG30_EVIDENCE/compiler-diagnostics.txt"
-          : > "$out"
-          for log in "$PG30_ROOT/native-deps/"*.txt "$PG30_ROOT/backend-out/build.log"; do
-            [[ -f "$log" && ! -L "$log" ]] || continue
-            errors=$(grep -Ei 'fatal error:|error:|undefined reference|command not found|No rule to make target|No such file|not enough space|no space left|killed|\*\*\*' "$log" |
-              grep -Eiv 'https?://|password|secret|token|cookie|authorization|credential|private.key' |
-              tail -n 25 | cut -c 1-360 || :)
-            if [[ -n "$errors" ]]; then
-              printf '\n[%s]\n%s\n' "${log##*/}" "$errors" >> "$out"
-            fi
-          done
-          if [[ -s "$out" ]]; then cat "$out"; else rm -f -- "$out"; fi
+          printf 'phase1_live_readiness=PASS\nshort_window=NOT_RUN\nformal_pg30=NOT_RUN\n' > "$PG30_EVIDENCE/verdict.txt"
 
       - name: Print public-safe fixture-stage milestones
         if: always() && env.PG30_EVIDENCE != ''
@@ -463,7 +347,7 @@ jobs:
         if: always() && env.PG30_EVIDENCE != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: pg30-v53-native-phase1-readiness-${{ github.run_id }}-${{ github.run_attempt }}
+          name: pg30-latest-main-native-readiness-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ env.PG30_EVIDENCE }}/admission.txt
             ${{ env.PG30_EVIDENCE }}/short-plan.json
@@ -473,12 +357,7 @@ jobs:
             ${{ env.PG30_EVIDENCE }}/migration-receipt.json
             ${{ env.PG30_EVIDENCE }}/live-readiness.json
             ${{ env.PG30_EVIDENCE }}/live-readyz-diagnostic.json
-            ${{ env.PG30_EVIDENCE }}/short-proof.json
-            ${{ env.PG30_EVIDENCE }}/short-failure.json
-            ${{ env.PG30_EVIDENCE }}/baseline-membership.json
-            ${{ env.PG30_EVIDENCE }}/baseline-diagnostic.json
             ${{ env.PG30_EVIDENCE }}/verdict.txt
-            ${{ env.PG30_EVIDENCE }}/compiler-diagnostics.txt
             ${{ env.PG30_EVIDENCE }}/fixture-stages.tsv
             ${{ env.PG30_EVIDENCE }}/pg-readiness-diagnostic.json
             ${{ env.PG30_EVIDENCE }}/publisher-lock.txt

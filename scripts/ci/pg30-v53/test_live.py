@@ -9,6 +9,7 @@ import stat
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -65,7 +66,8 @@ class LiveConfig(unittest.TestCase):
                 self.render(keys=keys)
 
     def test_cli_never_admits_outage_flags_or_unbound_run(self):
-        for flags in ((), ("--short", "--confirm-owned-short"), ("--repo", "/tmp/no-such")):
+        for flags in ((), ("--short", "--confirm-owned-short"), ("--confirm-owned-short-95s",),
+                      ("--diagnose-owned-baseline",), ("--repo", "/tmp/no-such")):
             with self.subTest(flags=flags):
                 p = subprocess.run([sys.executable, "-B", live.__file__, *flags], capture_output=True, check=False)
                 self.assertEqual(p.returncode, 2)
@@ -83,13 +85,29 @@ class LiveConfig(unittest.TestCase):
                   "pg_container_id": pg["container_id"], "pg_system_identifier": pg["system_identifier"],
                   "phase": "phase1_delivery", "owned_app_pg_matches": True, "loopback_only": True,
                   "journal_c2g_fixture_groups": 1, "signed_fixture_tokens_minted": 5,
+                  "journal_loaded_machine_version": 62, "journal_effective_machine_version": 62,
+                  "pg_postmaster_unchanged": True,
                   "short": "NOT_RUN", "formal_pg30": "NOT_RUN", "a2_a3_a4": "NOT_ATTESTED"}
         self.assertEqual(live.validate_public_receipt(io.StringIO(json.dumps(report)), pg, candidate), report)
         for changed in ({"private_token": "never-upload"}, {"formal_pg30": "PASS"}, {"short": "PASS"},
                         {"pg_container_id": "9" * 64}, {"signed_fixture_tokens_minted": 5.0},
-                        {"owned_app_pg_matches": False}):
+                        {"owned_app_pg_matches": False}, {"journal_loaded_machine_version": 61}, {"journal_effective_machine_version": 61},
+                        {"pg_postmaster_unchanged": False}):
             with self.subTest(changed=changed), self.assertRaises(ValueError):
                 live.validate_public_receipt(io.StringIO(json.dumps(report | changed)), pg, candidate)
+
+    def test_live_machine_must_match_v62_and_archive_bytes(self):
+        args = (Path("/tmp/unused-erl"), "pg30v53_123456abcdef@127.0.0.1", "a" * 48,
+                {}, "b" * 64, "pg30v53-act-" + "c" * 16)
+        good = "62|" + "b" * 64 + "|62\n"
+        for seen in (good, "61|" + "b" * 64 + "|62\n", "62|" + "c" * 64 + "|62\n",
+                     "62|" + "b" * 64 + "|61\n", "62|" + "b" * 64 + "\n"):
+            with self.subTest(seen=seen), patch.object(live.prep, "command", return_value=seen):
+                if seen == good:
+                    self.assertEqual(live.verify_machine(*args), (62, 62))
+                else:
+                    with self.assertRaises(ValueError):
+                        live.verify_machine(*args)
 
     def test_exact_stock_template_consults(self):
         repo = os.getenv("PG30_CONFIG_FROZEN_CHECKOUT")
@@ -129,7 +147,7 @@ class LiveConfig(unittest.TestCase):
         # Exercise the unchanged real phase1 startup guard, not just syntax:
         # no/invalid trust must fail, one generated public-only key must pass.
         paths = ("src/lib/imboy_env.erl", "src/lib/imboy_env_overrides.erl",
-                 "src/lib/imboy_policy_normalize.erl", "src/lib/imboy_login_test_config.erl",
+                 "src/lib/imboy_policy_normalize.erl", "src/lib/imboy_policy_codec.erl", "src/lib/imboy_login_test_config.erl",
                  "src/lib/imboy_boot_config.erl", "src/lib/imboy_secret_policy.erl",
                  "src/lib/imboy_plugin_signature.erl", "src/ds/config_ds.erl", "src/logic/payment_gateway.erl")
         sources = [repo / path for path in paths]
@@ -444,7 +462,7 @@ class BaselineDiagnostics(unittest.TestCase):
         p = subprocess.run([sys.executable, "-B", live.__file__, "--diagnose-owned-baseline",
                             "--confirm-owned-short-95s"], capture_output=True)
         self.assertEqual(p.returncode, 2)
-        self.assertIn(b"not allowed with argument", p.stderr)
+        self.assertIn(b"unrecognized arguments", p.stderr)
 
     def test_restricts_stock_window_and_typed_receipt(self):
         import baseline_v53 as baseline

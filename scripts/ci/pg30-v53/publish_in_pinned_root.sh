@@ -47,7 +47,7 @@ fi
 # the same immutable base + APT snapshot as the fixture. Never use host dpkg.
 bash "$repo/deploy/native-shell/tools/prepare-payload.sh" --repo "$repo" \
     --sha "$sha" --release-dir "$backend" --pg-prefix "$pg" --garage-bin "$root/native-deps/garage" \
-    --release-id v53-d875dcc32-x64 --out "$root/publisher-payload"
+    --release-id v53-1334e9395-x64 --out "$root/publisher-payload"
 lock="$root/publisher-payload/metadata/host-runtime-packages.tsv"
 # Ubuntu Apt may also move the Essential glibc companion. Use only
 # the actual installed record from this immutable publisher package root.

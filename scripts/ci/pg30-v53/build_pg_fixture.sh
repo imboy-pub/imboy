@@ -13,8 +13,8 @@ PAYLOAD=$(realpath -e -- "$2")
 BASE=$3
 snap=${PG30_APT_SNAPSHOT:?}
 [[ $snap =~ ^20[0-9]{6}T[0-9]{6}Z$ ]]
-SHA=d875dcc3207e6565f03badc709eccdaf1f2372eb
-TREE=79ed7a17848c596e68576e3d58013fe969c824de
+SHA=1334e93955c86e865aaf2f69363545864bda7555
+TREE=e3252d499285fa972a1a3558e7ec9810fff7631e
 [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_OS:-}" == Linux && "${RUNNER_ARCH:-}" == X64 ]]
 [[ $(git -C "$REPO" rev-parse HEAD) == "$SHA" && $(git -C "$REPO" rev-parse 'HEAD^{tree}') == "$TREE" ]]
 [[ -z $(git -C "$REPO" status --porcelain --untracked-files=normal) ]]
