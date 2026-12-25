@@ -8,8 +8,8 @@ parts_test_() ->
             ?assertEqual(<<"8">>, maps:get(<<"record_id">>, Payload)),
             [P] = maps:get(<<"parts">>, Payload),
             ?assertEqual(0, maps:get(<<"seq">>, P)),
-            Url = maps:get(<<"url">>, P),
-            [_, Ticket] = binary:split(Url, <<"?ticket=">>),
+            ?assertMatch(<<"https://", _/binary>>, maps:get(<<"url">>, P)),
+            Ticket = test_ticket(7, 8),
             ?assertMatch({ok, _}, talk_record_playback_parts:metadata(7, 8, Ticket, 0)),
             ?assertMatch({error, _}, talk_record_playback_parts:metadata(9, 8, Ticket, 0)),
             ?assertMatch({error, _}, talk_record_playback_parts:metadata(7, 9, Ticket, 0)),
@@ -37,59 +37,29 @@ parts_test_() ->
 v3_direct_parts_test_() ->
     {setup, fun setup/0, fun cleanup/1, fun(_) ->
         ?_test(begin
-            meck:new(attachment_repo, [passthrough, no_link]),
-            meck:new(attachment_storage, [passthrough, no_link]),
-            meck:new(attachment_client_presign, [passthrough, no_link]),
-            try
-                meck:expect(elib_pg, query, fun(_, _, _) ->
-                    {ok, [winner_row()]}
-                end),
-                meck:expect(attachment_repo, verify_direct_winner_tx, fun(_, _) -> ok end),
-                meck:expect(attachment_storage, frozen_location, fun(_, _) ->
-                    {ok, #{
-                        driver => garage,
-                        container => <<"imboy">>,
-                        key => <<"part-key">>,
-                        garage_config => #{}
-                    }}
-                end),
-                Now = erlang:system_time(second),
-                meck:expect(attachment_client_presign, presign_frozen, fun(_Loc, Ttl) ->
-                    ?assert(Ttl =< 120),
-                    {ok, <<"https://s3.example.invalid/b/part?sig=z">>, Now + Ttl}
-                end),
-                {ok, Payload} = talk_record_playback_parts:open(7, 8),
-                ?assertEqual(<<"8">>, maps:get(<<"record_id">>, Payload)),
-                ?assert(is_integer(maps:get(<<"expires_at">>, Payload))),
-                ?assert(is_integer(maps:get(<<"expiry">>, Payload))),
-                [P] = maps:get(<<"parts">>, Payload),
-                ?assertEqual(0, maps:get(<<"seq">>, P)),
-                Url = maps:get(<<"url">>, P),
-                ?assertEqual(<<"https://s3.example.invalid/b/part?sig=z">>, Url),
-                ?assertEqual(nomatch, binary:match(Url, <<"/playback/parts/">>)),
-                %% 签发失败 fail-closed：不下发不可播放 URL。
-                meck:expect(attachment_client_presign, presign_frozen, fun(_, _) ->
-                    {error, signing_credentials_unavailable}
-                end),
-                ?assertEqual(
-                    {error, playback_media_unavailable},
-                    talk_record_playback_parts:open(7, 8)
-                )
-            after
-                meck:unload([
-                    attachment_repo,
-                    attachment_storage,
-                    attachment_client_presign
-                ])
-            end
+            {ok, Payload} = talk_record_playback_parts:open(7, 8),
+            ?assertEqual(<<"8">>, maps:get(<<"record_id">>, Payload)),
+            ?assert(is_integer(maps:get(<<"expires_at">>, Payload))),
+            ?assert(is_integer(maps:get(<<"expiry">>, Payload))),
+            [P] = maps:get(<<"parts">>, Payload),
+            ?assertEqual(0, maps:get(<<"seq">>, P)),
+            Url = maps:get(<<"url">>, P),
+            ?assertEqual(<<"https://s3.example.invalid/b/part?sig=z">>, Url),
+            ?assertEqual(nomatch, binary:match(Url, <<"/playback/parts/">>)),
+            %% 签发失败 fail-closed：不下发不可播放 URL。
+            meck:expect(attachment_client_presign, presign_frozen, fun(_, _) ->
+                {error, signing_credentials_unavailable}
+            end),
+            ?assertEqual(
+                {error, playback_media_unavailable},
+                talk_record_playback_parts:open(7, 8)
+            )
         end)
     end}.
 
 edge_target_test_() ->
     {setup, fun setup/0, fun cleanup/1, fun(_) ->
         ?_test(begin
-            meck:new(attachment_repo, [passthrough, no_link]),
-            meck:new(attachment_storage, [passthrough, no_link]),
             meck:new(attachment_storage_garage, [passthrough, no_link]),
             try
                 meck:expect(elib_pg, query, fun(_, _, _) ->
@@ -102,9 +72,7 @@ edge_target_test_() ->
                 meck:expect(attachment_storage_garage, presign_snapshot, fun(_, _) ->
                     {ok, <<"signed">>}
                 end),
-                {ok, Payload} = talk_record_playback_parts:open(7, 8),
-                [P] = maps:get(<<"parts">>, Payload),
-                [_, Ticket] = binary:split(maps:get(<<"url">>, P), <<"?ticket=">>),
+                Ticket = test_ticket(7, 8),
                 ?assertMatch(
                     {ok, {verified_part, <<"signed">>, 5, _}},
                     talk_record_playback_parts:edge_target(Ticket, 0)
@@ -141,7 +109,7 @@ edge_target_test_() ->
                 end),
                 ?assertMatch({error, _}, talk_record_playback_parts:edge_target(Ticket, 0))
             after
-                meck:unload([attachment_repo, attachment_storage, attachment_storage_garage])
+                meck:unload([attachment_storage_garage])
             end
         end)
     end}.
@@ -184,9 +152,7 @@ stream_revocation_test_() ->
         ?_test(begin
             put(sent, []),
             put(revoked, false),
-            {ok, Payload} = talk_record_playback_parts:open(7, 8),
-            [P] = maps:get(<<"parts">>, Payload),
-            [_, Ticket] = binary:split(maps:get(<<"url">>, P), <<"?ticket=">>),
+            Ticket = test_ticket(7, 8),
             Req = #{
                 method => <<"GET">>,
                 bindings => #{id => <<"8">>, seq => <<"0">>},
@@ -211,9 +177,6 @@ stream_revocation_test_() ->
             %% V3 下载直连（B01 §1）：GET 逐请求 recheck → 直签 presigned
             %% GET，200 JSON 信封 {url, expires_at(unix 秒), method} + 有界
             %% metadata（size/sha256）；不再 302 边缘。
-            ok = meck:new(attachment_repo, [passthrough, no_link]),
-            ok = meck:new(attachment_storage, [passthrough, no_link]),
-            ok = meck:new(attachment_client_presign, [passthrough, no_link]),
             meck:expect(elib_pg, query, fun(_, _, _) ->
                 {ok, [#{<<"path">> => <<"part-key">>}]}
             end),
@@ -267,6 +230,7 @@ stream_setup() ->
         }
     ],
     M = talk_record_assembly_logic:build_manifest(1, Parts),
+    application:set_env(imboy, parts_test_manifest_hash, maps:get(<<"manifest_hash">>, M)),
     meck:expect(talk_record_assembly_logic, find_tx, fun(_, _) ->
         {ok, #{
             <<"capture_id">> => 1,
@@ -300,15 +264,7 @@ stream_setup() ->
     ok.
 
 stream_cleanup(_) ->
-    [
-        catch meck:unload(M)
-     || M <- [
-            cowboy_req,
-            attachment_repo,
-            attachment_storage,
-            attachment_client_presign
-        ]
-    ],
+    catch meck:unload(cowboy_req),
     cleanup(ok).
 
 setup() ->
@@ -322,7 +278,24 @@ setup() ->
     end),
     meck:new(elib_pg, [passthrough, no_link]),
     meck:expect(elib_pg, with_conn, fun(F) -> F(fake_conn) end),
-    meck:expect(elib_pg, query, fun(_, _) -> {ok, [#{<<"id">> => 22}]} end),
+    meck:expect(elib_pg, query, fun(_, _) -> {ok, [winner_row()]} end),
+    meck:expect(elib_pg, query, fun(_, _, _) -> {ok, [winner_row()]} end),
+    meck:new(attachment_repo, [passthrough, no_link]),
+    meck:expect(attachment_repo, verify_direct_winner_tx, fun(_, _) -> ok end),
+    meck:new(attachment_storage, [passthrough, no_link]),
+    meck:expect(attachment_storage, frozen_location, fun(_, _) ->
+        {ok, #{
+            driver => garage,
+            container => <<"imboy">>,
+            key => <<"part-key">>,
+            garage_config => #{}
+        }}
+    end),
+    meck:new(attachment_client_presign, [passthrough, no_link]),
+    meck:expect(attachment_client_presign, presign_frozen, fun(_Loc, Ttl) ->
+        ?assert(Ttl =< 120),
+        {ok, <<"https://s3.example.invalid/b/part?sig=z">>, erlang:system_time(second) + Ttl}
+    end),
     meck:new(talk_record_assembly_logic, [passthrough, no_link]),
     Parts = [
         #{
@@ -336,6 +309,7 @@ setup() ->
         }
     ],
     Manifest = talk_record_assembly_logic:build_manifest(1, Parts),
+    application:set_env(imboy, parts_test_manifest_hash, maps:get(<<"manifest_hash">>, Manifest)),
     meck:expect(talk_record_assembly_logic, find_tx, fun(_, _) ->
         {ok, #{
             <<"capture_id">> => 1,
@@ -358,6 +332,28 @@ cleanup(_) ->
         elib_pg,
         talk_record_assembly_logic,
         talk_record_ds,
-        attachment_derived_artifact
+        attachment_derived_artifact,
+        attachment_repo,
+        attachment_storage,
+        attachment_client_presign
     ]),
+    application:unset_env(imboy, parts_test_manifest_hash),
     application:unset_env(imboy, jwt_key).
+
+%% 测试内自签分片票据（与 open/2 同 claims；open 响应已不下发 ticket URL）。
+test_ticket(Uid, Rid) ->
+    Key = <<"0123456789abcdef0123456789abcdef">>,
+    Now = os:system_time(second),
+    imboy_jwt:sign(
+        #{
+            <<"aud">> => <<"talk_record_playback_parts">>,
+            <<"sub">> => <<"talk_record_playback_parts">>,
+            <<"uid">> => Uid,
+            <<"rid">> => Rid,
+            <<"acl">> => 1,
+            <<"manifest">> => element(2, application:get_env(imboy, parts_test_manifest_hash)),
+            <<"iat">> => Now,
+            <<"exp">> => Now + 120
+        },
+        Key
+    ).
