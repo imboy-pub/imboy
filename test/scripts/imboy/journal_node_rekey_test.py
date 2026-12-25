@@ -255,6 +255,67 @@ class JournalNodeRekeyTest(unittest.TestCase):
         self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
         self.assertIn("invalid_node_name", r.stdout)
 
+    def _fake_df_env(self, script_body: str):
+        fake_bin = self.tmp / ("fake-df-" + os.urandom(4).hex())
+        fake_bin.mkdir(parents=True)
+        df = fake_bin / "df"
+        df.write_text("#!/bin/sh\n" + script_body + "\n")
+        df.chmod(0o755)
+        return {"PATH": str(fake_bin) + os.pathsep + os.environ.get("PATH", "")}
+
+    def test_varlen_insufficient_disk_space_refused_before_mutation(self):
+        old = "oldnode@127.0.0.1"
+        new = "prod_123456789@127.0.0.1"
+        store, _, _, cl = self.make_store(old, "low-disk", [os.urandom(64 * 1024)])
+        env = self._fake_df_env(
+            "echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'\n"
+            "echo 'fake 1000 999 1 99% /data'"
+        )
+        for sub in ("preflight", "apply"):
+            r = run_cmd(
+                ["escript", str(TOOL), sub, str(store), new],
+                env=env,
+            )
+            self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+            self.assertIn("insufficient_disk_space_for_varlen_rekey", r.stdout)
+        # Store must still be completely bound to old node (no mutation on refusal).
+        v = self.run_tool(["verify", store, old])
+        self.assertEqual(v.returncode, 0, v.stdout + v.stderr)
+        self.assertIn("VERIFY_OK", v.stdout)
+
+    def test_varlen_df_failure_and_bad_output_refused_fail_closed(self):
+        old = "oldnode@127.0.0.1"
+        new = "prod_123456789@127.0.0.1"
+        store, _, _, _ = self.make_store(old, "bad-df", [os.urandom(8192)])
+        fail_env = self._fake_df_env("echo boom >&2; exit 7")
+        r1 = run_cmd(["escript", str(TOOL), "preflight", str(store), new], env=fail_env)
+        self.assertEqual(r1.returncode, 3, r1.stdout + r1.stderr)
+        self.assertIn("disk_free_space_unverifiable", r1.stdout)
+        self.assertIn("df_exit_nonzero", r1.stdout)
+
+        garbage_env = self._fake_df_env("echo 'not-a-df-table'")
+        r2 = run_cmd(["escript", str(TOOL), "preflight", str(store), new], env=garbage_env)
+        self.assertEqual(r2.returncode, 3, r2.stdout + r2.stderr)
+        self.assertIn("disk_free_space_unverifiable", r2.stdout)
+
+    def test_varlen_corrupt_target_after_crash_refuses_resume(self):
+        old = "oldnode@127.0.0.1"
+        new = "much_longer_journal_member_name@127.0.0.1"
+        store, _, _, _ = self.make_store(old, "tampered-resume", [os.urandom(65536)])
+        crash = self.run_tool(
+            ["apply", store, new], fault_before="meta_dets:insert"
+        )
+        self.assertEqual(crash.returncode, 9, crash.stdout + crash.stderr)
+        # Tamper target header (valid file size, wrong header bytes -> unknown state).
+        dat = store / "ra" / "UIDVARLEN1" / "snapshots" / "100" / "snapshot.dat"
+        raw = bytearray(dat.read_bytes())
+        raw[5] ^= 0xFF  # flip a byte in stored CRC field
+        dat.write_bytes(bytes(raw))
+
+        res = self.run_tool(["resume", store])
+        self.assertEqual(res.returncode, 3, res.stdout + res.stderr)
+        self.assertIn("backup_target_unknown_state", res.stdout)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

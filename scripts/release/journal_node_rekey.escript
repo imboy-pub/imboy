@@ -113,8 +113,9 @@
 %%   - Refuses: multi-member, unknown storage format, corrupt CRC, live BEAM
 %%     holding files, epmd-registered live node, unverifiable liveness,
 %%     non-exclusive lock, node names exceeding 255 chars or insufficient free
-%%     disk for varlen snapshot streaming rewrite, mixed identity (config/identity/dat metas/dets voted_for), corrupt /
-%%     multiple / orphan txn state.
+%%     disk for varlen snapshot streaming rewrite, mixed identity (config /
+%%     identity / dat metas / dets voted_for), corrupt / multiple / orphan
+%%     txn state.
 %%   - Pure OTP so it runs against any pinned env (OTP 27+).
 
 main(Args) ->
@@ -621,7 +622,7 @@ txn_id(Old, New) ->
                                 [txn_name_part(Old), txn_name_part(New),
                                  base36(erlang:system_time(millisecond))])).
 
-%% 事务文件名/备份目录名需在 NAME_MAX(255) 内：两个 128 字符上限的合法节点名
+%% 事务文件名/备份目录名需在 NAME_MAX(255) 内：两个长节点名（上限 255 字符）
 %% 直接拼入会超过 255，apply 在拿锁后失败。短名保持可读原样；长名截断并附
 %% 全名 sha256 前缀（确定性、无碰撞歧义）。
 txn_name_part(S) when length(S) =< 48 ->
@@ -1520,14 +1521,11 @@ run_df_free(Df, Dir) ->
     Port = open_port({spawn_executable, Df},
                      [binary, exit_status, stderr_to_stdout, hide,
                       {args, ["-Pk", Dir]}]),
-    collect_df(Port, <<>>, 100).
+    collect_df(Port, <<>>).
 
-collect_df(Port, _Acc, 0) ->
-    close_port_quietly(Port),
-    {error, df_timeout};
-collect_df(Port, Acc, Budget) ->
+collect_df(Port, Acc) ->
     receive
-        {Port, {data, Bin}} -> collect_df(Port, <<Acc/binary, Bin/binary>>, Budget - 1);
+        {Port, {data, Bin}} -> collect_df(Port, <<Acc/binary, Bin/binary>>);
         {Port, {exit_status, 0}} ->
             parse_df_avail(Acc);
         {Port, {exit_status, Code}} ->
