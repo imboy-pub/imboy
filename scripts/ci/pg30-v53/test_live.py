@@ -98,6 +98,34 @@ class LiveConfig(unittest.TestCase):
             with self.subTest(changed=changed), self.assertRaises(ValueError):
                 live.validate_public_receipt(io.StringIO(json.dumps(report | changed)), pg, candidate)
 
+    def test_public_receipt_stays_diagnostic_only_and_never_publishes_formal_pass(self):
+        import inspect
+        candidate = {"archive_sha256": "a" * 64,
+                     "archive_beam_sha256": {f"fake_module_{i}": "f" * 64 for i in range(9)}}
+        pg = {"container_id": "d" * 64, "system_identifier": "50123"}
+        report = {"stage": "NATIVE_PHASE1_LIVE_READINESS", "backend_head": live.prep.BACKEND,
+                  "backend_tree": live.prep.TREE, "journal_head": live.prep.JOURNAL,
+                  "candidate": {"tar_sha256": candidate["archive_sha256"],
+                                "beam_sha256": candidate["archive_beam_sha256"]},
+                  "pg_container_id": pg["container_id"], "pg_system_identifier": pg["system_identifier"],
+                  "phase": "phase1_delivery", "owned_app_pg_matches": True, "loopback_only": True,
+                  "journal_c2g_fixture_groups": 1, "signed_fixture_tokens_minted": 5,
+                  "journal_loaded_machine_version": 62, "journal_effective_machine_version": 62,
+                  "pg_postmaster_unchanged": True,
+                  "short": "NOT_RUN", "formal_pg30": "NOT_RUN",
+                  "a2_a3_a4": "NOT_ATTESTED", "blue_green_rollback": "NOT_RUN"}
+        got = live.validate_public_receipt(io.StringIO(json.dumps(report)), pg, candidate)
+        self.assertEqual((got["a2_a3_a4"], got["blue_green_rollback"], got["short"], got["formal_pg30"]),
+                         ("NOT_ATTESTED", "NOT_RUN", "NOT_RUN", "NOT_RUN"))
+        for key in ("a2_a3_a4", "blue_green_rollback", "short", "formal_pg30"):
+            with self.subTest(doctored=key), self.assertRaises(ValueError):
+                live.validate_public_receipt(io.StringIO(json.dumps(report | {key: "PASS"})),
+                                             pg, candidate)
+        diagnostic = report | {"stage": "PG30_SEQUENTIAL_RESTART_DIAGNOSTIC",
+                               "verdict": "DIAGNOSTIC_ONLY", "diagnostic_only": True}
+        with self.assertRaises(ValueError):
+            live.validate_public_receipt(io.StringIO(json.dumps(diagnostic)), pg, candidate)
+
     def test_live_machine_must_match_v62_and_archive_bytes(self):
         args = (Path("/tmp/unused-erl"), "pg30v53_123456abcdef@127.0.0.1", "a" * 48,
                 {}, "b" * 64, "pg30v53-act-" + "c" * 16)

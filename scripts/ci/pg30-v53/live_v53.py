@@ -363,9 +363,10 @@ def plugin_trust_file(erl, target):
 
 def launch_unit(stack, release, envfile, log_path):
     # Launch the already-rendered frozen release under a fresh disposable
-    # runtime unit. The unit name is this lab's blue-green color identity:
-    # a same-package switch starts a new unit against the same rendered
-    # config, the same node name and the untouched Journal data directory.
+    # runtime unit. Every launch mints a new unit name; a same-package
+    # sequential-restart diagnostic uses these names as process/unit instance
+    # identities (distinct from logical blue/green slots). It is NOT a
+    # dual-artifact blue-green switch and can never attest formal admission.
     if not log_path.exists():
         prep.write_private(log_path, "")
     unit = f"pg30-{secrets.token_hex(8)}.service"
@@ -404,8 +405,8 @@ def launch_unit(stack, release, envfile, log_path):
 
 
 def stop_owned_unit(name):
-    # Blue-green switch helper: stop one owned unit and confirm it is down
-    # before any replacement unit starts (single side-effect owner at all times).
+    # Sequential-restart diagnostic helper: stop one owned unit and confirm it
+    # is down before any replacement unit starts (single active owner at a time).
     prep.require(re.fullmatch(r"pg30-[0-9a-f]{16}\.service", name), "unowned Backend unit name")
     subprocess.run(["sudo", "-n", "systemctl", "stop", name], capture_output=True,
                    timeout=30, check=False)
@@ -516,7 +517,9 @@ def verify_machine(erl, node, cookie, env, digest, owner):
     return MACHINE_VERSION, MACHINE_VERSION
 
 
-def validate_public_receipt(raw: IO, pg, candidate, attested=False):
+def validate_public_receipt(raw: IO, pg, candidate):
+    # Readiness never attests formal blue-green or outage verdicts; only a
+    # real dual-slot attester outside this diagnostic lane may do that.
     expected = {"stage": "NATIVE_PHASE1_LIVE_READINESS", "backend_head": prep.BACKEND,
                 "backend_tree": prep.TREE, "journal_head": prep.JOURNAL,
                 "candidate": {"tar_sha256": candidate["archive_sha256"], "beam_sha256": candidate["archive_beam_sha256"]},
@@ -526,8 +529,7 @@ def validate_public_receipt(raw: IO, pg, candidate, attested=False):
                 "journal_loaded_machine_version": MACHINE_VERSION, "journal_effective_machine_version": MACHINE_VERSION,
                 "pg_postmaster_unchanged": True,
                 "short": "NOT_RUN", "formal_pg30": "NOT_RUN",
-                "blue_green_rollback": "PASS" if attested else "NOT_RUN",
-                "a2_a3_a4": "PASS" if attested else "NOT_ATTESTED"}
+                "blue_green_rollback": "NOT_RUN", "a2_a3_a4": "NOT_ATTESTED"}
     observed = json.load(raw)
     prep.require(json.dumps(observed, sort_keys=True) == json.dumps(expected, sort_keys=True),
                  "readiness receipt does not bind exact same-job fixture")
@@ -709,16 +711,16 @@ def main():
                       "short": "NOT_RUN", "formal_pg30": "NOT_RUN", "a2_a3_a4": "NOT_ATTESTED",
                       "blue_green_rollback": "NOT_RUN"}
             if args.confirm_owned_short_95s:
-                from io import StringIO
                 tokens = json.loads(prep.regular(root / TOKENS).read_text())
                 short.valid_tokens(tokens, controller.decode_token_claims, TARGET_ROLES, time.time())
                 bind = lambda: bind_stock(controller, cfg, pg, candidate)
-                stage = "same_package_bluegreen"
-                # Same-package blue-green switch and switch-back between owned
-                # units: one Journal side-effect owner at all times, the Journal
-                # data directory never opened twice, no Journal upgrade or
-                # rollback, and the PG postmaster untouched. The admission gate
-                # below must hold before any owned PG stop is ever allowed.
+                stage = "sequential_restart_diagnostic"
+                # This drill stops one fresh unit before starting another against
+                # the same rendered release, node name, port and Journal data
+                # directory. It is a SEQUENTIAL-RESTART DIAGNOSTIC only: it
+                # cannot attest dual-artifact blue-green, independent Journal,
+                # Nginx cutover, drain or A2/A3/A4, and must never release the
+                # 95s window, negative controls or long_default.
                 def start_unit(label):
                     launched = launch_unit(stack, release, envfile, root / "backend.private.log")
                     prep.require(controller.wait_http_readyz(cfg.http_base, cfg.node, 120),
@@ -738,46 +740,20 @@ def main():
                     stop_unit=stop_owned_unit, start_unit=start_unit,
                     failure_path=job / bluegreen.FAILURE)
                 bg_evidence = bluegreen.attest(bg_ctx)
-                formal.validate_bluegreen(bg_evidence, candidate, pg)
-                prep.write_json(job / bluegreen.PROOF, bg_evidence)
-                report["a2_a3_a4"] = "PASS"
-                report["blue_green_rollback"] = "PASS"
-                stage = "baseline_membership"
-                ready = validate_public_receipt(StringIO(json.dumps(report, sort_keys=True)),
-                                                pg, candidate, attested=True)
-                prep.write_json(job / "formal-lane-readiness.private.json", ready)
-                admit_owned_membership(
-                    bind, seen,
-                    lambda query: sql(query, NATIVE_USER, app),
-                    lambda epoch: membership.journal_roster(native / "bin/erl", cfg, pg, env,
-                                                            private_value(root / "cookie", 48), epoch),
-                    lambda: membership.self_leave(controller, cfg, tokens["dave"],
-                                                 controller.fixture_signing_key(root / HMAC_PATH),
-                                                 root / "empty-membership-frames"),
-                    lambda record: prep.write_json(job / membership.PROOF, record),
-                )
-                stage = "fixed_short"
-                # The fixed controller still repeats all stock baseline
-                # checks on this fixture before its first owned PG stop.
-                short_proof = short.run(controller, cfg, root, env, pg, candidate, seen, GROUP, TARGET_ROLES, TOKENS,
-                                        HMAC_PATH, bind, job / short.SHORT_FAILURE)
-                stage = "fixed_formal"
-                # Same package: reviewed negatives, then the stock long_default
-                # window with the reviewed sidecar on the same owned fixture.
-                # The already-held blue-green/A2-A4 gate is re-verified inside
-                # formal.run before anything else may run.
-                formal_proof = formal.run(controller, cfg, root, env, pg, candidate, seen, GROUP,
-                                          repo, Path(sys.executable), rtc_seed_sql(psql, pg, control),
-                                          TOKENS, HMAC_PATH, bind, job / formal.FORMAL_FAILURE,
-                                          bluegreen=bg_evidence)
-                prep.write_json(job / formal.FORMAL_OUTPUT, formal_proof)
+                prep.write_json(job / bluegreen.DIAGNOSTIC, bluegreen.validate_diagnostic(bg_evidence))
+                # Reliable rejection self-check: if the formal gate ever Accepted
+                # a diagnostic receipt, fail closed here instead of opening any outage.
+                try:
+                    formal.validate_bluegreen(bg_evidence, candidate, pg)
+                except ValueError:
+                    pass
+                else:
+                    raise ValueError("sequential restart diagnostic was accepted by the formal gate")
+                prep.require(False, "sequential restart diagnostic cannot admit formal blue-green; formal HOLD")
         stage = "receipt"
         from io import StringIO
-        validated = validate_public_receipt(StringIO(json.dumps(report, sort_keys=True)), pg, candidate,
-                                            attested=args.confirm_owned_short_95s)
+        validated = validate_public_receipt(StringIO(json.dumps(report, sort_keys=True)), pg, candidate)
         prep.write_json(root / "live-readiness.json", validated)
-        if args.confirm_owned_short_95s:
-            prep.write_json(job / short.SHORT_OUTPUT, short_proof)
         print(json.dumps(validated, sort_keys=True))
     except Exception:
         # Native dependency exceptions can contain connection metadata. The CI

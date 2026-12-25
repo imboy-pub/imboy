@@ -20,10 +20,12 @@ PROFILE = "long_default"
 OUTAGE_S = 1800
 PROJECTION_BUDGET_S = 600.0
 BLUEGREEN_STAGE = "PG30_SAME_PACKAGE_BLUEGREEN"
+DIAGNOSTIC_STAGE = "PG30_SEQUENTIAL_RESTART_DIAGNOSTIC"  # same source as bluegreen_v53.DIAGNOSTIC_STAGE
 MACHINE_VERSION = 62          # same source as live_v53.MACHINE_VERSION; never imported here (cycle guard)
 CATCHUP_BUDGET_S = 600.0      # same value as PROJECTION_BUDGET_S; own name for a distinct semantic
 FORM_SUFFIX = "-formal1800"
 RUN_ID_RE = re.compile(r"[A-Za-z0-9._-]{1,160}")
+HEX40 = re.compile(r"[0-9a-f]{40}")
 CLI_BUDGET_S = 3300
 ARMED_BUDGET_S = 70
 SIDECAR_REAP_S = 60
@@ -88,18 +90,79 @@ def validate_controller_receipt(doc, candidate, outage_s=OUTAGE_S):
             "a2_a3_a4": "NOT_ATTESTED", "blue_green_rollback": "NOT_RUN"}
 
 
+def _digest_map(value):
+    return (isinstance(value, dict) and bool(value) and
+            all(type(name) is str and type(digest) is str and prep.HEX64.fullmatch(digest)
+                for name, digest in value.items()))
+
+
+def _validate_dual_artifacts(artifacts):
+    prep.require(isinstance(artifacts, dict) and set(artifacts) == {"blue", "green"},
+                 "formal blue-green requires two explicitly bound app artifacts (blue and green)")
+    heads, trees, tars, beams = {}, {}, {}, {}
+    for slot in ("blue", "green"):
+        art = artifacts[slot]
+        prep.require(isinstance(art, dict) and art.get("single_side_effect_owner") is True and
+                     art.get("app_journal_data_dir_open") is False,
+                     f"formal blue-green {slot} artifact must own its side effects without opening the Journal data dir")
+        head, tree = art.get("backend_head"), art.get("backend_tree")
+        if head is not None or tree is not None:
+            prep.require(type(head) is str and bool(HEX40.fullmatch(head)) and
+                         type(tree) is str and bool(HEX40.fullmatch(tree)),
+                         f"formal blue-green {slot} artifact backend head/tree is not bounded")
+            heads[slot], trees[slot] = head, tree
+        tar = art.get("release_tar_sha256", art.get("tar_sha256"))
+        beam = art.get("release_beam_sha256", art.get("beam_sha256"))
+        if tar is not None or beam is not None:
+            prep.require(type(tar) is str and bool(prep.HEX64.fullmatch(tar)) and _digest_map(beam),
+                         f"formal blue-green {slot} artifact release tar/beam digests are not bounded")
+            tars[slot], beams[slot] = tar, beam
+    distinct_source = len(heads) == 2 and (heads["blue"] != heads["green"] or trees["blue"] != trees["green"])
+    distinct_release = len(tars) == 2 and (tars["blue"] != tars["green"] or beams["blue"] != beams["green"])
+    prep.require(distinct_source or distinct_release,
+                 "formal blue-green artifacts must bind two distinct app versions to their slots")
+
+
+def _validate_switch_drain(switch):
+    drain = switch.get("drain")
+    if isinstance(drain, dict):
+        prep.require(len(drain) >= 2 and all(value is True for value in drain.values()),
+                     "formal blue-green drain observations are not all attested")
+        return
+    keys = [key for key in switch if "drain" in key]
+    prep.require(len(keys) >= 2 and all(switch[key] is True for key in keys),
+                 "formal blue-green drain observations are not all attested")
+
+
 def validate_bluegreen(doc, candidate, pg):
-    # Admission gate of this lane: the same-package bluegreen evidence must bind
-    # this backend tree, this candidate archive (tar + beam set), this PG
-    # instance and the loaded/effective Journal machine version, and carry the
-    # A2/A3/A4 attestations. Missing, stale, wrong-package, wrong-instance or
-    # unproven evidence fails closed before anything is allowed to run.
+    # Admission gate of this lane: only genuine dual-slot blue-green evidence
+    # binds this backend tree, candidate archive (tar + beam set), PG instance,
+    # loaded/effective Journal machine version and A2/A3/A4 attestations. A
+    # sequential-restart diagnostic can never satisfy this gate and fails
+    # closed before anything is allowed to run.
     prep.require(isinstance(doc, dict), "bluegreen evidence is missing or not a mapping")
     prep.require(isinstance(candidate, dict) and type(candidate.get("archive_sha256")) is str and
                  candidate["archive_sha256"], "candidate does not carry an archive digest")
     prep.require(isinstance(pg, dict) and isinstance(pg.get("container_id"), str) and
                  pg["container_id"] and "system_identifier" in pg,
                  "PG instance binding is missing the container or system identifier")
+    prep.require(not (doc.get("diagnostic_only") is True or
+                      doc.get("same_package_sequential_restart") is True or
+                      doc.get("stage") == DIAGNOSTIC_STAGE or
+                      doc.get("verdict") == "DIAGNOSTIC_ONLY" or
+                      doc.get("dual_artifact_blue_green") is False or
+                      doc.get("independent_journal") is False or
+                      doc.get("a2_a3_a4") == "NOT_ATTESTED"),
+                 "sequential restart diagnostic cannot attest formal blue-green")
+    prep.require(doc.get("diagnostic_only") is False and
+                 doc.get("same_package_sequential_restart") is False and
+                 doc.get("dual_artifact_blue_green") is True and
+                 doc.get("independent_journal") is True and
+                 doc.get("nginx_cutover") is True and
+                 doc.get("drain_observed") is True and
+                 doc.get("single_side_effect_owner") is True,
+                 "formal blue-green requires dual-artifact, independent-journal, nginx-cutover, "
+                 "single-side-effect-owner and drain evidence")
     prep.require(doc.get("stage") == BLUEGREEN_STAGE and doc.get("verdict") == "PASS",
                  "bluegreen evidence is not a PASS verdict for this stage")
     prep.require(doc.get("backend_head") == prep.BACKEND and doc.get("backend_tree") == prep.TREE and
@@ -141,6 +204,10 @@ def validate_bluegreen(doc, candidate, pg):
                  switch.get("pg_postmaster_unchanged") is True,
                  "bluegreen switch did not prove both identities, the shared node, the bind-back "
                  "and the unchanged PG postmaster")
+    prep.require(type(switch.get("rounds")) is int and switch["rounds"] >= 2,
+                 "formal blue-green requires two rounds of cutover and switchback")
+    _validate_switch_drain(switch)
+    _validate_dual_artifacts(doc.get("artifacts"))
     a2 = doc.get("a2_send")
     prep.require(isinstance(a2, dict) and a2.get("ok") is True and
                  type(a2.get("message_id")) is str and a2["message_id"],

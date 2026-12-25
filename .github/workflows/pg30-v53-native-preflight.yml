@@ -1,7 +1,11 @@
 name: PG30 latest main native x64 formal admission
 
-# One reviewed branch, one job: same-job native release, readiness, the fixed
-# 95s window, the reviewed negative controls and the formal 1800s window.
+# One reviewed branch, one job: same-job native release, readiness and a
+# bounded sequential-restart diagnostic. The diagnostic cannot attest formal
+# dual-artifact blue-green/A2-A4 and holds before any owned PG stop, the 95s
+# window, the reviewed negative controls or the formal 1800s window.
+# No manual dispatch trigger: main has no reviewed entry; only this branch's
+# first push is admitted, and reruns are rejected.
 on:
   push:
     branches: [ci/pg30-latest-main-x64-formal]
@@ -275,7 +279,7 @@ jobs:
           cp -- "$PG30_OWNED_DIR/migration-receipt.json" "$PG30_EVIDENCE/migration-receipt.json"
           printf 'phase1_live_readiness=NOT_RUN\nshort_window=NOT_RUN\nformal_pg30=NOT_RUN\nblue_green_rollback=NOT_RUN\na2_a3_a4=NOT_ATTESTED\n' > "$PG30_EVIDENCE/verdict.txt"
 
-      - name: Verify readiness, the fixed 95s window, negatives and the formal window
+      - name: Verify readiness and collect the sequential-restart diagnostic (formal HOLD)
         shell: bash
         run: |
           set -euo pipefail
@@ -345,6 +349,19 @@ jobs:
             if [[ -O "$bluegreen_failure" && -f "$bluegreen_failure" && ! -L "$bluegreen_failure" ]]; then
               cp -- "$bluegreen_failure" "$PG30_EVIDENCE/bluegreen-failure.json" || true
             fi
+            bluegreen_diagnostic="$PG30_ROOT/bluegreen-diagnostic.private.json"
+            if [[ -O "$bluegreen_diagnostic" && -f "$bluegreen_diagnostic" && ! -L "$bluegreen_diagnostic" ]]; then
+              "$python" -B - "$lane" "$PG30_OWNED_DIR" "$bluegreen_diagnostic" \
+                "$PG30_EVIDENCE/bluegreen-diagnostic.json" <<'PY' || true
+          import json, sys
+          from pathlib import Path
+          lane, owned, raw, target = map(Path, sys.argv[1:])
+          sys.path.insert(0, str(lane))
+          import bluegreen_v53 as bluegreen
+          doc = bluegreen.validate_diagnostic(json.loads(raw.read_text()))
+          bluegreen.prep.write_json(target, doc)
+          PY
+            fi
             exit "$rc"
           fi
           # Re-encode only the schema-checked receipt; never upload mixed stdout/stderr.
@@ -362,36 +379,26 @@ jobs:
               safe = live.validate_public_receipt(source, pg, candidate)
           live.prep.write_json(target, safe)
           PY
-          short_proof="$PG30_ROOT/short-proof.private.json"
-          formal_proof="$PG30_ROOT/formal-proof.private.json"
-          if [[ -O "$PG30_ROOT/bluegreen-proof.private.json" && -f "$PG30_ROOT/bluegreen-proof.private.json" && ! -L "$PG30_ROOT/bluegreen-proof.private.json" &&
-                -O "$short_proof" && -f "$short_proof" && ! -L "$short_proof" &&
-                -O "$formal_proof" && -f "$formal_proof" && ! -L "$formal_proof" ]]; then
-            # Re-validate the same-package blue-green/A2-A4 evidence before any
-            # PASS verdict: a missing, stale, wrong-package, wrong-instance or
-            # failed receipt can never be translated into a passing gate.
-            pg30_capture bluegreen_receipt "$PG30_ROOT/bluegreen-receipt-validation.private.log" \
-              "$python" -B - "$lane" "$PG30_OWNED_DIR" "$PG30_ROOT/bluegreen-proof.private.json" \
-                "$PG30_EVIDENCE/bluegreen-proof.json" <<'PY'
+          # A sequential-restart diagnostic can never attest formal blue-green
+          # or A2-A4. Hold before membership, the 95s window, the negative
+          # controls and long_default; never translate a diagnostic or missing
+          # receipt into a passing verdict.
+          diagnostic_proof="$PG30_ROOT/bluegreen-diagnostic.private.json"
+          if [[ -O "$diagnostic_proof" && -f "$diagnostic_proof" && ! -L "$diagnostic_proof" ]]; then
+            "$python" -B - "$lane" "$PG30_OWNED_DIR" "$diagnostic_proof" \
+              "$PG30_EVIDENCE/bluegreen-diagnostic.json" <<'PY'
           import json, sys
           from pathlib import Path
           lane, owned, raw, target = map(Path, sys.argv[1:])
           sys.path.insert(0, str(lane))
-          import formal_v53 as formal
-          pg = json.loads((owned / "pg-prep-receipt.json").read_text())
-          candidate = json.loads((owned / "candidate-binding.json").read_text())
-          doc = formal.validate_bluegreen(json.loads(raw.read_text()), candidate, pg)
-          formal.prep.write_json(target, doc)
+          import bluegreen_v53 as bluegreen
+          doc = bluegreen.validate_diagnostic(json.loads(raw.read_text()))
+          bluegreen.prep.write_json(target, doc)
           PY
-            cp -- "$short_proof" "$PG30_EVIDENCE/short-proof.json"
-            cp -- "$formal_proof" "$PG30_EVIDENCE/formal-proof.json"
-            printf 'phase1_live_readiness=PASS\nshort_window=PASS\nnegative_controls=PASS\nformal_pg30=PASS\nblue_green_rollback=PASS\na2_a3_a4=PASS\n' \
-              > "$PG30_EVIDENCE/verdict.txt"
-          else
-            printf 'phase1_live_readiness=PASS\nshort_window=MISSING\nformal_pg30=MISSING\nblue_green_rollback=MISSING\na2_a3_a4=MISSING\n' \
-              > "$PG30_EVIDENCE/verdict.txt"
-            exit 2
           fi
+          printf 'phase1_live_readiness=PASS\nshort_window=NOT_RUN\nnegative_controls=NOT_RUN\nformal_pg30=NOT_RUN\nblue_green_rollback=NOT_RUN\na2_a3_a4=NOT_ATTESTED\n' \
+            > "$PG30_EVIDENCE/verdict.txt"
+          exit 2
 
       - name: Print public-safe fixture-stage milestones
         if: always() && env.PG30_EVIDENCE != ''
@@ -417,7 +424,7 @@ jobs:
             ${{ env.PG30_EVIDENCE }}/live-readyz-diagnostic.json
             ${{ env.PG30_EVIDENCE }}/short-proof.json
             ${{ env.PG30_EVIDENCE }}/formal-proof.json
-            ${{ env.PG30_EVIDENCE }}/bluegreen-proof.json
+            ${{ env.PG30_EVIDENCE }}/bluegreen-diagnostic.json
             ${{ env.PG30_EVIDENCE }}/short-failure.json
             ${{ env.PG30_EVIDENCE }}/formal-failure.json
             ${{ env.PG30_EVIDENCE }}/bluegreen-failure.json
