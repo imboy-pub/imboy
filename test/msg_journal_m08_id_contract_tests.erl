@@ -192,8 +192,11 @@ remote_instance_id_uses_dedicated_journal_member_not_backend_node_test_() ->
     {setup, fun wire_setup/0, fun wire_cleanup/1, fun(_) ->
         fun() ->
             JNode = 'uirv1journal@127.0.0.1',
-            meck_helper:setup_mock(msg_journal_route, [
-                {mode, 0, fun() -> remote end},
+            %% r26 route mirror split: id_contract reads dispatch:mode + route_ops:health.
+            meck_helper:setup_mock(msg_journal_route_dispatch, [
+                {mode, 0, fun() -> remote end}
+            ]),
+            meck_helper:setup_mock(msg_journal_route_ops, [
                 {health, 0, fun() -> {ok, [{imboy_journal, JNode}], {imboy_journal, JNode}} end}
             ]),
             ?assertEqual(
@@ -227,15 +230,16 @@ remote_instance_id_stable_across_member_order_and_release_drift_test_() ->
             M1 = {imboy_journal, N1},
             M2 = {imboy_journal, N2},
             M3 = {imboy_journal, N3},
-            meck_helper:setup_mock(msg_journal_route, [
-                {mode, 0, fun() -> remote end},
+            meck_helper:setup_mock(msg_journal_route_dispatch, [
+                {mode, 0, fun() -> remote end}
+            ]),
+            meck_helper:setup_mock(msg_journal_route_ops, [
                 {health, 0, fun() -> {ok, [M3, M1, M2], M3} end}
             ]),
             R1 = msg_journal_id_contract:instance_id(),
             ?assertEqual({ok, <<"imboy_journal@j-a@127.0.0.1">>}, R1),
             %% Leader rotation / member order change must not rotate instance_id.
-            meck_helper:setup_mock(msg_journal_route, [
-                {mode, 0, fun() -> remote end},
+            meck_helper:setup_mock(msg_journal_route_ops, [
                 {health, 0, fun() -> {ok, [M2, M1, M3], M1} end}
             ]),
             ?assertEqual(R1, msg_journal_id_contract:instance_id())
@@ -245,14 +249,15 @@ remote_instance_id_stable_across_member_order_and_release_drift_test_() ->
 remote_instance_id_withholds_when_journal_not_ready_test_() ->
     {setup, fun wire_setup/0, fun wire_cleanup/1, fun(_) ->
         fun() ->
-            meck_helper:setup_mock(msg_journal_route, [
-                {mode, 0, fun() -> remote end},
+            meck_helper:setup_mock(msg_journal_route_dispatch, [
+                {mode, 0, fun() -> remote end}
+            ]),
+            meck_helper:setup_mock(msg_journal_route_ops, [
                 {health, 0, fun() -> {ok, [], undefined} end}
             ]),
             ?assertMatch({error, _}, msg_journal_id_contract:instance_id()),
             ?assertMatch({error, _}, msg_journal_id_contract:supply()),
-            meck_helper:setup_mock(msg_journal_route, [
-                {mode, 0, fun() -> remote end},
+            meck_helper:setup_mock(msg_journal_route_ops, [
                 {health, 0, fun() -> {error, timeout} end}
             ]),
             ?assertEqual({error, timeout}, msg_journal_id_contract:instance_id())
@@ -262,7 +267,7 @@ remote_instance_id_withholds_when_journal_not_ready_test_() ->
 local_instance_id_still_uses_local_server_id_test_() ->
     {setup, fun wire_setup/0, fun wire_cleanup/1, fun(_) ->
         fun() ->
-            meck_helper:setup_mock(msg_journal_route, [
+            meck_helper:setup_mock(msg_journal_route_dispatch, [
                 {mode, 0, fun() -> local end}
             ]),
             meck_helper:setup_mock(imboy_journal, [
@@ -390,5 +395,11 @@ wire_setup() ->
     ok.
 
 wire_cleanup(_) ->
-    catch meck_helper:cleanup_mocks([msg_journal_id_contract, msg_journal_route, imboy_journal]),
+    catch meck_helper:cleanup_mocks([
+        msg_journal_id_contract,
+        msg_journal_route,
+        msg_journal_route_dispatch,
+        msg_journal_route_ops,
+        imboy_journal
+    ]),
     ok.
