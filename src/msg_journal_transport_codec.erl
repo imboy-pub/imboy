@@ -182,8 +182,74 @@ wire_args(verify_recipient, [Event, Timeout]) ->
         <<"event">> => verify_recipient_event(Event),
         <<"timeout_ms">> => timeout(Timeout)
     };
+%% C2C read/ack 动作：wire 只带 proof + payload 标量 map（全 binary 键，天然
+%% jsonable）；Event 不逐字段发送，Journal 端按 proof 身份重建同一事件。
+%% C2C read/ack action: the wire carries only proof + the payload scalar map
+%% (all binary keys, natively jsonable); Event is not serialized field by
+%% field — the Journal rebuilds it from the proof identity.
+wire_args(append_c2c_action, [Proof, _Event, PayloadMap, Timeout]) ->
+    #{
+        <<"proof">> => proof(session, Proof),
+        <<"payload">> => PayloadMap,
+        <<"timeout_ms">> => timeout(Timeout)
+    };
+%% c2c_mutation：proof-carrying 型化 op，wire 带 c2c_send proof + epoch +
+%% request 标量（kind 原子转 binary）；事件由机器端按 proof 派生。
+%% c2c_mutation: proof-carrying typed op; the wire carries c2c_send proof +
+%% epoch + request scalars (kind atom to binary); the machine derives the event.
+wire_args(append_c2c_mutation, [Epoch, Request, Proof, Timeout]) ->
+    #{
+        <<"epoch">> => Epoch,
+        <<"request">> => mutation_request(Request),
+        <<"proof">> => proof(c2c_send, Proof),
+        <<"timeout_ms">> => timeout(Timeout)
+    };
+wire_args(c2c_mutation_accepted_at, [EventId, Timeout]) ->
+    #{<<"event_id">> => EventId, <<"timeout_ms">> => timeout(Timeout)};
+%% verify/源位置查询的事件序列化：带 partition_seq 与 accepted_at_ms（机器哈希
+%% 去掉这两键），并保留可选 request_time_ms；不能用 event/1（会丢 partition_seq、
+%% 也没有 accepted_at_ms）。
+%% Event serialization for verify / source-position queries: includes
+%% partition_seq and accepted_at_ms (which the machine digest excludes) and
+%% keeps optional request_time_ms; event/1 cannot be reused (it drops
+%% partition_seq and has no accepted_at_ms).
+wire_args(Op, [Event, Timeout]) when
+    Op =:= verify_c2c_mutation; Op =:= c2c_projected_read_source_positions
+->
+    #{
+        <<"event">> => mutation_verify_event(Event),
+        <<"timeout_ms">> => timeout(Timeout)
+    };
 wire_args(get_event, [EventId, Timeout]) ->
     #{<<"event_id">> => EventId, <<"timeout_ms">> => timeout(Timeout)}.
+
+mutation_request(#{kind := Kind} = Request) when is_atom(Kind) ->
+    #{
+        <<"kind">> => atom_to_binary(Kind, utf8),
+        <<"target">> => maps:get(target, Request, <<>>),
+        <<"request_id">> => maps:get(request_id, Request, <<>>),
+        <<"content">> => maps:get(content, Request, <<>>)
+    };
+mutation_request(_) ->
+    #{}.
+
+-define(C2C_MUTATION_VERIFY_KEYS, [
+    event_id,
+    idempotency_key,
+    partition_key,
+    schema_version,
+    event_type,
+    producer_id,
+    payload,
+    partition_seq,
+    accepted_at_ms,
+    request_time_ms
+]).
+
+mutation_verify_event(Event) when is_map(Event) ->
+    pick(Event, ?C2C_MUTATION_VERIFY_KEYS);
+mutation_verify_event(_) ->
+    #{}.
 
 %% infinity 交给 Journal 侧 deadline 上限；客户端等待另加余量。
 timeout(infinity) ->
@@ -334,6 +400,20 @@ restore_op(verify_recipient, Result) ->
         _ ->
             restore(Result)
     end;
+%% c2c_projected_read_source_positions：返回 {ok, {ok, Source, [{MsgId, Seq}]}, Server}
+%% —— 内部两元素元组不在 TUPLE_TAGS，通用还原会留成 list，按 op 重建。
+%% c2c_projected_read_source_positions: returns {ok, {ok, Source, [{MsgId, Seq}]}, Server}
+%% — the inner 2-tuples are not TUPLE_TAGS, so the generic restore leaves lists;
+%% rebuild them per op.
+restore_op(c2c_projected_read_source_positions, Result) ->
+    case Result of
+        [<<"ok">>, [<<"ok">>, Source, Positions], Server] when
+            is_binary(Source), is_list(Positions)
+        ->
+            {ok, {ok, Source, [pos_entry(E) || E <- Positions]}, restore(Server)};
+        _ ->
+            restore(Result)
+    end;
 restore_op(_Op, Result) ->
     restore(Result).
 
@@ -343,6 +423,13 @@ leader_query_value(list_partitions, Value) when is_list(Value) ->
     [partition_entry(E) || E <- Value];
 leader_query_value(_Op, Value) ->
     restore(Value).
+
+pos_entry([Target, S]) when is_binary(Target), is_integer(S) ->
+    {Target, S};
+pos_entry([Target, <<"unavailable">>]) when is_binary(Target) ->
+    {Target, unavailable};
+pos_entry(Other) ->
+    restore(Other).
 
 partition_entry([Partition, HighSeq]) when is_binary(Partition), is_integer(HighSeq) ->
     {Partition, HighSeq};

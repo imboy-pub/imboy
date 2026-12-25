@@ -50,6 +50,9 @@ unknown; this process does not exit when the Journal is unavailable.
 -export([append_device_ack/4]).
 -export([append_recipient/5]).
 -export([verify_recipient/2]).
+-export([append_c2c_action/4]).
+-export([append_c2c_mutation/4, c2c_mutation_accepted_at/2]).
+-export([verify_c2c_mutation/2, c2c_projected_read_source_positions/2]).
 -export([get_event/2]).
 
 -define(SERVER, ?MODULE).
@@ -124,6 +127,27 @@ append_recipient(Tenant, Recipient, Source, Payload, Timeout) ->
     call(append_recipient, [Tenant, Recipient, Source, Payload, Timeout], Timeout).
 verify_recipient(Event, Timeout) ->
     call(verify_recipient, [Event, Timeout], Timeout).
+append_c2c_action(Proof, _Event, _PayloadMap, _Timeout) when not is_map(Proof) ->
+    %% remote 必须有会话 proof 才能上 wire；local 分流忽略 Proof，不走这里。
+    %% remote requires a session proof to go on the wire; the local dispatch
+    %% ignores Proof and never reaches this clause.
+    {error, {journal_unavailable, session_proof_unavailable}};
+append_c2c_action(Proof, Event, PayloadMap, Timeout) ->
+    call(append_c2c_action, [Proof, Event, PayloadMap, Timeout], Timeout).
+%% c2c_mutation 是 proof-carrying 的型化 op：proof 非 map 时按 facade 的
+%% invalid_lease_proof 语义本地 fail-closed，不发 wire。
+%% c2c_mutation is a proof-carrying typed op: a non-map proof fails closed
+%% locally with the facade's invalid_lease_proof semantics (no wire send).
+append_c2c_mutation(_Epoch, _Request, Proof, _Timeout) when not is_map(Proof) ->
+    {error, invalid_lease_proof};
+append_c2c_mutation(Epoch, Request, Proof, Timeout) ->
+    call(append_c2c_mutation, [Epoch, Request, Proof, Timeout], Timeout).
+c2c_mutation_accepted_at(EventId, Timeout) ->
+    call(c2c_mutation_accepted_at, [EventId, Timeout], Timeout).
+verify_c2c_mutation(Event, Timeout) ->
+    call(verify_c2c_mutation, [Event, Timeout], Timeout).
+c2c_projected_read_source_positions(Event, Timeout) ->
+    call(c2c_projected_read_source_positions, [Event, Timeout], Timeout).
 get_event(EventId, Timeout) -> call(get_event, [EventId, Timeout], Timeout).
 
 %% facade 允许 infinity；wire 侧落到 Journal 的 deadline 上限。

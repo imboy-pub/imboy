@@ -39,6 +39,9 @@ inventory wires each of them.
 -export([append_device_ack/4]).
 -export([append_recipient/5]).
 -export([verify_recipient/2]).
+-export([append_c2c_action/4]).
+-export([append_c2c_mutation/4, c2c_mutation_accepted_at/2]).
+-export([verify_c2c_mutation/2, c2c_projected_read_source_positions/2]).
 -export([get_event/2]).
 
 -define(MODE_KEY, {?MODULE, mode}).
@@ -104,6 +107,30 @@ append_recipient(Tenant, Recipient, Source, Payload, Timeout) ->
 %% remote goes on the wire.
 verify_recipient(Event, Timeout) ->
     dispatch(verify_recipient, [Event, Timeout]).
+%% C2C read/ack 动作（act: 通道）的类型受限追加：local 落 facade append/2
+%% （Proof/PayloadMap 不用，行为与直调逐字节一致）；remote 走 proof+标量。
+%% Type-restricted C2C read/ack action append (act: channel): local lands on
+%% facade append/2 (Proof/PayloadMap unused, byte-for-byte the direct append);
+%% remote goes on the wire with proof + scalars.
+append_c2c_action(Proof, Event, PayloadMap, Timeout) ->
+    case mode() of
+        local -> imboy_journal:append(Event, Timeout);
+        remote -> msg_journal_transport_client:append_c2c_action(Proof, Event, PayloadMap, Timeout)
+    end.
+%% C2C 撤回/编辑/已读耐久通道（c2cmut:）：facade 同名同 arity，local 直通、
+%% remote 走 wire。写、回执 accepted_at、投影 verify 与源位置读四件套齐全。
+%% C2C durable revoke/edit/read channel (c2cmut:): same facade names and
+%% arities, so local dispatches straight through and remote goes over the
+%% wire. Write, receipt accepted_at, projection verify and source-position
+%% lookups are all covered.
+append_c2c_mutation(Epoch, Request, Proof, Timeout) ->
+    dispatch(append_c2c_mutation, [Epoch, Request, Proof, Timeout]).
+c2c_mutation_accepted_at(EventId, Timeout) ->
+    dispatch(c2c_mutation_accepted_at, [EventId, Timeout]).
+verify_c2c_mutation(Event, Timeout) ->
+    dispatch(verify_c2c_mutation, [Event, Timeout]).
+c2c_projected_read_source_positions(Event, Timeout) ->
+    dispatch(c2c_projected_read_source_positions, [Event, Timeout]).
 get_event(EventId, Timeout) -> dispatch(get_event, [EventId, Timeout]).
 
 -spec dispatch(atom(), [term()]) -> term().

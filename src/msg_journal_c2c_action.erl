@@ -65,7 +65,7 @@ c2c_action(MsgId, CurrentUid, Data) when is_map(Data) ->
     Auth = maps:get(journal_auth_context, Data, #{}),
     case session_gate(Auth, CurrentUid) of
         {ok, Uid, Did} ->
-            handle_frame(MsgId, Uid, Did, Payload);
+            handle_frame(MsgId, Uid, Did, Payload, session_proof(Auth));
         %% Gate failures keep the devack wire contract: TRANSIENT so existing
         %% client retry queues back off identically (internal reason logged).
         GateError ->
@@ -103,15 +103,30 @@ session_gate(#{}, _) ->
 session_gate(_, _) ->
     {error, auth_context_mismatch}.
 
-handle_frame(MsgId, Uid, Did, Payload) when is_map(Payload) ->
+handle_frame(MsgId, Uid, Did, Payload, Proof) when is_map(Payload) ->
     case parse_frame(Uid, Payload) of
         {ok, #{action := Action, peer := Peer, targets := Targets} = Frame} ->
-            accept(MsgId, Uid, Did, Action, Peer, Targets, Frame);
+            accept(MsgId, Uid, Did, Proof, Action, Peer, Targets, Frame);
         {error, Reason} ->
             {reply, invalid_reject(MsgId, <<"">>, Reason)}
     end;
-handle_frame(MsgId, _Uid, _Did, Payload) ->
+handle_frame(MsgId, _Uid, _Did, Payload, _Proof) ->
     {reply, invalid_reject(MsgId, <<"">>, {invalid_frame_payload, Payload})}.
+
+%% Best-effort session proof (same pattern as msg_journal_device_ack): local
+%% routing ignores Proof, remote routing requires it (fail-closed by client).
+session_proof(Auth) ->
+    try msg_journal_ws_session:proof(Auth) of
+        {ok, Proof} ->
+            Proof;
+        {error, Reason} ->
+            logger:warning("c2c_action session proof unavailable reason=~p", [Reason]),
+            undefined
+    catch
+        Class:_Reason ->
+            logger:warning("c2c_action session proof crashed class=~p", [Class]),
+            undefined
+    end.
 
 %% Frame validation. uid/did come from the connection context (never the frame);
 %% the frame supplies the action, the conversation coordinate (cursor key or
@@ -256,9 +271,10 @@ parse_decimal(_) ->
 %% Durable append (generic ingest surface; no lease proof)
 %% ===================================================================
 
-accept(MsgId, Uid, Did, Action, Peer, Targets, Frame) ->
+accept(MsgId, Uid, Did, Proof, Action, Peer, Targets, Frame) ->
     PartitionKey = action_partition_key(Uid, Peer),
     EventId = action_event_id(Uid, Peer, Action, Targets),
+    PayloadMap = event_payload_map(Uid, Did, PartitionKey, Action, Targets, Frame),
     JournalEvent = #{
         event_id => EventId,
         idempotency_key => EventId,
@@ -266,9 +282,9 @@ accept(MsgId, Uid, Did, Action, Peer, Targets, Frame) ->
         schema_version => ?SCHEMA_VERSION,
         event_type => ?EVENT_TYPE,
         producer_id => ?PRODUCER_ID,
-        payload => event_payload(Uid, Did, PartitionKey, Action, Targets, Frame)
+        payload => jsone:encode(PayloadMap)
     },
-    case imboy_journal:append(JournalEvent, journal_timeout()) of
+    case msg_journal_route:append_c2c_action(Proof, JournalEvent, PayloadMap, journal_timeout()) of
         {ok, {ok, Outcome, EventId, _Partition, _Seq}, _Leader} when
             Outcome =:= committed; Outcome =:= duplicate
         ->
@@ -285,8 +301,8 @@ accept(MsgId, Uid, Did, Action, Peer, Targets, Frame) ->
             {reply, transient_reject(MsgId, PartitionKey, journal_unavailable, Frame)}
     end.
 
-event_payload(Uid, Did, PartitionKey, Action, Targets, Frame) ->
-    jsone:encode(#{
+event_payload_map(Uid, Did, PartitionKey, Action, Targets, Frame) ->
+    #{
         <<"env">> => maps:get(env, Frame),
         <<"uid">> => Uid,
         <<"did">> => Did,
@@ -297,7 +313,7 @@ event_payload(Uid, Did, PartitionKey, Action, Targets, Frame) ->
         <<"read_at">> => maps:get(read_at, Frame),
         <<"judged_at">> => admission_ms(),
         <<"correlation">> => maps:get(correlation, Frame)
-    }).
+    }.
 
 journal_timeout() ->
     case application:get_env(imboy_journal, default_timeout, 5000) of

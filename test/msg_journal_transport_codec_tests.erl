@@ -650,3 +650,192 @@ reply_restores_verify_recipient_tuple_test_() ->
             {ok, {ok, {<<"uirv1-tenant">>, 900002}}, {imboy_journal, 'uirv1journal@127.0.0.1'}}},
         msg_journal_transport_codec:decode(Line, fun(_) -> verify_recipient end)
     ).
+
+%% ===================================================================
+%% C2C read/ack action 与 c2cmut: 四件套
+%% ===================================================================
+
+c2c_action_payload_map() ->
+    #{
+        <<"env">> => <<"pro">>,
+        <<"uid">> => 900001,
+        <<"did">> => <<"uirv1-device-1">>,
+        <<"peer">> => 900002,
+        <<"action">> => <<"read">>,
+        <<"partition_key">> => <<"act:900001:900002">>,
+        <<"msg_ids">> => [<<"m-1">>, <<"m-2">>],
+        <<"read_at">> => 1700000000000,
+        <<"judged_at">> => 1700000000001,
+        <<"correlation">> => <<"corr-1">>
+    }.
+
+c2c_action_local_event() ->
+    EventId = <<"act:900001:900002:read:batch:5b3a">>,
+    #{
+        event_id => EventId,
+        idempotency_key => EventId,
+        partition_key => <<"act:900001:900002">>,
+        schema_version => 1,
+        event_type => <<"message.c2c.action.v1">>,
+        producer_id => <<"c2c_action_service">>,
+        payload => jsone:encode(c2c_action_payload_map())
+    }.
+
+c2c_mutation_read_request() ->
+    #{
+        kind => read,
+        target => [<<"m-1">>, <<"m-2">>],
+        request_id => <<"req-mut-1">>,
+        content => <<>>
+    }.
+
+c2c_mutation_edit_request() ->
+    #{
+        kind => edit,
+        target => <<"m-1">>,
+        request_id => <<"req-mut-2">>,
+        content => <<"hello-edit">>
+    }.
+
+c2c_mutation_verify_event() ->
+    #{
+        event_id => binary:copy(<<"c2cmut:">>, 1),
+        idempotency_key => binary:copy(<<"c2cmut:">>, 1),
+        partition_key => <<"c2cmut:900001:900002">>,
+        partition_seq => 7,
+        schema_version => 1,
+        event_type => <<"message.c2c.mutation.v1">>,
+        producer_id => <<"c2c_mutation_service">>,
+        payload => binary:copy(<<0>>, 1200),
+        accepted_at_ms => 1700000000100
+    }.
+
+journal_side_accepts_append_c2c_action_test_() ->
+    Payload = c2c_action_payload_map(),
+    Line = msg_journal_transport_codec:request(
+        <<"r-21">>,
+        append_c2c_action,
+        [session_proof(), c2c_action_local_event(), Payload, 400]
+    ),
+    {_, OpBin, WArgs} = decode_request(Line),
+    {ok, {append_c2c_action, Event, 400}} =
+        imboy_journal_transport:decode_op(OpBin, WArgs, 5000),
+    DecodedPayload = json:decode(maps:get(payload, Event)),
+    [
+        ?_assertEqual(<<"act:900001:900002">>, maps:get(partition_key, Event)),
+        ?_assertEqual(<<"message.c2c.action.v1">>, maps:get(event_type, Event)),
+        %% batch 多目标：event id 的 target 槽是排序去重目标集的 sha256（非占位 id）
+        ?_assertMatch(
+            <<"act:900001:900002:read:batch:", _:64/binary>>,
+            maps:get(event_id, Event)
+        ),
+        ?_assertEqual(Payload, DecodedPayload),
+        ?_assertEqual(Payload, maps:get(<<"payload">>, WArgs))
+    ].
+
+journal_side_accepts_append_c2c_mutation_test_() ->
+    Cases = [
+        {c2c_mutation_read_request(), read},
+        {c2c_mutation_edit_request(), edit},
+        {
+            #{kind => revoke, target => <<"m-1">>, request_id => <<"req-mut-3">>, content => <<>>},
+            revoke
+        }
+    ],
+    [
+        begin
+            Line = msg_journal_transport_codec:request(
+                <<"r-22">>,
+                append_c2c_mutation,
+                [3, Req, c2c_proof(), 450]
+            ),
+            {_, OpBin, WArgs} = decode_request(Line),
+            case imboy_journal_transport:decode_op(OpBin, WArgs, 5000) of
+                {ok, {append_c2c_mutation, 3, R, Proof, 450}} ->
+                    ?_assertEqual(
+                        {ExpectedKind, maps:get(target, Req), maps:get(request_id, Req),
+                            maps:get(content, Req), 900002},
+                        {
+                            maps:get(kind, R),
+                            maps:get(target, R),
+                            maps:get(request_id, R),
+                            maps:get(content, R),
+                            maps:get(subject, Proof)
+                        }
+                    );
+                Other ->
+                    ?_assertEqual({expected_decode_ok, ExpectedKind}, {unexpected, Other})
+            end
+        end
+     || {Req, ExpectedKind} <- Cases
+    ].
+
+journal_side_accepts_c2c_mutation_read_and_verify_test_() ->
+    Id = <<"c2cmut:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa">>,
+    L1 = msg_journal_transport_codec:request(
+        <<"r-23">>, c2c_mutation_accepted_at, [Id, 350]
+    ),
+    {_, Op1, W1} = decode_request(L1),
+    Ev = c2c_mutation_verify_event(),
+    L2 = msg_journal_transport_codec:request(<<"r-24">>, verify_c2c_mutation, [Ev, 350]),
+    {_, Op2, W2} = decode_request(L2),
+    L3 = msg_journal_transport_codec:request(
+        <<"r-25">>, c2c_projected_read_source_positions, [
+            Ev#{request_time_ms => 1700000000050}, 350
+        ]
+    ),
+    {_, Op3, W3} = decode_request(L3),
+    [
+        ?_assertEqual(
+            {ok, {c2c_mutation_accepted_at, Id, 350}},
+            imboy_journal_transport:decode_op(Op1, W1, 5000)
+        ),
+        ?_assertMatch(
+            {ok, {verify_c2c_mutation, #{payload := Payload1200}, 350}} when
+                byte_size(Payload1200) =:= 1200,
+            imboy_journal_transport:decode_op(Op2, W2, 5000)
+        ),
+        ?_assertMatch(
+            {ok, {c2c_projected_read_source_positions, #{request_time_ms := 1700000000050}, 350}},
+            imboy_journal_transport:decode_op(Op3, W3, 5000)
+        )
+    ].
+
+c2c_action_client_requires_proof_test_() ->
+    [
+        ?_assertEqual(
+            {error, {journal_unavailable, session_proof_unavailable}},
+            msg_journal_transport_client:append_c2c_action(
+                undefined, c2c_action_local_event(), c2c_action_payload_map(), 100
+            )
+        ),
+        ?_assertEqual(
+            {error, invalid_lease_proof},
+            msg_journal_transport_client:append_c2c_mutation(
+                1, c2c_mutation_edit_request(), undefined, 100
+            )
+        )
+    ].
+
+reply_restores_projected_read_source_positions_test_() ->
+    Server = [<<"imboy_journal">>, <<"uirv1journal@127.0.0.1">>],
+    Inner = [
+        <<"ok">>,
+        <<"c2c:900001:900002">>,
+        [
+            [<<"m-1">>, 11], [<<"m-2">>, <<"unavailable">>]
+        ]
+    ],
+    Line = iolist_to_binary([
+        <<"{\"ok\":true,\"v\":1,\"req\":\"r-26\",\"result\":">>,
+        json:encode([<<"ok">>, Inner, Server]),
+        <<",\"result_unknown\":false}">>
+    ]),
+    ?_assertEqual(
+        {<<"r-26">>,
+            {ok, {ok, <<"c2c:900001:900002">>, [{<<"m-1">>, 11}, {<<"m-2">>, unavailable}]},
+                {imboy_journal, 'uirv1journal@127.0.0.1'}}},
+        msg_journal_transport_codec:decode(
+            Line, fun(_) -> c2c_projected_read_source_positions end
+        )
+    ).
