@@ -418,16 +418,33 @@ else
   bad "确认的等长历史节点未交给后台核验" "$(<"$TMP_ROOT/output.log")"
 fi
 
-for member in short@127.0.0.1 prod_abcdef123@192.0.2.10; do
-  if MOCK_JOURNAL_MEMBER="$member" run_api "$AUTO_ENV" -l --offline; then
-    bad "历史节点长度/host 不匹配不得交给后台：$member" ""
-  elif [[ ! -s "$BLUE_GREEN_LOG" ]] \
-       && grep -Eq '原地重签要求等长名|落盘成员不属于本机' "$TMP_ROOT/output.log"; then
-    ok "即使显式 --offline，拒绝不同节点名宽度或非本机成员 $member"
+# 节点名长度不再锁死：本机 127.0.0.1 的非标准成员无论长短，显式 --offline 后交给后台核验，
+# 但非 --offline 调用仍须拒绝；非本机 host 即使 --offline 也一律拒绝。
+for short_member in short@127.0.0.1 legacy_historical_journal_member_name_0123456789abcdef@127.0.0.1; do
+  if MOCK_JOURNAL_MEMBER="$short_member" run_api "$AUTO_ENV" -l --offline \
+     && grep -Fxq -- "-l --offline example.invalid 1.0.0 $TEST_NODE_NAME" "$BLUE_GREEN_LOG" \
+     && grep -Fxq 'legacy_name_migration=1' "$BLUE_GREEN_LOG"; then
+    ok "本机变长历史落盘成员 $short_member 显式 --offline 后交由后台核验"
   else
-    bad "旧节点宽度/host 门禁无效" "$(<"$TMP_ROOT/output.log")"
+    bad "本机变长历史落盘成员未按离线迁移放行：$short_member ($(cat "$TMP_ROOT/output.log"))"
   fi
 done
+
+if MOCK_JOURNAL_MEMBER="short@127.0.0.1" run_api "$AUTO_ENV" -l; then
+  bad "本机变长历史落盘成员不得未经 --offline 放行" ""
+elif [[ ! -s "$BLUE_GREEN_LOG" ]] && grep -q '必须显式使用 api --offline' "$TMP_ROOT/output.log"; then
+  ok "本机变长历史落盘成员未带 --offline 仍在后台调用前拒绝"
+else
+  bad "本机变长历史落盘成员缺 --offline 门控失效" "$(<"$TMP_ROOT/output.log")"
+fi
+
+if MOCK_JOURNAL_MEMBER="prod_abcdef123@192.0.2.10" run_api "$AUTO_ENV" -l --offline; then
+  bad "非本机 host 历史成员不得交给后台" ""
+elif [[ ! -s "$BLUE_GREEN_LOG" ]] && grep -q '落盘成员不属于本机' "$TMP_ROOT/output.log"; then
+  ok "即使显式 --offline，拒绝非本机 host 落盘成员"
+else
+  bad "非本机 host 门禁失效" "$(<"$TMP_ROOT/output.log")"
+fi
 
 if MOCK_TXN_MARKER="$TEST_SOURCE_HEAD $TEST_NODE_NAME" run_api "$AUTO_ENV" -l \
    && grep -Fxq -- "-l --offline example.invalid 1.0.0 $TEST_NODE_NAME" "$BLUE_GREEN_LOG"; then

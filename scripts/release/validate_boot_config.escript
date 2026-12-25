@@ -2062,11 +2062,15 @@ store_self_test() ->
     Failed.
 
 %% --rekey-pending 模式的落盘判定用例：候选≠落盘成员但身份自洽 → REKEY_REQUIRED；
-%% 变长 + RASN / 混合身份 / 保留策略不符 / 未完成事务 一律照拒（不得放宽）。
+%% 变长（含变长 + RASN、130..255 字符节点名）放行，交由离线重签工具处理；
+%% 超过 255 字符 / 非法字符 / 混合身份 / 保留策略不符 / 未完成事务 一律照拒（不得放宽）。
 store_pending_cases() ->
     {A, B, Member, Sidecar, Default, Single} = store_kit(),
     EqualLenCandidate = "prod_1289b2f6d@127.0.0.1",
     UnequalCandidate = "shorty@h",
+    Node130 = lists:duplicate(120, $m) ++ "@127.0.0.1",
+    Node255 = lists:duplicate(245, $n) ++ "@127.0.0.1",
+    Node256 = lists:duplicate(246, $x) ++ "@127.0.0.1",
     [
         {"store_pending_bound_same_node", {members, [Member(A, [A], Default)], Sidecar(A, [A])},
             A, Single, {ok, {bound, A}}},
@@ -2074,10 +2078,18 @@ store_pending_cases() ->
             B, Single, {ok, {rekey_required, A, B}}},
         {"store_pending_rekey_required_no_sidecar", {members, [Member(A, [A], Default)], undefined},
             B, Single, {ok, {rekey_required, A, B}}},
-        {"store_pending_length_mismatch_with_rasn",
+        {"store_pending_varlen_with_rasn_ok",
             {both, {members, [Member(A, [A], Default)], Sidecar(A, [A])}, rasn_dat},
-            UnequalCandidate, Single, {error, {journal_rekey_length_mismatch_with_rasn_files,
-                persisted, list_to_atom(A), candidate, list_to_atom(UnequalCandidate)}}},
+            UnequalCandidate, Single, {ok, {rekey_required, A, UnequalCandidate}}},
+        {"store_pending_node_name_130_with_rasn_ok",
+            {both, {members, [Member(A, [A], Default)], Sidecar(A, [A])}, rasn_dat},
+            Node130, Single, {ok, {rekey_required, A, Node130}}},
+        {"store_pending_node_name_255_with_rasn_ok",
+            {both, {members, [Member(A, [A], Default)], Sidecar(A, [A])}, rasn_dat},
+            Node255, Single, {ok, {rekey_required, A, Node255}}},
+        {"store_pending_node_name_256_refused",
+            {members, [Member(A, [A], Default)], Sidecar(A, [A])},
+            Node256, Single, {error, journal_node_name_invalid}},
         {"store_pending_mixed_identity_refused",
             {members, [Member(A, [A], Default)], Sidecar(B, [B])},
             EqualLenCandidate, Single,
@@ -2190,6 +2202,7 @@ store_kit() ->
 %% {名称, 夹具, 候选节点, 候选配置, 期望}。期望 new 表示由候选以自己的节点名建库。
 store_cases() ->
     {A, B, Member, Sidecar, Default, Single} = store_kit(),
+    Long255 = lists:duplicate(245, $a) ++ "@127.0.0.1",
     Cluster = ["imboy1@10.0.0.1", "imboy2@10.0.0.2", "imboy3@10.0.0.3"],
     ClusterEnv =
         fun(Dir) ->
@@ -2246,7 +2259,10 @@ store_cases() ->
         {"store_config_id_only_node_mismatch",
             {raw, <<"#{id => {imboy_journal, 'prod_a833bb49f@127.0.0.1'}}.">>, undefined}, B, Single, NodeMismatch},
         {"store_node_name_invalid", {members, [Member(A, [A], Default)], Sidecar(A, [A])}, "bad node", Single,
-            {error, journal_node_name_invalid}}
+            {error, journal_node_name_invalid}},
+        {"store_node_name_255_bound_ok",
+            {members, [Member(Long255, [Long255], Default)], Sidecar(Long255, [Long255])},
+            Long255, Single, {ok, {bound, Long255}}}
     ].
 
 store_results(Root, RelLib) ->

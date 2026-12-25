@@ -1185,15 +1185,40 @@ for active_mismatch_mode in auto explicit; do
     bad "活动固定名形态未正确诊断/提前拒绝 ($active_mismatch_mode)" "$(cat "$TMP_ROOT/output.log")"
   fi
 done
-if MOCK_ACTIVE_NODE=prod_old TEST_LEGACY_NAME_MIGRATION=1 run_deploy '' blue --offline; then
-  bad '短历史节点名被允许原地重签' ""
-elif grep -q '不满足显式等长历史迁移' "$TMP_ROOT/output.log" \
- \
-     && ! grep -qxE 'BUILD|STOP|DAEMON|SWITCH' "$MOCK_LOG"; then
-  ok '历史节点名长度不支持时在启停前拒绝'
-else
-  bad '历史节点名长度门禁未阻断' "$(cat "$TMP_ROOT/output.log")"
-fi
+# 非标准历史名（非 prod_<sha9> 外形）在显式 LEGACY_NAME_MIGRATION=1 + --offline 下允许变长迁移，
+# 落盘成员与候选节点不等长同样放行（由重签工具变长流式处理）。
+for legacy_active in legacy_old very_long_legacy_journal_name_over_40_chars; do
+  if MOCK_ACTIVE_NODE="$legacy_active" MOCK_JOURNAL_MV_LINE='journal_machine_version=release=60 on_disk=60' \
+     TEST_LEGACY_NAME_MIGRATION=1 run_deploy '' blue --offline \
+     && ! grep -qx JOURNAL_BACKUP "$MOCK_LOG" \
+     && grep -q 'Journal 原地重签' "$TMP_ROOT/output.log" \
+     && [ "$(grep -xE 'STOP|JOURNAL_REKEY_MUTATION|DAEMON|READY_NODE_CHECK|PG30_PREFLIGHT|SWITCH' "$MOCK_LOG" | paste -sd ' ' -)" \
+          = 'STOP JOURNAL_REKEY_MUTATION DAEMON READY_NODE_CHECK PG30_PREFLIGHT SWITCH' ]; then
+    ok "变长非标准历史节点 $legacy_active 显式离线核验后放行离线重签与切流"
+  else
+    bad "变长非标准历史节点 $legacy_active 未被放行或时序异常" "$(tr '\n' ',' <"$MOCK_LOG") $(cat "$TMP_ROOT/output.log")"
+  fi
+  rm -f -- "$MOCK_LOG.upgrade"
+done
+
+# 缺少显式迁移开关或缺少 --offline 时，变长历史名仍必须在任何构建/启停前拒绝。
+for missing_gate in flag offline; do
+  legacy_env=(TEST_LEGACY_NAME_MIGRATION=0)
+  legacy_args=(--offline)
+  if [ "$missing_gate" = offline ]; then
+    legacy_env=(TEST_LEGACY_NAME_MIGRATION=1)
+    legacy_args=()
+  fi
+  if env "${legacy_env[@]}" MOCK_ACTIVE_NODE=legacy_old run_deploy '' blue ${legacy_args[@]+"${legacy_args[@]}"}; then
+    bad "历史节点变长迁移缺少 $missing_gate 门控时被放行" ""
+  elif grep -q 'identity_diagnostic=legacy_name_requirements_not_met' "$TMP_ROOT/output.log" \
+       && ! grep -qxE 'BUILD|STOP|DAEMON|SWITCH|JOURNAL_REKEY_MUTATION' "$MOCK_LOG"; then
+    ok "历史节点变长迁移缺少 $missing_gate 时仍在启停前 fail-closed"
+  else
+    bad "历史节点变长迁移缺少 $missing_gate 门控失效" "$(tr '\n' ',' <"$MOCK_LOG") $(cat "$TMP_ROOT/output.log")"
+  fi
+  rm -f -- "$MOCK_LOG.upgrade"
+done
 
 # 即使全部只读诊断吻合，显式 --offline 与 all -l 自动传入的 -l --offline 都不是接管许可。
 for historical_mode in explicit_offline all_local_auto_offline; do
