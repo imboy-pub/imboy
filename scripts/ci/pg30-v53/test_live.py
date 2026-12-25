@@ -550,6 +550,42 @@ class BaselineFixtureMembership(unittest.TestCase):
                                    "before": {"pg": True, "journal": True},
                                    "after": {"cutover": True, "pg": True, "journal": True}})
 
+    def test_live_admission_binds_before_preparation_and_after_receipt(self):
+        import baseline_fixture_v53 as fixture
+
+        a = "900101,900102,900103,900104"
+        b = "900101,900102,900103"
+        initial = dict.fromkeys(fixture.USERS, ("active", 1))
+        final = initial | {fixture.REMOVED: ("revoked", 2)}
+        for bound, expected_trace in (
+            ((True, True), ["bind", "leave", "READY", "bind"]),
+            ((False,), ["bind"]),
+            ((True, False), ["bind", "leave", "READY", "bind"]),
+        ):
+            with self.subTest(bound=bound):
+                state = iter(bound)
+                reads = iter([f"7|{a}|{a}\n", f"7|{a}|{b}\n"])
+                journal = iter([initial, final])
+                trace = []
+
+                def bind():
+                    trace.append("bind")
+                    return {"binding_unchanged": next(state)}
+
+                def admit():
+                    live.admit_owned_membership(
+                        bind, {"binding_unchanged": True}, lambda _: next(reads),
+                        lambda _: next(journal), lambda: trace.append("leave"),
+                        lambda report: trace.append(report["class"]),
+                    )
+
+                if all(bound):
+                    admit()
+                else:
+                    with self.assertRaises(ValueError):
+                        admit()
+                self.assertEqual(trace, expected_trace)
+
     def test_refuses_conflicting_initial_or_projected_membership(self):
         import baseline_fixture_v53 as fixture
 

@@ -364,14 +364,9 @@ jobs:
           PY
             fi
           fi
-          if ((rc == 0)) && [[ "$short_status" == FAIL ]]; then
-            short_proof="$PG30_ROOT/short-proof.private.json"
-            [[ -O "$short_proof" && -f "$short_proof" && ! -L "$short_proof" ]]
-            cp -- "$short_proof" "$PG30_EVIDENCE/short-proof.json"
-            short_status=PASS
-          fi
-          if [[ "$baseline_status" == FAIL ]]; then
-            baseline_membership=MISSING
+          owned_membership=NOT_RUN
+          if [[ "$short_status" == FAIL || "$baseline_status" == FAIL ]]; then
+            owned_membership=MISSING
             membership_file="$PG30_ROOT/baseline-membership.private.json"
             if [[ -O "$membership_file" && -f "$membership_file" && ! -L "$membership_file" ]]; then
               if membership_result=$("$python" -B - "$lane" "$membership_file" "$PG30_EVIDENCE/baseline-membership.json" \
@@ -388,11 +383,23 @@ jobs:
           print(doc["class"])
           PY
               ); then
-                baseline_membership="$membership_result"
+                owned_membership="$membership_result"
               fi
             fi
+          fi
+          if ((rc == 0)) && [[ "$short_status" == FAIL ]]; then
+            short_proof="$PG30_ROOT/short-proof.private.json"
+            if [[ "$owned_membership" == READY && -O "$short_proof" &&
+                  -f "$short_proof" && ! -L "$short_proof" ]]; then
+              cp -- "$short_proof" "$PG30_EVIDENCE/short-proof.json"
+              short_status=PASS
+            else
+              rc=2
+            fi
+          fi
+          if [[ "$baseline_status" == FAIL ]]; then
             baseline_file="$PG30_ROOT/baseline-diagnostic.private.json"
-            if [[ "$baseline_membership" == READY && -O "$baseline_file" &&
+            if [[ "$owned_membership" == READY && -O "$baseline_file" &&
                   -f "$baseline_file" && ! -L "$baseline_file" ]]; then
               if baseline_result=$("$python" -B - "$lane" "$baseline_file" "$PG30_EVIDENCE/baseline-diagnostic.json" \
                     <<'PY' 2> "$PG30_ROOT/baseline-diagnostic-validation.private.log"
@@ -416,8 +423,11 @@ jobs:
             [[ "$baseline_status" == BASELINE_MET ]] || rc=2
           fi
           printf 'phase1_live_readiness=PASS\nshort_window=%s\nformal_pg30=NOT_RUN\n' "$short_status" > "$PG30_EVIDENCE/verdict.txt"
+          if [[ "$short_status" != NOT_RUN ]]; then
+            printf 'short_membership=%s\n' "$owned_membership" >> "$PG30_EVIDENCE/verdict.txt"
+          fi
           if [[ "$baseline_status" != NOT_RUN ]]; then
-            printf 'baseline_membership=%s\nbaseline_diagnostic=%s\n' "$baseline_membership" "$baseline_status" \
+            printf 'baseline_membership=%s\nbaseline_diagnostic=%s\n' "$owned_membership" "$baseline_status" \
               >> "$PG30_EVIDENCE/verdict.txt"
           fi
           exit "$rc"

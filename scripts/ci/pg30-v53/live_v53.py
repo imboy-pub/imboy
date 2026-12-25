@@ -315,6 +315,15 @@ def bind_stock(controller, cfg, pg, candidate):
     return seen
 
 
+
+def admit_owned_membership(bind, expected, read_pg, read_journal, leave_once, write_receipt):
+    # Both live profiles get a fresh fixture. An earlier job's receipt does
+    # not admit this job's DB or Journal or stand in for stock baseline checks.
+    prep.require(bind() == expected, "candidate binding changed before membership preparation")
+    membership.prepare(read_pg, read_journal, leave_once, write_receipt)
+    prep.require(bind() == expected, "candidate binding changed after membership preparation")
+
+
 def token_file(repo, cfg, root, env, controller):
     output = {}
     for name, (uid, did) in TARGET_ROLES.items():
@@ -609,30 +618,17 @@ def main():
                       "journal_c2g_fixture_groups": 1,
                       "signed_fixture_tokens_minted": len(TARGET_ROLES),
                       "short": "NOT_RUN", "formal_pg30": "NOT_RUN", "a2_a3_a4": "NOT_ATTESTED"}
-            if args.confirm_owned_short_95s:
-                stage = "fixed_short"
+            if args.confirm_owned_short_95s or args.diagnose_owned_baseline:
+                stage = "baseline_membership"
                 from io import StringIO
                 ready = validate_public_receipt(StringIO(json.dumps(report, sort_keys=True)), pg, candidate)
-                prep.write_json(job / "short-lane-readiness.private.json", ready)
-                short_proof = short.run(controller, cfg, root, env, pg, candidate, seen, GROUP, TARGET_ROLES, TOKENS,
-                                        HMAC_PATH, lambda: bind_stock(controller, cfg, pg, candidate),
-                                        job / short.SHORT_FAILURE)
-            elif args.diagnose_owned_baseline:
-                stage = "baseline_diagnostic"
-                from io import StringIO
-                ready = validate_public_receipt(StringIO(json.dumps(report, sort_keys=True)), pg, candidate)
-                prep.write_json(job / "baseline-lane-readiness.private.json", ready)
+                lane = "short" if args.confirm_owned_short_95s else "baseline"
+                prep.write_json(job / f"{lane}-lane-readiness.private.json", ready)
                 tokens = json.loads(prep.regular(root / TOKENS).read_text())
                 short.valid_tokens(tokens, controller.decode_token_claims, TARGET_ROLES, time.time())
-                # Parse stock defaults/inputs; do not invoke the stock run entry.
-                args_only = short.cli_args(controller.DEFAULT_MATRIX.with_name("pg30v52_controller.py"),
-                                           cfg, root, pg, candidate, GROUP, TOKENS, HMAC_PATH,
-                                           root / "baseline.private")
-                stock = controller.make_cfg(controller.build_parser().parse_args(args_only[3:]))
-                prep.require(bind_stock(controller, cfg, pg, candidate) == seen,
-                             "baseline fixture changed before observation")
-                stage = "baseline_membership"
-                membership.prepare(
+                bind = lambda: bind_stock(controller, cfg, pg, candidate)
+                admit_owned_membership(
+                    bind, seen,
                     lambda query: sql(query, NATIVE_USER, app),
                     lambda epoch: membership.journal_roster(native / "bin/erl", cfg, pg, env,
                                                             private_value(root / "cookie", 48), epoch),
@@ -641,7 +637,19 @@ def main():
                                                  root / "empty-membership-frames"),
                     lambda record: prep.write_json(job / membership.PROOF, record),
                 )
+            if args.confirm_owned_short_95s:
+                stage = "fixed_short"
+                # The fixed controller still repeats all stock baseline
+                # checks on this fixture before its first owned PG stop.
+                short_proof = short.run(controller, cfg, root, env, pg, candidate, seen, GROUP, TARGET_ROLES, TOKENS,
+                                        HMAC_PATH, bind, job / short.SHORT_FAILURE)
+            elif args.diagnose_owned_baseline:
                 stage = "baseline_diagnostic"
+                # Parse stock defaults/inputs; do not invoke the stock run entry.
+                args_only = short.cli_args(controller.DEFAULT_MATRIX.with_name("pg30v52_controller.py"),
+                                           cfg, root, pg, candidate, GROUP, TOKENS, HMAC_PATH,
+                                           root / "baseline.private")
+                stock = controller.make_cfg(controller.build_parser().parse_args(args_only[3:]))
                 result = baseline.run(controller, stock, pg, tokens)
                 prep.require(bind_stock(controller, cfg, pg, candidate) == seen,
                              "baseline fixture changed after observation")
