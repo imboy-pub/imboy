@@ -157,7 +157,9 @@ receipt(#{
     admission := #{identity := Identity}
 }) ->
     case
-        within(Deadline, fun(Time) -> imboy_journal:fenced_event_receipt(Request, Proof, Time) end)
+        within(Deadline, fun(Time) ->
+            msg_journal_route:fenced_event_receipt(Request, Proof, Time)
+        end)
     of
         {ok,
             {ok, #{
@@ -279,7 +281,7 @@ encode_and_append(
             },
             case
                 within(Deadline, fun(Time) ->
-                    imboy_journal:append_fenced_event(Append, Proof, Time)
+                    msg_journal_route:append_fenced_event(Append, Proof, Time)
                 end)
             of
                 {ok, {ok, Kind, EventId, Partition, Seq}, _} when

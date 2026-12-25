@@ -38,7 +38,7 @@ prior_edit(Tenant, Scope, Actor, Channel, Message, Key, Content, Proof, Timeout)
     case msg_journal_route:get_event(Id, Timeout) of
         {ok, {ok, #{payload := Payload} = Event}, _} ->
             {ok, ok, _} = msg_journal_route:check_session_lease(Proof, Timeout),
-            {ok, ok, _} = imboy_journal:verify_fenced_event(Event, Timeout),
+            {ok, ok, _} = msg_journal_route:verify_fenced_event(Event, Timeout),
             case json:decode(Payload) of
                 #{
                     <<"domain">> := <<"channel_feed">>,

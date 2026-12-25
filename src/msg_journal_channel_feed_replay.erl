@@ -94,7 +94,7 @@ moderation_input(Channel, Message, #{publish_seq := Seq, author := Actor}, Parti
 read_event(Channel, Message, Partition, Seq, Timeout) ->
     {ok, {ok, [#{partition_key := Partition, partition_seq := Seq, payload := Payload} = Event]}, _} =
         msg_journal_route:read_partition_page(Partition, Seq, 1, Timeout),
-    {ok, ok, _} = imboy_journal:verify_fenced_event(Event, Timeout),
+    {ok, ok, _} = msg_journal_route:verify_fenced_event(Event, Timeout),
     #{<<"domain">> := <<"channel_feed">>, <<"channel_id">> := Channel, <<"message_id">> := Message} =
         Body =
         json:decode(Payload),

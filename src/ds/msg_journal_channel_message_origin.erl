@@ -295,7 +295,7 @@ read_event(Channel, Message, Seq, Kind, Timeout) ->
 verify_event(Event, Channel, Message, Kind, Deadline) ->
     case Deadline - erlang:monotonic_time(millisecond) of
         Time when Time > 0 ->
-            case imboy_journal:verify_fenced_event(Event, Time) of
+            case msg_journal_route:verify_fenced_event(Event, Time) of
                 {ok, ok, _} -> decode_event(Event, Channel, Message, Kind);
                 {error, _} = Error -> Error;
                 _ -> {error, invalid_channel_feed_publish}

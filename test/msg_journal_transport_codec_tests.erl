@@ -1305,3 +1305,107 @@ window9_client_local_guards_test_() ->
             )
         )
     ].
+
+%% ===================================================================
+%% window 10: fenced chain + channel_audience + progress wire roundtrip
+%% ===================================================================
+
+window10_wire_args_journal_decode_test_() ->
+    Proof = session_proof(),
+    RawBin = <<0, 255, 131, 4, 5>>,
+    FReq = #{
+        scope => <<"channel:42">>,
+        request_id => <<"w10-rq-1">>,
+        payload => RawBin,
+        expected_revisions => #{owner => {1, <<"r">>}},
+        receipt => #{request_sha256 => RawBin, value => <<1, 2, 3>>}
+    },
+    {ok, {append_fenced_event, FR2, _P1, 500}} =
+        decode_with_journal(append_fenced_event, [FReq, Proof, 500]),
+    {ok, {fenced_event_receipt, RR2, _P2, 500}} =
+        decode_with_journal(fenced_event_receipt, [FReq, Proof, 500]),
+    Ev = #{
+        event_id => <<"fenced-event:9">>,
+        idempotency_key => <<"fenced-event:9">>,
+        partition_key => <<"fenced:x">>,
+        partition_seq => 2,
+        accepted_at_ms => 1700000000000,
+        payload => RawBin
+    },
+    {ok, {verify_fenced_event, Ev2, 500}} =
+        decode_with_journal(verify_fenced_event, [Ev, 500]),
+    CAOp = {put, 42, 3, [#{<<"uid">> => 51}]},
+    {ok, {channel_audience, <<"tn-1">>, CAOp2, 500}} =
+        decode_with_journal(channel_audience, [<<"tn-1">>, CAOp, 500]),
+    Part = <<"fenced:", (binary:copy(<<"a">>, 64))/binary>>,
+    {ok, {fenced_partition_progress, <<"postgres-projector-v1">>, Part2, 500}} =
+        decode_with_journal(fenced_partition_progress, [<<"postgres-projector-v1">>, Part, 500]),
+    [
+        ?_assertEqual(FReq, FR2),
+        ?_assertEqual(FReq, RR2),
+        ?_assertEqual(Ev, Ev2),
+        ?_assertEqual(CAOp, CAOp2),
+        ?_assertEqual(Part, Part2)
+    ].
+
+window10_etf_reply_shapes_test_() ->
+    Server = {imboy_journal, node()},
+    Cases = [
+        {append_fenced_event,
+            {ok, {ok, committed, <<"fenced-event:1">>, <<"fenced:aa">>, 5}, Server}},
+        {fenced_event_receipt, {ok, {ok, #{receipt => {7, <<"v">>}}}, Server}},
+        {verify_fenced_event, {ok, ok, Server}},
+        {channel_audience, {ok, {ok, {<<"k">>, 3, <<"d">>}, [#{<<"uid">> => 51}]}, Server}},
+        {channel_audience, {ok, missing, Server}},
+        {fenced_partition_progress, {ok, #{head => 4, checkpoint => 4}, Server}}
+    ],
+    [
+        begin
+            Line = iolist_to_binary(
+                json:encode(#{
+                    v => 1,
+                    req => <<"w10-rt">>,
+                    ok => true,
+                    result => #{
+                        <<"$etf_b64">> => base64:encode(term_to_binary(Term, [deterministic]))
+                    }
+                })
+            ),
+            {_, R} = msg_journal_transport_codec:decode(Line, fun(_) -> Op end),
+            ?_assertEqual(Term, R)
+        end
+     || {Op, Term} <- Cases
+    ].
+
+window10_client_local_guards_test_() ->
+    Part = <<"fenced:", (binary:copy(<<"a">>, 64))/binary>>,
+    [
+        ?_assertEqual(
+            {error, invalid_idempotency_profile},
+            msg_journal_transport_client:append_fenced_event(
+                #{scope => <<"cs-conversation:x">>}, bad_proof, 500
+            )
+        ),
+        ?_assertEqual(
+            {error, invalid_lease_proof},
+            msg_journal_transport_client:fenced_event_receipt(
+                #{scope => <<"channel:1">>}, bad_proof, 500
+            )
+        ),
+        ?_assertEqual(
+            {error, invalid_fenced_event},
+            msg_journal_transport_client:verify_fenced_event(<<"not-map">>, 500)
+        ),
+        ?_assertEqual(
+            {error, invalid_channel_audience},
+            msg_journal_transport_client:channel_audience(not_bin, {read, 1}, 500)
+        ),
+        ?_assertEqual(
+            {error, invalid_fenced_partition_progress_request},
+            msg_journal_transport_client:fenced_partition_progress(<<"c">>, <<"fenced:short">>, 500)
+        ),
+        ?_assert(
+            msg_journal_transport_client:fenced_partition_progress(<<"c">>, Part, 0) =:=
+                {error, invalid_fenced_partition_progress_request}
+        )
+    ].

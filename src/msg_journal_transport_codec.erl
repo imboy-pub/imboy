@@ -380,6 +380,44 @@ wire_args(append_s2c_delete, [Action, Scope, Target, Epoch, Proof, Timeout]) ->
         <<"epoch">> => Epoch,
         <<"proof">> => proof(Aud, Proof),
         <<"timeout_ms">> => timeout(Timeout)
+    };
+wire_args(Op, [Request, Proof, Timeout]) when
+    Op =:= append_fenced_event;
+    Op =:= fenced_event_receipt
+->
+    #{
+        <<"request_b64">> => etf_b64(Request),
+        <<"proof">> => proof(session, Proof),
+        <<"timeout_ms">> => timeout(Timeout)
+    };
+wire_args(verify_fenced_event, [Event, Timeout]) ->
+    #{
+        <<"event_b64">> => etf_b64(Event),
+        <<"timeout_ms">> => timeout(Timeout)
+    };
+wire_args(channel_audience, [Tenant, Operation, Timeout]) ->
+    #{
+        <<"tenant">> =>
+            case is_binary(Tenant) of
+                true -> Tenant;
+                false -> <<>>
+            end,
+        <<"operation_b64">> => etf_b64(Operation),
+        <<"timeout_ms">> => timeout(Timeout)
+    };
+wire_args(fenced_partition_progress, [Consumer, Partition, Timeout]) ->
+    #{
+        <<"consumer">> =>
+            case is_binary(Consumer) of
+                true -> Consumer;
+                false -> <<>>
+            end,
+        <<"partition_key">> =>
+            case is_binary(Partition) of
+                true -> Partition;
+                false -> <<>>
+            end,
+        <<"timeout_ms">> => timeout(Timeout)
     }.
 
 %% Event/Target 含非 UTF-8 payload、精确键与内层值，经确定性 ETF 上 wire，

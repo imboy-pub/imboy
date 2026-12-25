@@ -69,7 +69,9 @@ verify_and_project(
             of
                 {Partition, {ok, Id}} ->
                     case
-                        imboy_journal:verify_fenced_event(Event, msg_journal_projector:timeout_ms())
+                        msg_journal_route:verify_fenced_event(
+                            Event, msg_journal_projector:timeout_ms()
+                        )
                     of
                         {ok, ok, _} ->
                             ok = cs_pg_journal_legacy_inventory:with_verified_projection_tx(

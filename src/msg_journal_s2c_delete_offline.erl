@@ -91,7 +91,7 @@ read(
     event_row(Id, Seq, Event, Uid, Proof, Deadline, Retry).
 
 event_row(<<"c2cmut:", _/binary>> = Id, _, Event, Uid, #{tenant := Tenant}, Deadline, _) ->
-    {ok, ok, _} = imboy_journal:verify_c2c_mutation(Event, remaining(Deadline)),
+    {ok, ok, _} = msg_journal_route:verify_c2c_mutation(Event, remaining(Deadline)),
     #{payload := Encoded, accepted_at_ms := Accepted} = Event,
     {{Tenant, _, Actor, Peer, Kind, Target, Request}, Content} = binary_to_term(Encoded, [safe]),
     true = Uid =:= Actor orelse Uid =:= Peer,

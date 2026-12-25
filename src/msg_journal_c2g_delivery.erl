@@ -70,7 +70,9 @@ authorize_action_frame(Group, Epoch, #{schema_version := 2} = Event, Proof, _, T
     ),
     ok;
 authorize_action_frame(Group, Epoch, _, Proof, Uid, Timeout) ->
-    {ok, {ok, Recipients}, _} = imboy_journal:group_action_recipients(Group, Epoch, Proof, Timeout),
+    {ok, {ok, Recipients}, _} = msg_journal_route:group_action_recipients(
+        Group, Epoch, Proof, Timeout
+    ),
     true = lists:member(Uid, Recipients),
     ok.
 

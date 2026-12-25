@@ -161,7 +161,7 @@ relay_feed(
             Scope = <<"channel:", (integer_to_binary(Channel))/binary>>,
             case imboy_journal:fenced_event_partition(Tenant, Scope) of
                 Partition ->
-                    case imboy_journal:verify_fenced_event(Event, Time) of
+                    case msg_journal_route:verify_fenced_event(Event, Time) of
                         {ok, ok, _} ->
                             Notices = channel_message_ds:feed_notices(
                                 Channel, Message, Accepted, Body

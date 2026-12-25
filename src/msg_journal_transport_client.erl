@@ -73,7 +73,12 @@ unknown; this process does not exit when the Journal is unavailable.
     append_s2c_device_ack/3,
     verify_s2c_device_ack/2,
     append_s2c_delete/6,
-    verify_s2c_delete/2
+    verify_s2c_delete/2,
+    append_fenced_event/3,
+    fenced_event_receipt/3,
+    verify_fenced_event/2,
+    channel_audience/3,
+    fenced_partition_progress/3
 ]).
 
 -export([lines_within_limit/3]).
@@ -294,6 +299,57 @@ verify_s2c_delete(Event, _Timeout) when not is_map(Event) ->
     {error, invalid_s2c_delete};
 verify_s2c_delete(Event, Timeout) ->
     guarded_call(verify_s2c_delete, [Event, Timeout], Timeout).
+
+%% window 10: 频道 fenced 写、回执、投影 verify、audience 与分区进度。
+append_fenced_event(Request, Proof, Timeout) ->
+    case fenced_static_profile_error(Request) of
+        {error, _} = Err -> Err;
+        ok when not is_map(Proof) -> {error, invalid_lease_proof};
+        ok -> guarded_call(append_fenced_event, [Request, Proof, Timeout], Timeout)
+    end.
+
+fenced_event_receipt(Request, Proof, Timeout) ->
+    case fenced_static_profile_error(Request) of
+        {error, _} = Err -> Err;
+        ok when not is_map(Proof) -> {error, invalid_lease_proof};
+        ok -> guarded_call(fenced_event_receipt, [Request, Proof, Timeout], Timeout)
+    end.
+
+verify_fenced_event(Event, _Timeout) when not is_map(Event) ->
+    {error, invalid_fenced_event};
+verify_fenced_event(Event, Timeout) ->
+    guarded_call(verify_fenced_event, [Event, Timeout], Timeout).
+
+channel_audience(Tenant, _Operation, _Timeout) when not is_binary(Tenant) ->
+    {error, invalid_channel_audience};
+channel_audience(Tenant, Operation, Timeout) ->
+    guarded_call(channel_audience, [Tenant, Operation, Timeout], Timeout).
+
+fenced_partition_progress(Consumer, Partition, Timeout) ->
+    ValidStatic =
+        is_binary(Consumer) andalso byte_size(Consumer) > 0 andalso
+            is_binary(Partition) andalso byte_size(Partition) =:= 71 andalso
+            binary_part(Partition, 0, 7) =:= <<"fenced:">>,
+    case ValidStatic andalso valid_wire_timeout(Timeout) of
+        true -> call(fenced_partition_progress, [Consumer, Partition, Timeout], Timeout);
+        false -> {error, invalid_fenced_partition_progress_request}
+    end.
+
+%% 与 facade 对 idempotency_profile / cs-conversation: scope 的优先级子句一致。
+fenced_static_profile_error(Request) when is_map(Request) ->
+    case maps:find(idempotency_profile, Request) of
+        {ok, cs_conversation_v1} ->
+            ok;
+        {ok, _} ->
+            {error, invalid_idempotency_profile};
+        error ->
+            case maps:get(scope, Request, undefined) of
+                <<"cs-conversation:", _/binary>> -> {error, invalid_idempotency_profile};
+                _ -> ok
+            end
+    end;
+fenced_static_profile_error(_) ->
+    {error, invalid_fenced_event_request}.
 
 guarded_call(Op, Args, Timeout) ->
     case valid_wire_timeout(Timeout) of

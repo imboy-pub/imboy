@@ -185,7 +185,7 @@ open_handoff(Tenant, Scope, {ScopeKey, _, _} = Closed, Cutover, Session, Count, 
                 imboy, projector_consumer_id, <<"postgres-projector-v1">>
             ),
             Progress = with_time(Deadline, fun(Time) ->
-                imboy_journal:fenced_partition_progress(Consumer, Partition, Time)
+                msg_journal_route:fenced_partition_progress(Consumer, Partition, Time)
             end),
             check_progress(Progress, Scope, Closed, Cutover, Session, Count, State);
         {timeout, _} ->

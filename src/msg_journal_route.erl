@@ -62,7 +62,12 @@ inventory wires each of them.
     append_s2c_device_ack/3,
     verify_s2c_device_ack/2,
     append_s2c_delete/6,
-    verify_s2c_delete/2
+    verify_s2c_delete/2,
+    append_fenced_event/3,
+    fenced_event_receipt/3,
+    verify_fenced_event/2,
+    channel_audience/3,
+    fenced_partition_progress/3
 ]).
 
 -define(MODE_KEY, {?MODULE, mode}).
@@ -179,6 +184,16 @@ append_s2c_delete(Action, Scope, Target, Epoch, Proof, Timeout) ->
     dispatch(append_s2c_delete, [Action, Scope, Target, Epoch, Proof, Timeout]).
 verify_s2c_delete(Event, Timeout) ->
     dispatch(verify_s2c_delete, [Event, Timeout]).
+append_fenced_event(Request, Proof, Timeout) ->
+    dispatch(append_fenced_event, [Request, Proof, Timeout]).
+fenced_event_receipt(Request, Proof, Timeout) ->
+    dispatch(fenced_event_receipt, [Request, Proof, Timeout]).
+verify_fenced_event(Event, Timeout) ->
+    dispatch(verify_fenced_event, [Event, Timeout]).
+channel_audience(Tenant, Operation, Timeout) ->
+    dispatch(channel_audience, [Tenant, Operation, Timeout]).
+fenced_partition_progress(Consumer, Partition, Timeout) ->
+    dispatch(fenced_partition_progress, [Consumer, Partition, Timeout]).
 
 -spec dispatch(atom(), [term()]) -> term().
 dispatch(Op, Args) ->
