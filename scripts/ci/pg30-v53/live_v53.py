@@ -21,6 +21,7 @@ from types import SimpleNamespace
 from typing import IO
 
 import baseline_fixture_v53 as membership
+import bluegreen_v53 as bluegreen
 import formal_v53 as formal
 import live_readyz_diagnostics as diag
 import migrate_v53 as migration
@@ -360,6 +361,59 @@ def plugin_trust_file(erl, target):
     return str(key)
 
 
+def launch_unit(stack, release, envfile, log_path):
+    # Launch the already-rendered frozen release under a fresh disposable
+    # runtime unit. The unit name is this lab's blue-green color identity:
+    # a same-package switch starts a new unit against the same rendered
+    # config, the same node name and the untouched Journal data directory.
+    if not log_path.exists():
+        prep.write_private(log_path, "")
+    unit = f"pg30-{secrets.token_hex(8)}.service"
+    props = loopback_properties() + ["Type=exec", f"WorkingDirectory={release}",
+             f"EnvironmentFile={envfile}", "UMask=0077", "Restart=no", "TimeoutStopSec=20s",
+             f"StandardOutput=append:{log_path}",
+             f"StandardError=append:{log_path}"]
+    cmd = ["sudo", "-n", "systemd-run", "--quiet", "--collect", "--unit", unit]
+    for flag in props:
+        cmd += ["-p", flag]
+    def unit_load():
+        return prep.command(["systemctl", "show", unit, "-p", "LoadState", "--value"],
+                            "isolated Backend unit existence", timeout=10).strip()
+    prep.require(unit_load() == "not-found", "fresh Backend unit already exists")
+    def owned_stop():
+        if unit_load() == "not-found":
+            return
+        stop = subprocess.run(["sudo", "-n", "systemctl", "stop", unit], capture_output=True,
+                              timeout=30, check=False)
+        prep.require(stop.returncode == 0 or unit_load() == "not-found", "owned Backend stop failed")
+        active = prep.command(["systemctl", "show", unit, "-p", "ActiveState", "--value"],
+                              "owned Backend stopped", timeout=10).strip()
+        prep.require(active in {"inactive", "failed"}, "owned Backend did not stop")
+    stack.callback(owned_stop)
+    prep.command(cmd + ["--", str(release / "bin/imboy"), "foreground"],
+                 "isolated Backend launch", timeout=25)
+    state = prep.command(["systemctl", "show", unit, "-p", "IPAddressDeny", "-p",
+                          "IPAddressAllow", "-p", "NoNewPrivileges", "-p", "User"],
+                         "loopback Backend unit scope").splitlines()
+    parsed = dict(row.split("=", 1) for row in state if "=" in row)
+    prep.require("0.0.0.0/0" in parsed.get("IPAddressDeny", "") and
+                 "127.0.0.0/8" in parsed.get("IPAddressAllow", "") and
+                 parsed.get("User") in {str(os.getuid()), pwd.getpwuid(os.getuid()).pw_name} and parsed.get("NoNewPrivileges") == "yes",
+                 "systemd did not admit the owned nonprivileged loopback-only setup")
+    return unit
+
+
+def stop_owned_unit(name):
+    # Blue-green switch helper: stop one owned unit and confirm it is down
+    # before any replacement unit starts (single side-effect owner at all times).
+    prep.require(re.fullmatch(r"pg30-[0-9a-f]{16}\.service", name), "unowned Backend unit name")
+    subprocess.run(["sudo", "-n", "systemctl", "stop", name], capture_output=True,
+                   timeout=30, check=False)
+    active = prep.command(["systemctl", "show", name, "-p", "ActiveState", "--value"],
+                          "owned Backend stopped for the switch", timeout=10).strip()
+    prep.require(active in {"inactive", "failed"}, "owned Backend did not stop for the switch")
+
+
 def start_backend(stack, root, node, dist, epmd, http, pg, keys, garage, release, repo, native_erl):
     cookie, signing = (secrets.token_hex(24) for _ in range(2))
     conf = root / "conf"
@@ -426,40 +480,8 @@ def start_backend(stack, root, node, dist, epmd, http, pg, keys, garage, release
     prep.write_private(envfile, "".join(f"{k}={v}\n" for k, v in sorted(retained.items())))
     # Only host loopback allows this lab to reach its verified same-host Docker PG.
     # Keep the non-privileged Backend in a fresh disposable runtime unit; no install.
-    unit = f"pg30-{secrets.token_hex(8)}.service"
-    props = loopback_properties() + ["Type=exec", f"WorkingDirectory={release}",
-             f"EnvironmentFile={envfile}", "UMask=0077", "Restart=no", "TimeoutStopSec=20s",
-             f"StandardOutput=append:{root}/backend.private.log",
-             f"StandardError=append:{root}/backend.private.log"]
-    prep.write_private(root / "backend.private.log", "")
-    cmd = ["sudo", "-n", "systemd-run", "--quiet", "--collect", "--unit", unit]
-    for flag in props:
-        cmd += ["-p", flag]
-    def unit_load():
-        return prep.command(["systemctl", "show", unit, "-p", "LoadState", "--value"],
-                            "isolated Backend unit existence", timeout=10).strip()
-    prep.require(unit_load() == "not-found", "fresh Backend unit already exists")
-    def owned_stop():
-        if unit_load() == "not-found":
-            return
-        stop = subprocess.run(["sudo", "-n", "systemctl", "stop", unit], capture_output=True,
-                              timeout=30, check=False)
-        prep.require(stop.returncode == 0 or unit_load() == "not-found", "owned Backend stop failed")
-        active = prep.command(["systemctl", "show", unit, "-p", "ActiveState", "--value"],
-                              "owned Backend stopped", timeout=10).strip()
-        prep.require(active in {"inactive", "failed"}, "owned Backend did not stop")
-    stack.callback(owned_stop)
-    prep.command(cmd + ["--", str(release / "bin/imboy"), "foreground"],
-                 "isolated Backend launch", timeout=25)
-    state = prep.command(["systemctl", "show", unit, "-p", "IPAddressDeny", "-p",
-                          "IPAddressAllow", "-p", "NoNewPrivileges", "-p", "User"],
-                         "loopback Backend unit scope").splitlines()
-    parsed = dict(row.split("=", 1) for row in state if "=" in row)
-    prep.require("0.0.0.0/0" in parsed.get("IPAddressDeny", "") and
-                 "127.0.0.0/8" in parsed.get("IPAddressAllow", "") and
-                 parsed.get("User") in {str(os.getuid()), pwd.getpwuid(os.getuid()).pw_name} and parsed.get("NoNewPrivileges") == "yes",
-                 "systemd did not admit the owned nonprivileged loopback-only setup")
-    return unit
+    unit = launch_unit(stack, release, envfile, root / "backend.private.log")
+    return unit, envfile
 
 
 def verify_machine(erl, node, cookie, env, digest, owner):
@@ -494,7 +516,7 @@ def verify_machine(erl, node, cookie, env, digest, owner):
     return MACHINE_VERSION, MACHINE_VERSION
 
 
-def validate_public_receipt(raw: IO, pg, candidate):
+def validate_public_receipt(raw: IO, pg, candidate, attested=False):
     expected = {"stage": "NATIVE_PHASE1_LIVE_READINESS", "backend_head": prep.BACKEND,
                 "backend_tree": prep.TREE, "journal_head": prep.JOURNAL,
                 "candidate": {"tar_sha256": candidate["archive_sha256"], "beam_sha256": candidate["archive_beam_sha256"]},
@@ -503,7 +525,9 @@ def validate_public_receipt(raw: IO, pg, candidate):
                 "journal_c2g_fixture_groups": 1, "signed_fixture_tokens_minted": 5,
                 "journal_loaded_machine_version": MACHINE_VERSION, "journal_effective_machine_version": MACHINE_VERSION,
                 "pg_postmaster_unchanged": True,
-                "short": "NOT_RUN", "formal_pg30": "NOT_RUN", "a2_a3_a4": "NOT_ATTESTED"}
+                "short": "NOT_RUN", "formal_pg30": "NOT_RUN",
+                "blue_green_rollback": "PASS" if attested else "NOT_RUN",
+                "a2_a3_a4": "PASS" if attested else "NOT_ATTESTED"}
     observed = json.load(raw)
     prep.require(json.dumps(observed, sort_keys=True) == json.dumps(expected, sort_keys=True),
                  "readiness receipt does not bind exact same-job fixture")
@@ -637,8 +661,8 @@ def main():
             proc = foreground(stack, [str(native / "bin/epmd"), "-address", "127.0.0.1", "-port", str(epmd)],
                               env, root / "epmd.private.log", root)
             wait_port(epmd, proc)
-            unit = start_backend(stack, root, node, dist, epmd, http, pg, (app, control, projector),
-                                 (access, key, s3), release, repo, native / "bin/erl")
+            unit, envfile = start_backend(stack, root, node, dist, epmd, http, pg, (app, control, projector),
+                                          (access, key, s3), release, repo, native / "bin/erl")
             stage = "readyz"
             if not controller.wait_http_readyz(cfg.http_base, cfg.node, 120):
                 # Probing after the original timeout is diagnostic only. It can
@@ -682,15 +706,46 @@ def main():
                       "journal_loaded_machine_version": loaded_machine,
                       "journal_effective_machine_version": effective_machine,
                       "pg_postmaster_unchanged": True,
-                      "short": "NOT_RUN", "formal_pg30": "NOT_RUN", "a2_a3_a4": "NOT_ATTESTED"}
+                      "short": "NOT_RUN", "formal_pg30": "NOT_RUN", "a2_a3_a4": "NOT_ATTESTED",
+                      "blue_green_rollback": "NOT_RUN"}
             if args.confirm_owned_short_95s:
-                stage = "baseline_membership"
                 from io import StringIO
-                ready = validate_public_receipt(StringIO(json.dumps(report, sort_keys=True)), pg, candidate)
-                prep.write_json(job / "formal-lane-readiness.private.json", ready)
                 tokens = json.loads(prep.regular(root / TOKENS).read_text())
                 short.valid_tokens(tokens, controller.decode_token_claims, TARGET_ROLES, time.time())
                 bind = lambda: bind_stock(controller, cfg, pg, candidate)
+                stage = "same_package_bluegreen"
+                # Same-package blue-green switch and switch-back between owned
+                # units: one Journal side-effect owner at all times, the Journal
+                # data directory never opened twice, no Journal upgrade or
+                # rollback, and the PG postmaster untouched. The admission gate
+                # below must hold before any owned PG stop is ever allowed.
+                def start_unit(label):
+                    launched = launch_unit(stack, release, envfile, root / "backend.private.log")
+                    prep.require(controller.wait_http_readyz(cfg.http_base, cfg.node, 120),
+                                 f"{label} Backend unit did not become ready")
+                    return launched
+                bg_ctx = SimpleNamespace(
+                    controller=controller, cfg=cfg, root=root, env=env, pg=pg,
+                    candidate=candidate, seen=seen, group=GROUP, repo=repo,
+                    sql=lambda query: sql(query, NATIVE_USER, app),
+                    bind=bind,
+                    postmaster=lambda: sql(started_query, NATIVE_USER, app),
+                    journal_witness=lambda: verify_machine(
+                        native / "bin/erl", node, private_value(root / "cookie", 48),
+                        env, machine_digest, pg["owner"]),
+                    tokens=tokens, signing_key=controller.fixture_signing_key(root / HMAC_PATH),
+                    unit=unit, port=http,
+                    stop_unit=stop_owned_unit, start_unit=start_unit,
+                    failure_path=job / bluegreen.FAILURE)
+                bg_evidence = bluegreen.attest(bg_ctx)
+                formal.validate_bluegreen(bg_evidence, candidate, pg)
+                prep.write_json(job / bluegreen.PROOF, bg_evidence)
+                report["a2_a3_a4"] = "PASS"
+                report["blue_green_rollback"] = "PASS"
+                stage = "baseline_membership"
+                ready = validate_public_receipt(StringIO(json.dumps(report, sort_keys=True)),
+                                                pg, candidate, attested=True)
+                prep.write_json(job / "formal-lane-readiness.private.json", ready)
                 admit_owned_membership(
                     bind, seen,
                     lambda query: sql(query, NATIVE_USER, app),
@@ -709,13 +764,17 @@ def main():
                 stage = "fixed_formal"
                 # Same package: reviewed negatives, then the stock long_default
                 # window with the reviewed sidecar on the same owned fixture.
+                # The already-held blue-green/A2-A4 gate is re-verified inside
+                # formal.run before anything else may run.
                 formal_proof = formal.run(controller, cfg, root, env, pg, candidate, seen, GROUP,
                                           repo, Path(sys.executable), rtc_seed_sql(psql, pg, control),
-                                          TOKENS, HMAC_PATH, bind, job / formal.FORMAL_FAILURE)
+                                          TOKENS, HMAC_PATH, bind, job / formal.FORMAL_FAILURE,
+                                          bluegreen=bg_evidence)
                 prep.write_json(job / formal.FORMAL_OUTPUT, formal_proof)
         stage = "receipt"
         from io import StringIO
-        validated = validate_public_receipt(StringIO(json.dumps(report, sort_keys=True)), pg, candidate)
+        validated = validate_public_receipt(StringIO(json.dumps(report, sort_keys=True)), pg, candidate,
+                                            attested=args.confirm_owned_short_95s)
         prep.write_json(root / "live-readiness.json", validated)
         if args.confirm_owned_short_95s:
             prep.write_json(job / short.SHORT_OUTPUT, short_proof)

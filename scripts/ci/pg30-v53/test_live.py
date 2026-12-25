@@ -87,12 +87,14 @@ class LiveConfig(unittest.TestCase):
                   "journal_c2g_fixture_groups": 1, "signed_fixture_tokens_minted": 5,
                   "journal_loaded_machine_version": 62, "journal_effective_machine_version": 62,
                   "pg_postmaster_unchanged": True,
-                  "short": "NOT_RUN", "formal_pg30": "NOT_RUN", "a2_a3_a4": "NOT_ATTESTED"}
+                  "short": "NOT_RUN", "formal_pg30": "NOT_RUN", "a2_a3_a4": "NOT_ATTESTED",
+                  "blue_green_rollback": "NOT_RUN"}
         self.assertEqual(live.validate_public_receipt(io.StringIO(json.dumps(report)), pg, candidate), report)
         for changed in ({"private_token": "never-upload"}, {"formal_pg30": "PASS"}, {"short": "PASS"},
                         {"pg_container_id": "9" * 64}, {"signed_fixture_tokens_minted": 5.0},
                         {"owned_app_pg_matches": False}, {"journal_loaded_machine_version": 61}, {"journal_effective_machine_version": 61},
-                        {"pg_postmaster_unchanged": False}):
+                        {"pg_postmaster_unchanged": False}, {"blue_green_rollback": "PASS"},
+                        {"a2_a3_a4": "PASS"}):
             with self.subTest(changed=changed), self.assertRaises(ValueError):
                 live.validate_public_receipt(io.StringIO(json.dumps(report | changed)), pg, candidate)
 

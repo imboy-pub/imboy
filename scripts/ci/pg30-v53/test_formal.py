@@ -137,5 +137,17 @@ class ArgvAndMarker(unittest.TestCase):
         self.assertEqual(formal.stop_sidecar(None), 0)
 
 
+class BluegreenGateDefaults(unittest.TestCase):
+    """Without a blue-green gate receipt the formal proof must stay honestly NOT_ATTESTED/NOT_RUN."""
+
+    def test_missing_gate_defaults_are_honest(self):
+        proof = formal.validate_controller_receipt(good_receipt(), candidate())
+        self.assertEqual(proof["a2_a3_a4"], "NOT_ATTESTED")
+        if "blue_green_rollback" not in proof:
+            raise unittest.SkipTest("blue_green_rollback default not landed in "
+                                    "validate_controller_receipt yet (parallel lane)")
+        self.assertEqual(proof["blue_green_rollback"], "NOT_RUN")
+
+
 if __name__ == "__main__":
     unittest.main()

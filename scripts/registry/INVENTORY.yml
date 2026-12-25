@@ -3743,3 +3743,17 @@
   purpose: "Offline contract tests for the formal lane authorization, receipt bounds, negative summary and handoff argv"
   evidence: "scripts/ci/pg30-v53/formal_v53.py"
   notes: "No services, Docker, database or outage"
+
+- path: scripts/ci/pg30-v53/bluegreen_v53.py
+  category: acceptance
+  disposition: keep
+  purpose: "Same-package blue-green switch and switch-back plus A2/A3/A4 evidence collection for the native lab"
+  evidence: ".github/workflows/pg30-v53-native-preflight.yml; scripts/ci/pg30-v53/live_v53.py"
+  notes: "Offline, no services; runs only inside the reviewed native preflight lane"
+
+- path: scripts/ci/pg30-v53/test_bluegreen.py
+  category: acceptance
+  disposition: keep
+  purpose: "Offline blue-green gate receipt contract, formal hold sequencing and workflow verdict regressions"
+  evidence: "scripts/ci/pg30-v53/formal_v53.py; scripts/ci/pg30-v53/bluegreen_v53.py"
+  notes: "Offline, no services; gate cases skip until the parallel blue-green implementation lands"

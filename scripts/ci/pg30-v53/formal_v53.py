@@ -19,6 +19,9 @@ FORMAL_REF = "refs/heads/ci/pg30-latest-main-x64-formal"
 PROFILE = "long_default"
 OUTAGE_S = 1800
 PROJECTION_BUDGET_S = 600.0
+BLUEGREEN_STAGE = "PG30_SAME_PACKAGE_BLUEGREEN"
+MACHINE_VERSION = 62          # same source as live_v53.MACHINE_VERSION; never imported here (cycle guard)
+CATCHUP_BUDGET_S = 600.0      # same value as PROJECTION_BUDGET_S; own name for a distinct semantic
 FORM_SUFFIX = "-formal1800"
 RUN_ID_RE = re.compile(r"[A-Za-z0-9._-]{1,160}")
 CLI_BUDGET_S = 3300
@@ -32,8 +35,9 @@ RTC_SEED = "test/acceptance/delivery/pg30v52/rtc_fixture_seed.sql"
 SIDECAR_SCRIPT = "test/acceptance/delivery/pg30v52/pg30v52_rtc_sidecar.py"
 MINT_SCRIPT = "test/acceptance/delivery/pg30acc/mint_token.escript"
 RTC_ROLES = {"rtc_a": (900201, "88111"), "rtc_b": (900202, "88112")}
-FAILURE_PHASES = frozenset({"negative_controls", "rtc_fixture_seed", "rtc_tokens", "sidecar_arm",
-                             "controller_launch", "controller_result", "sidecar_result", "receipt"})
+FAILURE_PHASES = frozenset({"bluegreen_gate", "negative_controls", "rtc_fixture_seed", "rtc_tokens",
+                            "sidecar_arm", "controller_launch", "controller_result", "sidecar_result",
+                            "receipt"})
 
 
 def authorize(requested, env):
@@ -82,6 +86,85 @@ def validate_controller_receipt(doc, candidate, outage_s=OUTAGE_S):
             "backend_head": prep.BACKEND, "backend_tree": prep.TREE, "journal_head": prep.JOURNAL,
             "negative_controls": "NOT_RUN", "rtc_sidecar": "NOT_RUN",
             "a2_a3_a4": "NOT_ATTESTED", "blue_green_rollback": "NOT_RUN"}
+
+
+def validate_bluegreen(doc, candidate, pg):
+    # Admission gate of this lane: the same-package bluegreen evidence must bind
+    # this backend tree, this candidate archive (tar + beam set), this PG
+    # instance and the loaded/effective Journal machine version, and carry the
+    # A2/A3/A4 attestations. Missing, stale, wrong-package, wrong-instance or
+    # unproven evidence fails closed before anything is allowed to run.
+    prep.require(isinstance(doc, dict), "bluegreen evidence is missing or not a mapping")
+    prep.require(isinstance(candidate, dict) and type(candidate.get("archive_sha256")) is str and
+                 candidate["archive_sha256"], "candidate does not carry an archive digest")
+    prep.require(isinstance(pg, dict) and isinstance(pg.get("container_id"), str) and
+                 pg["container_id"] and "system_identifier" in pg,
+                 "PG instance binding is missing the container or system identifier")
+    prep.require(doc.get("stage") == BLUEGREEN_STAGE and doc.get("verdict") == "PASS",
+                 "bluegreen evidence is not a PASS verdict for this stage")
+    prep.require(doc.get("backend_head") == prep.BACKEND and doc.get("backend_tree") == prep.TREE and
+                 doc.get("journal_head") == prep.JOURNAL,
+                 "bluegreen evidence is stale against this backend or journal")
+    seen = doc.get("candidate")
+    prep.require(isinstance(seen, dict) and type(seen.get("tar_sha256")) is str and seen["tar_sha256"],
+                 "bluegreen evidence does not bind a candidate archive")
+    beams = seen.get("beam_sha256")
+    if isinstance(candidate.get("archive_beam_sha256"), dict) and candidate["archive_beam_sha256"]:
+        prep.require(seen["tar_sha256"] == candidate["archive_sha256"] and
+                     beams == candidate["archive_beam_sha256"],
+                     "formal lane refuses to run against a different candidate package")
+    else:
+        # Defensive: without the reviewed beam set, demand a non-empty map of
+        # full 64-hex digests and still bind the archive digest exactly.
+        prep.require(isinstance(beams, dict) and beams and
+                     all(type(digest) is str and prep.HEX64.fullmatch(digest)
+                         for digest in beams.values()) and
+                     seen["tar_sha256"] == candidate["archive_sha256"],
+                     "bluegreen evidence carries a malformed or mismatched candidate package")
+    prep.require(doc.get("pg_container_id") == pg["container_id"] and
+                 str(doc.get("pg_system_identifier")) == str(pg["system_identifier"]),
+                 "bluegreen evidence was collected against a different PG instance")
+    prep.require(type(doc.get("journal_loaded_machine_version")) is int and
+                 doc["journal_loaded_machine_version"] == MACHINE_VERSION,
+                 f"journal loaded machine version is not {MACHINE_VERSION}")
+    prep.require(type(doc.get("journal_effective_machine_version")) is int and
+                 doc["journal_effective_machine_version"] == MACHINE_VERSION,
+                 f"journal effective machine version is not {MACHINE_VERSION}")
+    switch = doc.get("switch")
+    prep.require(isinstance(switch, dict) and
+                 type(switch.get("blue_identity")) is str and switch["blue_identity"] and
+                 type(switch.get("green_identity")) is str and switch["green_identity"] and
+                 switch["green_identity"] != switch["blue_identity"] and
+                 type(switch.get("node")) is str and switch["node"] and
+                 switch.get("green_readyz") is True and switch.get("green_binding") is True and
+                 switch.get("switchback_readyz") is True and
+                 switch.get("pg_postmaster_unchanged") is True,
+                 "bluegreen switch did not prove both identities, the shared node, the bind-back "
+                 "and the unchanged PG postmaster")
+    a2 = doc.get("a2_send")
+    prep.require(isinstance(a2, dict) and a2.get("ok") is True and
+                 type(a2.get("message_id")) is str and a2["message_id"],
+                 "A2 send was not attested with a message id")
+    a3 = doc.get("a3_idempotent")
+    prep.require(isinstance(a3, dict) and a3.get("ok") is True and
+                 type(a3.get("attempts")) is int and a3["attempts"] >= 2 and
+                 type(a3.get("stored")) is int and a3["stored"] == 1,
+                 "A3 idempotent redelivery was not attested as exactly one stored row")
+    a4 = doc.get("a4_ack_projection")
+    prep.require(isinstance(a4, dict) and a4.get("ack_ok") is True and a4.get("projection_ok") is True and
+                 bounded_seconds(a4.get("catchup_wall_s"), CATCHUP_BUDGET_S) is not None,
+                 "A4 ack projection is unattested or exceeded the catch-up budget")
+    pin = doc.get("journal_pin")
+    prep.require(isinstance(pin, dict) and pin.get("upgraded") is False and
+                 pin.get("rolled_back") is False and pin.get("server_id_unchanged") is True,
+                 "journal pin moved during the bluegreen switch")
+    return {"stage": BLUEGREEN_STAGE, "verdict": "PASS",
+            "backend_head": prep.BACKEND, "backend_tree": prep.TREE, "journal_head": prep.JOURNAL,
+            "candidate": {"tar_sha256": candidate["archive_sha256"]},
+            "pg_container_id": pg["container_id"],
+            "pg_system_identifier": str(pg["system_identifier"]),
+            "journal_effective_machine_version": MACHINE_VERSION,
+            "a2_a3_a4": "PASS", "blue_green_rollback": "PASS"}
 
 
 def validate_sidecar_receipt(doc, run_id):
@@ -229,12 +312,17 @@ def controller_window(controller, cfg, root, env, pg, candidate, seen, group, re
 
 
 def run(controller, cfg, root, env, pg, candidate, seen, group, repo, python, seed_sql,
-        tokens_path, key_path, bind, failure_path):
-    state = dict(phase="negative_controls", armed=False, controller_rc=None, sidecar_rc=None)
-    run_dir = root / "formal.private"
-    out_dir = root / "rtc-formal.private"
-    log_dir = root / "formal-logs.private"
+        tokens_path, key_path, bind, failure_path, *, bluegreen=None):
+    state = dict(phase="bluegreen_gate", armed=False, controller_rc=None, sidecar_rc=None)
     try:
+        # HOLD gate: without a PASS same-package bluegreen receipt bound to this
+        # tree, package and PG instance, nothing runs and no side effect happens.
+        prep.require(bluegreen is not None, "formal lane runs only with same-package bluegreen evidence")
+        gate = validate_bluegreen(bluegreen, candidate, pg)
+        run_dir = root / "formal.private"
+        out_dir = root / "rtc-formal.private"
+        log_dir = root / "formal-logs.private"
+        state["phase"] = "negative_controls"
         log_dir.mkdir(mode=0o700)
         negatives = negative_controls(env, python, repo, cfg, pg, root, tokens_path, key_path)
         state["phase"] = "rtc_fixture_seed"
@@ -249,6 +337,8 @@ def run(controller, cfg, root, env, pg, candidate, seen, group, repo, python, se
                                   rtc_tokens, bind)
         proof["negative_controls"] = "PASS" if negatives["all_pass"] else "FAIL"
         proof["rtc_sidecar"] = "PASS"
+        proof["a2_a3_a4"] = gate["a2_a3_a4"]
+        proof["blue_green_rollback"] = gate["blue_green_rollback"]
         return proof
     except Exception:
         # Bounded observation only. Never emit exception text, raw ledger lines,

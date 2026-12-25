@@ -273,7 +273,7 @@ jobs:
             --build "$PG30_ROOT/backend-out/work/imboy" --owned "$PG30_OWNED_DIR" \
             --psql "$pg/bin/psql" --escript "$PG30_ROOT/otp/bin/escript"
           cp -- "$PG30_OWNED_DIR/migration-receipt.json" "$PG30_EVIDENCE/migration-receipt.json"
-          printf 'phase1_live_readiness=NOT_RUN\nshort_window=NOT_RUN\nformal_pg30=NOT_RUN\n' > "$PG30_EVIDENCE/verdict.txt"
+          printf 'phase1_live_readiness=NOT_RUN\nshort_window=NOT_RUN\nformal_pg30=NOT_RUN\nblue_green_rollback=NOT_RUN\na2_a3_a4=NOT_ATTESTED\n' > "$PG30_EVIDENCE/verdict.txt"
 
       - name: Verify readiness, the fixed 95s window, negatives and the formal window
         shell: bash
@@ -309,7 +309,7 @@ jobs:
               --publisher "$PG30_ROOT/publisher-payload" --archive "$archive" \
               --psql "$pg/bin/psql" --otp "$PG30_ROOT/otp" --confirm-owned-short-95s || rc=$?
           if ((rc)); then
-            printf 'phase1_live_readiness=FAIL\nshort_window=NOT_RUN\nformal_pg30=NOT_RUN\n' > "$PG30_EVIDENCE/verdict.txt"
+            printf 'phase1_live_readiness=FAIL\nshort_window=NOT_RUN\nformal_pg30=NOT_RUN\nblue_green_rollback=NOT_RUN\na2_a3_a4=NOT_ATTESTED\n' > "$PG30_EVIDENCE/verdict.txt"
             diagnostic="$PG30_ROOT/live-readyz-diagnostic.private.json"
             if [[ -f "$diagnostic" && ! -L "$diagnostic" && -O "$diagnostic" ]]; then
               "$python" -B - "$lane" "$diagnostic" "$PG30_EVIDENCE/live-readyz-diagnostic.json" <<'PY'
@@ -341,6 +341,10 @@ jobs:
           short.prep.write_json(Path(sys.argv[3]), doc)
           PY
             fi
+            bluegreen_failure="$PG30_ROOT/bluegreen-failure.private.json"
+            if [[ -O "$bluegreen_failure" && -f "$bluegreen_failure" && ! -L "$bluegreen_failure" ]]; then
+              cp -- "$bluegreen_failure" "$PG30_EVIDENCE/bluegreen-failure.json" || true
+            fi
             exit "$rc"
           fi
           # Re-encode only the schema-checked receipt; never upload mixed stdout/stderr.
@@ -360,14 +364,31 @@ jobs:
           PY
           short_proof="$PG30_ROOT/short-proof.private.json"
           formal_proof="$PG30_ROOT/formal-proof.private.json"
-          if [[ -O "$short_proof" && -f "$short_proof" && ! -L "$short_proof" &&
+          if [[ -O "$PG30_ROOT/bluegreen-proof.private.json" && -f "$PG30_ROOT/bluegreen-proof.private.json" && ! -L "$PG30_ROOT/bluegreen-proof.private.json" &&
+                -O "$short_proof" && -f "$short_proof" && ! -L "$short_proof" &&
                 -O "$formal_proof" && -f "$formal_proof" && ! -L "$formal_proof" ]]; then
+            # Re-validate the same-package blue-green/A2-A4 evidence before any
+            # PASS verdict: a missing, stale, wrong-package, wrong-instance or
+            # failed receipt can never be translated into a passing gate.
+            pg30_capture bluegreen_receipt "$PG30_ROOT/bluegreen-receipt-validation.private.log" \
+              "$python" -B - "$lane" "$PG30_OWNED_DIR" "$PG30_ROOT/bluegreen-proof.private.json" \
+                "$PG30_EVIDENCE/bluegreen-proof.json" <<'PY'
+          import json, sys
+          from pathlib import Path
+          lane, owned, raw, target = map(Path, sys.argv[1:])
+          sys.path.insert(0, str(lane))
+          import formal_v53 as formal
+          pg = json.loads((owned / "pg-prep-receipt.json").read_text())
+          candidate = json.loads((owned / "candidate-binding.json").read_text())
+          doc = formal.validate_bluegreen(json.loads(raw.read_text()), candidate, pg)
+          formal.prep.write_json(target, doc)
+          PY
             cp -- "$short_proof" "$PG30_EVIDENCE/short-proof.json"
             cp -- "$formal_proof" "$PG30_EVIDENCE/formal-proof.json"
-            printf 'phase1_live_readiness=PASS\nshort_window=PASS\nnegative_controls=PASS\nformal_pg30=PASS\n' \
+            printf 'phase1_live_readiness=PASS\nshort_window=PASS\nnegative_controls=PASS\nformal_pg30=PASS\nblue_green_rollback=PASS\na2_a3_a4=PASS\n' \
               > "$PG30_EVIDENCE/verdict.txt"
           else
-            printf 'phase1_live_readiness=PASS\nshort_window=MISSING\nformal_pg30=MISSING\n' \
+            printf 'phase1_live_readiness=PASS\nshort_window=MISSING\nformal_pg30=MISSING\nblue_green_rollback=MISSING\na2_a3_a4=MISSING\n' \
               > "$PG30_EVIDENCE/verdict.txt"
             exit 2
           fi
@@ -396,8 +417,10 @@ jobs:
             ${{ env.PG30_EVIDENCE }}/live-readyz-diagnostic.json
             ${{ env.PG30_EVIDENCE }}/short-proof.json
             ${{ env.PG30_EVIDENCE }}/formal-proof.json
+            ${{ env.PG30_EVIDENCE }}/bluegreen-proof.json
             ${{ env.PG30_EVIDENCE }}/short-failure.json
             ${{ env.PG30_EVIDENCE }}/formal-failure.json
+            ${{ env.PG30_EVIDENCE }}/bluegreen-failure.json
             ${{ env.PG30_EVIDENCE }}/verdict.txt
             ${{ env.PG30_EVIDENCE }}/fixture-stages.tsv
             ${{ env.PG30_EVIDENCE }}/pg-readiness-diagnostic.json
