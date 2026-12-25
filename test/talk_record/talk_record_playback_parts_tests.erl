@@ -32,6 +32,59 @@ parts_test_() ->
         end)
     end}.
 
+%% V3（B01 §1/B08）：POST /:id/playback/parts 必须直接下发 presigned S3 GET
+%% （播放器直连；同源 ticket URL 的 GET 只回 JSON 信封，不可直接播放）。
+v3_direct_parts_test_() ->
+    {setup, fun setup/0, fun cleanup/1, fun(_) ->
+        ?_test(begin
+            meck:new(attachment_repo, [passthrough, no_link]),
+            meck:new(attachment_storage, [passthrough, no_link]),
+            meck:new(attachment_client_presign, [passthrough, no_link]),
+            try
+                meck:expect(elib_pg, query, fun(_, _, _) ->
+                    {ok, [winner_row()]}
+                end),
+                meck:expect(attachment_repo, verify_direct_winner_tx, fun(_, _) -> ok end),
+                meck:expect(attachment_storage, frozen_location, fun(_, _) ->
+                    {ok, #{
+                        driver => garage,
+                        container => <<"imboy">>,
+                        key => <<"part-key">>,
+                        garage_config => #{}
+                    }}
+                end),
+                Now = erlang:system_time(second),
+                meck:expect(attachment_client_presign, presign_frozen, fun(_Loc, Ttl) ->
+                    ?assert(Ttl =< 120),
+                    {ok, <<"https://s3.example.invalid/b/part?sig=z">>, Now + Ttl}
+                end),
+                {ok, Payload} = talk_record_playback_parts:open(7, 8),
+                ?assertEqual(<<"8">>, maps:get(<<"record_id">>, Payload)),
+                ?assert(is_integer(maps:get(<<"expires_at">>, Payload))),
+                ?assert(is_integer(maps:get(<<"expiry">>, Payload))),
+                [P] = maps:get(<<"parts">>, Payload),
+                ?assertEqual(0, maps:get(<<"seq">>, P)),
+                Url = maps:get(<<"url">>, P),
+                ?assertEqual(<<"https://s3.example.invalid/b/part?sig=z">>, Url),
+                ?assertEqual(nomatch, binary:match(Url, <<"/playback/parts/">>)),
+                %% 签发失败 fail-closed：不下发不可播放 URL。
+                meck:expect(attachment_client_presign, presign_frozen, fun(_, _) ->
+                    {error, signing_credentials_unavailable}
+                end),
+                ?assertEqual(
+                    {error, playback_media_unavailable},
+                    talk_record_playback_parts:open(7, 8)
+                )
+            after
+                meck:unload([
+                    attachment_repo,
+                    attachment_storage,
+                    attachment_client_presign
+                ])
+            end
+        end)
+    end}.
+
 edge_target_test_() ->
     {setup, fun setup/0, fun cleanup/1, fun(_) ->
         ?_test(begin
