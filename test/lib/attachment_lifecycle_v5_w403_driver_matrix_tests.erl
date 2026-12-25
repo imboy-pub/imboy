@@ -182,9 +182,22 @@ maybe_overlap(_Surface, _Leaf, _Worker, _Competing) ->
 
 %% C10 S3-only 真实往返：读回/确认/确认后换体拒写断言面原样，字节写走
 %% 上述生产链（确认后旧能力换体在会话状态门/凭证 hash 门被拒）。
+%% W403_V1_MIGRATION_AUDIT.md 等价性映射（本轮样板轮）：multipart 通道已
+%% 410 退役，ordinary/cs_widget 面业务断言改经 Direct V1 attempt 链表达
+%% （真实签名 staging PUT→受限 worker/finalize→attempt confirm→WINNER
+%% frozen 回读）；enterprise_seat 保留既有 seat 应用链（应用链 8 场景全绿）。
 roundtrip(S, Surface, Driver) ->
     Bytes = <<"w403 authenticated immutable content">>,
-    Session = reg(S, Surface, Driver, Bytes),
+    case Surface of
+        cs_widget -> widget_direct_roundtrip(S, Bytes);
+        ordinary -> ordinary_direct_roundtrip(S, Bytes);
+        enterprise_seat -> seat_legacy_roundtrip(S, Driver, Bytes)
+    end.
+
+%% 原 roundtrip 业务断言逐条保留（put 前无投影/真上传/回读/确认/确认后
+%% 换体拒写/回读不变），仅字节链维持 seat 应用链现状。
+seat_legacy_roundtrip(S, Driver, Bytes) ->
+    Session = reg(S, enterprise_seat, Driver, Bytes),
     ?assertEqual({error, not_found}, ?F:read(Session)),
     ?assert(?F:success(put_bytes(Session, Bytes))),
     ?assertEqual({ok, Bytes}, ?F:read(Session)),
@@ -192,6 +205,59 @@ roundtrip(S, Surface, Driver) ->
     ?assertNot(?F:success(put_bytes(Session, <<"different bytes">>))),
     ?assertEqual({ok, Bytes}, ?F:read(Session)),
     Session.
+
+%% A 类映射（W403_V1_MIGRATION_AUDIT.md「roundtrip」行）：退役 multipart
+%% POST（410）→ Direct V1 attempt 链 register/declare/grant → 真实签名
+%% staging PUT（直连 Garage，不经 BEAM）→ 服务端 finalize/copy → attempt
+%% confirm；「确认后不得换体」按审计口径表达为「同 attempt 签名能力换体
+%% 仅落 staging 变更，WINNER 唯一胜者字节不变」——不把 bearer 存储合同
+%% 的 200 伪造为应用层拒绝。
+ordinary_direct_roundtrip(S, Bytes) ->
+    W2 = attachment_lifecycle_v5_w601_w2_upload_tests,
+    W2:with_ordinary_direct_grant(S, Bytes, #{}, fun(Key, Attempt, _Hash, Url, Headers) ->
+        %% 发布前无胜者投影（原 read=not_found 的 attempt 链等价）
+        ?assertEqual({ok, []}, winner_attempt_rows(Key)),
+        W2:put_and_confirm_ordinary_direct(S, Key, Attempt, Url, Headers, Bytes),
+        %% 「确认后不得换体」的 attempt 链等价（原 ?assertNot(success)）：同
+        %% attempt 签名能力对换体字节被 provider 内容契约拒绝（签名绑定长度
+        %% /校验 → 非 200；审计映射「provider checksum reject or only staging
+        %% mutation」），WINNER 唯一胜者字节不变。
+        ?assertNotEqual(200, W2:garage_put_status(Url, Headers, <<"different bytes">>)),
+        {ok, [#{<<"target_key">> := Target, <<"target_container">> := Container}]} =
+            winner_attempt_rows(Key),
+        ?assertEqual(
+            {ok, Bytes}, attachment_storage_garage:read(<<"w403-garage">>, Container, Target)
+        )
+    end).
+
+%% C 类映射（W403_V1_MIGRATION_AUDIT.md「roundtrip」行）：widget 注册现返回
+%% Direct V1 attempt 描述符（object_key/upload PUT 描述符/attempt_id），旧叶
+%% 读 asset_id/upload_ref badkey。正向发布链与 sealed-body 正 witness 同源：
+%% 真实签名 staging PUT→proof_pending→真实受限 worker→attempt confirm→
+%% active/WINNER 回读；确认后换体语义同 ordinary_direct_roundtrip。
+widget_direct_roundtrip(S, Bytes) ->
+    W2 = attachment_lifecycle_v5_w601_w2_upload_tests,
+    W2:with_widget_registration(S, garage, Bytes, fun(_Fixture, _Cid, Key, Grant) ->
+        ?assertEqual({ok, []}, winner_attempt_rows(Key)),
+        W2:put_and_confirm_widget(S, Key, Grant, Bytes),
+        %% 确认后不得换体：同 ordinary_direct_roundtrip（provider 内容契约拒）。
+        {Url, Headers, _Bucket, _Staging} = W2:garage_put_grant(Grant),
+        ?assertNotEqual(200, W2:garage_put_status(Url, Headers, <<"different bytes">>)),
+        {ok, [#{<<"target_key">> := Target, <<"target_container">> := Container}]} =
+            winner_attempt_rows(Key),
+        ?assertEqual(
+            {ok, Bytes}, attachment_storage_garage:read(<<"w403-garage">>, Container, Target)
+        )
+    end).
+
+winner_attempt_rows(Key) ->
+    elib_pg:query(
+        <<
+            "SELECT attempt_no, target_key, target_container FROM attach_direct_attempt "
+            "WHERE object_key=$1 AND attempt_state='WINNER'"
+        >>,
+        [Key]
+    ).
 
 run_leaf(S0, Surface, Driver, Scenario) ->
     Leaf = <<

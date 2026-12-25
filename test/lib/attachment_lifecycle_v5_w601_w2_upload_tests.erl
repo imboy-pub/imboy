@@ -25,11 +25,14 @@
     put_and_confirm_ordinary_direct/6,
     assert_interrupted_direct_put/4,
     with_widget_registration/3,
+    with_widget_registration/4,
     widget_sealed_body_case/2,
     assert_interrupted_widget_put/2,
     put_and_confirm_widget/3,
+    put_and_confirm_widget/4,
     widget_put/1,
     assert_widget_direct_confirmation/3,
+    assert_widget_direct_confirmation/4,
     assert_ordinary_direct_confirmation/4,
     widget_confirm/3,
     widget_direct_operation/3
@@ -1299,6 +1302,13 @@ put_and_confirm_widget(S, Key, Grant) ->
     ?assertEqual(200, widget_put(Grant)),
     assert_widget_direct_confirmation(S, Key, Grant).
 
+%% Bytes-parameterized mirror of put_and_confirm_widget/3 for cross-suite
+%% callers whose declared body differs from this module's ?BODY.
+put_and_confirm_widget(S, Key, Grant, Bytes) ->
+    {Url, Headers, _Bucket, _Staging} = garage_put_grant(Grant),
+    ?assertEqual(200, garage_put_status(Url, Headers, Bytes)),
+    assert_widget_direct_confirmation(S, Key, Grant, Bytes).
+
 widget_put(Grant) ->
     {Url, Headers, _Bucket, _Staging} = garage_put_grant(Grant),
     garage_put_status(Url, Headers, ?BODY).
@@ -1330,6 +1340,37 @@ assert_widget_direct_confirmation(S, Key, #{<<"attempt_id">> := Attempt} = Grant
         [Key, Asset]
     ),
     ?assertEqual({ok, ?BODY}, attachment_storage_garage:read(<<"w403-garage">>, Bucket, Target)).
+
+%% Bytes-parameterized mirror of assert_widget_direct_confirmation/3: same
+%% proof_pending -> restricted worker -> confirm -> WINNER read-back chain,
+%% asserting the caller-declared body instead of this module's ?BODY.
+assert_widget_direct_confirmation(S, Key, #{<<"attempt_id">> := Attempt} = Grant, Bytes) ->
+    {_Url, _Headers, Bucket, _Staging} = garage_put_grant(Grant),
+    Pending = widget_confirm(S, Key, Attempt),
+    ?assertEqual(409, maps:get(status, Pending)),
+    {ok, #{<<"msg">> := <<"proof_pending">>}} = json_body(maps:get(body, Pending)),
+    {ok, [#{<<"asset_id">> := Asset}]} = elib_pg:query(
+        <<"SELECT asset_id FROM enterprise_asset_direct_link WHERE object_key=$1 AND binding_state='reserved'">>,
+        [Key]
+    ),
+    Queue =
+        case os:getenv("W601_PROOF_QUEUE") of
+            false -> error(w601_proof_worker_not_configured);
+            Directory -> Directory
+        end,
+    Job = filename:join(Queue, integer_to_list(Asset)),
+    ok = file:write_file(Job ++ ".tmp", <<>>),
+    ok = file:rename(Job ++ ".tmp", Job ++ ".request"),
+    ok = await_widget_proof(Job ++ ".exit", 80),
+    ?assert(?F:success(widget_confirm(S, Key, Attempt))),
+    {ok, [#{<<"target_key">> := Target, <<"status">> := <<"active">>}]} = elib_pg:query(
+        <<
+            "SELECT a.target_key, e.status::text AS status FROM attach_direct_attempt a "
+            "JOIN enterprise_asset e ON e.id=$2 WHERE a.object_key=$1 AND a.attempt_state='WINNER'"
+        >>,
+        [Key, Asset]
+    ),
+    ?assertEqual({ok, Bytes}, attachment_storage_garage:read(<<"w403-garage">>, Bucket, Target)).
 
 assert_interrupted_widget_put(Key, Grant) ->
     {Url, Headers, _Bucket, _Staging} = garage_put_grant(Grant),
