@@ -25,6 +25,7 @@
     put_and_confirm_ordinary_direct/6,
     assert_interrupted_direct_put/4,
     with_widget_registration/3,
+    widget_sealed_body_case/2,
     assert_interrupted_widget_put/2,
     put_and_confirm_widget/3,
     widget_put/1,
@@ -1173,6 +1174,9 @@ with_short_widget_session(Fun) ->
     end.
 
 with_widget_registration(S, Driver, Fun) ->
+    with_widget_registration(S, Driver, ?BODY, Fun).
+
+with_widget_registration(S, Driver, Bytes, Fun) ->
     Registry = attachment_storage:registry(),
     {Root, Roots} = maps:take(<<"w403-garage-root">>, maps:get(roots, Registry)),
     ok = application:set_env(
@@ -1181,13 +1185,114 @@ with_widget_registration(S, Driver, Fun) ->
     try
         Cid = elib_uuid:gen_v7(),
         Fixture = #{fixture => S, client_upload_id => Cid},
-        Registered = raw_register(Fixture, cs_widget, Driver, <<"w403.txt">>, Cid),
+        Registered = raw_register(Fixture, cs_widget, Driver, <<"w403.txt">>, Cid, Bytes),
         ?assert(?F:success(Registered)),
         #{<<"object_key">> := Key, <<"upload">> := #{<<"method">> := <<"PUT">>}} =
             Grant = ?F:payload(Registered),
         Fun(Fixture, Cid, Key, Grant)
     after
         application:set_env(imboy, attachment_storage_registry, Registry)
+    end.
+
+%% Real Widget Direct V1 witness for the W403 sealed-text case.
+%% Both controls traverse the same restricted worker queue and frozen store.
+widget_sealed_body_case(S, Bytes) ->
+    <<Prefix:65537/binary, 1, Tail/binary>> = Bytes,
+    Clean = <<Prefix/binary, $a, Tail/binary>>,
+    with_widget_registration(S, garage, Clean, fun(_, _, Key, Grant) ->
+        {Asset, Attempt, Job} = sealed_stage_and_queue(S, Key, Grant, Clean),
+        ?assertEqual(<<"0">>, wait_sealed_proof(Job ++ ".exit", 80)),
+        ?assert(?F:success(widget_confirm(S, Key, Attempt))),
+        {ok, [#{<<"status">> := <<"active">>}]} = elib_pg:query(
+            <<"SELECT status::text AS status FROM enterprise_asset WHERE id=$1">>, [Asset]
+        )
+    end),
+    with_widget_registration(S, garage, Bytes, fun(_, _, Key, Grant) ->
+        {Asset, Attempt, Job} = sealed_stage_and_queue(S, Key, Grant, Bytes),
+        assert_sealed_text_rejected(Key, Grant, Bytes),
+        ?assertEqual(<<"1">>, wait_sealed_proof(Job ++ ".exit", 80)),
+        {ok, Log} = file:read_file(Job ++ ".log"),
+        ?assertNotEqual(nomatch, binary:match(Log, <<"PROOF_FAILED stage=scan">>)),
+        Rejected = widget_confirm(S, Key, Attempt),
+        ?assertEqual(409, maps:get(status, Rejected)),
+        ?assertNot(?F:success(Rejected)),
+        {ok, [#{<<"published">> := 0}]} = elib_pg:query(
+            <<
+                "SELECT count(*)::int AS published FROM enterprise_asset_direct_link l "
+                "JOIN enterprise_asset a ON a.id=l.asset_id WHERE l.object_key=$1 "
+                "AND (a.status::text='active' OR l.binding_state='bound')"
+            >>,
+            [Key]
+        ),
+        Base = ?F:widget_path(S, <<"content">>),
+        [PrefixPath, _] = binary:split(Base, <<"/content">>),
+        AssetB = integer_to_binary(Asset),
+        InstallB = integer_to_binary(maps:get(installation_id, S)),
+        Read = ?F:request(
+            S,
+            get,
+            <<PrefixPath/binary, "/", AssetB/binary, "/content?installation_id=", InstallB/binary>>,
+            <<>>,
+            maps:get(widget_headers, S),
+            <<"application/json">>
+        ),
+        ?assert(lists:member(maps:get(status, Read), [403, 404]))
+    end).
+
+sealed_stage_and_queue(S, Key, #{<<"attempt_id">> := Attempt} = Grant, Bytes) ->
+    {Url, Headers, Bucket, Staging} = garage_put_grant(Grant),
+    ?assertEqual(200, garage_put_status(Url, Headers, Bytes)),
+    ?assertEqual({ok, Bytes}, attachment_storage_garage:read(<<"w403-garage">>, Bucket, Staging)),
+    Pending = widget_confirm(S, Key, Attempt),
+    ?assertEqual(409, maps:get(status, Pending)),
+    {ok, #{<<"msg">> := <<"proof_pending">>}} = json_body(maps:get(body, Pending)),
+    {ok, [#{<<"asset_id">> := Asset}]} = elib_pg:query(
+        <<"SELECT asset_id FROM enterprise_asset_direct_link WHERE object_key=$1 AND binding_state='reserved'">>,
+        [Key]
+    ),
+    Queue = os:getenv("W601_PROOF_QUEUE"),
+    true = is_list(Queue) andalso Queue =/= "",
+    Job = filename:join(Queue, integer_to_list(Asset)),
+    ok = file:write_file(Job ++ ".tmp", <<>>, [exclusive]),
+    ok = file:rename(Job ++ ".tmp", Job ++ ".request"),
+    {Asset, Attempt, Job}.
+
+assert_sealed_text_rejected(Key, Grant, Bytes) ->
+    {_Url, _Headers, Bucket, _Staging} = garage_put_grant(Grant),
+    {ok, [#{<<"target_key">> := Target}]} = elib_pg:query(
+        <<"SELECT target_key FROM attach_direct_attempt WHERE object_key=$1">>, [Key]
+    ),
+    {ok, Bytes} = attachment_storage_garage:read(<<"w403-garage">>, Bucket, Target),
+    Total = byte_size(Bytes),
+    Read = fun(Offset, Count) ->
+        case Offset < Total of
+            true -> {ok, binary:part(Bytes, Offset, min(Count, Total - Offset))};
+            false -> eof
+        end
+    end,
+    ?assertEqual(
+        {error, {mime_content_mismatch, <<"text">>}},
+        attachment_content_worker:scan_stream(
+            Read,
+            fun eb_asset_content:sniff/2,
+            <<"text/plain">>,
+            erlang:monotonic_time(millisecond) + 30000
+        )
+    ).
+
+wait_sealed_proof(_, 0) ->
+    error(widget_sealed_proof_timeout);
+wait_sealed_proof(Exit, Retries) ->
+    case file:read_file(Exit) of
+        {ok, <<"0\n">>} ->
+            <<"0">>;
+        {ok, <<"1\n">>} ->
+            <<"1">>;
+        {error, enoent} ->
+            timer:sleep(100),
+            wait_sealed_proof(Exit, Retries - 1);
+        _ ->
+            error(widget_sealed_proof_invalid_exit)
     end.
 
 put_and_confirm_widget(S, Key, Grant) ->
@@ -1407,6 +1512,9 @@ conflicting_register(T, Ep, Driver) ->
 %% 原始登记请求（不走 ?F:register：其内嵌 ?assert(success) 会吞掉负例形状）；
 %% 请求形状与 fixture registration_request 逐字同形，FileName/Cid 可漂移。
 raw_register(T, Ep, Driver, FileName, Cid) ->
+    raw_register(T, Ep, Driver, FileName, Cid, ?BODY).
+
+raw_register(T, Ep, Driver, FileName, Cid, Bytes) ->
     S = maps:get(fixture, T),
     set_registry_ns(Driver),
     {Method, Path, Body, Headers} =
@@ -1424,7 +1532,7 @@ raw_register(T, Ep, Driver, FileName, Cid) ->
                     #{
                         file_name => FileName,
                         mime_type => <<"text/plain">>,
-                        size_bytes => byte_size(?BODY),
+                        size_bytes => byte_size(Bytes),
                         client_upload_id => Cid
                     },
                     maps:get(internal_headers, S)};
@@ -1433,8 +1541,8 @@ raw_register(T, Ep, Driver, FileName, Cid) ->
                 {post, ?F:seat_path(S, <<"presign">>),
                     #{
                         mime => <<"text/plain">>,
-                        size_bytes => byte_size(?BODY),
-                        object_hash => eb_asset_content:sha256_hex(?BODY),
+                        size_bytes => byte_size(Bytes),
+                        object_hash => eb_asset_content:sha256_hex(Bytes),
                         file_name => FileName,
                         client_upload_id => Cid,
                         workspace_id => maps:get(workspace_id, Scope),
@@ -1445,14 +1553,28 @@ raw_register(T, Ep, Driver, FileName, Cid) ->
                 {post, ?F:widget_path(S, <<"presign">>),
                     #{
                         mime => <<"text/plain">>,
-                        size_bytes => byte_size(?BODY),
-                        object_hash => eb_asset_content:sha256_hex(?BODY),
+                        size_bytes => byte_size(Bytes),
+                        object_hash => eb_asset_content:sha256_hex(Bytes),
                         file_name => FileName,
                         client_upload_id => Cid,
                         installation_id => maps:get(installation_id, S)
                     },
                     maps:get(widget_headers, S)}
         end,
+    case Ep =:= cs_widget andalso Bytes =/= ?BODY of
+        true ->
+            Denied = ?F:request(
+                S,
+                post,
+                Path,
+                Body,
+                maps:remove(<<"x-cs-visit-token">>, Headers),
+                <<"application/json">>
+            ),
+            ?assertEqual(401, maps:get(status, Denied));
+        false ->
+            ok
+    end,
     case Method of
         get -> ?F:request(S, get, Path, <<>>, Headers, <<"application/json">>);
         post -> ?F:request(S, post, Path, Body, Headers, <<"application/json">>)

@@ -72,18 +72,25 @@ sealed_body_validation_units() ->
                         try
                             Prefix = binary:copy(<<"a">>, 65537),
                             Bytes = <<Prefix/binary, 1, "tail">>,
-                            T = reg(S#{leaf => Leaf}, Surface, Driver, Bytes),
-                            Mod = driver(Driver),
-                            meck:new(Mod, [passthrough, no_link]),
-                            try
-                                Result = put_bytes(T, Bytes),
-                                ?assertNot(attachment_w403_http_fixture:success(Result)),
-                                ?assertEqual(0, put_calls(Mod)),
-                                ?assertEqual(
-                                    {error, not_found}, attachment_w403_http_fixture:read(T)
-                                )
-                            after
-                                meck:unload(Mod)
+                            case Surface of
+                                cs_widget ->
+                                    attachment_lifecycle_v5_w601_w2_upload_tests:widget_sealed_body_case(
+                                        S#{leaf => Leaf}, Bytes
+                                    );
+                                enterprise_seat ->
+                                    T = reg(S#{leaf => Leaf}, Surface, Driver, Bytes),
+                                    Mod = driver(Driver),
+                                    meck:new(Mod, [passthrough, no_link]),
+                                    try
+                                        Result = put_bytes(T, Bytes),
+                                        ?assertNot(attachment_w403_http_fixture:success(Result)),
+                                        ?assertEqual(0, put_calls(Mod)),
+                                        ?assertEqual(
+                                            {error, not_found}, attachment_w403_http_fixture:read(T)
+                                        )
+                                    after
+                                        meck:unload(Mod)
+                                    end
                             end
                         after
                             report_evidence(Leaf)
