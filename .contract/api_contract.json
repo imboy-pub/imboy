@@ -6387,13 +6387,13 @@
       {
         "action": "device_ack_confirm",
         "sources": [
-          "src/msg_journal_device_ack.erl:313"
+          "src/msg_journal_device_ack.erl:338"
         ]
       },
       {
         "action": "device_ack_rejected",
         "sources": [
-          "src/msg_journal_device_ack.erl:335"
+          "src/msg_journal_device_ack.erl:360"
         ]
       },
       {
