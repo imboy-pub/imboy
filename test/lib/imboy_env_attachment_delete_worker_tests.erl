@@ -4,9 +4,9 @@
 %%% @doc 附件删除 worker 开关：
 %%% IMBOY_ATTACHMENT_DELETE_WORKER_ENABLED -> {imboy, attachment_delete_worker_enabled}。
 %%%
-%%% worker 关闭时 delete_intent 附件的字节不会被物理删除（删除记录后的存储
-%%% 清理一直停在 pending）；开启即不可逆删字节，故部署模板不替运维缺省打开，
-%%% 只能经本变量显式开启。
+%%% 代码缺省关闭（关闭时 delete_intent 附件的字节不会被物理删除，删除记录后的
+%%% 存储清理一直停在 pending）；生产部署模板（compose 生产档 / helm / native-shell）
+%%% 缺省开启，dev/test 档保持关闭，容器部署经本变量覆盖。
 %%% 缺失/空值保留部署配置，非法值 fail-fast（对齐其余布尔覆盖）。
 %%% @end
 %%%===================================================================
