@@ -1008,11 +1008,12 @@ restore_varlen_one(Target, WorkDir, Rel, Region, E, T) ->
             ok = filelib:ensure_dir(TmpPath),
             {ok, SrcFd} = file:open(Target, [read, binary, raw]),
             try
-                {ok, DstFd} = file:open(TmpPath, [write, binary, raw, exclusive]),
-                try
-                    ok = file:write(DstFd, Region),
-                    ok = stream_copy_range(SrcFd, DstFd, 13 + NewMetaSize, BodySize),
-                    ok = file:sync(DstFd)
+            {ok, DstFd} = file:open(TmpPath, [write, binary, raw, exclusive]),
+            try
+                ok = file:write(DstFd, Region),
+                ok = stream_copy_range(SrcFd, DstFd, 13 + NewMetaSize, BodySize),
+                ok = preserve_file_metadata(TmpPath, DstFd, FI),
+                ok = file:sync(DstFd)
                 after
                     ok = file:close(DstFd)
                 end
@@ -2080,14 +2081,29 @@ assert_stream_crc(Path, TotalSize, WantCrc) ->
 %% Dispatch per dat file on whether MetaBin byte size actually changes: equal
 %% Meta size keeps the battle-tested in-place pwrite path; changed Meta size uses
 %% atomic streaming snapshot rewrite via a deterministic work-dir temp file.
+%% Atomic rename replaces the inode: carry over the original snapshot's uid/gid
+%% (best-effort for non-root callers; done BEFORE chmod) and strict permission
+%% mode, then let the caller fsync the open fd so metadata is persisted too.
+preserve_file_metadata(Path, DstFd, #file_info{mode = Mode, uid = Uid, gid = Gid}) ->
+    {ok, #file_info{uid = TUid, gid = TGid}} = file:read_file_info(DstFd),
+    case TUid =/= Uid orelse TGid =/= Gid of
+        true ->
+            _ = try file:change_owner(Path, Uid, Gid)
+                catch _:_ -> {error, chown_skipped}
+                end,
+            ok;
+        false -> ok
+    end,
+    ok = file:change_mode(Path, Mode band 8#7777).
+
 patch_dat_dispatch(Path, Old, New, GateBase, WorkTmp) ->
     {ok, Fd} = file:open(Path, [read, binary, raw]),
-    {Ver, OldCrc, MetaSize, FileSize, MetaBin} =
+    {Ver, OldCrc, MetaSize, FI, MetaBin} =
         try
-            {ok, FI} = file:read_file_info(Fd),
+            {ok, FI0} = file:read_file_info(Fd),
             {ok, <<"RASN", Ver0:8, OldCrc0:32, MetaSize0:32>>} = file:pread(Fd, 0, 13),
             {ok, MB} = file:pread(Fd, 13, MetaSize0),
-            {Ver0, OldCrc0, MetaSize0, FI#file_info.size, MB}
+            {Ver0, OldCrc0, MetaSize0, FI0, MB}
         after
             ok = file:close(Fd)
         end,
@@ -2095,11 +2111,12 @@ patch_dat_dispatch(Path, Old, New, GateBase, WorkTmp) ->
     case byte_size(MetaBin2) =:= MetaSize of
         true -> patch_dat_file(Path, Old, New, GateBase);
         false ->
+            BodySize = (FI#file_info.size - (13 + MetaSize)),
             patch_dat_varlen(Path, Ver, OldCrc, MetaSize, MetaBin, MetaBin2,
-                             FileSize - (13 + MetaSize), WorkTmp, GateBase)
+                             BodySize, FI, WorkTmp, GateBase)
     end.
 
-patch_dat_varlen(Path, Ver, OldCrc, OldMetaSize, OldMetaBin, MetaBin2, BodySize, TmpPath, GateBase) ->
+patch_dat_varlen(Path, Ver, OldCrc, OldMetaSize, OldMetaBin, MetaBin2, BodySize, SrcFI, TmpPath, GateBase) ->
     {HeaderBin, _NewMetaSize} =
         build_varlen_header(Ver, OldCrc, OldMetaSize, OldMetaBin, MetaBin2, BodySize),
     <<_:5/binary, NewCrcBin:4/binary, _/binary>> = HeaderBin,
@@ -2114,6 +2131,7 @@ patch_dat_varlen(Path, Ver, OldCrc, OldMetaSize, OldMetaBin, MetaBin2, BodySize,
         try
             ok = file:write(DstFd, HeaderBin),
             ok = stream_copy_range(SrcFd, DstFd, 13 + OldMetaSize, BodySize),
+            ok = preserve_file_metadata(TmpPath, DstFd, SrcFI),
             ok = file:sync(DstFd)
         after
             ok = file:close(DstFd)

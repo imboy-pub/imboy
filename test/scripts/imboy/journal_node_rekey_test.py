@@ -247,6 +247,20 @@ class JournalNodeRekeyTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assert_snapshot_intact(store, exp_dir, 1, new, cl)
 
+    def test_varlen_preserves_snapshot_file_mode(self):
+        old = "m1@127.0.0.1"
+        new = "journal_mode_preserve_test@127.0.0.1"
+        store, exp_dir, _, cl = self.make_store(old, "mode-keep", [os.urandom(32768)])
+        dat = store / "ra" / "UIDVARLEN1" / "snapshots" / "100" / "snapshot.dat"
+        os.chmod(dat, 0o640)
+        r = self.run_tool(["apply", store, new])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(dat.stat().st_mode & 0o7777, 0o640)
+        self.assert_snapshot_intact(store, exp_dir, 1, new, cl)
+        rev = self.run_tool(["reverse-rekey", store, old])
+        self.assertEqual(rev.returncode, 0, rev.stdout + rev.stderr)
+        self.assertEqual(dat.stat().st_mode & 0o7777, 0o640)
+
     def test_node_name_length_256_still_refused(self):
         old = "a" * 10 + "@127.0.0.1"
         too_long = "b" * 246 + "@127.0.0.1"  # 256 chars > 255 atom limit

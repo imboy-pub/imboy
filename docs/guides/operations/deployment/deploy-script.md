@@ -484,7 +484,8 @@ Journal 的 Ra 成员配置（数据目录下 `ra/<uid>/config`）与身份旁�
   release、`vm.args`、实际节点及 Journal 落盘身份相符。允许新旧节点名变长：重签工具按 RASN
   Meta 字节长度是否变化分发——等长走原地 `pwrite` 快速路径；变长在同一文件系统写新头并分块
   流式拷贝原 Body，fsync 后独立复读全文校验 CRC32，再原子 `rename` 覆盖目标（任何时刻目标只
-  可能是完整旧文件或完整新文件），变长前 `preflight` 只读核对磁盘剩余空间。节点名总长度上限
+  可能是完整旧文件或完整新文件，且保留原文件权限位、best-effort 保留属主/属组），变长前
+  `preflight` 只读核对磁盘剩余空间。节点名总长度上限
   为 BEAM atom 物理硬上限 255 字符，超过即 `invalid_node_name` 拒绝；不能将 `DEPLOY_NODE_NAME`
   改成旧名或自定义新名。
 - **旧固定名 `prod_<sha9>` 与旧包自身 `source-head` 不符**：即使该前缀是旧包所声明提交的

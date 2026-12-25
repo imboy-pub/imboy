@@ -102,6 +102,22 @@
 | 12 | `imboy-deploy.sh` / `blue_green_deploy.sh` / `check_prod_config.sh` 不再含等长门禁，保留本机 host 与离线历史迁移校验 | `test_deploy_script_paths.py` 策略用例 | 策略静态检查 | PASS（仅余 2 个基线 macOS `chmod` 失败） | `python3 test/scripts/imboy/test_deploy_script_paths.py` |
 | 13 | 启动期 Erlang 重签事务守卫（lock/backup/不可读目录/分类器）行为不变 | `imboy_journal_rekey_guard_tests` 11 例 | EUnit 单元 | PASS | `erl -noshell -pa ebin -pa test -pa deps/*/ebin -eval 'eunit:test([imboy_journal_rekey_guard_tests])'` |
 | 14 | 权威脚本与 `imboy` 镜像脚本 SHA256 完全一致 | `check_rekey_tool_consistency.sh` | 跨仓契约 | PASS (`IDENTICAL`) | `bash imboy-journal/tools/check_rekey_tool_consistency.sh` |
+| 15 | 变长原子重写及反向重签保留 `snapshot.dat` 原权限位（如 `0640` 不退化为 `0644`），chown 先于 chmod、随 fd fsync 持久化 | `test_varlen_preserves_snapshot_file_mode` | 集成 | PASS | `python3 test/scripts/imboy/journal_node_rekey_test.py` |
+
+### 复核追加修复（Review follow-up，独立 checkpoint）
+
+复核发现：变长路径用临时文件 `rename` 覆盖原 `snapshot.dat` 会替换 inode，未保留原权限位
+（`0600`/`0640` 会退化为 umask 默认的 `0644`，放宽文件权限）。
+
+- **RED**：新增 `test_varlen_preserves_snapshot_file_mode`（原文件设为 `0640`，变长 `apply`
+  与 `reverse-rekey` 后断言权限位仍为 `0640`），实测失败：
+  `AssertionError: 420 != 416`（`0o644=420` vs `0o640=416`）。注：OTP `file:change_mode/2`
+  对 raw fd 返回 `{error, badarg}`，必须在 fd 关闭前按 `TmpPath` 路径调用并随即 `file:sync(DstFd)`。
+- **GREEN 实现**：新增 `preserve_file_metadata/3`（属主/属组 best-effort 先于 chmod，权限位严格
+  `Mode band 8#7777`），在 `patch_dat_varlen` 与 `restore_varlen_one` 写临时文件 fsync 前调用；
+  同步清理 `.env.deploy.example` 残留“等长”注释。
+- **GREEN 验证**：权威源与镜像两份脚本均 `Ran 11 tests ... OK`；`test_templates.py` 10/10 PASS；
+  两副本 SHA256 再次 `IDENTICAL`。
 
 ## 5. Coverage and known gaps（覆盖率与已知边界）
 
