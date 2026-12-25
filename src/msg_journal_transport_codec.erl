@@ -402,8 +402,8 @@ identity(Aud, Identity) ->
 event(Event) ->
     pick(Event, ?EVENT_KEYS).
 
-%% verify_recipient 的事件序列化：读回事件的全字段（含 partition_seq），
-%% 未知键丢弃。
+%% verify_recipient 的事件序列化：读回事件参与 canonical_hash 的字段
+%%（含 partition_seq 与调度事件 not_before_ms，存在时才带），其余键丢弃。
 %% verify_recipient event serialization: every field of the read-back event
 %% (partition_seq included), unknown keys dropped.
 -define(VERIFY_RECIPIENT_EVENT_KEYS, [
@@ -413,7 +413,8 @@ event(Event) ->
     partition_seq,
     schema_version,
     event_type,
-    payload
+    payload,
+    not_before_ms
 ]).
 
 verify_recipient_event(Event) ->

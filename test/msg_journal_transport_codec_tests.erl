@@ -1024,3 +1024,26 @@ reply_restores_scheduled_holds_and_member_status_test_() ->
         ),
         ?_assertMatch({ok, {ok, active, 4}, _}, R2)
     ].
+
+verify_recipient_wire_args_preserve_not_before_ms_test_() ->
+    E8 = #{
+        event_id => <<"s2cnotice:AB">>,
+        idempotency_key => <<"s2cnotice:AB">>,
+        partition_key => <<"s2cnotice:92">>,
+        partition_seq => 1,
+        schema_version => 1,
+        event_type => <<"delivery.recipient.v1">>,
+        payload => <<"{\"from_id\":900001}">>,
+        not_before_ms => 1700000001000
+    },
+    E7 = maps:without([not_before_ms], E8),
+    [
+        ?_assertEqual(
+            {ok, {verify_recipient, E8, 500}},
+            decode_with_journal(verify_recipient, [E8, 500])
+        ),
+        ?_assertEqual(
+            {ok, {verify_recipient, E7, 500}},
+            decode_with_journal(verify_recipient, [E7, 500])
+        )
+    ].
