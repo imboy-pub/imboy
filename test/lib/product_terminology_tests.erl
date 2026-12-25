@@ -32,6 +32,14 @@ document_validation_test() ->
         product_terminology:validate_document(<<"generic">>, Valid#{<<"terms">> => Terms})
     ).
 
+double_encoded_profile_is_not_a_json_object_test() ->
+    Encoded = iolist_to_binary(json:encode(valid_document())),
+    Wrapped = iolist_to_binary(json:encode(Encoded)),
+    ?assertError(
+        {invalid_terminology, {document_must_be_object, Encoded}},
+        product_terminology:validate_document(<<"generic">>, Wrapped)
+    ).
+
 duplicate_json_keys_are_rejected_test() ->
     Json = <<"{\"schema_version\":1,\"profile\":\"generic\",\"profile\":\"other\",\"terms\":{}}">>,
     ?assertError(

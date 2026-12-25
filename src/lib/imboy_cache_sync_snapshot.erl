@@ -308,7 +308,7 @@ take_page([], _Pmax, _PmaxBytes, Acc, _Count, _Bytes) ->
 %% 过期 live 在保护窗内发送 expired 下限。
 %% 尚有效但物理值缺失的 live 发送 unavailable 下限；已知来源保留 Boot/seq。
 -spec page_entry(term()) -> tuple() | skip.
-page_entry({journal_entry, Owner, Entry}) when is_pid(Owner) ->
+page_entry({journal_entry, Owner, Entry}) when is_pid(Owner), is_tuple(Entry) ->
     Exp = imboy_cache_sync_proto:snapshot_entry_deadline(Entry),
     case
         Exp > erlang:system_time(millisecond) andalso
@@ -317,6 +317,8 @@ page_entry({journal_entry, Owner, Entry}) when is_pid(Owner) ->
         true -> Entry;
         false -> error(journal_entry_expired_or_invalid)
     end;
+page_entry({journal_entry, Owner, _}) when is_pid(Owner) ->
+    error(journal_entry_expired_or_invalid);
 page_entry(K) ->
     case ets:lookup(?META_TABLE, {rev, K}) of
         [{_, Row = {Rev, Slot, _, _, _}}] ->
@@ -383,12 +385,12 @@ page_digest(Round, PageNo, Page) ->
 %% @doc 处理快照页（恢复节点）：Round/连续性/digest/预算校验后应用条目。
 %% 返回 {ok, RoundSt} 或 {abort, Reason, RoundSt}（调用方有界重试新回合）。
 -spec handle_page(
-    node(),
-    binary(),
-    pos_integer(),
-    [term()],
-    integer(),
-    boolean(),
+    term(),
+    term(),
+    term(),
+    term(),
+    term(),
+    term(),
     map()
 ) ->
     {ok, map()} | {abort, term(), map()}.
@@ -727,7 +729,7 @@ write_snapshot_entry(K, Value, ExpiresAt, Rev, Epoch, Origin) ->
 
 %% @doc 处理 peer 终帧：done + 版本水位。Round 不匹配的 done 不推进闭合
 %% （C01 第 4 节：旧 round/未知 peer 的 done 不推进 READY）。
--spec handle_done(node(), binary(), non_neg_integer(), non_neg_integer(), map()) ->
+-spec handle_done(term(), term(), term(), term(), map()) ->
     {ok, map()} | {abort, term(), map()}.
 handle_done(FromNode, Round, Watermark, Total, RoundSt) ->
     case maps:get(round, RoundSt, undefined) of

@@ -186,11 +186,11 @@ write_selected(_Data, St) ->
     {next, St}.
 
 %% 从 part headers 提取 Content-Disposition 的 name 参数。
--spec part_name([{binary(), binary()}]) -> binary() | undefined.
+-spec part_name(cow_multipart:headers()) -> binary() | undefined.
 part_name(Headers) ->
     case lists:keyfind(<<"content-disposition">>, 1, Headers) of
         {_, Value} ->
-            {_Type, Params} = cow_multipart:parse_content_disposition(Value),
+            {_Type, Params} = cow_multipart:parse_content_disposition(iolist_to_binary(Value)),
             case lists:keyfind(<<"name">>, 1, Params) of
                 {_, Name} -> Name;
                 false -> undefined

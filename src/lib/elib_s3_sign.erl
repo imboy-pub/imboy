@@ -77,8 +77,13 @@ valid_origin_port(Scheme, U) ->
 
 valid_origin_host(Host) ->
     case inet:parse_address(binary_to_list(Host)) of
-        {ok, Address} -> list_to_binary(inet:ntoa(Address)) =:= Host;
-        _ -> valid_origin_dns(Host)
+        {ok, Address} ->
+            case inet:ntoa(Address) of
+                Text when is_list(Text) -> list_to_binary(Text) =:= Host;
+                {error, einval} -> false
+            end;
+        _ ->
+            valid_origin_dns(Host)
     end.
 
 valid_origin_dns(Host) when byte_size(Host) =< 253 ->

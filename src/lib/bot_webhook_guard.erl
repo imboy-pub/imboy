@@ -53,8 +53,8 @@ validate_pinned(_, _) ->
 
 endpoint_shape(Url) ->
     try uri_string:parse(Url) of
-        #{scheme := Scheme, host := Host} = Map ->
-            endpoint_scheme(Map, ec_cnv:to_binary(Scheme), ec_cnv:to_binary(Host));
+        #{scheme := Scheme, host := Host} = Map when is_binary(Scheme), is_binary(Host) ->
+            endpoint_scheme(Map, Scheme, Host);
         _ ->
             {error, invalid_url}
     catch

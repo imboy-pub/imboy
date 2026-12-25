@@ -72,9 +72,9 @@ start_link(Args) ->
             }
         )
     of
-        {ok, Pid} ->
+        {ok, Pid} when is_pid(Pid) ->
             {ok, Pid};
-        {error, {already_started, Pid}} ->
+        {error, {already_started, Pid}} when is_pid(Pid) ->
             {ok, Pid}
     end.
 
@@ -93,7 +93,9 @@ memo(Function) when is_function(Function, 0) ->
 %% @param Function 函数或 {Module, Function, Args} 元组
 %% @param MaxAge 缓存时间（秒）
 %% @returns 缓存的值或函数执行结果
--spec memo({module(), atom(), list()} | fun(() -> term()), non_neg_integer()) -> term().
+-spec memo
+    ({module(), atom(), list()} | {module(), atom()}, non_neg_integer()) -> term();
+    (fun(() -> term()), term()) -> term().
 memo({M, F, Args} = Function, MaxAge) ->
     memo(fun() -> erlang:apply(M, F, Args) end, implicit_memo_key(Function), MaxAge, []);
 memo({M, F} = Function, MaxAge) ->
@@ -391,7 +393,7 @@ get_wait(Key) ->
 %% @doc V2.2.1 统一失效入口（计划 2.1/4.2/7.2）：
 %% 数据变更（事务 COMMIT）成功后调用；本地清理 + generation 推进 + 跨节点失效通知。
 %% ROLLBACK 后不得调用（7.5：回滚不广播未提交的数据状态）。
--spec invalidate(term()) -> ok.
+-spec invalidate(term()) -> ok | {error, sync_unavailable}.
 invalidate(Key) ->
     imboy_cache_sync:invalidate(Key).
 

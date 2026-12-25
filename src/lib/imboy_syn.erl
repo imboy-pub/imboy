@@ -82,7 +82,7 @@ announce_delivery_capability(Name, Metadata) ->
         _ -> ok
     end.
 
--spec join(integer(), binary(), pid(), binary()) -> ok | {error, term()}.
+-spec join(integer(), binary(), term(), binary()) -> ok | {error, term()}.
 %% 非 pid 入参在本地拒绝：转给 syn 会在依赖库的 is_process_alive/1 上抛 badarg，
 %% 打崩整个作用域服务器，同节点全部在线注册随之丢失。
 join(Uid, DType, Pid, DID) when is_pid(Pid) ->
@@ -164,7 +164,12 @@ list_by_limit(_) ->
 list_by_uid(Uid) ->
     % [{<0.2497.0>,{<<"macos">>,<<"did13">>}}]
     try
-        syn:members(?CHAT_SCOPE, Uid)
+        [
+            {Pid, {DType, DID}}
+         || {Pid, {DType, DID}} <- syn:members(?CHAT_SCOPE, Uid),
+            is_binary(DType),
+            is_binary(DID)
+        ]
     catch
         _:_ -> []
     end.

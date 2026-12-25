@@ -167,7 +167,7 @@ aliases() ->
 %% 幂等契约：相同配置重复 init 幂等返回 ok 且游标不回退；不同配置 re-init 抛
 %% `{elib_tsid_already_initialized, _}'，旧 runtime 保持不变。
 %% 测试如需换配置必须先 reset_for_test/0。
--spec init(map()) -> ok.
+-spec init(map()) -> ok | aborted.
 init(Opts) ->
     DcBits = maps:get(dc_bits, Opts, 3),
     DcId = maps:get(dc_id, Opts),
@@ -186,11 +186,16 @@ init(Opts) ->
             error({elib_tsid_invalid_config, #{max_clock_drift_ms => MaxDrift}}),
     is_pid(whereis(global_name_server)) orelse
         error({elib_tsid_init_lock_unavailable, global_name_server}),
-    global:trans(
-        {{?MODULE, runtime_init}, self()},
-        fun() -> init_runtime(CombinedNode, DcBits, CapWait, MaxDrift) end,
-        [node()]
-    ).
+    case
+        global:trans(
+            {{?MODULE, runtime_init}, self()},
+            fun() -> init_runtime(CombinedNode, DcBits, CapWait, MaxDrift) end,
+            [node()]
+        )
+    of
+        ok -> ok;
+        aborted -> aborted
+    end.
 
 init_runtime(CombinedNode, DcBits, CapWait, MaxDrift) ->
     case persistent_term:get(?PT_RUNTIME, undefined) of
@@ -344,8 +349,9 @@ generate(Name) when is_atom(Name) ->
     {Handle, Idx} = require_runtime(Name),
     #{combined_node := NodeId} = Handle,
     Budget = maps:get(capacity_wait_timeout_ms, Handle),
-    First = reserve(Handle, Idx, 1, Budget),
-    slot_to_id(First, NodeId).
+    case reserve(Handle, Idx, 1, Budget) of
+        First when is_integer(First) -> slot_to_id(First, NodeId)
+    end.
 
 %% @doc 指定 Namespace 批量生成 N 个 TSID (有序)
 %%

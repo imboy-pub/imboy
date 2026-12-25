@@ -10,7 +10,10 @@ validate_config() ->
     _ = disabled_features(),
     ok.
 
--spec run(group_discovery | channel_discovery, map(), fun(() -> term()), binary()) -> result().
+-spec run(
+    group_discovery | channel_discovery, map(), fun(() -> {ok, map()} | {error, term()}), binary()
+) ->
+    result().
 run(Feature, Empty, Fun, ErrorMessage) ->
     case lists:member(Feature, disabled_features()) of
         true ->

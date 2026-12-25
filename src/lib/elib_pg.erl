@@ -98,15 +98,11 @@
 %% ===================================================================
 %% @doc 简化版本的with_conn，使用默认重试参数
 -spec with_conn(fun((epgsql:connection()) -> R)) ->
-    R | {error, term()}
-when
-    R :: term().
+    R | {error, term()}.
 with_conn(Fun) ->
     with_conn(Fun, ?DEFAULT_TIMEOUT).
 -spec with_conn(fun((epgsql:connection()) -> R), pos_integer()) ->
-    R | {error, term()}
-when
-    R :: term().
+    R | {error, term()}.
 with_conn(Fun, Timeout) ->
     %% A retryable transaction must use its supplied connection. An implicit
     %% checkout here could commit separately and survive an outer rollback.
@@ -327,18 +323,14 @@ abort({Tag, _} = Failure) when Tag =:= abort_tx; Tag =:= rollback ->
 
 %% @doc 事务封装
 -spec with_tx(fun((epgsql:connection() | pid()) -> R)) ->
-    R | {error, term()} | {rollback, term()}
-when
-    R :: term().
+    R | {error, term()} | {rollback, term()}.
 with_tx(F) ->
     with_tx(F, [{reraise, true}]).
 
 %% 连接获取可有界等待；取得连接后的事务体只执行一次。
 %% 网络中断时 COMMIT 是否成功可能未知，禁止通用重试重放写操作。
 -spec with_tx(fun((epgsql:connection() | pid()) -> R), epgsql:transaction_opts()) ->
-    R | {error, term()} | {rollback, term()}
-when
-    R :: term().
+    R | {error, term()} | {rollback, term()}.
 with_tx(F, Opts0) ->
     with_tx(F, Opts0, 0, 0).
 
@@ -350,7 +342,7 @@ with_tx(F, Opts0) ->
     epgsql:transaction_opts(),
     non_neg_integer(),
     non_neg_integer()
-) -> R | {error, term()} | {rollback, term()} when R :: term().
+) -> R | {error, term()} | {rollback, term()}.
 with_tx(F, Opts0, RetriesLeft, Delay) ->
     case get(elib_pg_retry_tx_active) of
         true -> {error, nested_transaction_unsupported};
@@ -403,17 +395,7 @@ with_physical_guard_retry_tx(F) ->
 
 deadlock_retry_tx(F, Retries, Deadline, Tag) ->
     Driver = config_ds:env(sql_driver),
-    Member =
-        case Deadline of
-            infinity ->
-                pooler:take_member(Driver, ?DEFAULT_TIMEOUT);
-            _ ->
-                elib_pg_deadline:checkout(
-                    Driver,
-                    min(?DEFAULT_TIMEOUT, imboy_dependency_guard:remaining_ms(Deadline)),
-                    Deadline
-                )
-        end,
+    Member = take_retry_member(Driver, Deadline),
     case Member of
         error_no_members ->
             {error, no_connection};
@@ -429,17 +411,7 @@ deadlock_retry_tx(F, Retries, Deadline, Tag) ->
                 end,
             {Disposition, Outcome} =
                 retry_tx_with_lease(Conn, F, Lease, Deadline),
-            Finish =
-                case Lease of
-                    undefined ->
-                        case Disposition of
-                            reusable -> pooler:return_member(Driver, Conn);
-                            discard -> pooler:return_member(Driver, Conn, fail)
-                        end,
-                        ok;
-                    _ ->
-                        elib_pg_deadline:finish(Lease, Disposition)
-                end,
+            Finish = finish_retry_member(Driver, Conn, Lease, Disposition),
             case retry_deadline_outcome(Outcome, Finish) of
                 {retry_deadlock, #error{code = <<"40001">>, message = <<"physical key busy">>}} when
                     Retries > 0
@@ -458,6 +430,24 @@ deadlock_retry_tx(F, Retries, Deadline, Tag) ->
                     Result
             end
     end.
+
+%% Legacy pooler accepts a registered name or PID; leased checkout owns
+%% its error mapping and uses the same configured driver as before.
+take_retry_member(Driver, infinity) when is_atom(Driver); is_pid(Driver) ->
+    pooler:take_member(Driver, ?DEFAULT_TIMEOUT);
+take_retry_member(Driver, Deadline) when is_integer(Deadline) ->
+    elib_pg_deadline:checkout(
+        Driver, min(?DEFAULT_TIMEOUT, imboy_dependency_guard:remaining_ms(Deadline)), Deadline
+    ).
+
+finish_retry_member(Driver, Conn, undefined, Disposition) when is_atom(Driver); is_pid(Driver) ->
+    case Disposition of
+        reusable -> pooler:return_member(Driver, Conn);
+        discard -> pooler:return_member(Driver, Conn, fail)
+    end,
+    ok;
+finish_retry_member(_Driver, _Conn, Lease, Disposition) ->
+    elib_pg_deadline:finish(Lease, Disposition).
 
 retry_tx_with_lease(Conn, F, Lease, Deadline) ->
     Attempt = fun() ->
@@ -996,9 +986,7 @@ one(Sql, Params) ->
     one(Sql, Params, #{}).
 
 -spec one(iodata(), [term()], D) ->
-    {ok, map() | D} | {error, term()}
-when
-    D :: term().
+    {ok, map() | D} | {error, term()}.
 one(Sql, Params, Default) ->
     %% 2026-11-13 R1 收口（全量门二十三实证）：one/2 是只读单行 SELECT，
     %% 无独立 COMMIT、不破坏外层事务原子性——内部走 query_ro 直连
@@ -1009,7 +997,7 @@ one(Sql, Params, Default) ->
     case query_ro(Sql, Params) of
         {ok, [Row | _Rest]} -> {ok, Row};
         {ok, []} -> {ok, Default};
-        Error -> Error
+        {error, _} = Error -> Error
     end.
 
 %% @doc 只读自动提交查询：语义同 query/2，但不受 with_conn/2 的

@@ -42,6 +42,7 @@
 -define(CRED_SHAPE_MP, log_redact_cred_shape_mp).
 
 -define(REDACTED, <<"[REDACTED]">>).
+-define(REDACT_ERROR, <<"[REDACT_ERROR]">>).
 
 %% @doc term 形态脱敏：map/proplist 键精确匹配 + binary 值模式。
 -spec term(term()) -> term().
@@ -80,10 +81,15 @@ term(T) ->
 %% @doc 字符串值模式兜底：JWT / Bearer / 手机号 / 邮箱 / URL 敏感参数。
 %% char list 输入（ensure_string 产物）转 binary 处理后返回 binary。
 -spec text(term()) -> term().
-text(L) when is_list(L) ->
-    text(unicode:characters_to_binary(L));
-text(B) when is_binary(B) ->
-    S = unicode:characters_to_binary(B),
+text(S0) when is_list(S0); is_binary(S0) ->
+    case utf8(S0) of
+        error -> ?REDACT_ERROR;
+        {ok, S} -> redact_utf8(S)
+    end;
+text(T) ->
+    T.
+
+redact_utf8(S) ->
     S1 = re_replace(
         S,
         ?JWT_MP,
@@ -119,9 +125,7 @@ text(B) when is_binary(B) ->
         ?CRED_SHAPE_MP,
         "(?i)\\b[a-z][a-z0-9_]*_[0-9]{3,}\\.[a-z0-9]{12,}\\b",
         <<"[REDACTED]">>
-    );
-text(T) ->
-    T.
+    ).
 
 %% ===================================================================
 %% Internal Functions
@@ -132,8 +136,14 @@ text(T) ->
 %% 与协议字段，精确集足以覆盖且不会把 design/assignment 误判为 sign。
 -spec forbidden_key(term()) -> boolean().
 forbidden_key(K) when is_atom(K); is_binary(K); is_list(K) ->
-    Lower = lower(K),
-    exact_key(Lower) orelse credential_stem_key(Lower);
+    case utf8(key_text(K)) of
+        error ->
+            %% A malformed textual key cannot safely classify its value.
+            true;
+        {ok, Key} ->
+            Lower = string:lowercase(Key),
+            exact_key(Lower) orelse credential_stem_key(Lower)
+    end;
 forbidden_key(_) ->
     false.
 
@@ -210,18 +220,49 @@ credential_stem_key(Lower) ->
 is_key_like(K) when is_atom(K); is_binary(K); is_list(K) -> true;
 is_key_like(_) -> false.
 
--spec lower(term()) -> binary().
-lower(K) when is_atom(K) ->
-    lower(atom_to_binary(K, utf8));
-lower(K) when is_binary(K) ->
-    string:lowercase(K);
-lower(K) when is_list(K) ->
-    lower(unicode:characters_to_binary(K));
-lower(_) ->
-    <<>>.
+key_text(K) when is_atom(K) -> atom_to_binary(K, utf8);
+key_text(K) -> K.
+
+-spec utf8(term()) -> {ok, binary()} | error.
+utf8(Input) ->
+    case chardata(Input) of
+        error ->
+            error;
+        Data ->
+            case unicode:characters_to_binary(Data) of
+                B when is_binary(B) -> {ok, B};
+                _ -> error
+            end
+    end.
+
+%% The public logging boundary also accepts arbitrary Erlang terms. Refine
+%% only textual input; partial encodings and invalid nodes must never be
+%% returned to the logger as printable original content.
+-type text_data() :: binary() | [char() | text_data()].
+
+-spec chardata(term()) -> text_data() | error.
+chardata(B) when is_binary(B) ->
+    B;
+chardata([]) ->
+    [];
+chardata([Head | Tail]) ->
+    case {character_data(Head), chardata(Tail)} of
+        {error, _} -> error;
+        {_, error} -> error;
+        {H, T} when is_binary(T) -> [H, T];
+        {H, T} -> [H | T]
+    end;
+chardata(_) ->
+    error.
+
+-spec character_data(term()) -> char() | text_data() | error.
+character_data(C) when is_integer(C), C >= 0, C =< 16#10ffff ->
+    C;
+character_data(Other) ->
+    chardata(Other).
 
 %% 正则按需编译进 persistent_term（首次调用编译，此后进程共享）
--spec mp(term(), binary()) -> term().
+-spec mp(atom(), binary()) -> re:mp().
 mp(CacheKey, Pattern) ->
     case persistent_term:get(CacheKey, undefined) of
         undefined ->
@@ -232,7 +273,7 @@ mp(CacheKey, Pattern) ->
             Compiled
     end.
 
--spec re_replace(binary(), term(), iodata(), iodata()) -> binary().
+-spec re_replace(binary(), atom(), iodata(), iodata()) -> binary().
 re_replace(Subject0, CacheKey, Pattern, Replacement) ->
     try
         MP = mp(CacheKey, iolist_to_binary(Pattern)),
@@ -241,5 +282,5 @@ re_replace(Subject0, CacheKey, Pattern, Replacement) ->
     catch
         _:_ ->
             %% 正则环节失败宁可整串脱敏，不回退原文
-            <<"[REDACT_ERROR]">>
+            ?REDACT_ERROR
     end.

@@ -21,7 +21,7 @@
 -define(OUTBOX, imboy_sms_fake_outbox).
 
 %% @doc fake 发送：000 前缀 = 注入失败；其余记录待发并返回 ok。
--spec send_activation(binary(), binary(), binary()) -> ok | {error, binary()}.
+-spec send_activation(binary(), binary(), binary()) -> ok | {error, simulated_failure}.
 send_activation(<<"000", _/binary>> = Mobile, _Token, _OrgName) ->
     _ = ?INFO_LOG([
         owner_activation_sms_fake_simulated_failure,

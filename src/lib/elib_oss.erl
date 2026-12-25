@@ -131,7 +131,7 @@ put_object(Bucket, ObjectKey, Bin, MimeType) ->
 %% Ctx 必须含绝对 issued_at/expires_at（calendar:datetime()，UTC），由调用方
 %% 在登记/签发时冻结后端到端传入；本入口与 elib_s3_sign 均不读取当前时钟。
 %% 旧 put_object/4 只保留给不属于 V5 的调用者（from_file 变体已退役）。
--spec put_object_ctx(binary(), binary(), binary(), binary(), map()) -> ok | {error, term()}.
+-spec put_object_ctx(binary(), binary(), term(), binary(), term()) -> ok | {error, term()}.
 put_object_ctx(Bucket, ObjectKey, Bin, MimeType, Ctx) when is_binary(Bin), is_map(Ctx) ->
     case signature_times(Ctx) of
         {ok, IssuedAt, ExpiresAt} ->
@@ -179,7 +179,7 @@ http_put_object(Url, MimeType, Bin) ->
 %% @doc 生成 presigned PUT URL（Flutter 直传，不经 Erlang 代理）。
 %% 出站 URL 一律签客户端可达 endpoint（client_endpoint/0 守卫，fail-closed）。
 -spec presign_put(binary(), binary(), pos_integer()) ->
-    {ok, binary()} | {error, internal_endpoint_not_client_reachable}.
+    {ok, binary()} | {error, internal_endpoint_not_client_reachable | invalid_public_endpoint}.
 presign_put(FileName, MimeType, ExpiresSeconds) ->
     case client_endpoint() of
         {ok, Endpoint} ->
@@ -195,7 +195,7 @@ presign_put(FileName, MimeType, ExpiresSeconds) ->
 
 %% @doc 用指定 ObjectKey 生成 presigned PUT URL（默认私桶，向后兼容入口）
 -spec presign_put_for_key(binary(), binary(), pos_integer()) ->
-    {ok, binary()} | {error, internal_endpoint_not_client_reachable}.
+    {ok, binary()} | {error, internal_endpoint_not_client_reachable | invalid_public_endpoint}.
 presign_put_for_key(ObjectKey, MimeType, ExpiresSeconds) ->
     presign_put_for_key(default_bucket(), ObjectKey, MimeType, ExpiresSeconds).
 
@@ -205,7 +205,7 @@ presign_put_for_key(ObjectKey, MimeType, ExpiresSeconds) ->
 %% （如 http://garage:3900）的 PUT URL 发给客户端——错误语义与下载路径
 %% 守卫（attachment_client_presign:client_endpoint/1）一致。
 -spec presign_put_for_key(binary(), binary(), binary(), pos_integer()) ->
-    {ok, binary()} | {error, internal_endpoint_not_client_reachable}.
+    {ok, binary()} | {error, internal_endpoint_not_client_reachable | invalid_public_endpoint}.
 presign_put_for_key(Bucket, ObjectKey, MimeType, ExpiresSeconds) ->
     case client_endpoint() of
         {ok, Endpoint} ->
@@ -290,7 +290,10 @@ to_bin(V) when is_binary(V) -> V;
 %% chars/chardata 列表（filename:extension 的 list 分支、io_lib:format 输出等）。
 %% unicode:chardata() 只接受合法字符数据；非法输入由转换函数自身失败关闭。
 to_bin(V) when is_list(V) ->
-    unicode:characters_to_binary(V).
+    case unicode:characters_to_binary(V) of
+        B when is_binary(B) -> B;
+        _ -> erlang:error(badarg)
+    end.
 
 %% @doc 从 ObjectKey 反解归属 uid（u<Uid>/... → Uid），用于 confirm 防越权
 -spec owner_of_key(binary()) -> {ok, integer()} | {error, invalid_key}.
@@ -310,14 +313,14 @@ owner_of_key(_) ->
 
 %% @doc 生成短时下载 presigned GET URL（默认私桶，向后兼容入口）
 -spec presign_get_for_key(binary(), pos_integer()) ->
-    {ok, binary()} | {error, internal_endpoint_not_client_reachable}.
+    {ok, binary()} | {error, internal_endpoint_not_client_reachable | invalid_public_endpoint}.
 presign_get_for_key(ObjectKey, ExpiresSeconds) ->
     presign_get_for_key(default_bucket(), ObjectKey, ExpiresSeconds).
 
 %% @doc 指定桶生成短时下载 presigned GET URL（受限资源读鉴权链路用）。
 %% fail-closed 语义同 presign_put_for_key/4（client_endpoint/0 守卫）。
 -spec presign_get_for_key(binary(), binary(), pos_integer()) ->
-    {ok, binary()} | {error, internal_endpoint_not_client_reachable}.
+    {ok, binary()} | {error, internal_endpoint_not_client_reachable | invalid_public_endpoint}.
 presign_get_for_key(Bucket, ObjectKey, ExpiresSeconds) ->
     case client_endpoint() of
         {ok, Endpoint} ->
@@ -379,7 +382,9 @@ head_object(Bucket, ObjectKey) ->
     end.
 
 %% @doc 解析 HEAD 响应为 {ok, #{size, content_type}}（纯函数，便于单测）
--spec parse_head_response(term()) -> {ok, map()} | {error, not_found | term()}.
+-spec parse_head_response(
+    {ok, {{term(), integer(), term()}, [{string(), string()}], term()}} | {error, term()}
+) -> {ok, map()} | {error, term()}.
 parse_head_response({ok, {{_, Code, _}, Headers, _}}) when Code =:= 200; Code =:= 206 ->
     {ok, #{
         size => head_object_size(Headers),
@@ -637,12 +642,14 @@ public_endpoint() ->
 %% 带点域名视为客户端可达（单 endpoint 部署形态保留）——判定与错误原子均与
 %% 下载路径守卫 attachment_client_presign:client_endpoint/1 一致；lib 不依赖
 %% logic，故守卫在本模块实现（elib_s3_sign:client_endpoint/1 + 同构可达判定）。
--spec client_endpoint() -> {ok, binary()} | {error, internal_endpoint_not_client_reachable}.
+-spec client_endpoint() ->
+    {ok, binary()} | {error, internal_endpoint_not_client_reachable | invalid_public_endpoint}.
 client_endpoint() ->
     client_endpoint(garage_config()).
 
 %% @doc 同 client_endpoint/0，接受已解析的 garage 配置（纯函数，便于单测）。
--spec client_endpoint(map()) -> {ok, binary()} | {error, term()}.
+-spec client_endpoint(term()) ->
+    {ok, binary()} | {error, internal_endpoint_not_client_reachable | invalid_public_endpoint}.
 client_endpoint(Cfg) when is_map(Cfg) ->
     %% endpoint 缺省与 endpoint/0 的默认对齐（bare eunit / 部分配置形态）
     Cfg1 =
@@ -673,7 +680,7 @@ client_reachable(Endpoint) when is_binary(Endpoint) ->
         _:_ -> false
     end.
 
--spec reachable_host(binary()) -> boolean().
+-spec reachable_host(term()) -> boolean().
 reachable_host(<<"localhost">>) ->
     true;
 reachable_host(Host) when is_binary(Host), byte_size(Host) > 0 ->
@@ -714,7 +721,7 @@ public_url_for_key(ObjectKey) ->
 %% 调用方按无 key 降级。
 %% 不走 uri_string:parse：上传侧 file_url 为 raw 拼接（不做百分号编码），
 %% 中文文件名等多字节路径会令 uri_string:parse 直接 exit（function_clause）。
--spec object_key_from_url(binary()) -> binary() | undefined.
+-spec object_key_from_url(term()) -> binary() | undefined.
 object_key_from_url(Url) when is_binary(Url) ->
     Segments = url_path_segments(Url),
     case Segments of

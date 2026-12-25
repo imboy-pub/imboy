@@ -61,7 +61,7 @@
 -define(DELETE_VALUE, '$delete').
 
 -spec current_profile() ->
-    community | enterprise | overseas_baseline | phase1_delivery.
+    standard | audited | overseas_baseline | phase1_delivery.
 current_profile() ->
     case normalize_profile_input(load_profile_config()) of
         {ok, Profile} ->
@@ -87,7 +87,7 @@ saved_view() ->
     Sections0 = maybe_put_saved_section(#{}, profile, saved_profile_override()),
     Sections1 = maybe_put_saved_section(Sections0, capabilities, saved_capability_overrides()),
     Sections2 = maybe_put_saved_section(Sections1, plugins, SavedPlugins),
-    imboy_policy_codec:public_term(maybe_put_saved_section(Sections2, features, SavedFeatures)).
+    imboy_policy_codec:public_map(maybe_put_saved_section(Sections2, features, SavedFeatures)).
 
 -spec admin_config_view() -> map().
 admin_config_view() ->
@@ -103,7 +103,7 @@ admin_config_view() ->
 
 -spec meta_view() -> map().
 meta_view() ->
-    imboy_policy_codec:public_term(#{
+    imboy_policy_codec:public_map(#{
         profiles => #{
             supported => imboy_profile_preset:supported_profiles(),
             defaults => imboy_policy_catalog:profile_defaults_catalog()
@@ -430,7 +430,7 @@ public_effective_policy(Policy) ->
         end,
         Plugins0
     ),
-    imboy_policy_codec:public_term(Policy#{plugins => Plugins}).
+    imboy_policy_codec:public_map(Policy#{plugins => Plugins}).
 
 -spec capability_adjustments(map(), map()) -> map().
 capability_adjustments(SavedCapabilities, EffectiveCapabilities) ->
@@ -541,9 +541,10 @@ feature_plugin_constraint_adjustment(Key, EffectivePlugins, EffectiveCapabilitie
 -spec feature_dependencies_for_key(binary()) -> [binary()].
 feature_dependencies_for_key(Key) ->
     try
-        imboy_policy_codec:public_term(
-            imboy_policy_catalog:dependencies(binary_to_existing_atom(Key, utf8))
-        )
+        [
+            atom_to_binary(Name, utf8)
+         || Name <- imboy_policy_catalog:dependencies(binary_to_existing_atom(Key, utf8))
+        ]
     catch
         error:badarg ->
             []
@@ -556,10 +557,10 @@ saved_view_from_values(Profile0, CapabilityOverrides, FeatureOverrides0) ->
     Sections0 = maybe_put_saved_section(#{}, profile, Profile),
     Sections1 = maybe_put_saved_section(Sections0, capabilities, CapabilityOverrides),
     Sections2 = maybe_put_saved_section(Sections1, plugins, SavedPlugins),
-    imboy_policy_codec:public_term(maybe_put_saved_section(Sections2, features, SavedFeatures)).
+    imboy_policy_codec:public_map(maybe_put_saved_section(Sections2, features, SavedFeatures)).
 
 -spec normalize_saved_profile_value(term()) ->
-    community | enterprise | overseas_baseline | phase1_delivery | undefined.
+    standard | audited | overseas_baseline | phase1_delivery | undefined.
 normalize_saved_profile_value(undefined) ->
     undefined;
 normalize_saved_profile_value(Value) ->
@@ -571,7 +572,7 @@ normalize_saved_profile_value(Value) ->
     end.
 
 -spec resolve_profile(term()) ->
-    community | enterprise | overseas_baseline | phase1_delivery.
+    standard | audited | overseas_baseline | phase1_delivery.
 resolve_profile(ProfileConfig) ->
     case normalize_profile_input(ProfileConfig) of
         {ok, Profile} ->
@@ -581,7 +582,7 @@ resolve_profile(ProfileConfig) ->
     end.
 
 -spec effective_capabilities_for_profile(
-    community | enterprise | overseas_baseline | phase1_delivery, term()
+    standard | audited | overseas_baseline | phase1_delivery, term()
 ) ->
     map().
 effective_capabilities_for_profile(Profile, CapabilityConfig) ->
@@ -592,7 +593,7 @@ effective_capabilities_for_profile(Profile, CapabilityConfig) ->
     normalize_capabilities(maps:merge(Defaults, Overrides), Defaults).
 
 -spec effective_policy_components(
-    community | enterprise | overseas_baseline | phase1_delivery, term(), term()
+    standard | audited | overseas_baseline | phase1_delivery, term(), term()
 ) ->
     {map(), map(), map()}.
 effective_policy_components(Profile, CapabilityConfig, FeatureConfig) ->
@@ -618,7 +619,7 @@ apply_delivery_locked_features(Profile, Features) ->
 %% 压 false。否则未来新增的 plugin 键（未在 preset 枚举）会经
 %% switch_enabled(undefined) -> true 的 fail-open 缺省回到开启态。
 -spec apply_fail_closed_defaults(
-    community | enterprise | overseas_baseline | phase1_delivery, map()
+    standard | audited | overseas_baseline | phase1_delivery, map()
 ) -> map().
 apply_fail_closed_defaults(Profile, Merged) ->
     case imboy_profile_preset:fail_closed(Profile) of
@@ -659,7 +660,7 @@ effective_features_from_config(FeatureConfig) ->
     effective_features_from_switches(normalize_feature_switches(FeatureConfig)).
 
 -spec effective_features_for_profile(
-    community | enterprise | overseas_baseline | phase1_delivery, term()
+    standard | audited | overseas_baseline | phase1_delivery, term()
 ) ->
     map().
 effective_features_for_profile(Profile, FeatureConfig) ->
@@ -809,7 +810,7 @@ native_capability_value(Key, Capabilities) ->
 capability_requirement_met(Expected, Actual) when is_list(Expected) ->
     case imboy_policy_codec:is_charlist(Expected) of
         true ->
-            capability_requirement_met(unicode:characters_to_binary(Expected), Actual);
+            capability_requirement_met(checked_chars_to_binary(Expected), Actual);
         false ->
             lists:any(fun(Option) -> capability_requirement_met(Option, Actual) end, Expected)
     end;
@@ -840,12 +841,22 @@ capability_truthy(_) ->
 normalize_requirement_value(Value) when is_list(Value) ->
     case imboy_policy_codec:is_charlist(Value) of
         true ->
-            unicode:characters_to_binary(Value);
+            checked_chars_to_binary(Value);
         false ->
             [normalize_requirement_value(Item) || Item <- Value]
     end;
 normalize_requirement_value(Value) ->
     Value.
+
+%% Callers have already validated this list with is_charlist/1.
+checked_chars_to_binary(Value) ->
+    unicode:characters_to_binary(checked_chars(Value)).
+
+-spec checked_chars(term()) -> unicode:charlist().
+checked_chars([]) ->
+    [];
+checked_chars([Char | Rest]) when is_integer(Char), Char >= 0, Char =< 16#10FFFF ->
+    [Char | checked_chars(Rest)].
 
 -spec normalize_plugin_ref(term()) -> atom() | undefined.
 normalize_plugin_ref(Key) when is_atom(Key) ->
@@ -858,7 +869,10 @@ normalize_plugin_ref(Key) when is_binary(Key) ->
             undefined
     end;
 normalize_plugin_ref(Key) when is_list(Key) ->
-    normalize_plugin_ref(unicode:characters_to_binary(Key));
+    case imboy_policy_codec:unicode_binary(Key) of
+        {ok, Binary} -> normalize_plugin_ref(Binary);
+        invalid_encoding -> undefined
+    end;
 normalize_plugin_ref(_) ->
     undefined.
 
@@ -873,7 +887,10 @@ normalize_capability_ref(Key) when is_binary(Key) ->
             undefined
     end;
 normalize_capability_ref(Key) when is_list(Key) ->
-    normalize_capability_ref(unicode:characters_to_binary(Key));
+    case imboy_policy_codec:unicode_binary(Key) of
+        {ok, Binary} -> normalize_capability_ref(Binary);
+        invalid_encoding -> undefined
+    end;
 normalize_capability_ref(_) ->
     undefined.
 

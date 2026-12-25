@@ -27,36 +27,64 @@ send(ToEmail, Subject) ->
 %% @returns {ok, success} | {error, binary()}
 -spec send(binary(), binary(), binary()) -> {ok, success} | {error, binary()}.
 send(ToEmail, Subject, Body) ->
-    Option = config_ds:env(smtp_option),
-    Username =
-        case Option of
-            L when is_list(L) ->
-                case lists:keyfind(username, 1, L) of
-                    {_, U} -> U;
-                    false -> undefined
-                end;
-            _ ->
-                undefined
-        end,
-    Username2 = ec_cnv:to_binary(Username),
-    From =
-        case Option of
-            L2 when is_list(L2) ->
-                case lists:keyfind(from, 1, L2) of
-                    {_, FromValue} -> ec_cnv:to_binary(FromValue);
-                    false -> Username2
-                end;
-            _ ->
-                Username2
-        end,
+    case smtp_config(config_ds:env(smtp_option)) of
+        {ok, Options, Username, From} ->
+            send_configured(ToEmail, Subject, Body, Options, Username, From);
+        error ->
+            ?ERROR_LOG({smtp_config_error, invalid_address_type}),
+            {error, <<"SMTP From 地址未配置或格式无效"/utf8>>}
+    end.
 
+-spec smtp_config(term()) -> {ok, list(), binary(), binary()} | error.
+smtp_config(Options) when is_list(Options) ->
+    try
+        Username =
+            case lists:keyfind(username, 1, Options) of
+                {_, Value} -> smtp_address(Value);
+                false -> smtp_address(undefined)
+            end,
+        From =
+            case lists:keyfind(from, 1, Options) of
+                {_, FromValue} -> smtp_address(FromValue);
+                false -> Username
+            end,
+        {ok, Options, Username, From}
+    catch
+        error:badarg -> error;
+        error:function_clause -> error;
+        error:{case_clause, _} -> error
+    end;
+smtp_config(_) ->
+    error.
+
+-spec smtp_address(term()) -> binary().
+smtp_address(Value) when
+    is_atom(Value); is_binary(Value); is_integer(Value); is_float(Value)
+->
+    ec_cnv:to_binary(Value);
+smtp_address(Value) when is_list(Value) ->
+    iolist_to_binary(address_iolist(Value)).
+
+-spec address_iolist(term()) -> iolist().
+address_iolist([]) ->
+    [];
+address_iolist(Bin) when is_binary(Bin) ->
+    [Bin];
+address_iolist([Byte | Rest]) when is_integer(Byte), Byte >= 0, Byte =< 255 ->
+    [Byte | address_iolist(Rest)];
+address_iolist([Head | Rest]) ->
+    [address_iolist(Head) | address_iolist(Rest)].
+
+-spec send_configured(binary(), binary(), binary(), list(), binary(), binary()) ->
+    {ok, success} | {error, binary()}.
+send_configured(ToEmail, Subject, Body, Options, Username, From) ->
     %% RFC5322 校验：From 地址必须是合法 email 格式
     case is_valid_email(From) of
         false ->
             ?ERROR_LOG({smtp_config_error, invalid_from_address, From}),
             {error, <<"SMTP From 地址未配置或格式无效"/utf8>>};
         true ->
-            ClientOption = proplists:delete(from, Option),
+            ClientOption = proplists:delete(from, Options),
             Email = {
                 <<"text">>,
                 <<"html">>,
@@ -77,7 +105,7 @@ send(ToEmail, Subject, Body) ->
                 Encoded ->
                     _ = gen_smtp_client:send(
                         {
-                            Username2,
+                            Username,
                             [ToEmail],
                             Encoded
                         },

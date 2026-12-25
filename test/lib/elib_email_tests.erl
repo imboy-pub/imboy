@@ -463,3 +463,55 @@ send_handles_mimemail_encode_throw_test_() ->
             ?assertMatch({error, _}, Result)
         end
     ).
+
+smtp_address_configuration_contract_test_() ->
+    [
+        ?_test(smtp_address_configuration_case(Options, Expected))
+     || {Options, Expected} <- [
+            {
+                [{username, ["user", <<"@example.com">>]}],
+                {<<"user@example.com">>, <<"user@example.com">>}
+            },
+            {
+                [{username, 'user@example.com'}, {from, ["from", <<"@example.com">>]}],
+                {<<"user@example.com">>, <<"from@example.com">>}
+            },
+            {[{username, #{wrong => type}}, {from, <<"from@example.com">>}], error},
+            {[{username, <<"user@example.com">>}, {from, [$x, bad_byte]}], error},
+            {[{username, <<"user@example.com">>}, {from, <<"not-an-address">>}], error},
+            {[{username, <<"user@example.com">>, malformed}], error},
+            {#{username => <<"user@example.com">>}, error}
+        ]
+    ].
+
+smtp_address_configuration_case(Options, Expected) ->
+    meck:new(config_ds, [non_strict]),
+    meck:new(gen_smtp_client, [non_strict]),
+    meck:new(mimemail, [non_strict]),
+    try
+        meck:expect(config_ds, env, fun(smtp_option) -> Options end),
+        meck:expect(mimemail, encode, fun({_, _, Headers, _, _}) ->
+            proplists:get_value(<<"From">>, Headers)
+        end),
+        meck:expect(gen_smtp_client, send, fun({Username, _, From}, ClientOptions) ->
+            ?assertEqual(Expected, {Username, From}),
+            ?assertEqual(undefined, proplists:get_value(from, ClientOptions)),
+            ok
+        end),
+        Result = elib_email:send(<<"recipient@example.com">>, <<"test">>, <<>>),
+        case Expected of
+            error ->
+                ?assertMatch({error, _}, Result),
+                ?assertEqual(0, meck:num_calls(mimemail, encode, 1)),
+                ?assertEqual(0, meck:num_calls(gen_smtp_client, send, 2));
+            _ ->
+                ?assertEqual({ok, success}, Result),
+                ?assertEqual(1, meck:num_calls(mimemail, encode, 1)),
+                ?assertEqual(1, meck:num_calls(gen_smtp_client, send, 2)),
+                ?assert(meck:validate(gen_smtp_client))
+        end
+    after
+        meck:unload(mimemail),
+        meck:unload(gen_smtp_client),
+        meck:unload(config_ds)
+    end.

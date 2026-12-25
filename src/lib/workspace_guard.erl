@@ -185,7 +185,7 @@ abort_on_error({error, Reason}) ->
 %% 供 DS/Repo 层写入口收口（镜像 project_ds:create 模板），消除前置检查的
 %% "检查-写窗口"。WriteFun 返回值原样透传（错误由调用方或 with_tx 归一）。
 -spec write_tx({atom(), integer() | binary()}, fun((any()) -> Ret)) ->
-    Ret | {error, {integer(), binary()}}.
+    Ret | {error, term()} | {rollback, term()}.
 write_tx(Target, WriteFun) ->
     elib_pg:with_tx(fun(Conn) ->
         ok = abort_on_error(ensure_writable_tx(Conn, Target)),
@@ -197,7 +197,7 @@ write_tx(Target, WriteFun) ->
 %% WriteFun 并返回 {written, Ret}；行锁查询失败 fail-closed 抛 abort_tx。
 %% 仅用于派生计数（R3 #12/#18 语义），内容写路径必须用 write_tx/2。
 -spec write_tx_or_skip({atom(), integer() | binary()}, fun((any()) -> Ret)) ->
-    {written, Ret} | skipped | {error, term()}.
+    {written, Ret} | skipped | {error, term()} | {rollback, term()}.
 write_tx_or_skip(Target, WriteFun) ->
     elib_pg:with_tx(fun(Conn) ->
         case ensure_writable_tx(Conn, Target) of

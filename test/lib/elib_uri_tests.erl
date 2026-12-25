@@ -117,6 +117,15 @@ exclusion_param_with_list_url_test_() ->
         ?assert(binary:match(Result, <<"b=">>) =:= nomatch)
     end).
 
+exclusion_preserves_escaped_values_and_bare_keys_test() ->
+    Url = <<"https://example.invalid/img?q=A%26B&flag&drop=1">>,
+    Filtered = elib_uri:exclusion_param(Url, [<<"drop">>]),
+    Parsed = uri_string:parse(Filtered),
+    ?assertEqual(
+        [{<<"q">>, <<"A&B">>}, {<<"flag">>, true}],
+        uri_string:dissect_query(maps:get(query, Parsed))
+    ).
+
 %% ===================================================================
 %% get_params/1 测试
 %% ===================================================================
@@ -199,7 +208,7 @@ download_success_test_() ->
             FilePath = "./temp_test_image.jpg",
             ImageData = <<255, 254, 253, 0, 1, 2>>,
 
-            meck:expect(httpc, request, fun(get, {_Url, []}, _, []) ->
+            meck:expect(httpc, request, fun(get, {_Url, []}, _, [{body_format, binary}]) ->
                 {ok, {{'HTTP/1.1', 200, 'OK'}, [], ImageData}}
             end),
             meck:expect(file, open, fun(_Path, _Modes) -> {ok, mock_file} end),
@@ -223,7 +232,7 @@ download_http_error_test_() ->
         try
             Url = <<"https://example.com/404.jpg">>,
 
-            meck:expect(httpc, request, fun(get, {_Url, []}, _, []) ->
+            meck:expect(httpc, request, fun(get, {_Url, []}, _, [{body_format, binary}]) ->
                 {ok, {{'HTTP/1.1', 404, 'Not Found'}, [], <<>>}}
             end),
 
@@ -241,7 +250,7 @@ download_network_error_test_() ->
         try
             Url = <<"https://unreachable.com/file.jpg">>,
 
-            meck:expect(httpc, request, fun(get, {_Url, []}, _, []) ->
+            meck:expect(httpc, request, fun(get, {_Url, []}, _, [{body_format, binary}]) ->
                 {error, nxdomain}
             end),
 

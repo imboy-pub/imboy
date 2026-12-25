@@ -102,7 +102,7 @@ migrate_isolated(Caller, Ref, Path) ->
     Caller ! {Ref, Result}.
 
 migrate_connected(Path) ->
-    Conf = config_ds:env(super_account),
+    Conf = migration_connect_options(config_ds:env(super_account)),
     %% PG 不可达与 schema/配置故障必须可区分：PG 不可达 raise migration_pg_unavailable，
     %% 由调用方（imboy_app W-1 停库冷启动）选择降级；凭据/库名/权限等配置故障 raise
     %% migration_connect_failed 拒绝启动；schema 类故障仍走 migration_failed/dirty。
@@ -275,7 +275,7 @@ pg_listening() ->
                 Host =
                     case Host0 of
                         H when is_binary(H) -> binary_to_list(H);
-                        H when is_list(H) -> H
+                        H when is_list(H) -> checked_charlist(H)
                     end,
                 case gen_tcp:connect(Host, Port, [], ?PG_PROBE_TIMEOUT_MS) of
                     {ok, Socket} ->
@@ -365,9 +365,12 @@ verify_c2c_order_guards(Conn) ->
         "AND tgfoid=to_regprocedure('public.fn_c2c_order_write_guard()')"
     >>,
     case epgsql:squery(Conn, Sql) of
-        {ok, _, [{<<"3">>}]} -> ok;
-        {ok, _, [{Count}]} -> erlang:error({c2c_order_guards_missing, binary_to_integer(Count)});
-        {error, Reason} -> erlang:error({c2c_order_guards_check_failed, Reason})
+        {ok, _, [{<<"3">>}]} ->
+            ok;
+        {ok, _, [{Count}]} when is_binary(Count) ->
+            erlang:error({c2c_order_guards_missing, binary_to_integer(Count)});
+        {error, Reason} ->
+            erlang:error({c2c_order_guards_check_failed, Reason})
     end.
 
 migrate_msg_payload_plaintext() ->
@@ -402,7 +405,7 @@ migrate_msg_payload_plaintext(Tb, Key) ->
 %% imboy_migrate:set_max_id_seq().
 -spec set_max_id_seq() -> #{success := non_neg_integer(), fail := non_neg_integer()}.
 set_max_id_seq() ->
-    Conf = config_ds:env(super_account),
+    Conf = migration_connect_options(config_ds:env(super_account)),
     Path = get_scripts_path(),
     {ok, Conn} = epgsql:connect(Conf),
 
@@ -460,17 +463,39 @@ set_max_id_seq() ->
 %% Internal Function Definitions
 %% ===================================================================
 
+%% epgsql itself normalizes proplist options to a map. Do the same at
+%% the configuration boundary, leaving all options intact for the driver.
+-spec migration_connect_options(term()) -> map().
+migration_connect_options(Opts) when is_map(Opts) -> Opts;
+migration_connect_options(Opts) when is_list(Opts) ->
+    maps:from_list(migration_connect_entries(Opts));
+migration_connect_options(_) ->
+    erlang:error(badarg).
+
+-spec migration_connect_entries(list()) -> [{term(), term()}].
+migration_connect_entries([]) -> [];
+migration_connect_entries([{_, _} = Entry | Rest]) -> [Entry | migration_connect_entries(Rest)];
+migration_connect_entries(_) -> erlang:error(badarg).
+
+-spec checked_charlist(list()) -> string().
+checked_charlist([]) ->
+    [];
+checked_charlist([Char | Rest]) when is_integer(Char), Char >= 0, Char =< 16#10FFFF ->
+    [Char | checked_charlist(Rest)];
+checked_charlist(_) ->
+    erlang:error(badarg).
+
 % 获取处理后的脚本绝对路径
 -spec get_scripts_path() -> string().
 get_scripts_path() ->
     % 从配置获取路径，支持 $PROJECT_DIR 占位符
     RawPath = config_ds:env(scripts_path),
     % 展开 $PROJECT_DIR 为实际路径
-    case is_list(RawPath) of
-        true ->
-            expand_project_dir(RawPath);
-        false when is_binary(RawPath) ->
-            expand_project_dir(binary_to_list(RawPath));
+    case RawPath of
+        Path when is_list(Path) ->
+            expand_project_dir(checked_charlist(Path));
+        Path when is_binary(Path) ->
+            expand_project_dir(binary_to_list(Path));
         _ ->
             % 如果配置无效，使用默认路径
             filename:join(code:priv_dir(imboy), "migrations")

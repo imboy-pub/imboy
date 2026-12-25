@@ -91,7 +91,7 @@ canonical_json(Term) ->
 %% base64url(HMAC-SHA256(Secret, canonical_json))。
 %% PayloadMap 不可规范化（含 float 等）→ {error, non_canonical}。
 %% Secret 由调用方经 signing_key/0 取得（形态已由该函数保证）。
--spec sign(map(), binary()) -> {ok, binary()} | {error, non_canonical}.
+-spec sign(term(), term()) -> {ok, binary()} | {error, non_canonical}.
 sign(PayloadMap, Secret) when is_map(PayloadMap), is_binary(Secret) ->
     case canonical_json(PayloadMap) of
         {ok, Canonical} ->
@@ -110,7 +110,7 @@ sign(_PayloadMap, _Secret) ->
 %% **不回显原因**：malformed/tampered/foreign-结构统一 invalid（仅过期单独
 %% expired），调用方一律映射 400 invalid_request，错误 detail 不得进入响应体。
 %% O/App/W/filter 与当前请求的绑定比对是 handler 义务，不在本函数内。
--spec verify(binary(), binary()) -> {ok, map()} | {error, invalid | expired}.
+-spec verify(term(), term()) -> {ok, map()} | {error, invalid | expired}.
 verify(Cursor, Secret) when is_binary(Cursor), is_binary(Secret) ->
     case binary:split(Cursor, <<".">>, [global]) of
         [EncPayload, EncMac] when EncPayload =/= <<>>, EncMac =/= <<>> ->
@@ -241,17 +241,17 @@ expired(IssuedAt) ->
     IssuedAt + ?TTL_SECONDS < os:system_time(second).
 
 %% ------------------------------------------------------------------
-%% canonical JSON 编码（返回 iolist；调用方 iolist_to_binary）
+%% canonical JSON 编码（返回 iodata；调用方 iolist_to_binary）
 %% ------------------------------------------------------------------
 
--spec canonicalize(term()) -> {ok, iolist()} | {error, non_canonical}.
+-spec canonicalize(term()) -> {ok, iodata()} | {error, non_canonical}.
 canonicalize(Map) when is_map(Map) ->
     Keys = maps:keys(Map),
-    case lists:all(fun(K) -> is_binary(K) end, Keys) of
-        true ->
+    case binary_keys(Keys, []) of
+        {ok, BinaryKeys} ->
             %% Erlang binary 比较即 UTF-8 字节序：sort 后递归编码
-            encode_map(Map, lists:sort(Keys));
-        false ->
+            encode_map(Map, lists:sort(BinaryKeys));
+        error ->
             {error, non_canonical}
     end;
 canonicalize(L) when is_list(L) ->
@@ -273,6 +273,11 @@ canonicalize(null) ->
 %% 本合同请求字段禁止浮点，不得静默舍入后编码。
 canonicalize(_) ->
     {error, non_canonical}.
+
+-spec binary_keys([term()], [binary()]) -> {ok, [binary()]} | error.
+binary_keys([], Acc) -> {ok, Acc};
+binary_keys([K | Rest], Acc) when is_binary(K) -> binary_keys(Rest, [K | Acc]);
+binary_keys(_, _) -> error.
 
 -spec encode_map(map(), [binary()]) -> {ok, iolist()} | {error, non_canonical}.
 encode_map(_Map, []) ->

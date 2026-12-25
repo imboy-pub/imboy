@@ -51,7 +51,7 @@ start_link() ->
 %% @doc 增加计数器（默认增加 1）
 -spec increment(term()) -> ok.
 increment(Name) ->
-    increment(Name, 1).
+    ok = increment(Name, 1).
 
 %% @doc 增加计数器（指定增量）
 %%

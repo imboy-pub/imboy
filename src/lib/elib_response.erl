@@ -134,7 +134,7 @@ error_with_status(Req, HttpStatus, Msg, Data, Code) ->
     reply_json_with_status(HttpStatus, Code, Msg, Data, Req, #{}).
 
 %% @doc 尝试解析指定字段的JSON字符串为结构化数据
-%% @param Row 数据行（map 或 proplists:proplist() 格式）
+%% @param Row 数据行（map）
 %% @param Field 要解析的字段名
 %% @returns 解析后的数据行，如果解析失败则保持原样
 -spec json_decode_field(map(), any()) -> map().
@@ -169,28 +169,35 @@ json_decode_field(Row, Field) when is_map(Row) ->
     end.
 
 %% @doc 批量解析列表中所有记录的指定 JSON 字段
-%% @param Rows 数据行列表（map 或 proplists:proplist() 格式）
+%% @param Rows 数据行列表（map）
 %% @param Field 要解析的字段名
 %% @returns 解析后的数据行列表
 -spec json_decode_list_field
     (list(), any()) -> list();
     (any(), any()) -> any().
 json_decode_list_field(Rows, Field) when is_list(Rows) ->
-    [json_decode_field(Row, Field) || Row <- Rows];
+    [decode_map_row(Row, Field) || Row <- Rows];
 json_decode_list_field(Rows, _Field) ->
     Rows.
+
+%% A row must remain a map; malformed rows are not skipped or coerced.
+-spec decode_map_row(term(), term()) -> map().
+decode_map_row(Row, Field) when is_map(Row) ->
+    json_decode_field(Row, Field).
 
 %% ===================================================================
 %% Internal Functions
 %% ===================================================================
 
+%% The encoder already accepts scalar JSON payloads as well as containers.
+%% These private functions preserve the payload and let jsone validate it.
 %% @doc 生成JSON响应核心函数（不带额外选项）
 %% @param Code 响应码
 %% @param Msg 响应消息
 %% @param Payload 响应数据
 %% @param Req cowboy请求对象
 %% @returns cowboy_req:req() 更新后的请求对象
--spec reply_json(integer(), binary() | list(), map() | list(), cowboy_req:req()) ->
+-spec reply_json(integer(), binary() | list(), term(), cowboy_req:req()) ->
     cowboy_req:req().
 reply_json(Code, Msg, Payload, Req) ->
     reply_json(Code, Msg, Payload, Req, #{}).
@@ -202,14 +209,14 @@ reply_json(Code, Msg, Payload, Req) ->
 %% @param Req cowboy请求对象
 %% @param Options 额外选项
 %% @returns cowboy_req:req() 更新后的请求对象
--spec reply_json(integer(), binary() | list(), map() | list(), cowboy_req:req(), map()) ->
+-spec reply_json(integer(), binary() | list(), term(), cowboy_req:req(), map()) ->
     cowboy_req:req().
 reply_json(Code, Msg, Payload, Req, Options) ->
     reply_json_with_status(200, Code, Msg, Payload, Req, Options).
 
 %% @doc 生成带指定 HTTP 状态码的 JSON 响应。
 -spec reply_json_with_status(
-    pos_integer(), integer(), binary() | list(), map() | list(), cowboy_req:req(), map()
+    pos_integer(), integer(), binary() | list(), term(), cowboy_req:req(), map()
 ) -> cowboy_req:req().
 reply_json_with_status(HttpStatus, Code, Msg, Payload, Req, Options) ->
     Msg2 =

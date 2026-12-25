@@ -28,10 +28,22 @@ int_default_semantics_test_() ->
             {<<"POST">>, #{}, undefined, undefined},
             {<<"GET">>, [], 10, 10},
             {<<"POST">>, #{}, 10, 10},
+            {<<"GET">>, [], <<"10">>, 10},
+            {<<"POST">>, #{}, <<"10">>, <<"10">>},
             {<<"GET">>, [{<<"value">>, <<"42">>}], undefined, 42},
-            {<<"POST">>, #{<<"value">> => <<"42">>}, undefined, 42}
+            {<<"POST">>, #{<<"value">> => <<"42">>}, undefined, 42},
+            {<<"POST">>, #{<<"value">> => #{<<"n">> => 42}}, 10, 10}
         ]
     ].
+
+bare_query_parameter_remains_binary_and_preserves_order_test() ->
+    erase({elib_param, qs_vals}),
+    try
+        Req = #{method => <<"GET">>, qs => <<"value&value=defined">>},
+        ?assertEqual([<<"true">>, <<"defined">>], elib_param:get(value, Req, undefined))
+    after
+        erase({elib_param, qs_vals})
+    end.
 
 param_default_case(Function, Method, Params, Default, Expected) ->
     meck:new(cowboy_req, [non_strict]),

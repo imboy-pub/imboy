@@ -53,6 +53,10 @@ bad_json_test() ->
         imboy_env:parse_attachment_registry_json(<<"{not json">>)
     ).
 
+invalid_utf8_registry_returns_bad_json_test() ->
+    ?assertEqual({error, bad_json}, imboy_env:parse_attachment_registry_json(<<16#ff>>)),
+    ?assertEqual({error, bad_json}, imboy_env:parse_attachment_registry_json([16#110000])).
+
 non_object_test() ->
     ?assertMatch(
         {error, _},

@@ -10,14 +10,13 @@ apps = [
   { name = "imboy", dir = ".",
     src_dirs       = ["src", "src/adm", "src/api", "src/domain", "src/ds",
                       "src/lib", "src/logic", "src/mcp", "src/repo"],
-    extra_src_dirs = ["test", "test/adm"],
+    extra_src_dirs = ["test", "test/adm", "tools/eqwalizer"],
     ebin           = "ebin",
     include_dirs   = ["include"] },
 ]
 # 第三方依赖：只做索引/跳转，不参与类型检查
 # 第二项是 eqwalizer_support：仅供 `eqwalizer:` 类型/IDE 跳转索引。
-# R18 已证伪其 spec overlay 作用——OTP/BIF spec 内嵌于 elp 二进制，
-# 磁盘副本不参与检查（见 docs/reference/static-typechecking/eqwalizer-support-fork-plan.md）
+# eqwalizer_support 本身不覆盖 OTP 类型；本项目的精确类型更正在 tools/eqwalizer。
 deps = ["deps/*", ".elp/elp-repo/eqwalizer/eqwalizer_support"]
 
 [eqwalizer]

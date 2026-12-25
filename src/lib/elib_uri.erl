@@ -55,16 +55,20 @@ build_query(Base, Path, Args) ->
 %% @returns {ok, FilePath} | {error, Reason}
 %% @example
 %% elib_uri:download(<<"https://example.com/image.jpg">>, "./temp.jpg").
--spec download(binary(), binary()) -> {ok, binary()} | {error, term()}.
+-spec download(binary(), Path) -> {ok, Path} | {error, term()} when
+    Path :: file:filename_all().
 download(Url, FilePath) ->
     _ = application:ensure_started(ssl),
     _ = application:ensure_started(inets),
-    case httpc:request(get, {Url, []}, [], []) of
-        {ok, {{_, 200, _}, _Headers, Body}} ->
+    Options = [{body_format, binary}],
+    case httpc:request(get, {Url, []}, [], Options) of
+        {ok, {{_, 200, _}, _Headers, Body}} when is_binary(Body) ->
             {ok, File} = file:open(FilePath, [write, binary]),
             ok = file:write(File, Body),
             ok = file:close(File),
             {ok, FilePath};
+        {ok, {{_, 200, _}, _Headers, _Body}} ->
+            {error, unexpected_body_format};
         {ok, {{_, StatusCode, _}, _Headers, _Body}} ->
             {error, StatusCode};
         {error, Reason} ->
@@ -88,7 +92,7 @@ download(Url, FilePath) ->
 %% ).
 %% @see https://gist.github.com/leeyisoft/4cc8acd930910006b5251092e0013d07
 -spec upload(binary(), binary(), binary(), binary(), list()) ->
-    {ok, binary()} | {error, list()}.
+    {ok, jsone:json_value()} | {error, term()}.
 upload(URL, FilePath, Name, MimeType, RequestData) ->
     _ = application:ensure_started(ssl),
     _ = application:ensure_started(inets),
@@ -111,8 +115,10 @@ upload(URL, FilePath, Name, MimeType, RequestData) ->
     ),
     % ?DEBUG_LOG([response, Response]),
     case Response of
-        {ok, {{_, 200, _}, _Headers, Body}} ->
+        {ok, {{_, 200, _}, _Headers, Body}} when is_binary(Body) ->
             {ok, jsone:decode(Body, [{object_format, map}])};
+        {ok, {{_, 200, _}, _Headers, _Body}} ->
+            {error, unexpected_body_format};
         {ok, {{_, StatusCode, _}, _Headers, _Body}} ->
             {error, StatusCode};
         {error, Reason} ->
@@ -129,24 +135,52 @@ upload(URL, FilePath, Name, MimeType, RequestData) ->
 %%     [<<"width">>, <<"v">>]
 %% ).
 %%   %% <<"https://example.com/img.jpg?s=dev&a=123">>
--spec exclusion_param(binary() | list(), list()) -> binary().
+-spec exclusion_param(binary() | list(), list()) -> binary() | uri_string:error().
 exclusion_param(Url, Keys) when is_list(Url) ->
     exclusion_param(list_to_binary(Url), Keys);
 exclusion_param(Url, Keys) ->
-    UrlMap = uri_string:parse(Url),
+    UrlMap = parse_uri(Url),
     case maps:find(query, UrlMap) of
         error ->
             Url;
         {ok, <<>>} ->
             Url;
         {ok, Query} ->
-            Query2 = uri_string:dissect_query(Query),
-            Query3 = [[K, "=", V, "&"] || {K, V} <- Query2, lists:member(K, Keys) == false],
-            Query4 = iolist_to_binary(Query3),
-            uri_string:normalize(UrlMap#{query => Query4})
+            Pairs = split_filter_query(Query),
+            Kept = [Pair || {Key, _} = Pair <- Pairs, not lists:member(Key, Keys)],
+            %% Re-encode the values: a decoded literal '&' is part of a
+            %% value, not another query separator. Keep bare keys as bare.
+            case uri_string:compose_query(Kept) of
+                Encoded when is_binary(Encoded) ->
+                    normalize_binary_uri(UrlMap#{query => Encoded});
+                [] ->
+                    normalize_binary_uri(UrlMap#{query => <<>>});
+                {error, _, _} = Error ->
+                    Error
+            end
     end.
 
-% lists:droplast(uri_string:normalize(UrlMap#{query => Query4})).
+-spec split_filter_query(uri_string:uri_string()) ->
+    [{unicode:chardata(), unicode:chardata() | true}].
+split_filter_query(Query) ->
+    case uri_string:dissect_query(Query) of
+        Pairs when is_list(Pairs) -> Pairs;
+        {error, _, _} = Error -> error({bad_generator, Error})
+    end.
+
+-spec parse_uri(uri_string:uri_string()) -> uri_string:uri_map().
+parse_uri(Url) ->
+    case uri_string:parse(Url) of
+        Map when is_map(Map) -> Map;
+        {error, _, _} = Error -> error({badmap, Error})
+    end.
+
+-spec normalize_binary_uri(uri_string:uri_map()) -> binary() | uri_string:error().
+normalize_binary_uri(Map) ->
+    case uri_string:normalize(Map) of
+        Url when is_binary(Url) -> Url;
+        {error, _, _} = Error -> Error
+    end.
 
 % 获取URL中的所有参数
 -spec get_params(list() | binary()) -> {map(), map()}.
@@ -159,7 +193,7 @@ exclusion_param(Url, Keys) ->
 %  #{"a" => "344af61665efff23","s" => "dev","v" => "531378",
 %    "width" => "375"}}
 get_params(Url) ->
-    UrlMap = uri_string:parse(Url),
+    UrlMap = parse_uri(Url),
     Query = maps:get(query, UrlMap, ""),
     Query2 = uri_string:dissect_query(Query),
     {UrlMap, query_pairs_to_map(Query2)}.

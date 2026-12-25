@@ -37,7 +37,7 @@ load_file(Path) ->
 private_file(Path) ->
     absolute = filename:pathtype(Path),
     {ok, #file_info{type = regular, mode = Mode}} = file:read_link_info(Path),
-    0 = Mode band 8#077,
+    true = is_integer(Mode) andalso (Mode band 8#077) =:= 0,
     ok.
 
 pem(Map, Key) ->
@@ -94,5 +94,6 @@ read_alipay_cfg() ->
     },
     case read(alipay_login_gateway_url, fun() -> <<>> end) of
         <<>> -> Cfg;
-        Url -> Cfg#{gateway_url => binary_to_list(Url)}
+        Url when is_binary(Url) -> Cfg#{gateway_url => binary_to_list(Url)};
+        _ -> error(badarg)
     end.

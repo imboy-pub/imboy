@@ -39,7 +39,7 @@ map_to_query(Map) ->
         [ec_cnv:to_list(Key), "=", ec_cnv:to_list(Value)]
      || {Key, Value} <- maps:to_list(Map)
     ],
-    list_to_binary(string:join(Pairs, "&")).
+    iolist_to_binary(byte_chardata(lists:join("&", Pairs))).
 
 %% @doc 如果是 JSON 类型的字符串则解码，否则保持原数据类型
 %% @param B 输入数据（binary、list 或其他类型）
@@ -52,7 +52,7 @@ json_maybe(B) when is_binary(B) ->
         _ -> B
     end;
 json_maybe(S) when is_list(S) ->
-    B = iolist_to_binary(S),
+    B = iolist_to_binary(byte_chardata(S)),
     case B of
         <<${, _/binary>> -> jsone:decode(B, [{object_format, map}]);
         <<$[, _/binary>> -> jsone:decode(B, [{object_format, map}]);
@@ -69,14 +69,34 @@ json_maybe(Val) ->
 %% elib_cnv:implode(",", [<<"a">>, "b"]).
 %% elib_cnv:implode("','", [<<"a">>, "b"]).
 %% elib_cnv:implode(",", [1,2,3.3]).  %% <<"1,2,3.3">>
--spec implode(binary() | [binary() | list() | float() | integer()], list()) -> binary().
+-spec implode(binary() | iolist() | number(), list()) -> binary().
 implode(S, Li) when is_float(S) ->
     implode(io_lib:format("~p", [S]), Li);
 implode(S, Li) when is_integer(S) ->
     implode(integer_to_binary(S), Li);
 implode(Separator, Li) ->
-    Li2 = [[Separator, ec_cnv:to_binary(I)] || I <- Li],
-    iolist_to_binary(string:replace(iolist_to_binary(Li2), Separator, "")).
+    Items = [cnv_binary(I) || I <- Li],
+    Joined =
+        case Items of
+            [] ->
+                <<>>;
+            [_ | _] ->
+                Prefix = byte_chardata(Separator),
+                iolist_to_binary([[Prefix, I] || I <- Items])
+        end,
+    iolist_to_binary(string:replace(Joined, search_pattern(Separator), "")).
+
+%% string:split/3 converts a non-empty search pattern to codepoints before
+%% matching. Keep the separator's original bytes in the joined input.
+-spec search_pattern(term()) -> binary() | string().
+search_pattern(B) when is_binary(B) -> B;
+search_pattern(S) when is_list(S) ->
+    case unicode:characters_to_list(unicode_chardata(S)) of
+        Cs when is_list(Cs) -> Cs;
+        _ -> erlang:error(function_clause)
+    end;
+search_pattern(_) ->
+    erlang:error(badarg).
 
 %% @doc 从 list 中移除重复的元素
 %% @param List 输入列表
@@ -90,10 +110,10 @@ remove_dups([H | T]) ->
 %% @doc 从版本号中提取主版本号
 %% @param Vsn 版本号（binary、integer 或 tuple 格式）
 %% @returns 主版本号的二进制表示
--spec vsn_major(binary() | integer() | tuple()) -> binary().
+-spec vsn_major(term()) -> binary().
 vsn_major(Vsn) ->
     Major2 =
-        case ec_semver:parse(Vsn) of
+        case parse_version(Vsn) of
             {{Major, _, _, _}, _} ->
                 Major;
             {{Major, _, _}, _} ->
@@ -105,7 +125,20 @@ vsn_major(Vsn) ->
             {Major, _} ->
                 Major
         end,
-    ec_cnv:to_binary(Major2).
+    cnv_binary(Major2).
+
+%% ec_semver:parse/1 treats non-string terms as already parsed input. For
+%% list input ec_semver's fallback is the original byte sequence, not UTF-8
+%% normalization of the list.
+-spec parse_version(term()) -> term().
+parse_version(Vsn) when is_binary(Vsn) -> ec_semver:parse(Vsn);
+parse_version(Vsn) when is_list(Vsn) ->
+    case ec_semver_parser:parse(Vsn) of
+        {fail, _} -> {iolist_to_binary(byte_chardata(Vsn)), {[], []}};
+        Good -> Good
+    end;
+parse_version(Vsn) ->
+    Vsn.
 
 %% @doc 递归处理数据结构，转换以_at结尾的字段时间格式
 %% 支持处理Map、Proplist和嵌套结构
@@ -141,13 +174,19 @@ process_item(Item) ->
 %% @doc 处理键值对
 -spec process_key_value(any(), any()) -> any().
 process_key_value(Key, Value) ->
-    K = ec_cnv:to_binary(Key),
+    K = cnv_binary(Key),
     case elib_str:endswith(<<"_at">>, K) or elib_str:endswith(<<"_ts">>, K) of
         % 时间字段转换
-        true -> elib_dt:rfc3339_to(Value);
+        true -> datetime_value(Value);
         % 结构化数据处理
         false -> convert_structured(Value)
     end.
+
+-spec datetime_value(term()) -> term().
+datetime_value(V) when is_list(V); is_binary(V); is_integer(V); is_tuple(V); is_atom(V) ->
+    elib_dt:rfc3339_to(V);
+datetime_value(V) ->
+    V.
 
 %% @doc 处理结构化数据的递归转换
 -spec convert_structured(any()) -> any().
@@ -164,7 +203,7 @@ convert_structured(V) ->
 safe_to_binary(Term) ->
     try
         % 优先使用成熟的 ec_cnv:to_binary 处理基本类型
-        ec_cnv:to_binary(Term)
+        cnv_binary(Term)
     catch
         error:function_clause ->
             % 直接将复杂结构转换为字符串表示，简洁实用
@@ -190,10 +229,56 @@ safe_to_binary(Term) ->
 -spec safe_to_integer(term()) -> integer().
 safe_to_integer(Term) ->
     try
-        ec_cnv:to_integer(Term)
+        cnv_integer(Term)
     catch
         error:badarg ->
             0;
         error:function_clause ->
             0
     end.
+
+-spec cnv_binary(term()) -> binary().
+cnv_binary(S) when is_list(S) -> iolist_to_binary(byte_chardata(S));
+cnv_binary(V) when is_binary(V); is_atom(V); is_number(V) -> ec_cnv:to_binary(V);
+cnv_binary(_) -> erlang:error(function_clause).
+
+-spec cnv_integer(term()) -> integer().
+cnv_integer(S) when is_list(S) -> ec_cnv:to_integer(flat_chars(S));
+cnv_integer(V) when is_binary(V); is_number(V) -> ec_cnv:to_integer(V);
+cnv_integer(_) -> erlang:error(function_clause).
+
+-spec byte_chardata(term()) -> iodata().
+byte_chardata(B) when is_binary(B) -> B;
+byte_chardata(L) -> byte_iolist(L).
+
+-spec byte_iolist(term()) -> iolist().
+byte_iolist([]) -> [];
+byte_iolist([H | T]) -> [byte_element(H), byte_chardata(T)];
+byte_iolist(_) -> erlang:error(badarg).
+
+-spec byte_element(term()) -> byte() | iodata().
+byte_element(C) when is_integer(C), C >= 0, C =< 255 -> C;
+byte_element(Term) -> byte_chardata(Term).
+
+-spec unicode_chardata(term()) -> unicode:chardata().
+unicode_chardata(B) when is_binary(B) -> B;
+unicode_chardata([]) ->
+    [];
+unicode_chardata([H | T]) ->
+    Chars =
+        case H of
+            C when is_integer(C), C >= 0, C =< 16#10FFFF -> C;
+            C when is_integer(C) -> erlang:error(function_clause);
+            _ -> unicode_chardata(H)
+        end,
+    [Chars, unicode_chardata(T)];
+unicode_chardata(_) ->
+    erlang:error(badarg).
+
+-spec flat_chars(term()) -> string().
+flat_chars([]) ->
+    [];
+flat_chars([C | T]) when is_integer(C), C >= 0, C =< 16#10FFFF ->
+    [C | flat_chars(T)];
+flat_chars(_) ->
+    erlang:error(badarg).

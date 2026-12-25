@@ -148,6 +148,19 @@ plain_text_without_secrets_untouched_test() ->
     In = <<"消息发送成功 msg_id=42"/utf8>>,
     ?assertEqual(In, log_redact:text(In)).
 
+nested_unicode_text_redaction_test() ->
+    Input = [$[, [16#6D88], $], <<" user=">> | <<"sample@example.com">>],
+    ?assertEqual(<<"[消] user=[REDACTED]"/utf8>>, log_redact:text(Input)).
+
+malformed_unicode_text_returns_only_redaction_error_test() ->
+    ?assertEqual(<<"[REDACT_ERROR]">>, log_redact:text(<<"sample ", 16#C3>>)),
+    ?assertEqual(<<"[REDACT_ERROR]">>, log_redact:text([<<"sample ">>, {unexpected}])),
+    ?assertEqual(<<"[REDACT_ERROR]">>, log_redact:text([<<"sample ">>, <<255>>])).
+
+malformed_textual_key_redacts_value_test() ->
+    Key = [$x, {unexpected}],
+    ?assertEqual(#{Key => <<"[REDACTED]">>}, log_redact:term(#{Key => <<"sample-value">>})).
+
 text_non_string_passthrough_test() ->
     ?assertEqual(42, log_redact:text(42)),
     ?assertEqual(foo, log_redact:text(foo)).

@@ -21,6 +21,11 @@ is_numeric_rejects_non_numeric_values_test_() ->
         ?assertEqual(false, elib_type:is_numeric([1, 2, 3]))
     end).
 
+numeric_text_preserves_iodata_and_rejects_malformed_list_test() ->
+    ?assertEqual(true, elib_type:is_numeric([<<"-1">>, [".2", <<"e3">>]])),
+    ?assertEqual(false, elib_type:is_numeric([$1, not_a_byte])),
+    ?assertEqual(false, elib_type:is_numeric([256, $1])).
+
 is_proplist_accepts_key_value_list_test_() ->
     ?TEST_SIMPLE(fun() ->
         ?assertEqual(true, elib_type:is_proplist([{a, 1}, {b, <<"2">>}])),

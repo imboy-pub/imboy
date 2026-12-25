@@ -24,12 +24,33 @@ init() ->
 is_numeric(Value) when is_number(Value) ->
     true;
 is_numeric(Value) when is_binary(Value) ->
-    is_numeric(binary_to_list(Value));
+    numeric_text(Value);
 is_numeric(Value) when is_list(Value) ->
-    Regex = persistent_term:get({?MODULE, numeric_regex}),
-    re:run(Value, Regex, [{capture, none}]) =:= match;
+    try numeric_iolist(Value) of
+        Bytes -> numeric_text(Bytes)
+    catch
+        error:badarg -> false
+    end;
 is_numeric(_) ->
     false.
+
+-spec numeric_text(iodata()) -> boolean().
+numeric_text(Bytes) ->
+    Regex = persistent_term:get({?MODULE, numeric_regex}),
+    re:run(Bytes, Regex, [{capture, none}]) =:= match.
+
+%% Preserve nested byte lists, but reject arbitrary terms before calling re.
+-spec numeric_iolist(term()) -> iolist().
+numeric_iolist([]) ->
+    [];
+numeric_iolist(Bin) when is_binary(Bin) ->
+    [Bin];
+numeric_iolist([Byte | Rest]) when is_integer(Byte), Byte >= 0, Byte =< 255 ->
+    [Byte | numeric_iolist(Rest)];
+numeric_iolist([Head | Rest]) ->
+    [numeric_iolist(Head) | numeric_iolist(Rest)];
+numeric_iolist(_) ->
+    erlang:error(badarg).
 
 %% @doc 检查变量是否为属性列表格式
 %% @param Var 要检查的变量
@@ -93,7 +114,7 @@ is_proplist(Var) ->
 %% @returns true | false
 -spec is_mobile(binary() | list()) -> boolean().
 is_mobile(Mobile) ->
-    {_, P} = re:compile("^1[0-9]{10}$"),
+    {ok, P} = re:compile("^1[0-9]{10}$"),
     case re:run(Mobile, P) of
         {match, _} ->
             true;
@@ -110,7 +131,7 @@ is_mobile(Mobile) ->
 is_email(undefined) ->
     false;
 is_email(Email) ->
-    {_, P} = re:compile("^[a-zA-Z0-9_-]+@[a-zA-Z0-9_-]+(\\.[a-zA-Z0-9_-]+)+$"),
+    {ok, P} = re:compile("^[a-zA-Z0-9_-]+@[a-zA-Z0-9_-]+(\\.[a-zA-Z0-9_-]+)+$"),
     case re:run(Email, P) of
         {match, _} ->
             true;

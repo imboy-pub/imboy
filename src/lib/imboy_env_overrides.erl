@@ -75,14 +75,23 @@ secret_env_value(DirectEnv, FileEnv) ->
     Direct = os:getenv(DirectEnv),
     File = os:getenv(FileEnv),
     case {non_empty(Direct), non_empty(File)} of
-        {true, true} ->
+        {{present, _}, {present, _}} ->
             erlang:error({conflicting_env, DirectEnv, FileEnv});
-        {true, false} ->
-            {ok, unicode:characters_to_binary(string:trim(Direct))};
-        {false, true} ->
-            read_secret_file(FileEnv, File);
-        {false, false} ->
+        {{present, D}, undefined} ->
+            trim_secret(D, DirectEnv);
+        {undefined, {present, F}} ->
+            read_secret_file(FileEnv, F);
+        {undefined, undefined} ->
             undefined
+    end.
+
+-spec trim_secret(binary() | string(), string()) -> {ok, binary()}.
+trim_secret(Value, EnvVar) ->
+    try unicode:characters_to_binary(string:trim(Value)) of
+        Bin when is_binary(Bin) -> {ok, Bin};
+        _ -> erlang:error({invalid_secret_encoding, EnvVar})
+    catch
+        error:_ -> erlang:error({invalid_secret_encoding, EnvVar})
     end.
 
 -spec read_secret_file(string(), string()) -> {ok, binary()}.
@@ -93,7 +102,7 @@ read_secret_file(FileEnv, Path) ->
         {ok, #file_info{mode = Mode}} when (Mode band 8#777) =:= 8#600 ->
             case file:read_file(Path) of
                 {ok, Bin} ->
-                    {ok, unicode:characters_to_binary(string:trim(Bin))};
+                    trim_secret(Bin, FileEnv);
                 {error, Reason} ->
                     erlang:error({secret_file_unreadable, FileEnv, Reason})
             end;
@@ -186,10 +195,14 @@ override_origin_list_key(EnvVar, AppKey) ->
             ok
     end.
 
+-spec non_empty(false | string()) -> undefined | {present, string()}.
 non_empty(false) ->
-    false;
+    undefined;
 non_empty(Value) when is_list(Value) ->
-    string:trim(Value) =/= "".
+    case string:trim(Value) of
+        "" -> undefined;
+        _ -> {present, Value}
+    end.
 
 %% ===================================================================
 %% 迁入的自包含子系统开关族（原 imboy_env；仅 os:getenv + set_env，

@@ -3,10 +3,14 @@
 -include("eunit_setup.hrl").
 
 with_log_stub(TestFun) ->
-    ?WITH_MECK(elib_log, [
-        {'internal_log', 4, fun(_, _, _, _) -> ok end},
-        {'internal_log', 5, fun(_, _, _, _, _) -> ok end}
-    ], TestFun).
+    ?WITH_MECK(
+        elib_log,
+        [
+            {'internal_log', 4, fun(_, _, _, _) -> ok end},
+            {'internal_log', 5, fun(_, _, _, _, _) -> ok end}
+        ],
+        TestFun
+    ).
 
 %%%===================================================================
 %%% 基础测试
@@ -23,10 +27,11 @@ retry_success_test_() ->
         Attempts = ets:new(retry_success_attempts, [set, private]),
         try
             Fun = fun() ->
-                Current = case ets:lookup(Attempts, count) of
-                    [] -> 0;
-                    [{count, N}] -> N
-                end,
+                Current =
+                    case ets:lookup(Attempts, count) of
+                        [] -> 0;
+                        [{count, N}] -> N
+                    end,
                 ets:insert(Attempts, {count, Current + 1}),
 
                 case Current of
@@ -58,10 +63,11 @@ fixed_backoff_test_() ->
         StartTime = erlang:monotonic_time(millisecond),
         try
             Fun = fun() ->
-                Current = case ets:lookup(Attempts, count) of
-                    [] -> 0;
-                    [{count, N}] -> N
-                end,
+                Current =
+                    case ets:lookup(Attempts, count) of
+                        [] -> 0;
+                        [{count, N}] -> N
+                    end,
                 ets:insert(Attempts, {count, Current + 1}),
                 case Current of
                     0 -> erlang:error(too_soon);
@@ -105,10 +111,13 @@ different_error_types_test_() ->
     ],
 
     with_log_stub(fun() ->
-        lists:foreach(fun({Fun, _ExpectedError}) ->
-            Result = elib_retry:with_retry(Fun, 1, 10),
-            ?assertEqual({error, max_retries_exceeded}, Result)
-        end, TestCases)
+        lists:foreach(
+            fun({Fun, _ExpectedError}) ->
+                Result = elib_retry:with_retry(Fun, 1, 10),
+                ?assertEqual({error, max_retries_exceeded}, Result)
+            end,
+            TestCases
+        )
     end).
 
 %% @doc 测试返回值正确传递
@@ -141,8 +150,16 @@ timeout_success_test() ->
         success
     end,
 
-    ?assertEqual({ok, success},
-                 elib_retry:with_retry_and_timeout(Fun, 200, 1)).
+    ?assertEqual(
+        {ok, success},
+        elib_retry:with_retry_and_timeout(Fun, 200, 1)
+    ).
+
+timeout_infinity_waits_for_the_worker_test() ->
+    ?assertEqual(
+        {ok, finished},
+        elib_retry:with_retry_and_timeout(fun() -> finished end, infinity, 1)
+    ).
 
 %% @doc 测试带超时的失败场景（超时后重试）
 timeout_and_retry_test_() ->
@@ -151,15 +168,19 @@ timeout_and_retry_test_() ->
         ets:new(Attempts, [named_table, public, set]),
         try
             Fun = fun() ->
-                Current = case ets:lookup(Attempts, count) of
-                    [] -> 0;
-                    [{count, N}] -> N
-                end,
+                Current =
+                    case ets:lookup(Attempts, count) of
+                        [] -> 0;
+                        [{count, N}] -> N
+                    end,
                 ets:insert(Attempts, {count, Current + 1}),
 
                 case Current of
-                    0 -> timer:sleep(200), erlang:error(timeout);
-                    _ -> success
+                    0 ->
+                        timer:sleep(200),
+                        erlang:error(timeout);
+                    _ ->
+                        success
                 end
             end,
 
@@ -187,10 +208,11 @@ zero_delay_retry_test_() ->
         Attempts = ets:new(zero_delay_attempts, [set, private]),
         try
             Fun = fun() ->
-                Current = case ets:lookup(Attempts, count) of
-                    [] -> 0;
-                    [{count, N}] -> N
-                end,
+                Current =
+                    case ets:lookup(Attempts, count) of
+                        [] -> 0;
+                        [{count, N}] -> N
+                    end,
                 ets:insert(Attempts, {count, Current + 1}),
 
                 case Current of
@@ -234,16 +256,20 @@ backoff_strategy_test_() ->
         {exponential, "指数退避策略"},
         {linear, "线性退避策略"}
     ],
-    lists:map(fun({BackoffType, Desc}) ->
-        {Desc, ?_test(begin
-            Fun = fun() ->
-                timer:sleep(5),
-                success
-            end,
-            Result = elib_retry:with_retry(Fun, 2, 10, BackoffType),
-            ?assertEqual({ok, success}, Result)
-        end)}
-    end, TestCases).
+    lists:map(
+        fun({BackoffType, Desc}) ->
+            {Desc,
+                ?_test(begin
+                    Fun = fun() ->
+                        timer:sleep(5),
+                        success
+                    end,
+                    Result = elib_retry:with_retry(Fun, 2, 10, BackoffType),
+                    ?assertEqual({ok, success}, Result)
+                end)}
+        end,
+        TestCases
+    ).
 
 %%%===================================================================
 %%% 集成测试

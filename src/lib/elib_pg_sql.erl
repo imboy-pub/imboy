@@ -397,8 +397,10 @@ build_order_by(OrderSpec, ValidFields) ->
 build_condition_clause(Field, Value, ParamOffset) ->
     FieldBin = field_to_binary(Field),
     case Value of
-        {raw, RawSql} ->
+        {raw, RawSql} when is_binary(RawSql) ->
             {<<FieldBin/binary, " ", RawSql/binary>>, []};
+        {raw, _} ->
+            erlang:error(badarg);
         {in, List} when is_list(List) ->
             ParamEnd = ParamOffset + length(List) - 1,
             ParamPlaceholders = iolist_to_binary(
@@ -423,10 +425,12 @@ build_condition_clause(Field, Value, ParamOffset) ->
                 )
             ),
             {<<FieldBin/binary, " NOT IN (", ParamPlaceholders/binary, ")">>, List};
-        {op, Op, Val} ->
+        {op, Op, Val} when is_binary(Op) ->
             {<<FieldBin/binary, " ", Op/binary, " $", (integer_to_binary(ParamOffset))/binary>>, [
                 Val
             ]};
+        {op, _, _} ->
+            erlang:error(badarg);
         _ ->
             {<<FieldBin/binary, " = $", (integer_to_binary(ParamOffset))/binary>>, [Value]}
     end.
@@ -733,7 +737,8 @@ value_or_empty(_) ->
 
 -spec parse_result({ok, term()} | {ok, term(), term()} | {error, term()}) ->
     {ok, integer(), map()} | {error, term()}.
-parse_result({ok, _, [#{<<"id">> := Id}]}) -> {ok, Id, #{}};
+parse_result({ok, _, [#{<<"id">> := Id}]}) when is_integer(Id) -> {ok, Id, #{}};
+parse_result({ok, _, [#{<<"id">> := _}]}) -> {error, invalid_returning_id};
 % For epgsql result [{123}]
 parse_result({ok, _, [{Id}]}) when is_integer(Id) -> {ok, Id, #{}};
 % For epgsql result [{123}]

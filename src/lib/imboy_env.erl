@@ -111,8 +111,32 @@ normalize(undefined) -> <<>>;
 normalize(false) -> <<>>;
 normalize(B) when is_binary(B) -> B;
 normalize(A) when is_atom(A) -> atom_to_binary(A, utf8);
-normalize(L) when is_list(L) -> unicode:characters_to_binary(L);
+normalize(L) when is_list(L) -> utf8_binary(L);
 normalize(_) -> <<>>.
+
+%% Reject malformed lists rather than allowing a partial conversion tuple to
+%% become the configured environment.
+-spec utf8_binary(term()) -> binary().
+utf8_binary(Value) ->
+    case unicode:characters_to_binary(checked_chardata(Value)) of
+        Bin when is_binary(Bin) -> Bin;
+        _ -> error(invalid_env_encoding)
+    end.
+
+-spec checked_chardata(term()) -> unicode:chardata().
+checked_chardata(Bin) when is_binary(Bin) -> Bin;
+checked_chardata(Data) -> checked_charlist(Data).
+
+-spec checked_charlist(term()) -> unicode:charlist().
+checked_charlist(Bin) when is_binary(Bin) -> [Bin];
+checked_charlist([]) ->
+    [];
+checked_charlist([Char | Rest]) when is_integer(Char), Char >= 0, Char =< 16#10FFFF ->
+    [Char | checked_charlist(Rest)];
+checked_charlist([Head | Rest]) ->
+    [checked_chardata(Head) | checked_charlist(Rest)];
+checked_charlist(_) ->
+    error(invalid_env_encoding).
 
 %% @doc 从环境变量覆盖 application config 中的敏感值。
 %% 在 imboy_app:start/2 中 validate_runtime_config() 之前调用。
@@ -340,20 +364,9 @@ override_cluster_nodes() ->
         Raw when is_list(Raw), length(Raw) > 0 ->
             Nodes =
                 try
-                    Names = json:decode(unicode:characters_to_binary(Raw)),
+                    Names = json:decode(utf8_binary(Raw)),
                     true = is_list(Names),
-                    true = lists:all(
-                        fun(Name) ->
-                            is_binary(Name) andalso byte_size(Name) =< 255 andalso
-                                re:run(
-                                    Name,
-                                    <<"^[^@[:space:][:cntrl:]]+@[^@[:space:][:cntrl:]]+$">>,
-                                    [{capture, none}]
-                                ) =:= match
-                        end,
-                        Names
-                    ),
-                    [binary_to_atom(Name, utf8) || Name <- Names]
+                    [parse_cluster_node(Name) || Name <- Names]
                 catch
                     _:_ -> erlang:error({invalid_env, "IMBOY_CLUSTER_NODES", Raw})
                 end,
@@ -361,6 +374,12 @@ override_cluster_nodes() ->
         _ ->
             ok
     end.
+
+parse_cluster_node(Name) when is_binary(Name), byte_size(Name) =< 255 ->
+    match = re:run(Name, <<"^[^@[:space:][:cntrl:]]+@[^@[:space:][:cntrl:]]+$">>, [{capture, none}]),
+    binary_to_atom(Name, utf8);
+parse_cluster_node(_) ->
+    error(invalid_cluster_node).
 
 -spec parse_feature_boolean(string(), string()) -> boolean().
 parse_feature_boolean(EnvVar, Value) ->
@@ -613,7 +632,7 @@ override_attachment_registry_env() ->
 parse_attachment_registry_json(Raw) ->
     %% OTP 28 原生 json（与 product_terminology 同口径；独立 escript 场景
     %% 也可解析，不依赖 jsone 在 code path）
-    try json:decode(unicode:characters_to_binary(Raw)) of
+    try json:decode(utf8_binary(Raw)) of
         Decoded when is_map(Decoded) ->
             convert_registry(Decoded);
         Other ->

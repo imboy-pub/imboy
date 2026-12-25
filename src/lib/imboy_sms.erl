@@ -26,11 +26,12 @@ filter_mobile(Mobile) ->
 %% @returns {ok, success} | {error, Reason} | map()
 %% @example
 %% imboy_sms:send(<<"13800138000">>, <<"123456">>, <<"jsms">>).
--spec send(binary(), binary(), binary()) -> {ok, binary()} | {error, binary()} | map().
+-spec send(binary(), binary(), binary()) ->
+    {ok, binary() | map()} | {error, term()} | {error, number(), map()}.
 send(Mobile, Content, <<"yjsms">>) ->
-    Username = config_ds:env(yjsms_account, <<>>),
-    Password = config_ds:env(yjsms_secret, <<>>),
-    URL = config_ds:env(yjsms_url, <<>>),
+    Username = require_binary(config_ds:env(yjsms_account, <<>>)),
+    Password = require_text(config_ds:env(yjsms_secret, <<>>)),
+    URL = require_text(config_ds:env(yjsms_url, <<>>)),
     Ts = elib_dt:millisecond(),
     Headers = [
         {"Content-Type", "application/json"}
@@ -71,8 +72,8 @@ send(Mobile, Content, <<"yjsms">>) ->
 % 发送单条模板短信 API
 % imboy_sms:send(<<"13692177080">>, <<"123456">>).
 send(Mobile, Code, <<"jsms">>) ->
-    Username = config_ds:env(jpush_app_key, <<>>),
-    Password = config_ds:env(jpush_master_secret, <<>>),
+    Username = require_binary(config_ds:env(jpush_app_key, <<>>)),
+    Password = require_binary(config_ds:env(jpush_master_secret, <<>>)),
     TempId = config_ds:env(jsms_temp_id, <<>>),
     SignId = config_ds:env(jsms_sign_id, <<>>),
     Base64Credentials = base64:encode(<<Username/binary, ":", Password/binary>>),
@@ -141,7 +142,7 @@ test_post(Url, Data, Headers) ->
             {body_format, binary}
         ])
     of
-        {ok, {{_, 200, _}, _, Body}} ->
+        {ok, {{_, 200, _}, _, Body}} when is_binary(Body) ->
             try
                 {ok, jsone:decode(Body)}
             catch
@@ -186,7 +187,15 @@ decrypt_jverification_phone(Phone) ->
         PemBin = imboy_login_test_config:read(jverification_rsa_priv_key, fun() ->
             config_ds:env(jverification_rsa_priv_key, <<>>)
         end),
-        {ok, elib_cipher:rsa_decrypt(Phone, PemBin)}
+        {ok, elib_cipher:rsa_decrypt(Phone, require_binary(PemBin))}
     catch
         _:_ -> {error, <<"一键登录认证服务暂时不可用"/utf8>>}
     end.
+
+-spec require_binary(term()) -> binary().
+require_binary(Value) when is_binary(Value) -> Value;
+require_binary(_) -> erlang:error(badarg).
+
+-spec require_text(term()) -> binary() | list().
+require_text(Value) when is_binary(Value); is_list(Value) -> Value;
+require_text(_) -> erlang:error(badarg).

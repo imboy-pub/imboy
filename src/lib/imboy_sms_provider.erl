@@ -23,16 +23,18 @@
 -export([send_activation/3, provider/0]).
 
 %% Owner 激活短信 provider 合同。
-%% 实现方返回 ok | {error, Reason}；Reason 为 stable binary（可入日志，不含手机号）。
+%% 实现方返回 ok | {error, Reason}；Reason 可安全记录，不含手机号。
+-type provider_failure() :: binary() | simulated_failure.
+-type dispatch_failure() :: provider_failure() | provider_crashed | not_configured | invalid_args.
 -callback send_activation(
     Mobile :: binary(),
     Token :: binary(),
     OrgName :: binary()
-) -> ok | {error, binary()}.
+) -> ok | {error, provider_failure()}.
 
 %% @doc 派发一次激活短信发送尝试。永不抛异常——实现方异常收敛为
 %% {error, provider_crashed}（D12：发送链路故障不冒泡打断业务调用方）。
--spec send_activation(binary(), binary(), binary()) -> ok | {error, binary()}.
+-spec send_activation(term(), term(), term()) -> ok | {error, dispatch_failure()}.
 send_activation(Mobile, Token, OrgName) when
     is_binary(Mobile), is_binary(Token), is_binary(OrgName)
 ->

@@ -300,6 +300,18 @@ normalize_binary_charlist_test_() ->
         )
     end).
 
+normalize_binary_nested_chardata_test_() ->
+    ?TEST_SIMPLE(fun() ->
+        ?assertEqual(
+            <<"你好"/utf8>>, elib_str:normalize_binary([32, [<<"你"/utf8>>, $好], 32])
+        ),
+        ?assertEqual(
+            <<"　你好"/utf8>>, elib_str:normalize_binary([16#3000, [<<"你"/utf8>>, $好], 32])
+        ),
+        ?assertEqual(<<>>, elib_str:normalize_binary([<<"ok">>, invalid_codepoint])),
+        ?assertEqual(<<>>, elib_str:normalize_binary([<<"ok">>, <<255>>]))
+    end).
+
 normalize_binary_integer_test_() ->
     ?TEST_SIMPLE(fun() ->
         ?assertEqual(<<"42">>, elib_str:normalize_binary(42))

@@ -24,6 +24,22 @@ effective_explicit_workspace_test() ->
         restore_app_env(SavedApp)
     end.
 
+effective_nested_utf8_is_exact_test() ->
+    SavedApp = saved_app_env(),
+    try
+        application:set_env(imboy, product_experience, ["wor", <<"kspace">>]),
+        ?assertEqual(workspace, product_experience:effective()),
+        application:set_env(imboy, product_experience, ["wor", <<"kspace ">>]),
+        ?assertEqual(chat, product_experience:effective()),
+        ?assertEqual(
+            product_experience:digest(workspace, <<"1.0.0">>),
+            product_experience:digest(workspace, "1.0.0")
+        ),
+        ?assertError(badarg, product_experience:digest(workspace, [16#110000]))
+    after
+        restore_app_env(SavedApp)
+    end.
+
 effective_unknown_value_falls_back_to_chat_test() ->
     SavedApp = saved_app_env(),
     try

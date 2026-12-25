@@ -105,26 +105,35 @@ generation(Domain) ->
 dep_generation(Tag) ->
     generation({dep, Tag}).
 %% @doc 推进失效域 generation 并清理旧物理键（同步；19.3：先推进再失效旧值）。
--spec next_generation(term()) -> non_neg_integer().
+-spec next_generation(term()) -> non_neg_integer() | {error, sync_unavailable}.
 next_generation(Domain) ->
-    gen_call({next_generation, Domain}).
--spec next_dep_generation(term()) -> non_neg_integer().
+    generation_reply(gen_call({next_generation, Domain})).
+-spec next_dep_generation(term()) -> non_neg_integer() | {error, sync_unavailable}.
 next_dep_generation(Tag) ->
-    gen_call({next_dep_generation, Tag}).
+    generation_reply(gen_call({next_dep_generation, Tag})).
+
+generation_reply(N) when is_integer(N), N >= 0 -> N;
+generation_reply({error, sync_unavailable} = Error) -> Error.
 %% @doc 统一失效入口 imboy_cache:invalidate/1 的服务端：
 %% 本地 gen 推进 + 旧物理键清理 + 逻辑键 flush + 跨节点发布（协议自适应）。
--spec invalidate(term()) -> ok.
+-spec invalidate(term()) -> ok | {error, sync_unavailable}.
 invalidate(Key) ->
-    gen_call({invalidate, Key}).
+    case gen_call({invalidate, Key}) of
+        ok -> ok;
+        {error, sync_unavailable} = Error -> Error
+    end.
 %% @doc replicate SET（计划 2.2）：校验→分配版本→本地写→发布。
 %% 未 READY / 过载 / 未授权 / 超限（Nmax/大小/TTL）时明确报错，不伪装成功。
 -spec publish_set(term(), term(), non_neg_integer()) -> ok | {error, term()}.
 publish_set(Key, Value, TTL) ->
-    gen_call({publish_set, Key, Value, TTL}).
+    publish_reply(gen_call({publish_set, Key, Value, TTL})).
 %% @doc replicate DELETE：版本化删除 + 墓碑。
 -spec publish_delete(term()) -> ok | {error, term()}.
 publish_delete(Key) ->
-    gen_call({publish_delete, Key}).
+    publish_reply(gen_call({publish_delete, Key})).
+
+publish_reply(ok) -> ok;
+publish_reply({error, _} = Error) -> Error.
 -spec status() -> atom().
 status() ->
     case whereis(?MODULE) of
@@ -160,15 +169,14 @@ overloaded() ->
 -spec queue_depth() -> non_neg_integer().
 queue_depth() ->
     case whereis(?MODULE) of
-        undefined ->
-            %% sync 进程不可用（崩溃重启窗口/被停）：视同饱和（哨兵超过阈值），
-            %% 调用方 fail-closed 拒绝，而非 badarg 崩掉业务调用方
-            imboy_cache_policy:high_watermark() + 1;
-        Pid ->
+        Pid when is_pid(Pid) ->
             case process_info(Pid, message_queue_len) of
                 {message_queue_len, N} -> N;
                 _ -> 0
-            end
+            end;
+        _ ->
+            %% Missing or invalid registry entry is unavailable, not spare capacity.
+            imboy_cache_policy:high_watermark() + 1
     end.
 
 %% @doc 本地受管 Key；DELETE-only 版本行也必须保持读写边界。
@@ -246,7 +254,7 @@ handle_call({invalidate, Key}, _From, State) ->
 %% --- replicate 发布（C03 预算执行）---
 handle_call({publish_set, Key, Value, TTL}, _From, State) ->
     case imboy_cache_sync_apply:pre_publish(set, Key, Value, TTL, State) of
-        ok ->
+        ok when is_integer(TTL), TTL >= 0 ->
             {Rev, Seq, S1} = allocate(State),
             ExpiresAt = erlang:system_time(millisecond) + TTL * 1000,
             _ = depcache:set(Key, Value, TTL, [], ?DEPCACHE_SERVER),
@@ -268,7 +276,9 @@ handle_call({publish_set, Key, Value, TTL}, _From, State) ->
             {reply, ok, S1};
         {error, Reason} = Err ->
             _ = imboy_cache_sync_proto:record_reject(Reason),
-            {reply, Err, State}
+            {reply, Err, State};
+        ok ->
+            error(invalid_cache_publish_reply)
     end;
 handle_call({publish_delete, Key}, _From, State) ->
     case imboy_cache_sync_apply:pre_publish(delete, Key, undefined, 0, State) of
@@ -573,9 +583,11 @@ handle_sync_message({set, Key, Data, MaxAge, Depend}, State) ->
     %% 旧 SET 仅兼容未分类键，不能绕过本地策略或版本化写入边界。
     _ =
         case legacy_set_allowed(Key) of
-            true ->
+            true when is_integer(MaxAge), MaxAge >= 0, is_list(Depend) ->
                 incr(receive_total),
                 depcache:set(Key, Data, MaxAge, Depend, ?DEPCACHE_SERVER);
+            true ->
+                incr(reject_total);
             false ->
                 imboy_cache_sync_proto:record_reject(legacy_policy)
         end,
@@ -862,17 +874,22 @@ replication_capable() ->
         Expected = application:get_env(imboy, cluster_nodes, []),
         lists:any(
             fun({P, M}) ->
-                P =:= whereis(?MODULE) andalso maps:get(cache_protocol, M, undefined) =:= 2
+                P =:= whereis(?MODULE) andalso cache_member_protocol(M) =:= 2
             end,
             Members
         ) andalso
             length(Members) =< imboy_cache_policy:peer_max() + 1 andalso
             length(Expected) =< imboy_cache_policy:peer_max() + 1 andalso
             lists:all(fun(N) -> is_atom(N) andalso lists:member(N, Nodes) end, Expected) andalso
-            lists:all(fun({_, M}) -> maps:get(cache_protocol, M, undefined) =:= 2 end, Members)
+            lists:all(fun({_, M}) -> cache_member_protocol(M) =:= 2 end, Members)
     catch
         _:_ -> false
     end.
+
+cache_member_protocol(Meta) when is_map(Meta) ->
+    maps:get(cache_protocol, Meta, undefined);
+cache_member_protocol(Meta) ->
+    error({badmap, Meta}).
 
 -spec incr(atom()) -> ok.
 incr(reject_total) ->

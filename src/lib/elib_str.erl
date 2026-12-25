@@ -167,8 +167,8 @@ normalize_binary(Value) when is_binary(Value) ->
         _:_ -> Value
     end;
 normalize_binary(Value) when is_list(Value) ->
-    try unicode:characters_to_binary(string:trim(Value)) of
-        Bin when is_binary(Bin) -> Bin;
+    try unicode:characters_to_binary(checked_chardata(Value)) of
+        Bin when is_binary(Bin) -> normalize_binary(Bin);
         _ -> <<>>
     catch
         _:_ -> <<>>
@@ -177,6 +177,25 @@ normalize_binary(Value) when is_integer(Value) ->
     integer_to_binary(Value);
 normalize_binary(_) ->
     <<>>.
+
+%% Accept Unicode chardata without handing an arbitrary term list to unicode.
+-spec checked_chardata(term()) -> unicode:chardata().
+checked_chardata(Bin) when is_binary(Bin) ->
+    Bin;
+checked_chardata(List) ->
+    checked_charlist(List).
+
+-spec checked_charlist(term()) -> unicode:charlist().
+checked_charlist(Bin) when is_binary(Bin) ->
+    [Bin];
+checked_charlist([]) ->
+    [];
+checked_charlist([Char | Rest]) when is_integer(Char), Char >= 0, Char =< 16#10FFFF ->
+    [Char | checked_charlist(Rest)];
+checked_charlist([Head | Rest]) ->
+    [checked_chardata(Head) | checked_charlist(Rest)];
+checked_charlist(_) ->
+    error(badarg).
 
 %% @doc ASCII lowercase for binary tokens (replacement for cowboy_bstr:to_lower/1,
 %% removed in Cowboy 2.22). Keeps non-ASCII bytes untouched, matching the old

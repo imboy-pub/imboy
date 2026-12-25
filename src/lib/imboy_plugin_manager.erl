@@ -67,7 +67,8 @@ list_plugins() ->
         PT
     ),
     Items = lists:map(
-        fun(#{name := Name, manifest := MF} = M) ->
+        fun(#{name := Name, manifest := Manifest} = M) ->
+            MF = require_manifest_map(Manifest),
             Version = maps:get(version, MF, <<"0.0.0">>),
             Strategy = get_rollback_strategy(MF),
             State =
@@ -97,6 +98,12 @@ list_plugins() ->
         Plugins
     ),
     {ok, Items}.
+
+%% persistent_term accepts any value; preserve the map contract and its
+%% existing badmap failure if an internal publisher stores an invalid manifest.
+-spec require_manifest_map(term()) -> map().
+require_manifest_map(M) when is_map(M) -> M;
+require_manifest_map(Other) -> erlang:error({badmap, Other}).
 
 %% @doc 获取单个插件详情。
 -spec get_plugin(atom()) -> {ok, map()} | {error, not_found}.

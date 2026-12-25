@@ -62,7 +62,9 @@ sort_version() -> ?SORT_VERSION.
 %% 使用同一规范形式（repo 的 title/name 子句经本函数取规范词）。
 -spec canonical_q(term()) -> binary().
 canonical_q(Q) when is_binary(Q) ->
-    elib_str:trunc(string:trim(Q), 64);
+    case elib_str:trunc(string:trim(Q), 64) of
+        Normalized when is_binary(Normalized) -> Normalized
+    end;
 canonical_q(_) ->
     <<>>.
 

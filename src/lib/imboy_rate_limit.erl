@@ -120,9 +120,15 @@ retry_after_seconds(Ms) when is_integer(Ms) -> max(1, (max(0, Ms) + 999) div 100
 %% 缺一个可选键不得拖垮登录。显式 false 仅供受控关闭/切换演练；非法值 fail-fast。
 maybe_activate_limiter() ->
     case application:get_env(imboy, limiter_allow_empty_start, true) of
-        true -> login_attempt_ds:activate_empty(whereis(login_attempt_ds));
-        false -> ok;
-        Other -> erlang:error({invalid_config, limiter_allow_empty_start, Other})
+        true ->
+            case whereis(login_attempt_ds) of
+                Owner when is_pid(Owner) -> login_attempt_ds:activate_empty(Owner);
+                _ -> {error, unavailable}
+            end;
+        false ->
+            ok;
+        Other ->
+            erlang:error({invalid_config, limiter_allow_empty_start, Other})
     end.
 
 %% The throttle dependency starts before imboy, so its active scope may still

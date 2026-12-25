@@ -409,15 +409,16 @@ normalize_secret(Value) when is_binary(Value) ->
 normalize_secret(Value) when is_list(Value) ->
     %% sys.config 中的密钥按 UTF-8 字符串配置；非法 chardata 走 latin1 字节兜底
     %% （与 ec_cnv:to_binary 同语义，坏配置在 iolist_to_binary 处 fail-fast）
-    case unicode:characters_to_binary(Value) of
-        Bin when is_binary(Bin) -> Bin;
-        {error, _, _} -> erlang:iolist_to_binary(Value);
-        {incomplete, _, _} -> erlang:iolist_to_binary(Value)
+    case imboy_policy_codec:unicode_binary(Value) of
+        {ok, Bin} -> Bin;
+        invalid_encoding -> imboy_policy_codec:latin1_binary(Value)
     end;
 normalize_secret(Value) when is_atom(Value) ->
     atom_to_binary(Value, utf8);
-normalize_secret(Value) ->
-    ec_cnv:to_binary(Value).
+normalize_secret(Value) when is_number(Value) ->
+    ec_cnv:to_binary(Value);
+normalize_secret(_) ->
+    erlang:error(function_clause).
 
 %% ===================================================================
 %% Internal

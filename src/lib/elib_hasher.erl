@@ -108,10 +108,23 @@ aes_key() ->
         Key when is_binary(Key), byte_size(Key) =:= 32 ->
             Key;
         Key when is_list(Key), length(Key) =:= 32 ->
-            list_to_binary(Key);
+            iolist_to_binary(key_iolist(Key));
         _ ->
             erlang:error(invalid_postgre_aes_key)
     end.
+
+%% The configuration source returns term(); preserve OTP's existing iolist
+%% shape and badarg outcome without accepting additional key formats.
+-spec key_iolist(term()) -> iolist().
+key_iolist(Bin) when is_binary(Bin) -> [Bin];
+key_iolist([]) ->
+    [];
+key_iolist([Byte | Rest]) when is_integer(Byte), Byte >= 0, Byte =< 255 ->
+    [Byte | key_iolist(Rest)];
+key_iolist([Part | Rest]) when is_list(Part); is_binary(Part) ->
+    [key_iolist(Part) | key_iolist(Rest)];
+key_iolist(_) ->
+    erlang:error(badarg).
 
 %% @private 从历史脏数据里抠出明文
 %% 形态：encode(encrypt('<base64(明文)>', '<主密钥>', 'aes-cbc/pad:pkcs'), 'base64')

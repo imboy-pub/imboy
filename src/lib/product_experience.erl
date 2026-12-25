@@ -51,7 +51,7 @@ digest(Experience, AppVsn) ->
         "experience=",
         (to_binary(normalize(Experience)))/binary,
         ";app=",
-        (unicode:characters_to_binary(AppVsn))/binary
+        (utf8_binary(AppVsn))/binary
     >>,
     Hex = binary:encode_hex(crypto:hash(sha256, Payload), lowercase),
     binary:part(Hex, 0, 16).
@@ -62,7 +62,7 @@ digest(Experience, AppVsn) ->
 
 %% @doc 归一化任意输入为合法 experience：只认 chat / workspace
 %% （原子或对应 binary，忽略大小写差异不适用——binary 精确匹配），其余降级 chat。
--spec normalize(experience() | binary() | string() | term()) -> experience().
+-spec normalize(term()) -> experience().
 normalize(chat) ->
     chat;
 normalize(workspace) ->
@@ -71,7 +71,7 @@ normalize(<<"workspace">>) ->
     workspace;
 normalize(L) when is_list(L) ->
     try
-        normalize(unicode:characters_to_binary(L))
+        normalize(utf8_binary(L))
     catch
         _:_ -> chat
     end;
@@ -89,7 +89,39 @@ to_binary(workspace) ->
 -spec app_vsn() -> binary().
 app_vsn() ->
     case application:get_key(imboy, vsn) of
-        {ok, V} when is_list(V) -> unicode:characters_to_binary(V);
-        {ok, V} when is_binary(V) -> V;
-        _ -> <<"unknown">>
+        {ok, V} when is_list(V); is_binary(V) ->
+            try
+                utf8_binary(V)
+            catch
+                error:badarg -> <<"unknown">>
+            end;
+        _ ->
+            <<"unknown">>
     end.
+
+%% Keep chardata handling at the config boundary; don't trim experience or
+%% version strings, and don't hash a partial conversion of a malformed version.
+-spec utf8_binary(term()) -> binary().
+utf8_binary(Value) ->
+    case unicode:characters_to_binary(checked_chars(Value)) of
+        Bin when is_binary(Bin) -> Bin;
+        _ -> erlang:error(badarg)
+    end.
+
+-spec checked_chars(term()) -> unicode:chardata().
+checked_chars(Bin) when is_binary(Bin) ->
+    Bin;
+checked_chars(Value) ->
+    checked_charlist(Value).
+
+-spec checked_charlist(term()) -> unicode:charlist().
+checked_charlist(Bin) when is_binary(Bin) ->
+    [Bin];
+checked_charlist([]) ->
+    [];
+checked_charlist([Cp | Rest]) when is_integer(Cp), Cp >= 0, Cp =< 16#10FFFF ->
+    [Cp | checked_charlist(Rest)];
+checked_charlist([Head | Rest]) ->
+    [checked_chars(Head) | checked_charlist(Rest)];
+checked_charlist(_) ->
+    erlang:error(badarg).

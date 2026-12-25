@@ -52,9 +52,7 @@ discover(#state{recover_deadline_ms = Deadline} = State) ->
             enter_degraded(State);
         false ->
             discover_peers(State)
-    end;
-discover(State) ->
-    discover_peers(State).
+    end.
 -spec discover_peers(#state{}) -> {noreply, #state{}}.
 discover_peers(State) ->
     {AllPeers, V2Peers} = imboy_cache_sync:scope_members_by_capability(),
@@ -348,12 +346,11 @@ handle_recovery_source(FromNode, BootId, Epoch, ReadyFlag, FromPid, Changed, Has
             maybe_complete_round(State1#state{snapshot_round = RoundSt1})
     end.
 -spec current_or_new_round(#state{}) -> map().
-current_or_new_round(#state{snapshot_round = undefined, recover_deadline_ms = Dl}) ->
-    imboy_cache_sync_snapshot:recovery_round(0, Dl);
-current_or_new_round(#state{snapshot_round = RoundSt}) when is_map(RoundSt) ->
-    RoundSt;
-current_or_new_round(#state{recover_deadline_ms = Dl}) ->
-    imboy_cache_sync_snapshot:recovery_round(0, Dl).
+current_or_new_round(#state{snapshot_round = RoundSt, recover_deadline_ms = Dl}) ->
+    case RoundSt of
+        Round when is_map(Round) -> Round;
+        _ -> imboy_cache_sync_snapshot:recovery_round(0, Dl)
+    end.
 -spec changed_compensation(term(), term()) -> ok.
 changed_compensation(changed, Key) ->
     ok = imboy_cache_sync_apply:gap_compensation_key(Key);
@@ -366,7 +363,14 @@ maybe_complete_round(#state{snapshot_round = RoundSt0} = State0) when
     is_map(RoundSt0)
 ->
     State = select_cohort(State0),
-    RoundSt = State#state.snapshot_round,
+    case State#state.snapshot_round of
+        RoundSt when is_map(RoundSt) -> complete_round(RoundSt, State);
+        _ -> request_next_source(State)
+    end;
+maybe_complete_round(State) ->
+    State.
+
+complete_round(RoundSt, State) ->
     case round_ready(RoundSt) of
         true ->
             case sources_current(RoundSt) of
@@ -385,9 +389,7 @@ maybe_complete_round(#state{snapshot_round = RoundSt0} = State0) when
             end;
         false ->
             request_next_source(State)
-    end;
-maybe_complete_round(State) ->
-    State.
+    end.
 %% 同一接收节点仅拉取一个来源的一页；done 后再启动下一来源。
 request_next_source(#state{snapshot_round = #{peers := Peers, cohort_epoch := Target} = R} = State) ->
     Pending = [{N, P} || {N, P = #{authority := true, done := false}} <- maps:to_list(Peers)],
@@ -865,13 +867,9 @@ sweep_entry(_) ->
     ok.
 -spec is_sweepable(term(), term(), non_neg_integer(), non_neg_integer()) -> boolean().
 %% 过期墓碑：再保留一个 Tmax 写窗（陈旧事件防复活），之后连同 rindex 淘汰
-is_sweepable(K, {_Rev, _C, ExpiresAt, deleted, _Epoch}, NowMs, TTLms) ->
-    is_tuple(K) andalso tuple_size(K) =:= 2 andalso element(1, K) =:= rev andalso
-        ExpiresAt + TTLms < NowMs;
-%% 较旧 SET 可能有更长 TTL；总 counter 不能替代逐键版本下限。
-%% 值过期后保留有界版本窗口，仍计入 N/bytes，超过窗口才连 rindex 回收。
-is_sweepable(K, {_Rev, _C, ExpiresAt, live, _Epoch}, NowMs, TTLms) ->
-    is_tuple(K) andalso tuple_size(K) =:= 2 andalso element(1, K) =:= rev andalso
-        ExpiresAt + TTLms < NowMs;
+is_sweepable({rev, _}, {_Rev, _C, ExpiresAt, Kind, _Epoch}, NowMs, TTLms) when
+    is_integer(ExpiresAt), (Kind =:= deleted orelse Kind =:= live)
+->
+    ExpiresAt + TTLms < NowMs;
 is_sweepable(_, _, _, _) ->
     false.

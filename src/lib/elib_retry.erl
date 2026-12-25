@@ -85,7 +85,7 @@ with_retry(Fun, RetryCount, DelayMs, BackoffType) ->
 %% ```
 %% elib_retry:with_retry_and_timeout(Fun, 5000, 3).
 %% ```
--spec with_retry_and_timeout(fun(() -> T), non_neg_integer(), non_neg_integer()) ->
+-spec with_retry_and_timeout(fun(() -> T), timeout(), non_neg_integer()) ->
     {ok, T} | {error, any()}
 when
     T :: term().
@@ -99,7 +99,7 @@ with_retry_and_timeout(Fun, TimeoutMs, RetryCount) ->
 %% elib_retry:with_retry_and_timeout(Fun, 5000, 3, 2000).
 %% ```
 -spec with_retry_and_timeout(
-    fun(() -> T), non_neg_integer(), non_neg_integer(), non_neg_integer()
+    fun(() -> T), timeout(), non_neg_integer(), non_neg_integer()
 ) ->
     {ok, T} | {error, any()}
 when

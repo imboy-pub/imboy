@@ -159,7 +159,7 @@ do_fetch_in_process([Item | Rest]) ->
             {body_format, binary}
         ])
     of
-        {ok, {{_, 200, _}, _, Body}} ->
+        {ok, {{_, 200, _}, _, Body}} when is_binary(Body) ->
             Sha = binary:encode_hex(crypto:hash(sha256, Body), lowercase),
             case byte_size(Body) =:= WantSize andalso Sha =:= WantSha of
                 true ->
@@ -173,6 +173,8 @@ do_fetch_in_process([Item | Rest]) ->
                 false ->
                     {error, part_integrity_mismatch}
             end;
+        {ok, {{_, 200, _}, _, _}} ->
+            {error, {fetch_error, invalid_body_format}};
         {ok, {{_, S, _}, _, _}} ->
             {error, {fetch_status, S}};
         {error, R} ->
@@ -273,10 +275,15 @@ run_worker(Es, Script, Task) ->
     ok = file:write_file(TaskFile, Encoded),
     ok = file:change_mode(TaskFile, 8#600),
     try
+        ScriptArg =
+            case unicode:characters_to_list(Script) of
+                Arg when is_list(Arg) -> Arg;
+                _ -> erlang:error(badarg)
+            end,
         Port = erlang:open_port(
             {spawn_executable, Es},
             [
-                {args, [unicode:characters_to_list(Script), TaskFile]},
+                {args, [ScriptArg, TaskFile]},
                 {parallelism, false},
                 exit_status
             ]
