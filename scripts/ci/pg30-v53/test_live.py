@@ -332,7 +332,8 @@ class BaselineDiagnostics(unittest.TestCase):
         return {"profile": "short_rehearsal", "outage_seconds": 95,
                 "phase_offsets_s": {"baseline": [-10, 0]}, "preheat_c2c_leases": True,
                 "heartbeat_interval_s": 5, "run_id": "synthetic-test",
-                "units": [dict(phase="baseline", family=f, unit_key=f"{f}-{i}", planned_offset_s=-8)
+                "units": [dict(phase="baseline", family=f, unit_key=f"{f}-{i}", planned_offset_s=-8,
+                               control_id=baseline.CONTROL_IDS[i] if f == "control" else None)
                           for f, n in baseline.FAMILIES.items() for i in range(n)]}
 
     def witness(self, baseline):
@@ -398,6 +399,36 @@ class BaselineDiagnostics(unittest.TestCase):
         r = baseline.receipt(w, units, False)
         self.assertEqual((r["outcome"], r["business"][0]["state"], r["preheat_elapsed"],
                           r["units_scheduled_after_window"]), ("BUSINESS_UNIT", "PENDING", "GE_10S", True))
+
+    def test_observes_only_selected_control_failure_without_raw_fields(self):
+        import baseline_v53 as baseline
+
+        w, units = self.witness(baseline)
+        key = w.control_key
+        self.assertEqual(key, "control-1")
+        w.emit("unit_finished", unit_key="control-0", sent_count=1, errors=["private-case-value"])
+        self.assertEqual(w.control, baseline.CONTROL_EXPECTED)
+        cases = [
+            ("no_reply_to_revoked_request", ("NO_REPLY", "NO_REPLY_OR_CLOSED")),
+            ("exception:RawException:private-case-value", ("EXECUTION_EXCEPTION", "NOT_OBSERVED")),
+            ("private-case-value", ("UNCLASSIFIED", "NOT_OBSERVED")),
+        ]
+        for tag, expected in cases:
+            with self.subTest(case=expected[0]):
+                w.emit("unit_finished", unit_key=key, sent_count=1, errors=[tag])
+                report = baseline.receipt(w, units, False)
+                self.assertEqual(report["control1_detail"], {"name": baseline.CONTROL_IDS[1],
+                                                            **dict(zip(baseline.CONTROL_FIELDS, expected))})
+                self.assertNotIn("private-case-value", json.dumps(report))
+                stock = next(row for row in w.stock_rows() if row.get("unit_key") == key)
+                self.assertEqual(stock, {"event": "unit_finished", "unit_key": key, "accepted": False,
+                                        "rejected": False, "sent_count": True, "errors": True})
+        for bad in ({"name": baseline.CONTROL_IDS[0]},
+                    {"class": "NO_ERROR", "reply": "EXPECTED_REFUSAL"},
+                    {"class": "private-case-value"},
+                    {"raw": "private-case-value"}):
+            with self.assertRaises(ValueError):
+                baseline.validate(report | {"control1_detail": report["control1_detail"] | bad})
 
     def test_requires_original_running_pg_without_restarts(self):
         import baseline_v53 as baseline
@@ -490,5 +521,144 @@ class BaselineDiagnostics(unittest.TestCase):
         self.assertEqual(sum(name == "check_pg" for name, _ in activity), 1)
         self.assertEqual(sum(name == "close" for name, _ in activity), 4)
         self.assertEqual(baseline.receipt(witness, units, got)["outcome"], "BASELINE_MET")
+
+class BaselineFixtureMembership(unittest.TestCase):
+    def test_one_self_leave_only_after_exact_initial_membership(self):
+        import baseline_fixture_v53 as fixture
+
+        a = "900101,900102,900103,900104"
+        b = "900101,900102,900103"
+        reads = iter([f"7|{a}|{a}\n", f"7|{a}|{b}\n"])
+        initial = dict.fromkeys(fixture.USERS, ("active", 1))
+        final = initial | {fixture.REMOVED: ("revoked", 2)}
+        journal = iter([initial, final])
+        calls = []
+
+        def sql(statement):
+            self.assertTrue(statement.strip().startswith("BEGIN READ ONLY"))
+            return next(reads)
+
+        def read(epoch):
+            self.assertEqual(epoch, 7)
+            return next(journal)
+
+        published = []
+        receipt = fixture.prepare(sql, read, lambda: calls.append("ordinary self-leave"), published.append)
+        self.assertEqual(calls, ["ordinary self-leave"])
+        self.assertEqual(published, [receipt])
+        self.assertEqual(receipt, {"stage": "COMPLETE", "class": "READY",
+                                   "before": {"pg": True, "journal": True},
+                                   "after": {"cutover": True, "pg": True, "journal": True}})
+
+    def test_refuses_conflicting_initial_or_projected_membership(self):
+        import baseline_fixture_v53 as fixture
+
+        a = "900101,900102,900103,900104"
+        b = "900101,900102,900103"
+        initial = dict.fromkeys(fixture.USERS, ("active", 1))
+        revoked = initial | {fixture.REMOVED: ("revoked", 2)}
+        cases = [([f"7|{a}|{b}\n"], [initial], 0, "BEFORE_PG"),
+                 ([f"7|{a}|{a}\n"], [revoked], 0, "BEFORE_JOURNAL"),
+                 ([f"7|{a}|{a}\n", f"8|{a}|{b}\n"], [initial], 1, "AFTER_PG"),
+                 ([f"7|{a}|{a}\n", f"7|{b}|{b}\n"], [initial], 1, "AFTER_PG"),
+                 ([f"7|{a}|{a}\n", f"7|{a}|{b}\n"], [initial, initial], 1, "AFTER_JOURNAL")]
+        for rows, journal, expected_calls, phase in cases:
+            with self.subTest(phase=phase):
+                sql_rows, journal_rows = iter(rows), iter(journal)
+                calls, published = [], []
+                with self.assertRaises(ValueError):
+                    fixture.prepare(lambda _: next(sql_rows), lambda _: next(journal_rows),
+                                    lambda: calls.append(True), published.append)
+                self.assertEqual(len(calls), expected_calls)
+                self.assertEqual(len(published), 1)
+                self.assertEqual((published[0]["stage"], published[0]["class"]),
+                                 (phase, "SHAPE_MISMATCH"))
+
+    def test_transport_unavailable_is_not_refused_and_never_exports_exception_text(self):
+        import baseline_fixture_v53 as fixture
+
+        a = "900101,900102,900103,900104"
+        initial = dict.fromkeys(fixture.USERS, ("active", 1))
+        reports = []
+
+        def unexpected_unavailable():
+            raise RuntimeError("sensitive source text")
+
+        with self.assertRaises(RuntimeError):
+            fixture.prepare(lambda _: f"7|{a}|{a}\n", lambda _: initial,
+                            unexpected_unavailable, reports.append)
+        self.assertEqual(reports, [{"stage": "SELF_LEAVE", "class": "UNAVAILABLE",
+                                   "before": {"pg": True, "journal": True},
+                                   "after": {"cutover": False, "pg": False, "journal": False}}])
+        self.assertNotIn("sensitive source text", json.dumps(reports[0]))
+
+    def test_projection_timeout_has_distinct_finite_receipt(self):
+        from unittest.mock import patch
+        import baseline_fixture_v53 as fixture
+
+        a = "900101,900102,900103,900104"
+        reports = []
+        initial = dict.fromkeys(fixture.USERS, ("active", 1))
+        with patch.object(fixture.time, "monotonic", side_effect=(0, 21)):
+            with self.assertRaises(fixture.FixtureRefused):
+                fixture.prepare(lambda _: f"7|{a}|{a}\n", lambda _: initial, lambda: None, reports.append)
+        self.assertEqual(reports, [{"stage": "AFTER_PG", "class": "PROJECTION_TIMEOUT",
+                                   "before": {"pg": True, "journal": True},
+                                   "after": {"cutover": True, "pg": False, "journal": False}}])
+
+    def test_receipt_rejects_non_booleans_unknown_labels_and_false_ready(self):
+        import baseline_fixture_v53 as fixture
+
+        valid = {"stage": "AFTER_PG", "class": "SHAPE_MISMATCH",
+                 "before": {"pg": True, "journal": True},
+                 "after": {"cutover": False, "pg": False, "journal": False}}
+        self.assertIs(fixture.validate_receipt(valid), valid)
+        for change in ({"stage": "private"}, {"class": "READY"}, {"raw": "ignored"},
+                       {"after": {"cutover": 0, "pg": False, "journal": False}},
+                       {"after": {"cutover": False, "pg": True, "journal": False}},
+                       {"class": "PROJECTION_TIMEOUT"}):
+            with self.assertRaises(ValueError):
+                fixture.validate_receipt(valid | change)
+
+    def test_self_leave_makes_only_one_own_membership_request_with_synthetic_transport(self):
+        import baseline_fixture_v53 as fixture
+
+        actions = []
+
+        class DummyClient:
+            def __init__(self, *_args, **_kwargs):
+                pass
+
+            async def connect(self):
+                actions.append("connect")
+
+            def mark(self):
+                return 0
+
+            async def send(self, frame):
+                if frame != "ping":
+                    raise AssertionError("only ordinary session readiness traffic is allowed here")
+
+            async def wait_for(self, accept, **_kwargs):
+                return {"raw": "pong"} if accept({"raw": "pong"}) else None
+
+            async def close(self):
+                actions.append("close")
+
+        def http(base, method, path, _token, did, body, *, signing_key):
+            self.assertEqual((method, did, body["member_uids"]), ("POST", "88014", [fixture.REMOVED]))
+            actions.append("one authorized self-leave")
+            return 200, {"code": 0}, None
+
+        ctrl = SimpleNamespace(safe_endpoints=lambda _: None, WSClient=DummyClient, http_json=http)
+        cfg = SimpleNamespace(http_base="http://127.0.0.1:25200", ws_url="ws://127.0.0.1:25200/api/v1/ws")
+        fixture.self_leave(ctrl, cfg, {"uid": fixture.REMOVED, "did": "88014", "token": "local-fake"},
+                           b"local-fake", Path("/unused"))
+        self.assertEqual(actions, ["connect", "one authorized self-leave", "close"])
+        with self.assertRaises(ValueError):
+            fixture.self_leave(ctrl, cfg, {"uid": fixture.USERS[0], "did": "88014", "token": "local-fake"},
+                               b"local-fake", Path("/unused"))
+        self.assertEqual(len(actions), 3)
+
 if __name__ == "__main__":
     unittest.main()

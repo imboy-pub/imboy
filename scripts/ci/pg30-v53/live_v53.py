@@ -18,6 +18,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import IO
 
+import baseline_fixture_v53 as membership
 import baseline_v53 as baseline
 import live_readyz_diagnostics as diag
 import migrate_v53 as migration
@@ -630,6 +631,17 @@ def main():
                 stock = controller.make_cfg(controller.build_parser().parse_args(args_only[3:]))
                 prep.require(bind_stock(controller, cfg, pg, candidate) == seen,
                              "baseline fixture changed before observation")
+                stage = "baseline_membership"
+                membership.prepare(
+                    lambda query: sql(query, NATIVE_USER, app),
+                    lambda epoch: membership.journal_roster(native / "bin/erl", cfg, pg, env,
+                                                            private_value(root / "cookie", 48), epoch),
+                    lambda: membership.self_leave(controller, cfg, tokens["dave"],
+                                                 controller.fixture_signing_key(root / HMAC_PATH),
+                                                 root / "empty-membership-frames"),
+                    lambda record: prep.write_json(job / membership.PROOF, record),
+                )
+                stage = "baseline_diagnostic"
                 result = baseline.run(controller, stock, pg, tokens)
                 prep.require(bind_stock(controller, cfg, pg, candidate) == seen,
                              "baseline fixture changed after observation")

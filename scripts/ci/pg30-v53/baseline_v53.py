@@ -19,6 +19,15 @@ PREHEAT_TIMES = ("NOT_RUN", "LT_2S", "2_TO_5S", "5_TO_10S", "GE_10S")
 UNIT_STATES = ("NOT_STARTED", "PENDING", "ERROR", "UNSENT", "WRONG_RESULT", "EXPECTED")
 REPLIES = ("NOT_OBSERVED", "MISMATCH", "EXPECTED")
 OUTCOMES = ("CLIENT_CONNECT", "PREHEAT", "PONG", "BUSINESS_UNIT", "BASELINE_MET")
+# Frozen plans sort units before assigning the diagnostic family ordinal.
+CONTROL_IDS = ("non_author_delete", "revoked_member_c2g_send")
+CONTROL_NO_OBSERVATION = ("NOT_OBSERVED", "NOT_OBSERVED")
+CONTROL_KNOWN = {
+    "no_reply_to_revoked_request": ("NO_REPLY", "NO_REPLY_OR_CLOSED"),
+    "revoked_request_accepted": ("UNEXPECTED_ACCEPTANCE", "UNEXPECTED_ACCEPTANCE"),
+}
+CONTROL_EXPECTED = ("NO_ERROR", "EXPECTED_REFUSAL")
+CONTROL_FIELDS = ("class", "reply")
 
 
 def authorize(requested, env):
@@ -36,16 +45,33 @@ def baseline_units(plan):
                  and plan["preheat_c2c_leases"] is True and plan["heartbeat_interval_s"] == 5
                  and len({u["unit_key"] for u in units}) == len(units) == sum(FAMILIES.values())
                  and all(-PHASE_S <= u["planned_offset_s"] < 0 for u in units)
-                 and {f: sum(u["family"] == f for u in units) for f in FAMILIES} == FAMILIES,
+                 and {f: sum(u["family"] == f for u in units) for f in FAMILIES} == FAMILIES
+                 and tuple(u.get("control_id") for u in units if u["family"] == "control") == CONTROL_IDS,
                  "frozen baseline contract changed")
     return units
 
 
+def observe_control(row):
+    # Completed stock result only. Do not inspect replies or keep error text.
+    errors = row.get("errors", ())
+    if not errors and row.get("rejected") is True:
+        return CONTROL_EXPECTED
+    if len(errors) == 1 and isinstance(errors[0], str):
+        known = CONTROL_KNOWN.get(errors[0])
+        if known is not None:
+            return known
+        if errors[0].startswith("exception:"):
+            return ("EXECUTION_EXCEPTION", "NOT_OBSERVED")
+    return ("UNCLASSIFIED", "NOT_OBSERVED")
+
+
 class Witness:
-    """Store only fields the stock baseline predicate consumes, in memory."""
+    """Keep stock predicate fields and one typed control observation in memory."""
 
     def __init__(self, units):
         self.keys = {u["unit_key"] for u in units}
+        self.control_key = next(u["unit_key"] for u in units if u.get("control_id") == CONTROL_IDS[1])
+        self.control = CONTROL_NO_OBSERVATION
         self.connected = dict.fromkeys(ROLES, False)
         self.preheat = dict.fromkeys(PEERS, "NOT_OBSERVED")
         self.pongs = dict.fromkeys(ROLES, "NOT_OBSERVED")
@@ -68,6 +94,8 @@ class Witness:
                 rejected=row.get("rejected") is True,
                 sent_count=bool(row.get("sent_count")), errors=bool(row.get("errors")),
             )
+            if row["unit_key"] == self.control_key:
+                self.control = observe_control(row)
 
     def timing_at(self, elapsed, now, deadline):
         self.late_schedule = now >= deadline
@@ -113,7 +141,9 @@ def receipt(witness, units, outcome_stock):
                          journal_head=prep.JOURNAL, window_s=PHASE_S, outcome=result,
                          connected=witness.connected, preheat=witness.preheat, pongs=witness.pongs,
                          preheat_elapsed=witness.timing, units_scheduled_after_window=witness.late_schedule,
-                         business=rows, pg_lifecycle="UNCHANGED", short_outage="NOT_RUN",
+                         business=rows, control1_detail={"name": CONTROL_IDS[1],
+                                                        **dict(zip(CONTROL_FIELDS, witness.control))},
+                         pg_lifecycle="UNCHANGED", short_outage="NOT_RUN",
                          formal_pg30="NOT_RUN"))
 
 
@@ -122,7 +152,7 @@ def validate(d):
                  journal_head=prep.JOURNAL, window_s=PHASE_S, pg_lifecycle="UNCHANGED",
                  short_outage="NOT_RUN", formal_pg30="NOT_RUN")
     extra = {"outcome", "connected", "preheat", "pongs", "preheat_elapsed",
-             "units_scheduled_after_window", "business"}
+             "units_scheduled_after_window", "business", "control1_detail"}
     prep.require(isinstance(d, dict) and set(d) == set(fixed) | extra
                  and all(d[k] == v for k, v in fixed.items())
                  and type(d["window_s"]) is int and type(d["units_scheduled_after_window"]) is bool
@@ -143,11 +173,28 @@ def validate(d):
                      and row["state"] in UNIT_STATES and (row["family"], row["index"]) in pairs,
                      "invalid baseline business observation")
         pairs.remove((row["family"], row["index"]))
+    validate_control(d["control1_detail"], next(row["state"] for row in business
+                                               if (row["family"], row["index"]) == ("control", 1)))
     prep.require(outcome(d["connected"], d["preheat"], d["pongs"], business) == d["outcome"]
                  and (d["preheat_elapsed"] == "NOT_RUN") is (d["outcome"] == "CLIENT_CONNECT")
                  and (not d["units_scheduled_after_window"] or d["preheat_elapsed"] == "GE_10S"),
                  "inconsistent baseline diagnostic")
     return d
+
+
+def validate_control(detail, state):
+    prep.require(isinstance(detail, dict) and set(detail) == {"name", *CONTROL_FIELDS}
+                 and detail["name"] == CONTROL_IDS[1], "invalid control observation keys")
+    witness = tuple(detail[key] for key in CONTROL_FIELDS)
+    if state in ("NOT_STARTED", "PENDING"):
+        allowed = (CONTROL_NO_OBSERVATION,)
+    elif state == "EXPECTED":
+        allowed = (CONTROL_EXPECTED,)
+    else:
+        allowed = (("UNCLASSIFIED", "NOT_OBSERVED"),)
+        if state == "ERROR":
+            allowed += (*CONTROL_KNOWN.values(), ("EXECUTION_EXCEPTION", "NOT_OBSERVED"))
+    prep.require(witness in allowed, "invalid control observation values")
 
 
 def verify_unchanged(ctrl, cfg, sql, pg, initial):

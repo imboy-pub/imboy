@@ -371,8 +371,29 @@ jobs:
             short_status=PASS
           fi
           if [[ "$baseline_status" == FAIL ]]; then
+            baseline_membership=MISSING
+            membership_file="$PG30_ROOT/baseline-membership.private.json"
+            if [[ -O "$membership_file" && -f "$membership_file" && ! -L "$membership_file" ]]; then
+              if membership_result=$("$python" -B - "$lane" "$membership_file" "$PG30_EVIDENCE/baseline-membership.json" \
+                    <<'PY' 2> "$PG30_ROOT/baseline-membership-validation.private.log"
+          import json, sys
+          from pathlib import Path
+          sys.path.insert(0, sys.argv[1])
+          import baseline_fixture_v53 as membership
+          with Path(sys.argv[2]).open(encoding="utf-8") as source:
+              data = source.read(1025)
+          membership.prep.require(0 < len(data) <= 1024, "membership receipt size mismatch")
+          doc = membership.validate_receipt(json.loads(data))
+          membership.prep.write_json(Path(sys.argv[3]), doc)
+          print(doc["class"])
+          PY
+              ); then
+                baseline_membership="$membership_result"
+              fi
+            fi
             baseline_file="$PG30_ROOT/baseline-diagnostic.private.json"
-            if [[ -O "$baseline_file" && -f "$baseline_file" && ! -L "$baseline_file" ]]; then
+            if [[ "$baseline_membership" == READY && -O "$baseline_file" &&
+                  -f "$baseline_file" && ! -L "$baseline_file" ]]; then
               if baseline_result=$("$python" -B - "$lane" "$baseline_file" "$PG30_EVIDENCE/baseline-diagnostic.json" \
                     <<'PY' 2> "$PG30_ROOT/baseline-diagnostic-validation.private.log"
           import json, sys
@@ -396,7 +417,8 @@ jobs:
           fi
           printf 'phase1_live_readiness=PASS\nshort_window=%s\nformal_pg30=NOT_RUN\n' "$short_status" > "$PG30_EVIDENCE/verdict.txt"
           if [[ "$baseline_status" != NOT_RUN ]]; then
-            printf 'baseline_diagnostic=%s\n' "$baseline_status" >> "$PG30_EVIDENCE/verdict.txt"
+            printf 'baseline_membership=%s\nbaseline_diagnostic=%s\n' "$baseline_membership" "$baseline_status" \
+              >> "$PG30_EVIDENCE/verdict.txt"
           fi
           exit "$rc"
 
@@ -443,6 +465,7 @@ jobs:
             ${{ env.PG30_EVIDENCE }}/live-readyz-diagnostic.json
             ${{ env.PG30_EVIDENCE }}/short-proof.json
             ${{ env.PG30_EVIDENCE }}/short-failure.json
+            ${{ env.PG30_EVIDENCE }}/baseline-membership.json
             ${{ env.PG30_EVIDENCE }}/baseline-diagnostic.json
             ${{ env.PG30_EVIDENCE }}/verdict.txt
             ${{ env.PG30_EVIDENCE }}/compiler-diagnostics.txt

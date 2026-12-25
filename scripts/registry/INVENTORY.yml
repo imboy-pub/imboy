@@ -3681,6 +3681,13 @@
   evidence: ".github/workflows/pg30-v53-native-preflight.yml"
   notes: "Default readiness-only. The dedicated approved temporary ref alone can run the fixed synthetic 95s proof."
 
+- path: scripts/ci/pg30-v53/baseline_fixture_v53.py
+  category: acceptance
+  disposition: keep
+  purpose: "Prepare documented membership for only the owned V5.3 no-outage baseline"
+  evidence: "scripts/ci/pg30-v53/live_v53.py"
+  notes: "One ordinary synthetic member self-leave, followed by Journal and PG projection readback; no guard, cutoff or outage changes."
+
 - path: scripts/ci/pg30-v53/baseline_v53.py
   category: acceptance
   disposition: keep
