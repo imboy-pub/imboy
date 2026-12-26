@@ -105,7 +105,7 @@ seed(Conn) ->
 
 tests(#{conn := Conn} = State) ->
     [
-        {"active binding and exact configuration version required before writes", fun() ->
+        {"identifier mapping and exact configuration version required before writes", fun() ->
             configuration(Conn)
         end},
         {"valid same-organization targets plus empty replacement", fun() -> valid(Conn) end},
@@ -231,8 +231,9 @@ configuration(Conn) ->
                 Conn, ?SYSTEM, ?ORG, 3
             )
         ),
+        %% A disabled binding is still an identifier mapping, not a Root access gate.
         ?assertEqual(
-            {error, not_found},
+            ok,
             enterprise_announcement_targets_admin_logic:lock_configuration_tx(
                 Conn, ?SYSTEM, ?OTHER_ORG, 4
             )
@@ -240,15 +241,39 @@ configuration(Conn) ->
         exec(
             Conn,
             <<
-                "UPDATE enterprise_integration_org_binding SET authorization_expires_at=now()-interval '1 day'"
+                "UPDATE enterprise_integration_org_binding"
+                " SET enabled=false, revoked_at=now(), authorization_expires_at=now()-interval '1 day'"
                 " WHERE system_id=$1 AND organization_id=$2"
             >>,
+            [?SYSTEM, ?ORG]
+        ),
+        ?assertEqual(
+            ok,
+            enterprise_announcement_targets_admin_logic:lock_configuration_tx(
+                Conn, ?SYSTEM, ?ORG, 4
+            )
+        ),
+        %% No mapping row, or a row that does not pin an organization, fails closed.
+        exec(
+            Conn,
+            <<"DELETE FROM enterprise_integration_org_binding WHERE system_id=$1 AND organization_id=$2">>,
             [?SYSTEM, ?ORG]
         ),
         ?assertEqual(
             {error, not_found},
             enterprise_announcement_targets_admin_logic:lock_configuration_tx(
                 Conn, ?SYSTEM, ?ORG, 4
+            )
+        ),
+        exec(
+            Conn,
+            <<"UPDATE enterprise_integration_org_binding SET organization_id=NULL WHERE system_id=$1 AND organization_id=$2">>,
+            [?SYSTEM, ?OTHER_ORG]
+        ),
+        ?assertEqual(
+            {error, not_found},
+            enterprise_announcement_targets_admin_logic:lock_configuration_tx(
+                Conn, ?SYSTEM, ?OTHER_ORG, 4
             )
         )
     after

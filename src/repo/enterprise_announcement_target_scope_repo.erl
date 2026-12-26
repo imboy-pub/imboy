@@ -6,14 +6,14 @@
 
 -type target() :: {group | channel | organization, pos_integer()}.
 
-%% Binding availability mirrors the ibs_ organization gate, without requiring
-%% a signing key to configure a system through the Admin surface.
+%% Binding rows are identifier mappings only (ROOT contract §8.1): enabled,
+%% revoked_at and authorization_expires_at do not gate Root access or Admin
+%% target configuration. Require only a mapping row that pins an organization.
 -spec lock_binding_tx(any(), pos_integer(), pos_integer()) -> ok | {error, term()}.
 lock_binding_tx(Conn, SystemId, OrgId) ->
     Sql = <<
         "SELECT organization_id FROM enterprise_integration_org_binding"
-        " WHERE system_id=$1 AND organization_id=$2 AND enabled AND revoked_at IS NULL"
-        " AND (authorization_expires_at IS NULL OR authorization_expires_at > clock_timestamp())"
+        " WHERE system_id=$1 AND organization_id=$2 AND organization_id IS NOT NULL"
         " FOR SHARE"
     >>,
     case elib_pg:query(Conn, Sql, [SystemId, OrgId]) of
