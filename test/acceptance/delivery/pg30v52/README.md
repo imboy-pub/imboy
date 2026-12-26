@@ -107,3 +107,9 @@ The r5 owner gate uses a separate disposable database and fresh Ra storage.
 Its ephemeral authority and mTLS role are confined to that fixture. The gate
 checks slot-specific Backend code against a shared verified Journal. Its receipt
 does not attest all OWN cases or grant authority to the non-stop rehearsal.
+
+### 旧版 398 升级演练
+
+从 Backend 根目录执行 `bash test/acceptance/delivery/pg30v52/owner_upgrade.sh`。需要本机旧提交对象和本地 PG18 镜像。演练在禁网临时库执行旧版 398，写入决策，验证活动分区、脏版本、触发器缺失保护及重复执行拒绝，核对冻结记录未改动，再换代、续租、连续写入。
+
+`scripts/ops/migration/upgrade_owner398.py` 从标准输入读取旧迁移原文，核对新旧摘要后仅向标准输出生成事务 SQL。仅适用于已核实双端冻结、停止写入并完成备份的旧 398，SQL 只检查 PG 端。升级保留版本号与历史回执，不代替 Journal 对账。失败须检查事务结果，禁止直接重放 398 或对有历史记录的库执行 down。演练不授权部署。

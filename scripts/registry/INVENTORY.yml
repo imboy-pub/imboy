@@ -962,6 +962,12 @@
   purpose: "H3 迁移/回滚演练编排（快照→迁移→冒烟→回滚→复核）"
   evidence: "CHANGELOG.md; release_gate_check.sh; sanitized_snapshot"
 
+- path: scripts/ops/migration/upgrade_owner398.py
+  category: optional
+  disposition: keep
+  purpose: "生成旧 398 已冻结投影分区的离线升级 SQL"
+  evidence: "test/acceptance/delivery/pg30v52/owner_upgrade.sh"
+
 - path: scripts/ops/migration/migrate_legacy_attachments.erl
   category: optional
   disposition: keep
@@ -3268,6 +3274,36 @@
   disposition: keep
   purpose: "Synthetic identities, devices and group fixture for the PG30 core matrix"
   evidence: "test/acceptance/delivery/pg30v52/README.md; test/scripts/test_pg30v52_controller.py"
+
+- path: test/acceptance/delivery/pg30v52/owner_act_drain.sql
+  category: acceptance
+  disposition: keep
+  purpose: "核对历史 act 写入账号的停用先决条件"
+  evidence: "test/acceptance/delivery/pg30v52/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v52/owner_pg_fence.sql
+  category: acceptance
+  disposition: keep
+  purpose: "验证 398 投影事务、租约和换代围栏"
+  evidence: "test/acceptance/delivery/pg30v52/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v52/owner_remote.erl
+  category: acceptance
+  disposition: keep
+  purpose: "验证独立 Ra 和双进程持有者交接"
+  evidence: "test/acceptance/delivery/pg30v52/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v52/owner_remote.sh
+  category: acceptance
+  disposition: keep
+  purpose: "创建短期证书和隔离 PG18 执行远程交接"
+  evidence: "test/acceptance/delivery/pg30v52/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v52/owner_upgrade.sh
+  category: acceptance
+  disposition: keep
+  purpose: "旧 398 冻结记录升级与换代回归"
+  evidence: "test/acceptance/delivery/pg30v52/README.md; docs/engineering/pg30-projection-ownership.md"
 
 - path: test/acceptance/delivery/pg30v52/owner_journal_red.escript
   category: acceptance
