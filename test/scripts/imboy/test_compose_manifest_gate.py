@@ -11,27 +11,42 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 GATE = ROOT / "scripts" / "checks" / "operations" / "check_compose_manifest.py"
-FIXTURE = ROOT / "scripts" / "test" / "fixtures" / "compose_manifest.json"
+SUPPORT = ROOT / "test" / "scripts" / "imboy" / "compose_test_support.py"
+FIXTURE = ROOT / "test" / "scripts" / "imboy" / "fixtures" / "compose_manifest.json"
 
 
 class ManifestGateTests(unittest.TestCase):
     @staticmethod
     def make_mirror(tmp):
-        """Minimal repo mirror so the gate resolves its own ROOT layout."""
+        """Minimal repo mirror so the gate resolves its own ROOT layout.
+
+        The gate locates ROOT by a Makefile+src+scripts ancestor walk and
+        reads the fixture plus compose_test_support from
+        ``test/scripts/imboy/`` -- the mirror reproduces exactly that
+        layout (post 0faee6720 reorganization)."""
         work = Path(tmp) / "repo-mirror"
-        (work / "scripts" / "test" / "fixtures").mkdir(parents=True)
-        (work / "deploy").mkdir()
-        # Layout markers required by the gate's and compose_test_support's
-        # ROOT detection (Makefile + src + scripts), mirroring the real repo.
-        (work / "Makefile").write_text("")
+        (work / "scripts" / "checks" / "operations").mkdir(parents=True)
+        (work / "test" / "scripts" / "imboy" / "fixtures").mkdir(parents=True)
         (work / "src").mkdir()
-        shutil.copy2(GATE, work / "scripts" / "check_compose_manifest.py")
-        shutil.copy2(ROOT / "scripts" / "test" / "compose_test_support.py",
-                     work / "scripts" / "test" / "compose_test_support.py")
+        (work / "deploy").mkdir()
+        # Layout markers required by the gate's ROOT detection
+        # (Makefile + src + scripts), mirroring the real repo.
+        (work / "Makefile").write_text("")
+        shutil.copy2(GATE, work / "scripts" / "checks" / "operations" / GATE.name)
+        shutil.copy2(SUPPORT, work / "test" / "scripts" / "imboy" / SUPPORT.name)
         shutil.copy2(ROOT / "docker-compose.yml", work / "docker-compose.yml")
         shutil.copy2(ROOT / ".env.example", work / ".env.example")
         shutil.copy2(ROOT / "deploy" / ".env.example", work / "deploy" / ".env.example")
         return work
+
+    def render_mirror_gate(self, work):
+        return subprocess.run(
+            [sys.executable, "-I", str(work / "scripts" / "checks" / "operations" / GATE.name)],
+            text=True,
+            capture_output=True,
+            timeout=300,
+            cwd=str(work),
+        )
 
     def test_gate_passes_on_current_compose(self):
         result = subprocess.run([sys.executable, "-I", str(GATE)],
@@ -50,11 +65,9 @@ class ManifestGateTests(unittest.TestCase):
                 "security_opt": [], "read_only": False, "pid": None, "user": None,
                 "privileged": False, "healthcheck": False,
             }
-            (work / "scripts" / "test" / "fixtures" / "compose_manifest.json").write_text(
-                json.dumps(tampered))
-            result = subprocess.run(
-                [sys.executable, "-I", str(work / "scripts" / "check_compose_manifest.py")],
-                text=True, capture_output=True, timeout=300, cwd=str(work))
+            (work / "test" / "scripts" / "imboy" / "fixtures" / "compose_manifest.json"
+             ).write_text(json.dumps(tampered))
+            result = self.render_mirror_gate(work)
             self.assertNotEqual(result.returncode, 0, result.stdout)
             self.assertIn("== FAIL: compose manifest drift ==", result.stdout)
             # The phantom service exists only in the (tampered) fixture.
@@ -65,11 +78,9 @@ class ManifestGateTests(unittest.TestCase):
             work = self.make_mirror(tmp)
             tampered = json.loads(FIXTURE.read_text())
             tampered["services_doc_inventory"] = ["stale_service_only_in_docs"]
-            (work / "scripts" / "test" / "fixtures" / "compose_manifest.json").write_text(
-                json.dumps(tampered))
-            result = subprocess.run(
-                [sys.executable, "-I", str(work / "scripts" / "check_compose_manifest.py")],
-                text=True, capture_output=True, timeout=300, cwd=str(work))
+            (work / "test" / "scripts" / "imboy" / "fixtures" / "compose_manifest.json"
+             ).write_text(json.dumps(tampered))
+            result = self.render_mirror_gate(work)
             self.assertNotEqual(result.returncode, 0, result.stdout)
             self.assertIn("services_doc_inventory diverges", result.stdout)
 

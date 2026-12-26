@@ -14,6 +14,10 @@ on:
       - deploy/nginx/19-local-host-upstream.envsh
       - test/scripts/imboy/dev_compose_test.sh
       - test/scripts/imboy/test_dev_compose.py
+      - test/scripts/imboy/test_compose_manifest_gate.py
+      - test/scripts/imboy/fixtures/compose_manifest.json
+      - test/scripts/imboy/compose_test_support.py
+      - scripts/checks/operations/check_compose_manifest.py
       - .github/workflows/backend-runtime.yml
       - deploy/prepare-backend-runtime.sh
       - deploy/install.sh
@@ -82,6 +86,10 @@ jobs:
           cache-to: type=gha,scope=backend-runtime,mode=max
       - name: Verify new-install and upgrade mount permissions with the real release
         run: bash test/scripts/imboy/backend_runtime_test.sh imboy-backend:runtime-test
+      - name: Verify compose manifest governance gate with mirror self-test
+        # P2-05: render-only (no containers); the wrapper also proves the gate
+        # fails on fixture tampering and doc-inventory divergence (mirror run).
+        run: python3 test/scripts/imboy/test_compose_manifest_gate.py
       - name: Verify real local setup, optional services and persistent keys
         # Reuse the backend image above; build pinned Admin/Widget sources once.
         # The smoke uses only fresh CI-owned containers, volumes and synthetic credentials.
