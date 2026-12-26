@@ -247,7 +247,7 @@ pg_states(Required) ->
 pg_state(Snapshot, Conn) ->
     case Snapshot(Conn) of
         {ok, Value} -> {resolved, 0, Value};
-        {error, Reason} -> throw({abort_tx, Reason})
+        {error, Reason} -> elib_pg:abort({abort_tx, Reason})
     end.
 
 %% Ordinary product-core fences run without the Journal on instances that
