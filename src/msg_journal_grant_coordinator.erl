@@ -11,12 +11,29 @@ start_link(Context) ->
 
 %% A timeout leaves the outcome unknown. Reconcile using the exact same
 %% escrowed plan. Never manufacture another identity on lost replies.
-install(K, Previous, Next, TTL) ->
+install({C, _} = K, Previous, #{instance := I} = Next, TTL) ->
+    %% Resolve status in the controller process. The coordinator must remain
+    %% free to answer a concurrent grant request from this very projector.
     try
-        gen_server:call(?MODULE, {install, K, Previous, Next, TTL}, 60000)
+        Pid = whereis(msg_journal_projector),
+        case gen_server:call(Pid, status) of
+            #{
+                managed := true,
+                callback_is_owned := true,
+                halted := false,
+                instance := I,
+                consumer_id := C
+            } ->
+                Plan = Next#{projector_pid => Pid},
+                gen_server:call(?MODULE, {install, K, Previous, Plan, TTL}, 60000);
+            _ ->
+                {error, projector_identity_mismatch}
+        end
     catch
         exit:_ -> {error, installation_unknown}
-    end.
+    end;
+install(_, _, _, _) ->
+    {error, invalid_installation}.
 
 grant(Root, K, Instance) ->
     gen_server:call(?MODULE, {grant, Root, K, Instance}).
@@ -45,8 +62,12 @@ handle_call(
     {grant, Root, K, Instance}, {Caller, _}, {_, #{authority := Root} = Ctx, Grants} = State
 ) ->
     Reply =
-        case {whereis(msg_journal_owned_lane), maps:find(K, Grants)} of
-            {Caller, {ok, #{instance := Instance} = Auth}} ->
+        case
+            {whereis(msg_journal_owned_lane), whereis(msg_journal_projector), maps:find(K, Grants)}
+        of
+            {Caller, Pid, {ok, #{instance := Instance, projector_pid := Pid} = Auth}} when
+                is_pid(Pid)
+            ->
                 {ok, maps:with([authority, server, reader, sign], Ctx), Auth};
             _ ->
                 {error, grant_unavailable}
@@ -84,6 +105,8 @@ reconcile(
     E > 0
 ->
     try
+        Pid = maps:get(projector_pid, Next),
+        true = is_pid(Pid) andalso Pid =:= whereis(msg_journal_projector),
         {ok, {Root, Owner, _, _, _}, _} = ?RELAY:progress(Server, K),
         Id = {I, E, H},
         case Owner of

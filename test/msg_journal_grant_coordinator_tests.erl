@@ -28,3 +28,33 @@ untrusted_install_test() ->
         {reply, {error, unauthorized}, S},
         ?C:handle_call({install, key, none, #{}, 1000}, {not_parent, make_ref()}, S)
     ).
+
+wrong_incarnation_test() ->
+    pure_mock_fixture:run(fun() ->
+        K = {<<"c">>, <<"partition">>},
+        true = register(msg_journal_owned_lane, self()),
+        Worker = spawn_link(fun() ->
+            receive
+                stop -> ok
+            end
+        end),
+        true = register(msg_journal_projector, Worker),
+        try
+            Grant = #{instance => <<"actor">>, projector_pid => self()},
+            State = {self(), #{authority => root}, #{K => Grant}},
+            From = {self(), make_ref()},
+            Request = {grant, root, K, <<"actor">>},
+            ?assertMatch(
+                {reply, {error, grant_unavailable}, State}, ?C:handle_call(Request, From, State)
+            ),
+            Current = setelement(3, State, #{K => Grant#{projector_pid => Worker}}),
+            ?assertMatch({reply, {ok, _, _}, Current}, ?C:handle_call(Request, From, Current)),
+            ?assertMatch(
+                {reply, {error, grant_unavailable}, Current},
+                ?C:handle_call(Request, {Worker, make_ref()}, Current)
+            )
+        after
+            Worker ! stop,
+            unregister(msg_journal_owned_lane)
+        end
+    end).
