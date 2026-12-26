@@ -38,6 +38,32 @@ class PairedObserver(unittest.TestCase):
         self.short = short.cli_args(script, *self.args, "sessions", "key", self.root / "short.private")
         self.long = formal.controller_argv(script, *self.args, self.root / "formal.private", "sessions", "key")
 
+    def test_formal_gate_checks_review_before_pair_probes(self):
+        with patch.dict(os.environ, PG30_T6_REVIEWED_SHA256=""), patch.object(
+                ci, "formal_pair", return_value=True), patch.object(ci, "verify_pair") as verify:
+            with self.assertRaisesRegex(ValueError, "independent T6"):
+                formal._pair_gate(ctrl, {}, {}, self.doc, self.pg, self.cfg, Mock())
+            verify.assert_not_called()
+
+    def test_review_pin_is_independent_of_manifest_and_cli_digest(self):
+        pin = self.cfg.rtc_release_manifest_sha256
+        with patch.dict(os.environ, {}, clear=True):
+            for bad in (None, "", "x"*64, "0"*64):
+                if bad is not None:
+                    os.environ["PG30_T6_REVIEWED_SHA256"] = bad
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    handoff.review_pin(ctrl, self.cfg, self.doc)
+            os.environ["PG30_T6_REVIEWED_SHA256"] = pin
+            self.assertEqual(handoff.review_pin(ctrl, self.cfg, self.doc), pin)
+            with self.assertRaises(ValueError):
+                handoff.review_pin(ctrl, self.cfg, self.doc | {"controller_sha": "0"*40})
+            self.fixture.write_manifest(self.doc | {"controller_sha": "0"*40})
+            with self.assertRaises(ValueError):
+                handoff.review_pin(ctrl, self.cfg, self.doc)
+            self.cfg.rtc_release_manifest_sha256 = pin
+            with self.assertRaises(ValueError):
+                handoff.review_pin(ctrl, self.cfg, self.doc)
+
     def test_private_formal_review_uses_exact_blue_slot(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(
                 os.environ, PG30_ROOT=tmp, GITHUB_REF=formal.FORMAL_REF, PG30_FORMAL_PAIR="398-v63",

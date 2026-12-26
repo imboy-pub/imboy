@@ -2,10 +2,8 @@
 """Formal PG30 admission lane: reviewed negative controls then the fixed 1800s window.
 
 Only the dedicated reviewed branch may run this lane. The window itself is the
-stock controller's long_default profile with the reviewed RTC sidecar; nothing
-here relaxes controller assertions or re-implements its verdict. Like the short
-lane, this module only orchestrates, observes bounded evidence and refuses on
-any missing proof.
+stock controller's long_default profile with the reviewed RTC sidecar.
+The stock verdict and complete supporting evidence are both required.
 """
 from contextlib import contextmanager
 import hashlib
@@ -268,11 +266,13 @@ def _runtime398(doc, cfg, candidate, binding, ci, dual):
                    binding["slot_manifests"]["blue"])
 
 
-def _pair_gate(doc, native, candidate, pg, cfg, sql):
+def _pair_gate(controller, doc, native, candidate, pg, cfg, sql):
+    from rtc_handoff_v53 import review_pin
     import ci_wip398 as ci
     import dualslot_x64 as dual
     prep.require(ci.formal_pair() and candidate.get("migration_head_expected") == 398
                  and isinstance(native, dict) and callable(sql), "formal 398 pair inputs required")
+    pin = review_pin(controller, cfg, candidate)
     pair = ci.verify_pair()
     binding = ci.binding(pair)
     blue = binding["sources"]["blue"]
@@ -297,6 +297,7 @@ def _pair_gate(doc, native, candidate, pg, cfg, sql):
     _runtime398(doc, cfg, candidate, binding, ci, dual)
     raw = json.dumps([doc, native, candidate, mig], sort_keys=True, allow_nan=False).encode()
     return dict(wip398=binding, controller_sha=candidate["controller_sha"], migration_head=398,
+                t6_reviewed_manifest_sha256=pin,
                 journal_effective_machine_version=63, admission_sha256=hashlib.sha256(raw).hexdigest(),
                 pg_container_id=pg["container_id"], pg_system_identifier=str(pg["system_identifier"]),
                 a2_a3_a4="PASS", blue_green_rollback="PASS")
@@ -719,13 +720,13 @@ def run(controller, cfg, root, env, pg, candidate, seen, group, repo, python, se
         prep.require("PG30_FORMAL_PAIR" not in os.environ or ci.formal_pair(), "invalid pair selection")
         paired = ci.formal_pair() or native is not None or candidate.get("migration_head_expected") == 398
         if paired:
-            gate = _pair_gate(bluegreen, native, candidate, pg, cfg, schema_sql)
+            gate = _pair_gate(controller, bluegreen, native, candidate, pg, cfg, schema_sql)
             rehearsal, cases = _stock_preflight(controller, cfg, root, pg, candidate, group, tokens_path, key_path)
             import dualslot_x64 as dual
             original_bind = dual.bind_formal_owner(bind, bluegreen, cfg, schema_sql, ci.root() / "otp")
 
             def bind():
-                prep.require(_pair_gate(bluegreen, native, candidate, pg, cfg, schema_sql) == gate,
+                prep.require(_pair_gate(controller, bluegreen, native, candidate, pg, cfg, schema_sql) == gate,
                              "paired admission changed")
                 from live_v53 import bind_database_and_beams
                 actual = bind_database_and_beams(controller, cfg, pg, candidate)

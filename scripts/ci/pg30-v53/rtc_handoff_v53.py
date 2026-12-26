@@ -3,11 +3,22 @@ from contextlib import contextmanager
 from pathlib import Path
 import hashlib
 import json
+import os
 import subprocess
 import time
 from urllib.parse import urlsplit
 
 import prepare_v53 as prep
+
+
+def review_pin(controller, cfg, candidate):
+    """The reviewed job supplies this digest separately from the packaging step."""
+    pin = os.environ.get("PG30_T6_REVIEWED_SHA256", "")
+    prep.require(prep.HEX64.fullmatch(pin) and pin == cfg.rtc_release_manifest_sha256,
+                 "missing or mismatched independent T6 digest")
+    reviewed = controller.rtc_read_object(cfg.rtc_release_manifest, digest=pin)
+    prep.require(reviewed == candidate, "reviewed T6 candidate changed")
+    return pin
 
 
 def tls_args(cfg):
