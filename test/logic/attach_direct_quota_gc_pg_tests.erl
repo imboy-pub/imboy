@@ -135,16 +135,28 @@ attempt_source(Key, No) ->
     ),
     S.
 
-%% confirm/finalize 的存储桩：copy/head 全过、worker 字节校验过（负向
-%% 行为由 W403/W601 覆盖，见 gc_claim_after_winner_rejected 内注释）。
-meck_storages_for_confirm() ->
+%% ---------------------------------------------------------------- cases
+
+gc_claim_after_winner_rejected() ->
+    {ok, #{object_key := Key}} =
+        attach_direct_logic:register(?UID, <<"private">>, undefined, undefined, <<"a.bin">>),
+    ok = attach_direct_logic:declare(Key, hex64(16#A1), 10, <<"application/octet-stream">>),
+    {ok, #{attempt_id := No}} = attach_direct_logic:grant(Key, hex64(16#A1)),
     ok = meck:new(attachment_storage_garage, [passthrough, no_link]),
-    ok = meck:expect(attachment_storage_garage, copy_dispatch, 4, fun(_N, _C, _S, _T) ->
-        {ok, #{}}
-    end),
-    ok = meck:expect(attachment_storage_garage, head_bounded, 3, fun(_N, _C, _T) ->
-        {ok, #{size => 10}}
-    end),
+    ok = meck:expect(
+        attachment_storage_garage,
+        copy_dispatch,
+        4,
+        fun(_N, _C, _S, _T) -> {ok, #{}} end
+    ),
+    ok = meck:expect(
+        attachment_storage_garage,
+        head_bounded,
+        3,
+        fun(_N, _C, _T) -> {ok, #{size => 10}} end
+    ),
+    %% finalize 校验 candidate 字节；此 fixture 用真实 registry，但没有可达的
+    %% 存储端点。仅桩 worker 返回 ok，字节校验负向行为由 W403/W601 覆盖。
     WPStarted =
         try
             ok = meck:new(attachment_worker_port, [passthrough, no_link]),
@@ -153,27 +165,14 @@ meck_storages_for_confirm() ->
             error:{already_started, _} -> false
         end,
     ok = meck:expect(attachment_worker_port, verify_location, fun(_Loc, _Sha, _Size) -> ok end),
-    WPStarted.
-
-meck_unload_storages(WPStarted) ->
-    meck:unload(attachment_storage_garage),
-    case WPStarted of
-        true -> meck:unload(attachment_worker_port);
-        false -> ok
-    end.
-
-%% ---------------------------------------------------------------- cases
-
-gc_claim_after_winner_rejected() ->
-    {ok, #{object_key := Key}} =
-        attach_direct_logic:register(?UID, <<"private">>, undefined, undefined, <<"a.bin">>),
-    ok = attach_direct_logic:declare(Key, hex64(16#A1), 10, <<"application/octet-stream">>),
-    {ok, #{attempt_id := No}} = attach_direct_logic:grant(Key, hex64(16#A1)),
-    WPStarted = meck_storages_for_confirm(),
     try
         {ok, #{state := <<"CONFIRMED">>}} = attach_direct_logic:finalize(Key, No)
     after
-        meck_unload_storages(WPStarted)
+        meck:unload(attachment_storage_garage),
+        case WPStarted of
+            true -> meck:unload(attachment_worker_port);
+            false -> ok
+        end
     end,
     %% winner 已定（attempt 1 = WINNER）：GC claim 后到必须被状态门拒绝
     ?assertEqual(
@@ -240,11 +239,26 @@ winner_reclaim_tombstones_staging_sources() ->
     {ok, #{attempt_id := No2}} = attach_direct_logic:renew_grant(Key, Sha),
     %% finalize 内部走 dispatch→copy→verify→winner 全链（attempt 保持
     %% CREATED 供其 CAS 推进；勿提前 bring_to_proof_verified）。
-    WPStarted = meck_storages_for_confirm(),
+    ok = meck:new(attachment_storage_garage, [passthrough, no_link]),
+    ok = meck:expect(
+        attachment_storage_garage,
+        copy_dispatch,
+        4,
+        fun(_N, _C, _S, _T) -> {ok, #{}} end
+    ),
+    ok = meck:expect(
+        attachment_storage_garage,
+        head_bounded,
+        3,
+        fun(_N, _C, _T) -> {ok, #{size => 10}} end
+    ),
+    ok = meck:new(attachment_worker_port, [passthrough, no_link]),
+    ok = meck:expect(attachment_worker_port, verify_location, fun(_Loc, _Sha, _Size) -> ok end),
     try
         {ok, #{state := <<"CONFIRMED">>}} = attach_direct_logic:finalize(Key, No1)
     after
-        meck_unload_storages(WPStarted)
+        meck:unload(attachment_storage_garage),
+        meck:unload(attachment_worker_port)
     end,
     {ok, Rows} = elib_pg:query(
         <<
