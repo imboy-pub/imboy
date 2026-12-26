@@ -35,8 +35,13 @@ SQL398 = {
 SOURCE_TREES = {"blue": "1aa977a01783283fb27597c0077474a0361fd24a", "green": "e00994e084eaffe0de6773eb4bf9e8840df1348e"}
 
 
+def formal_pair():
+    from formal_v53 import FORMAL_REF
+    return os.getenv("GITHUB_REF") == FORMAL_REF and os.getenv("PG30_FORMAL_PAIR") == "398-v63"
+
+
 def paired():
-    return os.environ.get("GITHUB_REF") == PAIR_REF
+    return os.environ.get("GITHUB_REF") == PAIR_REF or formal_pair()
 
 
 def source_sha(label):
@@ -88,7 +93,7 @@ def check_archives(repo):
 
 
 def active():
-    return os.getenv("GITHUB_REF") in REFS
+    return os.getenv("GITHUB_REF") in REFS or formal_pair()
 
 
 def root():
@@ -105,7 +110,7 @@ def admission():
     p.require(event.get("created") is True and event.get("forced") is False
               and event.get("deleted") is False and event["after"] == env["GITHUB_SHA"]
               and event["ref"] == env["GITHUB_REF"], "wrong push identity")
-    return REFS[env["GITHUB_REF"]]
+    return REFS[PAIR_REF if formal_pair() else env["GITHUB_REF"]]
 
 
 def content_digest(archive):

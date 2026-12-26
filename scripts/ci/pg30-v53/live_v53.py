@@ -318,7 +318,7 @@ def attest_pg(owned, pg, psql, gateway, *, head=397):
     return app, admin, projector, sql
 
 
-def bind_stock(controller, cfg, pg, candidate):
+def bind_database_and_beams(controller, cfg, pg, candidate):
     client = controller.PG("127.0.0.1", pg["port"], NATIVE_USER, prep.PG_DB, cfg.pg_password_file)
     info, system_id = controller.find_pg_target(cfg, client, False)
     prep.require(info["Id"] == pg["container_id"] and system_id == str(pg["system_identifier"]),
@@ -328,6 +328,11 @@ def bind_stock(controller, cfg, pg, candidate):
     prep.require(seen == {"tar_sha256": candidate["archive_sha256"],
                           "beam_sha256": candidate["archive_beam_sha256"]},
                  "live BEAMs differ from the admitted candidate")
+    return seen
+
+
+def bind_stock(controller, cfg, pg, candidate):
+    seen = bind_database_and_beams(controller, cfg, pg, candidate)
     controller.probe_candidate_source_head(cfg, prep.BACKEND)
     return seen
 

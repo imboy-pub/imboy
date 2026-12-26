@@ -590,5 +590,140 @@ class NoOutageAuthorization(unittest.TestCase):
         self.assertIn("branches: [ci/pg30-latest-main-x64-formal, ci/pg30-wip398-native-r2]", trigger)
 
 
+class PairedFormalAdmission(unittest.TestCase):
+    def test_stock_parser_enforces_tls_before_any_prod_shaped_run(self):
+        import dualslot_x64 as dual
+        directory = WORKFLOW.parents[2] / "test/acceptance/delivery/pg30v52"
+        with mock.patch.object(sys, "path", [str(directory), *sys.path]):
+            import pg30v52_controller as controller
+        cfg = SimpleNamespace(http_base="http://127.0.0.1:26825", ws_url="ws://127.0.0.1:26825/api/v1/ws",
+                              node=dual.BLUE_NODE, epmd_port=27525, cookie_file="/tmp/cookie",
+                              pg_password_file="/tmp/pg.pw", pg_container="pg30x-pg", candidate_tar="/tmp/rel.tar.gz")
+        pg = dict(pg_param(), port=25825, owner="pg30v53-isolated")
+        with self.assertRaisesRegex(controller.TLSRefused, "prod_lab_requires_same_run_strict_tls"):
+            formal._stock_preflight(controller, cfg, Path("/tmp"), pg, candidate(), "900500000001", "t", "k")
+
+    def test_rehearsal_continuity_and_migration(self):
+        import dualslot_x64 as dual
+        pg = pg_param()
+        binding = dict(pair_sha256="b"*64)
+        native = dict(stage=dual.STAGE, kind="DUALSLOT_PASS", verdict="PASS", phase="complete",
+                      audit_cleanup_verified=True, cutover_attempted=True, evidence_status="COMPLETE_ATTESTED",
+                      missing_evidence=[], pg_stopped_or_restarted=False, wip398=binding, formal_pg30="NOT_RUN",
+                      short_window="NOT_RUN", long_default="NOT_RUN")
+        witnesses = dict(journal_machine_version_loaded=63, journal_machine_version_effective=63,
+                         journal_restarted=False, open_journal_data_fds=[], imboy_journal_app_started=False,
+                         pg_postmaster_unchanged=True, journal_pid_unchanged=True, journal_server_id_unchanged=True,
+                         nginx_master_unchanged=True)
+        summary = dict(witnesses, contracts_compatible=True, lease_fence_monotonic=True,
+                       stale_lease_fence_rejected=True, cutover_all_200=True, cross_slot_stored_once=True,
+                       a2_send_ok=True, a4_ack_confirmed=True, inflight_persistent_ack_attested=True,
+                       single_projection_owner_attested=True, a3_stored_copies=1)
+        pins = dict(binding, migration_head=398, pg_container_id=pg["container_id"],
+                    pg_system_identifier=pg["system_identifier"])
+        doc = dict(native, bindings=pins, formal_window="NOT_RUN", journal_stopped_or_restarted_during_rehearsal=False,
+                   witnesses=witnesses, summary=summary)
+        with mock.patch.object(formal, "_rounds") as rounds:
+            formal._pair_receipts(doc, native, pg, binding, dual)
+            rounds.assert_called_once()
+        for obj, key, value in ((pins, "migration_head", 397), (pins, "pg_container_id", "e"*64),
+                                (pins, "pair_sha256", "e"*64), (native, "audit_cleanup_verified", False),
+                                (witnesses, "journal_machine_version_effective", 62),
+                                (summary, "journal_machine_version_loaded", 62),
+                                (summary, "journal_restarted", True), (witnesses, "pg_postmaster_unchanged", False)):
+            with self.subTest(key=key), mock.patch.dict(obj, {key: value}), self.assertRaises(ValueError):
+                formal._pair_receipts(doc, native, pg, binding, dual)
+
+    def test_pair_selector_requires_exact_ref_and_opt_in(self):
+        import ci_wip398 as ci
+        for ref, selector, expected in ((ci.PAIR_REF, "398-v63", False), (formal.FORMAL_REF, "", False),
+                                        (formal.FORMAL_REF, "398-v63", True)):
+            with mock.patch.dict(formal.os.environ, GITHUB_REF=ref, PG30_FORMAL_PAIR=selector):
+                self.assertEqual(ci.formal_pair(), expected)
+                self.assertEqual(ci.paired(), expected or ref == ci.PAIR_REF)
+
+    def test_legacy_rejects_mixed_bindings(self):
+        for field in (dict(migration_head_expected=398), dict(wip398={}), dict(migration_head_expected=396)):
+            with self.assertRaises(ValueError):
+                formal.validate_bluegreen(dual_slot_doc(), dict(candidate_param(), **field), pg_param())
+        with self.assertRaises(ValueError):
+            formal.validate_bluegreen(dict(dual_slot_doc(), wip398={}), candidate_param(), pg_param())
+
+    def test_missing_pair_inputs_never_launch(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(formal, "_short_gate") as short, \
+                mock.patch.object(formal, "negative_controls") as negatives, \
+                mock.patch.object(formal, "controller_window") as window:
+            args = FormalHoldSequencing()._run_args(Path(tmp))
+            args[5]["migration_head_expected"] = 398
+            with self.assertRaisesRegex(ValueError, "pair inputs"):
+                formal.run(*args, bluegreen=dual_slot_doc())
+            short.assert_not_called()
+            negatives.assert_not_called()
+            window.assert_not_called()
+
+    def test_archive_matches_manifest_exactly(self):
+        import tarfile
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest = root / "BUILD_FILES.sha256"
+            original = b"blue"
+            manifest.write_text(formal.hashlib.sha256(original).hexdigest() + "  ./app\n")
+            path = root / "slot.tar.gz"
+            for members in ([("app", original)], [], [("app", b"green")], [("app", original)] * 2,
+                            [("../app", original)], [("app", original), ("extra", b"")]):
+                with tarfile.open(path, "w:gz") as archive:
+                    archive.add(manifest, arcname=manifest.name)
+                    for name, contents in members:
+                        item = tarfile.TarInfo(name)
+                        item.size = len(contents)
+                        archive.addfile(item, io.BytesIO(contents))
+                args = (path, formal.prep.digest(path), root, formal.prep.digest(manifest))
+                if members == [("app", original)]:
+                    formal._check_archive(*args)
+                    with self.assertRaises(ValueError):
+                        formal._check_archive(path, "0"*64, *args[2:])
+                else:
+                    with self.assertRaises(ValueError):
+                        formal._check_archive(*args)
+
+    def test_rounds_recompute_ack_and_refuse_self_declared_owner(self):
+        import test_dualslot_x64 as fixtures
+        dual = fixtures.dsl
+        transitions, drains, rounds = [], [], []
+        for i in range(4):
+            facts = fixtures.NativeEvidenceTests()._base_inflight_facts()
+            facts.update(msg_id=f"ack-{i}", sender_did="a:b")
+            if i % 2:
+                for x, y in (("old_route", "new_route"), ("old_slot_node", "target_node"),
+                             ("nginx_node_before", "nginx_node_after_cutover")):
+                    facts[x], facts[y] = facts[y], facts[x]
+                facts["local_port_before"] = facts["local_port_after"] = facts["old_route"]["local_port"]
+            transitions.append(dual.evaluate_inflight_ack(facts))
+        drain = dict.fromkeys(("old_drain_readyz_503", "old_drain_http_503", "old_drain_new_ws_refused_503",
+                               "old_drain_ack_confirmed", "old_drain_new_write_1012"), True)
+        biz = dict(a2_send_ok=True, a4_ack_confirmed=True, a3_attempts=2, a3_stored_copies=1, catchup_wall_s=1)
+        for i in (1, 2):
+            rounds.append(dict(round=i, cutover=dict(all_200=True), switchback=dict(all_200=True),
+                               cross_slot_retry=dict(stored_copies=1), green_lease_fence_monotonic=True,
+                               green_stale_lease_fence_rejected=True, active_green_business=biz,
+                               switchback_business=biz, drain_old_blue=drain, drain_green=drain))
+            drains.extend(dual._new_conn_drain_record(i, label, drain) for label in ("blue", "green"))
+        owner = dict(dual.evaluate_single_projection_owner([], []), status="ATTESTED")
+        doc = dict(rounds=rounds, separate_new_conn_drain=drains, single_projection_owner=owner,
+                   wip398=dict(slot_manifests=dict(blue="a"*64, green="b"*64)),
+                   inflight_persistent_ack=dual._aggregate_inflight(transitions))
+        with self.assertRaisesRegex(ValueError, "exclusive writer"):
+            formal._rounds(doc, doc, dual)
+        transitions[1]["ack_replay_confirm_received"] = False
+        with self.assertRaisesRegex(ValueError, "in-flight ACK"):
+            formal._rounds(doc, doc, dual)
+        doc["wip398"]["slot_manifests"]["blue"] = "c"*64
+        with self.assertRaisesRegex(ValueError, "manifest mismatch"):
+            formal._rounds(doc, doc, dual)
+        drain["old_drain_http_503"] = False
+        with self.assertRaisesRegex(ValueError, "incomplete drain"):
+            formal._rounds(doc, doc, dual)
+
+
 if __name__ == "__main__":
     unittest.main()

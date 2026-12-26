@@ -7,6 +7,8 @@ here relaxes controller assertions or re-implements its verdict. Like the short
 lane, this module only orchestrates, observes bounded evidence and refuses on
 any missing proof.
 """
+import hashlib
+import tarfile
 import json
 import os
 import re
@@ -135,7 +137,181 @@ def _validate_switch_drain(switch):
                  "formal blue-green drain observations are not all attested")
 
 
+def _check_archive(path, digest, release, manifest_sha):
+    manifest = prep.regular(release / "BUILD_FILES.sha256")
+    prep.require(prep.digest(manifest) == manifest_sha, "blue manifest changed")
+    expected = {row[68:]: row[:64] for row in manifest.read_text().splitlines()}
+    expected[manifest.name] = manifest_sha
+    names = set()
+    with prep.regular(Path(path)).open("rb") as stream:
+        prep.require(hashlib.file_digest(stream, "sha256").hexdigest() == digest, "blue archive changed")
+        stream.seek(0)
+        with tarfile.open(fileobj=stream, mode="r:gz") as archive:
+            for item in archive:
+                name = item.name
+                prep.require(name and name == Path(name).as_posix() and not name.startswith("/")
+                             and ".." not in Path(name).parts and name not in names, "invalid archive path")
+                names.add(name)
+                if item.isdir():
+                    prep.require((release / name).is_dir(), "unexpected archive directory")
+                    continue
+                prep.require(item.isfile() and name in expected, "unexpected archive member")
+                with archive.extractfile(item) as data:
+                    prep.require(hashlib.file_digest(data, "sha256").hexdigest() == expected.pop(name),
+                                 "archive differs from blue release")
+    prep.require(not expected, "incomplete blue archive")
+
+
+def _check_transition(row, manifests, dual):
+    old, new = row["old_slot_node"], row["target_node"]
+    target = row["expected_target_event_id"].split(":", 3)
+    prep.require(len(target) == 4 and target[0] == "c2c" and target[1].isdigit() and target[2].isdigit(),
+                 "invalid ACK target")
+    names = {dual.BLUE_NODE: "blue", dual.GREEN_NODE: "green"}
+    for route, node in ((row["old_route"], old), (row["new_route"], new)):
+        prep.require(route["manifest_sha256"] == manifests[names[node]], "ACK slot manifest mismatch")
+    facts = dict(row, sender_uid=int(target[1]), sender_did=target[3][:int(target[2])],
+                 nginx_node_before=old, nginx_node_after_cutover=new,
+                 entry_port=row["old_route"]["entry_port"],
+                 pg_receipt_target_matches=row["pg_receipt_exactly_once"])
+    prep.require(row == dual.evaluate_inflight_ack(facts) and row["status"] == "ATTESTED",
+                 "inconsistent in-flight ACK")
+
+
+def _rounds(doc, native, dual):
+    drains = []
+    prep.require(len(doc["rounds"]) == 2, "two complete rounds required")
+    for index, row in enumerate(doc["rounds"], 1):
+        prep.require(row["round"] == index and row["cutover"]["all_200"] is True
+                     and row["switchback"]["all_200"] is True and row["cross_slot_retry"]["stored_copies"] == 1
+                     and row["green_lease_fence_monotonic"] is True
+                     and row["green_stale_lease_fence_rejected"] is True, "incomplete switch or fence")
+        for key in ("active_green_business", "switchback_business"):
+            dual._require_business_summary(row[key])
+        for label, key in (("blue", "drain_old_blue"), ("green", "drain_green")):
+            record = dual._new_conn_drain_record(index, label, row[key])
+            prep.require(all(v is True for k, v in record.items() if k.startswith("old_drain_")),
+                         "incomplete drain")
+            drains.append(record)
+    prep.require(doc["separate_new_conn_drain"] == native["separate_new_conn_drain"] == drains,
+                 "drain records disagree")
+    ack = doc["inflight_persistent_ack"]
+    prep.require(ack == native["inflight_persistent_ack"] == dual._aggregate_inflight(ack["transitions"])
+                 and ack["status"] == "ATTESTED", "missing persistent ACK transitions")
+    for row in ack["transitions"]:
+        _check_transition(row, doc["wip398"]["slot_manifests"], dual)
+    owner = doc["single_projection_owner"]
+    # Never promote boundary samples to exclusive writer evidence.
+    prep.require(owner == native["single_projection_owner"]
+                 and owner == dual.evaluate_single_projection_owner(owner["schema_columns"], owner["windows"])
+                 and owner["status"] == "ATTESTED"
+                 and all(owner[k] is True for k in ("exclusive_lease_owner_attested",
+                         "non_owner_exclusion_attested", "lease_generation_attested",
+                         "two_round_writer_binding_observed")), "exclusive writer proof incomplete")
+
+
+def _pair_receipts(doc, native, pg, binding, dual):
+    for receipt in (doc, native):
+        dual.validate_public_receipt(receipt)
+        prep.require(receipt["stage"] == dual.STAGE and receipt["kind"] == "DUALSLOT_PASS"
+                     and receipt["phase"] == "complete" and receipt["verdict"] == "PASS"
+                     and receipt["audit_cleanup_verified"] is True and receipt["cutover_attempted"] is True
+                     and receipt["evidence_status"] == "COMPLETE_ATTESTED" and receipt["missing_evidence"] == []
+                     and receipt["pg_stopped_or_restarted"] is False and receipt["wip398"] == binding
+                     and all(receipt[k] == "NOT_RUN" for k in ("formal_pg30", "short_window", "long_default")),
+                     "native pair not fully attested")
+    pins = doc["bindings"]
+    prep.require(doc["formal_window"] == "NOT_RUN" and pins["migration_head"] == 398
+                 and pins["pg_container_id"] == pg["container_id"]
+                 and str(pins["pg_system_identifier"]) == str(pg["system_identifier"])
+                 and pins["pair_sha256"] == binding["pair_sha256"]
+                 and doc["journal_stopped_or_restarted_during_rehearsal"] is False,
+                 "native fixture drift")
+    for section in (doc["summary"], doc["witnesses"]):
+        prep.require(section["journal_machine_version_loaded"] == section["journal_machine_version_effective"] == 63
+                     and section["journal_restarted"] is False and section["open_journal_data_fds"] == []
+                     and section["imboy_journal_app_started"] is False
+                     and all(section[k] is True for k in ("pg_postmaster_unchanged", "journal_pid_unchanged",
+                             "journal_server_id_unchanged", "nginx_master_unchanged")), "continuity not proven")
+    prep.require(all(doc["summary"][k] is True for k in ("contracts_compatible", "lease_fence_monotonic",
+                 "stale_lease_fence_rejected", "cutover_all_200", "cross_slot_stored_once", "a2_send_ok",
+                 "a4_ack_confirmed", "inflight_persistent_ack_attested", "single_projection_owner_attested"))
+                 and doc["summary"]["a3_stored_copies"] == 1, "incomplete rehearsal")
+    _rounds(doc, native, dual)
+
+
+def _slot_marker(dual, otp, cfg, cookie, node, binding):
+    body = (f"N = '{node}', "
+            "Root = rpc:call(N, code, root_dir, [], 5000), "
+            'File = filename:join([Root, "etc", "wip398.json"]), '
+            "{ok, Info} = rpc:call(N, file, read_link_info, [File], 5000), "
+            "regular = element(3, Info), "
+            "{ok, Bytes} = rpc:call(N, file, read_file, [File], 5000), "
+            'io:format("~s~n", [binary:encode_hex(crypto:hash(sha256, Bytes), lowercase)])')
+    marker = (json.dumps(binding, indent=2, sort_keys=True) + "\n").encode()
+    prep.require(dual.remote_eval(otp, cfg.epmd_port, cookie, node, body).strip()
+                 == hashlib.sha256(marker).hexdigest(), "running WIP marker changed")
+
+
+def _runtime398(doc, cfg, candidate, binding, ci, dual):
+    from live_v53 import private_value
+    otp = ci.root() / "otp"
+    cookie = private_value(Path(cfg.cookie_file), 48)
+    machine = doc["bindings"]["journal_beam_sha256"]
+    journal = doc["journal"]
+    prep.require(cfg.node == dual.BLUE_NODE and cfg.candidate_sha256 == candidate["archive_sha256"]
+                 and journal["node"] == dual.JOURNAL_NODE and journal["machine_version_loaded"] == 63
+                 and journal["machine_version_effective"] == 63
+                 and dual._unit_main_pid(journal["unit"]) == journal["pid"] == doc["witnesses"]["journal_pid"]
+                 and dual.verify_journal_witness(otp, cfg.epmd_port, cookie, machine) == (63, 63),
+                 "live Journal or active slot changed")
+    for label, node in (("blue", dual.BLUE_NODE), ("green", dual.GREEN_NODE)):
+        release = ci.root() / f"wip-{label}/build/slot"
+        _slot_marker(dual, otp, cfg, cookie, node, binding)
+        slot = doc["slots"][label]
+        prep.require(slot["node"] == node and slot["open_journal_data_fds"] == []
+                     and slot["imboy_journal_app_started"] is False and slot["ra_app_started"] is False
+                     and dual._machine_beam_sha(release) == machine
+                     and dual._loaded_wip(dict(node=node, release=release), otp, cfg.epmd_port, cookie)
+                     == doc["loaded_wip_beams"][label], "live slot changed")
+    _check_archive(cfg.candidate_tar, cfg.candidate_sha256, ci.root() / "wip-blue/build/slot",
+                   binding["slot_manifests"]["blue"])
+
+
+def _pair_gate(doc, native, candidate, pg, cfg, sql):
+    import ci_wip398 as ci
+    import dualslot_x64 as dual
+    prep.require(ci.formal_pair() and candidate.get("migration_head_expected") == 398
+                 and isinstance(native, dict) and callable(sql), "formal 398 pair inputs required")
+    pair = ci.verify_pair()
+    binding = ci.binding(pair)
+    blue = binding["sources"]["blue"]
+    prep.require(candidate["wip398"] == binding and candidate["controller_sha"] == os.environ["GITHUB_SHA"]
+                 and candidate["backend_head"] == blue["bases"]["imboy"]
+                 and candidate["backend_tree"] == blue["backend_tree"]
+                 and candidate["journal_head"] == binding["journal_base"], "formal source mismatch")
+    ci.check_verdict(doc, native, pair)
+    _pair_receipts(doc, native, pg, binding, dual)
+    path = prep.regular(Path(os.environ["PG30_OWNED_DIR"]) / "migration-receipt.json")
+    mig = json.loads(path.read_text())
+    ci.check_migration(mig, pair)
+    prep.require(mig["container_id"] == pg["container_id"]
+                 and str(mig["system_identifier"]) == str(pg["system_identifier"])
+                 and doc["isolated_owner_receipt_sha256"] == ci.check_owner_evidence(pg["image_id"]),
+                 "fixture or owner receipt mismatch")
+    ci.clean_schema(sql, 398)
+    _runtime398(doc, cfg, candidate, binding, ci, dual)
+    raw = json.dumps([doc, native, candidate, mig], sort_keys=True, allow_nan=False).encode()
+    return dict(wip398=binding, controller_sha=candidate["controller_sha"], migration_head=398,
+                journal_effective_machine_version=63, admission_sha256=hashlib.sha256(raw).hexdigest(),
+                pg_container_id=pg["container_id"], pg_system_identifier=str(pg["system_identifier"]),
+                a2_a3_a4="PASS", blue_green_rollback="PASS")
+
+
 def validate_bluegreen(doc, candidate, pg):
+    prep.require(isinstance(candidate, dict) and candidate.get("migration_head_expected", 397) == 397
+                 and "wip398" not in candidate and isinstance(doc, dict) and "wip398" not in doc,
+                 "legacy gate cannot admit WIP398")
     # Admission gate of this lane: only genuine dual-slot blue-green evidence
     # binds this backend tree, candidate archive (tar + beam set), PG instance,
     # loaded/effective Journal machine version and A2/A3/A4 attestations. A
@@ -471,7 +647,8 @@ def controller_window(controller, cfg, root, env, pg, candidate, seen, group, re
             armed = wait_armed(out_dir, ARMED_BUDGET_S)
             prep.require(armed is not None and armed.get("run_id") == pg["owner"] + FORM_SUFFIX,
                          "sidecar never armed the formal handoff")
-            args = controller_argv(controller, cfg, root, pg, candidate, group,
+            ctrl = controller.DEFAULT_MATRIX.with_name("pg30v52_controller.py")
+            args = controller_argv(ctrl, cfg, root, pg, candidate, group,
                                    run_dir, tokens_path, key_path)
             run = subprocess.run(args, cwd=str(repo), env=env, capture_output=True,
                                  text=True, timeout=CLI_BUDGET_S, check=False)
@@ -502,19 +679,49 @@ def _short_gate(controller, cfg, root, env, pg, candidate, seen, group, tokens_p
                                             group, cfg, pg, seen)
     short.session_records(events, TARGET_ROLES, pg, seen)
     digest = prep.digest(directory / "receipt.json")
-    prep.require(result == short.public_short(receipt, digest, plan, pg, seen, events),
+    prep.require(result == short.public_short(receipt, digest, plan, pg, seen, events, source=candidate),
                  "short summary differs from original signed run")
     return digest
 
 
+def _stock_preflight(controller, cfg, root, pg, candidate, group, tokens_path, key_path):
+    import short_v53 as short
+    ctrl = controller.DEFAULT_MATRIX.with_name("pg30v52_controller.py")
+    rehearsal = short.cli_args(ctrl, cfg, root, pg, candidate, group, tokens_path, key_path, root / "short.private")
+    window = controller_argv(ctrl, cfg, root, pg, candidate, group, root / "formal.private", tokens_path, key_path)
+    for argv in (rehearsal, window):
+        actual = controller.make_cfg(controller.build_parser().parse_args(argv[3:]))
+        controller.safe_endpoints(actual)
+        prep.require(not controller.prod_rendezvous_requested(actual),
+                     "stock negatives forbid the required prod-shaped RTC rendezvous")
+
+
 def run(controller, cfg, root, env, pg, candidate, seen, group, repo, python, seed_sql,
-        tokens_path, key_path, bind, failure_path, *, bluegreen=None):
+        tokens_path, key_path, bind, failure_path, *, bluegreen=None, native=None, schema_sql=None):
     state = dict(phase="bluegreen_gate", armed=False, controller_rc=None, sidecar_rc=None)
     try:
         # HOLD gate: without a PASS same-package bluegreen receipt bound to this
         # tree, package and PG instance, nothing runs and no side effect happens.
         prep.require(bluegreen is not None, "formal lane runs only with same-package bluegreen evidence")
-        gate = validate_bluegreen(bluegreen, candidate, pg)
+        import ci_wip398 as ci
+        prep.require("PG30_FORMAL_PAIR" not in os.environ or ci.formal_pair(), "invalid pair selection")
+        paired = ci.formal_pair() or native is not None or candidate.get("migration_head_expected") == 398
+        if paired:
+            gate = _pair_gate(bluegreen, native, candidate, pg, cfg, schema_sql)
+            # The stock runner enforces strict TLS for prod-shaped test nodes.
+            # Never substitute the legacy plaintext CLI for an owned rendezvous.
+            _stock_preflight(controller, cfg, root, pg, candidate, group, tokens_path, key_path)
+            original_bind = bind
+
+            def bind():
+                current = _pair_gate(bluegreen, native, candidate, pg, cfg, schema_sql)
+                prep.require(current == gate, "paired admission changed")
+                from live_v53 import bind_database_and_beams
+                actual = bind_database_and_beams(controller, cfg, pg, candidate)
+                prep.require(actual == original_bind(), "runtime binding mismatch")
+                return actual
+        else:
+            gate = validate_bluegreen(bluegreen, candidate, pg)
         authorize(True, os.environ)
         prep.native_actions()
         prep.require(seen == {"tar_sha256": candidate["archive_sha256"],
@@ -543,6 +750,9 @@ def run(controller, cfg, root, env, pg, candidate, seen, group, repo, python, se
                                   rtc_tokens, bind)
         proof.update(short_receipt_sha256=short_digest, negative_receipts=negatives["receipt_sha256"],
                      negative_controls="PASS", short_window="PASS")
+        if paired:
+            proof.update(gate)
+            proof.update({key: candidate[key] for key in ("backend_head", "backend_tree", "journal_head")})
         proof["rtc_sidecar"] = "PASS"
         proof["a2_a3_a4"] = gate["a2_a3_a4"]
         proof["blue_green_rollback"] = gate["blue_green_rollback"]

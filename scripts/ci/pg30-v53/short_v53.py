@@ -283,7 +283,7 @@ def verify_counts(plan, receipt, events, observation=None):
     prep.require(observed == expected, "fixed short ledger lacks planned primary sends")
 
 
-def public_short(receipt, receipt_hash, plan, pg, candidate, events, observation=None):
+def public_short(receipt, receipt_hash, plan, pg, candidate, events, observation=None, *, source=None):
     at_receipt_assertion(observation, "IDENTITY")
     prep.require(receipt["profile"] == PROFILE and receipt["run_id"] == pg["owner"] + RUN_SUFFIX
                  and receipt["candidate"] == candidate and plan["profile"] == PROFILE
@@ -307,8 +307,11 @@ def public_short(receipt, receipt_hash, plan, pg, candidate, events, observation
                  and OUTAGE_S <= down <= measured <= 120 and reconcile >= 0,
                  "stock short measured window differs")
     verify_counts(plan, receipt, events, observation)
+    identity = {"backend_head": prep.BACKEND, "backend_tree": prep.TREE, "journal_head": prep.JOURNAL}
+    if source and source.get("migration_head_expected") == 398:
+        identity = {key: source[key] for key in (*identity, "wip398", "controller_sha")}
     return {"stage": "NATIVE_PHASE1_FIXED_95S_SHORT", "profile": PROFILE, "verdict": "PASS",
-            "backend_head": prep.BACKEND, "backend_tree": prep.TREE, "journal_head": prep.JOURNAL,
+            **identity,
             "candidate": candidate, "stock_plan_sha256": plan["planned_digest"],
             "observed_live_ws_devices": 4, "observed_online_and_offline_devices": 5, "offline_ack_replay": True,
             "token_remaining_required_more_than_s": REQUIRED_TOKEN_S, "observed_unavailability_s": down,
@@ -460,4 +463,4 @@ def execute(ctrl_mod, cfg, root, docker_env, pg, candidate_source, candidate, gr
     plan = json.loads(prep.regular(run_dir / "plan.json").read_text())
     receipt = json.loads(file.read_text())
     observation.update(describe_receipt(receipt, plan, events))
-    return public_short(receipt, prep.digest(file), plan, pg, candidate, events, observation)
+    return public_short(receipt, prep.digest(file), plan, pg, candidate, events, observation, source=candidate_source)
