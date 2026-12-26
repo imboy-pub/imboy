@@ -290,6 +290,10 @@ def _pair_gate(doc, native, candidate, pg, cfg, sql):
                  and candidate["backend_head"] == blue["bases"]["imboy"]
                  and candidate["backend_tree"] == blue["backend_tree"]
                  and candidate["journal_head"] == binding["journal_base"], "formal source mismatch")
+    descriptor = prep.regular(ci.root() / "wip-blue/build/slot/delivery-build/slot.json")
+    prep.require(candidate.get("journal_machine_version") == 63 and candidate.get("profile") == "pro"
+                 and candidate.get("slot_descriptor") == json.loads(descriptor.read_text()),
+                 "reviewed RTC slot descriptor differs from verified blue slot")
     ci.check_verdict(doc, native, pair)
     _pair_receipts(doc, native, pg, binding, dual)
     path = prep.regular(Path(os.environ["PG30_OWNED_DIR"]) / "migration-receipt.json")
@@ -702,6 +706,10 @@ def _short_gate(controller, cfg, root, env, pg, candidate, seen, group, tokens_p
 
 def _stock_preflight(controller, cfg, root, pg, candidate, group, tokens_path, key_path):
     import short_v53 as short
+    if candidate.get("migration_head_expected") == 398:
+        reviewed = controller.rtc_read_object(cfg.rtc_release_manifest, digest=cfg.rtc_release_manifest_sha256)
+        prep.require(reviewed == candidate, "RTC manifest does not match formal candidate")
+        controller.rtc_pair_identity(reviewed)
     ctrl = controller.DEFAULT_MATRIX.with_name("pg30v52_controller.py")
     rehearsal = short.cli_args(ctrl, cfg, root, pg, candidate, group, tokens_path, key_path, root / "short.private")
     window = controller_argv(ctrl, cfg, root, pg, candidate, group, root / "formal.private", tokens_path, key_path)

@@ -507,6 +507,38 @@ def rtc_read_object(path, *, private=False, digest=None):
     return result
 
 
+def rtc_pair_identity(doc):
+    """Bind a reviewed 398 manifest to the switched-back blue slot, independently of its node alias."""
+    def exact(value, length):
+        return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{%d}" % length, value)
+
+    def marker(value):
+        return hashlib.sha256((json.dumps(value, indent=2, sort_keys=True) + "\n").encode()).hexdigest()
+
+    try:
+        pair, desc = doc["wip398"], doc["slot_descriptor"]
+        sources, slots = pair["sources"], pair["slot_manifests"]
+        blue, green = sources["blue"], sources["green"]
+        heads = [doc["controller_sha"], pair["controller_tree"], desc["base_sha"], desc["base_tree"],
+                 pair["journal_base"], blue["bases"]["imboy"], green["bases"]["imboy"],
+                 blue["backend_tree"], green["backend_tree"]]
+        hashes = [pair["pair_sha256"], pair["journal_files_sha256"], pair["migration_files_sha256"],
+                  pair["migration_pair"]["up"], pair["migration_pair"]["down"], desc["build_manifest"],
+                  blue["sha256"], green["sha256"], slots["blue"], slots["green"]]
+        if not (doc["migration_head_expected"] == 398 and doc["journal_machine_version"] == 63
+                and all(exact(v, 40) for v in heads) and all(exact(v, 64) for v in hashes)
+                and set(sources) == set(slots) == {"blue", "green"} and desc["slot"] == "blue"
+                and blue["bases"]["journal"] == green["bases"]["journal"] == pair["journal_base"] == doc["journal_head"]
+                and blue["bases"]["imboy"] == doc["backend_head"] and blue["backend_tree"] == doc["backend_tree"]
+                and desc["source_sha256"] == blue["sha256"] != green["sha256"] and slots["blue"] != slots["green"]):
+            raise ValueError("rtc_pair_identity_mismatch")
+    except (KeyError, TypeError) as exc:
+        raise ValueError("rtc_pair_identity_incomplete") from exc
+    text = f"imboy {doc['backend_head']}\njournal {doc['journal_head']}\n"
+    return dict(node_head=desc["base_sha"], pair_sha256=pair["pair_sha256"], marker=marker(pair),
+                source=hashlib.sha256(text.encode()).hexdigest(), descriptor=marker(desc), manifest=slots["blue"])
+
+
 def rtc_release_binding(manifest_path, manifest_sha, archive_sha, run_id, profile,
                         node, http_base, ws_url, pg_owner, container_id, *, fixture_tls=None):
     """Compile reviewed package metadata; runtime separately requires strict TLS."""
@@ -520,8 +552,13 @@ def rtc_release_binding(manifest_path, manifest_sha, archive_sha, run_id, profil
         raise ValueError("rtc_handoff_run_profile_invalid")
     doc = rtc_read_object(manifest_path, digest=manifest_sha)
     source = doc.get("backend_head")
-    if (not isinstance(source, str) or not re.fullmatch(r"[0-9a-f]{40}", source)
-            or node != f"prod_{source[:9]}@127.0.0.1"):
+    pair_fields = "wip398" in doc or "slot_descriptor" in doc or doc.get("migration_head_expected") == 398
+    identity = rtc_pair_identity(doc) if pair_fields else None
+    if identity and fixture_tls is None:
+        raise ValueError("rtc_pair_requires_strict_tls")
+    node_head = identity["node_head"] if identity else source
+    if (not isinstance(node_head, str) or not re.fullmatch(r"[0-9a-f]{40}", node_head)
+            or node != f"prod_{node_head[:9]}@127.0.0.1"):
         raise ValueError("rtc_release_source_node_mismatch")
     beams = doc.get("archive_beam_sha256")
     if (doc.get("profile") != "pro" or not sha256(archive_sha)
@@ -549,6 +586,7 @@ def rtc_release_binding(manifest_path, manifest_sha, archive_sha, run_id, profil
         "node": node, "http_base": http_base, "ws_url": ws_url,
         "pg_owner": pg_owner, "container_id": container_id,
         "source_head": source, "manifest_sha256": manifest_sha,
+        **({"pair_identity": identity} if identity else {}),
         "candidate": {"tar_sha256": archive_sha, "beam_sha256": beams},
         **transport,
     }
@@ -663,6 +701,13 @@ def bind_runtime_candidate(cfg):
     if lines != [f"BEAM_SHA256\t{name}\t{sha}" for name, sha in beams.items()]:
         raise RuntimeError("runtime BEAM object codes do not match the frozen archive")
     return {"tar_sha256": archive_sha, "beam_sha256": beams}
+
+
+def probe_candidate_pair(cfg, identity):
+    cookie = Path(cfg.cookie_file).read_text(encoding="utf-8").strip()
+    expected = "RELEASE_PAIR\t" + "\t".join(identity[k] for k in ("marker", "source", "descriptor", "manifest"))
+    if run_probe([cfg.node, cookie, "release_pair"], cfg.epmd_port) != [expected]:
+        raise RuntimeError("RTC live release differs from the reviewed pair")
 
 
 def probe_candidate_source_head(cfg, expected):
@@ -2430,8 +2475,13 @@ async def run_controller(cfg, plan: dict) -> int:
             if candidate != pending["binding"]["candidate"]:
                 raise RuntimeError("RTC production handoff differs from verified runtime BEAM/archive identity")
             source = pending["binding"]["source_head"]
-            probe_candidate_source_head(cfg, source)
-            rtc_info = {"rtc_binding": pending, "live_source_head": source}
+            identity = pending["binding"].get("pair_identity")
+            if identity:
+                probe_candidate_pair(cfg, identity)
+                rtc_info["live_pair_identity"] = identity
+            else:
+                probe_candidate_source_head(cfg, source)
+            rtc_info.update(rtc_binding=pending, live_source_head=source)
         bound = ledger.emit("pg_target_bound", container=cfg.pg_container, owner=cfg.pg_owner,
                             container_id=container_info["Id"], pg_system_id=pg_sysid, pg_database=cfg.pg_db,
                             candidate=candidate, signed_client_requests=bool(key), **rtc_info)

@@ -6,7 +6,7 @@
 %%   escript pg30v52_journal_probe.escript <node> <cookie> partitions
 %%   escript pg30v52_journal_probe.escript <node> <cookie> leases <role:uid:did> ...
 %%   escript pg30v52_journal_probe.escript <node> <cookie> projector
-%%   escript pg30v52_journal_probe.escript <node> <cookie> release_source_head
+%%   escript pg30v52_journal_probe.escript <node> <cookie> release_source_head|release_pair
 -include_lib("kernel/include/file.hrl").
 
 main([NodeStr, CookieStr, "partitions" | _]) ->
@@ -15,6 +15,8 @@ main([NodeStr, CookieStr, "projector" | _]) ->
     with_node(NodeStr, CookieStr, fun(Node) -> print_projector(Node) end);
 main([NodeStr, CookieStr, "db_identity"]) ->
     with_node(NodeStr, CookieStr, fun print_db_identity/1);
+main([NodeStr, CookieStr, "release_pair"]) ->
+    with_node(NodeStr, CookieStr, fun print_release_pair/1);
 main([NodeStr, CookieStr, "release_source_head"]) ->
     with_node(NodeStr, CookieStr, fun print_release_source_head/1);
 main([NodeStr, CookieStr, "beam_hash" | Modules]) ->
@@ -22,7 +24,7 @@ main([NodeStr, CookieStr, "beam_hash" | Modules]) ->
 main([NodeStr, CookieStr, "leases" | Specs]) ->
     with_node(NodeStr, CookieStr, fun(Node) -> [print_leases(Node, S) || S <- Specs], ok end);
 main(_) ->
-    io:format(standard_error, "usage: probe <node> <cookie> partitions|projector|leases|db_identity|beam_hash|release_source_head ...~n", []),
+    io:format(standard_error, "usage: probe <node> <cookie> partitions|projector|leases|db_identity|beam_hash|release_source_head|release_pair ...~n", []),
     halt(2).
 
 with_node(NodeStr, CookieStr, Fun) ->
@@ -47,6 +49,29 @@ print_db_identity(Node) ->
             io:format(standard_error, "DB_IDENTITY_UNAVAILABLE~n", []),
             halt(5)
     end.
+
+%% Fixed release-relative names only. The controller compares all four digests.
+print_release_pair(Node) ->
+    Root = rpc:call(Node, code, root_dir, [], 3000),
+    absolute = filename:pathtype(Root),
+    Files = [{"etc", "wip398.json"}, {"delivery-build", "source.txt"},
+             {"delivery-build", "slot.json"}, {".", "BUILD_FILES.sha256"}],
+    try [pair_file_digest(Node, filename:join(Root, Dir), Name) || {Dir, Name} <- Files] of
+        Hashes -> io:format("RELEASE_PAIR~c~s~n", [9, lists:join(9, Hashes)])
+    catch
+        error:_ ->
+            io:format(standard_error, "RELEASE_PAIR_UNAVAILABLE~n", []),
+            halt(4)
+    end.
+
+pair_file_digest(Node, Dir, Name) ->
+    {ok, #file_info{type = directory}} = rpc:call(Node, file, read_link_info, [Dir], 3000),
+    Path = filename:join(Dir, Name),
+    {ok, #file_info{type = regular, size = Size}} = rpc:call(Node, file, read_link_info, [Path], 3000),
+    true = Size > 0 andalso Size =< 16777216,
+    {ok, Bytes} = rpc:call(Node, file, read_file, [Path], 3000),
+    Size = byte_size(Bytes),
+    binary:encode_hex(crypto:hash(sha256, Bytes), lowercase).
 
 %% The deploy wrapper writes precisely "<40 hex>\n" at this fixed release path.
 %% Do not accept an arbitrary argument, symlink, config path or arbitrary output.

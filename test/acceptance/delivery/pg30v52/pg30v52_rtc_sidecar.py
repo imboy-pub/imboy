@@ -252,6 +252,7 @@ class Core:
                         and row.get("owner") == expected["pg_owner"]
                         and row.get("candidate") == expected["candidate"]
                         and row.get("live_source_head") == expected["source_head"]
+                        and row.get("live_pair_identity") == expected.get("pair_identity")
                         and re.fullmatch(r"[0-9]{1,20}", str(row.get("pg_system_id", ""))),
                         "rtc_core_binding_mismatch")
         elif event == "schedule_started":
@@ -479,6 +480,8 @@ async def run(cfg):
             result.update(release_source_head=binding["source_head"],
                           release_manifest_sha256=binding["manifest_sha256"],
                           pg_owner=binding["pg_owner"])
+            if "pair_identity" in binding:
+                result["pair_identity"] = binding["pair_identity"]
             if cfg.fixture_tls is not None:
                 result["tls_transport"] = binding["tls_transport"]
         for role, (uid, did) in ROLES.items():
