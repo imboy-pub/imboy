@@ -610,16 +610,28 @@ def evaluate_overlap_chain(audit_rows, consumer_id=PROJECTOR_CONSUMER, partition
     }
 
 
-def evaluate_single_projection_owner(schema_columns, windows):
-    """Evaluate per-slot exclusive projection ownership / lease generation evidence.
+def _two_round_writers(windows):
+    expected = [("pre_cutover_overlap", "blue", BLUE_NODE)] + [
+        ("cutover_overlap", "green", GREEN_NODE), ("switchback_overlap", "blue", BLUE_NODE)
+    ] * ROUNDS
+    if len(windows) != len(expected) or len({w.get("partition_key") for w in windows}) != 1:
+        return False
+    last_epoch, last_seq, seen = None, 0, set()
+    for w, (name, slot, node) in zip(windows, expected):
+        writer = w.get("writer398")
+        if (not writer or w["window_name"] != name or w["nginx_target_node"] != node
+                or writer["slot"] != slot or writer["handoff_sha256"] in seen
+                or w["checkpoint_seq_before"] < last_seq or not w["both_slots_lifecycle_ready"]
+                or not w["port_sets_disjoint"] or not w["checkpoint_advanced"]
+                or (last_epoch is not None and writer["epoch"] != last_epoch + 1)):
+            return False
+        seen.add(writer["handoff_sha256"])
+        last_epoch, last_seq = writer["epoch"], w["checkpoint_seq_after"]
+    return True
 
-    Product ground truth: msg_journal_projector ownership_verified only checks
-    consumer_id membership in required_consumers (true on both slots simultaneously);
-    msg_journal_projector_checkpoint has only (consumer_id, partition_key,
-    last_partition_seq, updated_at). Therefore exclusive owner / non-owner distinction
-    and lease generation are NOT_ATTESTED even when overlap commits and no-double-write
-    are observed. Never upgrade from blue-then-green ownership_verified.
-    """
+
+def evaluate_single_projection_owner(schema_columns, windows):
+    """Window witnesses alone cannot attest OWN-01 through OWN-16."""
     cols = sorted({str(c) for c in schema_columns if isinstance(c, str)})
     owner_col = "owner_node" in cols
     lease_cols = [c for c in cols if c in ("lease_epoch", "lease_generation", "lease_version")]
@@ -639,6 +651,7 @@ def evaluate_single_projection_owner(schema_columns, windows):
             "pre_cutover_overlap", "cutover_overlap", "switchback_overlap"}
         and both_online and no_double_write
     )
+    two_rounds = windows_measured and _two_round_writers(windows)
     reason = "consumer membership and checkpoint progress do not identify the exclusive writer"
     if any("owner398" in w for w in windows):
         samples = [sample for w in windows for sample in w.get("owner398", [])]
@@ -648,6 +661,8 @@ def evaluate_single_projection_owner(schema_columns, windows):
             reason = "migration 398 recorded no owner at a sampled boundary"
         elif not all(sample["lease_valid"] for sample in samples):
             reason = "migration 398 lease inactive at a sampled boundary"
+        elif two_rounds:
+            reason = "two writer rotations observed; full candidate-bound OWN-01 through OWN-16 evidence required"
         else:
             reason = "valid boundary leases do not prove writer identity or non-owner exclusion"
     return {
@@ -667,6 +682,7 @@ def evaluate_single_projection_owner(schema_columns, windows):
         "both_slots_online_in_all_windows": both_online,
         "no_double_write_observed": no_double_write,
         "same_window_overlap_measured": windows_measured,
+        "two_round_writer_binding_observed": two_rounds,
         "schema_columns": cols,
         "windows": windows,
     }
@@ -2004,19 +2020,20 @@ def projector_slot_snapshot(otp_dir, epmd_port, cookie, slot_node):
     return parse_projector_snapshot_line(remote_eval(otp_dir, epmd_port, cookie, slot_node, body))
 
 
-def _projector_run_once_ok(otp_dir, epmd_port, cookie, slot_node, partition_key):
+def _projector_attempt(otp_dir, epmd_port, cookie, slot_node, partition_key):
     prep.require(bool(PART_KEY_RE.fullmatch(partition_key)), "unsafe partition for run_partition_once")
     body = (
         f"N = '{slot_node}', P = <<\"{partition_key}\">>, "
         "R = rpc:call(N, msg_journal_projector, run_partition_once, [P], 20000), "
         "case R of ok -> io:format(\"run_ok~n\"); {ok, _} -> io:format(\"run_ok~n\"); "
+        '{error, not_projection_owner} -> io:format("non_owner~n"); '
         "Other -> io:format(\"run_err~n\", []) end"
     )
     try:
         out = remote_eval(otp_dir, epmd_port, cookie, slot_node, body, timeout=35).strip()
     except ValueError:
-        return False
-    return out == "run_ok"
+        return "unconfirmed"
+    return out if out in ("run_ok", "non_owner") else "unconfirmed"
 
 
 def slot_pg_client_ports(unit, fallback_pid, pg_port):
@@ -2057,7 +2074,8 @@ CREATE TABLE {AUDIT_TABLE} (
   partition_key text NOT NULL,
   old_seq bigint NOT NULL,
   new_seq bigint NOT NULL,
-  client_port integer
+  client_port integer,
+  commit_xid xid8 NOT NULL DEFAULT pg_current_xact_id()
 );
 CREATE FUNCTION {AUDIT_FUNCTION}() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $$
@@ -2088,6 +2106,79 @@ def _checkpoint_max_seq(admin_sql):
     out = admin_sql(f"SELECT COALESCE(MAX(seq_id), 0) FROM {AUDIT_TABLE}").strip()
     prep.require(out.isdigit() and len(out) <= 18, "audit max seq query malformed")
     return int(out)
+
+
+def _remote_owner(otp, epmd, cookie, node, key):
+    prep.require(node in (BLUE_NODE, GREEN_NODE) and PART_KEY_RE.fullmatch(key), "invalid owner target")
+    body = (
+        f'N = \'{node}\', K = {{<<"{PROJECTOR_CONSUMER}">>, <<"{key}">>}}, '
+        'S = rpc:call(N,msg_journal_projector,status,[],5000), '
+        'Root = rpc:call(N,application,get_env,[imboy_journal,projection_authority],5000), '
+        'case {S,Root} of '
+        '{#{managed:=true,callback_is_owned:=true,instance:=I,consumer_id:=C,halted:=false},'
+        '{ok,A}} when C =:= element(1,K) -> '
+        'case rpc:call(N,msg_journal_projection_remote,progress,[K],10000) of '
+        '{ok,{A,{active,{O,E,H},J},J,R,J},remote} when R =< J -> '
+        'Hash = fun(X) -> binary:encode_hex(crypto:hash(sha256,X),lowercase) end, '
+        'io:format("~s|~s|~B|~s|~B~n",[Hash(I),Hash(O),E,Hash(H),J]); '
+        '_ -> io:format("unknown~n") end; _ -> io:format("unknown~n") end'
+    )
+    raw = remote_eval(otp, epmd, cookie, node, body).strip()
+    if raw == "unknown":
+        return None
+    digest = r"[0-9a-f]{64}"
+    prep.require(re.fullmatch(fr"{digest}\|{digest}\|[1-9][0-9]{{0,18}}\|{digest}\|[0-9]{{1,19}}", raw),
+                 "invalid remote owner witness")
+    local, owner, epoch, handoff, pos = raw.split("|")
+    return local, owner, int(epoch), handoff, int(pos)
+
+
+def _writer_receipts(sql, key, start, end):
+    prep.require(PART_KEY_RE.fullmatch(key) and type(start) is type(end) is int and 0 <= start <= end,
+                 "invalid writer audit bounds")
+    raw = sql(f"""
+SELECT a.seq_id, encode(sha256(convert_to(d.instance_id,'UTF8')),'hex'), d.epoch,
+       encode(sha256(convert_to(d.handoff_id,'UTF8')),'hex')
+FROM {AUDIT_TABLE} a JOIN public.msg_journal_projector_decision d
+  ON (d.consumer_id,d.partition_key,d.from_seq,d.through_seq,d.commit_xid)
+   = (a.consumer_id,a.partition_key,a.old_seq,a.new_seq,a.commit_xid)
+WHERE a.consumer_id='{PROJECTOR_CONSUMER}' AND a.partition_key='{key}' AND d.protocol=2
+  AND a.seq_id>{start} AND a.seq_id<={end} ORDER BY a.seq_id""")
+    result = {}
+    for line in raw.splitlines():
+        prep.require(re.fullmatch(r"[0-9]{1,19}\|[0-9a-f]{64}\|[0-9]{1,19}\|[0-9a-f]{64}", line),
+                     "invalid projection receipt")
+        idx, actor, epoch, handoff = line.split("|")
+        prep.require(int(idx) not in result, "duplicate writer receipt")
+        result[int(idx)] = (actor, int(epoch), handoff)
+    return result
+
+
+def _writer_binding(before, after, first, last, lo, hi, rows, receipts, ports, attempts):
+    # One window is only a witness. It cannot satisfy the sixteen ownership gates.
+    if not all(before + after) or first != last or not first["lease_valid"] or hi <= lo:
+        return None
+    actors = [x[0] for x in before]
+    binding = before[0][1:4]
+    if (actors != [x[0] for x in after] or len(set(actors)) != 2 or binding[0] not in actors
+            or binding[1] != first["generation"] or ports[0] & ports[1]):
+        return None
+    for snapshots, pos in ((before, lo), (after, hi)):
+        if any(s[1:4] != binding or s[4] != pos for s in snapshots):
+            return None
+    index = actors.index(binding[0])
+    writer, other = ("blue", "green") if index == 0 else ("green", "blue")
+    if attempts[writer] != ["run_ok"] * 3 or attempts[other] != ["non_owner"] * 3:
+        return None
+    advances = [r for r in rows if r["new_seq"] > r["old_seq"]]
+    if len(advances) != hi - lo or len(receipts) != len(advances):
+        return None
+    for pos, row in enumerate(advances, lo):
+        if (row["old_seq"] != pos or row["new_seq"] != pos + 1 or row["slot"] != writer
+                or row["client_port"] not in ports[index] or receipts.get(row["seq_id"]) != binding):
+            return None
+    return {"slot": writer, "epoch": binding[1], "instance_sha256": binding[0],
+            "handoff_sha256": binding[2], "receipt_count": len(advances)}
 
 
 def _projection_sample(admin_sql, partition_key, pair):
@@ -2168,20 +2259,30 @@ def _run_overlap_window(window_name, partition_key, nginx_expected_node, blue, g
     prep.require(pair == green.get("wip398"), "owner sample pair mismatch")
     seq_before, owner_before = _projection_sample(admin_sql, partition_key, pair)
 
+    def witness():
+        if pair:
+            return [_remote_owner(otp_dir, epmd_port, cookie, node, partition_key)
+                    for node in (BLUE_NODE, GREEN_NODE)]
+
+    prior = witness()
+
     mids = asyncio.run(_nginx_burst_async(
         controller_mod, domain_ws, tokens, signing_key, raw_dir, OVERLAP_BURST_MSGS, tag))
 
     # Concurrent explicit projector runs from BOTH slots on the SAME partition, racing
     # with each slot's own background poll loop on the shared FOR UPDATE row lock.
     run_ok_count = 0
+    attempts = {"blue": [], "green": []}
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         for k in range(3):
             futs = [
-                pool.submit(_projector_run_once_ok, otp_dir, epmd_port, cookie, BLUE_NODE, partition_key),
-                pool.submit(_projector_run_once_ok, otp_dir, epmd_port, cookie, GREEN_NODE, partition_key),
+                pool.submit(_projector_attempt, otp_dir, epmd_port, cookie, BLUE_NODE, partition_key),
+                pool.submit(_projector_attempt, otp_dir, epmd_port, cookie, GREEN_NODE, partition_key),
             ]
-            for fut in futs:
-                if fut.result():
+            for slot, fut in zip(("blue", "green"), futs):
+                outcome = fut.result()
+                attempts[slot].append(outcome)
+                if outcome == "run_ok":
                     run_ok_count += 1
 
     stored_once_count = 0
@@ -2194,10 +2295,13 @@ def _run_overlap_window(window_name, partition_key, nginx_expected_node, blue, g
 
     seq_end = _checkpoint_max_seq(admin_sql)
     seq_after, owner_after = _projection_sample(admin_sql, partition_key, pair)
+    post = witness()
     blue_after = projector_slot_snapshot(otp_dir, epmd_port, cookie, BLUE_NODE)
     green_after = projector_slot_snapshot(otp_dir, epmd_port, cookie, GREEN_NODE)
-    blue_ports = blue_ports_pre | set(slot_pg_client_ports(blue["unit"], None, pg_port))
-    green_ports = green_ports_pre | set(slot_pg_client_ports(green["unit"], None, pg_port))
+    blue_post = set(slot_pg_client_ports(blue["unit"], None, pg_port))
+    green_post = set(slot_pg_client_ports(green["unit"], None, pg_port))
+    blue_ports = blue_ports_pre | blue_post
+    green_ports = green_ports_pre | green_post
     st_d, body_d = _http_json(domain_base + "/readyz", 5.0)
     nginx_node = body_d.get("node") if st_d == 200 and isinstance(body_d, dict) else None
 
@@ -2210,7 +2314,7 @@ def _run_overlap_window(window_name, partition_key, nginx_expected_node, blue, g
     win_adv = [r for r in rows if r["consumer_matches"] and r["new_seq"] > r["old_seq"]]
     win_blue = sum(1 for r in win_adv if r["slot"] == "blue")
     win_green = sum(1 for r in win_adv if r["slot"] == "green")
-    target_rows = sorted((r for r in rows if r["partition_key"] == partition_key), key=lambda r: r["seq_id"])
+    target_rows = sorted((r for r in rows if r["consumer_matches"] and r["partition_key"] == partition_key), key=lambda r: r["seq_id"])
     chain_digest = hashlib.sha256(json.dumps(
         [[r["seq_id"], r["old_seq"], r["new_seq"], r["client_port"]] for r in target_rows],
         separators=(",", ":")).encode()).hexdigest()
@@ -2219,6 +2323,13 @@ def _run_overlap_window(window_name, partition_key, nginx_expected_node, blue, g
         and stored_once_count == len(mids) and len(mids) == OVERLAP_BURST_MSGS
         and seq_after >= seq_before + OVERLAP_BURST_MSGS
     )
+    evidence = {}
+    if pair:
+        receipts = _writer_receipts(admin_sql, partition_key, seq_start, seq_end)
+        stable = (blue_ports_pre & blue_post, green_ports_pre & green_post)
+        evidence = {"owner398": [owner_before, owner_after], "attempts398": attempts,
+                    "writer398": _writer_binding(prior, post, owner_before, owner_after, seq_before,
+                                                 seq_after, target_rows, receipts, stable, attempts)}
     return {
         "window_name": window_name,
         "partition_key": partition_key,
@@ -2227,8 +2338,8 @@ def _run_overlap_window(window_name, partition_key, nginx_expected_node, blue, g
         "both_slots_online": bool(both_online),
         "both_slots_lifecycle_ready": all(
             s["lifecycle"] == "ready" for s in (blue_before, blue_after, green_before, green_after)),
-        "lease_generation": None,
-        **({"owner398": [owner_before, owner_after]} if pair else {}),
+        "lease_generation": (evidence.get("writer398") or {}).get("epoch"),
+        **evidence,
         "blue_before": blue_before, "blue_after": blue_after,
         "green_before": green_before, "green_after": green_after,
         "blue_projected_batches_delta": max(0, blue_after["projected_batches"] - blue_before["projected_batches"]),
@@ -2599,9 +2710,9 @@ def _rehearse_inner(args, job_root, stack, state, base):
             return summary
 
         async def drain():
-            if round_no == 1:
+            if round_no == 1 or base.get("wip398"):
                 await asyncio.to_thread(overlap, "cutover_overlap" if forward else "switchback_overlap",
-                                        new["node"], "ovcut" if forward else "ovsb")
+                                        new["node"], ("ovcut" if forward else "ovsb") + str(round_no))
             if forward:
                 lease.update(await asyncio.to_thread(
                     lease_fence_and_projector_proof, otp_dir, ports["epmd"], cookie,

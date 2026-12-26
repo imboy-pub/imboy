@@ -42,6 +42,40 @@ class ProjectionSampleTests(unittest.TestCase):
             window["owner398"][1] = dsl._projection_sample(lambda _: row, key, True)[1]
             self.assertIn(reason, dsl.evaluate_single_projection_owner([], [window])["reason"])
 
+    def test_same_transaction_and_instance_required(self):
+        a, b, h = "a"*64, "b"*64, "f"*64
+        receipts = dsl._writer_receipts(lambda _: f"8|{a}|41|{h}", "c2c:1:2", 7, 8)
+        first = {"phase": "ACTIVE", "generation": 41, "lease_valid": True}
+        snap = lambda n: [(x, a, 41, h, n) for x in (a, b)]
+        row = dict(seq_id=8, old_seq=4, new_seq=5, slot="blue", client_port=4022)
+        attempts = dict(blue=["run_ok"]*3, green=["non_owner"]*3)
+        args = [snap(4), snap(5), first, first, 4, 5, [row], receipts, ({4022}, {4023}), attempts]
+        self.assertEqual(dsl._writer_binding(*args)["slot"], "blue")
+        for idx, value in [(1, snap(4)), (1, [None, None]), (3, dict(first, generation=42)),
+                           (6, [dict(row, slot="green")]), (7, {}), (7, {8: (b, 41, h)}),
+                           (8, ({4022}, {4022})), (9, dict(attempts, green=["unconfirmed"]*3))]:
+            with self.subTest(index=idx):
+                self.assertIsNone(dsl._writer_binding(*args[:idx], value, *args[idx+1:]))
+
+    def test_two_rotations_are_partial_evidence(self):
+        windows = []
+        for i in range(5):
+            node = dsl.GREEN_NODE if i % 2 else dsl.BLUE_NODE
+            name = "cutover_overlap" if i % 2 else "switchback_overlap"
+            writer = dict(slot="green" if i % 2 else "blue", epoch=41+i, handoff_sha256=str(i))
+            snap = {"ownership_verified": True}
+            windows.append(dict(window_name=name if i else "pre_cutover_overlap", partition_key="c2c:1:2",
+                                nginx_target_node=node, writer398=writer, blue_after=snap, green_after=snap,
+                                checkpoint_seq_before=i, checkpoint_seq_after=i+1, both_slots_online=True,
+                                both_slots_lifecycle_ready=True, no_double_write_observed=True,
+                                chain_contiguous=True, port_sets_disjoint=True, checkpoint_advanced=True))
+        result = dsl.evaluate_single_projection_owner([], windows)
+        self.assertTrue(result["two_round_writer_binding_observed"])
+        self.assertEqual(result["status"], "NOT_ATTESTED")
+        self.assertFalse(dsl._two_round_writers(windows[:-1]))
+        windows[-1]["writer398"]["epoch"] = 41
+        self.assertFalse(dsl._two_round_writers(windows))
+
     def test_invalid_samples(self):
         for row in ["", "ACTIVE|1|0|1", "HANDOFF|0|1|1", "ACTIVE|1|1|1\nextra",
                     "UNREGISTERED|1|2|0", "ACTIVE|9223372036854775808|1|1"]:
