@@ -6,7 +6,9 @@ queue=${W601_PROOF_QUEUE:?}
 [[ -d "$queue" && "$EB_PROOF_PG_HOST" == 127.0.0.1 &&
    "$EB_PROOF_STORAGE_ENDPOINT" =~ ^http://127[.]0[.]0[.]1:[0-9]+$ ]]
 shopt -s nullglob
-while [[ ! -e "$queue/stop" ]]; do
+# 目录被清扫删除也视为停机信号：sweep 会先 touch stop 再立刻删目录，仅凭
+# -e stop 会在目录消失后重新变回"继续"而空转。
+while [[ -d "$queue" && ! -e "$queue/stop" ]]; do
   for request in "$queue"/*.request; do
     job=${request%.request}
     asset=${job##*/}

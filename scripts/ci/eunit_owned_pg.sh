@@ -88,8 +88,12 @@ remove_secret_files() {
     done
     # 被测命令被 SIGKILL 时 EXIT trap 不运行，proof worker 的队列目录（亦即它的
     # IMBOY_WORKER_TMPDIR，可能留有含 Garage 密钥的 worker.task）会留在运行根里，一并清除。
+    # worker 进程本体也要停：先给它 stop 与 TERM（目录里记有 worker.pid），否则它会
+    # 带着一次性凭据在已删路径上空转；目录一旦消失，worker 循环按目录退场。
     for q in "$ROOT"/eb-proof.????????; do
         if [ -d "$q" ]; then
+            touch "$q/stop" 2>/dev/null || true
+            kill -TERM "$(cat "$q/worker.pid" 2>/dev/null)" 2>/dev/null || true
             rm -rf "${q:?}"
         fi
     done
@@ -670,13 +674,16 @@ stop_eb_proof_worker() {
 # Ctrl-C 与转发的 INT 才能照常停掉被测命令。
 run_command() {
     local rc=0
+    # trap 先于子进程装设（置空 pid 让提前到达的信号空发），消除 spawn 与装设之间
+    # 默认处置杀掉 wrapper、跳过 EXIT trap 的亚毫秒窗口。
+    EB_TEST_PID=
+    trap 'kill -TERM "$EB_TEST_PID" 2>/dev/null || true' TERM
+    trap 'kill -INT "$EB_TEST_PID" 2>/dev/null || true' INT
     (
         trap - INT QUIT
         exec "$@"
     ) &
     EB_TEST_PID=$!
-    trap 'kill -TERM "$EB_TEST_PID" 2>/dev/null || true' TERM
-    trap 'kill -INT "$EB_TEST_PID" 2>/dev/null || true' INT
     wait "$EB_TEST_PID" || rc=$?
     while kill -0 "$EB_TEST_PID" 2>/dev/null; do
         wait "$EB_TEST_PID" || rc=$?
