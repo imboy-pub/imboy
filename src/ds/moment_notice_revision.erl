@@ -9,8 +9,7 @@
 prepare_delete_tx(Conn, PostId, Actor) ->
     case moment_post_repo:lock_deletable_tx(Conn, PostId, Actor) of
         {ok, true} ->
-            Key = post_key(PostId),
-            _ = journal_revision_guard:prepare_tx(Conn, Key, fun(C) -> snapshot(C, PostId) end),
+            maybe_prepare_tx(Conn, post_key(PostId), fun(C) -> snapshot(C, PostId) end),
             ok;
         {ok, false} when Actor =:= admin -> throw({abort_tx, not_found});
         {ok, false} ->
@@ -28,7 +27,7 @@ snapshot(Conn, PostId) ->
 
 -spec prepare_deny_tx(pid(), pos_integer(), pos_integer()) -> ok.
 prepare_deny_tx(Conn, A, B) ->
-    _ = journal_revision_guard:prepare_tx(Conn, deny_key(A, B), deny_snapshot(A, B)),
+    maybe_prepare_tx(Conn, deny_key(A, B), deny_snapshot(A, B)),
     ok.
 
 %% Same advisory transaction lock as prepare_deny_tx/3. A Bot grant holds it
@@ -54,17 +53,24 @@ deny_snapshot(A, B) ->
 %% friendship must be observed afresh by PostgreSQL before certifying a notice.
 -spec prepare_unfriend_tx(pid(), pos_integer(), pos_integer()) -> ok.
 prepare_unfriend_tx(Conn, A, B) ->
-    _ = journal_revision_guard:prepare_tx(Conn, friendship_key(A, B), fun friendship_snapshot/1),
+    maybe_prepare_tx(Conn, friendship_key(A, B), fun friendship_snapshot/1),
     ok.
 
 -spec friendship_revision(pos_integer(), pos_integer()) ->
     {ok, non_neg_integer()} | {error, term()}.
 friendship_revision(A, B) ->
-    case journal_revision_guard:read(friendship_key(A, B), fun friendship_snapshot/1) of
-        {resolved, Revision, <<>>} -> {ok, Revision};
-        missing -> {ok, 0};
-        {error, _} = Error -> Error;
-        _ -> {error, invalid_friendship_revision}
+    case journal_revision_guard:tenant_opt() of
+        %% #295 Route A: without a bound lease tenant there is no fence to
+        %% observe; the relationship revision degrades to 0.
+        none ->
+            {ok, 0};
+        {ok, _Tenant} ->
+            case journal_revision_guard:read(friendship_key(A, B), fun friendship_snapshot/1) of
+                {resolved, Revision, <<>>} -> {ok, Revision};
+                missing -> {ok, 0};
+                {error, _} = Error -> Error;
+                _ -> {error, invalid_friendship_revision}
+            end
     end.
 
 friendship_snapshot(_Conn) -> {ok, <<>>}.
@@ -77,9 +83,7 @@ friendship_key(A, B) ->
 prepare_author_delete_tx(Conn, Author) ->
     case moment_post_repo:author_has_posts_tx(Conn, Author) of
         {ok, true} ->
-            _ = journal_revision_guard:prepare_tx(
-                Conn, author_key(Author), author_snapshot(Author)
-            ),
+            maybe_prepare_tx(Conn, author_key(Author), author_snapshot(Author)),
             ok;
         {ok, false} ->
             ok;
@@ -192,7 +196,7 @@ visible(Post, Author, Viewer, Witness, Mode) ->
             <<"post">> -> Facts;
             _ -> [{FriendKey, fun friendship_snapshot/1} | Facts]
         end,
-    case journal_revision_guard:read_many(Required) of
+    case fence_states(Required) of
         {ok, #{AuthorKey := AuthorState, PostKey := PostState, DenyKey := DenyState} = States} ->
             PublicFacts = [
                 live_state(AuthorState), post_matches(Mode, PostState), not_denied(DenyState)
@@ -217,6 +221,45 @@ visible(Post, Author, Viewer, Witness, Mode) ->
             end;
         {error, _} = Error ->
             Error
+    end.
+
+%% #295 Route A: a bound tenant reconciles the fence states through the
+%% Journal lease; without a lease tenant the same authoritative PostgreSQL
+%% snapshots decide directly (fence revisions read as 0).
+fence_states(Required) ->
+    case journal_revision_guard:tenant_opt() of
+        {ok, _Tenant} -> journal_revision_guard:read_many(Required);
+        none -> pg_states(Required)
+    end.
+
+pg_states(Required) ->
+    try
+        elib_pg:with_tx(fun(Conn) ->
+            maps:from_list([{Key, pg_state(Snapshot, Conn)} || {Key, Snapshot} <- Required])
+        end)
+    of
+        States when is_map(States) -> {ok, States};
+        {error, Reason} -> {error, Reason}
+    catch
+        throw:{abort_tx, Reason} -> {error, Reason}
+    end.
+
+pg_state(Snapshot, Conn) ->
+    case Snapshot(Conn) of
+        {ok, Value} -> {resolved, 0, Value};
+        {error, Reason} -> throw({abort_tx, Reason})
+    end.
+
+%% Ordinary product-core fences run without the Journal on instances that
+%% bind no lease tenant; enterprise slices must keep the fail-closed guard
+%% contract and never route through this helper.
+maybe_prepare_tx(Conn, Key, Snapshot) ->
+    case journal_revision_guard:tenant_opt() of
+        {ok, _Tenant} ->
+            _ = journal_revision_guard:prepare_tx(Conn, Key, Snapshot),
+            ok;
+        none ->
+            ok
     end.
 
 %% A missing fact means no known deletion, never a tombstone.
