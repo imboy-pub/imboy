@@ -22,6 +22,10 @@ CREATE TABLE public.msg_journal_projector_owner (
     handoff_id text NOT NULL CHECK (handoff_id <> ''),
     phase text NOT NULL CHECK (phase IN ('HANDOFF','ACTIVE','FROZEN')),
     lease_until timestamptz,
+    renewal_xid xid8,
+    prior_deadline timestamptz,
+    CHECK ((renewal_xid IS NULL) = (prior_deadline IS NULL)),
+    CHECK (prior_deadline IS NULL OR (phase='ACTIVE' AND prior_deadline<lease_until)),
     capability_hash bytea NOT NULL UNIQUE,
     admitted_xid xid8,
     target_seq bigint,
@@ -110,8 +114,36 @@ REVOKE ALL ON public.msg_journal_projector_decision, public.msg_journal_projecto
 GRANT SELECT ON public.msg_journal_projector_scope TO imboy_journal_decision_coordinator;
 GRANT SELECT ON public.msg_journal_projector_decision, public.msg_journal_projector_scope,
     public.msg_journal_projector_checkpoint TO imboy_journal_decision_reader;
-GRANT SELECT (consumer_id,partition_key,phase,epoch,handoff_id,instance_id,lease_until)
+GRANT SELECT (consumer_id,partition_key,phase,epoch,handoff_id,instance_id)
     ON public.msg_journal_projector_owner TO imboy_journal_decision_reader;
+
+-- A deferred trigger can be flushed early. An extension is usable only
+-- after its own transaction committed strictly before the previous cutoff.
+CREATE FUNCTION public.fn_msg_journal_lease_live(o public.msg_journal_projector_owner)
+RETURNS boolean LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    distance numeric;
+BEGIN
+    IF o.phase IS DISTINCT FROM 'ACTIVE' OR o.lease_until<=clock_timestamp() THEN RETURN false; END IF;
+    IF o.renewal_xid IS NULL THEN RETURN true; END IF;
+    IF current_setting('track_commit_timestamp') <> 'on' THEN RETURN false; END IF;
+    -- Never interpret a recycled 32-bit XID as the original commit.
+    distance := pg_snapshot_xmax(pg_current_snapshot())::text::numeric - o.renewal_xid::text::numeric;
+    IF distance NOT BETWEEN 1 AND 2147483647 THEN RETURN false; END IF;
+    RETURN coalesce(pg_xact_commit_timestamp(o.renewal_xid::xid) < o.prior_deadline,false);
+END
+$$;
+ALTER FUNCTION public.fn_msg_journal_lease_live(public.msg_journal_projector_owner) OWNER TO v5_fn_owner;
+REVOKE ALL ON FUNCTION public.fn_msg_journal_lease_live(public.msg_journal_projector_owner) FROM PUBLIC;
+
+CREATE FUNCTION public.fn_msg_journal_reader_live(c text,k text)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    SELECT public.fn_msg_journal_lease_live(o) FROM public.msg_journal_projector_owner o
+    WHERE consumer_id=c AND partition_key=k AND NOT pg_is_in_recovery()
+$$;
+ALTER FUNCTION public.fn_msg_journal_reader_live(text,text) OWNER TO v5_fn_owner;
+REVOKE ALL ON FUNCTION public.fn_msg_journal_reader_live(text,text) FROM PUBLIC, v5_app_runtime;
+GRANT EXECUTE ON FUNCTION public.fn_msg_journal_reader_live(text,text) TO imboy_journal_decision_reader;
 
 -- Every operation locks the checkpoint before the owner. The first registration
 -- writes a new tuple version so an older repeatable-read writer must restart.
@@ -183,14 +215,19 @@ BEGIN
     IF o.epoch<>expected_epoch THEN RAISE EXCEPTION 'epoch_mismatch' USING ERRCODE='55000'; END IF;
     checked_at := clock_timestamp();
     IF action='freeze' THEN
-        UPDATE public.msg_journal_projector_owner SET phase='FROZEN', lease_until=NULL
+        UPDATE public.msg_journal_projector_owner SET phase='FROZEN', lease_until=NULL, renewal_xid=NULL, prior_deadline=NULL
             WHERE consumer_id=c AND partition_key=k;
-    ELSIF action='activate' AND o.phase='ACTIVE' AND o.lease_until>checked_at THEN
+    ELSIF action='activate' AND public.fn_msg_journal_lease_live(o) THEN
         RETURN o.epoch;
-    ELSIF action='renew' THEN
-        -- There is no extend-in-place operation, even with early constraint
-        -- evaluation. Renew via freeze -> reserve(epoch+1) -> activate.
-        RAISE EXCEPTION 'owner_rotation_required' USING ERRCODE='55000';
+    ELSIF action='renew' AND ttl_ms BETWEEN 1 AND 3600000
+        AND current_setting('track_commit_timestamp')='on' AND public.fn_msg_journal_lease_live(o) THEN
+        deadline := checked_at + ttl_ms * interval '1 millisecond';
+        IF deadline<=o.lease_until THEN
+            RAISE EXCEPTION 'owner_extension_required' USING ERRCODE='55000';
+        END IF;
+        UPDATE public.msg_journal_projector_owner
+            SET prior_deadline=o.lease_until, lease_until=deadline, renewal_xid=pg_current_xact_id()
+            WHERE consumer_id=c AND partition_key=k;
     ELSIF action='activate' AND o.phase='HANDOFF' AND ttl_ms BETWEEN 1 AND 3600000 THEN
         deadline := checked_at + ttl_ms * interval '1 millisecond';
         UPDATE public.msg_journal_projector_owner SET phase='ACTIVE', lease_until=deadline
@@ -233,10 +270,10 @@ BEGIN
             AND s.tenant=$11 AND s.lineage=$12) THEN
         RAISE EXCEPTION 'owner_scope_mismatch' USING ERRCODE='55000';
     END IF;
-    UPDATE public.msg_journal_projector_owner SET admitted_xid=pg_current_xact_id(),
+    UPDATE public.msg_journal_projector_owner AS current_owner SET admitted_xid=pg_current_xact_id(),
         target_seq=target_p, admitted_event_id=event_id
         WHERE consumer_id=c AND partition_key=k AND phase='ACTIVE' AND instance_id=instance
-            AND epoch=generation AND handoff_id=handoff AND lease_until>clock_timestamp()
+            AND epoch=generation AND handoff_id=handoff AND public.fn_msg_journal_lease_live(current_owner)
             AND capability_hash=sha256(convert_to(capability,'UTF8'))
             AND admitted_xid IS DISTINCT FROM pg_current_xact_id();
     IF NOT FOUND THEN RAISE EXCEPTION 'owner_admission_denied' USING ERRCODE='55000'; END IF;
@@ -260,7 +297,7 @@ BEGIN
     END IF;
     SELECT * INTO o FROM public.msg_journal_projector_owner
         WHERE consumer_id=OLD.consumer_id AND partition_key=OLD.partition_key FOR UPDATE;
-    IF FOUND AND (o.phase<>'ACTIVE' OR o.lease_until<=clock_timestamp()
+    IF FOUND AND (NOT public.fn_msg_journal_lease_live(o)
             OR o.admitted_xid IS DISTINCT FROM pg_current_xact_id()
             OR NEW.last_partition_seq IS DISTINCT FROM o.target_seq
             OR NEW.last_partition_seq<>OLD.last_partition_seq+1) THEN
@@ -291,7 +328,7 @@ CREATE TRIGGER trg_msg_journal_owner_guard BEFORE UPDATE ON public.msg_journal_p
 CREATE FUNCTION public.fn_msg_journal_owner_commit() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
-    -- Activation may fail early, but never extends a previously active epoch.
+    -- The commit timestamp remains mandatory even after an early trigger flush.
     IF NEW.lease_until IS DISTINCT FROM OLD.lease_until THEN
         IF least(OLD.lease_until, NEW.lease_until) <= clock_timestamp() THEN
             RAISE EXCEPTION 'owner_lease_commit_denied' USING ERRCODE='55000';
@@ -324,7 +361,7 @@ RETURNS TABLE(phase text, committed_p bigint, generation bigint, lease_valid boo
 LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     SELECT COALESCE(o.phase, 'UNREGISTERED'), COALESCE(p.last_partition_seq, 0::bigint),
            COALESCE(o.epoch, 0::bigint),
-           COALESCE(o.phase='ACTIVE' AND o.lease_until > clock_timestamp(), false)
+           public.fn_msg_journal_lease_live(o)
       FROM (SELECT c AS consumer_id, k AS partition_key) requested
       LEFT JOIN public.msg_journal_projector_checkpoint p USING (consumer_id,partition_key)
       LEFT JOIN public.msg_journal_projector_owner o USING (consumer_id,partition_key)

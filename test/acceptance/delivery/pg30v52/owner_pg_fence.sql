@@ -53,7 +53,9 @@ SELECT pg_temp.deny($s$SELECT public.fn_msg_journal_owner_transition('c','rtc:1'
 SELECT pg_temp.deny($s$SELECT public.fn_msg_journal_owner_transition('c',repeat('x',257),'reserve','blue',0,'a',0,repeat('E',32))$s$,'55000');
 SELECT pg_temp.deny($s$SELECT public.fn_msg_journal_owner_transition('c','act:1:2','reserve','blue',0,'a',0,repeat('C',32))$s$,'55000');
 SELECT public.fn_msg_journal_owner_transition('c','p','activate','blue',1,'a',60000,repeat('A',32));
-SELECT pg_temp.deny($s$SELECT public.fn_msg_journal_owner_transition('c','p','renew','blue',1,'a',60000,repeat('A',32))$s$,'55000');
+SELECT public.fn_msg_journal_owner_transition('c','p','renew','blue',1,'a',90000,repeat('A',32));
+SELECT public.fn_msg_journal_owner_transition('c','p','renew','blue',1,'a',120000,repeat('A',32));
+SELECT pg_temp.deny($s$SELECT public.fn_msg_journal_owner_transition('c','p','renew','blue',1,'a',1,repeat('A',32))$s$,'55000');
 SELECT pg_temp.deny($s$SELECT public.fn_msg_journal_owner_transition('c','other','reserve','blue',0,'a',0,repeat('Q',32))$s$,'55000');
 SELECT pg_temp.deny($s$SELECT public.fn_msg_journal_owner_transition('c','unscoped','reserve','blue',0,'a',0,repeat('R',32))$s$,'55000');
 SELECT pg_temp.deny($s$SELECT public.fn_msg_journal_owner_transition('c','p','renew','green',1,'a',60000,repeat('A',32))$s$,'55000');
@@ -237,16 +239,17 @@ $$;
 RESET ROLE;
 SELECT 'expired generation remains denied PASS';
 
--- R2 renews via a fresh generation. Even an early flush cannot extend the
--- current generation. Rotate via the same freeze/reserve/activate protocol.
+-- An early flush followed by a late commit cannot revive the old lease.
 SET ROLE v5_fn_owner;
 SELECT public.fn_msg_journal_owner_transition('c','pending','reserve','blue',0,'pending',0,repeat('Y',32));
 SELECT public.fn_msg_journal_owner_transition('c','pending','activate','blue',1,'pending',300,repeat('Y',32));
 BEGIN;
-SELECT pg_temp.deny($s$SELECT public.fn_msg_journal_owner_transition('c','pending','renew','blue',1,'pending',60000,repeat('Y',32))$s$,'55000');
+SELECT public.fn_msg_journal_owner_transition('c','pending','renew','blue',1,'pending',60000,repeat('Y',32));
 SET CONSTRAINTS trg_msg_journal_owner_commit IMMEDIATE;
 SELECT pg_sleep(0.4);
 COMMIT;
+SELECT pg_temp.deny($s$SELECT public.fn_msg_journal_owner_transition('c','pending','renew','blue',1,'pending',90000,repeat('Y',32))$s$,'55000');
+SELECT pg_temp.deny($s$SELECT public.fn_msg_journal_owner_admit('c','pending','blue',1,'pending',0,1,repeat('Y',32),'late','lab','t','line1')$s$,'55000');
 SELECT public.fn_msg_journal_owner_transition('c','pending','freeze','blue',1,'pending',0,repeat('Y',32));
 SELECT public.fn_msg_journal_owner_transition('c','pending','reserve','blue',1,'next',0,repeat('U',32));
 SELECT public.fn_msg_journal_owner_transition('c','pending','activate','blue',2,'next',60000,repeat('U',32));
@@ -258,4 +261,4 @@ SELECT public.fn_msg_journal_owner_admit('c','pending','blue',2,'next',0,1,repea
 UPDATE public.msg_journal_projector_checkpoint SET last_partition_seq=1 WHERE partition_key='pending';
 COMMIT;
 RESET ROLE;
-SELECT 'renewal by epoch rotation PASS';
+SELECT 'same epoch renewal and late commit exclusion PASS';

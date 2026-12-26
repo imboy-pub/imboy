@@ -45,6 +45,8 @@ PG 只使用本机已有的 Docker 镜像 imboy/pg18:3.7.0-2、独占临时文�
 
 ### 迁移 398 远程投影交接联测
 
+当前源码仅用于新建的隔离库。旧候选的 398 不含续租证明，已应用旧版的库不能靠相同版本号证明兼容，也不得直接重放迁移。新建库在启动时设置 `track_commit_timestamp=on`，联测脚本仅为一次性容器开启它。未开启时拒绝同代续租，已续租记录缺少可验证的提交时间时也拒绝写入和确认。控制器须在租约到期前使用原计划调用 `msg_journal_grant_coordinator:renew/3`，TTL 从数据库当前时间计算，不能缩短截止时间。超时后先核对双端状态，过期必须冻结并换代。
+
 从 Backend 根目录运行，参数指向已经执行过 `rebar3 as test compile` 的 Journal 工作树。先编译 Backend，激活包含 `scripts/ci/pg30-v53/live_requirements.txt` 依赖的 Python 环境。需要本地 OpenSSL、OTP 和已有 Docker 镜像 `imboy/pg18:3.7.0-2`。
 
 ```bash

@@ -166,6 +166,8 @@ slot_op(identity, I, Conn) ->
     {I, elib_pg:with_conn(fun backend/1)};
 slot_op({install, Prev, Auth}, _, _) ->
     msg_journal_grant_coordinator:install(?K, Prev, Auth, 60000);
+slot_op({renew, Auth, TTL}, _, _) ->
+    msg_journal_grant_coordinator:renew(?K, Auth, TTL);
 slot_op({install_read, K, Auth}, _, _) ->
     msg_journal_grant_coordinator:install(K, none, Auth, 60000);
 slot_op({run_read, K}, _, _) ->
@@ -228,9 +230,11 @@ rotate(S, #{authority := Root} = Ctx, Priv, Blue, Green) ->
         S, {activate_partition_cutover, element(2, ?K), <<"t">>, 1, 1, 1, 0}
     ),
     roundtrip(S, Ctx, Priv, AuthA, AuthB, none, Blue, Green),
+    check_renewal(Blue, Green, Root, AuthA),
     denied = ask(Blue, {deny, Race, 1, <<"foreign">>}),
     roundtrip(S, Ctx, Priv, AuthB, AuthA, AuthA, Green, Blue),
     roundtrip(S, Ctx, Priv, AuthC, AuthB, AuthB, Blue, Green),
+    {error, stale_renewal} = ask(Blue, {renew, AuthA, 180000}),
     %% Same blue identity, stale generation, otherwise legal next sequence.
     denied = ask(Blue, {deny, AuthA, 3, <<"4">>}),
     %% Bound this fixture to one full round per default transport rate window.
@@ -257,6 +261,27 @@ rotate(S, #{authority := Root} = Ctx, Priv, Blue, Green) ->
     ok = msg_journal_decision_relay:transition(Ctx, ?K, freeze, AuthE, 0),
     {ok, {Root, {frozen, Last, 5}, 5, 0, 5}, remote} = ?R:progress(?K),
     ok.
+
+check_renewal(Blue, Green, Root, Auth) ->
+    Id = actor(Auth),
+    Db = connect("pg30_bootstrap"),
+    SQL =
+        "SELECT instance_id,epoch,handoff_id,extract(epoch from lease_until)::float8,p.last_partition_seq "
+        "FROM public.msg_journal_projector_owner o JOIN public.msg_journal_projector_checkpoint p "
+        "USING(consumer_id,partition_key) WHERE o.partition_key='c2c:1:2'",
+    Read = fun() ->
+        {ok, _, [{I, E, H, Deadline, 1}]} = epgsql:equery(Db, SQL, []),
+        Id = {I, E, H},
+        Deadline
+    end,
+    Before = Read(),
+    {error, stale_renewal} = ask(Green, {renew, Auth, 120000}),
+    {error, stale_renewal} = ask(Blue, {renew, Auth#{handoff => <<"wrong">>}, 120000}),
+    Before = Read(),
+    ok = ask(Blue, {renew, Auth, 120000}),
+    true = Read() > Before,
+    {ok, {Root, {active, Id, 1}, 1, 0, 1}, remote} = ?R:progress(?K),
+    epgsql:close(Db).
 
 ready(_, 0) ->
     error(remote_unavailable);

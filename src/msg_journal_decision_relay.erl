@@ -86,7 +86,7 @@ action(_, _, _, _, _, _, _) ->
 read(Reader, {D, T, L}, {C, Part}, J) ->
     SQL = <<
         "SELECT o.phase,o.instance_id,o.epoch,o.handoff_id,p.last_partition_seq,"
-        "coalesce(o.lease_until>clock_timestamp(),false),"
+        "public.fn_msg_journal_reader_live(o.consumer_id,o.partition_key),"
         "d.instance_id,d.epoch,d.handoff_id,d.decision_id::text,d.event_id "
         "FROM public.msg_journal_projector_scope s "
         "JOIN public.msg_journal_projector_owner o USING(consumer_id,partition_key) "
@@ -141,6 +141,7 @@ transition(
             case Action of
                 reserve -> installed;
                 activate -> active;
+                renew -> active;
                 freeze -> frozen
             end,
         %% An acknowledged transition may have lost its reply. Repeating an
@@ -173,6 +174,7 @@ confirmed(installed, <<"HANDOFF">>, _, P, P) -> true;
 confirmed(frozen, <<"FROZEN">>, _, P, P) -> true;
 confirmed(_, _, _, _, _) -> false.
 
+previous(renew, {active, Id, _}, Id) -> element(2, Id);
 previous(reserve, {installed, Id, _}, Id) -> element(2, Id) - 1;
 previous(activate, {active, Id, _}, Id) -> element(2, Id);
 previous(freeze, {frozen, Id, _}, Id) -> element(2, Id);

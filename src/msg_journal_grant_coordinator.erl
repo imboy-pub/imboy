@@ -2,7 +2,7 @@
 %% before installation. This process caches no authority across restarts.
 -module(msg_journal_grant_coordinator).
 -behaviour(gen_server).
--export([start_link/1, install/4, grant/3]).
+-export([start_link/1, install/4, grant/3, renew/3]).
 -export([init/1, handle_call/3, handle_info/2, handle_cast/2, format_status/1]).
 -define(RELAY, msg_journal_decision_relay).
 
@@ -35,6 +35,13 @@ install({C, _} = K, Previous, #{instance := I} = Next, TTL) ->
 install(_, _, _, _) ->
     {error, invalid_installation}.
 
+%% The installing controller must present the exact escrowed plan. A
+%% delayed timer must never renew whatever generation now occupies K.
+renew(K, Auth, TTL) when is_integer(TTL), TTL > 0, TTL =< 3600000 ->
+    gen_server:call(?MODULE, {renew, K, Auth, TTL}, 60000);
+renew(_, _, _) ->
+    {error, invalid_renewal}.
+
 grant(Root, K, Instance) ->
     gen_server:call(?MODULE, {grant, Root, K, Instance}).
 
@@ -48,6 +55,19 @@ init(
     [monitor(process, P) || P <- [Parent, W, R]],
     {ok, {Parent, Ctx, #{}}}.
 
+handle_call({renew, K, Auth, TTL}, {Parent, _}, {Parent, Ctx, Grants} = State) ->
+    Pid = whereis(msg_journal_projector),
+    Reply =
+        case maps:find(K, Grants) of
+            {ok, #{projector_pid := Pid} = Current} when is_pid(Pid) ->
+                case maps:remove(projector_pid, Current) =:= Auth of
+                    true -> ?RELAY:transition(Ctx, K, renew, Current, TTL);
+                    false -> {error, stale_renewal}
+                end;
+            _ ->
+                {error, stale_renewal}
+        end,
+    {reply, Reply, State};
 handle_call({install, K, Prev, Next, TTL}, {Parent, _}, {Parent, Ctx, Grants}) ->
     case maps:find(K, Grants) of
         {ok, Current} when

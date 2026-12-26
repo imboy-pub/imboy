@@ -45,7 +45,7 @@ openssl x509 -in client.pem -outform DER -out client.der
 POSTGRES_PASSWORD=$(openssl rand -hex 24)
 export POSTGRES_PASSWORD IMBOYENV=test
 cid=$(docker run --rm --pull=never -d -e POSTGRES_PASSWORD -e POSTGRES_USER=pg30_bootstrap -e POSTGRES_DB=imboy_pg30_isolated -p 127.0.0.1::5432 "$image" \
-  postgres -c "listen_addresses=*" -c timescaledb.telemetry_level=off -c shared_preload_libraries=pg_jieba,timescaledb,pg_stat_statements)
+  postgres -c track_commit_timestamp=on -c "listen_addresses=*" -c timescaledb.telemetry_level=off -c shared_preload_libraries=pg_jieba,timescaledb,pg_stat_statements)
 endpoint=$(docker port "$cid" 5432/tcp)
 [[ $endpoint =~ ^127\.0\.0\.1:([0-9]+)$ ]]
 export FIXTURE_PORT="${BASH_REMATCH[1]}"

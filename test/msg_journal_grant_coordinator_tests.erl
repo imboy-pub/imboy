@@ -58,3 +58,15 @@ wrong_incarnation_test() ->
             unregister(msg_journal_owned_lane)
         end
     end).
+
+renewal_requires_installer_and_live_projector_test() ->
+    K = {<<"c">>, <<"p">>},
+    Plan = #{instance => <<"blue">>, epoch => 1},
+    S = {self(), #{}, #{K => Plan#{projector_pid => self()}}},
+    Request = {renew, K, Plan, 1000},
+    ?assertEqual({reply, {error, unauthorized}, S}, ?C:handle_call(Request, {other, tag}, S)),
+    ?assertEqual({reply, {error, stale_renewal}, S}, ?C:handle_call(Request, {self(), tag}, S)),
+    [
+        ?assertEqual({error, invalid_renewal}, ?C:renew(K, Plan, Bad))
+     || Bad <- [0, -1, 3600001, undefined]
+    ].
