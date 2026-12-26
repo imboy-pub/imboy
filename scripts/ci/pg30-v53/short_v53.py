@@ -397,62 +397,78 @@ def run(ctrl_mod, cfg, root, docker_env, pg, candidate_source, candidate, group,
         raise
 
 
+def _confirm_restore(ctrl_mod, cfg, pg, docker_env, original, child, state, run_dir):
+    state["pg_check"] = "UNVERIFIED"
+    if child is not None:
+        stop_child(child)
+        state.update(child_reaped=child.poll() is not None, stock_exit=child.poll())
+    pg_state = exact_state(pg, docker_env, original)
+    if pg_state["Running"] is False:
+        prep.require(child is not None and state["child_reaped"], "stock child not confirmed reaped")
+        events = ctrl_mod.read_ledger(prep.regular(run_dir / "ledger.jsonl"))
+        starts = [r for r in events if r.get("event") == "pg_stop_command_started"]
+        bound = [r for r in events if r.get("event") == "pg_target_bound"]
+        prep.require(len(bound) == 1 and bound[0]["owner"] == pg["owner"]
+                     and bound[0]["pg_system_id"] == pg["system_identifier"]
+                     and bound[0]["container_id"] == pg["container_id"]
+                     and len(starts) == 1 and bound[0]["seq"] < starts[0]["seq"] and starts[0]["container_id"] == pg["container_id"]
+                     and starts[0]["container"] == cfg.pg_container,
+                     "cannot attribute stopped fixture to our stock controller; not restarting")
+        prep.command(["docker", "start", pg["container_id"]], "exact owned fixture fallback restore",
+                     env=docker_env, timeout=30)
+        state["fallback_restore"] = True
+    client = ctrl_mod.PG(cfg.pg_host, cfg.pg_port, "imboy", cfg.pg_db, cfg.pg_password_file)
+    deadline = time.monotonic() + 45
+    while not client.ready():
+        prep.require(time.monotonic() < deadline, "owned test PG did not restore its authenticated SQL")
+        time.sleep(.25)
+    prep.require(exact_state(pg, docker_env, original)["Running"] is True and
+                 client.system_identity() == pg["system_identifier"], "owned test PG identity changed")
+    state["pg_check"] = "EXACT_SQL_RUNNING"
+
+
+def run_owned(ctrl_mod, cfg, pg, docker_env, cli, run_dir, log, timeout, *, state=None, cwd=None):
+    """Reap the exact child and confirm the dedicated PG before accepting any exit code."""
+    if state is None:
+        state = {"fallback_restore": False}
+    original = exact_state(pg, docker_env)
+    prep.require(original["Running"] is True, "owned fixture must be running")
+    run_dir.mkdir(mode=0o700)
+    child = None
+
+    def interrupted(_signal, _frame):
+        raise InterruptedError("owned controller wrapper interrupted")
+
+    prior = signal.signal(signal.SIGTERM, interrupted)
+    try:
+        state["phase"] = "controller_launch"
+        child = subprocess.Popen(cli, cwd=cwd, env=docker_env, stdout=log, stderr=log, start_new_session=True)
+        state.update(phase="controller_wait", child_started=True)
+        code = child.wait(timeout=timeout)
+        state["stock_exit"] = code
+    finally:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        old_int = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        try:
+            _confirm_restore(ctrl_mod, cfg, pg, docker_env, original, child, state, run_dir)
+        finally:
+            signal.signal(signal.SIGTERM, prior)
+            signal.signal(signal.SIGINT, old_int)
+    state["phase"] = "controller_result"
+    prep.require(not state["fallback_restore"], "controller did not independently restore PG")
+    return code
+
+
 def execute(ctrl_mod, cfg, root, docker_env, pg, candidate_source, candidate, group, identities,
             tokens_path, key_path, bind, state, run_dir):
     tokens = json.loads(prep.regular(root / tokens_path).read_text())
     valid_tokens(tokens, ctrl_mod.decode_token_claims, identities, time.time())
     state["phase"] = "fixture_admission"
-    original = exact_state(pg, docker_env)
-    prep.require(original["Running"] is True, "short profile requires a running owned fixture")
-    run_dir.mkdir(mode=0o700)
     cli = cli_args(ctrl_mod.DEFAULT_MATRIX.with_name("pg30v52_controller.py"), cfg, root, pg, candidate_source,
                    group, tokens_path, key_path, run_dir)
-    child = None
-    def interrupted(_signal, _frame):
-        raise InterruptedError("owned short wrapper interrupted")
-    prior = signal.signal(signal.SIGTERM, interrupted)
-    fallback = False
-    try:
-        state["phase"] = "controller_launch"
-        with (root / "short-controller.private.log").open("x", encoding="utf-8") as log:
-            child = subprocess.Popen(cli, env=docker_env, stdout=log, stderr=log, start_new_session=True)
-            state.update(phase="controller_wait", child_started=True)
-            code = child.wait(timeout=CLI_BUDGET_S)
-            state["stock_exit"] = code
-    finally:
-        # The exclusive stock controller normally restores before it exits. If
-        # it is interrupted, reap it completely before authorizing fallback.
-        signal.signal(signal.SIGTERM, signal.SIG_IGN)
-        old_int = signal.signal(signal.SIGINT, signal.SIG_IGN)
-        try:
-            state["pg_check"] = "UNVERIFIED"
-            if child is not None:
-                stop_child(child)
-                state.update(child_reaped=child.poll() is not None, stock_exit=child.poll())
-            pg_state = exact_state(pg, docker_env, original)
-            if pg_state["Running"] is False:
-                events = ctrl_mod.read_ledger(prep.regular(run_dir / "ledger.jsonl"))
-                starts = [r for r in events if r.get("event") == "pg_stop_command_started"]
-                prep.require(len(starts) == 1 and starts[0]["container_id"] == pg["container_id"]
-                             and starts[0]["container"] == cfg.pg_container,
-                             "cannot attribute stopped fixture to our stock controller; not restarting")
-                prep.command(["docker", "start", pg["container_id"]], "exact owned short fallback restore",
-                             env=docker_env, timeout=30)
-                fallback = True
-                state["fallback_restore"] = True
-            client = ctrl_mod.PG(cfg.pg_host, cfg.pg_port, "imboy", cfg.pg_db, cfg.pg_password_file)
-            deadline = time.monotonic() + 45
-            while not client.ready():
-                prep.require(time.monotonic() < deadline, "owned short PG did not restore its authenticated SQL")
-                time.sleep(.25)
-            prep.require(exact_state(pg, docker_env, original)["Running"] is True and
-                         client.system_identity() == pg["system_identifier"], "owned short PG identity changed")
-            state["pg_check"] = "EXACT_SQL_RUNNING"
-        finally:
-            signal.signal(signal.SIGTERM, prior)
-            signal.signal(signal.SIGINT, old_int)
-    state["phase"] = "controller_result"
-    prep.require(code == 0 and not fallback, "short controller did not independently complete restoration")
+    with (root / "short-controller.private.log").open("x", encoding="utf-8") as log:
+        code = run_owned(ctrl_mod, cfg, pg, docker_env, cli, run_dir, log, CLI_BUDGET_S, state=state)
+    prep.require(code == 0, "short controller failed")
     state["phase"] = "candidate_recovery"
     transport = {}
     if candidate_source.get("migration_head_expected") == 398:

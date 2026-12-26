@@ -157,7 +157,8 @@ def negative_argv(controller, rehearsal, candidate, root, owner):
     return cases
 
 
-def paired_negatives(controller, cases, candidate, python, repo, root, env, tokens, bind, seen):
+def paired_negatives(controller, cases, candidate, python, repo, root, env, tokens, bind, seen, pg):
+    from short_v53 import run_owned
     from formal_v53 import SIDECAR_SCRIPT
     ev = root / "negative.private"
     ev.mkdir(mode=0o700)
@@ -167,13 +168,13 @@ def paired_negatives(controller, cases, candidate, python, repo, root, env, toke
             prep.require(bind() == seen, "pair drift before negative")
             with (ev / f"{name}.rtc.log").open("xb") as log, (ev / f"{name}.controller.out").open("xb") as output:
                 with observe(controller, args, candidate, python, repo / SIDECAR_SCRIPT, tokens, log) as proof:
-                    run = subprocess.run(args, cwd=repo, env=env, stdout=output, stderr=subprocess.STDOUT,
-                                         timeout=360, check=False)
-                    prep.require(run.returncode == (3 if name == "omit_sender" else 1),
+                    cfg = controller.make_cfg(controller.build_parser().parse_args(args[3:]))
+                    code = run_owned(controller, cfg, pg, env, args, ev / name, output, 360, cwd=repo)
+                    prep.require(code == (3 if name == "omit_sender" else 1),
                                  "unexpected negative process result")
             prep.require(bind() == seen, "pair drift after negative")
             proofs[name] = proof["receipt_sha256"]
-            codes.write(f"{name}\t{controller.RTC_NEGATIVES[name]}\t{run.returncode}\n")
+            codes.write(f"{name}\t{controller.RTC_NEGATIVES[name]}\t{code}\n")
     summary = repo / "test/acceptance/delivery/pg30v52/pg30v52_negative_summary.py"
     prep.command([str(python), "-B", str(summary), str(ev)], "reviewed paired negative summary", env=env, timeout=30)
     return proofs

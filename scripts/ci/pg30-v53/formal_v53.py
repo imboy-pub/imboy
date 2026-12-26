@@ -673,10 +673,10 @@ def controller_window(controller, cfg, root, env, pg, candidate, seen, group, re
         else:
             observer = _legacy_observer(python, repo, cfg, pg, candidate, run_dir, out_dir,
                                         rtc_tokens, root / key_path, log)
-        with observer as rtc:
-            run = subprocess.run(args, cwd=str(repo), env=env, capture_output=True,
-                                 text=True, timeout=CLI_BUDGET_S, check=False)
-            prep.require(run.returncode == 0, f"controller exited {run.returncode}")
+        from short_v53 import run_owned
+        with observer as rtc, (log_dir / "controller.private.log").open("xb") as output:
+            code = run_owned(controller, cfg, pg, env, args, run_dir, output, CLI_BUDGET_S, cwd=repo)
+            prep.require(code == 0, f"controller exited {code}")
     receipt, _, _ = _verify_success(controller, run_dir, PROFILE, pg["owner"] + FORM_SUFFIX,
                                     group, cfg, pg, seen)
     proof = validate_controller_receipt(receipt, candidate)
@@ -708,7 +708,7 @@ def _stock_preflight(controller, cfg, root, pg, candidate, group, tokens_path, k
     rehearsal = short.cli_args(ctrl, cfg, root, pg, candidate, group, tokens_path, key_path, root / "short.private")
     window = controller_argv(ctrl, cfg, root, pg, candidate, group, root / "formal.private", tokens_path, key_path)
     for argv in (rehearsal, window):
-        actual, _, _ = binding(controller, argv, candidate)
+        binding(controller, argv, candidate)
     return rehearsal, negative_argv(controller, rehearsal, candidate, root, pg["owner"])
 
 
@@ -758,7 +758,7 @@ def run(controller, cfg, root, env, pg, candidate, seen, group, repo, python, se
         prep.require(bind() == seen, "candidate drift before negative controls")
         if paired:
             from rtc_handoff_v53 import paired_negatives
-            negative_rtc = paired_negatives(controller, cases, candidate, python, repo, root, env, tokens, bind, seen)
+            negative_rtc = paired_negatives(controller, cases, candidate, python, repo, root, env, tokens, bind, seen, pg)
             ev = root / "negative.private"
             summary = json.loads(prep.regular(ev / "summary.json").read_text())
             negatives = _validate_negatives(controller, ev, summary, cfg, pg, seen, group)

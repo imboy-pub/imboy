@@ -131,3 +131,63 @@ class PairedObserver(unittest.TestCase):
             with handoff.observe(ctrl, altered, self.doc, "python", "observer", "tokens", io.BytesIO()):
                 self.fail("unexpected launch")
         launch.assert_not_called()
+
+
+class OwnedRecovery(unittest.TestCase):
+    """Exercise cancellation and recovery with no process or database access."""
+
+    def simulate(self, *, timeout=False, owner="fixture", running=False, sql_id="701"):
+        import tempfile
+        from types import SimpleNamespace
+        pg = dict(container_id="a"*64, owner="fixture", system_identifier="701")
+        cfg = SimpleNamespace(pg_container="fixture-pg", pg_host="127.0.0.1", pg_port=25825,
+                              pg_db="fixture", pg_password_file="unused")
+        stock = Mock()
+        stock.PG.return_value.ready.return_value = True
+        stock.PG.return_value.system_identity.return_value = sql_id
+        stock.read_ledger.return_value = [
+            dict(event="pg_target_bound", container_id=pg["container_id"], owner=owner, pg_system_id="701", seq=2),
+            dict(event="pg_stop_command_started", container_id=pg["container_id"], container=cfg.pg_container, seq=9)]
+        child = Mock()
+        child.poll.return_value = 0
+        child.wait.return_value = 0
+        if timeout:
+            child.wait.side_effect = [short.subprocess.TimeoutExpired("offline", 1), 130]
+            child.poll.side_effect = [None, 130, 130]
+        self.child = child
+        self.command = Mock()
+        states = [{"Running": True}, {"Running": running}, {"Running": True}]
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp) / "fresh"
+
+            def launch(*_args, **_kwargs):
+                (directory / "ledger.jsonl").touch()
+                return child
+
+            with (patch.object(short.subprocess, "Popen", side_effect=launch),
+                  patch.object(short, "exact_state", side_effect=states),
+                  patch.object(short.prep, "command", self.command)):
+                return short.run_owned(stock, cfg, pg, {}, ["offline"], directory, io.BytesIO(), 1)
+
+    def test_timeout_is_failure_even_after_recovery(self):
+        with self.assertRaises(short.subprocess.TimeoutExpired):
+            self.simulate(timeout=True)
+        self.child.send_signal.assert_called_once_with(short.signal.SIGINT)
+        self.assertEqual(self.command.call_args.args[0], ["docker", "start", "a"*64])
+
+    def test_fallback_cannot_be_pass(self):
+        with self.assertRaisesRegex(ValueError, "independently restore"):
+            self.simulate()
+        self.command.assert_called_once()
+
+    def test_wrong_owner_never_restarts(self):
+        with self.assertRaisesRegex(ValueError, "cannot attribute"):
+            self.simulate(owner="different")
+        self.command.assert_not_called()
+
+    def test_running_but_replaced_database_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "identity changed"):
+            self.simulate(running=True, sql_id="702")
+        self.command.assert_not_called()
+        self.assertEqual(self.simulate(running=True), 0)
+        self.command.assert_not_called()
