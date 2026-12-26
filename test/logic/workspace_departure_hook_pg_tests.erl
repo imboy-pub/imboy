@@ -106,6 +106,9 @@ cases(_State) ->
             with_fixture(fun no_journal_on_committed_failure_rolls_both_back/1)
         end},
         {timeout, 180, fun() ->
+            with_fixture(fun no_journal_before_write_failure_rolls_back/1)
+        end},
+        {timeout, 180, fun() ->
             with_fixture(fun authorize_lock_pinned_to_tx_rejection_clean/1)
         end},
         {timeout, 180, fun() ->
@@ -175,6 +178,28 @@ no_journal_on_committed_failure_rolls_both_back(#{conn := Conn}) ->
                 end
         })
     ),
+    ?assertEqual(1, member_count(Conn, WsId, Uid, <<"active">>)),
+    ?assertEqual(0, member_count(Conn, WsId, Uid, <<"removed">>)),
+    ?assertEqual(0, user_row_count(Conn, AuditUid)),
+    ?assertEqual(0, departure_row_count(Conn, WsId, Uid)),
+    ok.
+
+%% before_write 在最终事务、首次成员变更之前执行：拒绝 → 整个事务回滚（成员
+%% 仍 active、零写入、on_committed 不被调用），对外 {error, Reason}。
+no_journal_before_write_failure_rolls_back(#{conn := Conn}) ->
+    {WsId, Uid, _OwnerUid} = seed_workspace_member(Conn, 7400151, 7400154),
+    AuditUid = 7400155,
+    Result = workspace_journal_departure_logic:remove_member(WsId, Uid, #{
+        before_write =>
+            fun(Conn2) ->
+                ?assert(is_pid(Conn2)),
+                ?assertEqual(1, member_count(Conn2, WsId, Uid, <<"active">>)),
+                ?assertEqual(0, member_count(Conn2, WsId, Uid, <<"removed">>)),
+                {error, security_gate_closed}
+            end,
+        on_committed => fun(_Conn2, _R) -> error(unexpected_on_committed) end
+    }),
+    ?assertEqual({error, security_gate_closed}, Result),
     ?assertEqual(1, member_count(Conn, WsId, Uid, <<"active">>)),
     ?assertEqual(0, member_count(Conn, WsId, Uid, <<"removed">>)),
     ?assertEqual(0, user_row_count(Conn, AuditUid)),

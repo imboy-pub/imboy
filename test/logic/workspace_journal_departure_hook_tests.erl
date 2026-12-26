@@ -127,6 +127,74 @@ no_journal_on_committed_sees_result_and_can_abort_case() ->
         end
     ).
 
+no_journal_before_write_runs_once_before_mutation_test() ->
+    pure_mock_fixture:run(fun no_journal_before_write_runs_once_before_mutation_case/0).
+
+no_journal_before_write_runs_once_before_mutation_case() ->
+    Result = departure_result(),
+    pure_mock_fixture:with_mocks(
+        [
+            {elib_pg, [with_tx_mock()]},
+            {workspace_journal_departure_repo, [
+                {reserve_tx, 4, fun(conn, 27, 8, _) ->
+                    self() ! reserved,
+                    {ok, no_journal_groups}
+                end}
+            ]},
+            {workspace_ds, [
+                {remove_member_tx, 3, fun(conn, 27, 8) ->
+                    self() ! removed,
+                    Result
+                end}
+            ]}
+        ],
+        fun() ->
+            drain(),
+            Count = erlang:make_ref(),
+            Opts = #{
+                before_write =>
+                    fun(Conn) ->
+                        ?assertEqual(conn, Conn),
+                        counter_bump(Count),
+                        self() ! before_write,
+                        ok
+                    end
+            },
+            ?assertEqual(Result, workspace_journal_departure_logic:remove_member(27, 8, Opts)),
+            assert_messages([reserved, before_write, removed]),
+            ?assertEqual(1, get(Count)),
+            drain(),
+            ok
+        end
+    ).
+
+no_journal_before_write_rejection_aborts_before_mutation_test() ->
+    pure_mock_fixture:run(fun no_journal_before_write_rejection_aborts_before_mutation_case/0).
+
+no_journal_before_write_rejection_aborts_before_mutation_case() ->
+    pure_mock_fixture:with_mocks(
+        [
+            {elib_pg, [with_tx_mock()]},
+            {workspace_journal_departure_repo, [
+                {reserve_tx, 4, fun(conn, 27, 8, _) -> {ok, no_journal_groups} end}
+            ]},
+            {workspace_ds, [
+                {remove_member_tx, 3, fun(conn, 27, 8) -> error(unexpected_removal) end}
+            ]}
+        ],
+        fun() ->
+            drain(),
+            Opts = #{before_write => fun(_Conn) -> {error, security_gate_closed} end},
+            ?assertEqual(
+                {error, security_gate_closed},
+                workspace_journal_departure_logic:remove_member(27, 8, Opts)
+            ),
+            ?assertEqual(0, meck:num_calls(workspace_ds, remove_member_tx, 3)),
+            drain(),
+            ok
+        end
+    ).
+
 %%%===================================================================
 %%% Journal 路径（两事务 + WAL 空窗）
 %%%===================================================================
@@ -236,6 +304,167 @@ journal_authorize_runs_in_both_transactions_case() ->
         end
     ).
 
+journal_before_write_runs_only_in_final_transaction_test() ->
+    pure_mock_fixture:run(fun journal_before_write_runs_only_in_final_transaction_case/0).
+
+journal_before_write_runs_only_in_final_transaction_case() ->
+    ParentResult = #{
+        workspace_id => 27,
+        user_id => 8,
+        status => <<"removed">>,
+        affected_channels => [],
+        affected_groups => []
+    },
+    FinalResult = ParentResult#{affected_groups := [#{group_id => 11}]},
+    Plan = journal_plan([[11, 1, 3]]),
+    with_journal_fixture(
+        [
+            {workspace_ds, [
+                {ensure_removal_dependencies_tx, 3, fun(conn, 27, 8) -> ok end},
+                {remove_member_tx, 3, fun(conn, 27, 8) ->
+                    self() ! parent_removed,
+                    ParentResult
+                end}
+            ]},
+            {workspace_journal_departure_repo, [
+                {reserve_tx, 4, fun(conn, 27, 8, _) ->
+                    self() ! reserved,
+                    {ok, Plan}
+                end},
+                {lock_current_tx, 4, fun(conn, 27, 8, _) ->
+                    self() ! locked_current,
+                    {ok, Plan}
+                end},
+                {bind_operation_tx, 2, fun(conn, _) ->
+                    self() ! token_bound,
+                    ok
+                end},
+                {complete_tx, 4, fun(conn, 27, 8, _) ->
+                    self() ! completed,
+                    ok
+                end}
+            ]},
+            {imboy_journal, [
+                {group_parent_departure_ready, 5, fun(<<"fixture">>, 11, 1, K, _) when
+                    K =:= <<"ws-departure-27">>
+                ->
+                    {ok, {ok, true}, leader}
+                end}
+            ]},
+            {group_parent_authority_logic, [
+                {prepare_departure, 7, fun(<<"fixture">>, 11, 1, 8, 3, K, _) when
+                    K =:= <<"ws-departure-27">>
+                ->
+                    {ok, {11, 1, 8, 4, 11, 1, K, #{}}}
+                end},
+                {lock_departure_tx, 2, fun(conn, {11, _, _, _, _, _, _, _}) ->
+                    self() ! {locked, 11},
+                    ok
+                end},
+                {stage_departure_tx, 2, fun(conn, {11, _, _, _, _, _, _, _}) ->
+                    self() ! {staged, 11},
+                    ok
+                end}
+            ]}
+        ],
+        fun() ->
+            drain(),
+            Count = erlang:make_ref(),
+            Opts = #{
+                authorize => authorize_counter(Count, ok),
+                before_write =>
+                    fun(Conn) ->
+                        ?assertEqual(conn, Conn),
+                        self() ! before_write,
+                        ok
+                    end,
+                on_committed =>
+                    fun(Conn, R) ->
+                        ?assertEqual(conn, Conn),
+                        self() ! {on_committed, R},
+                        ok
+                    end
+            },
+            ?assertEqual(
+                FinalResult,
+                workspace_journal_departure_logic:remove_member(27, 8, Opts)
+            ),
+            assert_messages([
+                {authorized, 1},
+                reserved,
+                {authorized, 2},
+                locked_current,
+                {locked, 11},
+                before_write,
+                token_bound,
+                parent_removed,
+                {staged, 11},
+                completed,
+                {on_committed, FinalResult}
+            ]),
+            ?assertEqual(2, get(Count)),
+            drain(),
+            ok
+        end
+    ).
+
+journal_tx2_before_write_rejection_completes_nothing_test() ->
+    pure_mock_fixture:run(fun journal_tx2_before_write_rejection_completes_nothing_case/0).
+
+journal_tx2_before_write_rejection_completes_nothing_case() ->
+    Plan = journal_plan([[11, 1, 3]]),
+    with_journal_fixture(
+        [
+            {workspace_ds, [
+                {ensure_removal_dependencies_tx, 3, fun(conn, 27, 8) -> ok end},
+                {remove_member_tx, 3, fun(conn, 27, 8) -> error(unexpected_removal) end}
+            ]},
+            {workspace_journal_departure_repo, [
+                {reserve_tx, 4, fun(conn, 27, 8, _) -> {ok, Plan} end},
+                {lock_current_tx, 4, fun(conn, 27, 8, _) -> {ok, Plan} end},
+                {bind_operation_tx, 2, fun(conn, _) -> error(unexpected_bind) end},
+                {complete_tx, 4, fun(conn, 27, 8, _) -> error(unexpected_complete) end}
+            ]},
+            {imboy_journal, [
+                {group_parent_departure_ready, 5, fun(<<"fixture">>, 11, 1, K, _) when
+                    K =:= <<"ws-departure-27">>
+                ->
+                    {ok, {ok, true}, leader}
+                end}
+            ]},
+            {group_parent_authority_logic, [
+                {prepare_departure, 7, fun(<<"fixture">>, 11, 1, 8, 3, K, _) when
+                    K =:= <<"ws-departure-27">>
+                ->
+                    {ok, {11, 1, 8, 4, 11, 1, K, #{}}}
+                end},
+                {lock_departure_tx, 2, fun(conn, _) -> ok end},
+                {stage_departure_tx, 2, fun(conn, _) -> error(unexpected_stage) end}
+            ]}
+        ],
+        fun() ->
+            drain(),
+            Count = erlang:make_ref(),
+            Opts = #{
+                authorize => authorize_counter(Count, ok),
+                before_write => fun(Conn) ->
+                    ?assertEqual(conn, Conn),
+                    {error, security_gate_closed}
+                end,
+                on_committed => fun(_Conn, _R) -> error(unexpected_on_committed) end
+            },
+            ?assertEqual(
+                {error, security_gate_closed},
+                workspace_journal_departure_logic:remove_member(27, 8, Opts)
+            ),
+            ?assertEqual(2, get(Count)),
+            ?assertEqual(0, meck:num_calls(workspace_ds, remove_member_tx, 3)),
+            ?assertEqual(0, meck:num_calls(workspace_journal_departure_repo, complete_tx, 4)),
+            drain(),
+            ok
+        end
+    ).
+
 journal_tx2_authorize_rejection_completes_nothing_test() ->
     pure_mock_fixture:run(fun journal_tx2_authorize_rejection_completes_nothing_case/0).
 
@@ -328,8 +557,14 @@ already_removed_calls_no_commit_hook_case() ->
             drain(),
             AuthCount = erlang:make_ref(),
             CommitCount = erlang:make_ref(),
+            WriteCount = erlang:make_ref(),
             Opts = #{
                 authorize => authorize_counter(AuthCount, ok),
+                before_write =>
+                    fun(_Conn) ->
+                        counter_bump(WriteCount),
+                        ok
+                    end,
                 on_committed => counter(CommitCount, fun() -> ok end)
             },
             {already_removed, Result} = workspace_journal_departure_logic:remove_member(
@@ -345,8 +580,9 @@ already_removed_calls_no_commit_hook_case() ->
                 },
                 Result
             ),
-            %% tx1 首句语义：authorize 恰一次；on_committed 不调用。
+            %% tx1 首句语义：authorize 恰一次；before_write 与 on_committed 不调用。
             ?assertEqual(1, get(AuthCount)),
+            ?assertEqual(undefined, get(WriteCount)),
             ?assertEqual(undefined, get(CommitCount)),
             drain(),
             ok

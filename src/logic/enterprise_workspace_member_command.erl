@@ -1,6 +1,19 @@
 -module(enterprise_workspace_member_command).
 
--moduledoc "INT-65 工作区成员治理命令输入。".
+-moduledoc """
+INT-65 工作区成员治理命令输入。
+
+Departure authority coordination:
+  * PG authority keeps the original flow: the prepare transaction registers the
+    PG idempotency intent and every departure phase re-checks PG authority.
+  * Sealed (WAL/Ra) authority admits the Ra receipt in the FINAL mutation
+    transaction (workspace_journal_departure_logic before_write hook), in the
+    same PG transaction as the membership mutation, audit row and idempotency
+    completion. The prepare transaction only validates the sealed snapshot and
+    re-validates an already completed receipt through Ra without claiming a new
+    one. A failed/pending/conflicting admission aborts the final transaction,
+    so no partial membership change, audit or receipt can commit.
+""".
 
 -export([
     write/6,
@@ -164,33 +177,114 @@ mapped_uid(Conn, Org, System, External) ->
 
 coordinated_departure(Ctx, Workspace, Key, Digest, #{external_user_id := External} = Command) ->
     Prepare = elib_pg:with_tx(fun(Conn) ->
-        ok = require(pg_departure_authority_tx(Conn)),
+        Authority = require(departure_authority(Conn)),
         ok = enterprise_internal_idempotency:serialize_tx(Conn, Ctx, Key),
         Uid = require(lock_active_target_tx(Conn, Ctx, Workspace, External)),
-        Decision = enterprise_internal_idempotency:begin_tx(Conn, Ctx, ?RECEIPT_TYPE, Key, Digest),
-        ok = require(pg_departure_authority_tx(Conn)),
-        case Decision of
-            {ok, inserted} -> {depart, Uid};
-            {ok, pending} -> {depart, Uid};
-            Other -> replay(Other)
+        case Authority of
+            pg ->
+                Decision = enterprise_internal_idempotency:begin_tx(
+                    Conn, Ctx, ?RECEIPT_TYPE, Key, Digest
+                ),
+                ok = require(pg_departure_authority_tx(Conn)),
+                case Decision of
+                    {ok, inserted} -> {depart, Uid, pg};
+                    {ok, pending} -> {depart, Uid, pg};
+                    Other -> replay(Other)
+                end;
+            sealed ->
+                case sealed_departure_intent(Conn, Ctx, Key, Digest) of
+                    continue -> {depart, Uid, sealed};
+                    Decision -> replay(Decision)
+                end
         end
     end),
     case Prepare of
-        {depart, Uid} ->
-            case depart_authorized(Ctx, Workspace, Uid, Key, Command) of
-                {ok, _} = Success -> Success;
-                {error, Reason} -> {rollback, {internal_error_code, error_code(Reason)}}
+        {depart, Uid, Authority} ->
+            case depart_authorized(Ctx, Workspace, Uid, Key, Digest, Command, Authority) of
+                {ok, _} = Success ->
+                    Success;
+                {replay, Status, Body} ->
+                    {ok, Status, Body, [enterprise_internal_idempotency:replay_header()]};
+                {error, Reason} when Authority =:= sealed ->
+                    sealed_departure_fallback(Ctx, Key, Digest, Reason);
+                {error, Reason} ->
+                    {rollback, {internal_error_code, error_code(Reason)}}
             end;
         Other ->
             Other
     end.
+
+departure_authority(Conn) ->
+    case enterprise_receipt_snapshot_repo:state(Conn) of
+        {ok, pg} -> {ok, pg};
+        {ok, #{sealed_digest := <<_:32/binary>>}} -> {ok, sealed};
+        _ -> {error, security_gate_closed}
+    end.
+
+%% Sealed prepare never claims a new Ra receipt: the final write transaction is
+%% the only one allowed to tie a claim to its PG xid. An already completed
+%% receipt is re-validated through Ra (a read-only existing lookup) so replay
+%% still fails closed when the authority rejects it.
+sealed_departure_intent(
+    Conn,
+    #{organization_id := Org, source_kind := integration_system, source_id := Source} = Ctx,
+    Key,
+    Digest
+) ->
+    case enterprise_internal_idempotency_repo:find_tx(Conn, Org, integration_system, Source, Key) of
+        {error, not_found} ->
+            continue;
+        {ok, #{<<"expired">> := true}} ->
+            continue;
+        {ok, #{
+            <<"request_digest">> := Digest,
+            <<"response_code">> := Status,
+            <<"response_body">> := Body
+        }} when
+            is_integer(Status), is_binary(Body)
+        ->
+            enterprise_internal_idempotency:begin_tx(Conn, Ctx, ?RECEIPT_TYPE, Key, Digest);
+        {ok, #{<<"request_digest">> := Digest}} ->
+            {error, idempotency_conflict};
+        {ok, _} ->
+            {error, digest_conflict};
+        {error, _} ->
+            {error, security_gate_closed}
+    end;
+sealed_departure_intent(_, _, _, _) ->
+    {error, security_gate_closed}.
+
+%% A concurrent request can complete the same receipt after prepare, leaving
+%% remove_member on its already-removed branch. Re-check the completed receipt
+%% before reporting the conflict so replay semantics stay intact.
+sealed_departure_fallback(Ctx, Key, Digest, Reason) when
+    Reason =:= already_removed; Reason =:= member_not_active
+->
+    case
+        elib_pg:with_tx(fun(Conn) ->
+            case sealed_departure_intent(Conn, Ctx, Key, Digest) of
+                continue -> no_replay;
+                Decision -> replay(Decision)
+            end
+        end)
+    of
+        no_replay -> {rollback, {internal_error_code, error_code(Reason)}};
+        {rollback, _} = Rollback -> Rollback;
+        Replay -> Replay
+    end;
+sealed_departure_fallback(_, _, _, Reason) ->
+    {rollback, {internal_error_code, error_code(Reason)}}.
 
 replay({ok, replay, #{response_code := Status, response_body := Body}}) when is_binary(Body) ->
     {ok, Status, Body, [enterprise_internal_idempotency:replay_header()]};
 replay({ok, pending}) ->
     fail(idempotency_conflict);
 replay({error, Reason}) ->
-    fail(Reason).
+    fail(Reason);
+replay(_) ->
+    %% Defensive: never crash with function_clause on an unexpected begin_tx
+    %% decision inside a transaction (e.g. {ok, inserted} from a stale lookup).
+    fail(idempotency_conflict).
 
 require(ok) -> ok;
 require({ok, Value}) -> Value;
@@ -326,14 +420,20 @@ depart(Ctx, Workspace, Key, #{action := Action, external_user_id := External} = 
         {rollback, Reason} -> {error, Reason}
     end.
 
-depart_authorized(Ctx, Workspace, Uid, Key, #{external_user_id := External} = Cmd) ->
+depart_authorized(Ctx, Workspace, Uid, Key, Cmd) ->
+    depart_authorized(Ctx, Workspace, Uid, Key, undefined, Cmd, pg).
+
+depart_authorized(
+    Ctx, Workspace, Uid, Key, Digest, #{external_user_id := External} = Cmd, Authority
+) ->
     Opts = #{
         authorize => fun(Conn) ->
-            case pg_departure_authority_tx(Conn) of
+            case departure_authority_tx(Conn, Authority) of
                 ok -> authorize_target_tx(Conn, Ctx, Workspace, External, Uid);
                 {error, _} = Error -> Error
             end
         end,
+        before_write => departure_before_write(Authority, Ctx, Key, Digest),
         on_committed => fun(Conn, _Result) ->
             case complete_tx(Conn, Ctx, Workspace, Uid, Key, Cmd) of
                 {ok, _} -> ok;
@@ -347,6 +447,8 @@ depart_authorized(Ctx, Workspace, Uid, Key, #{external_user_id := External} = Cm
             {ok, response(Workspace, Cmd)};
         {already_removed, _} ->
             {error, already_removed};
+        {error, {idempotent_replay, Status, Body}} when is_integer(Status), is_binary(Body) ->
+            {replay, Status, Body};
         {error, {workspace_departure_authorization_denied, Reason}} ->
             case audit_pending_departure(Ctx, Workspace, Uid, Reason, Cmd) of
                 ok ->
@@ -369,12 +471,43 @@ depart_authorized(Ctx, Workspace, Uid, Key, #{external_user_id := External} = Cm
             Error
     end.
 
-%% A sealed authority requires Ra admission in the same PG transaction as
-%% receipt completion. Multi-phase departure cannot reuse reservation authority.
+%% PG authority must still hold in every departure transaction.
 pg_departure_authority_tx(Conn) ->
     case enterprise_receipt_snapshot_repo:state(Conn) of
         {ok, pg} -> ok;
         _ -> {error, security_gate_closed}
+    end.
+
+departure_authority_tx(Conn, pg) ->
+    pg_departure_authority_tx(Conn);
+departure_authority_tx(Conn, sealed) ->
+    case enterprise_receipt_snapshot_repo:state(Conn) of
+        {ok, #{sealed_digest := <<_:32/binary>>}} -> ok;
+        _ -> {error, security_gate_closed}
+    end.
+
+%% A sealed authority claims its Ra receipt in the final mutation transaction,
+%% where it can share the PG xid with the completed receipt row. Multi-phase
+%% departure phases only re-check the sealed snapshot.
+departure_before_write(pg, _Ctx, _Key, _Digest) ->
+    fun(_Conn) -> ok end;
+departure_before_write(sealed, Ctx, Key, Digest) ->
+    fun(Conn) -> sealed_departure_claim(Conn, Ctx, Key, Digest) end.
+
+sealed_departure_claim(Conn, Ctx, Key, Digest) ->
+    case enterprise_internal_idempotency:begin_tx(Conn, Ctx, ?RECEIPT_TYPE, Key, Digest) of
+        {ok, inserted} ->
+            ok;
+        {ok, pending} ->
+            {error, idempotency_conflict};
+        {ok, replay, #{response_code := Status, response_body := Body}} when
+            is_integer(Status), is_binary(Body)
+        ->
+            {error, {idempotent_replay, Status, Body}};
+        {ok, replay, _} ->
+            {error, security_gate_closed};
+        {error, _} = Error ->
+            Error
     end.
 
 audit_pending_departure(Ctx, Workspace, Uid, Reason, #{action := Action}) ->

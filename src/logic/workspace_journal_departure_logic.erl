@@ -51,6 +51,21 @@
 %% tx 2 re-authorization is what guarantees "every write happens while the
 %% authorization holds".
 %%
+%% == before_write :: fun((Conn) -> ok | {error, Reason}) ==
+%%
+%% Runs exactly once inside the FINAL write transaction, immediately before
+%% the first membership mutation:
+%%   * no-journal path: in tx 1, after reserve_tx/4 returned
+%%     no_journal_groups and before workspace_ds:remove_member_tx/3;
+%%   * journal path: in tx 2 (finish), after the reservation and departure
+%%     proofs are locked and before bind_operation_tx/2, remove_member_tx/3,
+%%     stage_departure_tx/2 and complete_tx/4.
+%% Use it for authority that must be admitted in the same PG transaction as
+%% the mutation and its on_committed receipt (e.g. sealed Ra receipt claim).
+%% {error, Reason} -> require_ok turns it into throw({abort_tx, Reason}):
+%% the whole transaction rolls back and nothing is mutated or completed.
+%% Not called on the {already_removed, _} path.
+%%
 %% == on_committed :: fun((Conn, Result) -> ok | {error, Reason}) ==
 %%
 %% Runs INSIDE the same transaction, after this module's writes are done, with
@@ -63,18 +78,21 @@
 %% remove_member_tx/3 succeeds; journal path right after complete_tx/4
 %% succeeds. Not called on the {already_removed, _} path.
 %%
-%% Both hooks default to no-op, so remove_member/2 behaves exactly as before.
+%% All hooks default to no-op, so remove_member/2 behaves exactly as before.
 
 remove_member(Workspace, Uid) ->
     remove_member(Workspace, Uid, #{}).
 
 remove_member(Workspace, Uid, Opts) when is_map(Opts) ->
     Authorize = maps:get(authorize, Opts, fun(_Conn) -> ok end),
+    BeforeWrite = maps:get(before_write, Opts, fun(_Conn) -> ok end),
     OnCommitted = maps:get(on_committed, Opts, fun(_Conn, _Result) -> ok end),
     NewToken = binary:encode_hex(crypto:strong_rand_bytes(16)),
     case
         elib_pg:with_tx(fun(Conn) ->
-            reserve_or_remove(Conn, Workspace, Uid, NewToken, Authorize, OnCommitted)
+            reserve_or_remove(
+                Conn, Workspace, Uid, NewToken, Authorize, BeforeWrite, OnCommitted
+            )
         end)
     of
         {journal_departure, #{completed := true, targets := Targets}} ->
@@ -90,15 +108,16 @@ remove_member(Workspace, Uid, Opts) when is_map(Opts) ->
                     Targets
                 )};
         {journal_departure, Plan} ->
-            prepare(Workspace, Uid, Plan, Authorize, OnCommitted);
+            prepare(Workspace, Uid, Plan, Authorize, BeforeWrite, OnCommitted);
         Other ->
             Other
     end.
 
-reserve_or_remove(Conn, Workspace, Uid, Token, Authorize, OnCommitted) ->
+reserve_or_remove(Conn, Workspace, Uid, Token, Authorize, BeforeWrite, OnCommitted) ->
     ok = require_ok(Authorize(Conn)),
     case workspace_journal_departure_repo:reserve_tx(Conn, Workspace, Uid, Token) of
         {ok, no_journal_groups} ->
+            ok = require_ok(BeforeWrite(Conn)),
             Result = workspace_ds:remove_member_tx(Conn, Workspace, Uid),
             ok = require_ok(OnCommitted(Conn, Result)),
             Result;
@@ -111,10 +130,19 @@ reserve_or_remove(Conn, Workspace, Uid, Token, Authorize, OnCommitted) ->
             Error
     end.
 
-prepare(Workspace, Uid, #{token := Token, targets := Targets} = Plan, Authorize, OnCommitted) ->
+prepare(
+    Workspace,
+    Uid,
+    #{token := Token, targets := Targets} = Plan,
+    Authorize,
+    BeforeWrite,
+    OnCommitted
+) ->
     case prepare_targets(Targets, Uid, Token) of
-        {ok, Proofs} -> finish(Workspace, Uid, Plan, Proofs, Authorize, OnCommitted);
-        {error, _} = Error -> Error
+        {ok, Proofs} ->
+            finish(Workspace, Uid, Plan, Proofs, Authorize, BeforeWrite, OnCommitted);
+        {error, _} = Error ->
+            Error
     end.
 
 prepare_targets(Targets, Uid, Token) ->
@@ -178,6 +206,7 @@ finish(
     #{joined_at := Joined, targets := Targets, token := Token},
     Proofs,
     Authorize,
+    BeforeWrite,
     OnCommitted
 ) ->
     elib_pg:with_tx(fun(Conn) ->
@@ -197,6 +226,7 @@ finish(
                     end,
                     Proofs
                 ),
+                ok = require_ok(BeforeWrite(Conn)),
                 ok = require_ok(workspace_journal_departure_repo:bind_operation_tx(Conn, Token)),
                 Result = workspace_ds:remove_member_tx(Conn, Workspace, Uid),
                 lists:foreach(
