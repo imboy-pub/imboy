@@ -19,7 +19,8 @@ quota_gc_test_() ->
         fun gc_claim_then_winner_rejected/0,
         fun cancel_captures_physical_identities/0,
         fun session_quota_fail_closed/0,
-        fun cleanup_claim_ack_flow/0
+        fun cleanup_claim_ack_flow/0,
+        fun winner_reclaim_tombstones_staging_sources/0
     ]}.
 
 setup() ->
@@ -127,28 +128,23 @@ attempt_target(Key, No) ->
     ),
     T.
 
-%% ---------------------------------------------------------------- cases
+attempt_source(Key, No) ->
+    {ok, [#{<<"source_key">> := S}]} = elib_pg:query(
+        <<"SELECT source_key FROM attach_direct_attempt WHERE object_key=$1 AND attempt_no=$2">>,
+        [Key, No]
+    ),
+    S.
 
-gc_claim_after_winner_rejected() ->
-    {ok, #{object_key := Key}} =
-        attach_direct_logic:register(?UID, <<"private">>, undefined, undefined, <<"a.bin">>),
-    ok = attach_direct_logic:declare(Key, hex64(16#A1), 10, <<"application/octet-stream">>),
-    {ok, #{attempt_id := No}} = attach_direct_logic:grant(Key, hex64(16#A1)),
+%% confirm/finalize 的存储桩：copy/head 全过、worker 字节校验过（负向
+%% 行为由 W403/W601 覆盖，见 gc_claim_after_winner_rejected 内注释）。
+meck_storages_for_confirm() ->
     ok = meck:new(attachment_storage_garage, [passthrough, no_link]),
-    ok = meck:expect(
-        attachment_storage_garage,
-        copy_dispatch,
-        4,
-        fun(_N, _C, _S, _T) -> {ok, #{}} end
-    ),
-    ok = meck:expect(
-        attachment_storage_garage,
-        head_bounded,
-        3,
-        fun(_N, _C, _T) -> {ok, #{size => 10}} end
-    ),
-    %% finalize 校验 candidate 字节；此 fixture 用真实 registry，但没有可达的
-    %% 存储端点。仅桩 worker 返回 ok，字节校验负向行为由 W403/W601 覆盖。
+    ok = meck:expect(attachment_storage_garage, copy_dispatch, 4, fun(_N, _C, _S, _T) ->
+        {ok, #{}}
+    end),
+    ok = meck:expect(attachment_storage_garage, head_bounded, 3, fun(_N, _C, _T) ->
+        {ok, #{size => 10}}
+    end),
     WPStarted =
         try
             ok = meck:new(attachment_worker_port, [passthrough, no_link]),
@@ -157,14 +153,27 @@ gc_claim_after_winner_rejected() ->
             error:{already_started, _} -> false
         end,
     ok = meck:expect(attachment_worker_port, verify_location, fun(_Loc, _Sha, _Size) -> ok end),
+    WPStarted.
+
+meck_unload_storages(WPStarted) ->
+    meck:unload(attachment_storage_garage),
+    case WPStarted of
+        true -> meck:unload(attachment_worker_port);
+        false -> ok
+    end.
+
+%% ---------------------------------------------------------------- cases
+
+gc_claim_after_winner_rejected() ->
+    {ok, #{object_key := Key}} =
+        attach_direct_logic:register(?UID, <<"private">>, undefined, undefined, <<"a.bin">>),
+    ok = attach_direct_logic:declare(Key, hex64(16#A1), 10, <<"application/octet-stream">>),
+    {ok, #{attempt_id := No}} = attach_direct_logic:grant(Key, hex64(16#A1)),
+    WPStarted = meck_storages_for_confirm(),
     try
         {ok, #{state := <<"CONFIRMED">>}} = attach_direct_logic:finalize(Key, No)
     after
-        meck:unload(attachment_storage_garage),
-        case WPStarted of
-            true -> meck:unload(attachment_worker_port);
-            false -> ok
-        end
+        meck_unload_storages(WPStarted)
     end,
     %% winner 已定（attempt 1 = WINNER）：GC claim 后到必须被状态门拒绝
     ?assertEqual(
@@ -218,6 +227,51 @@ gc_claim_then_winner_rejected() ->
     ),
     ?assertEqual([attempt_target(Key, No2)], [maps:get(<<"physical_key">>, R) || R <- Rows]),
     _ = No1,
+    ok.
+
+%% #326：落定即入账——WINNER attempt 的 staging source（reason=winner_staging，
+%% copy 验真后暂存副本即冗余存储）与全部非 WINNER attempt 的
+%% staging+candidate（reason=staging_reclaim）在 confirm 同事务内入清理账；
+%% WINNER 的 candidate 是 live attachment 物理键，永不可入账。存量孤儿由
+%% 迁移 00000410 的 staging_backfill 补齐。
+winner_reclaim_tombstones_staging_sources() ->
+    Sha = hex64(16#E1),
+    {Key, No1} = new_session(Sha),
+    {ok, #{attempt_id := No2}} = attach_direct_logic:renew_grant(Key, Sha),
+    %% finalize 内部走 dispatch→copy→verify→winner 全链（attempt 保持
+    %% CREATED 供其 CAS 推进；勿提前 bring_to_proof_verified）。
+    WPStarted = meck_storages_for_confirm(),
+    try
+        {ok, #{state := <<"CONFIRMED">>}} = attach_direct_logic:finalize(Key, No1)
+    after
+        meck_unload_storages(WPStarted)
+    end,
+    {ok, Rows} = elib_pg:query(
+        <<
+            "SELECT physical_key, reason FROM attach_direct_cleanup"
+            " WHERE object_key=$1 ORDER BY physical_key"
+        >>,
+        [Key]
+    ),
+    WinnerSource = attempt_source(Key, No1),
+    WinnerTarget = attempt_target(Key, No1),
+    LoserSource = attempt_source(Key, No2),
+    LoserTarget = attempt_target(Key, No2),
+    ?assertEqual(
+        lists:sort([
+            {WinnerSource, <<"winner_staging">>},
+            {LoserSource, <<"staging_reclaim">>},
+            {LoserTarget, <<"staging_reclaim">>}
+        ]),
+        lists:sort([
+            {maps:get(<<"physical_key">>, R), maps:get(<<"reason">>, R)}
+         || R <- Rows
+        ])
+    ),
+    %% live attachment 的物理键永不可入账
+    ?assertNot(
+        lists:member(WinnerTarget, [maps:get(<<"physical_key">>, R) || R <- Rows])
+    ),
     ok.
 
 cancel_captures_physical_identities() ->

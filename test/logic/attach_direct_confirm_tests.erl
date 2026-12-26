@@ -211,6 +211,16 @@ save_fixture(Scope, ExpectedRef) ->
             ?assertEqual(1, meck:num_calls(attachment_ds, save_confirmed_tx, '_')),
             ok
         end
+    ),
+    %% #326：落定同事务的暂存回收调用在 confirm 链上必须发生。
+    meck:expect(
+        attach_direct_attempt_repo,
+        winner_staging_reclaim_tx,
+        fun(Conn, Key) ->
+            ?assertEqual(self(), Conn),
+            ?assertEqual(1, meck:num_calls(attach_direct_attempt_repo, winner_pin_tx, '_')),
+            ok
+        end
     ).
 
 assert_guard_called(Kind) ->

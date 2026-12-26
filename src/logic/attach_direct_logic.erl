@@ -723,9 +723,18 @@ confirm_attach_and_pin(Conn, ObjectKey, Row, Attempt, TargetKey, Sha256Hex, Size
             Sha256Hex
         )
     of
-        ok -> ok;
-        {error, winner_race_lost} -> throw({abort_tx, confirm_race});
-        {error, R} -> {error, R}
+        ok ->
+            %% #326：落定同事务内把暂存/败选 attempt 物理身份入清理账。
+            %% 失败即中止 confirm（此后没有其他入口再补账——回收滞后即
+            %% 永久孤儿，见迁移 00000410 头注）。
+            case attach_direct_attempt_repo:winner_staging_reclaim_tx(Conn, ObjectKey) of
+                ok -> ok;
+                {error, R} -> {error, R}
+            end;
+        {error, winner_race_lost} ->
+            throw({abort_tx, confirm_race});
+        {error, R} ->
+            {error, R}
     end.
 
 attach_scope_target(<<"group">>, Ref) when Ref =/= undefined, Ref =/= <<>>, Ref =/= null ->
