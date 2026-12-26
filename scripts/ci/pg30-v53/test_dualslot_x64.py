@@ -26,6 +26,31 @@ OLD_WORKFLOW = ROOT / ".github/workflows/pg30-v53-native-preflight.yml"
 DEDICATED_BRANCH = "ci/pg30-x64-dualslot-rehearsal"
 
 
+class ProjectionSampleTests(unittest.TestCase):
+    def test_legacy_and_398(self):
+        key = "c2c:1:2"
+        self.assertEqual(dsl._projection_sample(lambda _: "5", key, None), (5, None))
+        seq, sample = dsl._projection_sample(lambda _: "ACTIVE|7|2|1", key, True)
+        self.assertEqual(seq, 7)
+        self.assertEqual(sample, {"phase": "ACTIVE", "generation": 2, "lease_valid": True})
+        slot = {"ownership_verified": True}
+        window = {"blue_after": slot, "green_after": slot, "owner398": [sample, sample]}
+        result = dsl.evaluate_single_projection_owner([], [window])
+        self.assertEqual(result["status"], "NOT_ATTESTED")
+        self.assertIn("non-owner exclusion", result["reason"])
+        for row, reason in [("ACTIVE|8|2|0", "inactive"), ("UNREGISTERED|8|0|0", "no owner")]:
+            window["owner398"][1] = dsl._projection_sample(lambda _: row, key, True)[1]
+            self.assertIn(reason, dsl.evaluate_single_projection_owner([], [window])["reason"])
+
+    def test_invalid_samples(self):
+        for row in ["", "ACTIVE|1|0|1", "HANDOFF|0|1|1", "ACTIVE|1|1|1\nextra",
+                    "UNREGISTERED|1|2|0", "ACTIVE|9223372036854775808|1|1"]:
+            with self.assertRaises(ValueError):
+                dsl._projection_sample(lambda _: row, "c2c:1:2", True)
+        with self.assertRaises(ValueError):
+            dsl._projection_sample(self.fail, "c2c:1'", True)
+
+
 class OtpPreflightTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

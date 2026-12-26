@@ -639,12 +639,20 @@ def evaluate_single_projection_owner(schema_columns, windows):
             "pre_cutover_overlap", "cutover_overlap", "switchback_overlap"}
         and both_online and no_double_write
     )
+    reason = "consumer membership and checkpoint progress do not identify the exclusive writer"
+    if any("owner398" in w for w in windows):
+        samples = [sample for w in windows for sample in w.get("owner398", [])]
+        if len(samples) != 2 * len(windows):
+            reason = "incomplete migration 398 owner samples"
+        elif any(sample["phase"] == "UNREGISTERED" for sample in samples):
+            reason = "migration 398 recorded no owner at a sampled boundary"
+        elif not all(sample["lease_valid"] for sample in samples):
+            reason = "migration 398 lease inactive at a sampled boundary"
+        else:
+            reason = "valid boundary leases do not prove writer identity or non-owner exclusion"
     return {
         "status": "NOT_ATTESTED",
-        "reason": (
-            "projector ownership_verified checks consumer membership on both slots; "
-            "checkpoint table has no owner_node or lease_generation column"
-        ),
+        "reason": reason,
         "exclusive_lease_owner_attested": False,
         "non_owner_exclusion_attested": False,
         "lease_generation_attested": False,
@@ -2082,6 +2090,23 @@ def _checkpoint_max_seq(admin_sql):
     return int(out)
 
 
+def _projection_sample(admin_sql, partition_key, pair):
+    if not pair:
+        return _partition_checkpoint_seq(admin_sql, partition_key), None
+    prep.require(bool(PART_KEY_RE.fullmatch(partition_key)), "unsafe owner partition key")
+    out = admin_sql(
+        "SELECT phase, committed_p, generation, lease_valid::int "
+        f"FROM public.fn_msg_journal_owner_status('{PROJECTOR_CONSUMER}','{partition_key}')"
+    ).strip()
+    match = re.fullmatch(r"(UNREGISTERED|HANDOFF|ACTIVE|FROZEN)\|([0-9]{1,19})\|([0-9]{1,19})\|([01])", out)
+    prep.require(match, "malformed owner status")
+    phase, seq, epoch, valid = match.groups()
+    seq, epoch = int(seq), int(epoch)
+    prep.require(max(seq, epoch) < 2**63 and (phase == "UNREGISTERED") == (epoch == 0)
+                 and (valid == "0" or phase == "ACTIVE"), "inconsistent owner status")
+    return seq, {"phase": phase, "generation": epoch, "lease_valid": valid == "1"}
+
+
 def _partition_checkpoint_seq(admin_sql, partition_key):
     prep.require(bool(PART_KEY_RE.fullmatch(partition_key)), "unsafe partition key for checkpoint query")
     out = admin_sql(
@@ -2139,7 +2164,9 @@ def _run_overlap_window(window_name, partition_key, nginx_expected_node, blue, g
                    and st_g == 200 and isinstance(body_g, dict) and body_g.get("node") == GREEN_NODE
                    and blue_before["lifecycle"] == "ready" and green_before["lifecycle"] == "ready")
     seq_start = _checkpoint_max_seq(admin_sql)
-    seq_before = _partition_checkpoint_seq(admin_sql, partition_key)
+    pair = blue.get("wip398")
+    prep.require(pair == green.get("wip398"), "owner sample pair mismatch")
+    seq_before, owner_before = _projection_sample(admin_sql, partition_key, pair)
 
     mids = asyncio.run(_nginx_burst_async(
         controller_mod, domain_ws, tokens, signing_key, raw_dir, OVERLAP_BURST_MSGS, tag))
@@ -2166,7 +2193,7 @@ def _run_overlap_window(window_name, partition_key, nginx_expected_node, blue, g
     time.sleep(1.2)  # bounded settle for background 1s poll touch updates inside window
 
     seq_end = _checkpoint_max_seq(admin_sql)
-    seq_after = _partition_checkpoint_seq(admin_sql, partition_key)
+    seq_after, owner_after = _projection_sample(admin_sql, partition_key, pair)
     blue_after = projector_slot_snapshot(otp_dir, epmd_port, cookie, BLUE_NODE)
     green_after = projector_slot_snapshot(otp_dir, epmd_port, cookie, GREEN_NODE)
     blue_ports = blue_ports_pre | set(slot_pg_client_ports(blue["unit"], None, pg_port))
@@ -2201,6 +2228,7 @@ def _run_overlap_window(window_name, partition_key, nginx_expected_node, blue, g
         "both_slots_lifecycle_ready": all(
             s["lifecycle"] == "ready" for s in (blue_before, blue_after, green_before, green_after)),
         "lease_generation": None,
+        **({"owner398": [owner_before, owner_after]} if pair else {}),
         "blue_before": blue_before, "blue_after": blue_after,
         "green_before": green_before, "green_after": green_after,
         "blue_projected_batches_delta": max(0, blue_after["projected_batches"] - blue_before["projected_batches"]),
