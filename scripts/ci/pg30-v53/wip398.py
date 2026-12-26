@@ -17,7 +17,6 @@ from prepare_v53 import digest, require
 
 BASES = {"imboy": "3435b00e95e6ecad5f5b9b5e06c694ddc7f11f76",
          "journal": "2da48f114220e55537737cacca58da4db885d281"}
-BASE_TEXT = "".join(f"{k} {v}\n" for k, v in BASES.items())
 MIGRATION = "00000398_msg_journal_projector_owner"
 
 
@@ -25,11 +24,11 @@ def git(root, *args):
     return subprocess.check_output(["git", "-C", root, *args]).decode().rstrip("\n")
 
 
-def inputs(roots, approved):
+def inputs(roots, approved, bases=BASES):
     files, extras = {}, set()
     for name, root in roots.items():
         require(git(root, "rev-parse", "--show-toplevel") == str(root)
-                and git(root, "rev-parse", "HEAD") == BASES[name], f"unexpected {name} base")
+                and git(root, "rev-parse", "HEAD") == bases[name], f"unexpected {name} base")
         for flag in ("--cached", "--others"):
             for rel in git(root, "ls-files", "-z", flag, "--exclude-standard").split("\0"):
                 if not rel:
@@ -69,13 +68,27 @@ def add_bytes(tar, name, data, executable=False):
     tar.addfile(entry, io.BytesIO(data))
 
 
-def freeze(roots, approved, output):
+def freeze(roots, approved, output, *, formal=None):
+    bases = BASES
+    if formal is not None:
+        backend, journal, pin = formal
+        bases = {"imboy": backend, "journal": journal}
+        require(all(re.fullmatch("[0-9a-f]{40}", sha) for sha in bases.values()),
+                "full formal Git commits required")
+        require(prep.HEX64.fullmatch(pin), "reviewed Pro manifest digest required")
     require(all(not output.resolve().is_relative_to(root) for root in roots.values()),
             "archive must be outside both repositories")
-    files = inputs(roots, approved)
+    files = inputs(roots, approved, bases)
+    if formal is not None:
+        contract = pro_inputs(roots["imboy"], pin)
+        for rel in ("config/product-feature-manifest.json", "include/generated/imboy_product_features.hrl",
+                    "include/generated/imboy_product_features_erlc.mk", "src/lib/imboy_feature.erl",
+                    "src/lib/imboy_plugin_registry.erl", "src/lib/imboy_policy_catalog.erl"):
+            require(files.get("imboy/" + rel, (None,))[0] == digest(roots["imboy"] / rel),
+                    "missing or changed Pro source input")
     sums = []
     with tarfile.open(output, "x") as tar:
-        add_bytes(tar, "BASES", BASE_TEXT.encode())
+        add_bytes(tar, "BASES", "".join(f"{k} {v}\n" for k, v in bases.items()).encode())
         for name, (value, executable) in sorted(files.items()):
             if executable is None:
                 link = tarfile.TarInfo(name)
@@ -88,8 +101,11 @@ def freeze(roots, approved, output):
             add_bytes(tar, name, data, executable)
             sums.append(f"{value}  {name}\n")
         add_bytes(tar, "INPUTS.sha256", "".join(sums).encode())
-    require(files == inputs(roots, approved), "worktrees changed during freeze")
-    return {"stage": "SOURCE_ONLY", "sha256": digest(output), "files": len(files), "bases": BASES}
+    require(files == inputs(roots, approved, bases), "worktrees changed during freeze")
+    result = {"stage": "SOURCE_ONLY", "sha256": digest(output), "files": len(files), "bases": bases}
+    if formal is not None:
+        result.update(manifest_sha256=pin, contract_hash=contract["manifest_hash"])
+    return result
 
 
 PAIR_BASES = {"imboy": "d1190f3f9d86ac9116fadf4797b748fbec500fee",
@@ -209,13 +225,9 @@ def feature_generator():
     return generator
 
 
-def pro_contract(out, pin, erl):
-    """Verify the frozen feature recipe, compiler inputs and packaged OTP module independently."""
-    source = out / "work/imboy"
-    release = out / "backend"
-    meta = release / "delivery-build"
+def pro_inputs(source, pin):
     recipe = source / "config/product-feature-manifest.json"
-    require(digest(recipe) == pin == digest(meta / recipe.name), "unreviewed Pro recipe")
+    require(digest(recipe) == pin, "unreviewed Pro recipe")
     generator = feature_generator()
     manifest = generator.read_manifest(recipe)
     generator.require_profile(manifest, "pro")
@@ -226,6 +238,16 @@ def pro_contract(out, pin, erl):
         rel = Path("include/generated") / name
         require(prep.regular(source / rel).read_bytes() == rendered[generator.ROOT / rel].encode(),
                 "generated Pro compiler input mismatch")
+    return contract
+
+
+def pro_contract(out, pin, erl):
+    """Verify the frozen feature recipe, compiler inputs and packaged OTP module independently."""
+    source = out / "work/imboy"
+    release = out / "backend"
+    meta = release / "delivery-build"
+    require(digest(meta / "product-feature-manifest.json") == pin, "unreviewed Pro recipe")
+    contract = pro_inputs(source, pin)
     require(digest(source / "include/generated/imboy_product_features.hrl")
             == digest(meta / "imboy_product_features.hrl"), "packaged Pro header mismatch")
     beams = list(release.glob("lib/imboy-*/ebin/imboy_feature.beam"))
@@ -290,6 +312,7 @@ def main():
     pack = commands.add_parser("freeze")
     for name in ("repo", "journal", "approved", "output"):
         pack.add_argument("--" + name, type=Path, required=True)
+    pack.add_argument("--formal", nargs=3, metavar=("BACKEND_SHA", "JOURNAL_SHA", "PRO_SHA256"))
     native = commands.add_parser("build")
     native.add_argument("--archive", type=Path, required=True)
     native.add_argument("--sha256", required=True)
@@ -302,7 +325,7 @@ def main():
     try:
         if args.command == "freeze":
             roots = {"imboy": args.repo.resolve(), "journal": args.journal.resolve()}
-            result = freeze(roots, set(args.approved.read_text().splitlines()), args.output)
+            result = freeze(roots, set(args.approved.read_text().splitlines()), args.output, formal=args.formal)
         elif args.command == "build":
             result = build(args.archive, args.sha256, args.out.resolve())
         else:

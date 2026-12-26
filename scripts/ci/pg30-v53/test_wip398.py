@@ -3,6 +3,7 @@ import hashlib
 import json
 import shutil
 import subprocess
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -92,6 +93,33 @@ class BindingTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 w.check_receipt(bad, sha)
 
+    def check_formal_freeze(self, source, pin, expected):
+        roots = dict(self.roots, imboy=source)
+        heads = {"imboy": "a"*40, "journal": "b"*40}
+        archive = self.root / "formal.tar"
+
+        def git(root, *args):
+            if args[0] == "rev-parse":
+                return str(root) if args[-1] == "--show-toplevel" else heads[root.name]
+            if "--others" in args:
+                return ""
+            return "\0".join(str(f.relative_to(root)) for f in root.rglob("*") if f.is_file())
+
+        with patch.object(w, "git", git), patch.object(w, "check_sql"):
+            for bad in [("a"*40, "c"*40, pin), ("a"*40, "b"*40, "0"*64)]:
+                with self.assertRaises(ValueError):
+                    w.freeze(roots, set(), archive, formal=bad)
+                self.assertFalse(archive.exists())
+            result = w.freeze(roots, set(), archive, formal=(*heads.values(), pin))
+        self.assertEqual(result["stage"], "SOURCE_ONLY")
+        self.assertEqual(result["contract_hash"], expected)
+        self.assertEqual(result["manifest_sha256"], pin)
+        with tarfile.open(archive) as tar:
+            self.assertEqual(tar.extractfile("BASES").read().decode(),
+                             "".join(f"{k} {v}\n" for k,v in heads.items()))
+        with self.assertRaisesRegex(ValueError, "base mismatch"):
+            w.archive_inputs(archive, result["sha256"])
+
     def test_pro_compiler_inputs_and_real_packaged_beam(self):
         g = w.feature_generator()
         source = self.root / "work/imboy"
@@ -114,6 +142,7 @@ class BindingTest(unittest.TestCase):
             if path.parent == g.ROOT / "include/generated":
                 (source / "include/generated" / path.name).write_text(text)
         header = source / "include/generated/imboy_product_features.hrl"
+        self.check_formal_freeze(source, pin, contract["manifest_hash"])
         shutil.copyfile(header, meta / header.name)
         compile_args = ["erlc", "-o", ebin, "-I", source / "include", "-I", g.ROOT / "include",
                         source / "src/lib/imboy_feature.erl"]
