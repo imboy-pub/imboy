@@ -70,3 +70,40 @@ renewal_requires_installer_and_live_projector_test() ->
         ?assertEqual({error, invalid_renewal}, ?C:renew(K, Plan, Bad))
      || Bad <- [0, -1, 3600001, undefined]
     ].
+
+post_apply_lease_test_() ->
+    pure_mock_fixture:isolated(fun() ->
+        Remote = msg_journal_projection_remote,
+        ok = meck:new([Remote, epgsql], [no_link]),
+        try
+            K = {<<"c">>, <<"p">>},
+            Root = {{<<"d">>, <<"t">>, <<"l">>}, <<0:256>>},
+            A = {<<"blue">>, 1, <<"h">>},
+            Before = {ok, {Root, {active, A, 0}, 0, 0, 1}, remote},
+            Applied = {ok, {Root, {active, A, 1}, 1, 0, 1}, remote},
+            Row =
+                {<<"ACTIVE">>, <<"blue">>, 1, <<"h">>, 1, true, <<"blue">>, 1, <<"h">>, <<"id">>,
+                    <<"e">>},
+            Ctx = #{
+                server => remote,
+                reader => reader,
+                authority => Root,
+                sign => fun(_) -> <<0:512>> end
+            },
+            Check = fun(AfterRa, AfterPg, Expected) ->
+                meck:expect(Remote, progress, 1, meck:seq([Before, AfterRa])),
+                meck:expect(Remote, submit, 2, {ok, {ok, checkpointed, 1}, remote}),
+                meck:expect(epgsql, equery, 3, meck:seq([{ok, [], [Row]}, {ok, [], [AfterPg]}])),
+                ?assertEqual(Expected, msg_journal_decision_relay:step(Ctx, K))
+            end,
+            Unknown = {error, decision_outcome_unknown},
+            Check(Applied, Row, {ok, checkpointed, 1}),
+            Check(Before, Row, Unknown),
+            Check({error, timeout}, Row, Unknown),
+            Check(Applied, setelement(6, Row, false), Unknown),
+            Check(Applied, setelement(3, Row, 2), Unknown),
+            Check(Applied, setelement(10, Row, <<"other">>), Unknown)
+        after
+            meck:unload([Remote, epgsql])
+        end
+    end).

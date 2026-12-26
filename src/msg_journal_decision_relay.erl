@@ -37,12 +37,30 @@ dispatch(
                 Payload = {imboy_projection_v1, Domain, K, Actor, Op},
                 Signature = Sign(term_to_binary(Payload, [deterministic])),
                 case submit(Server, Payload, Signature) of
-                    {ok, Result, _} -> Result;
-                    _ -> {error, decision_outcome_unknown}
+                    {ok, {ok, checkpointed, Seq}, _} when Seq =:= J + 1, Valid =:= true ->
+                        confirm_applied(Server, Reader, Authority, K, Actor, Receipt, P, Seq);
+                    {ok, {error, _} = Error, _} ->
+                        Error;
+                    {ok, ok, _} when tuple_size(Op) =:= 2 -> ok;
+                    _ ->
+                        {error, decision_outcome_unknown}
                 end
         end
     catch
         _:_ -> {error, decision_unavailable}
+    end.
+
+%% A successful response needs a consistent read after Ra applied the
+%% checkpoint, followed by another committed PG read. Never use Ra command
+%% creation time as an apply clock. An ambiguous outcome is not a rollback.
+confirm_applied(Server, Reader, {Domain, _} = Root, K, Actor, Receipt, P, Seq) ->
+    try
+        {ok, {Root, {active, Actor, Seq}, Seq, R, Head}, _} = progress(Server, K),
+        true = is_integer(R) andalso R >= 0 andalso R =< Seq andalso Seq =< P andalso P =< Head,
+        {<<"ACTIVE">>, Actor, P, true, Receipt} = read(Reader, Domain, K, Seq - 1),
+        {ok, checkpointed, Seq}
+    catch
+        _:_ -> {error, decision_outcome_unknown}
     end.
 
 submit(remote, Payload, Signature) ->
@@ -98,6 +116,7 @@ read(Reader, {D, T, L}, {C, Part}, J) ->
         "AND current_user='imboy_journal_decision_reader' "
         "AND pg_current_xact_id_if_assigned() IS NULL "
         "AND current_setting('transaction_read_only')='on' "
+        "AND current_setting('transaction_isolation')='read committed' "
         "AND p.last_partition_seq=(SELECT count(*) FROM public.msg_journal_projector_decision x "
         "WHERE x.consumer_id=s.consumer_id AND x.partition_key=s.partition_key "
         "AND x.deployment=s.deployment AND x.tenant=s.tenant AND x.lineage=s.lineage "
