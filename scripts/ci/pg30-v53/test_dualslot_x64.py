@@ -250,9 +250,47 @@ class ReadinessTests(unittest.TestCase):
                   self.assertRaises((PermissionError, ValueError))):
                 dsl._open_journal_data_fds("unit", "/journal")
 
+    def test_wait_timeout_and_switch_probe_are_bounded(self):
+        slot = dict(slot="blue", node=dsl.BLUE_NODE, base_url="http://blue")
+        state = dict(readiness_check="blue_http", checked_slot="blue")
+        with self.assertRaises(ValueError):
+            dsl._wait_slot_ready(SimpleNamespace(wait_http_readyz=lambda *_: False), slot, state)
+        self.assertEqual(state["probe_result"], "wait_timeout")
+        dsl.make_public_receipt("FAIL", "READINESS_FAIL", "readiness", {}, state)
+        doc = dsl.make_public_receipt("FAIL", "STAGE_FAIL", "inflight_persistent", {},
+                                      {"switch_probe": {"slot": "blue", "status": 503}})
+        for changed in ({"slot": "other"}, {"status": False}, {"status": 600}, {"raw": "internal"}):
+            with self.assertRaises(ValueError):
+                dsl.validate_public_receipt(doc | {"switch_probe": doc["switch_probe"] | changed})
+
+    def test_joint_ready_requires_concurrent_matching_slots(self):
+        from threading import Barrier
+        blue = dict(slot="blue", node=dsl.BLUE_NODE, base_url="http://blue")
+        green = dict(slot="green", node=dsl.GREEN_NODE, base_url="http://green")
+        barrier = Barrier(2, timeout=2)
+
+        def read(url, timeout):
+            barrier.wait()
+            return (200, {"node": dsl.BLUE_NODE}) if url.startswith("http://blue/") else response
+
+        for response in [(503, {}), (200, {"node": dsl.BLUE_NODE}), (0, None), (200, {"node": dsl.GREEN_NODE})]:
+            state = {}
+            with patch.object(dsl, "_http_json", side_effect=read):
+                if response[1] == {"node": dsl.GREEN_NODE}:
+                    dsl._joint_ready(blue, green, state)
+                    continue
+                with self.assertRaises(ValueError):
+                    dsl._joint_ready(blue, green, state)
+                self.assertEqual(state, dict(readiness_check="green_http", checked_slot="green",
+                                             probe_result=response[0]))
+                receipt = dsl.make_public_receipt("FAIL", "READINESS_FAIL", "readiness", {}, state)
+                for field in ({"checked_slot": "blue"}, {"probe_result": 600}, {"probe_result": "private"}):
+                    with self.assertRaises(ValueError):
+                        dsl.validate_public_receipt(receipt | field)
+
     def test_public_readiness_diagnostics_are_bounded(self):
         def fail(args, root, stack, state, base):
-            state.update(phase="readiness", readiness_check="lease_fence")
+            state.update(phase="readiness", readiness_check="projector_ownership", checked_slot="green", probe_result="halted")
             raise ValueError("private-probe-data")
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -263,7 +301,9 @@ class ReadinessTests(unittest.TestCase):
             raw = (args.out / "dualslot-failure.json").read_text()
             self.assertNotIn("private-probe-data", raw)
             doc = json.loads(raw)
-            self.assertEqual(doc["readiness_check"], "lease_fence")
+            self.assertEqual(doc["readiness_check"], "projector_ownership")
+            self.assertEqual(doc.pop("checked_slot"), "green")
+            self.assertEqual(doc.pop("probe_result"), "halted")
             for name in dsl.READINESS_CHECKS:
                 dsl.validate_public_receipt(doc | {"readiness_check": name})
             for change in ({"readiness_check": "unknown"}, {"phase": "slot_start"}):

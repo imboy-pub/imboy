@@ -782,6 +782,11 @@ READINESS_CHECKS = frozenset({
 })
 
 
+def _readiness_slot(state, check, slot):
+    state.update(readiness_check=check, checked_slot=slot)
+    state.pop("probe_result", None)
+
+
 def validate_public_receipt(doc):
     prep.require(isinstance(doc, dict) and doc.get("stage") == STAGE, "receipt stage mismatch")
     prep.require((doc.get("verdict"), doc.get("kind")) in VERDICT_KINDS, "invalid verdict/kind pair")
@@ -792,6 +797,30 @@ def validate_public_receipt(doc):
     if "readiness_check" in doc:
         prep.require(doc["phase"] == "readiness" and doc["kind"] == "READINESS_FAIL"
                      and doc["readiness_check"] in READINESS_CHECKS, "invalid readiness check")
+    if "checked_slot" in doc or "probe_result" in doc:
+        check = doc.get("readiness_check")
+        slot = doc.get("checked_slot")
+        prep.require(slot in ("blue", "green") and check in (
+            slot + "_http", slot + "_isolation", slot + "_manifest", "loaded_beams",
+            "lease_fence", "projector_ownership"), "invalid slot for readiness probe")
+        if "probe_result" in doc:
+            result = doc["probe_result"]
+            if check in (slot + "_http", slot + "_manifest"):
+                prep.require((type(result) is int and (result == 0 or 100 <= result <= 599))
+                             or (check.endswith("_http") and result == "wait_timeout"),
+                             "invalid readiness HTTP status")
+            else:
+                prep.require(check == "projector_ownership" and result in (
+                    "rpc_failed", "unverified", "halted", "no_status", "invalid_reply"),
+                    "invalid projector observation")
+    if "switch_probe" in doc:
+        probe = doc["switch_probe"]
+        prep.require(doc["kind"] in ("READINESS_FAIL", "STAGE_FAIL")
+                     and doc["phase"] == "inflight_persistent" and isinstance(probe, dict)
+                     and set(probe) == {"slot", "status"} and probe["slot"] in ("blue", "green")
+                     and type(probe["status"]) is int
+                     and (probe["status"] == 0 or 100 <= probe["status"] <= 599),
+                     "invalid pre-switch readiness result")
     if "starting_slot" in doc:
         prep.require(doc["phase"] == "slot_start" and doc["kind"] == "READINESS_FAIL"
                      and doc["starting_slot"] in ("blue", "green"), "invalid starting slot")
@@ -1079,7 +1108,8 @@ def journal_server_repr(otp_dir, epmd_port, cookie):
 
 def lease_fence_and_projector_proof(otp_dir, epmd_port, cookie, active_node, key_uid, *, state=None):
     if state is not None:
-        state["readiness_check"] = "lease_fence"
+        prep.require(active_node in (BLUE_NODE, GREEN_NODE), "unknown readiness node")
+        _readiness_slot(state, "lease_fence", "blue" if active_node == BLUE_NODE else "green")
     prep.require(isinstance(key_uid, int) and 0 < key_uid < 10**9, "synthetic fence uid out of range")
     key = f'{{user, <<"dualslot_rehearsal">>, {key_uid}}}'
     body_fence = (
@@ -1106,19 +1136,25 @@ def lease_fence_and_projector_proof(otp_dir, epmd_port, cookie, active_node, key
         "true -> P = maps:get(positions, S, #{}), "
         "C = case is_map(P) of true -> map_size(P); false -> 0 end, "
         'io:format("proj_ok|~B~n", [C]); '
-        'false -> io:format("proj_wait~n") end'
+        'false -> case S of #{halted:=true} -> io:format("halted~n"); '
+        '#{ownership_verified:=false} -> io:format("unverified~n"); '
+        '_ -> io:format("no_status~n") end end'
     )
     while time.monotonic() < deadline:
         try:
             line = remote_eval(otp_dir, epmd_port, cookie, active_node, body_proj, timeout=15).strip()
         except ValueError:
-            line = ""
+            line = "rpc_failed"
+        if state is not None:
+            state["probe_result"] = line if line in ("rpc_failed", "unverified", "halted", "no_status") else "invalid_reply"
         if line.startswith("proj_ok|") and line.split("|")[1].isdigit():
             positions = int(line.split("|")[1])
             prep.require(0 <= positions <= 100000, "projector positions count unbounded")
             break
         time.sleep(2.0)
     prep.require(positions is not None, "projector ownership_verified/halted contract not reached")
+    if state is not None:
+        state.pop("probe_result", None)
     return {
         "lease_fence_monotonic": True,
         "stale_lease_fence_rejected": True,
@@ -2515,13 +2551,32 @@ def _slot_fd_and_app_witness(slot_info, journal_data_dir, otp_dir, epmd_port, co
     }
 
 
-def _wait_slot_ready(controller_mod, slot_info):
+def _wait_slot_ready(controller_mod, slot_info, state=None):
     ok = controller_mod.wait_http_readyz(slot_info["base_url"], slot_info["node"], 180.0)
+    if state is not None and ok is not True:
+        state["probe_result"] = "wait_timeout"
     prep.require(ok is True, f"{slot_info['slot']} direct /readyz did not become ready")
     st, body = _http_json(slot_info["base_url"] + "/readyz", 5.0)
+    if state is not None:
+        state["probe_result"] = st
     prep.require(st == 200 and isinstance(body, dict) and body.get("node") == slot_info["node"],
                  f"{slot_info['slot']} /readyz node identity mismatch")
     return True
+
+
+def _joint_ready(blue, green, state=None):
+    """Fresh concurrent probes. An earlier sequential ready result cannot satisfy this gate."""
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        probes = [(slot, pool.submit(_http_json, slot["base_url"] + "/readyz", 5.0))
+                  for slot in (blue, green)]
+        for slot, probe in probes:
+            if state is not None:
+                _readiness_slot(state, slot["slot"] + "_http", slot["slot"])
+            status, body = probe.result()
+            if state is not None:
+                state["probe_result"] = status
+            prep.require(status == 200 and isinstance(body, dict) and body.get("node") == slot["node"],
+                         "joint readiness unconfirmed")
 
 
 PREFLIGHT_CHECKS = frozenset({
@@ -2714,21 +2769,23 @@ def _rehearse_inner(args, job_root, stack, state, base):
                          (certs["green_cert"], certs["green_key"]), certs["ca"], shared, otp_dir)
 
     state["phase"] = "readiness"
-    state["readiness_check"] = "blue_http"
-    _wait_slot_ready(controller_mod, blue)
-    state["readiness_check"] = "green_http"
-    _wait_slot_ready(controller_mod, green)
-    state["readiness_check"] = "loaded_beams"
+    _readiness_slot(state, "blue_http", "blue")
+    _wait_slot_ready(controller_mod, blue, state)
+    _readiness_slot(state, "green_http", "green")
+    _wait_slot_ready(controller_mod, green, state)
+    _joint_ready(blue, green, state)
     if pair:
-        base["loaded_wip_beams"] = {
-            slot["slot"]: _loaded_wip(slot, otp_dir, ports["epmd"], cookie) for slot in (blue, green)}
-    state["readiness_check"] = "blue_isolation"
+        base["loaded_wip_beams"] = {}
+        for slot in (blue, green):
+            _readiness_slot(state, "loaded_beams", slot["slot"])
+            base["loaded_wip_beams"][slot["slot"]] = _loaded_wip(slot, otp_dir, ports["epmd"], cookie)
+    _readiness_slot(state, "blue_isolation", "blue")
     blue_iso = _slot_fd_and_app_witness(blue, journal_data_dir, otp_dir, ports["epmd"], cookie, pg["owner"])
-    state["readiness_check"] = "green_isolation"
+    _readiness_slot(state, "green_isolation", "green")
     green_iso = _slot_fd_and_app_witness(green, journal_data_dir, otp_dir, ports["epmd"], cookie, pg["owner"])
     blue_initial_fds, green_initial_fds = blue_iso["open_journal_data_fds"], green_iso["open_journal_data_fds"]
 
-    state["readiness_check"] = "epmd"
+    _readiness_slot(state, "epmd", None)
     epmd_out = prep.command([str(otp_dir / "bin/epmd"), "-port", str(ports["epmd"]), "-names"],
                             "owned EPMD registrations", env=base_env, timeout=10)
     epmd_pairs = set(re.findall(r"(?m)^name ([A-Za-z0-9_]+) at port ([0-9]+)$", epmd_out))
@@ -2740,17 +2797,20 @@ def _rehearse_inner(args, job_root, stack, state, base):
     prep.require(expected_epmd.issubset(epmd_pairs), "EPMD does not have both app slots and Journal registered")
 
     lease_initial = lease_fence_and_projector_proof(otp_dir, ports["epmd"], cookie, BLUE_NODE, 990001, state=state)
-    state["readiness_check"] = "pg_before_contracts"
+    lease_green = lease_fence_and_projector_proof(otp_dir, ports["epmd"], cookie, GREEN_NODE, 990002, state=state)
+    _readiness_slot(state, "pg_before_contracts", None)
     prep.require(admin_sql(postmaster_q, live.NATIVE_USER, app_key).strip() == initial_postmaster,
                  "PG postmaster restarted before readiness completion")
 
-    state["readiness_check"] = "blue_manifest"
+    _readiness_slot(state, "blue_manifest", "blue")
     st_bm, bm = _http_json(blue["base_url"] + "/api/v1/app/manifest", 5.0)
+    state["probe_result"] = st_bm
     prep.require(st_bm == 200, "blue manifest endpoint not HTTP 200")
-    state["readiness_check"] = "green_manifest"
+    _readiness_slot(state, "green_manifest", "green")
     st_gm, gm = _http_json(green["base_url"] + "/api/v1/app/manifest", 5.0)
+    state["probe_result"] = st_gm
     prep.require(st_gm == 200, "green manifest endpoint not HTTP 200")
-    state["readiness_check"] = "contracts"
+    _readiness_slot(state, "contracts", None)
     mc_b, mc_g = (bm or {}).get("message_contracts"), (gm or {}).get("message_contracts")
     if not isinstance(mc_b, dict) or "journal_c2c_text" not in mc_b or not isinstance(mc_g, dict) or "journal_c2c_text" not in mc_g:
         state["phase"] = "readiness"
@@ -2838,6 +2898,14 @@ def _rehearse_inner(args, job_root, stack, state, base):
         lease = {}
 
         async def switch():
+            observation = {}
+            try:
+                await asyncio.to_thread(_joint_ready, old, new, observation)
+            except ValueError:
+                if "probe_result" in observation:
+                    state["switch_probe"] = {"slot": observation["checked_slot"],
+                                             "status": observation["probe_result"]}
+                raise
             if round_no == 1 and forward:
                 await asyncio.to_thread(overlap, "pre_cutover_overlap", BLUE_NODE, "ovpre")
             state["phase"] = "round_cutover" if forward else "round_switchback"
@@ -3072,7 +3140,7 @@ def _rehearse_inner(args, job_root, stack, state, base):
         "machine_version_effective": MACHINE_VERSION, "journal_lease_tenant_owner_match": True,
     }
     lease_public = {
-        **lease_initial,
+        **lease_initial, "green_initial": lease_green,
         "initial_business": initial_business,
         "blue_open_journal_data_fds": blue_initial_fds,
         "green_open_journal_data_fds": green_initial_fds,
@@ -3328,6 +3396,12 @@ def _run(args):
         kind = "STAGE_FAIL" if state["cutover_started"] else "READINESS_FAIL"
         if phase == "readiness" and state.get("readiness_check") in READINESS_CHECKS:
             sections["readiness_check"] = state["readiness_check"]
+            if state.get("checked_slot") in ("blue", "green"):
+                sections["checked_slot"] = state["checked_slot"]
+                if "probe_result" in state:
+                    sections["probe_result"] = state["probe_result"]
+        if phase == "inflight_persistent" and "switch_probe" in state:
+            sections["switch_probe"] = state["switch_probe"]
         if phase == "slot_start" and state.get("starting_slot") in ("blue", "green"):
             sections["starting_slot"] = state["starting_slot"]
         if phase == "preflight" and state.get("preflight_check") in PREFLIGHT_CHECKS:
