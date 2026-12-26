@@ -1,18 +1,24 @@
 -module(moment_notice_revision_tests).
 -include_lib("eunit/include/eunit.hrl").
 
+-define(BOUND, {ok, <<"fence">>}).
+
 deletion_fence_test_() ->
     [
-        ?_test(pure_mock_fixture:run(fun() -> deletion(Actor, Found, Expected) end))
+        ?_test(pure_mock_fixture:run(fun() -> deletion(Actor, Found, Expected, ?BOUND, 1) end))
      || {Actor, Found, Expected} <- [
             {19, true, ok},
             {admin, true, ok},
             {19, false, {abort_tx, no_permission}},
             {admin, false, {abort_tx, not_found}}
         ]
-    ].
+    ] ++
+        [
+            ?_test(pure_mock_fixture:run(fun() -> deletion(Actor, Found, ok, none, 0) end))
+         || {Actor, Found} <- [{19, true}, {admin, true}]
+        ].
 
-deletion(Actor, Found, Expected) ->
+deletion(Actor, Found, Expected, TenantOpt, ExpectedFenceCalls) ->
     pure_mock_fixture:with_mocks(
         [
             {moment_post_repo, [
@@ -22,6 +28,7 @@ deletion(Actor, Found, Expected) ->
                 {notice_live_tx, 2, fun(tx, 11) -> {ok, false} end}
             ]},
             {journal_revision_guard, [
+                {tenant_opt, 0, fun() -> TenantOpt end},
                 {prepare_tx, 3, fun(tx, <<"moment-post:11">>, Snapshot) ->
                     {ok, <<0>>} = Snapshot(tx),
                     12
@@ -38,11 +45,160 @@ deletion(Actor, Found, Expected) ->
             ?assertEqual(Expected, Actual),
             ?assertEqual(
                 case Found of
-                    true -> 1;
+                    true -> ExpectedFenceCalls;
                     false -> 0
                 end,
                 meck:num_calls(journal_revision_guard, prepare_tx, 3)
             )
+        end
+    ).
+
+%% #295 Route A：实例未绑定 journal_lease_tenant 时普通围栏整体跳过——
+%% 写路径不再触碰围栏（幂等 ok），friendship_revision 恒 0，可见性复核
+%% 直接以 PostgreSQL 快照裁决。企业切片的 fail-closed 契约不在本模块。
+unbound_fence_test_() ->
+    [
+        ?_test(pure_mock_fixture:run(fun unbound_skip_writes/0)),
+        ?_test(pure_mock_fixture:run(fun unbound_friend_witness_zero/0)),
+        ?_test(pure_mock_fixture:run(fun() -> unbound_visible(ok_facts(), {ok, true}) end)),
+        ?_test(pure_mock_fixture:run(fun() -> unbound_visible(denied_facts(), {ok, false}) end)),
+        ?_test(
+            pure_mock_fixture:run(fun() ->
+                unbound_visible(author_gone_facts(), {ok, false})
+            end)
+        ),
+        ?_test(
+            pure_mock_fixture:run(fun() ->
+                unbound_visible(deleted_facts(), {ok, true})
+            end)
+        ),
+        ?_test(
+            pure_mock_fixture:run(fun() ->
+                unbound_visible(pg_down_facts(), {error, pg_unavailable})
+            end)
+        )
+    ].
+
+%% 统一的无租户围栏 mock：tenant_opt→none；围栏操作若被调用即返回哨兵错误，
+%% 让「围栏必须被跳过」成为断言而不是隐式前提。
+unbound_guard_mock() ->
+    {journal_revision_guard, [
+        {tenant_opt, 0, fun() -> none end},
+        {prepare_tx, 3, fun(tx, _, _) -> {error, fence_must_skip_when_unbound} end},
+        {prepare_tx, 4, fun(_, _, _, _) -> {error, fence_must_skip_when_unbound} end},
+        {read, 2, fun(_, _) -> {error, fence_must_skip_when_unbound} end},
+        {read_many, 1, fun(_) -> {error, fence_must_skip_when_unbound} end},
+        {read_states, 1, fun(_) -> {error, fence_must_skip_when_unbound} end}
+    ]}.
+
+unbound_skip_writes() ->
+    pure_mock_fixture:with_mocks(
+        [
+            unbound_guard_mock(),
+            {moment_post_repo, [
+                {lock_deletable_tx, 3, fun(tx, 11, _) -> {ok, true} end},
+                {author_has_posts_tx, 2, fun(tx, 19) -> {ok, true} end}
+            ]}
+        ],
+        fun() ->
+            ?assertEqual(ok, moment_notice_revision:prepare_delete_tx(tx, 11, 19)),
+            ?assertEqual(ok, moment_notice_revision:prepare_deny_tx(tx, 19, 27)),
+            ?assertEqual(ok, moment_notice_revision:prepare_unfriend_tx(tx, 19, 27)),
+            ?assertEqual(ok, moment_notice_revision:prepare_author_delete_tx(tx, 19)),
+            ?assertEqual(0, meck:num_calls(journal_revision_guard, prepare_tx, 3)),
+            ?assertEqual(0, meck:num_calls(journal_revision_guard, prepare_tx, 4))
+        end
+    ).
+
+%% friendship_revision/2 未导出：经 certify_tx/5 的好友见证路径验证
+%% 无租户时见证退化为 friend:0（revision 0 契约）且不触碰围栏读。
+unbound_friend_witness_zero() ->
+    pure_mock_fixture:with_mocks(
+        [
+            unbound_guard_mock(),
+            {moment_post_repo, [
+                {mention_visible_tx, 4, fun(tx, 11, 19, 27) -> {ok, true} end}
+            ]}
+        ],
+        fun() ->
+            ?assertEqual(
+                {ok, <<"friend:0">>}, moment_notice_revision:certify_tx(tx, 11, 19, 27, 1)
+            ),
+            ?assertEqual(0, meck:num_calls(journal_revision_guard, read, 2))
+        end
+    ).
+
+ok_facts() ->
+    #{
+        mocks =>
+            [
+                unbound_guard_mock(),
+                {elib_pg, [{with_tx, 1, fun(F) -> F(tx) end}]},
+                {moment_post_repo, [
+                    {notice_live_tx, 2, fun(tx, 11) -> {ok, true} end},
+                    {author_exists_tx, 2, fun(tx, 19) -> {ok, true} end}
+                ]},
+                {user_denylist_repo, [{pair_denied_tx, 3, fun(tx, _, _) -> {ok, false} end}]}
+            ],
+        witness => <<"friend:0">>
+    }.
+
+denied_facts() ->
+    swap_repo_mock(ok_facts(), user_denylist_repo, [
+        {pair_denied_tx, 3, fun(tx, _, _) -> {ok, true} end}
+    ]).
+
+author_gone_facts() ->
+    swap_repo_mock(ok_facts(), moment_post_repo, [
+        {notice_live_tx, 2, fun(tx, 11) -> {ok, true} end},
+        {author_exists_tx, 2, fun(tx, 19) -> {ok, false} end}
+    ]).
+
+deleted_facts() ->
+    Facts = swap_repo_mock(ok_facts(), moment_post_repo, [
+        {notice_live_tx, 2, fun(tx, 11) -> {ok, false} end},
+        {author_exists_tx, 2, fun(tx, 19) -> {ok, true} end}
+    ]),
+    %% 删除回放须走 timeline_visible 的 deleted 语义（直调 visible/4 默认
+    %% mention 模式，self 见证在 mention 下恒 false——真实入口经
+    %% msg_journal_s2c_notice:delivery_allowed 进入）。
+    Facts#{witness => <<"self">>, viewer => 19, entry => deleted}.
+
+pg_down_facts() ->
+    swap_repo_mock(ok_facts(), elib_pg, [
+        {with_tx, 1, fun(_) -> {error, pg_unavailable} end}
+    ]).
+
+swap_repo_mock(Facts, Module, Expectations) ->
+    Replacement = {Module, Expectations},
+    Others = [M || M = {N, _} <- maps:get(mocks, Facts), N =/= Module],
+    Facts#{mocks => [Replacement | Others]}.
+
+unbound_visible(Facts, Expected) ->
+    pure_mock_fixture:with_mocks(
+        maps:get(mocks, Facts),
+        fun() ->
+            Witness = maps:get(witness, Facts),
+            Viewer = maps:get(viewer, Facts, 27),
+            Actual =
+                case maps:get(entry, Facts, mention) of
+                    mention ->
+                        moment_notice_revision:visible(11, 19, Viewer, Witness);
+                    deleted ->
+                        msg_journal_s2c_notice:delivery_allowed(
+                            <<"moment_deleted">>,
+                            #{
+                                <<"moment_id">> => 11,
+                                <<"author_uid">> => 19,
+                                <<"timeline_recipient">> => 19,
+                                <<"deleted_by">> => 19,
+                                <<"visibility_witness">> => Witness
+                            },
+                            19
+                        )
+                end,
+            ?assertEqual(Expected, Actual),
+            ?assertEqual(0, meck:num_calls(journal_revision_guard, read_many, 1))
         end
     ).
 
@@ -63,6 +219,7 @@ replay(Guard, Expected) ->
     pure_mock_fixture:with_mocks(
         [
             {journal_revision_guard, [
+                {tenant_opt, 0, fun() -> ?BOUND end},
                 {read_many, 1, fun(Facts) ->
                     case Guard of
                         pending ->
@@ -122,6 +279,7 @@ timeline_case(State, New, Deleted) ->
     pure_mock_fixture:with_mocks(
         [
             {journal_revision_guard, [
+                {tenant_opt, 0, fun() -> ?BOUND end},
                 {read_many, 1, fun(Facts) ->
                     case State of
                         pending ->

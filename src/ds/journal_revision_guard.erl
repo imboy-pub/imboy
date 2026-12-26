@@ -6,6 +6,7 @@
     read/2,
     read_many/1,
     read_states/1,
+    tenant_opt/0,
     verified_revision_tx/3
 ]).
 
@@ -168,6 +169,17 @@ tenant() ->
     case application:get_env(imboy, journal_lease_tenant) of
         {ok, {dedicated, Tenant}} -> Tenant;
         _ -> throw({abort_tx, journal_tenant_unavailable})
+    end.
+
+%% Optional-fence callers (product-core slices, e.g. moment_notice_revision)
+%% ask this instead of tenant(): without a bound lease tenant their fences
+%% skip instead of failing. Enterprise identity/binding revision callers keep
+%% the fail-closed tenant()/0 contract and must never use this function.
+-spec tenant_opt() -> {ok, binary()} | none.
+tenant_opt() ->
+    case application:get_env(imboy, journal_lease_tenant) of
+        {ok, {dedicated, Tenant}} -> {ok, Tenant};
+        _ -> none
     end.
 
 resolve_pending(Conn, Tenant, Key, Snapshot) ->
