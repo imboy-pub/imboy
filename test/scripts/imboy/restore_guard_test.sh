@@ -9,7 +9,7 @@
 # ============================================================
 set -uo pipefail
 
-cd "$(dirname "$0")/../../.." || exit 1
+cd -P "$(dirname "$0")/../../.." || exit 1
 SCRIPT="scripts/restore_pg.sh"
 PASS=0; FAIL=0
 RED='\033[0;31m'; GREEN='\033[0;32m'; NC='\033[0m'
@@ -269,7 +269,8 @@ else
   bad "切流前失败可能遗留 Nginx 指向已停止节点" "$RECOVERY_BODY"
 fi
 
-STOPPED_UPSTREAM="$(sed -n '/^if ! ssh_exec "ss -tlnH .*OLD_PORT/,/^ACTIVE_DIR=/p' "$DEPLOY")"
+# Include recovery after the active release and TSID identity checks.
+STOPPED_UPSTREAM="$(sed -n '/^if ! ssh_exec "ss -tlnH .*OLD_PORT/,/^  ACTIVE_S2C_ARCHIVE=/p' "$DEPLOY")"
 LEGACY_CHECK="$(printf '%s\n' "$STOPPED_UPSTREAM" | grep -nF '[ "$CURRENT_COLOR" != legacy ]' | cut -d: -f1)"
 LEGACY_REJECT="$(printf '%s\n' "$STOPPED_UPSTREAM" | grep -nF '|| fail "Nginx 指向的 legacy 端口' | cut -d: -f1)"
 FIRST_INSTALL="$(printf '%s\n' "$STOPPED_UPSTREAM" | grep -nE '^[[:space:]]*CURRENT_COLOR=none$' | cut -d: -f1)"
