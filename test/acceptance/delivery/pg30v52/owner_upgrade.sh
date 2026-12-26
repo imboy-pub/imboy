@@ -4,8 +4,13 @@ set -euo pipefail
 umask 077
 cd "$(dirname "$0")/../../../.."
 migration=priv/migrations/00000398_msg_journal_projector_owner.up.sql
+case ${1:-initial} in
+  initial) revision=34bfb84821aa762e72bf2e227f878c2cd7712b91 ;;
+  renewal) revision=b7ae601b8d38f8a398d7c7fd7b73597aa0168085 ;;
+  *) exit 2 ;;
+esac
 render() {
-  git show "34bfb84821aa762e72bf2e227f878c2cd7712b91:$migration" | python3 -B scripts/ops/migration/upgrade_owner398.py
+  git show "$revision:$migration" | python3 -B scripts/ops/migration/upgrade_owner398.py
 }
 render >/dev/null
 cid=$(docker run -d --rm --network none --pull=never --user postgres \
@@ -23,7 +28,7 @@ sql() { docker exec -i "$cid" psql -h /tmp -XqAt -v ON_ERROR_STOP=1; }
   echo 'CREATE ROLE v5_fn_owner; CREATE ROLE v5_app_runtime; CREATE ROLE imboy_journal_role_projector;'
   cat priv/migrations/00000314*up.sql
   echo
-  git show "34bfb84821aa762e72bf2e227f878c2cd7712b91:$migration"
+  git show "$revision:$migration"
   echo
 } | sql
 sql <<'SQL'
@@ -70,4 +75,11 @@ UPDATE public.msg_journal_projector_checkpoint SET last_partition_seq=2 WHERE co
 COMMIT;
 SQL
 [[ $(sql <<<"SELECT count(*) FROM public.msg_journal_projector_decision WHERE consumer_id='legacy'") == 2 ]]
+[[ $(sql <<'SQL'
+SET ROLE imboy_journal_decision_reader;
+SELECT public.fn_msg_journal_reader_deadline('legacy','p') > extract(epoch from clock_timestamp())*1000
+  AND NOT has_column_privilege(current_user,'public.msg_journal_projector_owner','lease_until','SELECT')
+  AND NOT has_function_privilege('v5_app_runtime','public.fn_msg_journal_reader_deadline(text,text)','EXECUTE');
+SQL
+) == t ]]
 echo OWNER398_UPGRADE_OK

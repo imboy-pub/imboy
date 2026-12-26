@@ -17,6 +17,7 @@ DROP FUNCTION public.fn_msg_journal_owner_transition(text,text,text,text,bigint,
 DROP FUNCTION public.fn_msg_journal_owner_status(text,text);
 REVOKE SELECT ON public.msg_journal_projector_checkpoint FROM imboy_journal_decision_reader;
 DROP TABLE public.msg_journal_projector_decision;
+DROP FUNCTION public.fn_msg_journal_reader_deadline(text,text);
 DROP FUNCTION public.fn_msg_journal_reader_live(text,text);
 DROP FUNCTION public.fn_msg_journal_lease_live(public.msg_journal_projector_owner);
 DROP TABLE public.msg_journal_projector_owner;

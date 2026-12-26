@@ -145,6 +145,18 @@ ALTER FUNCTION public.fn_msg_journal_reader_live(text,text) OWNER TO v5_fn_owner
 REVOKE ALL ON FUNCTION public.fn_msg_journal_reader_live(text,text) FROM PUBLIC, v5_app_runtime;
 GRANT EXECUTE ON FUNCTION public.fn_msg_journal_reader_live(text,text) TO imboy_journal_decision_reader;
 
+-- Expose only a live cutoff in the reader's statement snapshot. Never grant raw lease columns.
+CREATE FUNCTION public.fn_msg_journal_reader_deadline(c text,k text)
+RETURNS bigint LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    SELECT floor(extract(epoch FROM o.lease_until)*1000)::bigint
+    FROM public.msg_journal_projector_owner o
+    WHERE o.consumer_id=c AND o.partition_key=k AND NOT pg_is_in_recovery()
+      AND public.fn_msg_journal_lease_live(o)
+$$;
+ALTER FUNCTION public.fn_msg_journal_reader_deadline(text,text) OWNER TO v5_fn_owner;
+REVOKE ALL ON FUNCTION public.fn_msg_journal_reader_deadline(text,text) FROM PUBLIC, v5_app_runtime;
+GRANT EXECUTE ON FUNCTION public.fn_msg_journal_reader_deadline(text,text) TO imboy_journal_decision_reader;
+
 -- Every operation locks the checkpoint before the owner. The first registration
 -- writes a new tuple version so an older repeatable-read writer must restart.
 CREATE FUNCTION public.fn_msg_journal_owner_transition(

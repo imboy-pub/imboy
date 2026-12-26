@@ -6,8 +6,9 @@ import sys
 
 SOURCE = Path("priv/migrations/00000398_msg_journal_projector_owner.up.sql")
 OLD = "d62bc02a7e6c6788e43a291815b87bebe6e86e84d02513daa5de3f038e99d92d"
-NEW = "c563ef8cceff25ae617bae086b6bddddd61e366e0bdb34ef34a4dec08d05f018"
+RENEWAL = "c563ef8cceff25ae617bae086b6bddddd61e366e0bdb34ef34a4dec08d05f018"
 
+NEW = "c0e73a44641f633f5e7566df973af408db3430f9292d49f4687b2edbc891b0c6"
 
 def verified(data, expected):
     if hashlib.sha256(data).hexdigest() != expected:
@@ -41,13 +42,20 @@ $guard$;
 
 
 def render(legacy):
-    old = verified(legacy, OLD)
+    renewal = hashlib.sha256(legacy).hexdigest() == RENEWAL
+    old = verified(legacy, RENEWAL if renewal else OLD)
     new = verified((Path(__file__).resolve().parents[3] / SOURCE).read_bytes(), NEW)
     # Reuse the audited function bodies and ACLs. Keep existing trigger OIDs.
     routines = new[new.index("CREATE FUNCTION public.fn_msg_journal_lease_live"):]
     routines = re.sub(r"CREATE (?:CONSTRAINT )?TRIGGER .*?;", "", routines, flags=re.S)
     routines = routines.replace("CREATE FUNCTION public.fn_msg_journal_owner_",
                                 "CREATE OR REPLACE FUNCTION public.fn_msg_journal_owner_")
+    if renewal:
+        start = new.index("CREATE FUNCTION public.fn_msg_journal_reader_deadline")
+        routines = new[start:new.index("CREATE FUNCTION public.fn_msg_journal_owner_transition", start)]
+    column_guard = ("(SELECT count(*) FROM pg_attribute WHERE attrelid='public.msg_journal_projector_owner'::regclass "
+                    "AND attname IN ('renewal_xid','prior_deadline') AND NOT attisdropped)")
+    expected_columns = "2" if renewal else "0"
     return r"""\set ON_ERROR_STOP on
 BEGIN;
 SET LOCAL search_path=pg_catalog,pg_temp;
@@ -58,6 +66,7 @@ LOCK TABLE public.schema_migrations, public.msg_journal_projector_scope,
 DO $guard$
 BEGIN
     IF current_setting('track_commit_timestamp') <> 'on'
+        OR to_regprocedure('public.fn_msg_journal_reader_deadline(text,text)') IS NOT NULL
         OR (SELECT count(*) FROM public.schema_migrations) <> 1
         OR NOT EXISTS (SELECT FROM public.schema_migrations WHERE version=398 AND dirty IS FALSE)
         OR EXISTS (SELECT FROM public.msg_journal_projector_owner WHERE phase <> 'FROZEN')
@@ -71,8 +80,7 @@ BEGIN
                 OR coalesce(max(d.through_seq),0) <> p.last_partition_seq
                 OR bool_or(d.epoch>o.epoch OR (d.deployment,d.tenant,d.lineage)
                             IS DISTINCT FROM (s.deployment,s.tenant,s.lineage)) FILTER (WHERE d.epoch IS NOT NULL))
-        OR EXISTS (SELECT FROM pg_attribute WHERE attrelid='public.msg_journal_projector_owner'::regclass
-                   AND attname IN ('renewal_xid','prior_deadline') AND NOT attisdropped)
+        OR """ + column_guard + " <> " + expected_columns + """
         OR (SELECT count(*) FROM pg_trigger WHERE tgenabled='O' AND NOT tgisinternal AND
             (tgrelid,tgname) IN (
               ('public.msg_journal_projector_owner'::regclass,'trg_msg_journal_owner_commit'),
@@ -82,14 +90,14 @@ BEGIN
     THEN RAISE EXCEPTION 'owner398_upgrade_precondition'; END IF;
 END
 $guard$;
-""" + check(old) + """
+""" + check(old) + ("" if renewal else """
 ALTER TABLE public.msg_journal_projector_owner
     ADD COLUMN renewal_xid xid8,
     ADD COLUMN prior_deadline timestamptz,
     ADD CHECK ((renewal_xid IS NULL) = (prior_deadline IS NULL)),
     ADD CHECK (prior_deadline IS NULL OR (phase='ACTIVE' AND prior_deadline<lease_until));
 REVOKE SELECT (lease_until) ON public.msg_journal_projector_owner FROM imboy_journal_decision_reader;
-""" + routines + check(new) + "\nCOMMIT;\n"
+""") + routines + check(new) + "\nCOMMIT;\n"
 
 
 if __name__ == "__main__":
