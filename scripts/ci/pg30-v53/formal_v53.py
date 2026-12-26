@@ -703,32 +703,26 @@ def _short_gate(controller, cfg, root, env, pg, candidate, seen, group, tokens_p
 
 def _stock_preflight(controller, cfg, root, pg, candidate, group, tokens_path, key_path):
     import short_v53 as short
-    from rtc_handoff_v53 import binding
+    from rtc_handoff_v53 import binding, negative_argv
     ctrl = controller.DEFAULT_MATRIX.with_name("pg30v52_controller.py")
     rehearsal = short.cli_args(ctrl, cfg, root, pg, candidate, group, tokens_path, key_path, root / "short.private")
     window = controller_argv(ctrl, cfg, root, pg, candidate, group, root / "formal.private", tokens_path, key_path)
     for argv in (rehearsal, window):
         actual, _, _ = binding(controller, argv, candidate)
-    prep.require(not controller.prod_rendezvous_requested(actual),
-                 "stock negatives forbid the required prod-shaped RTC rendezvous")
-    return rehearsal
+    return rehearsal, negative_argv(controller, rehearsal, candidate, root, pg["owner"])
 
 
 def run(controller, cfg, root, env, pg, candidate, seen, group, repo, python, seed_sql,
         tokens_path, key_path, bind, failure_path, *, bluegreen=None, native=None, schema_sql=None):
     state = dict(phase="bluegreen_gate", armed=False, controller_rc=None, sidecar_rc=None)
     try:
-        # HOLD gate: without a PASS same-package bluegreen receipt bound to this
-        # tree, package and PG instance, nothing runs and no side effect happens.
         prep.require(bluegreen is not None, "formal lane runs only with same-package bluegreen evidence")
         import ci_wip398 as ci
         prep.require("PG30_FORMAL_PAIR" not in os.environ or ci.formal_pair(), "invalid pair selection")
         paired = ci.formal_pair() or native is not None or candidate.get("migration_head_expected") == 398
         if paired:
             gate = _pair_gate(bluegreen, native, candidate, pg, cfg, schema_sql)
-            # The stock runner enforces strict TLS for prod-shaped test nodes.
-            # Never substitute the legacy plaintext CLI for an owned rendezvous.
-            rehearsal = _stock_preflight(controller, cfg, root, pg, candidate, group, tokens_path, key_path)
+            rehearsal, cases = _stock_preflight(controller, cfg, root, pg, candidate, group, tokens_path, key_path)
             original_bind = bind
 
             def bind():
@@ -762,8 +756,15 @@ def run(controller, cfg, root, env, pg, candidate, seen, group, repo, python, se
         state["phase"] = "negative_controls"
         log_dir.mkdir(mode=0o700)
         prep.require(bind() == seen, "candidate drift before negative controls")
-        negatives = negative_controls(env, python, repo, cfg, pg, root, tokens_path, key_path,
-                                      controller, seen, group)
+        if paired:
+            from rtc_handoff_v53 import paired_negatives
+            negative_rtc = paired_negatives(controller, cases, candidate, python, repo, root, env, tokens, bind, seen)
+            ev = root / "negative.private"
+            summary = json.loads(prep.regular(ev / "summary.json").read_text())
+            negatives = _validate_negatives(controller, ev, summary, cfg, pg, seen, group)
+        else:
+            negatives = negative_controls(env, python, repo, cfg, pg, root, tokens_path, key_path,
+                                          controller, seen, group)
         prep.require(bind() == seen, "candidate drift after negative controls")
         if not paired:
             state["phase"] = "rtc_fixture_seed"
@@ -779,6 +780,7 @@ def run(controller, cfg, root, env, pg, candidate, seen, group, repo, python, se
         proof.update(short_receipt_sha256=short_digest, negative_receipts=negatives["receipt_sha256"],
                      negative_controls="PASS", short_window="PASS")
         if paired:
+            proof["negative_rtc_receipts"] = negative_rtc
             proof["short_rtc_receipt_sha256"] = rtc["receipt_sha256"]
             proof.update(gate)
             proof.update({key: candidate[key] for key in ("backend_head", "backend_tree", "journal_head")})

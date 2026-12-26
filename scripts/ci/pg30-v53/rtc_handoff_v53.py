@@ -18,7 +18,11 @@ def tls_args(cfg):
 
 
 def observer_dir(run_dir):
-    prep.require(run_dir.name in ("short.private", "formal.private"), "unrecognized RTC run directory")
+    if run_dir.parent.name == "negative.private":
+        from formal_v53 import NEGATIVES
+        prep.require(run_dir.name in NEGATIVES, "unrecognized RTC control directory")
+    else:
+        prep.require(run_dir.name in ("short.private", "formal.private"), "unrecognized RTC run directory")
     return run_dir.with_name("rtc-" + run_dir.name)
 
 
@@ -36,18 +40,19 @@ def binding(controller, argv, candidate):
     expected = controller.rtc_release_binding(
         actual.rtc_release_manifest, actual.rtc_release_manifest_sha256, actual.candidate_sha256,
         actual.run_id, actual.profile, actual.node, actual.http_base, actual.ws_url, actual.pg_owner,
-        actual.pg_container_id, fixture_tls=tls)
+        actual.pg_container_id, fixture_tls=tls, fault=actual.fault)
     prep.require("pair_identity" in expected, "missing paired RTC identity")
     return actual, expected, tls
 
 
 def observer_args(python, script, actual, tokens):
-    return [str(python), "-B", str(script), "--run-dir", str(actual.run_dir),
+    args = [str(python), "-B", str(script), "--run-dir", str(actual.run_dir),
             "--out-dir", str(actual.rtc_production_sidecar), "--tokens-file", str(tokens),
             "--sign-key-file", str(actual.sign_key_file), "--run-id", actual.run_id,
             "--node", actual.node, "--pg-container-id", actual.pg_container_id,
             "--candidate-sha256", actual.candidate_sha256, "--profile", actual.profile,
             "--port", str(urlsplit(actual.http_base).port), "--pg-owner", actual.pg_owner, *tls_args(actual)]
+    return args + (["--fault", actual.fault] if actual.fault else [])
 
 
 def wait_pending(controller, proc, actual, expected, budget=60):
@@ -66,7 +71,9 @@ def verify_receipt(controller, actual, expected, pending):
     path = actual.rtc_production_sidecar / "receipt.json"
     receipt = controller.rtc_read_object(path, private=True)
     fields = ("profile", "run_id", "node", "container_id", "pg_owner", "tls_transport", "pair_identity")
-    prep.require(receipt.get("verdict") == "PASS" and receipt.get("scope") == "rtc_signaling_only"
+    verdict = "NEGATIVE_OBSERVED" if actual.profile == "negative_control" else "PASS"
+    prep.require(receipt.get("verdict") == verdict and receipt.get("fault") == actual.fault
+                 and receipt.get("scope") == "rtc_signaling_only"
                  and all(receipt.get(key) == expected[key] for key in fields)
                  and receipt.get("candidate_sha256") == expected["candidate"]["tar_sha256"]
                  and receipt.get("release_source_head") == expected["source_head"]
@@ -82,6 +89,9 @@ def verify_receipt(controller, actual, expected, pending):
     target = targets[0]
     controller.rtc_check_armed(armed, pending, target["seq"], target["ts_mono"], armed["ts_mono"])
     schedules = [e for e in events if e["event"] == "schedule_started"]
+    if actual.fault == "omit-sender:alice":
+        prep.require(not schedules, "omitted sender unexpectedly scheduled")
+        schedules = [e for e in events if e["event"] == "role_skipped_fault"]
     prep.require(len(schedules) == 1 and target["seq"] < schedules[0]["seq"]
                  and pending["waiting_mono"] <= target["ts_mono"] + .001
                  and armed["ts_mono"] <= schedules[0]["ts_mono"] + .001,
@@ -123,3 +133,47 @@ def slot_marker(dual, otp, cfg, cookie, node, binding):
     marker = (json.dumps(binding, indent=2, sort_keys=True) + "\n").encode()
     prep.require(dual.remote_eval(otp, cfg.epmd_port, cookie, node, body).strip()
                  == hashlib.sha256(marker).hexdigest(), "running WIP marker changed")
+
+def negative_argv(controller, rehearsal, candidate, root, owner):
+    from formal_v53 import NEGATIVES
+    prep.require(controller.RTC_NEGATIVES == {name: case[0] for name, case in NEGATIVES.items()},
+                 "negative contract differs from stock")
+    cases = {}
+    for name, fault in controller.RTC_NEGATIVES.items():
+        run = root / "negative.private" / name
+        args = list(rehearsal)
+        for flag, value in (("--profile", "negative_control"), ("--run-id", f"neg-{name}-{owner}"),
+                            ("--run-dir", str(run)), ("--rtc-production-sidecar", str(observer_dir(run)))):
+            args[args.index(flag)+1] = value
+        args.extend(["--fault", fault, "--projection-timeout-s", "4" if name == "wrong_checkpoint" else "30"])
+        actual, expected, _ = binding(controller, args, candidate)
+        prep.require(expected["negative_case"] == name and not actual.confirm_long_outage,
+                     "negative case identity differs")
+        plan = controller.build_plan(controller.load_json(controller.DEFAULT_MATRIX), actual.profile,
+                                     actual.run_id, actual.group_id, actual.run_dir)
+        controller.validate_run_plan(plan, fault)
+        prep.require(plan["outage_seconds"] == 5, "negative profile drift")
+        cases[name] = args
+    return cases
+
+
+def paired_negatives(controller, cases, candidate, python, repo, root, env, tokens, bind, seen):
+    from formal_v53 import SIDECAR_SCRIPT
+    ev = root / "negative.private"
+    ev.mkdir(mode=0o700)
+    proofs = {}
+    with (ev / "rc.tsv").open("x") as codes:
+        for name, args in cases.items():
+            prep.require(bind() == seen, "pair drift before negative")
+            with (ev / f"{name}.rtc.log").open("xb") as log, (ev / f"{name}.controller.out").open("xb") as output:
+                with observe(controller, args, candidate, python, repo / SIDECAR_SCRIPT, tokens, log) as proof:
+                    run = subprocess.run(args, cwd=repo, env=env, stdout=output, stderr=subprocess.STDOUT,
+                                         timeout=360, check=False)
+                    prep.require(run.returncode == (3 if name == "omit_sender" else 1),
+                                 "unexpected negative process result")
+            prep.require(bind() == seen, "pair drift after negative")
+            proofs[name] = proof["receipt_sha256"]
+            codes.write(f"{name}\t{controller.RTC_NEGATIVES[name]}\t{run.returncode}\n")
+    summary = repo / "test/acceptance/delivery/pg30v52/pg30v52_negative_summary.py"
+    prep.command([str(python), "-B", str(summary), str(ev)], "reviewed paired negative summary", env=env, timeout=30)
+    return proofs

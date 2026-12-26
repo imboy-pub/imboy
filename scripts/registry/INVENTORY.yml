@@ -3353,6 +3353,12 @@
   purpose: "Diagnostic PG30 projection reconciliation without modifying the run receipt"
   evidence: "test/acceptance/delivery/pg30v52/README.md; test/scripts/test_pg30v52_controller.py"
 
+- path: test/acceptance/delivery/pg30v52/pg30v52_negative_summary.py
+  category: acceptance
+  disposition: keep
+  purpose: "Shared five-case PG30 negative control assertions for legacy and paired runs"
+  evidence: "test/acceptance/delivery/pg30v52/run_negative_controls.sh"
+
 - path: test/acceptance/delivery/pg30v52/run_negative_controls.sh
   category: acceptance
   disposition: keep

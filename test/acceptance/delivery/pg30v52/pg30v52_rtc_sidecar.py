@@ -30,7 +30,7 @@ from pg30v52_controller import (
 from pg30v52_loopback_tls import FixtureTLS
 
 ROLES = {"rtc_a": (900201, "88111"), "rtc_b": (900202, "88112")}
-WINDOW = {"short_rehearsal": 95, "long_default": 1800}
+WINDOW = {"short_rehearsal": 95, "long_default": 1800, "negative_control": 5}
 MILESTONES = (
     "run_start", "pg_target_bound", "schedule_started", "pg_stop_command_started",
     "pg_down_detected", "pg_restart_command_started", "pg_ready", "node_readyz",
@@ -70,6 +70,11 @@ def validate_target(cfg):
     ca_sha = getattr(cfg, "loopback_tls_ca_sha256", None)
     tls_requested = ca is not None or ca_sha is not None
     cfg.fixture_tls = None
+    fault = getattr(cfg, "fault", None)
+    if cfg.profile == "negative_control":
+        require(is_prod and fault, "rtc_negative_requires_paired_target")
+    else:
+        require(fault is None, "rtc_fault_forbidden")
     if not is_prod:
         require(not (manifest or digest or owner or tls_requested), "rtc_release_arguments_require_prod_shape")
         return None
@@ -81,7 +86,7 @@ def validate_target(cfg):
         cfg.fixture_tls = FixtureTLS.load(base, ws, ca, ca_sha, owner=owner)
         return rtc_release_binding(
             manifest, digest, cfg.candidate_sha256, cfg.run_id, cfg.profile, cfg.node,
-            base, ws, owner, cfg.pg_container_id, fixture_tls=cfg.fixture_tls)
+            base, ws, owner, cfg.pg_container_id, fixture_tls=cfg.fixture_tls, fault=fault)
     except (OSError, ValueError):
         raise Invalid("rtc_release_binding_invalid") from None
 
@@ -234,12 +239,17 @@ class Core:
         if not self.records:
             require(event == "run_start", "missing_run_start")
         require("run_finished" not in self.marks, "trailing_events")
+        negative = cfg.profile == "negative_control"
+        omitted = negative and cfg.fault == "omit-sender:alice"
+        phases = ("run_start", "pg_target_bound", "run_finished") if omitted else MILESTONES
         if event in MILESTONES:
-            require(event == MILESTONES[len(self.marks)], "wrong_phase_order")
+            require(len(self.marks) < len(phases) and event == phases[len(self.marks)], "wrong_phase_order")
             self.marks[event] = row
         if event == "run_start":
             require(row["run_id"] == cfg.run_id and row["profile"] == cfg.profile
-                    and not row.get("fault") and row["outage_seconds"] == WINDOW[cfg.profile]
+                    and row.get("fault") == (cfg.fault if negative else None)
+                    and (not negative or (self.pending and self.pending["binding"].get("fault") == cfg.fault))
+                    and row["outage_seconds"] == WINDOW[cfg.profile]
                     and row["matrix_id"] == load_json(DEFAULT_MATRIX)["matrix_id"], "wrong_run")
         elif event == "pg_target_bound":
             require(row.get("container_id") == cfg.pg_container_id
@@ -268,7 +278,11 @@ class Core:
             if transport is not None:
                 require(row.get("tls_transport") == transport, "rtc_recovery_tls_binding_mismatch")
         elif event == "run_finished":
-            require(row.get("verdict") == "PASS" and row.get("violations") == [], "core_failed")
+            if negative:
+                require(self.ready_to_schedule and row.get("verdict") == "FAIL" and row.get("violations"),
+                        "negative_core_did_not_fail")
+            else:
+                require(row.get("verdict") == "PASS" and row.get("violations") == [], "core_failed")
         self.records.append(row)
 
     def poll(self):
@@ -319,6 +333,8 @@ class Core:
             if transport is not None:
                 require(meta.get("tls_transport") == receipt.get("tls_transport") == transport,
                         "rtc_core_tls_receipt_mismatch")
+        if self.cfg.profile == "negative_control":
+            return self.finish_negative(receipt, start, bound)
         require(receipt["run_id"] == self.cfg.run_id and receipt["profile"] == self.cfg.profile
                 and receipt["planned_digest"] == start["planned_digest"]
                 and receipt["candidate"] == bound["candidate"] and receipt["verdict"] == "PASS"
@@ -331,6 +347,23 @@ class Core:
         verify_spans(spans, self.cfg.profile, self.marks, down, restart, ready)
         return {"core_ledger_sha256": self.digest.hexdigest(), "core_pg_system_id": bound["pg_system_id"],
                 "pg_down_mono": down, "pg_restart_mono": restart, "pg_ready_mono": ready}
+
+
+    def finish_negative(self, receipt, start, bound):
+        require(receipt["run_id"] == self.cfg.run_id and receipt["profile"] == "negative_control"
+                and receipt["planned_digest"] == start["planned_digest"]
+                and receipt["candidate"] == bound["candidate"] and receipt["verdict"] == "FAIL"
+                and receipt["violations"] == self.marks["run_finished"]["violations"]
+                and receipt["fault"] == self.cfg.fault, "negative_receipt_mismatch")
+        if self.cfg.fault == "omit-sender:alice":
+            require(receipt["outage"] == {} and "schedule_started" not in self.marks, "unexpected_negative_outage")
+        else:
+            errors = []
+            proof = check_observation(self.records, lambda code, _: errors.append(code),
+                                      minimum=WINDOW["negative_control"])
+            require(proof and not errors, "negative_observation_incomplete")
+        return {"fault": self.cfg.fault, "core_ledger_sha256": self.digest.hexdigest(),
+                "core_pg_system_id": bound["pg_system_id"]}
 
 
 def outage_phases(profile):
@@ -428,6 +461,9 @@ async def observe(cfg, peers, log, core=None):
                 next_ping = time.monotonic() + 25
             await asyncio.sleep(0.2)
 
+    if cfg.profile == "negative_control":
+        await wait_until(lambda: "run_finished" in core.marks, marker["ts_mono"] + 360)
+        return {"spans_mono": spans, **core.finish(spans)}
     if not core.pending:
         await wait_until(lambda: "run_start" in core.marks, core.armed + RTC_PROD_WAIT_S)
     await wait_until(lambda: "pg_down_detected" in core.marks, marker["ts_mono"] + 205)
@@ -490,7 +526,7 @@ async def run(cfg):
             peers.append(peer)
             await peer.connect()
         result.update(await observe(cfg, peers, log, core))
-        result["verdict"] = "PASS"
+        result["verdict"] = "NEGATIVE_OBSERVED" if cfg.profile == "negative_control" else "PASS"
     except Exception as exc:
         result["reason"] = str(exc) if isinstance(exc, Invalid) else type(exc).__name__
     finally:
@@ -500,7 +536,7 @@ async def run(cfg):
         with (cfg.out_dir / "receipt.json").open("x") as fh:
             json.dump(result, fh, indent=2)
     print(json.dumps(result))
-    return 0 if result["verdict"] == "PASS" else 1
+    return 0 if result["verdict"] in ("PASS", "NEGATIVE_OBSERVED") else 1
 
 
 def main():
@@ -510,6 +546,7 @@ def main():
     for name in ("run-id", "node", "pg-container-id", "candidate-sha256"):
         parser.add_argument("--" + name, required=True)
     parser.add_argument("--profile", choices=WINDOW, required=True)
+    parser.add_argument("--fault")
     parser.add_argument("--pg-owner", help="explicit PG30 owner required for a prod-shaped lab node")
     parser.add_argument("--rtc-release-manifest", type=Path, help="reviewed T6 packaged-candidate manifest")
     parser.add_argument("--rtc-release-manifest-sha256", help="reviewed SHA-256 of the T6 manifest")

@@ -474,6 +474,60 @@ class Fixture(unittest.TestCase):
     def write_rows(self):
         self.core.path.write_text("".join(json.dumps(r) + "\n" for r in self.rows))
 
+    def negative_fixture(self, name):
+        self.paired_manifest()
+        cfg = self.cfg
+        cfg.profile = "negative_control"
+        cfg.fault = ctrl.RTC_NEGATIVES[name]
+        cfg.run_id = f"neg-{name}-{cfg.pg_owner}"
+        binding = rtc.validate_target(cfg)
+        self.ledger(cfg.profile)
+        cfg.run_dir.chmod(0o700)
+        pending = self.pending(binding)
+        pending["waiting_mono"] = self.t0 - 32
+        self.core = rtc.Core(cfg, self.t0 - 32, pending)
+        self.core.ready_to_schedule = True
+        self.rows[0]["fault"] = cfg.fault
+        self.rows[1].update(owner=cfg.pg_owner, candidate=binding["candidate"],
+                            live_source_head=binding["source_head"], rtc_binding=pending,
+                            live_pair_identity=binding["pair_identity"])
+        self.rows[-2]["tls_transport"] = binding["tls_transport"]
+        if name == "omit_sender":
+            self.rows = self.rows[:2] + [dict(self.rows[-1], seq=3)]
+        self.rows[-1].update(verdict="FAIL", violations=[{"code": "fixture_violation"}])
+        for filename in ("meta.json", "receipt.json"):
+            path = cfg.run_dir / filename
+            data = json.loads(path.read_text())
+            data.update(http_base=binding["http_base"], candidate=binding["candidate"],
+                        tls_transport=binding["tls_transport"], fault=cfg.fault, verdict="FAIL",
+                        violations=self.rows[-1]["violations"], outage={})
+            path.write_text(json.dumps(data))
+        self.write_rows()
+        self.core.path.chmod(0o600)
+
+    def test_negative_observer_early_refusal_has_no_schedule(self):
+        self.negative_fixture("omit_sender")
+        self.assertEqual(self.core.finish({})["fault"], "omit-sender:alice")
+        self.assertNotIn("pg_stop_command_started", self.core.marks)
+
+    def test_negative_observer_requires_bound_unavailability(self):
+        self.negative_fixture("skip_sends")
+        self.assertEqual(self.core.finish({})["fault"], "skip-sends")
+
+    def test_negative_observer_rejects_unrelated_success(self):
+        self.negative_fixture("drop_family")
+        self.rows[-1].update(verdict="PASS", violations=[])
+        self.write_rows()
+        with self.assertRaisesRegex(rtc.Invalid, "negative_core_did_not_fail"):
+            self.core.finish({})
+
+    def test_negative_observer_rejects_drift_before_arming(self):
+        self.negative_fixture("wrong_checkpoint")
+        self.rows[0]["fault"] = "skip-sends"
+        self.write_rows()
+        with self.assertRaisesRegex(rtc.Invalid, "wrong_run"):
+            self.core.poll()
+
     def test_short_complete_with_split_last_line(self):
         self.ledger()
         self.write_rows()

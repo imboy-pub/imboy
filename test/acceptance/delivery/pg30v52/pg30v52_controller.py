@@ -539,8 +539,17 @@ def rtc_pair_identity(doc):
                 source=hashlib.sha256(text.encode()).hexdigest(), descriptor=marker(desc), manifest=slots["blue"])
 
 
+RTC_NEGATIVES = {
+    "omit_sender": "omit-sender:alice",
+    "drop_family": "drop-family:c2g",
+    "drop_recipient_frames": "drop-recipient-frames:bob",
+    "wrong_checkpoint": "wrong-checkpoint",
+    "skip_sends": "skip-sends",
+}
+
+
 def rtc_release_binding(manifest_path, manifest_sha, archive_sha, run_id, profile,
-                        node, http_base, ws_url, pg_owner, container_id, *, fixture_tls=None):
+                        node, http_base, ws_url, pg_owner, container_id, *, fixture_tls=None, fault=None):
     """Compile reviewed package metadata; runtime separately requires strict TLS."""
     def sha256(value):
         return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)
@@ -548,12 +557,21 @@ def rtc_release_binding(manifest_path, manifest_sha, archive_sha, run_id, profil
     if not sha256(manifest_sha):
         raise ValueError("rtc_reviewed_manifest_digest_required")
     if (not isinstance(run_id, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,160}", run_id)
-            or profile not in ("short_rehearsal", "long_default")):
+            or profile not in ("short_rehearsal", "long_default", "negative_control")):
         raise ValueError("rtc_handoff_run_profile_invalid")
     doc = rtc_read_object(manifest_path, digest=manifest_sha)
     source = doc.get("backend_head")
     pair_fields = "wip398" in doc or "slot_descriptor" in doc or doc.get("migration_head_expected") == 398
     identity = rtc_pair_identity(doc) if pair_fields else None
+    negative = {}
+    if profile == "negative_control":
+        cases = [name for name, injected in RTC_NEGATIVES.items()
+                 if fault == injected and run_id == f"neg-{name}-{pg_owner}"]
+        if not identity or len(cases) != 1:
+            raise ValueError("rtc_negative_requires_exact_pair_and_case")
+        negative = {"negative_case": cases[0], "fault": fault}
+    elif fault is not None:
+        raise ValueError("rtc_positive_profile_forbids_fault")
     if identity and fixture_tls is None:
         raise ValueError("rtc_pair_requires_strict_tls")
     node_head = identity["node_head"] if identity else source
@@ -586,7 +604,7 @@ def rtc_release_binding(manifest_path, manifest_sha, archive_sha, run_id, profil
         "node": node, "http_base": http_base, "ws_url": ws_url,
         "pg_owner": pg_owner, "container_id": container_id,
         "source_head": source, "manifest_sha256": manifest_sha,
-        **({"pair_identity": identity} if identity else {}),
+        **({"pair_identity": identity} if identity else {}), **negative,
         "candidate": {"tar_sha256": archive_sha, "beam_sha256": beams},
         **transport,
     }
@@ -2451,13 +2469,13 @@ async def run_controller(cfg, plan: dict) -> int:
     pending = None
     if sidecar_dir or manifest_path or manifest_sha:
         if not (sidecar_dir and manifest_path and manifest_sha and key and cfg.candidate_tar
-                and not cfg.fault):
+                and (cfg.fault is None or plan["profile"] == "negative_control")):
             raise RuntimeError("RTC production handoff requires owned signed archive and all binding arguments")
         sidecar_dir = Path(sidecar_dir)
         try:
             binding = rtc_release_binding(
                 manifest_path, manifest_sha, cfg.candidate_sha256, plan["run_id"], plan["profile"],
-                cfg.node, cfg.http_base, cfg.ws_url, cfg.pg_owner, cfg.pg_container_id, **tls_args)
+                cfg.node, cfg.http_base, cfg.ws_url, cfg.pg_owner, cfg.pg_container_id, fault=cfg.fault, **tls_args)
             pending = rtc_read_pending(sidecar_dir, run_dir, binding)
         except OSError:
             raise ValueError("RTC manifest or waiting handoff is absent or inaccessible") from None
@@ -2575,7 +2593,7 @@ async def run_controller(cfg, plan: dict) -> int:
             "planned_digest": plan["planned_digest"], "fault": cfg.fault,
             "verdict": "FAIL", "violations": ev["violations"], "counts": ev["counts"],
             "planned_total": ev["planned_total"], "actual_sent_total": ev["actual_sent_total"],
-            **({"candidate": candidate} if candidate is not None else {}),
+            **({"candidate": candidate} if candidate is not None else {}), **transport,
             "outage": {}, "offline_catchup": {}, "reconcile_ok": None,
             "projection_catchup_wall_s": None, "pre_recovery_missing": 0,
             "lease_check_1800s_continuity": "NOT_RUN", "raw_logs": {"ledger": str(ledger.path)},

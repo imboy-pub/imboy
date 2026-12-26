@@ -48,8 +48,40 @@ class PairedObserver(unittest.TestCase):
                          "--rtc-release-manifest-sha256", "--profile", "--pg-owner", "--run-id"):
                 self.assertEqual(obs[obs.index(flag)+1], argv[argv.index(flag)+1])
             self.assertEqual(obs[obs.index("--out-dir")+1], str(self.root / ("rtc-" + Path(actual.run_dir).name)))
-        with self.assertRaisesRegex(ValueError, "stock negatives"):
-            formal._stock_preflight(ctrl, *self.args, "sessions", "key")
+        rehearsal, cases = formal._stock_preflight(ctrl, *self.args, "sessions", "key")
+        self.assertEqual(rehearsal, self.short)
+        self.assertEqual(set(cases), set(formal.NEGATIVES))
+        for name, argv in cases.items():
+            actual, expected, _ = handoff.binding(ctrl, argv, self.doc)
+            self.assertEqual(actual.fault, formal.NEGATIVES[name][0])
+            self.assertEqual(actual.profile, "negative_control")
+            self.assertFalse(actual.confirm_long_outage)
+            self.assertEqual(expected["negative_case"], name)
+            self.assertEqual(actual.rtc_production_sidecar, self.root / "negative.private" / ("rtc-" + name))
+            observer = handoff.observer_args("python", "observer", actual, "rtc-tokens")
+            self.assertEqual(observer[observer.index("--fault")+1], actual.fault)
+            self.assertEqual(actual.projection_timeout_s, 4 if name == "wrong_checkpoint" else 30)
+            forged = argv.copy()
+            forged[forged.index("--fault")+1] = "other"
+            with self.assertRaisesRegex(ValueError, "exact_pair_and_case"):
+                handoff.binding(ctrl, forged, self.doc)
+
+    def test_positive_windows_never_accept_faults(self):
+        for args in (self.short, self.long):
+            with self.assertRaisesRegex(ValueError, "positive_profile_forbids_fault"):
+                handoff.binding(ctrl, args + ["--fault", "skip-sends"], self.doc)
+
+    def test_negative_observation_cannot_be_relabelled_pass(self):
+        args = handoff.negative_argv(ctrl, self.short, self.doc, self.root, self.cfg.pg_owner)["skip_sends"]
+        actual, expected, _ = handoff.binding(ctrl, args, self.doc)
+        actual.rtc_production_sidecar.mkdir(parents=True)
+        receipt = actual.rtc_production_sidecar / "receipt.json"
+        formal.prep.write_json(receipt, dict(expected, scope="rtc_signaling_only", verdict="PASS",
+                               release_source_head=expected["source_head"],
+                               release_manifest_sha256=expected["manifest_sha256"],
+                               candidate_sha256=actual.candidate_sha256))
+        with self.assertRaisesRegex(ValueError, "receipt does not match"):
+            handoff.verify_receipt(ctrl, actual, expected, {})
 
     def test_pending_precedes_core_and_receipt_binds_nonce(self):
         actual, binding, _ = handoff.binding(ctrl, self.short, self.doc)
