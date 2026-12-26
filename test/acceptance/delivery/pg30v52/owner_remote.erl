@@ -170,6 +170,10 @@ slot_op({renew, Auth, TTL}, _, _) ->
     msg_journal_grant_coordinator:renew(?K, Auth, TTL);
 slot_op({install_read, K, Auth}, _, _) ->
     msg_journal_grant_coordinator:install(K, none, Auth, 60000);
+slot_op({commit_only, K, #{instance := I} = Auth}, I, _) ->
+    msg_journal_projector:project_owned_once(remote, K, Auth);
+slot_op({takeover, K, Prev, Next}, _, _) ->
+    msg_journal_grant_coordinator:install(K, Prev, Next, 60000);
 slot_op({run_read, K}, _, _) ->
     msg_journal_projector:run_partition_once(element(2, K));
 slot_op(run, _, _) ->
@@ -232,7 +236,13 @@ rotate(S, #{authority := Root} = Ctx, Priv, Blue, Green) ->
     roundtrip(S, Ctx, Priv, AuthA, AuthB, none, Blue, Green),
     check_renewal(Blue, Green, Root, AuthA),
     denied = ask(Blue, {deny, Race, 1, <<"foreign">>}),
-    roundtrip(S, Ctx, Priv, AuthB, AuthA, AuthA, Green, Blue),
+    RaceSlot =
+        case maps:get(instance, Race) of
+            BI -> Blue;
+            GI -> Green
+        end,
+    Concurrent = fun() -> independent_partition(S, Root, RaceSlot, Race) end,
+    roundtrip(S, Ctx#{parallel => Concurrent}, Priv, AuthB, AuthA, AuthA, Green, Blue),
     roundtrip(S, Ctx, Priv, AuthC, AuthB, AuthB, Blue, Green),
     {error, stale_renewal} = ask(Blue, {renew, AuthA, 180000}),
     %% Same blue identity, stale generation, otherwise legal next sequence.
@@ -337,17 +347,11 @@ admit(Conn, {Consumer, Part}, Auth, N, Id) ->
         [I, E, H, N, N + 1, maps:get(capability, Auth), Id, Consumer, Part]
     ).
 
-roundtrip(S, #{authority := Root} = Ctx, Priv, Auth, Denied, Prev, Conn, OtherConn) ->
-    Owner = actor(Auth),
-    Other = actor(Denied),
-    N = maps:get(epoch, Auth) - 1,
-    Next = N + 1,
-    io:format("owner_stage=generation_~B~n", [Next]),
+append_message(S, From, To, Msg, Next) ->
     Ts = elib_dt:now(),
-    Msg = <<"owner-", (integer_to_binary(Next))/binary>>,
     {ok, #{event_id := Id} = Encoded} = msg_journal_c2c_event:encode(#{
-        from_id => 1,
-        to_id => 2,
+        from_id => From,
+        to_id => To,
         msg_id => Msg,
         sender_did => <<"fixture">>,
         msg_type => <<"text">>,
@@ -359,15 +363,71 @@ roundtrip(S, #{authority := Root} = Ctx, Priv, Auth, Denied, Prev, Conn, OtherCo
     }),
     E = Encoded#{event_type => <<"message.c2c.accepted">>},
     {ok, {ok, committed, Id, _, Next}, _} = command(
-        S, {append_if_owner_and_lease, 1, proof(S, 1, 2), E}
+        S, {append_if_owner_and_lease, 1, proof(S, From, To), E}
     ),
+    Id.
+
+independent_partition(S, Root, Peer, Auth) ->
+    K = {element(1, ?K), <<"c2c:3:4">>},
+    Actor = actor(Auth),
+    {ok, {ok, _}, _} = command(S, {activate_partition_cutover, element(2, K), <<"t">>, 1, 1, 1, 0}),
+    _ = append_message(S, 3, 4, <<"parallel-1">>, 1),
+    ok = ask(Peer, {run_read, K}),
+    {ok, {Root, {active, Actor, 1}, 1, 0, 1}, remote} = ?R:progress(K),
+    {ok, _, [{1}]} = epgsql:equery(
+        connect("pg30_bootstrap"),
+        "SELECT count(*) FROM public.msg_store_staging s JOIN public.msg_journal_projector_decision d "
+        "ON s.xmin::text=d.commit_xid::text WHERE s.msg_id='parallel-1' AND d.partition_key='c2c:3:4' "
+        "AND d.instance_id=$1 AND d.through_seq=1",
+        [element(1, Actor)]
+    ),
+    ok.
+
+held_admission(#{writer := W, parallel := Concurrent}, Prev, Id) ->
+    Old = connect("imboy"),
+    {I, E, H} = actor(Prev),
+    {ok, [], []} = epgsql:squery(Old, "BEGIN"),
+    try
+        {ok, _, [{1}]} = admit(Old, Prev, 1, Id),
+        ok = Concurrent(),
+        {ok, [], []} = epgsql:squery(W, "SET lock_timeout='150ms'"),
+        {error, {error, error, <<"55P03">>, _, _, _}} = epgsql:equery(
+            W,
+            "SELECT public.fn_msg_journal_owner_transition('postgres-projector-v1','c2c:1:2','freeze',$1,$2,$3,0,$4)",
+            [I, E, H, maps:get(capability, Prev)]
+        )
+    after
+        {ok, [], []} = epgsql:squery(Old, "ROLLBACK"),
+        epgsql:close(Old),
+        {ok, [], []} = epgsql:squery(W, "RESET lock_timeout")
+    end.
+
+roundtrip(S, #{authority := Root} = Ctx, Priv, Auth, Denied, Prev, Conn, OtherConn) ->
+    Owner = actor(Auth),
+    Other = actor(Denied),
+    N = maps:get(epoch, Auth) - 1,
+    Next = N + 1,
+    io:format("owner_stage=generation_~B~n", [Next]),
+    Msg = <<"owner-", (integer_to_binary(Next))/binary>>,
+    Id = append_message(S, 1, 2, Msg, Next),
     {error, projector_identity_mismatch} = ask(OtherConn, {install, Prev, Auth}),
+    Delayed = signed(Priv, Other, {commit, Other, Id, N, Next, Id, Next}),
+    {ok, {error, owner_required}, _} =
+        command(S, {checkpoint, element(1, ?K), element(2, ?K), Next}),
     case N of
         1 ->
+            {ok, PageBefore, _} = peer:call(
+                OtherConn, ?R, page, [remote, element(2, ?K), Next, 5000], 10000
+            ),
+            [#{event_id := Id, partition_seq := Next}] =
+                case PageBefore of
+                    {ok, Es} -> Es;
+                    Es -> Es
+                end,
+            held_admission(Ctx, Prev, Id),
             ok = msg_journal_decision_relay:transition(Ctx, ?K, freeze, Prev, 0),
             {ok, {Root, {frozen, Other, N}, N, 0, Next}, remote} = ?R:progress(?K),
-            {ok, {error, decision_rejected}, remote} =
-                send(Priv, Other, {commit, Other, Id, N, Next, Id, Next}),
+            {ok, {error, decision_rejected}, remote} = submit(Delayed),
             denied = ask(OtherConn, {deny, Prev, N, Id}),
             {ok, {Root, {frozen, Other, N}, N, 0, Next}, remote} = ?R:progress(?K);
         _ ->
@@ -382,8 +442,7 @@ roundtrip(S, #{authority := Root} = Ctx, Priv, Auth, Denied, Prev, Conn, OtherCo
             Events -> Events
         end,
     {error, not_projection_owner} = ask(OtherConn, run),
-    Op = fun(A) -> {commit, A, Id, N, Next, Id, Next} end,
-    {ok, {error, decision_rejected}, remote} = send(Priv, Other, Op(Other)),
+    {ok, {error, decision_rejected}, remote} = submit(Delayed),
     {ok, {Root, {active, Owner, N}, N, 0, Next}, remote} = ?R:progress(?K),
     denied = ask(OtherConn, {deny, Denied, N, Id}),
     denied = ask(OtherConn, {deny, Auth#{instance => element(1, Other)}, N, Id}),
@@ -394,10 +453,12 @@ roundtrip(S, #{authority := Root} = Ctx, Priv, Auth, Denied, Prev, Conn, OtherCo
     false = msg_journal_decision_relay:caught_up(Ctx, ?K, Denied),
     {ok, {Root, {active, Owner, Next}, Next, 0, Next}, remote} = ?R:progress(?K).
 
-send(Priv, Actor, Op) ->
+signed(Priv, Actor, Op) ->
     Payload = {imboy_projection_v1, ?D, ?K, Actor, Op},
     Sig = crypto:sign(eddsa, none, term_to_binary(Payload, [deterministic]), [Priv, ed25519]),
-    ?R:submit(Payload, Sig).
+    {Payload, Sig}.
+
+submit({Payload, Sig}) -> ?R:submit(Payload, Sig).
 
 command({Peer, Server}, Cmd) ->
     peer:call(Peer, ra, process_command, [Server, Cmd, 5000], 10000).
@@ -435,10 +496,20 @@ read_outbox(S, Root, Blue, Green, BI) ->
     {error, owned_projection_unconfirmed} = ask(Blue, {run_read, K}),
     {ok, {Root, {active, {BI, 1, <<"read">>}, 0}, 0, 0, 1}, remote} = ?R:progress(K),
     outbox_counts(Conn, 1, 0),
-    ok = ask(Blue, {run_read, K}),
-    ok = ask(Blue, {run_read, K}),
+    %% Stop at the real PG commit boundary, without killing either node.
+    ok = ask(Blue, {commit_only, K, Auth}),
     outbox_counts(Conn, 2, 1),
-    {ok, {Root, {active, {BI, 1, <<"read">>}, 1}, 1, 0, 1}, remote} = ?R:progress(K),
+    {ok, {Root, {active, {BI, 1, <<"read">>}, 0}, 0, 0, 1}, remote} = ?R:progress(K),
+    {GI, _} = ask(Green, identity),
+    Successor = {GI, 2, <<"read-recover">>},
+    Next = grant(Successor, Root),
+    ok = ask(Green, {takeover, K, Auth, Next}),
+    ok = ask(Green, {takeover, K, Auth, Next}),
+    {error, not_projection_owner} = ask(Blue, {run_read, K}),
+    ok = ask(Green, {run_read, K}),
+    ok = ask(Green, {run_read, K}),
+    outbox_counts(Conn, 2, 1),
+    {ok, {Root, {active, Successor, 1}, 1, 0, 1}, remote} = ?R:progress(K),
     {ok, _, [{1}]} = epgsql:equery(
         Conn,
         "SELECT count(*) FROM public.msg_read r "
