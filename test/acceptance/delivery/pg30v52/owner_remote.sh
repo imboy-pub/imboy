@@ -116,7 +116,16 @@ SQL
 
 python3 -B -c 'import dualslot_x64 as d; d._install_checkpoint_audit(print)' |
   sql
-erlc -Werror "$base/test/acceptance/delivery/pg30v52/owner_remote.erl"
+FIXTURE_WRITER=$(openssl rand -hex 24)
+FIXTURE_READER=$(openssl rand -hex 24)
+export FIXTURE_WRITER FIXTURE_READER
+sql <<SQL
+CREATE ROLE pg30_owner_writer LOGIN NOINHERIT PASSWORD '$FIXTURE_WRITER';
+CREATE ROLE pg30_owner_reader LOGIN NOINHERIT PASSWORD '$FIXTURE_READER';
+GRANT imboy_journal_decision_coordinator TO pg30_owner_writer;
+GRANT imboy_journal_decision_reader TO pg30_owner_reader;
+SQL
+erlc -Werror "$base/test/acceptance/delivery/pg30v52/pg30_slot_authority.erl" "$base/test/acceptance/delivery/pg30v52/owner_remote.erl"
 # OTP exceptions can include capability-bearing call arguments. Keep raw output private.
 if ! erl -noshell -no_dot_erlang -pa "${paths[@]}" \
     -s owner_remote run -s init stop >fixture.log 2>&1; then

@@ -96,7 +96,37 @@ exercise(Peer, Root, Priv) ->
         after
             peer:stop(Blue)
         end,
-    restart_blue(Node, Old, Config, Root, Priv, Ctx).
+    {ok, {Root, Frozen, 5, 0, 5}, remote} = restart_blue(Node, Old, Config, Root, Priv, Ctx),
+    Managed = slot("BLUE", Config, Root, Priv, {Frozen, 5, 0, 5}),
+    try
+        {I, _} = ask(Managed, identity),
+        Auth = grant({I, 7, <<"managed-seven">>}, Root),
+        {error, plan_rejected} = peer:call(Managed, pg30_slot_authority, sync, []),
+        save_private("managed.config.plan", {atom_to_list(Node), ?K, none, Auth}),
+        ok = peer:call(Managed, pg30_slot_authority, sync, [], 65000),
+        ok = ask(Managed, run),
+        ok = msg_journal_decision_relay:transition(Ctx, ?K, freeze, Auth, 0)
+    after
+        peer:stop(Managed)
+    end.
+
+save_private(File, Term) ->
+    ok = file:write_file(File, io_lib:format("~tp.~n", [Term]), [exclusive]).
+
+configure_controller({{frozen, _, _}, _, _, _}, Root, Priv) ->
+    save_private("managed.config", #{
+        node => atom_to_list(node()),
+        root => Root,
+        key => Priv,
+        port => list_to_integer(os:getenv("FIXTURE_PORT")),
+        writer => os:getenv("FIXTURE_WRITER"),
+        reader => os:getenv("FIXTURE_READER")
+    }),
+    ok = application:set_env(imboy, projection_fixture_file, filename:absname("managed.config")),
+    ok = application:set_env(imboy, supervised_projection_controller, pg30_slot_authority),
+    application:set_env(imboy, projection_controller, pg30_slot_authority);
+configure_controller(_, _, _) ->
+    application:set_env(imboy, projection_controller, owner_fixture).
 
 restart_blue(Node, Old, Config, Root, Priv, Ctx) ->
     Previous = actor(Old),
@@ -157,6 +187,7 @@ slot(Label, Config, Root, Priv, Expected) ->
     P.
 
 start_slot(Config, Root, Priv, Expected) ->
+    ok = application:load(imboy_journal),
     {ok, _} = application:ensure_all_started(ssl),
     application:set_env(imboy_journal, projection_authority, Root),
     application:set_env(imboy_journal, required_consumers, [element(1, ?K)]),
@@ -171,7 +202,7 @@ start_slot(Config, Root, Priv, Expected) ->
         {ok, _} = msg_journal_transport_client:start_link(),
         ready(Root, Expected, 50),
         undefined = whereis(imboy_journal_cluster),
-        ok = application:set_env(imboy, projection_controller, owner_fixture),
+        ok = configure_controller(Expected, Root, Priv),
         ok = application:set_env(imboy, sql_driver, pgsql),
         {ok, _} = application:ensure_all_started(pooler),
         {ok, _} = pooler:new_pool(#{
@@ -199,7 +230,10 @@ slot_request(Req) -> gen_server:call(owner_fixture, Req, 15000).
 ask(P, Req) -> peer:call(P, ?MODULE, slot_request, [Req], 20000).
 
 init([]) ->
-    Ids = [msg_journal_projector, msg_journal_grant_coordinator, msg_journal_owned_lane],
+    Ids =
+        [msg_journal_projector] ++
+            [M || {ok, M} <- [application:get_env(imboy, supervised_projection_controller)]] ++
+            [msg_journal_grant_coordinator, msg_journal_owned_lane],
     Specs = [
         Spec
      || #{id := Id} = Spec <- imboy_sup:journal_projector_specs(), lists:member(Id, Ids)

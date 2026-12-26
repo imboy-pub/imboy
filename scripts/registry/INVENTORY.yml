@@ -3287,6 +3287,12 @@
   purpose: "验证 398 投影事务、租约和换代围栏"
   evidence: "test/acceptance/delivery/pg30v52/README.md; docs/engineering/pg30-projection-ownership.md"
 
+- path: test/acceptance/delivery/pg30v52/pg30_slot_authority.erl
+  category: acceptance
+  disposition: keep
+  purpose: "隔离双槽验收的受管授权控制器"
+  evidence: "test/acceptance/delivery/pg30v52/README.md; docs/engineering/pg30-projection-ownership.md"
+
 - path: test/acceptance/delivery/pg30v52/owner_remote.erl
   category: acceptance
   disposition: keep
