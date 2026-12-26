@@ -144,3 +144,36 @@ sealed_authority_cannot_start_coordinated_departure_test() ->
     after
         meck:unload(elib_pg)
     end.
+
+departure_audit_failure_preserves_denial_reason_test() ->
+    ok = meck:new(elib_pg, [passthrough, no_link]),
+    ok = meck:new(workspace_journal_departure_logic, [passthrough, no_link]),
+    ok = meck:new(enterprise_audit_event_repo, [passthrough, no_link]),
+    try
+        Calls = counters:new(1, []),
+        ok = meck:expect(elib_pg, with_tx, fun(Write) ->
+            case counters:get(Calls, 1) of
+                0 ->
+                    counters:add(Calls, 1, 1),
+                    {ok, 42};
+                _ ->
+                    Write(no_connection)
+            end
+        end),
+        ok = meck:expect(workspace_journal_departure_logic, remove_member, fun(_, _, _) ->
+            {error, {workspace_departure_authorization_denied, workspace_archived}}
+        end),
+        ok = meck:expect(enterprise_audit_event_repo, append_tx, fun(_, _, _) ->
+            {error, pg_down}
+        end),
+        Ctx = #{organization_id => 4, source_id => 12},
+        Cmd = #{action => remove, external_user_id => <<"staff-42">>},
+        ?assertEqual(
+            {error, workspace_archived},
+            enterprise_workspace_member_command:depart(Ctx, 3, <<"key">>, Cmd)
+        )
+    after
+        meck:unload(enterprise_audit_event_repo),
+        meck:unload(workspace_journal_departure_logic),
+        meck:unload(elib_pg)
+    end.

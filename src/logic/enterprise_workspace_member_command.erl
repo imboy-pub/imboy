@@ -349,8 +349,21 @@ depart_authorized(Ctx, Workspace, Uid, Key, #{external_user_id := External} = Cm
             {error, already_removed};
         {error, {workspace_departure_authorization_denied, Reason}} ->
             case audit_pending_departure(Ctx, Workspace, Uid, Reason, Cmd) of
-                ok -> {error, Reason};
-                {error, _} = Error -> Error
+                ok ->
+                    {error, Reason};
+                {error, AuditError} ->
+                    %% The denial is the authoritative outcome; a failed audit
+                    %% write must not mask it as an internal error.
+                    logger:warning(
+                        "workspace departure audit failed; preserving denial reason",
+                        #{
+                            workspace_id => Workspace,
+                            user_id => Uid,
+                            denial_reason => Reason,
+                            audit_error => AuditError
+                        }
+                    ),
+                    {error, Reason}
             end;
         {error, _} = Error ->
             Error
@@ -383,8 +396,8 @@ audit_pending_departure(Ctx, Workspace, Uid, Reason, #{action := Action}) ->
         end)
     of
         {ok, _} -> ok;
-        {error, _} -> {error, internal_error};
-        {rollback, _} -> {error, internal_error}
+        {error, _} = Error -> Error;
+        {rollback, RollbackReason} -> {error, {rollback, RollbackReason}}
     end.
 
 %% Called only inside the transaction completing the membership mutation.
