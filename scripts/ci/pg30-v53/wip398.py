@@ -91,12 +91,17 @@ def freeze(roots, approved, output):
     return {"stage": "SOURCE_ONLY", "sha256": digest(output), "files": len(files), "bases": BASES}
 
 
-BLUE_SHA256 = "984d81d0498ef1c0488e41e25336325510ce4a0e19f035a20a36c7ae88f759db"
+PAIR_BASES = {"imboy": "96b99f560adbe67f787b6e68efff0e6e5f619ee2",
+              "journal": "b6174e0b84ed4ed5f66df698814c2b948d373e58"}
+GREEN_SHA256 = "51814391fd4fcbd2c7d98a989c990c00eb8055b36689820d82ef28a376388e91"
+BLUE_SHA256 = "9b3539a2cd36d1b15091ea57b8b2d98515cb4c18c4769af09cf84b0d3c1b40d6"
 BLUE_BASE = "9788374e9de7d92de9d477f6a5407162a1e21e79"
 
 
 def bases_for(expected):
-    return dict(BASES, imboy=BLUE_BASE) if expected == BLUE_SHA256 else dict(BASES)
+    if expected == BLUE_SHA256:
+        return dict(PAIR_BASES, imboy=BLUE_BASE)
+    return dict(PAIR_BASES if expected == GREEN_SHA256 else BASES)
 
 
 def base_text(expected):

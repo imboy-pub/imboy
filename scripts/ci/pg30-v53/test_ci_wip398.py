@@ -316,7 +316,8 @@ class Actions398(unittest.TestCase):
             path.mkdir(parents=True)
             for name in ("message_ds", "msg_journal_device_ack", "msg_journal_transport_client", "msg_journal_projector",
                          "msg_journal_decision_relay", "msg_journal_grant_coordinator",
-                         "msg_journal_owned_lane", "msg_journal_route_dispatch", "msg_journal_transport_ops"):
+                         "msg_journal_owned_lane", "msg_journal_route_dispatch", "msg_journal_transport_ops",
+                         "msg_journal_projection_remote"):
                 (path / (name + ".beam")).write_text(name)
         with self.assertRaises(ValueError):
             ci.check_backend_pair(libs)
@@ -327,8 +328,58 @@ class Actions398(unittest.TestCase):
         with self.assertRaises(ValueError):
             ci.check_backend_pair(libs)
 
+    def test_owner_receipt_requires_success_and_stable_pair(self):
+        import migrate_v53
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            source = root / "wip-blue/build/work/imboy"
+            script = source / "test/acceptance/delivery/pg30v52/owner_remote.sh"
+            script.parent.mkdir(parents=True)
+            files = {}
+            for path in (script, script.with_suffix(".erl")):
+                path.write_text("fixture")
+                files["imboy/" + str(path.relative_to(source))] = ci.p.digest(path)
+            receipt = dict(container_id="pg", system_identifier="system", image_id="image")
+            (root / "migration-receipt.json").write_text(json.dumps(receipt))
+            (root / "evidence").mkdir()
+            result = root / "evidence/owner-handoff.json"
+            env = dict(PG30_ROOT=td, PG30_OWNED_DIR=td, GITHUB_WORKSPACE=td,
+                       PG30_PAIR_SHA256="b"*64, GITHUB_REF=ci.PAIR_REF)
+            with (patch.dict(os.environ, env), patch.object(ci.p, "git_candidate"),
+                  patch.object(ci.p, "admission"), patch.object(ci, "check_migration"),
+                  patch.object(migrate_v53, "owned_fixture", return_value=(root, receipt)),
+                  patch.object(ci.w, "archive_inputs", return_value=files),
+                  patch.object(ci, "verify_pair") as verify, patch.object(ci.subprocess, "run") as run):
+                run.return_value.stdout = "incomplete"
+                with self.assertRaises(ValueError):
+                    ci.owner_gate()
+                self.assertFalse(result.exists())
+                run.return_value.stdout = "REMOTE_SIGNED_HANDOFF_OK\n"
+                verify.side_effect = [1, 2, 1, 1, 1]
+                with self.assertRaises(ValueError):
+                    ci.owner_gate()
+                self.assertFalse(result.exists())
+                ci.owner_gate()
+                proof = json.loads(result.read_text())
+                self.assertEqual(proof["ownership_contract"], "NOT_ATTESTED")
+                self.assertEqual(proof["pair_sha256"], env["PG30_PAIR_SHA256"])
+                script.write_text("changed")
+                with self.assertRaises(ValueError):
+                    ci.owner_gate()
+                self.assertEqual(run.call_count, 3)
+
+    def test_owner_sources_are_separate_from_native_r2(self):
+        self.assertEqual(ci.w.bases_for(ci.ARCHIVES["green"]), ci.w.PAIR_BASES)
+        self.assertEqual(ci.w.bases_for(ci.ARCHIVES["blue"]),
+                         dict(ci.w.PAIR_BASES, imboy=ci.PRE_REBASE))
+        self.assertNotEqual(ci.w.PAIR_BASES["journal"], ci.w.BASES["journal"])
+        self.assertEqual(ci.w.bases_for("0" * 64), ci.w.BASES)
+        with patch.dict(os.environ, GITHUB_REF="refs/heads/ci/pg30-wip398-native-r2"):
+            with self.assertRaises(ValueError):
+                ci.owner_gate()
+
     def test_workflows_keep_archives_private_and_require_frozen_input(self):
-        for filename, label in (("v53-native-preflight", "native-r2"), ("x64-dualslot-rehearsal", "dualslot-r4")):
+        for filename, label in (("v53-native-preflight", "native-r2"), ("x64-dualslot-rehearsal", "dualslot-r5")):
             text = (ROOT / f".github/workflows/pg30-{filename}.yml").read_text()
             self.assertIn("refs/heads/ci/pg30-wip398-" + label, text)
             if label == "native-r2":
@@ -343,11 +394,14 @@ class Actions398(unittest.TestCase):
                     self.assertIn(f"candidate-{slot}.tar\\n' \"$expected\" | sha256sum -c -", text)
             self.assertLess(text.index("--format=%P HEAD"), text.index("secrets.PG30_WIP398_BASES_URL"))
             self.assertIn(ci.PUBLIC_PARENT, text)
-            self.assertIn("--max-filesize 1645467 ", text)
+            self.assertIn("--max-filesize 1645467 " if label == "native-r2" else "--max-filesize 633015 ", text)
             if label == "native-r2":
                 self.assertIn('candidate.tar\\n\' "$PG30_WIP398_SHA256" | sha256sum -c -', text)
             self.assertRegex(ci.CONTENT, "^[0-9a-f]{64}$")
-            self.assertIn("f2940917ebfe370878cd5840d5c54f90929850ebfb646fd44a885282da8e177c", text)
+            pack = ("f2940917ebfe370878cd5840d5c54f90929850ebfb646fd44a885282da8e177c"
+                    if label == "native-r2" else
+                    "cff7ac6dc318b09438f92b3a518e0043205225e9f707db920a15eba7e8f6184f")
+            self.assertIn(pack, text)
             self.assertLess(text.index("sha256sum -c -"), text.index("index-pack --strict --stdin"))
             self.assertLess(text.index("index-pack --strict --stdin"), text.index("Verify Ubuntu"))
             self.assertIn('python3 -B "$lane/ci_wip398.py"', text)
@@ -357,7 +411,9 @@ class Actions398(unittest.TestCase):
             self.assertNotIn("workflow_dispatch", text)
             uploads = text.split("uses: actions/upload-artifact@", 1)[1]
             self.assertIn("wip398-binding.json", uploads)
-            if label == "dualslot-r4":
+            if label == "dualslot-r5":
+                self.assertIn("owner-handoff.json", uploads)
+                self.assertLess(text.index("--owner-gate"), text.index("Run non-stop dual-slot"))
                 for slot in ("blue", "green"):
                     self.assertIn(f"wip398-origin-{slot}.json", uploads)
                 self.assertNotIn(".cid", uploads)

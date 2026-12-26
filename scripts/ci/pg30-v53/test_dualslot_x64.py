@@ -369,9 +369,9 @@ class WorkflowAndHoldSplitTests(unittest.TestCase):
         text = NEW_WORKFLOW.read_text()
         self.assertNotIn("work" + "flow_dispatch", text)
         trigger = text.split("on:", 1)[1].split("jobs:", 1)[0]
-        self.assertIn("branches: [ci/pg30-x64-dualslot-rehearsal, ci/pg30-wip398-dualslot-r4]", trigger)
+        self.assertIn("branches: [ci/pg30-x64-dualslot-rehearsal, ci/pg30-wip398-dualslot-r5]", trigger)
         self.assertIn("refs/heads/ci/pg30-x64-dualslot-rehearsal", text)
-        self.assertIn("branches: [ci/pg30-x64-dualslot-rehearsal, ci/pg30-wip398-dualslot-r4]", text)
+        self.assertIn("branches: [ci/pg30-x64-dualslot-rehearsal, ci/pg30-wip398-dualslot-r5]", text)
         self.assertNotIn("ci/pg30-latest-main-x64-formal]", trigger)
         self.assertIn("github.event.created", text)
         self.assertIn("!github.event.forced", text)

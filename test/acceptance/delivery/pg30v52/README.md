@@ -83,15 +83,15 @@ runtime identity, dual-slot rehearsal and business acceptance remain separate ga
 
 ### Frozen WIP398 Actions lanes
 
-The historical native-r2 lane used one archive. Dualslot-r4 binds two private
-archives with common Journal base `2da48f114`. Local commits and rebases
+The historical native-r2 lane used one archive. Dualslot-r5 binds two private
+archives with common Journal base `b6174e0b8`. Local commits and rebases
 do not update either frozen candidate.
 
 | Actions secret | Content | SHA-256 |
 | --- | --- | --- |
-| PG30_WIP398_BLUE_ARCHIVE_URL | Blue, Backend 9788374e9 | 984d81d0498ef1c0488e41e25336325510ce4a0e19f035a20a36c7ae88f759db |
-| PG30_WIP398_GREEN_ARCHIVE_URL | Green, Backend 3435b00e9 | 0abcfe3365021004b9668ac170fd789860cb7daccccd70afaf34a7dfbca5e3ef |
-| PG30_WIP398_BASES_URL | Historical Git objects | f2940917ebfe370878cd5840d5c54f90929850ebfb646fd44a885282da8e177c |
+| PG30_WIP398_BLUE_ARCHIVE_URL | Blue, historical 9788374e9 delta on 96b99f560 | 9b3539a2cd36d1b15091ea57b8b2d98515cb4c18c4769af09cf84b0d3c1b40d6 |
+| PG30_WIP398_GREEN_ARCHIVE_URL | Green, Backend 96b99f560 | 51814391fd4fcbd2c7d98a989c990c00eb8055b36689820d82ef28a376388e91 |
+| PG30_WIP398_BASES_URL | Historical Git objects | cff7ac6dc318b09438f92b3a518e0043205225e9f707db920a15eba7e8f6184f |
 
 Use temporary read-only HTTPS URLs. Keep downloads outside the repository
 and public evidence. The isolated controller must directly inherit the pinned
@@ -100,3 +100,8 @@ Only a separately authorized first push to a fresh dedicated ref may run.
 Retain both first-push and attempt checks when updating the ref and tests.
 Verify both builds, shared migration 398, runtime identities, in-flight ACK
 and exclusive ownership. Neither lane starts a short or formal outage.
+
+The r5 owner gate uses a separate disposable database and fresh Ra storage.
+Its ephemeral authority and mTLS role are confined to that fixture. The gate
+checks slot-specific Backend code against a shared verified Journal. Its receipt
+does not attest all OWN cases or grant authority to the non-stop rehearsal.

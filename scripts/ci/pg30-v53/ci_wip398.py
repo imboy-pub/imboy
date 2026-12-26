@@ -16,7 +16,7 @@ CONTENT = "edc4d114ccc66a812b74751035d5bed671b0f4220212bb5cbb4245faec5072e7"
 PUBLIC_PARENT = "bd83f6723508ceb6e8ca1a8c814f258e069c436a"
 PRE_REBASE = "9788374e9de7d92de9d477f6a5407162a1e21e79"
 BASE_TREE = "3a97843375f77f74d21c03df23df831d12b7924c"
-PAIR_REF = "refs/heads/ci/pg30-wip398-dualslot-r4"
+PAIR_REF = "refs/heads/ci/pg30-wip398-dualslot-r5"
 REFS = {"refs/heads/ci/pg30-wip398-native-r2": ("blue",),
         PAIR_REF: ("blue", "green")}
 # These are the real naming bases, never a Git identity for uncommitted bytes.
@@ -25,14 +25,14 @@ PINS = {"blue": (p.BACKEND, p.TREE),
 
 
 ARCHIVES = {"blue": w.BLUE_SHA256,
-            "green": "0abcfe3365021004b9668ac170fd789860cb7daccccd70afaf34a7dfbca5e3ef"}
-JOURNAL_DIGEST = "48ca9b6b57441cd05773293627b179c9a4fccd6fe6143dca1a2b07db2ac48441"
+            "green": w.GREEN_SHA256}
+JOURNAL_DIGEST = "6c2d0bde7c539d30bac3833592e380cbc3bfd7009cf00999c4cc595c9121527a"
 SQL_DIGEST = "ce8a2167c27bbac7349c6f0f6920a62ffa4384be6181e7d061a874f57376acfe"
 SQL398 = {
     f"imboy/priv/migrations/{w.MIGRATION}.up.sql": "d62bc02a7e6c6788e43a291815b87bebe6e86e84d02513daa5de3f038e99d92d",
     f"imboy/priv/migrations/{w.MIGRATION}.down.sql": "2b78f06dba9de45833f3656ea3e3c47cdbaaeea9f3a881255e68d0d10804abbe",
 }
-SOURCE_TREES = {"blue": "1aa977a01783283fb27597c0077474a0361fd24a", "green": BASE_TREE}
+SOURCE_TREES = {"blue": "1aa977a01783283fb27597c0077474a0361fd24a", "green": "653e6763e6b4950042a80c007a55486e051b4b7c"}
 
 
 def paired():
@@ -60,7 +60,7 @@ def shared_inputs(files):
 
 
 def check_shared_files(files):
-    for prefix, count, expected in (("journal/", 111, JOURNAL_DIGEST),
+    for prefix, count, expected in (("journal/", 112, JOURNAL_DIGEST),
                                     ("imboy/priv/migrations/", 768, SQL_DIGEST)):
         subset = {name: sha for name, sha in files.items() if name.startswith(prefix)}
         digest = hashlib.sha256(json.dumps(subset, sort_keys=True).encode()).hexdigest()
@@ -284,7 +284,8 @@ def distinct_artifacts(slots):
 def check_backend_pair(libraries):
     for module in ("message_ds", "msg_journal_device_ack", "msg_journal_transport_client", "msg_journal_projector",
                    "msg_journal_decision_relay", "msg_journal_grant_coordinator",
-                   "msg_journal_owned_lane", "msg_journal_route_dispatch", "msg_journal_transport_ops"):
+                   "msg_journal_owned_lane", "msg_journal_route_dispatch", "msg_journal_transport_ops",
+                   "msg_journal_projection_remote"):
         hashes = set()
         for label in ARCHIVES:
             paths = list(libraries[label].glob(f"imboy-*/ebin/{module}.beam"))
@@ -330,9 +331,39 @@ def verify_pair():
             matches = list((root() / f"wip-{label}/build/slot/lib").glob("imboy_journal-*/ebin"))
             p.require(len(matches) == 1, "expected one Journal per slot")
             return matches[0]
-        p.require(w.check_beams(journal("blue"), journal("green")) == 27, "wrong Journal module count")
+        p.require(w.check_beams(journal("blue"), journal("green")) == 28, "wrong Journal module count")
         check_backend_pair({k: root() / f"wip-{k}/build/slot/lib" for k in labels})
     return doc
+
+
+def owner_gate():
+    from types import SimpleNamespace
+    import migrate_v53
+
+    p.require(paired(), "owner rehearsal requires both slots")
+    pair = verify_pair()
+    repo = p.git_candidate(Path(os.environ["GITHUB_WORKSPACE"]) / "backend-frozen")
+    owned, receipt = migrate_v53.owned_fixture(
+        SimpleNamespace(owned=Path(os.environ["PG30_OWNED_DIR"])), p.admission(repo))
+    migration = json.loads(p.regular(owned / "migration-receipt.json").read_text())
+    check_migration(migration, pair)
+    p.require(all(migration[k] == receipt[k] for k in ("container_id", "system_identifier")),
+              "unrelated fixture receipt")
+    blue = root() / "wip-blue/build"
+    source = blue / "work/imboy"
+    script = source / "test/acceptance/delivery/pg30v52/owner_remote.sh"
+    files = w.archive_inputs(source_archive("blue"), ARCHIVES["blue"])
+    for path in (script, script.with_suffix(".erl")):
+        p.require(p.digest(p.regular(path)) == files["imboy/" + str(path.relative_to(source))],
+                  "owner fixture drift")
+    args = ["bash", script, source / "deps/imboy_journal", blue / "slot/lib",
+            root() / "wip-green/build/slot/lib", receipt["image_id"]]
+    result = subprocess.run(args, check=True, stdout=subprocess.PIPE, text=True, timeout=300)
+    p.require(result.stdout.splitlines()[-1:] == ["REMOTE_SIGNED_HANDOFF_OK"]
+              and verify_pair() == pair, "incomplete owner gate")
+    p.write_json(root() / "evidence/owner-handoff.json", {
+        "pair_sha256": os.environ["PG30_PAIR_SHA256"], "fixture_image": receipt["image_id"],
+        "isolated_business_outbox_handoff": "PASS", "ownership_contract": "NOT_ATTESTED"})
 
 
 def main():
@@ -341,6 +372,8 @@ def main():
     repo = Path(__file__).resolve().parents[3]
     check_controller(repo)
     source_check(repo, labels)
+    if sys.argv[1:] == ["--owner-gate"]:
+        return owner_gate()
     if sys.argv[1:] == ["--check-pair"]:
         p.require(paired(), "pair preflight requires dedicated branch")
         return
@@ -402,7 +435,7 @@ def binding(pair):
     return {**identity, "pair_sha256": os.environ["PG30_PAIR_SHA256"],
             "slot_manifests": {k: v["slot_manifest"] for k, v in pair["slots"].items()},
             "migration_pair": sides,
-            "journal_base": w.BASES["journal"]}
+            "journal_base": (w.PAIR_BASES if paired() else w.BASES)["journal"]}
 
 
 def check_migration(mig, pair):
