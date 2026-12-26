@@ -1,10 +1,19 @@
 #!/usr/bin/env python3
 """Offline pure-function and non-outage contract tests for dualslot_x64.py and HOLD vs FAIL split."""
 
+import asyncio
+import getpass
 import json
+import signal
+import socket
 import sys
+import tempfile
 import unittest
+from functools import partial
 from pathlib import Path
+from unittest.mock import patch
+
+from websockets.asyncio.server import serve
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import dualslot_x64 as dsl  # noqa: E402
@@ -185,6 +194,15 @@ class WorkflowAndHoldSplitTests(unittest.TestCase):
 class NativeEvidenceTests(unittest.TestCase):
     def _base_inflight_facts(self):
         return {
+            "old_slot_node": dsl.BLUE_NODE, "target_node": dsl.GREEN_NODE,
+            "entry_port": 40001, "independent_live_ws": True, "continuous_reader": True,
+            "old_route": dict(node=dsl.BLUE_NODE, sha=dsl.BLUE_SHA, manifest_sha256="a"*64,
+                              entry_port=40001, upstream_port=40002, local_port=45001, connection_id="1:2"),
+            "new_route": dict(node=dsl.GREEN_NODE, sha=dsl.GREEN_SHA, manifest_sha256="b"*64,
+                              entry_port=40001, upstream_port=40003, local_port=45002, connection_id="2:3"),
+            "device_ack_count": 2, "pre_ack_receipt_count": 0,
+            "probe_msg_id": "separate-send", "probe_conv_seq": 2,
+            "events": list(dsl.ACK_EVENTS), "receiver_device_id": "bob",
             "msg_id": "dslif1-abc123",
             "sender_uid": 900101,
             "sender_did": "did-alice-1",
@@ -244,8 +262,7 @@ class NativeEvidenceTests(unittest.TestCase):
                         "ack_confirm_received": False, "ack_replay_confirm_received": False,
                         "same_msg_id_verified": False})
         self.assertEqual(dsl.evaluate_inflight_ack(dropped)["status"], "NOT_ATTESTED")
-        # Same local port reused by a new socket is still fine only if socket stayed open;
-        # local port change always blocks ATTESTED.
+        # Port continuity is necessary but cannot replace WS and reader identity.
         port_changed = self._base_inflight_facts() | {"local_port_after": 45002}
         self.assertEqual(dsl.evaluate_inflight_ack(port_changed)["status"], "NOT_ATTESTED")
         # Explicit server error / duplicate receipt / duplicate message are real FAILs.
@@ -255,6 +272,18 @@ class NativeEvidenceTests(unittest.TestCase):
             dsl.evaluate_inflight_ack(self._base_inflight_facts() | {"pg_receipt_row_count": 2})
         with self.assertRaises(ValueError):
             dsl.evaluate_inflight_ack(self._base_inflight_facts() | {"stored_message_copies": 2})
+
+    def test_inflight_requires_bound_routes_and_order(self):
+        facts = self._base_inflight_facts()
+        for change in ({"probe_conv_seq": 0}, {"probe_msg_id": facts["msg_id"]},
+                       {"events": dsl.ACK_EVENTS[::-1]}, {"pre_ack_receipt_count": 1},
+                       {"device_ack_count": 1}, {"continuous_reader": False},
+                       {"pg_device_id_matches": False}, {"independent_live_ws": False}):
+            self.assertEqual(dsl.evaluate_inflight_ack(facts | change)["status"], "NOT_ATTESTED")
+        for change in ({"node": dsl.BLUE_NODE}, {"sha": dsl.BLUE_SHA}, {"entry_port": 40099},
+                       {"connection_id": "1:2"}, {"manifest_sha256": "a"*64}):
+            changed = facts | {"new_route": facts["new_route"] | change}
+            self.assertEqual(dsl.evaluate_inflight_ack(changed)["status"], "NOT_ATTESTED")
 
     def test_new_conn_drain_never_substitutes_persistent_ack(self):
         rec = dsl._new_conn_drain_record(1, "blue", {
@@ -356,6 +385,187 @@ class NativeEvidenceTests(unittest.TestCase):
         self.assertIn("return EXIT_HOLD", src)
         self.assertNotIn('"formal_pg30": "PASS"', src)
         self.assertIn("_drop_checkpoint_audit(admin_sql)\n        audit_cleanup_verified = True", src)
+
+
+class InflightLoopbackTests(unittest.IsolatedAsyncioTestCase):
+    """Real controller readers, loopback Nginx and two synthetic WS backends."""
+
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.clients = {}
+        self.acks = []
+        self.receipts = set()
+        self.draining = set()
+        self.tokens = {name: dict(uid=100 + i, did=name, token="fixture")
+                       for i, name in enumerate(("alice", "bob", "carol"))}
+        self.slots = []
+        for node, sha in [(dsl.BLUE_NODE, dsl.BLUE_SHA), (dsl.GREEN_NODE, dsl.GREEN_SHA)]:
+            server = await serve(partial(self.backend, node), "127.0.0.1", 0,
+                                 subprotocols=["imboy-json"], ping_interval=None,
+                                 process_request=partial(self.ready, node))
+            self.addAsyncCleanup(self.close_server, server)
+            self.slots.append(dict(node=node, sha=sha, http_port=server.sockets[0].getsockname()[1]))
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            self.port = sock.getsockname()[1]
+        for subdir in ("logs", "tmp"):
+            (self.root / subdir).mkdir()
+        self.url = f"ws://127.0.0.1:{self.port}/api/v1/ws"
+        self.configure(self.slots[0])
+        self.master = await asyncio.create_subprocess_exec(
+            "nginx", "-p", str(self.root), "-e", "stderr", "-c", "nginx.conf", "-g", "daemon off;")
+        self.addAsyncCleanup(self.close_nginx)
+        await self.wait_worker()
+
+    async def close_server(self, server):
+        server.close()
+        await server.wait_closed()
+
+    async def close_nginx(self):
+        if self.master.returncode is None:
+            self.master.terminate()
+        await asyncio.wait_for(self.master.wait(), 5)
+
+    def configure(self, slot):
+        text = dsl.nginx_config_text(self.port, slot["http_port"], getpass.getuser(), self.root)
+        (self.root / "nginx.conf").write_text(text)
+
+    async def wait_worker(self):
+        for _ in range(200):
+            self.assertIsNone(self.master.returncode)
+            if (self.root / "nginx.pid").exists():
+                try:
+                    _, writer = await asyncio.open_connection("127.0.0.1", self.port)
+                    writer.close()
+                    await writer.wait_closed()
+                    return
+                except OSError:
+                    pass
+            await asyncio.sleep(.01)
+        self.fail("owned nginx did not start")
+
+    async def backend(self, node, ws):
+        did = ws.request.headers["did"]
+        self.clients[did] = (node, ws)
+        await ws.send(json.dumps({"fixture_node": node}))
+        async for raw in ws:
+            if raw.startswith("CLIENT_ACK,"):
+                _, kind, mid, device = raw.split(",")
+                self.acks.append((node, ws, mid, device, node in self.draining))
+                self.receipts.add((device, mid))
+                await ws.send(json.dumps(dict(type="CLIENT_ACK_CONFIRM", action="CLIENT_ACK_CONFIRM",
+                                              id=mid, in_reply_to=mid)))
+            else:
+                frame = json.loads(raw)
+                await self.clients["bob"][1].send(raw)
+                if getattr(self, "deny_probe", False) and self.clients["bob"][0] != node:
+                    await ws.send(json.dumps(dict(type="ERROR", in_reply_to=frame["id"])))
+                    continue
+                await ws.send(json.dumps(dict(type="C2C_SERVER_ACK", in_reply_to=frame["id"], conv_seq=1)))
+
+    def ready(self, node, ws, request):
+        if request.path == "/readyz":
+            return ws.respond(200, json.dumps({"node": node}))
+
+    def switch(self, port):
+        self.configure(next(s for s in self.slots if s["http_port"] == port))
+        self.master.send_signal(signal.SIGHUP)
+
+    def assert_master_unchanged(self):
+        return int((self.root / "nginx.pid").read_text()) == self.master.pid
+
+    def query(self, sql):
+        if "msg_c2c" in sql:
+            return "1"
+        for device, mid in self.receipts:
+            if dsl.expected_ack_target(100, "alice", mid) in sql:
+                self.assertIn(f"device_id=convert_to('{device}','UTF8')", sql)
+                self.assertIn("tenant_id=convert_to('pg30v53-act-0123456789abcdef','UTF8')", sql)
+                return "1|1"
+        return "0|0"
+
+    async def transition(self, old, new, fault=None):
+        mod = dsl.controller
+        connect = mod.WSClient.connect
+        clients = {}
+
+        async def observe(client):
+            await connect(client)
+            clients[client.did] = client
+
+        async def switch():
+            self.original = self.clients["bob"][1]
+            self.assertFalse(clients["bob"].reader_task.done())
+            if fault == "wrong_upstream":
+                return {}
+            with patch.object(dsl, "SAMPLE_DURATION_S", 1.4):
+                return await dsl._switch_and_sample_async(
+                    mod, self, self.url.replace("ws://", "http://").split("/api")[0],
+                    self.url, self.tokens, None, self.root, old["node"], new["http_port"], new["node"])
+
+        async def drain():
+            self.draining.add(old["node"])
+            if fault in ("drop", "reconnect"):
+                await self.original.close()
+                bob = clients["bob"]
+                await bob.reader_task
+                if fault == "reconnect":
+                    bob.closed = False
+                    await bob.connect()
+            return True
+
+        def attest(slot):
+            return dict(node=slot["node"], sha=slot["sha"],
+                        manifest_sha256=slot["sha"][0] * 64)
+
+        with patch.object(mod.WSClient, "connect", observe):
+            _, result = await dsl._inflight_transition(
+                mod, self.url, self.tokens, None, self.root, "test", old, new,
+                switch, drain, attest, self.query, "pg30v53-act-0123456789abcdef")
+        self.draining.clear()
+        self.assertTrue(clients["bob"].reader_task.done())
+        return result
+
+    async def test_original_reader_survives_reload(self):
+        records = []
+        for _ in range(dsl.ROUNDS):
+            for old, new in (self.slots, self.slots[::-1]):
+                result = await self.transition(old, new)
+                self.assertEqual(result["status"], "ATTESTED", result)
+                self.assertEqual(self.clients["alice"][0], new["node"])
+                self.assertEqual(self.acks[-2:], [
+                    (old["node"], self.original, result["msg_id"], "bob", True)] * 2)
+                self.assertEqual(result["events"], dsl.ACK_EVENTS)
+                self.assertNotEqual(result["old_route"]["connection_id"],
+                                    result["new_route"]["connection_id"])
+                records.append(result)
+        self.assertEqual(dsl._aggregate_inflight(records)["status"], "ATTESTED")
+        self.assertEqual(dsl._aggregate_inflight(records[:-1])["status"], "NOT_ATTESTED")
+        self.assertEqual(len(self.receipts), len(records))
+
+    async def test_wrong_upstream(self):
+        result = await self.transition(*self.slots, fault="wrong_upstream")
+        self.assertEqual(result["status"], "NOT_ATTESTED")
+        self.assertEqual(result["new_route"]["node"], dsl.BLUE_NODE)
+
+    async def test_upgrade_without_business_acceptance(self):
+        self.deny_probe = True
+        result = await self.transition(*self.slots)
+        self.assertEqual(result["status"], "NOT_ATTESTED")
+        self.assertFalse(self.acks)
+
+    async def test_disconnected(self):
+        result = await self.transition(*self.slots, fault="drop")
+        self.assertEqual(result["status"], "NOT_ATTESTED")
+        self.assertFalse(self.acks)
+
+    async def test_reconnected(self):
+        result = await self.transition(*self.slots, fault="reconnect")
+        self.assertIsNot(self.original, self.clients["bob"][1])
+        self.assertEqual(result["status"], "NOT_ATTESTED")
+        self.assertFalse(self.acks)
 
 
 if __name__ == "__main__":
