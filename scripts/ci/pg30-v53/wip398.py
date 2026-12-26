@@ -20,6 +20,34 @@ BASES = {"imboy": "3435b00e95e6ecad5f5b9b5e06c694ddc7f11f76",
 MIGRATION = "00000398_msg_journal_projector_owner"
 
 
+# Shared source pins for the signed-deadline lane. Archive pins remain separate.
+FORMAL_JOURNAL = "592cb6f0409d930ba9367db7717cfa1fb3969099"
+FORMAL_JOURNAL_TREE = "4b97b38f6f72e79ec66125b9b1c23300bb696cf1"
+FORMAL_JOURNAL_DIGEST = "d73b969ea81e703183ac826ecfff01689c747fdbf3e33e3f3004133bd0b5c71c"
+FORMAL_SQL_DIGEST = "ad3e965b14d3673465518d497fe8177d71992e8306a594c79088db4541091487"
+FORMAL_SQL398 = {
+    f"imboy/priv/migrations/{MIGRATION}.up.sql": "c0e73a44641f633f5e7566df973af408db3430f9292d49f4687b2edbc891b0c6",
+    f"imboy/priv/migrations/{MIGRATION}.down.sql": "b653c7167cfb4d3baaf4376f46d95c483f86cded1a9684a89f3e5f2734142dca",
+}
+
+
+def check_corpus(files, journal_digest, sql_digest, migration):
+    for prefix, count, expected in (("journal/", 112, journal_digest),
+                                    ("imboy/priv/migrations/", 768, sql_digest)):
+        subset = {name: sha for name, sha in files.items() if name.startswith(prefix)}
+        actual = hashlib.sha256(json.dumps(subset, sort_keys=True).encode()).hexdigest()
+        require(len(subset) == count and actual == expected, f"shared source corpus mismatch: {prefix}")
+    require(all(files.get(name) == sha for name, sha in migration.items()), "wrong migration 398")
+
+
+def check_formal_sources(roots, bases, files):
+    require(bases["journal"] == FORMAL_JOURNAL and
+            git(roots["journal"], "rev-parse", "HEAD^{tree}") == FORMAL_JOURNAL_TREE,
+            "unexpected formal Journal revision")
+    check_corpus({k: value for k, (value, mode) in files.items() if mode is not None},
+                 FORMAL_JOURNAL_DIGEST, FORMAL_SQL_DIGEST, FORMAL_SQL398)
+
+
 def git(root, *args):
     return subprocess.check_output(["git", "-C", root, *args]).decode().rstrip("\n")
 
@@ -80,6 +108,7 @@ def freeze(roots, approved, output, *, formal=None):
             "archive must be outside both repositories")
     files = inputs(roots, approved, bases)
     if formal is not None:
+        check_formal_sources(roots, bases, files)
         contract = pro_inputs(roots["imboy"], pin)
         for rel in ("config/product-feature-manifest.json", "include/generated/imboy_product_features.hrl",
                     "include/generated/imboy_product_features_erlc.mk", "src/lib/imboy_feature.erl",

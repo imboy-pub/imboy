@@ -281,6 +281,23 @@ class Actions398(unittest.TestCase):
                                 sql_files=768)
         return pair
 
+    def test_deadline_lane_refuses_legacy_pair_even_with_new_sql(self):
+        from formal_v53 import FORMAL_REF
+        with self.pair_env():
+            slots = self.pinned_pair()["slots"]
+            ci.check_pair_builds(slots)
+            self.assertEqual(ci.shared_pins(), (ci.JOURNAL_DIGEST, ci.SQL_DIGEST, ci.SQL398))
+            with patch.dict(os.environ, GITHUB_REF=FORMAL_REF, PG30_FORMAL_PAIR="398-v63"):
+                self.assertEqual(ci.journal_base(), ci.w.FORMAL_JOURNAL)
+                self.assertNotEqual(ci.shared_pins()[0], ci.JOURNAL_DIGEST)
+                self.assertNotEqual(ci.shared_pins()[1], ci.SQL_DIGEST)
+                with self.assertRaisesRegex(ValueError, "Journal source identity"):
+                    ci.pair_identity()
+                for row in slots.values():
+                    row["build"]["migration_pair"] = ci.w.FORMAL_SQL398
+                with self.assertRaisesRegex(ValueError, "Journal build base"):
+                    ci.check_pair_builds(slots)
+
     def test_two_archive_mounts_and_receipts(self):
         with self.pair_env(), patch.object(ci.subprocess, "run") as run:
             for label, digest in ci.ARCHIVES.items():

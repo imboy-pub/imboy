@@ -66,13 +66,18 @@ def shared_inputs(files):
                        "imboy/scripts/ops/migration/drill_migrate.escript")}
 
 
+def shared_pins():
+    if formal_pair():
+        return w.FORMAL_JOURNAL_DIGEST, w.FORMAL_SQL_DIGEST, w.FORMAL_SQL398
+    return JOURNAL_DIGEST, SQL_DIGEST, SQL398
+
+
+def journal_base():
+    return w.FORMAL_JOURNAL if formal_pair() else w.PAIR_BASES["journal"]
+
+
 def check_shared_files(files):
-    for prefix, count, expected in (("journal/", 112, JOURNAL_DIGEST),
-                                    ("imboy/priv/migrations/", 768, SQL_DIGEST)):
-        subset = {name: sha for name, sha in files.items() if name.startswith(prefix)}
-        digest = hashlib.sha256(json.dumps(subset, sort_keys=True).encode()).hexdigest()
-        p.require(len(subset) == count and digest == expected, "shared source corpus mismatch")
-    p.require(all(files.get(name) == sha for name, sha in SQL398.items()), "wrong migration 398")
+    w.check_corpus(files, *shared_pins())
 
 
 def check_archives(repo):
@@ -80,6 +85,7 @@ def check_archives(repo):
     for label, digest in ARCHIVES.items():
         archive = p.regular(source_archive(label))
         files = w.archive_inputs(archive, digest)
+        p.require(w.bases_for(digest)["journal"] == journal_base(), "wrong Journal archive base")
         base = w.bases_for(digest)["imboy"]
         p.require(w.git(repo, "rev-parse", base + "^{tree}") == SOURCE_TREES[label],
                   "source tree mismatch")
@@ -236,8 +242,12 @@ def check_slot(release, label, expected):
 
 
 def pair_identity():
-    return {"sources": sources(), "journal_files_sha256": JOURNAL_DIGEST,
-            "migration_files_sha256": SQL_DIGEST, "controller_tree": os.environ["PG30_CONTROLLER_TREE"]}
+    journal, sql, _ = shared_pins()
+    inputs = sources()
+    p.require(all(src["bases"]["journal"] == journal_base() for src in inputs.values()),
+              "wrong Journal source identity")
+    return {"sources": inputs, "journal_files_sha256": journal,
+            "migration_files_sha256": sql, "controller_tree": os.environ["PG30_CONTROLLER_TREE"]}
 
 
 def context():
@@ -468,8 +478,8 @@ def require_expiry_refusal(args):
 def owner_evidence(image):
     expiry = {"delayed_checkpoint_refused": True} if formal_pair() else {}
     return {**expiry, "pair_sha256": os.environ["PG30_PAIR_SHA256"], "fixture_image": image,
-            "journal_base": w.PAIR_BASES["journal"], "effective_machine_version": 63,
-            "migration_files_sha256": SQL_DIGEST, "same_epoch_renewal": "PASS",
+            "journal_base": journal_base(), "effective_machine_version": 63,
+            "migration_files_sha256": shared_pins()[1], "same_epoch_renewal": "PASS",
             "isolated_business_outbox_handoff": "PASS", "ownership_contract": "NOT_ATTESTED"}
 
 
@@ -538,7 +548,8 @@ def check_pair_builds(slots):
         p.require(build.get("wip_sha256") == digest and build.get("bases") == w.bases_for(digest)
                   and build.get("migration_head_expected") == 398 and build.get("sql_files") == 768,
                   "wrong slot source or migration count")
-        p.require(build.get("migration_pair") == SQL398,
+        p.require(build["bases"]["journal"] == journal_base(), "wrong Journal build base")
+        p.require(build.get("migration_pair") == shared_pins()[2],
                   "slot migration mismatch")
 
 
@@ -560,7 +571,7 @@ def binding(pair):
     return {**identity, "pair_sha256": os.environ["PG30_PAIR_SHA256"],
             "slot_manifests": {k: v["slot_manifest"] for k, v in pair["slots"].items()},
             "migration_pair": sides,
-            "journal_base": (w.PAIR_BASES if paired() else w.BASES)["journal"]}
+            "journal_base": journal_base() if paired() else w.BASES["journal"]}
 
 
 def check_migration(mig, pair):

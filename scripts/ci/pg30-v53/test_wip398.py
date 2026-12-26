@@ -105,7 +105,7 @@ class BindingTest(unittest.TestCase):
                 return ""
             return "\0".join(str(f.relative_to(root)) for f in root.rglob("*") if f.is_file())
 
-        with patch.object(w, "git", git), patch.object(w, "check_sql"):
+        with patch.object(w, "git", git), patch.object(w, "check_sql"), patch.object(w, "check_formal_sources"):
             for bad in [("a"*40, "c"*40, pin), ("a"*40, "b"*40, "0"*64)]:
                 with self.assertRaises(ValueError):
                     w.freeze(roots, set(), archive, formal=bad)
