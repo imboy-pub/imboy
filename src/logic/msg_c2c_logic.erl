@@ -190,7 +190,9 @@ send_personal_with_new_cutover(MsgId, Uid, To, Peer, Data) ->
             Auth
         }
     of
-        {Type, <<>>, null, #{current_uid := Uid}} when Type =:= <<"text">>; Type =:= <<"quote">> ->
+        {Type, <<>>, null, #{current_uid := Uid}} when
+            Type =:= <<"text">>; Type =:= <<"quote">>; Type =:= <<"talk_record_card">>
+        ->
             case msg_journal_c2c_lease_cache:get(Auth, Peer, Timeout) of
                 {ok, _, _} ->
                     case msg_journal_c2c_cutover:ensure(Uid, Peer, Timeout) of
@@ -265,8 +267,9 @@ journal_timeout() ->
         _ -> 5000
     end.
 
-%% Journal-owned scope in this first cutover: ordinary plaintext text plus the
-%% quote/burn metadata classes (reply_to / expire_secs). Unsupported message
+%% Journal-owned scope in this first cutover: ordinary plaintext text, the
+%% quote/burn metadata classes (reply_to / expire_secs) and the talk-record
+%% share card (#325, controlled locator payload). Unsupported message
 %% classes still fail closed; they must not fall through to the fenced
 %% PostgreSQL writer.
 journal_owned_c2c_send(MsgId, CurrentUid, To, ToId, Data, Mapping) ->
@@ -335,12 +338,22 @@ journal_text_context(MsgId, CurrentUid, ToId, Data) ->
         expire_at_rfc := ExpireAt
     } = Timestamps,
     ValidReply = Reply =:= none orelse msg_c2c_journal_payload:is_ok_reply_reference(Reply),
-    MessageClass = MsgType =:= <<"text">> orelse MsgType =:= <<"quote">>,
+    MessageClass =
+        MsgType =:= <<"text">> orelse MsgType =:= <<"quote">> orelse
+            MsgType =:= <<"talk_record_card">>,
+    %% #325：面聊记录卡片（T17 分享卡）走纯定位形态——不带引用/焚毁元数据。
+    %% 投递回放面对卡片只认该形态，带元数据的卡片会落定却永不可达，
+    %% 受理面必须直接拒绝（与 E2EE/action 同级的 fail-closed）。
+    CardAdmitted =
+        MsgType =/= <<"talk_record_card">> orelse
+            (Reply =:= none andalso
+                maps:get(<<"expire_secs">>, Data, undefined) =:= undefined andalso
+                msg_c2c_journal_payload:valid_talk_record_card(JournalPayload)),
     ConversationKeys = msg_c2c_journal_payload:conversation_context_keys(Data),
     case
         ConversationKeys =/= error andalso
             journal_plain_text(validation_payload(JournalPayload, Data), ToId, SenderDid) andalso
-            MessageClass andalso Action =:= <<>> andalso E2EE =:= null andalso
+            MessageClass andalso CardAdmitted andalso Action =:= <<>> andalso E2EE =:= null andalso
             ValidReply andalso
             is_binary(SenderDid) andalso byte_size(SenderDid) > 0
     of
@@ -400,7 +413,10 @@ journal_plain_text(Payload, ToId, SenderDid) ->
         <<"burn_after_ms">>,
         <<"quote_msg">>,
         <<"quote_msg_author_name">>,
-        <<"quote_text">>
+        <<"quote_text">>,
+        %% #325 面聊记录卡片定位键（受控形态校验在 valid_talk_record_card）。
+        <<"record_id">>,
+        <<"title">>
     ],
     Peer = maps:get(<<"peer_id">>, Payload, integer_to_binary(ToId)),
     PeerMatches = Peer =:= ToId orelse Peer =:= integer_to_binary(ToId),

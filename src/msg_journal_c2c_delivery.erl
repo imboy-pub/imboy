@@ -322,6 +322,30 @@ route_shape(
         false ->
             {error, unsupported_committed_delivery}
     end;
+%% 形态四：面聊记录分享卡（T17，#325）——纯定位形态：信封无引用三键、
+%% 无焚毁期限、无 E2EE；正文逐键与受理面
+%% msg_c2c_journal_payload:valid_talk_record_card 镜像。
+route_shape(
+    Destination,
+    Envelope,
+    ConvSeq,
+    #{
+        <<"from_id">> := From,
+        <<"to_id">> := To,
+        <<"msg_id">> := Id,
+        <<"sender_did">> := Did,
+        <<"msg_type">> := <<"talk_record_card">>,
+        <<"action">> := <<>>,
+        <<"e2ee">> := null,
+        <<"expire_at">> := null,
+        <<"reply_to_msg_id">> := null,
+        <<"reply_to_from_id">> := null,
+        <<"reply_snippet">> := null
+    } = Row
+) when
+    byte_size(Did) > 0
+->
+    verified_notify(Destination, Envelope, ConvSeq, Row, From, To, Id, Did);
 route_shape(_, _, _, _) ->
     {error, unsupported_committed_delivery}.
 
@@ -604,12 +628,37 @@ eligible_body(Body, To, Did, Row) when is_map(Body) ->
     MetadataOrdinary =
         maps:get(<<"e2ee">>, Row, null) =:= null andalso
             maps:get(<<"action">>, Row, <<>>) =:= <<>>,
-    MetadataOrdinary andalso
-        (enterprise_text(Body, Row) orelse ordinary_text(Body, To, Did) orelse
-            reply_eligible(Body, To, Did, Row) orelse
-            burn_eligible(Body, To, Did, Row));
+    MetadataOrdinary andalso body_eligible(Body, To, Did, Row);
 eligible_body(_, _, _, _) ->
     false.
+
+%% 卡片行只认卡片形态（其余四支不适用）；非卡片行也不得借卡片通道——
+%% 两侧都与受理面的 MessageClass 逐键镜像。
+body_eligible(Body, To, Did, #{<<"msg_type">> := <<"talk_record_card">>}) ->
+    card_eligible(Body, To, Did);
+body_eligible(Body, To, Did, Row) ->
+    enterprise_text(Body, Row) orelse ordinary_text(Body, To, Did) orelse
+        reply_eligible(Body, To, Did, Row) orelse burn_eligible(Body, To, Did, Row).
+
+%% #325 面聊记录卡片（T17 分享卡）：纯定位形态，键集与受理面白名单镜像
+%% （content/title/record_id + 基础键，无引用/焚毁元数据）；形态校验复用
+%% msg_c2c_journal_payload:valid_talk_record_card。
+card_eligible(Body, To, Did) ->
+    Allowed = [
+        <<"peer_id">>,
+        <<"sender_did">>,
+        <<"sender_dtype">>,
+        <<"content">>,
+        <<"title">>,
+        <<"record_id">>
+    ],
+    ToBinary = integer_to_binary(To),
+    Peer = maps:get(<<"peer_id">>, Body, ToBinary),
+    map_size(maps:without(Allowed, Body)) =:= 0 andalso
+        msg_c2c_journal_payload:valid_talk_record_card(Body) andalso
+        (Peer =:= ToBinary orelse Peer =:= To) andalso
+        maps:get(<<"sender_did">>, Body, Did) =:= Did andalso
+        is_binary(maps:get(<<"sender_dtype">>, Body, <<>>)).
 
 enterprise_text(
     #{<<"text">> := Text, <<"content">> := Text, <<"origin">> := Origin} = Body,
