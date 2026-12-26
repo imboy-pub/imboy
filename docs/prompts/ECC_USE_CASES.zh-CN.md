@@ -1,10 +1,10 @@
-# IMBoy ECC 统一提示词库（133 个案例 · 255 个独立提示词）
+# IMBoy ECC 历史汇编（归档）
 
-> 本文件是 IMBoy 七个逻辑仓库 ECC 提示词的统一候选版本，包含 133 个案例和 255 个可独立复制的提示词入口。当前 PR 合并前，本文件仍是候选稿；案例技术事实、代码路径和测试资产仍须在执行时按目标仓库当前证据核对。
+> 本文保留旧版 133 个案例和 255 个提示词的历史内容，仅供溯源。请从[七仓现行索引](./README.md)选择独立案例。下文的执行说明、版本、路径与维护约定只反映当时情况，不再指导现行任务。
 
-## 使用与维护约定
+## 旧版使用约定
 
-1. **单一真源**：`imboy/docs/prompts/ECC_USE_CASES.zh-CN.md` 是七个逻辑仓库 ECC 提示词正文的唯一维护位置。其他仓库可保留指向本文件的导航链接，不复制提示词正文。
+1. **归档范围**　保留七仓原始场景、技术边界与验收依据，后续更新只写入现行独立案例。
 
 2. **案例自包含**：每个提示词代码块可独立复制，所需的任务说明和执行边界均在块内。执行时仍须读取并遵守目标仓库的现行规则。
 
@@ -36,26 +36,9 @@
 
 上游版本：[ECC commit 4adeee6732a12d1540f49a4d50a38ce8c97f9a53](https://github.com/affaan-m/ECC/commit/4adeee6732a12d1540f49a4d50a38ce8c97f9a53).
 
+## 旧版编排规则
 
-1. **单一真源**：`imboy/docs/prompts/ECC_USE_CASES.zh-CN.md` 是七个逻辑仓库 ECC 提示词正文的唯一维护位置。其他仓库可保留指向本文件的导航链接，不复制提示词正文。
-
-2. **案例自包含**：每个提示词代码块可独立复制，所需的任务说明和执行边界均在块内。执行时仍须读取并遵守目标仓库的现行规则。
-
-3. **业务完整性**：A/B 从完整业务链路审视 Backend、Flutter、Admin 和相关基础设施；只修改确有必要的仓库，不制造无意义改动。
-
-4. **场景质量优先**：保留并增强业务目标、用户角色、流程、状态机、数据归属、权限、专项风险、异常路径、代码锚点、测试资产、交付物和验收断言。不得为缩短文档而删除业务知识。
-
-5. **事实优先**：执行时重新核对目标仓库 HEAD、工作区、AGENTS.md/CLAUDE.md、真实代码和测试。路径、测试名、开关状态、版本和能力开放状态以当前证据为准。
-
-6. **证据分级**：区分 PASS、FAIL、BLOCKED、NOT RUN、NOT VERIFIED、NOT APPLICABLE。Mock、静态分析、编译、单仓测试和真实端到端验收不能互相替代。
-
-7. **安全与授权**：默认不 commit、不 push、不合并、不部署、不执行生产写入；不使用真实用户数据、真实资金、密钥或生产凭据。涉及不可逆操作、公共协议、权限/安全边界、资金语义或破坏兼容时先请求确认。
-
-8. **Skills**：每个 Case 在提示词前介绍所用 Skill 的通用能力及其在本案例中的具体作用；每个可复制代码块首行保留该任务实际调用的 `$skill-name`。是否可调用以目标宿主实际安装/启用状态为准；Skill 不可用时仍按提示词正文执行，并如实标记未加载。
-
-## 统一维护规则
-
-- 本文件是七个逻辑仓库 ECC 案例的统一发布文档；各仓库章节用于归类，不构成独立维护入口。
+- 旧版按来源仓库分章汇编，章节只用于归类。
 - ECC 编号全局唯一且分配后不因移动、拆分或归类调整而改变。新增案例先在全局索引登记编号、归属和来源，再更新发布产物。
 - 案例归属以实际模块责任、提供方/消费者关系和当前契约为准，不以本地目录名或远端仓库名推断。
 - Skills 名称以目标仓库 ECC `skills/<name>/SKILL.md` 的实际目录名为准；名称存在不代表当前宿主已启用，执行前仍须核对。
@@ -78,7 +61,7 @@
 
 ### 跨仓代码与脚本路径引用规则
 
-- 本文件统一维护七仓案例，但代码路径必须带仓库归属。Backend 路径使用 `imboy/` 或明确标注为 Backend 本地路径；其他仓库使用 `imboy-flutter/`、`imboy-admin-frontend/`、`geo_regions/`、`erlang_migrate/`、`erlang_pay/`、`imboy-textguard/` 前缀。
+- 旧版按仓库标注路径。Backend 路径使用 `imboy/` 或明确标注为 Backend 本地路径；其他仓库使用 `imboy-flutter/`、`imboy-admin-frontend/`、`geo_regions/`、`erlang_migrate/`、`erlang_pay/`、`imboy-textguard/` 前缀。
 - 不得把其他仓库的相对路径写成 Backend 根目录下的本地脚本路径。跨仓引用应同时给出仓库名、相对路径和核验基线；运行时重新核对目标仓库当前 HEAD。
 - 脚本登记门禁只负责校验 Backend 本仓库资产；跨仓路径由独立的 ECC 跨仓引用校验器按仓库 checkout/远端 Git tree 验证，不得通过全局白名单掩盖失效引用。
 
@@ -6323,7 +6306,7 @@ $change-impact $tdd-workflow
 分析客户端 WebSocket 断线重连、登录恢复、消息 ACK、重复消息去重和离线同步。覆盖网络切换、应用后台恢复、设备切换和连接连续失败场景。优先复用现有服务和测试框架，先补回归测试。
 ```
 
-[Flutter #87 模型对照实验](experiments/flutter-87/README.md)提供固定的握手任务、五项独立验收和历史版本校准。
+Flutter #87 模型对照实验曾用于校准握手任务和五项独立验收。实验已退役，可查阅[当时的说明](https://github.com/imboy-pub/imboy-flutter/blob/8cd1644038f4a14835c19c79842379a5d99bfb0a/docs/prompts/experiments/flutter-87/README.md)。
 
 #### ECC-028 · 附件上传断点续传
 
@@ -12753,7 +12736,7 @@ $test-collaboration $ai-regression-testing $verification-loop
 
 ## 维护说明
 
-- 本文件只维护 erlang_migrate 的 ECC-126；全局编号和跨仓入口由 Backend 主仓统一索引维护。
+- 此处收录 erlang_migrate 的 ECC-126。
 
 - 案例编号一经分配不随文件移动而变化；新增案例必须先确认全局编号未占用。
 
@@ -13250,7 +13233,7 @@ $test-collaboration $ai-regression-testing $security-review $verification-loop
 
 ## 维护说明
 
-- 本文件只维护 erlang_pay 的 ECC-127～128；全局编号和跨仓入口由 Backend 主仓统一索引维护。
+- 此处收录 erlang_pay 的 ECC-127～128。
 
 - 案例编号一经分配不随文件移动而变化；新增案例必须先确认全局编号未占用。
 
@@ -14450,7 +14433,7 @@ C1 执行两仓适用的集成和双协议闭环。C2 执行引擎/Oracle 单测
 
 ## 维护说明
 
-- 本文件只维护 imboy-textguard 的 ECC-129～133；全局编号和跨仓入口由 Backend 主仓统一索引维护。
+- 此处收录 imboy-textguard 的 ECC-129～133。
 
 - docs/verification 是实际验收证据和历史决策真源；ECC 只指导 AI 如何使用和更新这些证据，不创建重复的验收档案。
 
