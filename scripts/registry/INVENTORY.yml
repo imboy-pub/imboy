@@ -3791,6 +3791,20 @@
   evidence: ".github/workflows/pg30-v53-native-preflight.yml; scripts/ci/pg30-v53/live_v53.py"
   notes: "Dedicated approved temporary ref only; no controller assertion is relaxed or re-implemented; exports bounded typed receipts only."
 
+- path: scripts/ci/pg30-v53/rtc_handoff_v53.py
+  category: acceptance
+  disposition: keep
+  purpose: "Bind short and formal paired RTC observers to the same TLS endpoint and stock core ledger"
+  evidence: "scripts/ci/pg30-v53/formal_v53.py"
+  notes: "No standalone launch path"
+
+- path: scripts/ci/pg30-v53/test_rtc_handoff.py
+  category: acceptance
+  disposition: keep
+  purpose: "Offline stock argument, TLS and paired RTC marker tests"
+  evidence: "scripts/ci/pg30-v53/rtc_handoff_v53.py"
+  notes: "No service or outage"
+
 - path: scripts/ci/pg30-v53/test_formal.py
   category: acceptance
   disposition: keep

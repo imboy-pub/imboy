@@ -7,6 +7,7 @@ here relaxes controller assertions or re-implements its verdict. Like the short
 lane, this module only orchestrates, observes bounded evidence and refuses on
 any missing proof.
 """
+from contextlib import contextmanager
 import hashlib
 import tarfile
 import json
@@ -240,21 +241,9 @@ def _pair_receipts(doc, native, pg, binding, dual):
     _rounds(doc, native, dual)
 
 
-def _slot_marker(dual, otp, cfg, cookie, node, binding):
-    body = (f"N = '{node}', "
-            "Root = rpc:call(N, code, root_dir, [], 5000), "
-            'File = filename:join([Root, "etc", "wip398.json"]), '
-            "{ok, Info} = rpc:call(N, file, read_link_info, [File], 5000), "
-            "regular = element(3, Info), "
-            "{ok, Bytes} = rpc:call(N, file, read_file, [File], 5000), "
-            'io:format("~s~n", [binary:encode_hex(crypto:hash(sha256, Bytes), lowercase)])')
-    marker = (json.dumps(binding, indent=2, sort_keys=True) + "\n").encode()
-    prep.require(dual.remote_eval(otp, cfg.epmd_port, cookie, node, body).strip()
-                 == hashlib.sha256(marker).hexdigest(), "running WIP marker changed")
-
-
 def _runtime398(doc, cfg, candidate, binding, ci, dual):
     from live_v53 import private_value
+    from rtc_handoff_v53 import slot_marker
     otp = ci.root() / "otp"
     cookie = private_value(Path(cfg.cookie_file), 48)
     machine = doc["bindings"]["journal_beam_sha256"]
@@ -267,7 +256,7 @@ def _runtime398(doc, cfg, candidate, binding, ci, dual):
                  "live Journal or active slot changed")
     for label, node in (("blue", dual.BLUE_NODE), ("green", dual.GREEN_NODE)):
         release = ci.root() / f"wip-{label}/build/slot"
-        _slot_marker(dual, otp, cfg, cookie, node, binding)
+        slot_marker(dual, otp, cfg, cookie, node, binding)
         slot = doc["slots"][label]
         prep.require(slot["node"] == node and slot["open_journal_data_fds"] == []
                      and slot["imboy_journal_app_started"] is False and slot["ra_app_started"] is False
@@ -565,11 +554,12 @@ def seed_rtc_fixture(repo, seed_sql, pg):
     return True
 
 
-def rtc_token_file(repo, cfg, root, env, controller):
+def rtc_token_file(repo, cfg, root, env, controller, filename=RTC_TOKENS):
+    from live_v53 import private_value
     mint = repo / MINT_SCRIPT
     output = {}
     for name, (uid, did) in RTC_ROLES.items():
-        val = prep.command(["escript", str(mint), cfg.node, prep.private_value(root / "cookie", 48),
+        val = prep.command(["escript", str(mint), cfg.node, private_value(Path(cfg.cookie_file), 48),
                             str(uid), did], "owned RTC token mint", env=env).strip().splitlines()
         prep.require(len(val) == 1 and re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", val[0]),
                      "candidate did not mint a single synthetic RTC token")
@@ -579,8 +569,8 @@ def rtc_token_file(repo, cfg, root, env, controller):
                      claim.get("exp", 0) > time.time() + OUTAGE_S + 760,
                      "synthetic RTC token does not bind UID/DID or expires inside the window")
         output[name] = {"uid": uid, "did": did, "token": val[0]}
-    prep.write_json(root / RTC_TOKENS, output)
-    return root / RTC_TOKENS
+    prep.write_json(root / filename, output)
+    return root / filename
 
 
 def controller_argv(ctrl, cfg, root, pg, candidate, group, run_dir, tokens_path, key_path):
@@ -655,38 +645,45 @@ def negative_controls(env, python, repo, cfg, pg, root, tokens_path, key_path, c
     return _validate_negatives(controller, ev, summary, cfg, pg, seen, group)
 
 
+@contextmanager
+def _legacy_observer(python, repo, cfg, pg, candidate, run_dir, out_dir, tokens, key, log):
+    proc = run_sidecar(python, repo, cfg, pg, candidate, run_dir, out_dir, tokens, key, log)
+    try:
+        armed = wait_armed(out_dir, ARMED_BUDGET_S)
+        prep.require(armed is not None and armed.get("run_id") == pg["owner"] + FORM_SUFFIX,
+                     "sidecar never armed the formal handoff")
+        proof = {}
+        yield proof
+        prep.require(proc.wait(timeout=SIDECAR_REAP_S) == 0, "RTC observer failed")
+        path = prep.regular(out_dir / "receipt.json")
+        validate_sidecar_receipt(json.loads(path.read_text()), pg["owner"] + FORM_SUFFIX)
+        proof["receipt_sha256"] = prep.digest(path)
+    finally:
+        stop_sidecar(proc)
+
+
 def controller_window(controller, cfg, root, env, pg, candidate, seen, group, repo, python,
                       run_dir, out_dir, log_dir, tokens_path, key_path, rtc_tokens, bind):
-    # One sidecar, one controller, one immutable fixture: the reviewed handoff.
-    sidecar = None
-    key_file = Path(root) / key_path
-    with (log_dir / "sidecar.private.log").open("wb") as slog:
-        try:
-            sidecar = run_sidecar(python, repo, cfg, pg, candidate, run_dir, out_dir,
-                                  rtc_tokens, key_file, slog)
-            armed = wait_armed(out_dir, ARMED_BUDGET_S)
-            prep.require(armed is not None and armed.get("run_id") == pg["owner"] + FORM_SUFFIX,
-                         "sidecar never armed the formal handoff")
-            ctrl = controller.DEFAULT_MATRIX.with_name("pg30v52_controller.py")
-            args = controller_argv(ctrl, cfg, root, pg, candidate, group,
-                                   run_dir, tokens_path, key_path)
+    ctrl = controller.DEFAULT_MATRIX.with_name("pg30v52_controller.py")
+    args = controller_argv(ctrl, cfg, root, pg, candidate, group, run_dir, tokens_path, key_path)
+    with (log_dir / "sidecar.private.log").open("xb") as log:
+        if candidate.get("migration_head_expected") == 398:
+            from rtc_handoff_v53 import observe
+            observer = observe(controller, args, candidate, python, repo / SIDECAR_SCRIPT, rtc_tokens, log)
+        else:
+            observer = _legacy_observer(python, repo, cfg, pg, candidate, run_dir, out_dir,
+                                        rtc_tokens, root / key_path, log)
+        with observer as rtc:
             run = subprocess.run(args, cwd=str(repo), env=env, capture_output=True,
                                  text=True, timeout=CLI_BUDGET_S, check=False)
             prep.require(run.returncode == 0, f"controller exited {run.returncode}")
-            receipt, _, _ = _verify_success(controller, run_dir, PROFILE, pg["owner"] + FORM_SUFFIX,
-                                             group, cfg, pg, seen)
-            proof = validate_controller_receipt(receipt, candidate)
-            sidecar_rc = stop_sidecar(sidecar)
-            sidecar = None
-            prep.require(sidecar_rc == 0, f"sidecar exited {sidecar_rc}")
-            validate_sidecar_receipt(json.loads(prep.regular(out_dir / "receipt.json").read_text()),
-                                     pg["owner"] + FORM_SUFFIX)
-            prep.require(bind() == seen, "candidate binding changed during the formal window")
-            proof["stock_receipt_sha256"] = prep.digest(run_dir / "receipt.json")
-            proof["rtc_receipt_sha256"] = prep.digest(out_dir / "receipt.json")
-            return proof
-        finally:
-            stop_sidecar(sidecar)
+    receipt, _, _ = _verify_success(controller, run_dir, PROFILE, pg["owner"] + FORM_SUFFIX,
+                                    group, cfg, pg, seen)
+    proof = validate_controller_receipt(receipt, candidate)
+    prep.require(bind() == seen, "candidate binding changed during the formal window")
+    proof["stock_receipt_sha256"] = prep.digest(run_dir / "receipt.json")
+    proof["rtc_receipt_sha256"] = rtc["receipt_sha256"]
+    return proof
 
 
 def _short_gate(controller, cfg, root, env, pg, candidate, seen, group, tokens_path, key_path, bind):
@@ -706,18 +703,15 @@ def _short_gate(controller, cfg, root, env, pg, candidate, seen, group, tokens_p
 
 def _stock_preflight(controller, cfg, root, pg, candidate, group, tokens_path, key_path):
     import short_v53 as short
-    if candidate.get("migration_head_expected") == 398:
-        reviewed = controller.rtc_read_object(cfg.rtc_release_manifest, digest=cfg.rtc_release_manifest_sha256)
-        prep.require(reviewed == candidate, "RTC manifest does not match formal candidate")
-        controller.rtc_pair_identity(reviewed)
+    from rtc_handoff_v53 import binding
     ctrl = controller.DEFAULT_MATRIX.with_name("pg30v52_controller.py")
     rehearsal = short.cli_args(ctrl, cfg, root, pg, candidate, group, tokens_path, key_path, root / "short.private")
     window = controller_argv(ctrl, cfg, root, pg, candidate, group, root / "formal.private", tokens_path, key_path)
     for argv in (rehearsal, window):
-        actual = controller.make_cfg(controller.build_parser().parse_args(argv[3:]))
-        controller.safe_endpoints(actual)
-        prep.require(not controller.prod_rendezvous_requested(actual),
-                     "stock negatives forbid the required prod-shaped RTC rendezvous")
+        actual, _, _ = binding(controller, argv, candidate)
+    prep.require(not controller.prod_rendezvous_requested(actual),
+                 "stock negatives forbid the required prod-shaped RTC rendezvous")
+    return rehearsal
 
 
 def run(controller, cfg, root, env, pg, candidate, seen, group, repo, python, seed_sql,
@@ -734,7 +728,7 @@ def run(controller, cfg, root, env, pg, candidate, seen, group, repo, python, se
             gate = _pair_gate(bluegreen, native, candidate, pg, cfg, schema_sql)
             # The stock runner enforces strict TLS for prod-shaped test nodes.
             # Never substitute the legacy plaintext CLI for an owned rendezvous.
-            _stock_preflight(controller, cfg, root, pg, candidate, group, tokens_path, key_path)
+            rehearsal = _stock_preflight(controller, cfg, root, pg, candidate, group, tokens_path, key_path)
             original_bind = bind
 
             def bind():
@@ -752,7 +746,16 @@ def run(controller, cfg, root, env, pg, candidate, seen, group, repo, python, se
                               "beam_sha256": candidate["archive_beam_sha256"]} and bind() == seen,
                      "live candidate differs before rehearsal")
         state["phase"] = "short_rehearsal"
-        short_digest = _short_gate(controller, cfg, root, env, pg, candidate, seen, group, tokens_path, key_path, bind)
+        short_args = (controller, cfg, root, env, pg, candidate, seen, group, tokens_path, key_path, bind)
+        if paired:
+            from rtc_handoff_v53 import observe
+            seed_rtc_fixture(repo, seed_sql, pg)
+            tokens = rtc_token_file(repo, cfg, root, env, controller, "rtc-short-session.private.json")
+            with (root / "rtc-short.private.log").open("xb") as log:
+                with observe(controller, rehearsal, candidate, python, repo / SIDECAR_SCRIPT, tokens, log) as rtc:
+                    short_digest = _short_gate(*short_args)
+        else:
+            short_digest = _short_gate(*short_args)
         run_dir = root / "formal.private"
         out_dir = root / "rtc-formal.private"
         log_dir = root / "formal-logs.private"
@@ -762,8 +765,9 @@ def run(controller, cfg, root, env, pg, candidate, seen, group, repo, python, se
         negatives = negative_controls(env, python, repo, cfg, pg, root, tokens_path, key_path,
                                       controller, seen, group)
         prep.require(bind() == seen, "candidate drift after negative controls")
-        state["phase"] = "rtc_fixture_seed"
-        seed_rtc_fixture(repo, seed_sql, pg)
+        if not paired:
+            state["phase"] = "rtc_fixture_seed"
+            seed_rtc_fixture(repo, seed_sql, pg)
         state["phase"] = "rtc_tokens"
         rtc_tokens = rtc_token_file(repo, cfg, root, env, controller)
         state["phase"] = "sidecar_arm"
@@ -775,6 +779,7 @@ def run(controller, cfg, root, env, pg, candidate, seen, group, repo, python, se
         proof.update(short_receipt_sha256=short_digest, negative_receipts=negatives["receipt_sha256"],
                      negative_controls="PASS", short_window="PASS")
         if paired:
+            proof["short_rtc_receipt_sha256"] = rtc["receipt_sha256"]
             proof.update(gate)
             proof.update({key: candidate[key] for key in ("backend_head", "backend_tree", "journal_head")})
         proof["rtc_sidecar"] = "PASS"

@@ -208,6 +208,9 @@ def cli_args(ctrl, cfg, root, pg, candidate, group, tokens_path, key_path, run_d
     args = [sys.executable, "-B", str(ctrl), "run", "--profile", PROFILE]
     for key, value in params:
         args.extend(["--" + key, str(value)])
+    if candidate.get("migration_head_expected") == 398:
+        from rtc_handoff_v53 import core_args
+        args.extend(core_args(cfg, run_dir))
     return args  # All other stock options (including probe timeouts) remain unmodified.
 
 
@@ -451,7 +454,11 @@ def execute(ctrl_mod, cfg, root, docker_env, pg, candidate_source, candidate, gr
     state["phase"] = "controller_result"
     prep.require(code == 0 and not fallback, "short controller did not independently complete restoration")
     state["phase"] = "candidate_recovery"
-    prep.require(ctrl_mod.wait_http_readyz(cfg.http_base, cfg.node, 10) and bind() == candidate,
+    transport = {}
+    if candidate_source.get("migration_head_expected") == 398:
+        from rtc_handoff_v53 import binding
+        transport["fixture_tls"] = binding(ctrl_mod, cli, candidate_source)[2]
+    prep.require(ctrl_mod.wait_http_readyz(cfg.http_base, cfg.node, 10, **transport) and bind() == candidate,
                  "original candidate node or SQL/BEAM identity did not recover")
     state["phase"] = "ledger_binding"
     events = ctrl_mod.read_ledger(prep.regular(run_dir / "ledger.jsonl"))

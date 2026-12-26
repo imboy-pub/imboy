@@ -1,0 +1,101 @@
+"""Offline use of the stock parsers and fixture. No real child, server or outage."""
+import io
+import json
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import Mock, patch
+
+import formal_v53 as formal
+import rtc_handoff_v53 as handoff
+import short_v53 as short
+
+with patch.object(sys, "path", [str(Path(__file__).resolve().parents[3] / "test/scripts"), *sys.path]):
+    import test_pg30v52_rtc_sidecar as fixtures
+
+ctrl = fixtures.ctrl
+
+
+class PairedObserver(unittest.TestCase):
+    def setUp(self):
+        self.fixture = fixtures.Fixture()
+        self.fixture.setUp()
+        self.addCleanup(self.fixture.doCleanups)
+        self.doc = self.fixture.paired_manifest()
+        cfg = self.cfg = self.fixture.cfg
+        self.root = cfg.run_dir.parent
+        cfg.http_base = f"https://127.0.0.1:{cfg.port}"
+        cfg.pg_container = cfg.pg_owner + "-pg"
+        cfg.cookie_file, cfg.epmd_port = self.root / "cookie", 27525
+        cfg.pg_password_file = self.root / "pw"
+        cfg.candidate_tar = self.root / "archive"
+        self.pg = dict(owner=cfg.pg_owner, port=25825, container_id=cfg.pg_container_id)
+        self.args = (cfg, self.root, self.pg, self.doc, "900500000001")
+        script = ctrl.DEFAULT_MATRIX.with_name("pg30v52_controller.py")
+        self.short = short.cli_args(script, *self.args, "sessions", "key", self.root / "short.private")
+        self.long = formal.controller_argv(script, *self.args, self.root / "formal.private", "sessions", "key")
+
+    def test_profiles_have_separate_directories_and_same_tls_manifest(self):
+        for argv, profile, suffix in ((self.short, short.PROFILE, short.RUN_SUFFIX),
+                                      (self.long, formal.PROFILE, formal.FORM_SUFFIX)):
+            actual, expected, tls = handoff.binding(ctrl, argv, self.doc)
+            self.assertEqual(actual.profile, profile)
+            self.assertEqual(expected["run_id"], self.cfg.pg_owner + suffix)
+            self.assertEqual(expected["tls_transport"], tls.receipt_field())
+            self.assertEqual(actual.confirm_long_outage, profile == formal.PROFILE)
+            obs = handoff.observer_args("python", "observer", actual, "rtc-tokens")
+            for flag in ("--loopback-tls-ca", "--loopback-tls-ca-sha256", "--rtc-release-manifest",
+                         "--rtc-release-manifest-sha256", "--profile", "--pg-owner", "--run-id"):
+                self.assertEqual(obs[obs.index(flag)+1], argv[argv.index(flag)+1])
+            self.assertEqual(obs[obs.index("--out-dir")+1], str(self.root / ("rtc-" + Path(actual.run_dir).name)))
+        with self.assertRaisesRegex(ValueError, "stock negatives"):
+            formal._stock_preflight(ctrl, *self.args, "sessions", "key")
+
+    def test_pending_precedes_core_and_receipt_binds_nonce(self):
+        actual, binding, _ = handoff.binding(ctrl, self.short, self.doc)
+        out = actual.rtc_production_sidecar
+        pending = self.fixture.pending(binding)
+        proc = Mock()
+        proc.poll.return_value = None
+        proc.wait.return_value = 0
+
+        def launch(*_args, **_kwargs):
+            out.mkdir(mode=0o700)
+            formal.prep.write_json(out / ctrl.RTC_PROD_PENDING, pending)
+            return proc
+
+        with patch.object(handoff.subprocess, "Popen", side_effect=launch):
+            with handoff.observe(ctrl, self.short, self.doc, "python", "observer", "tokens", io.BytesIO()) as proof:
+                self.assertFalse((out / ctrl.RTC_PROD_ARMED).exists())
+                self.assertFalse(proof)
+                run = Path(actual.run_dir)
+                run.mkdir(mode=0o700)
+                row = dict(event="pg_target_bound", rtc_binding=pending, live_pair_identity=binding["pair_identity"],
+                           live_source_head=binding["source_head"])
+                row.update(seq=2, ts_mono=pending["waiting_mono"]+.1)
+                schedule = dict(event="schedule_started", seq=3, ts_mono=row["ts_mono"]+.2)
+                (run / "ledger.jsonl").write_text(json.dumps(row)+"\n"+json.dumps(schedule)+"\n")
+                armed = dict(run_id=actual.run_id, profile=actual.profile, ts_mono=row["ts_mono"]+.1,
+                             call_id="t7rtc-"+"1"*32, bound_seq=2, rtc_binding=pending)
+                formal.prep.write_json(out / ctrl.RTC_PROD_ARMED, armed)
+                receipt = dict(binding, scope="rtc_signaling_only", verdict="PASS",
+                               release_source_head=binding["source_head"], release_manifest_sha256=binding["manifest_sha256"],
+                               candidate_sha256=actual.candidate_sha256)
+                formal.prep.write_json(out / "receipt.json", receipt)
+                proc.poll.return_value = 0
+        self.assertEqual(proof["receipt_sha256"], formal.prep.digest(out / "receipt.json"))
+        proc.terminate.assert_not_called()
+        with self.assertRaisesRegex(ValueError, "another handoff"):
+            handoff.verify_receipt(ctrl, actual, binding, dict(pending, nonce="2"*32))
+
+        (out / ctrl.RTC_PROD_ARMED).write_text(json.dumps(dict(armed, bound_seq=8)))
+        with self.assertRaisesRegex(ValueError, "rtc_armed_handoff_mismatch"):
+            handoff.verify_receipt(ctrl, actual, binding, pending)
+
+    def test_missing_or_wrong_tls_never_spawns(self):
+        altered = self.short.copy()
+        altered[altered.index("--loopback-tls-ca-sha256")+1] = "0"*64
+        with patch.object(handoff.subprocess, "Popen") as launch, self.assertRaises(ctrl.TLSRefused):
+            with handoff.observe(ctrl, altered, self.doc, "python", "observer", "tokens", io.BytesIO()):
+                self.fail("unexpected launch")
+        launch.assert_not_called()
