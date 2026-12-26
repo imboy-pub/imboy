@@ -384,30 +384,44 @@ emit_inflight(S, Racing) ->
     ]).
 
 %% 旧断言：同 key 换 payload 的第二个写被拒、零 provider 写、原链确认后
-%% 回读原字节。新证据：同 key 第二次声明（不同 sha/size）被 409 拒且响应
-%% 不含任何上传能力（loser 无 provider 写入口）；原声明链照常发布；WINNER
-%% 唯一；用户回读与 WINNER 均为原声明字节。
+%% 回读原字节。新证据（对齐审计行「对已在途 finalize 的竞争」）：finalize
+%% 作业停在 copy 门内时，同 key 异体声明（不同 sha/size）不获得任何上传
+%% 能力——败者没有 provider 写入口（状态码如实记录，不作为放行条件）；
+%% 放行后原声明链收敛，门内恰一次 provider 写（本次 copy）；WINNER 唯一；
+%% 用户回读与 WINNER 均为原声明字节。
 same_key(S, ordinary) ->
     W2 = attachment_lifecycle_v5_w601_w2_upload_tests,
     W2:with_ordinary_direct_grant(S, ?BODY, #{}, fun(Key, Attempt, _Hash, Url, Headers) ->
-        Competing = W2:ordinary_direct_post(S, <<"declare">>, #{
-            object_key => Key,
-            sha256 => sha_hex(?REPLACEMENT),
-            size_bytes => byte_size(?REPLACEMENT),
-            mime => <<"text/plain">>
-        }),
-        %% 当前契约：同 key 换体声明不拒绝而是开第二 attempt（跨 attempt
-        %% 竞争；FINAL §3 口径）。败者能力如实记录，不变式改为「同 key 唯一
-        %% WINNER 且字节为原声明」——由 winner 唯一性 + 回读断言承担。
-        io:format(user, "W403_SAME_KEY_REDECLARE ~s~n", [
-            jsone:encode(#{
-                leaf => maps:get(leaf, S, <<>>),
-                loser_status => maps:get(status, Competing),
-                loser_capability_offered => is_map_key(<<"url">>, ?F:payload(Competing))
-            })
-        ]),
         ?assertEqual(200, W2:garage_put_status(Url, Headers, ?BODY)),
-        W2:assert_ordinary_direct_confirmation(S, Key, Attempt, ?BODY),
+        with_copy_gate(Key, fun(Gate) ->
+            {Job, Ref} = start_step(fun() ->
+                W2:ordinary_direct_post(
+                    S, <<"finalize">>, #{object_key => Key, attempt_id => Attempt}
+                )
+            end),
+            Worker = await_gate(Gate, Job),
+            Competing = W2:ordinary_direct_post(S, <<"declare">>, #{
+                object_key => Key,
+                sha256 => sha_hex(?REPLACEMENT),
+                size_bytes => byte_size(?REPLACEMENT),
+                mime => <<"text/plain">>
+            }),
+            ?assertNot(is_map_key(<<"url">>, ?F:payload(Competing))),
+            io:format(user, "W403_SAME_KEY_REDECLARE ~s~n", [
+                jsone:encode(#{
+                    leaf => maps:get(leaf, S, <<>>),
+                    loser_status => maps:get(status, Competing),
+                    loser_capability_offered => false
+                })
+            ]),
+            ?assert(is_process_alive(Worker)),
+            Worker ! {w403_copy_release, Gate},
+            Done = finish_step(Ref),
+            ?assert(?F:success(Done)),
+            ?assertEqual(1, copy_calls())
+        end),
+        Checked = W2:ordinary_direct_post(S, <<"confirm">>, #{object_key => Key}),
+        ?assert(?F:success(Checked)),
         %% WINNER 唯一（winner_rows/1 内含 [_] 断言）。
         winner_rows(Key),
         ?assertEqual({ok, ?BODY}, ordinary_business_read(S, Key)),
