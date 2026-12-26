@@ -1,0 +1,188 @@
+%% Private coordinator API. The reader is a separate, read-only primary
+%% connection. No request argument supplies the decision or the signing key.
+-module(msg_journal_decision_relay).
+-export([step/2, step_owned/3, progress/2, transition/5, caught_up/3]).
+
+progress(Server, K) ->
+    ra:consistent_query(Server, {imboy_journal_decision_machine, progress, [K]}, 5000).
+
+step(Context, K) -> dispatch(Context, K, coordinator).
+
+step_owned(#{authority := Root} = Ctx, K, #{
+    instance := I, epoch := E, handoff := H, authority := Root
+}) ->
+    dispatch(Ctx, K, {worker, {I, E, H}}).
+
+dispatch(
+    #{server := Server, reader := Reader, authority := {Domain, _} = Authority, sign := Sign},
+    K,
+    Scope
+) ->
+    try
+        {ok, {Authority, Owner, J, R, Head}, _} = progress(Server, K),
+        true = is_integer(R) andalso R >= 0 andalso R =< J,
+        {Phase, Actor, P, Valid, Receipt} = read(Reader, Domain, K, J),
+        true = J =< P andalso P =< Head,
+        %% Repeat the caller fence on the exact evidence used for signing.
+        %% A previously checked worker must never sign on behalf of a successor.
+        true = permitted(Scope, Owner, Phase, Actor),
+        case action(Phase, Owner, Actor, J, P, Valid, Receipt) of
+            idle ->
+                {ok, caught_up};
+            invalid ->
+                {error, decision_fence};
+            Op ->
+                Payload = {imboy_projection_v1, Domain, K, Actor, Op},
+                Signature = Sign(term_to_binary(Payload, [deterministic])),
+                case ra:process_command(Server, {projection_decision, Payload, Signature}, 5000) of
+                    {ok, Result, _} -> Result;
+                    _ -> {error, decision_outcome_unknown}
+                end
+        end
+    catch
+        _:_ -> {error, decision_unavailable}
+    end.
+
+permitted(coordinator, _, _, _) -> true;
+permitted({worker, A}, {active, A, _}, <<"ACTIVE">>, A) -> true;
+permitted({transition, A, <<"ACTIVE">>}, {installed, A, _}, <<"ACTIVE">>, A) -> true;
+permitted({transition, A, <<"HANDOFF">>}, _, <<"HANDOFF">>, A) -> true;
+permitted({transition, A, <<"FROZEN">>}, {_, A, _}, <<"FROZEN">>, A) -> true;
+permitted(_, _, _, _) -> false.
+
+action(<<"HANDOFF">>, none, {_, 1, _}, 0, 0, _, _) ->
+    {install, 0};
+action(<<"HANDOFF">>, {frozen, _, P}, _, _, P, _, _) ->
+    {install, P};
+action(<<"HANDOFF">>, {installed, A, P}, A, _, P, _, _) ->
+    {install, P};
+action(<<"FROZEN">>, _, _, _, P, _, _) ->
+    {freeze, P};
+action(<<"ACTIVE">>, {installed, A, P}, A, _, P, true, _) ->
+    {activate, P};
+action(<<"ACTIVE">>, {active, A, P}, A, P, P, true, _) ->
+    idle;
+action(<<"ACTIVE">>, {active, A, Floor}, A, J, P, true, {Origin, Id, Event}) when
+    J < P, P >= Floor
+->
+    Mode =
+        case A =:= Origin of
+            true -> commit;
+            false -> recover
+        end,
+    {Mode, Origin, Id, J, J + 1, Event, P};
+action(_, _, _, _, _, _, _) ->
+    invalid.
+
+%% One statement snapshot. An empty or discontinuous receipt chain cannot
+%% authorize a restore. Never borrow the business connection for this read.
+read(Reader, {D, T, L}, {C, Part}, J) ->
+    SQL = <<
+        "SELECT o.phase,o.instance_id,o.epoch,o.handoff_id,p.last_partition_seq,"
+        "coalesce(o.lease_until>clock_timestamp(),false),"
+        "d.instance_id,d.epoch,d.handoff_id,d.decision_id::text,d.event_id "
+        "FROM public.msg_journal_projector_scope s "
+        "JOIN public.msg_journal_projector_owner o USING(consumer_id,partition_key) "
+        "JOIN public.msg_journal_projector_checkpoint p USING(consumer_id,partition_key) "
+        "LEFT JOIN public.msg_journal_projector_decision d ON "
+        "d.consumer_id=s.consumer_id AND d.partition_key=s.partition_key AND d.through_seq=($6::bigint + 1) AND d.from_seq=$6::bigint "
+        "WHERE s.deployment=$1 AND s.tenant=$2 AND s.lineage=$3 AND s.consumer_id=$4 "
+        "AND s.partition_key=$5 AND NOT pg_is_in_recovery() "
+        "AND current_user='imboy_journal_decision_reader' "
+        "AND pg_current_xact_id_if_assigned() IS NULL "
+        "AND current_setting('transaction_read_only')='on' "
+        "AND p.last_partition_seq=(SELECT count(*) FROM public.msg_journal_projector_decision x "
+        "WHERE x.consumer_id=s.consumer_id AND x.partition_key=s.partition_key "
+        "AND x.deployment=s.deployment AND x.tenant=s.tenant AND x.lineage=s.lineage "
+        "AND x.protocol=2 AND x.through_seq<=p.last_partition_seq) "
+    >>,
+    {ok, _, [{Phase, I, E, H, P, Valid, OI, OE, OH, Id, Event}]} =
+        epgsql:equery(Reader, SQL, [D, T, L, C, Part, J]),
+    {Phase, {I, E, H}, P, Valid, {{OI, OE, OH}, Id, Event}}.
+
+%% One serialized coordinator per K. Writer uses a dedicated autocommit
+%% connection. A transport error is ambiguous: reconcile with step/2 before
+%% retrying. Never issue a new generation before both frozen records agree.
+transition(
+    #{server := S, writer := W, authority := {{D, T, L}, _} = Authority} = Ctx,
+    {C, Part} = K,
+    Action,
+    #{
+        instance := I,
+        epoch := E,
+        handoff := H,
+        capability := Cap,
+        authority := Authority
+    },
+    TTL
+) ->
+    try
+        {ok, {Authority, Owner, J, R, Head}, _} = progress(S, K),
+        true = R =< J andalso J =< Head,
+        Id = {I, E, H},
+        Expected = previous(Action, Owner, Id),
+        SQL = <<
+            "SELECT public.fn_msg_journal_owner_transition("
+            "$1,$2,$3,$4,$5,$6,$7,$8) FROM public.msg_journal_projector_scope "
+            "WHERE consumer_id=$1 AND partition_key=$2 "
+            "AND deployment=$9 AND tenant=$10 AND lineage=$11"
+        >>,
+        {ok, _, [{E}]} = epgsql:equery(W, SQL, [
+            C, Part, atom_to_binary(Action), I, Expected, H, TTL, Cap, D, T, L
+        ]),
+        Target =
+            case Action of
+                reserve -> installed;
+                activate -> active;
+                freeze -> frozen
+            end,
+        %% An acknowledged transition may have lost its reply. Repeating an
+        %% activation must never consume the next business receipt.
+        case Owner of
+            {Target, Id, _} ->
+                ok;
+            _ ->
+                Required =
+                    case Action of
+                        reserve -> <<"HANDOFF">>;
+                        activate -> <<"ACTIVE">>;
+                        freeze -> <<"FROZEN">>
+                    end,
+                ok = dispatch(Ctx, K, {transition, Id, Required})
+        end,
+        {ok, {Authority, {Target, Id, Floor}, J2, R2, Head2}, _} = progress(S, K),
+        {Phase, Id, P, Live, _} = read(maps:get(reader, Ctx), {D, T, L}, K, J2),
+        true = R2 =< J2 andalso J2 =< Floor andalso Floor =< P andalso P =< Head2,
+        true = confirmed(Target, Phase, Live, Floor, P),
+        ok
+    catch
+        _:_ -> {error, transition_requires_reconciliation}
+    end;
+transition(_, _, _, _, _) ->
+    {error, invalid_transition}.
+
+confirmed(active, <<"ACTIVE">>, true, _, _) -> true;
+confirmed(installed, <<"HANDOFF">>, _, P, P) -> true;
+confirmed(frozen, <<"FROZEN">>, _, P, P) -> true;
+confirmed(_, _, _, _, _) -> false.
+
+previous(reserve, {installed, Id, _}, Id) -> element(2, Id) - 1;
+previous(activate, {active, Id, _}, Id) -> element(2, Id);
+previous(freeze, {frozen, Id, _}, Id) -> element(2, Id);
+previous(reserve, none, {_, 1, _}) -> 0;
+previous(reserve, {frozen, {_, Old, _}, _}, {_, E, _}) when E =:= Old + 1 -> Old;
+previous(activate, {installed, Id, _}, Id) -> element(2, Id);
+previous(freeze, {Phase, Id, _}, Id) when Phase =:= installed; Phase =:= active -> element(2, Id).
+
+caught_up(
+    #{server := S, reader := Reader, authority := {Domain, _} = Root},
+    K,
+    #{instance := I, epoch := E, handoff := H, authority := Root}
+) ->
+    try
+        {ok, {Root, {active, {I, E, H}, J}, J, R, J}, _} = progress(S, K),
+        {<<"ACTIVE">>, {I, E, H}, J, true, _} = read(Reader, Domain, K, J),
+        R =< J
+    catch
+        _:_ -> false
+    end.

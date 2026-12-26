@@ -54,9 +54,9 @@ run_notice_guard_suite(Conn) ->
     ]),
     Target1 = integer_to_binary(elib_tsid:generate(msg_store)),
     try
-        ok = meck:new(msg_c2c_ds, [no_link, passthrough]),
-        meck:expect(msg_c2c_ds, read_offline_msg, 5, fun(_M, _F, _T, _R, _A) ->
-            {error, {journal_owns_c2c_conversation, 2}}
+        ok = meck:new(personal_message_order_repo, [no_link, passthrough]),
+        meck:expect(personal_message_order_repo, execute_formal_tx, 6, fun(_, _, _, _, _, _) ->
+            elib_pg:abort({rollback, {journal_owns_c2c_conversation, 2}})
         end),
         ?assertEqual(
             ok,
@@ -71,7 +71,7 @@ run_notice_guard_suite(Conn) ->
         %% Checkpoint advanced past the event — no wedge.
         ?assertMatch({ok, [#{<<"last_partition_seq">> := 1}]}, checkpoint_row(Conn, Partition))
     after
-        catch meck:unload(msg_c2c_ds),
+        ok = meck:unload(personal_message_order_repo),
         cleanup_rows(Conn, Uid, Peer, Did, Partition, [Target1])
     end.
 
@@ -175,11 +175,8 @@ run_suite(Conn) ->
         ?assertMatch({ok, [#{<<"last_partition_seq">> := 4}]}, checkpoint_row(Conn, Partition)),
 
         %% --- PG30-ACTIONS-24H 整合: mixed read+revoke batch -----------------
-        %% 统一折叠的关键契约：read（T-B，DS 直落）与 revoke（T-C，decode
-        %% 回落短事务）在同一 act: 分区页内交错时——(a) 混批一次成功，共享
-        %% 检查点推进到页尾；(b) revoke 目标未落库时整批 {error, ...} 重试，
-        %% PG 检查点停住（不跳过任何一方的动作），read 的 DS 写已在重试前
-        %% 生效（at-least-once），目标落库后重放收敛、检查点推进到页尾。
+        %% 每条动作和对应位置同事务提交。后续动作失败时保留已提交前缀，
+        %% 重放跳过该前缀，从首条未成功的动作继续。
         NowMs = elib_dt:millisecond(),
         %% Receipt request ids are globally unique (c2c_action_receipt dedup
         %% key) — scope them per run with the fresh uid.
@@ -218,13 +215,13 @@ run_suite(Conn) ->
                 {error, {act_projection_failed, _, {act_target_pending, TPending}}},
                 project_batch(Partition, PendingMixed)
             ),
-            %% 检查点停在上一成功页尾（9 未越、8 未记）——重试从 7 重放。
+            %% 检查点与已成功的第 8 项一起提交，不能越过失败的第 9 项。
             ?assertMatch(
-                {ok, [#{<<"last_partition_seq">> := 7}]}, checkpoint_row(Conn, Partition)
+                {ok, [#{<<"last_partition_seq">> := 8}]}, checkpoint_row(Conn, Partition)
             ),
-            %% read 的 DS 写即时生效（at-least-once；重试侧幂等重放）。
+            %% read 与对应位置均生效。
             ?assertEqual({ok, 1}, read_row_count(Conn, TRead3, Uid)),
-            %% 目标落库后同一批重放收敛：revoke 走 duplicate receipt 幂等路径。
+            %% 目标落库后同一批重放收敛。
             Head1 = conversation_head(Conn, Uid, Peer),
             ok = insert_target(Conn, TPending, Uid, Peer, Head1 + 1, NowMs - 60000),
             ?assertEqual(ok, project_batch(Partition, PendingMixed)),
@@ -232,7 +229,7 @@ run_suite(Conn) ->
             ?assertEqual({ok, 1}, read_row_count(Conn, TRead3, Uid)),
             ?assertMatch({ok, [#{<<"last_partition_seq">> := 9}]}, checkpoint_row(Conn, Partition))
         after
-            catch meck:unload(imboy_journal)
+            ok = meck:unload(imboy_journal)
         end
     after
         cleanup_rows(Conn, Uid, Peer, Did, Partition, [

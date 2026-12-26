@@ -433,16 +433,35 @@ journal_projector_specs() ->
             shutdown => 10000,
             type => worker,
             modules => [msg_journal_projector]
-        },
-        #{
-            id => group_parent_authority_recovery,
-            start => {group_parent_authority_recovery, start_link, []},
-            restart => permanent,
-            shutdown => 5000,
-            type => worker,
-            modules => [group_parent_authority_recovery]
         }
-    ].
+    ] ++ projection_lane_specs() ++
+        [
+            #{
+                id => group_parent_authority_recovery,
+                start => {group_parent_authority_recovery, start_link, []},
+                restart => permanent,
+                shutdown => 5000,
+                type => worker,
+                modules => [group_parent_authority_recovery]
+            }
+        ].
+
+projection_lane_specs() ->
+    case application:get_env(imboy_journal, projection_authority) of
+        undefined ->
+            [];
+        {ok, _} ->
+            [
+                #{
+                    id => msg_journal_owned_lane,
+                    start => {msg_journal_owned_lane, start_link, []},
+                    restart => permanent,
+                    shutdown => 10000,
+                    type => worker,
+                    modules => [msg_journal_owned_lane]
+                }
+            ]
+    end.
 
 %% 企业公告推送 worker：TEST boot（WITH_MECKS eunit）不启动——5s tick 的
 %% 过期清扫会向 elib_pg 写公告 SQL，撞挂按 SQL 精确匹配 meck 子句的测试

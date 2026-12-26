@@ -146,3 +146,25 @@ restore_env(App, Key, {ok, Value}) -> application:set_env(App, Key, Value);
 restore_env(App, Key, undefined) -> application:unset_env(App, Key).
 
 position_of(Id, Ids) -> length(lists:takewhile(fun(E) -> E =/= Id end, Ids)).
+
+managed_projection_lane_test() ->
+    Prior = application:get_env(imboy_journal, projection_authority),
+    try
+        application:unset_env(imboy_journal, projection_authority),
+        HasLane = fun() ->
+            lists:any(
+                fun(#{id := Id}) -> Id =:= msg_journal_owned_lane end,
+                imboy_sup:journal_projector_specs()
+            )
+        end,
+        ?assertNot(HasLane()),
+        application:set_env(
+            imboy_journal, projection_authority, {{<<"d">>, <<"t">>, <<"l">>}, <<0:256>>}
+        ),
+        ?assert(HasLane())
+    after
+        case Prior of
+            undefined -> application:unset_env(imboy_journal, projection_authority);
+            {ok, Value} -> application:set_env(imboy_journal, projection_authority, Value)
+        end
+    end.

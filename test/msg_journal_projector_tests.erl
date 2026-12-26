@@ -213,7 +213,23 @@ wal_replay_and_checkpoint_test_() ->
         end
     end}.
 
+%% These isolated peers exercise Ra replies with a synthetic one-event
+%% callback. Real owner reads and denial are covered by the callback suite.
+mock_unregistered_prefix() ->
+    ok = meck:new(elib_pg, [non_strict, no_link]),
+    meck:expect(elib_pg, query, fun(<<"SELECT phase, committed_p,", _/binary>>, [_, _]) ->
+        {ok, [
+            #{
+                <<"phase">> => <<"UNREGISTERED">>,
+                <<"committed_p">> => 1,
+                <<"generation">> => 0,
+                <<"lease_valid">> => false
+            }
+        ]}
+    end).
+
 wal_replay_and_checkpoint(Dir) ->
+    mock_unregistered_prefix(),
     ok = file:set_cwd(Dir),
     Consumer = <<"postgres-projector-v1">>,
     Partition = <<"c2c:1:2">>,
@@ -281,6 +297,7 @@ checkpoint_requires_exact_machine_ack_test_() ->
     {timeout, 30, fun() -> pure_mock_fixture:run(fun checkpoint_requires_exact_machine_ack/0) end}.
 
 checkpoint_requires_exact_machine_ack() ->
+    mock_unregistered_prefix(),
     Consumer = <<"postgres-projector-v1">>,
     Partition = <<"c2c:1:2">>,
     Page = [#{partition_key => Partition, partition_seq => 1}],
@@ -395,6 +412,7 @@ checkpoint_timeout_retries_idempotently_test_() ->
     {timeout, 30, fun() -> pure_mock_fixture:run(fun checkpoint_timeout_retries/0) end}.
 
 checkpoint_timeout_retries() ->
+    mock_unregistered_prefix(),
     Consumer = <<"postgres-projector-v1">>,
     Partition = <<"c2c:1:2">>,
     Page = [#{partition_key => Partition, partition_seq => 1}],
@@ -439,6 +457,7 @@ batch_size_clamped_to_journal_limit_test_() ->
     {timeout, 30, fun() -> pure_mock_fixture:run(fun batch_size_clamped/0) end}.
 
 batch_size_clamped() ->
+    mock_unregistered_prefix(),
     Consumer = <<"postgres-projector-v1">>,
     Partition = <<"c2c:1:2">>,
     ok = meck:new(imboy_journal, [no_link]),
@@ -539,10 +558,24 @@ live_probe_deferred() ->
 
 device_ack_never_touches_projector_checkpoint_test() ->
     Root = beam_path_root(),
+    %% The R2 relay reads the PG checkpoint and submits signed Ra decisions.
+    %% Do not allow a direct checkpoint API or PG DML here.
+    {ok, Relay} = file:read_file(filename:join(Root, "src/msg_journal_decision_relay.erl")),
+    ?assertMatch({_, _}, binary:match(Relay, <<"JOIN public.msg_journal_projector_checkpoint">>)),
+    ?assertEqual(nomatch, binary:match(Relay, lists:droplast(?CHECKPOINT_CALL_NEEDLES))),
+    ?assertEqual(
+        nomatch,
+        re:run(
+            Relay,
+            <<"(INSERT INTO|UPDATE|DELETE FROM|TRUNCATE)\\s+(public[.])?msg_journal_projector_checkpoint">>,
+            [caseless]
+        )
+    ),
     %% Every module that mentions the checkpoint position or table. The last
     %% five only read it (history splice, privilege probe, relay position,
     %% timeline gap check, S2C delete admission); none is on the device ACK path.
     CheckpointWriters = lists:sort([
+        <<"src/msg_journal_decision_relay.erl">>,
         <<"src/msg_journal_projector.erl">>,
         <<"src/repo/msg_journal_c2c_action_projection.erl">>,
         <<"src/repo/msg_journal_c2c_action_revoke_edit_projection.erl">>,
@@ -620,10 +653,7 @@ checkpoint_writers_under(Root, Dir, Needles) ->
             end
         ]
     ),
-    case Hits of
-        CheckpointWriters -> {ok, CheckpointWriters};
-        Other -> {unexpected_writers, Other}
-    end.
+    {ok, Hits}.
 
 path_relative(Root, Path) ->
     RootS = lists:flatten(Root) ++ "/",
