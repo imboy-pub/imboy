@@ -617,10 +617,20 @@ def _two_round_writers(windows):
     ] * ROUNDS
     if len(windows) != len(expected) or len({w.get("partition_key") for w in windows}) != 1:
         return False
+    # Both identities must survive every handoff, including the inactive slot.
+    instances = (windows[0].get("writer398") or {}).get("slot_instances")
+    if (not isinstance(instances, dict) or set(instances) != {"blue", "green"}
+            or not all(type(v) is str and prep.HEX64.fullmatch(v) for v in instances.values())
+            or instances["blue"] == instances["green"]):
+        return False
     last_epoch, last_seq, seen = None, 0, set()
     for w, (name, slot, node) in zip(windows, expected):
         writer = w.get("writer398")
         if (not writer or w["window_name"] != name or w["nginx_target_node"] != node
+                or writer.get("slot_instances") != instances or writer.get("instance_sha256") != instances[slot]
+                or type(writer.get("handoff_sha256")) is not str or not prep.HEX64.fullmatch(writer["handoff_sha256"])
+                or type(writer.get("receipt_count")) is not int or writer["receipt_count"] <= 0
+                or writer["receipt_count"] != w["checkpoint_seq_after"] - w["checkpoint_seq_before"]
                 or writer["slot"] != slot or writer["handoff_sha256"] in seen
                 or w["checkpoint_seq_before"] < last_seq or not w["both_slots_lifecycle_ready"]
                 or not w["port_sets_disjoint"] or not w["checkpoint_advanced"]
@@ -2340,6 +2350,7 @@ def _writer_binding(before, after, first, last, lo, hi, rows, receipts, ports, a
                 or row["client_port"] not in ports[index] or receipts.get(row["seq_id"]) != binding):
             return None
     return {"slot": writer, "epoch": binding[1], "instance_sha256": binding[0],
+            "slot_instances": {"blue": actors[0], "green": actors[1]},
             "handoff_sha256": binding[2], "receipt_count": len(advances)}
 
 

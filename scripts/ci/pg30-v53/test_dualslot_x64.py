@@ -125,7 +125,10 @@ class ProjectionSampleTests(unittest.TestCase):
         for i in range(5):
             node = dsl.GREEN_NODE if i % 2 else dsl.BLUE_NODE
             name = "cutover_overlap" if i % 2 else "switchback_overlap"
-            writer = dict(slot="green" if i % 2 else "blue", epoch=41+i, handoff_sha256=str(i))
+            slot = "green" if i % 2 else "blue"
+            instances = {"blue": "b"*64, "green": "a"*64}
+            writer = dict(slot=slot, epoch=41+i, handoff_sha256=str(i)*64,
+                          instance_sha256=instances[slot], slot_instances=instances, receipt_count=1)
             snap = {"ownership_verified": True}
             windows.append(dict(window_name=name if i else "pre_cutover_overlap", partition_key="c2c:1:2",
                                 nginx_target_node=node, writer398=writer, blue_after=snap, green_after=snap,
@@ -136,6 +139,17 @@ class ProjectionSampleTests(unittest.TestCase):
         self.assertTrue(result["two_round_writer_binding_observed"])
         self.assertEqual(result["status"], "NOT_ATTESTED")
         self.assertFalse(dsl._two_round_writers(windows[:-1]))
+        for index, field in [(1, "blue"), (2, "blue"), (3, "green"), (4, "green")]:
+            original = windows[index]["writer398"]
+            changed = dict(original["slot_instances"], **{field: "c"*64})
+            windows[index]["writer398"] = dict(original, slot_instances=changed,
+                                                instance_sha256=changed[original["slot"]])
+            self.assertFalse(dsl._two_round_writers(windows))
+            windows[index]["writer398"] = original
+        for update in (dict(instance_sha256="d"*64), dict(slot_instances=None),
+                       dict(receipt_count=2), dict(handoff_sha256="bad")):
+            altered = windows[:-1] + [dict(windows[-1], writer398=windows[-1]["writer398"] | update)]
+            self.assertFalse(dsl._two_round_writers(altered))
         windows[-1]["writer398"]["epoch"] = 41
         self.assertFalse(dsl._two_round_writers(windows))
 
