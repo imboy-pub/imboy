@@ -84,21 +84,6 @@ child_spec(_) ->
         modules => [?MODULE]
     }.
 
-fenced_static_profile_error(Request) when is_map(Request) ->
-    case maps:find(idempotency_profile, Request) of
-        {ok, cs_conversation_v1} ->
-            ok;
-        {ok, _} ->
-            {error, invalid_idempotency_profile};
-        error ->
-            case maps:get(scope, Request, undefined) of
-                <<"cs-conversation:", _/binary>> -> {error, invalid_idempotency_profile};
-                _ -> ok
-            end
-    end;
-fenced_static_profile_error(_) ->
-    {error, invalid_fenced_event_request}.
-
 guarded_call(Op, Args, Timeout) ->
     case valid_wire_timeout(Timeout) of
         true -> call(Op, Args, Timeout);
