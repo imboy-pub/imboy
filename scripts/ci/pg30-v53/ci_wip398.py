@@ -1,0 +1,445 @@
+"""Same-job WIP398 build, fixture and runtime bindings. No deployment privileges."""
+import hashlib
+import sys
+import tarfile
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+
+import prepare_v53 as p
+import wip398 as w
+
+FROZEN = os.environ.get("PG30_WIP398_SHA256", "")
+CONTENT = "edc4d114ccc66a812b74751035d5bed671b0f4220212bb5cbb4245faec5072e7"
+PUBLIC_PARENT = "5fd5303f2273ace65db4cb5a6834276586d5e5db"
+PRE_REBASE = "9788374e9de7d92de9d477f6a5407162a1e21e79"
+BASE_TREE = "3a97843375f77f74d21c03df23df831d12b7924c"
+PAIR_REF = "refs/heads/ci/pg30-wip398-dualslot-r3"
+REFS = {"refs/heads/ci/pg30-wip398-native-r2": ("blue",),
+        PAIR_REF: ("blue", "green")}
+# These are the real naming bases, never a Git identity for uncommitted bytes.
+PINS = {"blue": (p.BACKEND, p.TREE),
+        "green": ("6ea04775699d5cf07d79f57e8a3fdb0f2f10b2d2", "fa8db3253e4408ecb756f8e3ce7d78c33af19b07")}
+
+
+ARCHIVES = {"blue": w.BLUE_SHA256,
+            "green": "0abcfe3365021004b9668ac170fd789860cb7daccccd70afaf34a7dfbca5e3ef"}
+JOURNAL_DIGEST = "48ca9b6b57441cd05773293627b179c9a4fccd6fe6143dca1a2b07db2ac48441"
+SQL_DIGEST = "ce8a2167c27bbac7349c6f0f6920a62ffa4384be6181e7d061a874f57376acfe"
+SQL398 = {
+    f"imboy/priv/migrations/{w.MIGRATION}.up.sql": "d62bc02a7e6c6788e43a291815b87bebe6e86e84d02513daa5de3f038e99d92d",
+    f"imboy/priv/migrations/{w.MIGRATION}.down.sql": "2b78f06dba9de45833f3656ea3e3c47cdbaaeea9f3a881255e68d0d10804abbe",
+}
+SOURCE_TREES = {"blue": "1aa977a01783283fb27597c0077474a0361fd24a", "green": BASE_TREE}
+
+
+def paired():
+    return os.environ.get("GITHUB_REF") == PAIR_REF
+
+
+def source_sha(label):
+    return ARCHIVES[label] if paired() else FROZEN
+
+
+def source_archive(label):
+    return root() / (f"candidate-{label}.tar" if paired() else "candidate.tar")
+
+
+def sources():
+    return {label: {"sha256": digest, "bases": w.bases_for(digest),
+                    "backend_tree": SOURCE_TREES[label]} for label, digest in ARCHIVES.items()}
+
+
+def shared_inputs(files):
+    return {key: value for key, value in files.items()
+            if key.startswith(("journal/", "imboy/priv/", "imboy/include/", "imboy/config/"))
+            or key in ("imboy/Makefile", "imboy/erlang.mk", "imboy/relx.config", "imboy/VERSION",
+                       "imboy/scripts/ops/migration/drill_migrate.escript")}
+
+
+def check_shared_files(files):
+    for prefix, count, expected in (("journal/", 111, JOURNAL_DIGEST),
+                                    ("imboy/priv/migrations/", 768, SQL_DIGEST)):
+        subset = {name: sha for name, sha in files.items() if name.startswith(prefix)}
+        digest = hashlib.sha256(json.dumps(subset, sort_keys=True).encode()).hexdigest()
+        p.require(len(subset) == count and digest == expected, "shared source corpus mismatch")
+    p.require(all(files.get(name) == sha for name, sha in SQL398.items()), "wrong migration 398")
+
+
+def check_archives(repo):
+    inputs = {}
+    for label, digest in ARCHIVES.items():
+        archive = p.regular(source_archive(label))
+        files = w.archive_inputs(archive, digest)
+        base = w.bases_for(digest)["imboy"]
+        p.require(w.git(repo, "rev-parse", base + "^{tree}") == SOURCE_TREES[label],
+                  "source tree mismatch")
+        for path in ("deploy/native-shell/tools/build-backend.sh", "deploy/native-shell/tools/lib-payload.sh",
+                     "scripts/ci/pg30-v53/prepare_v53.py", "scripts/ci/pg30-v53/pg_readiness.py"):
+            p.require(p.digest(repo / path) == files["imboy/" + path], "frozen build tool mismatch")
+        check_shared_files(files)
+        inputs[label] = shared_inputs(files)
+        w.check_sql([Path(key).name for key in files
+                     if key.startswith("imboy/priv/migrations/") and key.endswith(".sql")])
+    p.require(inputs["blue"] == inputs["green"], "Journal, migration or runtime inputs differ")
+    return inputs["blue"]
+
+
+def active():
+    return os.getenv("GITHUB_REF") in REFS
+
+
+def root():
+    return Path(os.environ["PG30_ROOT"]).resolve(strict=True)
+
+
+def admission():
+    p.native_actions()
+    env = os.environ
+    p.require(active() and env["GITHUB_REPOSITORY"] == "imboy-pub/imboy"
+              and env["GITHUB_EVENT_NAME"] == "push" and env["GITHUB_RUN_ATTEMPT"] == "1",
+              "expected dedicated first push")
+    event = json.loads(Path(env["GITHUB_EVENT_PATH"]).read_text())
+    p.require(event.get("created") is True and event.get("forced") is False
+              and event.get("deleted") is False and event["after"] == env["GITHUB_SHA"]
+              and event["ref"] == env["GITHUB_REF"], "wrong push identity")
+    return REFS[env["GITHUB_REF"]]
+
+
+def content_digest(archive):
+    # The controller contains this pin. Check its bytes directly against the
+    # reviewed checkout. INPUTS.sha256 also contains the controller digest.
+    rows, sums = [], []
+    controller = "imboy/scripts/ci/pg30-v53/ci_wip398.py"
+    with tarfile.open(archive, "r:") as tar:
+        for item in tar:
+            p.require(item.isfile() or item.issym(), "unexpected archive member")
+            value = item.linkname if item.issym() else hashlib.sha256(tar.extractfile(item).read()).hexdigest()
+            if item.name == "INPUTS.sha256":
+                p.require(tar.extractfile(item).read() == "".join(sums).encode(), "input manifest mismatch")
+            elif item.isfile() and item.name != "BASES":
+                sums.append(f"{value}  {item.name}\n")
+            if item.name == controller:
+                p.require(item.isfile() and value == p.digest(Path(__file__)), "controller mismatch")
+                value = "checked-against-controller"
+            if item.name != "INPUTS.sha256":
+                rows.append((item.name, item.mode, item.issym(), value))
+    return hashlib.sha256(json.dumps(rows, ensure_ascii=True).encode()).hexdigest()
+
+
+def source_check(repo, slots):
+    if paired():
+        p.require(tuple(slots) == ("blue", "green"), "incomplete slot pair")
+        check_archives(repo)
+    else:
+        single_source_check(repo, source_archive("blue"))
+    check_history(repo, slots)
+
+
+def single_source_check(repo, archive):
+    files = w.archive_inputs(archive, FROZEN)
+    p.require(content_digest(archive) == CONTENT, "unreviewed WIP content")
+    for path in ("deploy/native-shell/tools/build-backend.sh", "deploy/native-shell/tools/lib-payload.sh",
+                 "scripts/ci/pg30-v53/diagnostics.sh", "scripts/ci/pg30-v53/publish_in_pinned_root.sh",
+                 "scripts/ci/pg30-v53/wip398.py", "scripts/ci/pg30-v53/prepare_v53.py",
+                 "scripts/ci/pg30-v53/pg_readiness.py", "scripts/ci/pg30-v53/dualslot_x64.py",
+                 "scripts/ci/pg30-v53/live_v53.py", "scripts/ci/pg30-v53/migrate_v53.py",
+                 ".github/workflows/pg30-v53-native-preflight.yml",
+                 ".github/workflows/pg30-x64-dualslot-rehearsal.yml"):
+        p.require(p.digest(repo / path) == files["imboy/" + path], "frozen build tool mismatch")
+
+
+def check_history(repo, slots):
+    base = w.BASES["imboy"]
+    p.require(w.git(repo, "rev-parse", base + "^{tree}") == BASE_TREE, "rebased tree changed")
+    paths = ("include", "priv", "config", "deploy/native-shell", "Makefile", "erlang.mk",
+             "relx.config", "VERSION", "scripts/imboy_ctl")
+    p.require(not w.git(repo, "diff", "--name-only", PRE_REBASE, base, "--", *paths),
+              "unexpected rebase outside reviewed source changes")
+    for label in slots:
+        sha, tree = PINS[label]
+        p.require(w.git(repo, "rev-parse", sha + "^{tree}") == tree, "slot base tree changed")
+        diff = w.git(repo, "diff", "--name-only", sha, PRE_REBASE, "--", "src", *paths)
+        p.require(not diff, "slot naming bases have different runtime sources")
+
+
+def build_slot(repo, label, image):
+    # Identical in-container paths prevent source path drift in Journal debug info.
+    r = root()
+    dest = r / ("wip-" + label)
+    pg = "/opt/imboy/runtime"
+    cid = r / f"build-{label}.cid"
+    p.require(not cid.exists() and not cid.is_symlink(), "stale build invocation")
+    dest.mkdir(mode=0o700)
+    args = ["docker", "run", "--cidfile", str(cid), "--rm", "--pull=never", "--platform", "linux/amd64",
+            "--user", f"{os.getuid()}:{os.getgid()}"]
+    for src, target in [(repo, "/controller"), (source_archive(label), "/candidate.tar"),
+                        (r / "otp", r / "otp"), (pg, pg)]:
+        args += ["--mount", f"type=bind,src={src},dst={target},readonly"]
+    args += ["--mount", f"type=bind,src={dest},dst=/job", "-e", "HOME=/job",
+             "-e", f"PATH={r}/otp/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+             "-e", f"LD_LIBRARY_PATH={pg}/postgresql/lib", image, "bash",
+             "/controller/deploy/native-shell/tools/build-backend.sh",
+             "--wip-tar", "/candidate.tar", "--wip-sha256", source_sha(label), "--out", "/job/build", "--jobs", "3"]
+    subprocess.run(args, check=True)
+    return dest / "build"
+
+
+def slot_manifest(release, label):
+    """Keep original BUILD_FILES immutable and bind the separate deployment identity."""
+    return {"base_sha": PINS[label][0], "base_tree": PINS[label][1],
+            "source_sha256": source_sha(label), "slot": label,
+            "build_manifest": p.digest(release / "BUILD_FILES.sha256")}
+
+
+def deploy_copy(out, label):
+    # Only this private test copy contains the slot descriptor.
+    dest = out / "slot"
+    shutil.copytree(out / "backend", dest, symlinks=True)
+    descriptor = dest / "delivery-build/slot.json"
+    p.write_json(descriptor, slot_manifest(out / "backend", label))
+    with (dest / "BUILD_FILES.sha256").open("a") as stream:
+        stream.write(f"{p.digest(descriptor)}  ./delivery-build/slot.json\n")
+    return p.digest(dest / "BUILD_FILES.sha256")
+
+
+def check_slot(release, label, expected):
+    p.require(p.digest(release / "BUILD_FILES.sha256") == expected, "slot manifest mismatch")
+    w.check_release(release)
+    original = release.parent / "backend"
+    desc = p.regular(release / "delivery-build/slot.json")
+    p.require(json.loads(desc.read_text()) == slot_manifest(original, label), "wrong slot identity")
+    suffix = f"{p.digest(desc)}  ./delivery-build/slot.json\n".encode()
+    p.require((release / "BUILD_FILES.sha256").read_bytes() ==
+              (original / "BUILD_FILES.sha256").read_bytes() + suffix, "slot differs from verified build")
+
+
+def pair_identity():
+    return {"sources": sources(), "journal_files_sha256": JOURNAL_DIGEST,
+            "migration_files_sha256": SQL_DIGEST, "controller_tree": os.environ["PG30_CONTROLLER_TREE"]}
+
+
+def context():
+    identity = pair_identity() if paired() else {"wip_sha256": FROZEN}
+    return {**identity, "run_id": os.environ["GITHUB_RUN_ID"], "run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
+            "controller_sha": os.environ["GITHUB_SHA"], "ref": os.environ["GITHUB_REF"],
+            "migration_head_expected": 398}
+
+
+def receipt_path():
+    return root() / "evidence/wip398-binding.json"
+
+
+def origin_path(label):
+    return receipt_path().with_name(f"wip398-origin-{label}.json")
+
+
+def build_origin(repo, image, label, row):
+    # The Docker client writes this outside the writable job mount. Never add
+    # invocation identity to the release or use it to satisfy raw distinctness.
+    cid = p.regular(root() / f"build-{label}.cid").read_text().strip()
+    p.require(p.HEX64.fullmatch(cid), "invalid build invocation")
+    out = root() / f"wip-{label}" / "build"
+    p.require(p.digest(p.regular(out / "input.tar")) == source_sha(label), "build origin mismatch")
+    backend = out / "backend"
+    raw = p.regular(backend / "BUILD_FILES.sha256")
+    p.require(p.digest(raw) == row["build"]["manifest_sha256"], "raw manifest mismatch")
+    payload = sorted(line for line in raw.read_text().splitlines()
+                     if not line[68:].startswith("delivery-build/"))
+    p.require(payload, "empty release payload")
+    return {"context": context(), "image": image, "slot": label,
+            "source_bases": w.bases_for(source_sha(label)), "platform": "linux/amd64",
+            "builder_sha256": p.digest(repo / "deploy/native-shell/tools/build-backend.sh"),
+            "invocation_sha256": hashlib.sha256(cid.encode()).hexdigest(),
+            "dependencies_sha256": p.digest(p.regular(backend / "delivery-build/dependency-commits.tsv")),
+            "payload_sha256": hashlib.sha256(json.dumps(payload).encode()).hexdigest(),
+            "raw_manifest": row["build"]["manifest_sha256"],
+            "slot_manifest": row["slot_manifest"]}
+
+
+def verify_origins(repo, image, slots):
+    origins = []
+    for label, row in slots.items():
+        path = p.regular(origin_path(label))
+        origin = build_origin(repo, image, label, row)
+        p.require(p.digest(path) == row["origin_sha256"] and json.loads(path.read_text()) == origin,
+                  "build origin mismatch")
+        origins.append(origin)
+    p.require(len({o["invocation_sha256"] for o in origins}) == len(slots),
+              "duplicate build invocation")
+    distinct_artifacts(slots)
+    p.require(len({o["payload_sha256"] for o in origins}) == len(slots),
+              "identical release payloads")
+
+
+def distinct_artifacts(slots):
+    p.require(len({r["build"]["manifest_sha256"] for r in slots.values()}) == len(slots),
+              "identical raw builds cannot be distinguished by slot labels")
+    p.require(len({r["slot_manifest"] for r in slots.values()}) == len(slots),
+              "duplicate slot manifests")
+
+
+def check_backend_pair(libraries):
+    for module in ("message_ds", "msg_journal_device_ack", "msg_journal_transport_client", "msg_journal_projector",
+                   "msg_journal_decision_relay", "msg_journal_grant_coordinator",
+                   "msg_journal_owned_lane", "msg_journal_route_dispatch", "msg_journal_transport_ops"):
+        hashes = set()
+        for label in ARCHIVES:
+            paths = list(libraries[label].glob(f"imboy-*/ebin/{module}.beam"))
+            p.require(len(paths) == 1, "missing or ambiguous business module")
+            hashes.add(p.digest(p.regular(paths[0])))
+        distinct = module in ("message_ds", "msg_journal_device_ack", "msg_journal_transport_client")
+        p.require(len(hashes) == (2 if distinct else 1), "backend compatibility mismatch")
+
+
+def check_controller(repo):
+    p.require(w.git(repo, "rev-parse", "HEAD") == os.environ["GITHUB_SHA"]
+              and w.git(repo, "show", "-s", "--format=%P", "HEAD") == PUBLIC_PARENT
+              and not w.git(repo, "status", "--porcelain", "--untracked-files=normal"),
+              "wrong or dirty controller checkout")
+    if paired():
+        p.require(w.git(repo, "rev-parse", "HEAD^{tree}") == os.environ["PG30_CONTROLLER_TREE"],
+                  "controller tree mismatch")
+
+
+def verify_pair():
+    labels = admission()
+    if paired():
+        repo = Path(__file__).resolve().parents[3]
+        check_controller(repo)
+        source_check(repo, labels)
+    path = p.regular(receipt_path())
+    p.require(p.digest(path) == os.environ["PG30_PAIR_SHA256"], "pair receipt digest mismatch")
+    doc = json.loads(path.read_text())
+    p.require(doc["context"] == context() and set(doc["slots"]) == set(labels),
+              "wrong workflow or slot set")
+    p.require(doc["image"] == p.regular(root() / "publisher-image-id").read_text().strip(),
+              "publisher image binding changed")
+    for label in labels:
+        out = root() / ("wip-" + label) / "build"
+        row = doc["slots"][label]
+        verified = w.verify(out, source_sha(label), row["build"]["manifest_sha256"])
+        p.require(verified == row["build"], "WIP build changed")
+        check_slot(out / "slot", label, row["slot_manifest"])
+    verify_origins(Path(__file__).resolve().parents[3], doc["image"], doc["slots"])
+    if len(labels) == 2:
+        check_pair_builds(doc["slots"])
+        def journal(label):
+            matches = list((root() / f"wip-{label}/build/slot/lib").glob("imboy_journal-*/ebin"))
+            p.require(len(matches) == 1, "expected one Journal per slot")
+            return matches[0]
+        p.require(w.check_beams(journal("blue"), journal("green")) == 27, "wrong Journal module count")
+        check_backend_pair({k: root() / f"wip-{k}/build/slot/lib" for k in labels})
+    return doc
+
+
+def main():
+    os.umask(0o077)
+    labels = admission()
+    repo = Path(__file__).resolve().parents[3]
+    check_controller(repo)
+    source_check(repo, labels)
+    if sys.argv[1:] == ["--check-pair"]:
+        p.require(paired(), "pair preflight requires dedicated branch")
+        return
+    p.require(not sys.argv[1:], "unexpected controller arguments")
+    image = p.regular(root() / "publisher-image-id").read_text().strip()
+    p.require(image.startswith("sha256:") and p.HEX64.fullmatch(image[7:]), "unbound publisher")
+    slots = {}
+    for label in labels:
+        out = build_slot(repo, label, image)
+        build = w.verify(out, source_sha(label), p.digest(out / "backend/BUILD_FILES.sha256"))
+        slots[label] = {"build": build, "slot_manifest": deploy_copy(out, label)}
+        check_slot(out / "slot", label, slots[label]["slot_manifest"])
+        path = origin_path(label)
+        p.write_json(path, build_origin(repo, image, label, slots[label]))
+        slots[label]["origin_sha256"] = p.digest(path)
+    verify_origins(repo, image, slots)
+    if paired():
+        check_pair_builds(slots)
+    p.write_json(receipt_path(), {"context": context(), "slots": slots, "image": image})
+    os.environ["PG30_PAIR_SHA256"] = p.digest(receipt_path())
+    verify_pair()
+    with Path(os.environ["GITHUB_ENV"]).open("a") as stream:
+        stream.write("PG30_PAIR_SHA256=" + os.environ["PG30_PAIR_SHA256"] + "\n")
+
+
+def clean_schema(sql, head):
+    p.require(head in (397, 398), "unrecognized migration head")
+    state = sql("SELECT version || '|' || dirty FROM public.schema_migrations")
+    p.require(state in (f"{head}|false\n", f"{head}|f\n"), f"fixture migration not clean {head}")
+    if head == 398:
+        for name in ("scope", "owner", "decision"):
+            table = "msg_journal_projector_" + name
+            p.require(sql(f"SELECT to_regclass('public.{table}') IS NOT NULL") == "t\n",
+                      "migration 398 table absent")
+
+
+def check_pair_builds(slots):
+    p.require(set(slots) == set(ARCHIVES), "incomplete slot pair")
+    for label, digest in ARCHIVES.items():
+        build = slots[label]["build"]
+        p.require(build.get("wip_sha256") == digest and build.get("bases") == w.bases_for(digest)
+                  and build.get("migration_head_expected") == 398 and build.get("sql_files") == 768,
+                  "wrong slot source or migration count")
+        p.require(build.get("migration_pair") == SQL398,
+                  "slot migration mismatch")
+
+
+def binding(pair):
+    if paired():
+        check_pair_builds(pair["slots"])
+    migration = pair["slots"]["blue"]["build"]["migration_pair"]
+    sides = {side: migration[f"imboy/priv/migrations/{w.MIGRATION}.{side}.sql"]
+             for side in ("up", "down")}
+    p.require(len(migration) == 2 and all(p.HEX64.fullmatch(v) for v in sides.values()),
+              "invalid migration pair")
+    identity = {"wip_sha256": FROZEN, "backend_base": w.BASES["imboy"]}
+    if paired():
+        identity = pair_identity()
+    return {**identity, "pair_sha256": os.environ["PG30_PAIR_SHA256"],
+            "slot_manifests": {k: v["slot_manifest"] for k, v in pair["slots"].items()},
+            "migration_pair": sides,
+            "journal_base": w.BASES["journal"]}
+
+
+def check_migration(mig, pair):
+    p.require(mig.get("fixture_base_sha") == p.BACKEND and mig.get("migration_head") == 398 and mig.get("dirty") is False
+              and mig.get("wip398") == binding(pair)
+              and mig.get("stage") == "MIGRATED_AND_SEEDED_FIXTURE_ONLY"
+              and mig.get("runtime_role_non_superuser") is True
+              and mig.get("runtime_sql_matches") is True and mig.get("runtime_c2g_fence_acl_verified") is True,
+              "migration does not belong to this WIP pair")
+
+
+def check_verdict(doc, native, pair):
+    expected = binding(pair)
+    if doc.get("verdict") == "PASS" or doc.get("cutover_completed"):
+        data = doc.get("bindings", {})
+        p.require(data.get("migration_head") == 398 and data.get("pair_sha256") == expected["pair_sha256"]
+                  and all(data.get(k) == doc.get(k) for k in ("pg_system_identifier", "pg_container_id")),
+                  "cutover bindings disagree with fixture or pair")
+    loaded = doc.get("loaded_wip_beams", {})
+    p.require(set(loaded) == {"blue", "green"} and native.get("loaded_wip_beams") == loaded,
+              "missing running slot attestations")
+    if paired():
+        key = "msg_journal_transport_client"
+        p.require(loaded["blue"].get(key) != loaded["green"].get(key), "duplicate running client")
+    for slot, hashes in loaded.items():
+        p.require(set(hashes) == {"imboy_app", "imboy_sup", "msg_journal_projector", "msg_journal_transport_client"},
+                  "missing WIP module")
+        for mod, value in hashes.items():
+            candidates = list((root() / f"wip-{slot}/build/slot/lib").glob(f"imboy-*/ebin/{mod}.beam"))
+            p.require(len(candidates) == 1 and p.digest(candidates[0]) == value,
+                      "running module differs from slot")
+    p.require(set(pair["slots"]) == {"blue", "green"} and doc.get("wip398") == expected
+              and native.get("wip398") == expected and doc.get("pg_system_identifier")
+              and doc.get("pg_system_identifier") == native.get("pg_system_identifier")
+              and doc.get("pg_container_id") and doc.get("pg_container_id") == native.get("pg_container_id"),
+              "wrong double-slot evidence")
+
+
+if __name__ == "__main__":
+    main()
