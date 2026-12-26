@@ -129,15 +129,17 @@ def verify_sql(files, directory):
     return len(expected)
 
 
-def check_receipt(receipt, expected):
+def check_receipt(receipt, expected, *, profile="phase1_delivery"):
+    require(profile in ("phase1_delivery", "pro"), "unknown native build profile")
     fields = {}
     for line in receipt.splitlines():
         key, value = line.split("=", 1)
         require(key not in fields, "duplicate receipt field")
         fields[key] = value
     required = dict(prep.RUNTIME, BUILD_FORMAT="PG30_WIP_398", WIP_SHA256=expected,
-                    PRODUCT_PROFILE="phase1_delivery", BUILD_TEST_STATUS="NOT_RUN")
+                    BUILD_TEST_STATUS="NOT_RUN")
     del required["SOURCE_SHA"]
+    require(fields.get("PRODUCT_PROFILE") == profile, "native WIP product profile mismatch")
     require("SOURCE_SHA" not in fields and required.items() <= fields.items(),
             "not a matching native WIP receipt")
     version = fields["BACKEND_VERSION"]
@@ -198,7 +200,7 @@ def build(archive, expected, out):
     return verify(out, expected, digest(out / "backend/BUILD_FILES.sha256"))
 
 
-def verify(out, expected, manifest_sha):
+def verify(out, expected, manifest_sha, *, profile="phase1_delivery"):
     prep.native_actions()
     require(digest(out / "backend/BUILD_FILES.sha256") == manifest_sha, "unexpected artifact manifest")
     files = archive_inputs(out / "input.tar", expected)
@@ -206,7 +208,7 @@ def verify(out, expected, manifest_sha):
     source = work / "imboy"
     meta = release / "delivery-build"
     require((meta / "source.txt").read_text() == base_text(expected), "receipt base mismatch")
-    version = check_receipt((meta / "build.env").read_text(), expected)
+    version = check_receipt(prep.regular(meta / "build.env").read_text(), expected, profile=profile)
     require(digest(source / "VERSION") == files["imboy/VERSION"]
             and (source / "VERSION").read_text().strip() == version, "release version mismatch")
     check_release(release)

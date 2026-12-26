@@ -310,6 +310,12 @@ def check_controller(repo):
                   "controller tree mismatch")
 
 
+def verify_slot_build(out, label, manifest_sha):
+    # The reviewed lane selects the required profile, never the supplied RTC manifest.
+    profile = "pro" if formal_pair() else "phase1_delivery"
+    return w.verify(out, source_sha(label), manifest_sha, profile=profile)
+
+
 def verify_pair():
     labels = admission()
     if paired():
@@ -326,7 +332,7 @@ def verify_pair():
     for label in labels:
         out = root() / ("wip-" + label) / "build"
         row = doc["slots"][label]
-        verified = w.verify(out, source_sha(label), row["build"]["manifest_sha256"])
+        verified = verify_slot_build(out, label, row["build"]["manifest_sha256"])
         p.require(verified == row["build"], "WIP build changed")
         check_slot(out / "slot", label, row["slot_manifest"])
     verify_origins(Path(__file__).resolve().parents[3], doc["image"], doc["slots"])
@@ -404,7 +410,7 @@ def main():
     slots = {}
     for label in labels:
         out = build_slot(repo, label, image)
-        build = w.verify(out, source_sha(label), p.digest(out / "backend/BUILD_FILES.sha256"))
+        build = verify_slot_build(out, label, p.digest(out / "backend/BUILD_FILES.sha256"))
         slots[label] = {"build": build, "slot_manifest": deploy_copy(out, label)}
         check_slot(out / "slot", label, slots[label]["slot_manifest"])
         path = origin_path(label)

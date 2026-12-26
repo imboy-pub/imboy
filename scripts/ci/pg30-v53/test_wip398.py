@@ -77,6 +77,13 @@ class BindingTest(unittest.TestCase):
                 "OS_VERSION_ID=24.04\nARCH=x86_64\nOTP_VERSION=29.2.1\nERTS_VERSION=17.1.4\n"
                 "PRODUCT_PROFILE=phase1_delivery\nBUILD_TEST_STATUS=NOT_RUN\nBACKEND_VERSION=1.2\n")
         self.assertEqual("1.2", w.check_receipt(data, sha))
+        pro = data.replace("phase1_delivery", "pro")
+        self.assertEqual("1.2", w.check_receipt(pro, sha, profile="pro"))
+        for raw, profile in ((data, "pro"), (pro, "phase1_delivery"),
+                             (pro.replace("=pro", "=other"), "other"),
+                             (data + "PRODUCT_PROFILE=pro\n", "pro")):
+            with self.subTest(profile=profile), self.assertRaises(ValueError):
+                w.check_receipt(raw, sha, profile=profile)
         for bad in [data.replace(sha, "2"*64), data.replace("x86_64", "arm64"),
                     data.replace("29.2.1", "29.2"), data + "SOURCE_SHA=abcd\n", data * 2]:
             with self.assertRaises(ValueError):

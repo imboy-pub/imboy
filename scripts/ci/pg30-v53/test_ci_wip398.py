@@ -69,6 +69,15 @@ class Actions398(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "first push"):
                 ci.admission()
 
+    def test_formal_pair_requires_pro_on_each_slot(self):
+        from formal_v53 import FORMAL_REF
+        for ref, profile in ((FORMAL_REF, "pro"), (ci.PAIR_REF, "phase1_delivery")):
+            with patch.dict(os.environ, GITHUB_REF=ref, PG30_FORMAL_PAIR="398-v63"), patch.object(
+                    ci.w, "verify") as verify:
+                for label in ("blue", "green"):
+                    ci.verify_slot_build(Path(label), label, "a"*64)
+                    verify.assert_called_with(Path(label), ci.source_sha(label), "a"*64, profile=profile)
+
     def test_sql_must_be_clean_at_expected_head_with_all_tables(self):
         def query(sql):
             return "398|f\n" if "schema_migrations" in sql else "t\n"
