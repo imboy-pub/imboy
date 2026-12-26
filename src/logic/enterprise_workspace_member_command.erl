@@ -245,7 +245,7 @@ sealed_departure_intent(
         ->
             enterprise_internal_idempotency:begin_tx(Conn, Ctx, ?RECEIPT_TYPE, Key, Digest);
         {ok, #{<<"request_digest">> := Digest}} ->
-            {error, security_gate_closed};
+            {error, idempotency_conflict};
         {ok, _} ->
             {error, digest_conflict};
         {error, _} ->
@@ -280,7 +280,11 @@ replay({ok, replay, #{response_code := Status, response_body := Body}}) when is_
 replay({ok, pending}) ->
     fail(idempotency_conflict);
 replay({error, Reason}) ->
-    fail(Reason).
+    fail(Reason);
+replay(_) ->
+    %% Defensive: never crash with function_clause on an unexpected begin_tx
+    %% decision inside a transaction (e.g. {ok, inserted} from a stale lookup).
+    fail(idempotency_conflict).
 
 require(ok) -> ok;
 require({ok, Value}) -> Value;
