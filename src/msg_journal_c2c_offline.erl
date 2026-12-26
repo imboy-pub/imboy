@@ -74,9 +74,9 @@ scan(After, Limit, Budget, #{rows := Rows, skipped := Skipped}) when Limit =:= 0
     {lists:reverse(Rows), After, true, Skipped};
 scan(After, Limit, Budget, #{proof := Proof, deadline := Deadline} = State) ->
     Count = min(min(Limit, Budget), ?PAGE_MAX),
-    {ok, {ok, Refs, More}, _} = msg_journal_route:c2c_replay_refs(
+    {ok, {ok, Refs, More}, _} = msg_journal_route:request(c2c_replay_refs, [
         Proof, After, Count, remaining(Deadline)
-    ),
+    ]),
     {Last, NextLimit, NextState} = lists:foldl(fun read_ref/2, {After, Limit, State}, Refs),
     case More of
         true ->

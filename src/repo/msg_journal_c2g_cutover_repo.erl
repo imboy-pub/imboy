@@ -88,7 +88,9 @@ committed_fence(Gid) ->
 ) -> ok | {error, term()}.
 ensure_parent_moderation_roles(Tenant, Group, Epoch, Timeout, Scope) ->
     case
-        msg_journal_route:parent_group_moderation_roles_ready(Tenant, Group, Epoch, Scope, Timeout)
+        msg_journal_route:request(parent_group_moderation_roles_ready, [
+            Tenant, Group, Epoch, Scope, Timeout
+        ])
     of
         {ok, {ok, true}, _} -> ok;
         {ok, {ok, false}, _} -> bind_moderation_roles(Tenant, Group, Epoch, Timeout, Scope);

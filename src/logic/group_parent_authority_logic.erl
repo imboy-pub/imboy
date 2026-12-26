@@ -47,13 +47,9 @@ initialize_parent(Group, Epoch, Tenant, HighWater, Members, Timeout, Scope, Stag
     Token =
         <<Scope/binary, "-initial:", (integer_to_binary(Group))/binary, ":",
             (integer_to_binary(Epoch))/binary>>,
-    case msg_journal_route:supports_read_only_group_parent(Timeout) of
+    case msg_journal_route:request(supports_read_only_group_parent, [Timeout]) of
         {ok, ok, _} ->
-            case
-                elib_pg:with_tx(fun(Conn) ->
-                    group_parent_authority_intent_repo:reserve_tx(Conn, Tenant, Group, Epoch, Token)
-                end)
-            of
+            case reserve_intent(Tenant, Group, Epoch, Token) of
                 {ok, 1, State} when State =:= <<"reserved">>; State =:= <<"held">> ->
                     initialize_parent_hold(
                         Group, Epoch, Tenant, HighWater, Members, Token, Timeout, Stage
@@ -71,8 +67,9 @@ initialize_parent(Group, Epoch, Tenant, HighWater, Members, Timeout, Scope, Stag
 
 initialize_parent_hold(Group, Epoch, Tenant, HighWater, Members, Token, Timeout, Stage) ->
     case
-        msg_journal_route:activate_parent_group_baseline(
-            Group, Tenant, Epoch, HighWater, Members, Token, Timeout
+        msg_journal_route:request(
+            {activate_parent_group_baseline, Group, Tenant, Epoch, HighWater, Members, Token,
+                Timeout}
         )
     of
         {ok, {ok, Mapping}, _} ->
@@ -130,16 +127,12 @@ publish_initial_parent(Group, Epoch, Token, Mapping, Timeout) ->
 %% A published or already staged token may be retried safely, but must not
 %% authorize running the original policy mutation again.
 hold(Tenant, Group, Epoch, Token, Timeout) ->
-    case
-        elib_pg:with_tx(fun(Conn) ->
-            group_parent_authority_intent_repo:reserve_tx(Conn, Tenant, Group, Epoch, Token)
-        end)
-    of
+    case reserve_intent(Tenant, Group, Epoch, Token) of
         {ok, Revision, Status} when Status =:= <<"reserved">>; Status =:= <<"held">> ->
             case
-                msg_journal_route:hold_group_parent_authority(
+                msg_journal_route:request(hold_group_parent_authority, [
                     Tenant, Group, Epoch, Revision, Token, Timeout
-                )
+                ])
             of
                 {ok, ok, _} ->
                     case
@@ -173,9 +166,9 @@ prepare_departure_ready(Tenant, Group, Epoch, Uid, Version, Token, Timeout) ->
     case hold(Tenant, Group, Epoch, Token, Timeout) of
         {ok, held, Revision} ->
             case
-                msg_journal_route:revoke_group_parent_member(
+                msg_journal_route:request(revoke_group_parent_member, [
                     Tenant, Group, Epoch, Uid, Version, Revision, Token, Timeout
-                )
+                ])
             of
                 {ok, {ok, Kind, _, _, Seq}, _} when Kind =:= committed; Kind =:= duplicate ->
                     fetch_departure(
@@ -199,8 +192,8 @@ prepare_revoked_departure(Tenant, Group, Epoch, Uid, Version, Seq, Token, Timeou
 
 fetch_departure(Tenant, {Group, Epoch, Uid, Version, Seq, Revision, Token}, Timeout) ->
     case
-        msg_journal_route:group_parent_departure_snapshot(
-            Tenant, Group, Epoch, Revision, Token, Uid, Timeout
+        msg_journal_route:request(
+            {group_parent_departure_snapshot, Tenant, Group, Epoch, Revision, Token, Uid, Timeout}
         )
     of
         {ok, {ok, Grants}, _} when is_map(Grants), not is_map_key(Uid, Grants) ->
@@ -300,9 +293,9 @@ recover_page(AfterGroup, Timeout) ->
 
 publish({Tenant, Group, Epoch, Revision, Token, Grants}, Timeout) ->
     case
-        msg_journal_route:publish_group_parent_authority(
+        msg_journal_route:request(publish_group_parent_authority, [
             Tenant, Group, Epoch, Revision, Token, Grants, Timeout
-        )
+        ])
     of
         {ok, ok, _} ->
             group_parent_authority_intent_repo:mark_published(Group, Epoch, Revision, Token);
@@ -401,3 +394,8 @@ backfill_parent_roles_page(Cursor) ->
 
 refresh_grants(<<"workspace">>) -> fun group_parent_authority_intent_repo:workspace_grants_tx/4;
 refresh_grants(<<"personal">>) -> fun group_parent_authority_intent_repo:channel_grants_tx/4.
+
+reserve_intent(Tenant, Group, Epoch, Token) ->
+    elib_pg:with_tx(fun(Conn) ->
+        group_parent_authority_intent_repo:reserve_tx(Conn, Tenant, Group, Epoch, Token)
+    end).

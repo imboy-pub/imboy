@@ -24,8 +24,8 @@ frame(
         {ok, #{expires_at_ms := Expires} = Proof} = msg_journal_ws_session:proof(State),
         Timeout = min(timeout(), Expires - erlang:system_time(millisecond)),
         true = Timeout > 0,
-        {ok, {ok, pending, ConvSeq, MemberVersion}, _Leader} = msg_journal_route:check_group_replay_tenure(
-            Group, Epoch, Event, Proof, Timeout
+        {ok, {ok, pending, ConvSeq, MemberVersion}, _Leader} = msg_journal_route:request(
+            {check_group_replay_tenure, Group, Epoch, Event, Proof, Timeout}
         ),
         {ok, CurrentProof} = msg_journal_ws_session:proof(State),
         true = msg_journal_ws_session:same_authority(Proof, CurrentProof),
@@ -65,14 +65,14 @@ action_frame(_, _, _, _, _) ->
     {error, unavailable}.
 
 authorize_action_frame(Group, Epoch, #{schema_version := 2} = Event, Proof, _, Timeout) ->
-    {ok, {ok, pending, _}, _} = msg_journal_route:check_group_action_replay(
+    {ok, {ok, pending, _}, _} = msg_journal_route:request(check_group_action_replay, [
         Group, Epoch, Event, Proof, Timeout
-    ),
+    ]),
     ok;
 authorize_action_frame(Group, Epoch, _, Proof, Uid, Timeout) ->
-    {ok, {ok, Recipients}, _} = msg_journal_route:group_action_recipients(
+    {ok, {ok, Recipients}, _} = msg_journal_route:request(group_action_recipients, [
         Group, Epoch, Proof, Timeout
-    ),
+    ]),
     true = lists:member(Uid, Recipients),
     ok.
 

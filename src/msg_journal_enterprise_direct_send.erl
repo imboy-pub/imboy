@@ -333,9 +333,9 @@ submit_group_snapshot(
     case msg_journal_route:enterprise_receipt_cutover(Tenant, status, remaining(Deadline)) of
         {ok, {ready, ReceiptEpoch, _, _}, _} ->
             case
-                msg_journal_route:enterprise_group_send_context(
+                msg_journal_route:request(enterprise_group_send_context, [
                     Group, Epoch, Lease, remaining(Deadline)
-                )
+                ])
             of
                 {ok, {ok, #{member_version := Version, recipient_uids := Uids}}, _} ->
                     append_group(
@@ -392,7 +392,7 @@ append_group(
     },
     case publish_exact_event_grant(Tenant, Event, Authority, Expiry, Deadline) of
         {ok, Key} ->
-            Result = msg_journal_route:append_enterprise_group(
+            Result = msg_journal_route:request(append_enterprise_group, [
                 Event,
                 Group,
                 Epoch,
@@ -400,7 +400,7 @@ append_group(
                 Lease,
                 Authority#{resource_grant_key => Key},
                 remaining(Deadline)
-            ),
+            ]),
             group_result(Result, Group, Epoch);
         Error ->
             Error
@@ -573,12 +573,12 @@ append_channel(
             case publish_exact_event_grant(Tenant, Event, Authority, Expiry, Deadline) of
                 {ok, Key} ->
                     channel_result(
-                        msg_journal_route:append_enterprise_channel(
+                        msg_journal_route:request(append_enterprise_channel, [
                             Request,
                             Lease,
                             Authority#{resource_grant_key => Key},
                             remaining(Deadline)
-                        )
+                        ])
                     );
                 Error ->
                     Error

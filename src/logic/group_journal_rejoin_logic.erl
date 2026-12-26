@@ -67,7 +67,7 @@ stage_invited_tx(Conn, Gid, Epoch, Uid, Issuer, Capacity, RequestId) ->
     end.
 
 stage_for_member_tx(Conn, Tenant, Gid, Epoch, Uid, {Issuer, _, RequestId} = Authority, Capacity) ->
-    case msg_journal_route:group_rejoin_context(Tenant, Gid, Epoch, Uid, timeout()) of
+    case group_rejoin_context(Tenant, Gid, Epoch, Uid, timeout()) of
         {ok, {ok, Version, Position}, _} ->
             Key = {Gid, Epoch, Uid, Version},
             case group_rejoin_intent_repo:stage_tx(Conn, Key, Authority, {Capacity, Position}) of
@@ -103,9 +103,9 @@ stage_channel_tx(Conn, Gid, Epoch, Uid, Capacity) ->
             case msg_journal_route:group_member_status(Gid, Tenant, Epoch, Uid, timeout()) of
                 {ok, {ok, active, _}, _} ->
                     case
-                        msg_journal_route:check_group_parent_authority(
+                        msg_journal_route:request(check_group_parent_authority, [
                             Tenant, Gid, Epoch, Uid, timeout()
-                        )
+                        ])
                     of
                         {ok, {ok, _, _}, _} -> already_member;
                         {ok, {error, Reason}, _} -> {error, Reason};
@@ -123,7 +123,7 @@ stage_channel_tx(Conn, Gid, Epoch, Uid, Capacity) ->
     end.
 
 stage_channel_admission_tx(Conn, Tenant, Gid, Epoch, Uid, Capacity) ->
-    case msg_journal_route:supports_channel_admission(timeout()) of
+    case msg_journal_route:request(supports_channel_admission, [timeout()]) of
         {ok, ok, _} -> reserve_channel_admission_tx(Conn, Tenant, Gid, Epoch, Uid, Capacity);
         _ -> {error, group_rejoin_unavailable}
     end.
@@ -257,7 +257,7 @@ apply_channel_admission_tx(
             );
         true ->
             case
-                msg_journal_route:admit_channel_group_member(
+                msg_journal_route:request(admit_channel_group_member, [
                     Tenant,
                     Gid,
                     Epoch,
@@ -266,7 +266,7 @@ apply_channel_admission_tx(
                     Revision,
                     Token,
                     Timeout
-                )
+                ])
             of
                 {ok, {ok, Outcome, _, _, _}, _} when Outcome =:= committed; Outcome =:= duplicate ->
                     pending;
@@ -330,9 +330,9 @@ submit(Key, Authorizer) ->
 
 submit_intent(Tenant, {Group, Epoch, Uid, Version} = Key, Capacity, Position, Authority, Retry) ->
     case
-        msg_journal_route:rejoin_group(
+        msg_journal_route:request(rejoin_group, [
             Tenant, Group, Epoch, Uid, Version, Position, Capacity, Authority, timeout()
-        )
+        ])
     of
         {ok, {ok, Outcome, Id, _, Seq}, _} when Outcome =:= committed; Outcome =:= duplicate ->
             {ok, Id, Seq};
@@ -345,7 +345,7 @@ submit_intent(Tenant, {Group, Epoch, Uid, Version} = Key, Capacity, Position, Au
     end.
 
 retry_at_current_position(Tenant, {Group, Epoch, Uid, Version} = Key, Capacity, Old, Authority) ->
-    case msg_journal_route:group_rejoin_context(Tenant, Group, Epoch, Uid, timeout()) of
+    case group_rejoin_context(Tenant, Group, Epoch, Uid, timeout()) of
         {ok, {ok, Version, New}, _} when New > Old ->
             case
                 elib_pg:with_tx(fun(Conn) ->
@@ -456,13 +456,9 @@ submit_member_admission(
     case needs_wal_status(Tenant, Gid, Epoch, Uid, NeedsWal) of
         {ok, absent} ->
             case
-                msg_journal_route:set_group_member(
-                    Gid,
-                    Tenant,
-                    Epoch,
-                    Uid,
-                    #{version => 1, status => active, muted_until_ms => 0},
-                    timeout()
+                msg_journal_route:request(
+                    {set_group_member, Gid, Tenant, Epoch, Uid,
+                        #{version => 1, status => active, muted_until_ms => 0}, timeout()}
                 )
             of
                 {ok, ok, _} -> project_member_admission(Gid, Epoch, Uid, Token);
@@ -567,13 +563,9 @@ recover_member_admission(Tenant, #{
     case msg_journal_route:group_member_status(Gid, Tenant, Epoch, Uid, timeout()) of
         {ok, {ok, absent}, _} ->
             case
-                msg_journal_route:set_group_member(
-                    Gid,
-                    Tenant,
-                    Epoch,
-                    Uid,
-                    #{version => 1, status => active, muted_until_ms => 0},
-                    timeout()
+                msg_journal_route:request(
+                    {set_group_member, Gid, Tenant, Epoch, Uid,
+                        #{version => 1, status => active, muted_until_ms => 0}, timeout()}
                 )
             of
                 {ok, ok, _} ->
@@ -626,3 +618,6 @@ lease_tenant() ->
 
 timeout() ->
     msg_journal_projector:timeout_ms().
+
+group_rejoin_context(Tenant, Group, Epoch, User, Timeout) ->
+    msg_journal_route:request(group_rejoin_context, [Tenant, Group, Epoch, User, Timeout]).

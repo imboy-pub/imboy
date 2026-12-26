@@ -235,7 +235,7 @@ base_request(Kind, Id, Target, Content) ->
     }.
 
 commit_action(Kind, MsgId, Group, Epoch, TargetMsgId, Request, Proof, Timeout) ->
-    case msg_journal_route:append_group_action(Group, Epoch, Request, Proof, Timeout) of
+    case msg_journal_route:request(append_group_action, [Group, Epoch, Request, Proof, Timeout]) of
         {ok, {ok, Outcome, EventId, Partition, Seq}, _Leader} when
             Outcome =:= committed; Outcome =:= duplicate
         ->
@@ -305,7 +305,9 @@ notify_members(Proof, Group, Epoch, EventId, Timeout) ->
         {ok, {ok, #{schema_version := 2, partition_seq := Seq} = Event}, _} ->
             notify_user(maps:get(actor, Proof), {journal_c2g_action, Group, Epoch, Seq, Event});
         {ok, {ok, #{partition_seq := Seq} = Event}, _} ->
-            case msg_journal_route:group_action_recipients(Group, Epoch, Proof, Timeout) of
+            case
+                msg_journal_route:request(group_action_recipients, [Group, Epoch, Proof, Timeout])
+            of
                 {ok, {ok, Recipients}, _} ->
                     Delivery = {journal_c2g_action, Group, Epoch, Seq, Event},
                     lists:foreach(fun(Uid) -> notify_user(Uid, Delivery) end, Recipients);

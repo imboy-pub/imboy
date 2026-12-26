@@ -146,7 +146,9 @@ session_proof(Auth) ->
 
 append(Action, MsgId, _Uid, Scope, Target, Epoch, Proof) ->
     Timeout = journal_timeout(),
-    case msg_journal_route:append_s2c_delete(Action, Scope, Target, Epoch, Proof, Timeout) of
+    case
+        msg_journal_route:request(append_s2c_delete, [Action, Scope, Target, Epoch, Proof, Timeout])
+    of
         {ok, {ok, Outcome, EventId, Partition, Seq}, _Leader} when
             Outcome =:= committed; Outcome =:= duplicate
         ->
@@ -325,7 +327,7 @@ authorize_delivery(_, _, _, _) ->
 delivery_authority(#{action := <<"C2C_DEL_EVERYONE">>}, Proof, Timeout) ->
     msg_journal_route:check_session_lease(Proof, Timeout);
 delivery_authority(#{scope := Group, source_epoch := Epoch, source_index := Index}, Proof, Timeout) ->
-    msg_journal_route:check_s2c_group_recipient(Group, Epoch, Index, Proof, Timeout).
+    msg_journal_route:request(check_s2c_group_recipient, [Group, Epoch, Index, Proof, Timeout]).
 
 %% ===================================================================
 %% Replies

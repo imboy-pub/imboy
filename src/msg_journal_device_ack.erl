@@ -266,7 +266,7 @@ accept(MsgId, Uid, Did, PartitionKey, #{applied_seq := AppliedSeq} = Frame, Time
                 #{log => InternalReason}
             )}
     end,
-    case msg_journal_route:append_device_ack(Proof, JournalEvent, PayloadMap, Timeout) of
+    case msg_journal_route:request(append_device_ack, [Proof, JournalEvent, PayloadMap, Timeout]) of
         {ok, {ok, Outcome, EventId, _Partition, _Seq}, _Leader} when
             Outcome =:= committed; Outcome =:= duplicate
         ->

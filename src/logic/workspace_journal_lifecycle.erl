@@ -150,7 +150,7 @@ scope_query(Conn, Filter, Params) ->
     elib_pg:query(Conn, Sql, Params).
 
 reserve(Conn, Rows, Name, Timeout) ->
-    case msg_journal_route:supports_read_only_group_parent(Timeout) of
+    case msg_journal_route:request(supports_read_only_group_parent, [Timeout]) of
         {ok, ok, _} ->
             Tenant = lists:usort([maps:get(<<"tenant">>, Row) || Row <- Rows]),
             reserve_for_tenant(Conn, Tenant, Rows, Name);

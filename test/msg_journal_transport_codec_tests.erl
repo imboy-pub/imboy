@@ -812,15 +812,15 @@ c2c_action_client_requires_proof_test_() ->
     [
         ?_assertEqual(
             {error, invalid_lease_proof},
-            msg_journal_transport_client:append_c2c_action(
+            msg_journal_transport_client:request(append_c2c_action, [
                 undefined, c2c_action_local_event(), c2c_action_payload_map(), 100
-            )
+            ])
         ),
         ?_assertEqual(
             {error, invalid_lease_proof},
-            msg_journal_transport_client:append_c2c_mutation(
+            msg_journal_transport_client:request(append_c2c_mutation, [
                 1, c2c_mutation_edit_request(), undefined, 100
-            )
+            ])
         )
     ].
 
@@ -1064,39 +1064,39 @@ set_lease_fence_wire_and_local_guard_test_() ->
         %% 本地守卫不发 wire：非法 key/status/timeout 返回 facade 同一错误
         ?_assertEqual(
             {error, invalid_lease_fence},
-            msg_journal_transport_client:set_lease_fence(
+            msg_journal_transport_client:request(set_lease_fence, [
                 {relation, <<"tn-a">>, 51, 51}, 3, revoked, 500
-            )
+            ])
         ),
         ?_assertEqual(
             {error, invalid_lease_fence},
-            msg_journal_transport_client:set_lease_fence(
+            msg_journal_transport_client:request(set_lease_fence, [
                 {user, <<"tn-a">>, 51}, 3, bad_status, 500
-            )
+            ])
         ),
         ?_assertEqual(
             {error, invalid_timeout},
-            msg_journal_transport_client:set_lease_fence(
+            msg_journal_transport_client:request(set_lease_fence, [
                 {user, <<"tn-a">>, 51}, 3, revoked, 0
-            )
+            ])
         ),
         ?_assertEqual(
             {error, invalid_partition_key},
-            msg_journal_transport_client:partition_owner(
+            msg_journal_transport_client:request(partition_owner, [
                 <<>>, 500
-            )
+            ])
         ),
         ?_assertEqual(
             {error, invalid_timeout},
-            msg_journal_transport_client:partition_owner(
+            msg_journal_transport_client:request(partition_owner, [
                 <<"c2g:880001">>, 0
-            )
+            ])
         ),
         ?_assertEqual(
             {error, invalid_timeout},
-            msg_journal_transport_client:expiring_grant(
+            msg_journal_transport_client:request(expiring_grant, [
                 <<"tn-a">>, {read, <<"k1">>}, -1
-            )
+            ])
         )
     ].
 
@@ -1264,45 +1264,49 @@ window9_client_local_guards_test_() ->
     [
         ?_assertEqual(
             {error, invalid_lease_proof},
-            msg_journal_transport_client:group_send_context(60, 9, bad_proof, 500)
+            msg_journal_transport_client:request(group_send_context, [60, 9, bad_proof, 500])
         ),
         ?_assertEqual(
             {error, invalid_group_member_batch},
-            msg_journal_transport_client:group_member_status_batch(<<"tn">>, 51, [], 500)
+            msg_journal_transport_client:request(group_member_status_batch, [<<"tn">>, 51, [], 500])
         ),
         ?_assertEqual(
             {error, invalid_lease_proof},
-            msg_journal_transport_client:append_group_device_ack(60, 9, #{}, bad_proof, 500)
+            msg_journal_transport_client:request(append_group_device_ack, [
+                60, 9, #{}, bad_proof, 500
+            ])
         ),
         ?_assertEqual(
             {error, invalid_lease_proof},
-            msg_journal_transport_client:append_s2c_device_ack(<<"s2cnotice:x">>, bad_proof, 500)
+            msg_journal_transport_client:request(append_s2c_device_ack, [
+                <<"s2cnotice:x">>, bad_proof, 500
+            ])
         ),
         ?_assertEqual(
             {error, invalid_s2c_device_ack},
-            msg_journal_transport_client:verify_s2c_device_ack(<<"not-map">>, 500)
+            msg_journal_transport_client:request(verify_s2c_device_ack, [<<"not-map">>, 500])
         ),
         ?_assertEqual(
             {error, invalid_s2c_delete},
-            msg_journal_transport_client:verify_s2c_delete(<<"not-map">>, 500)
+            msg_journal_transport_client:request(verify_s2c_delete, [<<"not-map">>, 500])
         ),
         ?_assertEqual(
             {error, invalid_s2c_delete},
-            msg_journal_transport_client:append_s2c_delete(
+            msg_journal_transport_client:request(append_s2c_delete, [
                 <<"BAD_ACTION">>, 56, <<"t">>, 9, #{}, 500
-            )
+            ])
         ),
         ?_assertEqual(
             {error, invalid_s2c_delete},
-            msg_journal_transport_client:append_s2c_delete(
+            msg_journal_transport_client:request(append_s2c_delete, [
                 <<"C2C_DEL_EVERYONE">>, 56, binary:copy(<<"t">>, 41), 9, #{}, 500
-            )
+            ])
         ),
         ?_assertEqual(
             {error, invalid_timeout},
-            msg_journal_transport_client:append_s2c_delete(
+            msg_journal_transport_client:request(append_s2c_delete, [
                 <<"C2C_DEL_EVERYONE">>, 56, <<"t">>, 9, #{}, 0
-            )
+            ])
         )
     ].
 
@@ -1382,35 +1386,37 @@ window10_client_local_guards_test_() ->
     [
         ?_assertEqual(
             {error, invalid_idempotency_profile},
-            msg_journal_transport_client:append_fenced_event(
+            msg_journal_transport_client:request(append_fenced_event, [
                 #{scope => <<"cs-conversation:x">>}, bad_proof, 500
-            )
+            ])
         ),
         ?_assertEqual(
             {error, invalid_lease_proof},
-            msg_journal_transport_client:fenced_event_receipt(
+            msg_journal_transport_client:request(fenced_event_receipt, [
                 #{scope => <<"channel:1">>}, bad_proof, 500
-            )
+            ])
         ),
         ?_assertEqual(
             {error, invalid_fenced_event},
-            msg_journal_transport_client:verify_fenced_event(<<"not-map">>, 500)
+            msg_journal_transport_client:request(verify_fenced_event, [<<"not-map">>, 500])
         ),
         ?_assertEqual(
             {error, invalid_channel_audience},
-            msg_journal_transport_client:channel_audience(not_bin, {read, 1}, 500)
+            msg_journal_transport_client:request(channel_audience, [not_bin, {read, 1}, 500])
         ),
         ?_assertEqual(
             {error, invalid_fenced_partition_progress_request},
-            msg_journal_transport_client:fenced_partition_progress(<<"c">>, <<"fenced:short">>, 500)
+            msg_journal_transport_client:request(fenced_partition_progress, [
+                <<"c">>, <<"fenced:short">>, 500
+            ])
         ),
         ?_assert(
-            msg_journal_transport_client:fenced_partition_progress(<<"c">>, Part, 0) =:=
+            msg_journal_transport_client:request(fenced_partition_progress, [<<"c">>, Part, 0]) =:=
                 {error, invalid_fenced_partition_progress_request}
         )
     ].
 
-window11_all65_wire_args_journal_decode_and_exports_test() ->
+window11_all65_wire_args_journal_decode_and_routing_test() ->
     Cases = [
         {activate_group_baseline, [
             #{status => <<0, 159, 255>>, mode => active},
@@ -1729,22 +1735,28 @@ window11_all65_wire_args_journal_decode_and_exports_test() ->
         {verify_cs_device_ack, [#{status => <<0, 159, 255>>, mode => active}, 250]}
     ],
     ?assertEqual(65, length(Cases)),
+    {module, imboy_journal} = code:ensure_loaded(imboy_journal),
     lists:foreach(
         fun({Op, Args}) ->
             Timeout = lists:last(Args),
             Expected = list_to_tuple([Op | lists:sublist(Args, length(Args) - 1) ++ [Timeout]]),
             ?assertEqual({ok, Expected}, decode_with_journal(Op, Args)),
-            {module, _} = code:ensure_loaded(msg_journal_route),
-            {module, _} = code:ensure_loaded(msg_journal_transport_client),
-            ?assert(erlang:function_exported(msg_journal_route, Op, length(Args))),
-            ?assert(erlang:function_exported(msg_journal_transport_client, Op, length(Args)))
+            ?assertEqual(guarded, msg_journal_operations:policy(Op, length(Args))),
+            ?assert(erlang:function_exported(imboy_journal, Op, length(Args))),
+            BadArgs = lists:droplast(Args) ++ [0],
+            ?assertEqual(
+                {error, invalid_timeout}, msg_journal_transport_client:request(Op, BadArgs)
+            ),
+            ?assertEqual({error, invalid_operation}, msg_journal_route:request(Op, tl(Args)))
         end,
         Cases
     ),
+    ?assertEqual({error, invalid_operation}, msg_journal_route:request(module_info, [])),
+    ?assertEqual({error, invalid_operation}, msg_journal_transport_client:request(module_info, [])),
     %% Local timeout guard on client does not reach network
-    ?assertEqual({error, invalid_timeout}, msg_journal_transport_client:append(#{}, 0)),
+    ?assertEqual({error, invalid_timeout}, msg_journal_transport_client:request(append, [#{}, 0])),
     ?assertEqual(
         {error, invalid_timeout},
-        msg_journal_transport_client:revision_fence(<<"t">>, {read, <<"k">>}, -1)
+        msg_journal_transport_client:request(revision_fence, [<<"t">>, {read, <<"k">>}, -1])
     ),
     ok.

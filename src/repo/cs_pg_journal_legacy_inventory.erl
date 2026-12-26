@@ -185,7 +185,7 @@ seed_keys(Tenant, Key, Id, Count, Keys, Deadline) ->
 legacy_request(Tenant, Key, Request, Deadline) ->
     case Deadline - erlang:monotonic_time(millisecond) of
         Remaining when Remaining > 0 ->
-            msg_journal_route:cs_legacy_reservation(Tenant, Key, Request, Remaining);
+            msg_journal_route:request(cs_legacy_reservation, [Tenant, Key, Request, Remaining]);
         _ ->
             {error, cs_seed_timeout}
     end.

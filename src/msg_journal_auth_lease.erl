@@ -130,7 +130,11 @@ offline_lease_grant(State, Ttl, Timeout, Clock) ->
     Purpose = restricted_offline_purpose(State),
     {Scope, Ep, TkExp, _Peer} = identity(State, Purpose),
     Base = {Scope, Ep, TkExp, Purpose, State},
-    case msg_journal_route:current_lease_versions(session, maps:remove(aud, Scope), Timeout) of
+    case
+        msg_journal_route:request(current_lease_versions, [
+            session, maps:remove(aud, Scope), Timeout
+        ])
+    of
         %% wal_owner_command 形态：{ok, MachineReply, Leader}
         {ok, {ok, Versions}, _Leader} when is_map(Versions), map_size(Versions) > 0 ->
             validate_versions(Scope, Versions),

@@ -70,14 +70,16 @@ body(Candidates, Next) ->
 
 message_rows(Auth, Mark, Limit, Deadline) ->
     {ok, Proof} = msg_journal_ws_session:proof(Auth),
-    {ok, {ok, Ranges}, _} = msg_journal_route:group_replay_ranges(Proof, remaining(Deadline)),
+    {ok, {ok, Ranges}, _} = msg_journal_route:request(group_replay_ranges, [
+        Proof, remaining(Deadline)
+    ]),
     scan(seek(Ranges, Mark), min(Limit, ?SCAN_LIMIT), ?SCAN_LIMIT, Auth, Deadline, []).
 
 action_rows(Auth, Mark, Limit, Deadline) ->
     {ok, Proof} = msg_journal_ws_session:proof(Auth),
-    {ok, {ok, Ranges}, _} = msg_journal_route:group_action_replay_ranges(
+    {ok, {ok, Ranges}, _} = msg_journal_route:request(group_action_replay_ranges, [
         Proof, remaining(Deadline)
-    ),
+    ]),
     scan_actions(seek(Ranges, Mark), min(Limit, ?SCAN_LIMIT), ?SCAN_LIMIT, Auth, Deadline, []).
 
 deadline() ->
@@ -158,7 +160,9 @@ scan([{Group, Epoch, First, Last} | Rest], Limit, Budget, Auth, Deadline, Rows) 
 replay(Group, Epoch, Event, Auth, Deadline) ->
     {ok, Proof} = msg_journal_ws_session:proof(Auth),
     case
-        msg_journal_route:check_group_replay_tenure(Group, Epoch, Event, Proof, remaining(Deadline))
+        msg_journal_route:request(
+            {check_group_replay_tenure, Group, Epoch, Event, Proof, remaining(Deadline)}
+        )
     of
         {ok, {ok, pending, Seq, MemberVersion}, _} ->
             #{
@@ -221,7 +225,9 @@ scan_actions([{Group, Epoch, First, Last} | Rest], Limit, Budget, Auth, Deadline
 replay_action(Group, Epoch, Event, Auth, Deadline) ->
     {ok, Proof} = msg_journal_ws_session:proof(Auth),
     case
-        msg_journal_route:check_group_action_replay(Group, Epoch, Event, Proof, remaining(Deadline))
+        msg_journal_route:request(check_group_action_replay, [
+            Group, Epoch, Event, Proof, remaining(Deadline)
+        ])
     of
         {ok, {ok, pending, Seq}, _} ->
             #{payload := Payload} = Event,

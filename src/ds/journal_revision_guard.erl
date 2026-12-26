@@ -182,7 +182,7 @@ resolve_pending(Conn, Tenant, Key, Snapshot) ->
     end.
 
 request(Tenant, Operation) ->
-    case msg_journal_route:revision_fence(Tenant, Operation, 2000) of
+    case msg_journal_route:request(revision_fence, [Tenant, Operation, 2000]) of
         {ok, {error, Reason}, _} -> throw({abort_tx, Reason});
         {ok, Reply, _} -> Reply;
         {error, Reason} -> throw({abort_tx, Reason});

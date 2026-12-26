@@ -142,7 +142,9 @@ confirm_duplicate(EventId, Lease, Socket, Purpose, Bindings, Head, Deadline) ->
             Key = imboy_journal:rtc_connection_key(Proof),
             case maps:get(Actor, Bindings, Key) =:= Key of
                 true ->
-                    case msg_journal_route:check_rtc_sender_at_head(Proof, Head, Timeout) of
+                    case
+                        msg_journal_route:request(check_rtc_sender_at_head, [Proof, Head, Timeout])
+                    of
                         {ok, ok, _} -> {duplicate, EventId, Proof};
                         {ok, {error, partition_sequence_mismatch}, _} -> retry;
                         _ -> {error, service_unavailable}
@@ -240,7 +242,7 @@ commit_transition(
                     <<"call_expires_at">> => maps:get(expires_at, Next)
                 })
             },
-            case msg_journal_route:append_rtc_signal(Event, Expected, Proof, Timeout) of
+            case msg_journal_route:request(append_rtc_signal, [Event, Expected, Proof, Timeout]) of
                 {ok, {ok, committed, Key, Partition, Seq}, _} -> {ok, Seq, Next};
                 {ok, {ok, duplicate, Key, Partition, _}, _} -> {error, reload_required};
                 {ok, {error, Reason}, _} -> {error, Reason};
@@ -262,7 +264,7 @@ event_id(CallKey, Actor, Action, Digest) ->
 
 -spec restore_call(map(), pos_integer()) -> {ok, map()} | {error, term()}.
 restore_call(#{tenant := Tenant, participants := {Actor, Peer}, call_key := Key} = Cursor, Timeout) ->
-    case msg_journal_route:read_rtc_call(Tenant, {Actor, Peer, Key}, Timeout) of
+    case msg_journal_route:request(read_rtc_call, [Tenant, {Actor, Peer, Key}, Timeout]) of
         {ok, {ok, Head, Entries}, _} when is_integer(Head), Head >= 0, is_list(Entries) ->
             try
                 restore_entries(

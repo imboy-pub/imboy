@@ -14,7 +14,7 @@ publish_receipt(Channel, RequestId, #{actor := Actor, tenant := Tenant} = Proof,
                         request_id => RequestId,
                         expected_revisions => Revisions
                     },
-                    msg_journal_route:fenced_event_receipt(Request, Proof, Timeout);
+                    msg_journal_route:request(fenced_event_receipt, [Request, Proof, Timeout]);
                 {error, _} = Error ->
                     Error
             end;

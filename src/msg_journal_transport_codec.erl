@@ -885,10 +885,7 @@ restore_op(scheduled_recipient_holds, Result) ->
 restore_op(partition_owner, Result) ->
     case Result of
         [<<"ok">>, Inner, Server] when is_list(Inner) ->
-            case restore_owner_reply(Inner) of
-                {ok, Reply} -> {ok, Reply, restore(Server)};
-                error -> restore(Result)
-            end;
+            restored_reply(restore_owner_reply(Inner), Server, Result);
         _ ->
             restore(Result)
     end;
@@ -898,10 +895,7 @@ restore_op(partition_owner, Result) ->
 restore_op(expiring_grant, Result) ->
     case Result of
         [<<"ok">>, ReplyJ, Server] ->
-            case restore_grant_reply(ReplyJ) of
-                {ok, Reply} -> {ok, Reply, restore(Server)};
-                error -> restore(Result)
-            end;
+            restored_reply(restore_grant_reply(ReplyJ), Server, Result);
         _ ->
             restore(Result)
     end;
@@ -937,13 +931,13 @@ hint_entries(L) ->
     try
         {ok, [hint_entry(E) || E <- L]}
     catch
-        throw:bad_hint -> error
+        error:bad_hint -> error
     end.
 
 hint_entry([Due, Id, Tenant, Rec]) when is_integer(Due), is_binary(Id), is_binary(Tenant) ->
     {Due, Id, Tenant, hint_recipient(Rec)};
 hint_entry(_) ->
-    throw(bad_hint).
+    error(bad_hint).
 
 hint_recipient(Rec) when is_integer(Rec) ->
     Rec;
@@ -956,13 +950,13 @@ hint_recipient([<<"group_terminal">>, R]) when is_integer(R) ->
 hint_recipient([<<"wal_recipient">>, R]) when is_integer(R) ->
     {wal_recipient, R};
 hint_recipient(_) ->
-    throw(bad_hint).
+    error(bad_hint).
 
 hold_entries(L) ->
     try
         {ok, [hold_entry(E) || E <- L]}
     catch
-        throw:bad_hold -> error
+        error:bad_hold -> error
     end.
 
 hold_entry([Id, [Recipient, Source, Token, Now]]) when
@@ -970,7 +964,7 @@ hold_entry([Id, [Recipient, Source, Token, Now]]) when
 ->
     {Id, {Recipient, Source, Token, Now}};
 hold_entry(_) ->
-    throw(bad_hold).
+    error(bad_hold).
 
 %% list_partitions 返回 [Partition | {Partition, HighSeq}]：两元素且首位为
 %% binary 的是元组，其余保持分区名。
@@ -1096,3 +1090,6 @@ lowercase_snake(Code) ->
         fun(C) -> (C >= $a andalso C =< $z) orelse (C >= $0 andalso C =< $9) orelse C =:= $_ end,
         binary_to_list(Code)
     ).
+
+restored_reply({ok, Reply}, Server, _) -> {ok, Reply, restore(Server)};
+restored_reply(error, _, Result) -> restore(Result).

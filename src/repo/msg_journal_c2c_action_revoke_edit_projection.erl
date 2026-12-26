@@ -164,7 +164,9 @@ apply_event_tx(ConsumerId, Conn, Partition, JournalSeq, Event) when is_binary(Co
 
 apply_guarded_event_tx(ConsumerId, Conn, Partition, JournalSeq, Event) ->
     JournalSeq = validate_event_position(Event, Partition),
-    case msg_journal_route:verify_c2c_mutation(Event, msg_journal_projector:timeout_ms()) of
+    case
+        msg_journal_route:request(verify_c2c_mutation, [Event, msg_journal_projector:timeout_ms()])
+    of
         {ok, ok, _} ->
             project_guarded(ConsumerId, Conn, Partition, JournalSeq, Event);
         {ok, {error, untrusted_c2c_mutation}, _} ->
@@ -218,9 +220,9 @@ project_read(Consumer, Conn, Event, EventId, Uid, Peer, Device, Targets, Accepte
 read_target_disposition(Consumer, Conn, Event, Uid, Peer, MsgId) ->
     Source = msg_journal_writer:c2c_partition_key(Uid, Peer),
     case
-        msg_journal_route:c2c_projected_read_source_positions(
+        msg_journal_route:request(c2c_projected_read_source_positions, [
             Event, msg_journal_projector:timeout_ms()
-        )
+        ])
     of
         {ok, {ok, Source, Positions}, _} ->
             case lists:keyfind(MsgId, 1, Positions) of

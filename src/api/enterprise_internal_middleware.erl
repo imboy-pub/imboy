@@ -128,7 +128,7 @@ dispatch_pg(Req, Env, #{
 direct_authority(Timeout) ->
     case application:get_env(imboy, journal_lease_tenant) of
         {ok, {dedicated, Tenant}} when is_binary(Tenant), byte_size(Tenant) > 0 ->
-            try msg_journal_route:enterprise_nonce_cutover(Tenant, status, Timeout) of
+            try msg_journal_route:request(enterprise_nonce_cutover, [Tenant, status, Timeout]) of
                 {ok, {ready, _}, _} -> journal;
                 {ok, missing, _} -> direct_pg_authority();
                 _ -> unavailable

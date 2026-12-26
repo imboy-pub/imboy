@@ -255,14 +255,14 @@ delivery_allowed_strict(_Uid, Msg) when is_map(Msg) ->
 delete_recipient_status(Uid, Tenant, Group, Epoch, Index) ->
     Gid = elib_cnv:safe_to_integer(Group),
     try
-        msg_journal_route:s2c_group_recipient_status(
+        msg_journal_route:request(s2c_group_recipient_status, [
             Gid,
             Tenant,
             elib_cnv:safe_to_integer(Epoch),
             elib_cnv:safe_to_integer(Index),
             Uid,
             msg_journal_projector:timeout_ms()
-        )
+        ])
     of
         {ok, {ok, true}, _} -> msg_s2c_delete_repo:recipient_allowed(Gid, Uid);
         {ok, {ok, false}, _} -> {ok, false};

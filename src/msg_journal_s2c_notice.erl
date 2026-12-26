@@ -357,7 +357,9 @@ delivery_allowed(
     is_integer(Group), Group > 0, is_integer(Epoch), Epoch > 0, map_size(Payload) =:= 2
 ->
     Partition = <<"c2g:", (integer_to_binary(Group))/binary>>,
-    case msg_journal_route:partition_owner(Partition, msg_journal_projector:timeout_ms()) of
+    case
+        msg_journal_route:request(partition_owner, [Partition, msg_journal_projector:timeout_ms()])
+    of
         {ok, {ok, {retired, Epoch}}, _} -> {ok, true};
         {ok, {ok, {active, Epoch}}, _} -> {error, group_dissolution_not_committed};
         {ok, {ok, _}, _} -> {ok, false};
@@ -483,9 +485,9 @@ check_role_notice(Group, Epoch, Members, Payload) ->
     case application:get_env(imboy, journal_lease_tenant) of
         {ok, {dedicated, Tenant}} ->
             case
-                msg_journal_route:check_group_role_notice(
+                msg_journal_route:request(check_group_role_notice, [
                     Tenant, Group, Epoch, Members, msg_journal_projector:timeout_ms()
-                )
+                ])
             of
                 {ok, {ok, Current}, _} when length(Current) =:= length(Members) ->
                     authorized_role_notice(Current, Payload);
@@ -539,7 +541,7 @@ mute_notice_allowed(
         case application:get_env(imboy, journal_lease_tenant) of
             {ok, {dedicated, Tenant}} ->
                 case
-                    msg_journal_route:check_group_mute_notice(
+                    msg_journal_route:request(check_group_mute_notice, [
                         Tenant,
                         Group,
                         Epoch,
@@ -548,7 +550,7 @@ mute_notice_allowed(
                         Recipient,
                         RecipientVersion,
                         msg_journal_projector:timeout_ms()
-                    )
+                    ])
                 of
                     {ok, {ok, Allowed}, _} when is_boolean(Allowed) -> {ok, Allowed};
                     _ -> {error, group_mute_authority_unavailable}
@@ -585,15 +587,9 @@ alias_notice_allowed(
             {ok, {dedicated, Tenant}} ->
                 Timeout = msg_journal_projector:timeout_ms(),
                 case
-                    msg_journal_route:check_group_alias_notice(
-                        Tenant,
-                        Group,
-                        Epoch,
-                        Actor,
-                        ActorVersion,
-                        Recipient,
-                        RecipientVersion,
-                        Timeout
+                    msg_journal_route:request(
+                        {check_group_alias_notice, Tenant, Group, Epoch, Actor, ActorVersion,
+                            Recipient, RecipientVersion, Timeout}
                     )
                 of
                     {ok, {ok, Allowed}, _} when is_boolean(Allowed) -> {ok, Allowed};
@@ -625,7 +621,7 @@ current_leave_notice(Group, Tenant, Epoch, Actor, Version) ->
             {ok, false};
         {ok, {error, group_owner_mismatch}, _} ->
             Partition = <<"c2g:", (integer_to_binary(Group))/binary>>,
-            case msg_journal_route:partition_owner(Partition, Timeout) of
+            case msg_journal_route:request(partition_owner, [Partition, Timeout]) of
                 {ok, {ok, {retired, Epoch}}, _} -> {ok, false};
                 {ok, {ok, {active, Current}}, _} when Current > Epoch -> {ok, false};
                 _ -> {error, group_leave_authority_unavailable}
@@ -655,9 +651,9 @@ delivery_payload(
         {ok, {dedicated, Tenant}} ->
             Timeout = msg_journal_projector:timeout_ms(),
             case
-                msg_journal_route:peer_leave_status(
+                msg_journal_route:request(peer_leave_status, [
                     Id, Tenant, Recipient, Group, Epoch, Actor, Version, Timeout
-                )
+                ])
             of
                 {ok, {ok, Current}, _} when is_integer(Current), Current > 0 -> {ok, Payload};
                 {ok, {ok, false}, _} -> {ok, false};
@@ -841,7 +837,9 @@ group_edit_offline_payload(_, _) ->
 group_edit_personal_scope(Group, Epoch) ->
     case application:get_env(imboy, journal_lease_tenant) of
         {ok, {dedicated, Tenant}} ->
-            try msg_journal_route:personal_group_scope_ready(Tenant, Group, Epoch, 1000) of
+            try
+                msg_journal_route:request(personal_group_scope_ready, [Tenant, Group, Epoch, 1000])
+            of
                 {ok, {ok, Ready}, _} when is_boolean(Ready) -> {ok, Ready};
                 _ -> {error, group_edit_scope_unavailable}
             catch
@@ -952,7 +950,11 @@ notice_scope_ready(<<"personal">>, Group, _, Epoch, _) ->
 notice_scope_ready(<<"parent">>, Group, Uid, Epoch, Version) ->
     case application:get_env(imboy, journal_lease_tenant) of
         {ok, {dedicated, Tenant}} when is_binary(Tenant), byte_size(Tenant) > 0 ->
-            try msg_journal_route:check_group_parent_authority(Tenant, Group, Epoch, Uid, 1000) of
+            try
+                msg_journal_route:request(check_group_parent_authority, [
+                    Tenant, Group, Epoch, Uid, 1000
+                ])
+            of
                 {ok, {ok, _, Version}, _} -> {ok, true};
                 _ -> {ok, false}
             catch
@@ -1073,7 +1075,7 @@ decode_payload(_) ->
     {error, invalid_recipient_notice}.
 
 append(Tenant, To, Source, Body, Timeout) ->
-    case msg_journal_route:append_recipient(Tenant, To, Source, Body, Timeout) of
+    case msg_journal_route:request(append_recipient, [Tenant, To, Source, Body, Timeout]) of
         {ok, {ok, Status, Id, _, _}, _} when Status =:= committed; Status =:= duplicate ->
             {ok, Id};
         {ok, {error, Reason}, _} ->

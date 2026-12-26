@@ -45,9 +45,9 @@ replay(#{current_uid := Uid, auth_did := Did} = Auth, After, Limit, PgAvailable,
                 s2c_replay_refs ->
                     msg_journal_route:s2c_replay_refs(Proof, After, Limit, remaining(Deadline));
                 c2c_mutation_replay_refs ->
-                    msg_journal_route:c2c_mutation_replay_refs(
+                    msg_journal_route:request(c2c_mutation_replay_refs, [
                         Proof, After, Limit, remaining(Deadline)
-                    )
+                    ])
             end,
         {Rows, Deferred} = collect_rows(Refs, Uid, Proof, Deadline, PgAvailable),
         {ok, FreshProof} = msg_journal_ws_session:proof(Auth),
@@ -98,7 +98,7 @@ read(
     event_row(Id, Seq, Event, Uid, Proof, Deadline, Retry).
 
 event_row(<<"c2cmut:", _/binary>> = Id, _, Event, Uid, #{tenant := Tenant}, Deadline, _) ->
-    {ok, ok, _} = msg_journal_route:verify_c2c_mutation(Event, remaining(Deadline)),
+    {ok, ok, _} = msg_journal_route:request(verify_c2c_mutation, [Event, remaining(Deadline)]),
     #{payload := Encoded, accepted_at_ms := Accepted} = Event,
     {{Tenant, _, Actor, Peer, Kind, Target, Request}, Content} = binary_to_term(Encoded, [safe]),
     true = Uid =:= Actor orelse Uid =:= Peer,
@@ -121,7 +121,9 @@ event_row(<<"c2cmut:", _/binary>> = Id, _, Event, Uid, #{tenant := Tenant}, Dead
     ),
     {row, Frame#{<<"msg_id">> => Id}};
 event_row(<<"s2cnotice:", _/binary>> = Id, _, Event, Uid, #{tenant := Tenant}, Deadline, Retry) ->
-    {ok, {ok, {Tenant, Uid}}, _} = msg_journal_route:verify_recipient(Event, remaining(Deadline)),
+    {ok, {ok, {Tenant, Uid}}, _} = msg_journal_route:request(verify_recipient, [
+        Event, remaining(Deadline)
+    ]),
     #{payload := Encoded} = Event,
     #{<<"from_id">> := Sender, <<"action">> := Action, <<"payload">> := Payload} = json:decode(
         Encoded
@@ -156,7 +158,7 @@ event_row(Id, Seq, Event, Uid, Proof, Deadline, _Retry) ->
 
 mutation_source_payload(read, Sender, Reader, Sender, Event, Payload, Deadline) ->
     {ok, {ok, Partition, Positions}, _} =
-        msg_journal_route:c2c_read_source_positions(Event, remaining(Deadline)),
+        msg_journal_route:request(c2c_read_source_positions, [Event, remaining(Deadline)]),
     {ok, {ok, #{journal_start_seq := Start, conv_start_seq := Base}}, _} =
         msg_journal_route:partition_cutover(Partition, remaining(Deadline)),
     Sources = lists:filtermap(

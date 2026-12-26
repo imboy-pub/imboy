@@ -453,7 +453,11 @@ pending_routes(
 ->
     Target = msg_journal_c2c_event:event_id(#{from_id => From, sender_did => Sender, msg_id => Id}),
     Devices = lists:usort([D || {_, {_, D}} <- Members]),
-    try msg_journal_route:confirmed_c2c_devices(Target, Tenant, To, Devices, min(timeout(), 100)) of
+    try
+        msg_journal_route:request(confirmed_c2c_devices, [
+            Target, Tenant, To, Devices, min(timeout(), 100)
+        ])
+    of
         {ok, Confirmed, _} when is_list(Confirmed) ->
             [M || {_, {_, D}} = M <- Members, not lists:member(D, Confirmed)];
         _ ->

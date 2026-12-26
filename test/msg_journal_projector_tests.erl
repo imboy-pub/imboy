@@ -572,14 +572,34 @@ device_ack_never_touches_projector_checkpoint_test() ->
             {ok, Bin} = file:read_file(Path),
             ?assertEqual(
                 false,
-                lists:any(
-                    fun(N) -> binary:match(Bin, N) =/= nomatch end,
-                    ?CHECKPOINT_CALL_NEEDLES
-                )
+                touches_checkpoint(Bin, ?CHECKPOINT_CALL_NEEDLES)
             )
         end,
         AckFiles
     ).
+
+checkpoint_request_forms_test() ->
+    ?assert(
+        touches_checkpoint(
+            <<"msg_journal_route:request(\n {checkpoint, C, P, S, T})">>, ?CHECKPOINT_CALL_NEEDLES
+        )
+    ),
+    ?assert(
+        touches_checkpoint(
+            <<"msg_journal_transport_client:request(checkpoint, Args)">>, ?CHECKPOINT_CALL_NEEDLES
+        )
+    ),
+    ?assertNot(
+        touches_checkpoint(<<"msg_journal_route:request(append, Args)">>, ?CHECKPOINT_CALL_NEEDLES)
+    ).
+
+touches_checkpoint(Bin, Needles) ->
+    lists:any(fun(N) -> binary:match(Bin, N) =/= nomatch end, Needles) orelse
+        re:run(
+            Bin, ~S"msg_journal_(?:route|transport_client)\s*:\s*request\s*\(\s*\{?\s*checkpoint", [
+                {capture, none}
+            ]
+        ) =:= match.
 
 checkpoint_writers_under(Root, Dir, Needles) ->
     Paths = filelib:wildcard(filename:join([Root, Dir, "**", "*.erl"])),
@@ -589,7 +609,7 @@ checkpoint_writers_under(Root, Dir, Needles) ->
          || P <- Paths,
             begin
                 {ok, Bin} = file:read_file(P),
-                lists:any(fun(N) -> binary:match(Bin, N) =/= nomatch end, Needles)
+                touches_checkpoint(Bin, Needles)
             end
         ]
     ),

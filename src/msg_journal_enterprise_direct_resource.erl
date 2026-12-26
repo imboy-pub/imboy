@@ -226,9 +226,9 @@ provision_owned_group(Resource, Tenant, Sender, Group, Expiry, Deadline) ->
             case issue_lease(Resource, session, Identity, Epoch, Expiry, Deadline) of
                 {ok, #{route := {Epoch, Lease}} = Provisioned} ->
                     case
-                        msg_journal_route:enterprise_group_send_context(
+                        msg_journal_route:request(enterprise_group_send_context, [
                             Group, Epoch, Lease, time_left(Deadline)
-                        )
+                        ])
                     of
                         {ok, {ok, _}, _} -> {ok, Provisioned};
                         {ok, {error, Reason}, _} -> {error, Reason};
@@ -586,8 +586,10 @@ ra_call(Command, Timeout) ->
 
 ra_publish(Publication, Timeout) ->
     case configured_tenant() of
-        {ok, Tenant} -> msg_journal_route:publish_enterprise_resource(Tenant, Publication, Timeout);
-        Error -> Error
+        {ok, Tenant} ->
+            msg_journal_route:request(publish_enterprise_resource, [Tenant, Publication, Timeout]);
+        Error ->
+            Error
     end.
 
 configured_tenant() ->

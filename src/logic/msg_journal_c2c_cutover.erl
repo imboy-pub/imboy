@@ -31,9 +31,9 @@ activate(
     Timeout
 ) ->
     case
-        msg_journal_route:activate_partition_cutover(
+        msg_journal_route:request(activate_partition_cutover, [
             Key, Tenant, Epoch, JournalStart, ConvStart, HighWater, Timeout
-        )
+        ])
     of
         {ok, {ok, Mapping}, _} -> {ok, Mapping};
         {ok, {error, Reason}, _} -> {error, Reason};

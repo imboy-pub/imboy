@@ -162,7 +162,7 @@ authorize_group_batches(Tenant, Uid, Groups, Deadline) ->
     Remaining = Deadline - erlang:monotonic_time(millisecond),
     case
         Remaining > 0 andalso
-            msg_journal_route:group_member_status_batch(Tenant, Uid, Page, Remaining)
+            msg_journal_route:request(group_member_status_batch, [Tenant, Uid, Page, Remaining])
     of
         {ok, {ok, true}, _} -> authorize_group_batches(Tenant, Uid, Rest, Deadline);
         _ -> false

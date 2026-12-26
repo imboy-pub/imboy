@@ -66,9 +66,9 @@ append_enterprise_c2c(Context, Epoch, Lease, Authority, Timeout) when
 ->
     case encode_enterprise_c2c(Context) of
         {ok, Event} ->
-            Result = msg_journal_route:append_enterprise_c2c(
+            Result = msg_journal_route:request(append_enterprise_c2c, [
                 Event, Epoch, Lease, Authority, Timeout
-            ),
+            ]),
             normalize_enterprise_append_result(Result);
         {error, _} = Error ->
             Error
@@ -119,7 +119,7 @@ append_owned(#{event_id := EventId, partition_key := Partition} = Encoded, Epoch
     %% passes the same validation.
     Event = Encoded#{event_type => <<"message.c2c.accepted">>},
     normalize_append_result(
-        msg_journal_route:append_if_owner_and_lease(Event, Epoch, Proof, Timeout),
+        msg_journal_route:request(append_if_owner_and_lease, [Event, Epoch, Proof, Timeout]),
         EventId,
         Partition
     ).
@@ -223,12 +223,12 @@ append_group_text_with_meta(
         payload => Payload
     },
     Deadline = erlang:monotonic_time(millisecond) + Timeout,
-    case msg_journal_route:group_send_context(Group, Epoch, Proof, Timeout) of
+    case msg_journal_route:request(group_send_context, [Group, Epoch, Proof, Timeout]) of
         {ok, {ok, #{member_version := Version, recipient_uids := Uids}}, _} ->
             Append = fun(Request, Budget) ->
-                Result = msg_journal_route:append_group_with_sequence(
+                Result = msg_journal_route:request(append_group_with_sequence, [
                     Request, Group, Epoch, Version, Proof, Budget
-                ),
+                ]),
                 normalize_group_append_result(Result, EventId, Partition)
             end,
             case group_append(Event#{recipient_uids => Uids}, Append, Deadline) of
@@ -392,7 +392,9 @@ append(
         producer_id => ProducerId,
         payload => Payload
     },
-    normalize_append_result(msg_journal_route:append(JournalEvent, Timeout), EventId, Partition);
+    normalize_append_result(
+        msg_journal_route:request(append, [JournalEvent, Timeout]), EventId, Partition
+    );
 append(_Event, _Timeout) ->
     {error, invalid_c2c_journal_event}.
 

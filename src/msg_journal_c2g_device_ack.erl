@@ -96,9 +96,9 @@ accept(ExpectedGroup, TargetId, Auth, Deadline) ->
         {ok, CurrentProof} = msg_journal_ws_session:proof(Auth),
         true = msg_journal_ws_session:same_authority(Proof, CurrentProof),
         {ok, {ok, Kind, ReceiptId, _, _}, _} =
-            msg_journal_route:append_group_device_ack(
+            msg_journal_route:request(append_group_device_ack, [
                 Group, Epoch, Target, CurrentProof, remaining(Deadline)
-            ),
+            ]),
         true = Kind =:= committed orelse Kind =:= duplicate,
         {ok, ReceiptId}
     catch

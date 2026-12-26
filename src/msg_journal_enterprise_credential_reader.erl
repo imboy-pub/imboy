@@ -207,7 +207,9 @@ organization_revisions(integration_system, Source, Org, Headers, {Revision, Expi
 
 check_revisions(Tenant, Rules, Deadline) ->
     Keys = [Key || {Key, _, _} <- Rules],
-    case msg_journal_route:revision_fence(Tenant, {read_many, Keys}, remaining(Deadline)) of
+    case
+        msg_journal_route:request(revision_fence, [Tenant, {read_many, Keys}, remaining(Deadline)])
+    of
         {ok, {ok, Values}, _} -> match_revisions(Rules, Values);
         _ -> {error, security_gate_closed}
     end.

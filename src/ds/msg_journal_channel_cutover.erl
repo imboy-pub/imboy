@@ -326,7 +326,7 @@ replicate_audience(Channel, Timeout) when is_integer(Timeout), Timeout > 0 ->
 
 audience_command(Tenant, Operation, Timeout) ->
     try
-        msg_journal_route:channel_audience(Tenant, Operation, Timeout)
+        msg_journal_route:request(channel_audience, [Tenant, Operation, Timeout])
     catch
         error:undef -> {error, unsupported_command}
     end.

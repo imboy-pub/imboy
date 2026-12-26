@@ -63,7 +63,7 @@ submit(Scope, Actor, Recipient, Event, Seq, Message, Proof) ->
 
 submit_ack(Request, Proof, Timeout) ->
     Deadline = erlang:monotonic_time(millisecond) + Timeout,
-    case msg_journal_route:append_cs_device_ack(Request, Proof, Timeout) of
+    case msg_journal_route:request(append_cs_device_ack, [Request, Proof, Timeout]) of
         {ok, {error, cs_ack_legacy_target_required}, _} ->
             submit_retained_target(Request, Proof, Deadline);
         Reply ->
@@ -87,9 +87,9 @@ submit_retained_target(
                     case Deadline - erlang:monotonic_time(millisecond) of
                         Remaining when Remaining > 0 ->
                             result(
-                                msg_journal_route:append_cs_device_ack(
+                                msg_journal_route:request(append_cs_device_ack, [
                                     Request#{legacy_target => Source}, Proof, Remaining
-                                )
+                                ])
                             );
                         _ ->
                             {error, cs_journal_timeout}
