@@ -43,6 +43,18 @@ PG 只使用本机已有的 Docker 镜像 imboy/pg18:3.7.0-2、独占临时文�
 
 修复后必须在真实授权交接下补验当前代成功、旧代明确拒绝、业务副作用和双端位置保持不变。改动源码导致提取失败或旧命令无法构造，均不能算通过。
 
+### 迁移 398 远程投影交接联测
+
+从 Backend 根目录运行，参数指向已经执行过 `rebar3 as test compile` 的 Journal 工作树。先编译 Backend，激活包含 `scripts/ci/pg30-v53/live_requirements.txt` 依赖的 Python 环境。需要本地 OpenSSL、OTP 和已有 Docker 镜像 `imboy/pg18:3.7.0-2`。
+
+```bash
+bash test/acceptance/delivery/pg30v52/owner_remote.sh "$JOURNAL"
+```
+
+脚本在回环地址上运行一次性 PG18、独立单成员 Ra 和两个投影进程所在的独立 BEAM。仅对测试证书角色显式开放 `projection_progress` 和 `projection_submit`，已有角色默认权限保持不变。签名根仅用于新建的测试存储。控制器将授权计划绑定到运行中的实例，五个连续代次完成两轮蓝绿往返。每个阶段核对错误安装、非所有者拒绝、实际写入连接、同事务回执和 Ra 位置。
+
+`REMOTE_SIGNED_HANDOFF_OK` 仅涵盖合成 WAL 事件、测试事务及真实投影进程确认回执的路径。业务表与 outbox、原生双制品和完整 OWN-01 至 OWN-16 仍须独立取证。禁止向已有 Ra 存储直接切换机器版本。
+
 ### PG30 migration 398 — uncommitted build inputs
 
 Use `scripts/ci/pg30-v53/wip398.py` from the reviewed controller checkout.
