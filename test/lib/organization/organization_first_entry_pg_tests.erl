@@ -3,8 +3,8 @@
 %%% （首次进入恰写一行 member/active 且零群/频道行；重复进入幂等；removed
 %%% 不复活；owner/guest 不动；无默认/默认 archived/组织成员非 active 不写；
 %%% 并发首次进入收敛一行；事务内后续失败整体回滚无孤儿；GET 读路径零懒写），
-%%% 以及真实 claim_login_tx 挂点回归（application 域）与真实 INT-43 批量
-%%% 同步路径不写工作区成员的负例。
+%%% 以及真实 claim_login_tx 挂点回归（ibs_ 系统域，R04/R2 单域契约）与
+%%% 真实 INT-43 批量同步路径不写工作区成员的负例。
 %%%
 %%% 隔离：inttest_marker_db 一次性 marker 库（env 前缀 ENT48H_T03，
 %%% <PREFIX>_PG_* 变量指向 C 线隔离实例；禁触 dev 4323/5182）。环境半配置
@@ -278,20 +278,26 @@ read_paths_no_lazy_write(Conn) ->
     ok.
 
 %%%===================================================================
-%%% 挂点回归：真实 claim_login_tx（application 域）
+%%% 挂点回归：真实 claim_login_tx（integration_system 域）
 %%%===================================================================
 
 %% OA 登录兑换链真实走 claim_login_tx：逐源投影（organization_member 由
 %% 上游投影写入）→ 挂点 ensure_default_member_tx 同事务补默认工作区成员。
 %% 恰一行 member/active；零 group_member / channel_subscription 行。
 claim_login_hook_writes_default_member(Conn) ->
-    #{org := OrgId, ws := WsId, uid := Uid, app := App, cred := Cred} =
-        seed_app_claim_fixture(Conn, 7300301, <<"t03-hook">>),
+    #{org := OrgId, ws := WsId, uid := Uid, system := Sys, key := Key} =
+        seed_system_claim_fixture(Conn, 7300301, <<"t03-hook">>),
     ?assertEqual(0, ws_member_count(Conn, OrgId, Uid)),
     in_tx(Conn, fun(C) ->
         {ok, Person} = ?SYNC_LOGIC:claim_login_tx(
             C,
-            #{application_id => App, credential_id => Cred, authentication => hmac},
+            #{
+                authentication => hmac,
+                source_kind => integration_system,
+                source_id => Sys,
+                credential_id => Key,
+                organization_id => OrgId
+            },
             <<"t03-hook-member">>,
             Uid
         ),
@@ -317,15 +323,17 @@ claim_login_hook_writes_default_member(Conn) ->
 %% 写入（证明命中直调路径），但 workspace_member 基数保持 0（同步瞬间
 %% 不得批量写工作区成员，即「首次进入」语义）。
 batch_sync_does_not_write_ws_member(Conn) ->
-    Fixture = seed_app_claim_fixture(Conn, 7300302, <<"t03-batch">>),
+    Fixture = seed_system_claim_fixture(Conn, 7300302, <<"t03-batch">>),
     OrgId = maps:get(org, Fixture),
-    App = maps:get(app, Fixture),
-    Cred = maps:get(cred, Fixture),
+    Sys = maps:get(system, Fixture),
+    Key = maps:get(key, Fixture),
+    ExternalOrg = maps:get(external_org, Fixture),
+    Source = {<<"integration_system">>, Sys},
     Uid2 = 7300362,
     ok = seed_user(Conn, Uid2, <<"t03-batch-member2">>),
     in_tx(Conn, fun(C) ->
         %% 此前已完成映射（真实原语预 claim）：person 行 user_id=Uid2
-        {ok, _} = enterprise_source_person_repo:claim_tx(C, App, <<"t03-batch-member2">>, Uid2),
+        {ok, _} = enterprise_source_person_repo:claim_tx(C, Source, <<"t03-batch-member2">>, Uid2),
         ?assertEqual(
             0,
             ws_member_count(C, OrgId, Uid2),
@@ -334,9 +342,11 @@ batch_sync_does_not_write_ws_member(Conn) ->
         {ok, applied, _} = ?SYNC_LOGIC:sync_tx(
             C,
             #{
-                application_id => App,
-                credential_id => Cred,
                 authentication => hmac,
+                source_kind => integration_system,
+                source_id => Sys,
+                credential_id => Key,
+                external_organization_id => ExternalOrg,
                 organization_id => OrgId
             },
             <<"t03-batch-sync-2">>,
@@ -353,9 +363,9 @@ batch_sync_does_not_write_ws_member(Conn) ->
             epgsql:equery(
                 C,
                 "SELECT count(*)::int FROM enterprise_directory_membership_source"
-                " WHERE application_id=$1 AND external_user_id='t03-batch-member2'"
+                " WHERE integration_system_id=$1 AND external_user_id='t03-batch-member2'"
                 " AND projected_user_id=$2",
-                [App, Uid2]
+                [Sys, Uid2]
             )
     end),
     ok.
@@ -409,49 +419,86 @@ seed_active_org_member(Conn, OrgId, OwnerUid, Uid) ->
     ok = seed_org_member(Conn, OrgId, Uid, <<"member">>, <<"active">>),
     {OrgId, Uid, OwnerUid}.
 
-%% application 域 claim 链夹具：org + 默认工作区模板（手动种，等价 T01
-%% 认领产物）+ app/credential active + 目录组织源 enabled + 成员源 v1
+%% ibs_ 系统域 claim 链夹具：org + 默认工作区模板（手动种，等价 T01
+%% 认领产物）+ active integration_system/access_key/绑定 + 目录组织源 + 成员源 v1
 %% （save_membership_tx 存 digest，保证 project_claim 以 replay 命中）。
-seed_app_claim_fixture(Conn, Base, Key) ->
+seed_system_claim_fixture(Conn, Base, Key) ->
     OwnerUid = Base + 1,
     Uid = Base + 11,
     OrgId = Base + 21,
     WsId = Base + 22,
-    App = Base + 31,
+    Sys = Base + 31,
     Cred = Base + 32,
+    Prefix = <<"ibs_", (integer_to_binary(Cred))/binary>>,
+    ExternalOrg = <<Key/binary, "-ext-org">>,
     ok = seed_user(Conn, OwnerUid, <<Key/binary, "-owner">>),
     ok = seed_user(Conn, Uid, <<Key/binary, "-member">>),
     ok = seed_org(Conn, OrgId, OwnerUid),
     ok = seed_ws(Conn, WsId, OrgId, OwnerUid, <<"T03 默认">>),
     ok = seed_default(Conn, OrgId, WsId),
-    ok = seed_app(Conn, App, OrgId),
-    ok = seed_cred(Conn, Cred, App, OrgId),
-    ExternalOrg = <<Key/binary, "-ext-org">>,
+    ok =
+        sql_params(
+            Conn,
+            <<
+                "INSERT INTO enterprise_integration_system(id,name,display_name,status)"
+                " VALUES ($1,$2,$3,'active') ON CONFLICT (id) DO NOTHING"
+            >>,
+            [Sys, <<"t03-sys-", (integer_to_binary(Sys))/binary>>, <<"T03 synthetic system">>]
+        ),
+    ok =
+        sql_params(
+            Conn,
+            <<
+                "INSERT INTO enterprise_integration_access_key"
+                " (id,integration_system_id,credential_prefix,status,signing_secret_enc)"
+                " VALUES ($1,$2,$3,'active',decode('00','hex')) ON CONFLICT (id) DO NOTHING"
+            >>,
+            [Cred, Sys, Prefix]
+        ),
+    ok =
+        sql_params(
+            Conn,
+            <<
+                "INSERT INTO enterprise_integration_org_binding"
+                " (system_id,external_organization_id,organization_id,enabled)"
+                " VALUES ($1,$2,$3,true) ON CONFLICT (system_id,external_organization_id) DO NOTHING"
+            >>,
+            [Sys, ExternalOrg, OrgId]
+        ),
     ok =
         sql_params(
             Conn,
             <<
                 "INSERT INTO enterprise_directory_organization_source"
-                " (application_id,external_organization_id,organization_id,enabled,"
-                " authorization_expires_at) VALUES ($1,$2,$3,true,'2099-01-01')"
+                " (integration_system_id,external_organization_id,organization_id,enabled)"
+                " VALUES ($1,$2,$3,true) ON CONFLICT (source_kind,source_id,external_organization_id)"
+                " DO NOTHING"
             >>,
-            [App, ExternalOrg, OrgId]
+            [Sys, ExternalOrg, OrgId]
         ),
+    Source = {<<"integration_system">>, Sys},
     %% membership_source 行 FK 指向 enterprise_source_person（fk_edms_source_person）：
     %% 必须先种 person 行（user_id 置空，映射由 claim 链写入；seed_pending 同款）。
     {ok, _} = enterprise_source_person_repo:sync_tx(
-        Conn, App, <<Key/binary, "-member">>, <<"Synthetic">>, <<"active">>, 1
+        Conn, Source, <<Key/binary, "-member">>, <<"Synthetic">>, <<"active">>, 1
     ),
     ok = enterprise_directory_source_repo:save_membership_tx(
         Conn,
-        App,
+        Source,
         OrgId,
         <<Key/binary, "-member">>,
         false,
         null,
         #{<<"version">> => 1, <<"status">> => <<"active">>, <<"department_external_ids">> => []}
     ),
-    #{org => OrgId, ws => WsId, uid => Uid, app => App, cred => Cred, external_org => ExternalOrg}.
+    #{
+        org => OrgId,
+        ws => WsId,
+        uid => Uid,
+        system => Sys,
+        key => Cred,
+        external_org => ExternalOrg
+    }.
 
 sync_body_v2(Key, ExternalUser) ->
     #{
@@ -534,27 +581,6 @@ seed_ws_member(Conn, WsId, Uid, Role, Status) ->
             " VALUES ($1,$2,$3,$4,now()) ON CONFLICT (workspace_id,user_id) DO NOTHING"
         >>,
         [WsId, Uid, Role, Status]
-    ).
-
-seed_app(Conn, Id, OrgId) ->
-    sql_params(
-        Conn,
-        <<
-            "INSERT INTO enterprise_application(id,organization_id,application_key,name)"
-            " VALUES ($1,$2,$3,'t03 synthetic app') ON CONFLICT (id) DO NOTHING"
-        >>,
-        [Id, OrgId, <<"t03-app-", (integer_to_binary(Id))/binary>>]
-    ).
-
-seed_cred(Conn, Id, AppId, OrgId) ->
-    sql_params(
-        Conn,
-        <<
-            "INSERT INTO enterprise_application_credential"
-            " (id,organization_id,application_id,credential_prefix,secret_digest)"
-            " VALUES ($1,$2,$3,$4,repeat('a',64)) ON CONFLICT (id) DO NOTHING"
-        >>,
-        [Id, OrgId, AppId, <<"t03-cred-", (integer_to_binary(Id))/binary>>]
     ).
 
 member_rows(Conn, OrgId, Uid) ->
