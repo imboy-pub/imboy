@@ -572,9 +572,22 @@ device_ack_never_touches_projector_checkpoint_test() ->
         )
     ),
     %% Every module that mentions the checkpoint position or table. The last
-    %% five only read it (history splice, privilege probe, relay position,
+    %% The coordinator checks the ACL without reading or modifying rows.
+    %% Five only read it (history splice, privilege probe, relay position,
     %% timeline gap check, S2C delete admission); none is on the device ACK path.
+    {ok, Coordinator} = file:read_file(
+        filename:join(Root, "src/msg_journal_grant_coordinator.erl")
+    ),
+    ?assertEqual(1, length(binary:matches(Coordinator, <<"msg_journal_projector_checkpoint">>))),
+    ?assertMatch(
+        {_, _},
+        binary:match(
+            Coordinator,
+            <<"has_table_privilege(current_user,'public.msg_journal_projector_checkpoint','UPDATE')">>
+        )
+    ),
     CheckpointWriters = lists:sort([
+        <<"src/msg_journal_grant_coordinator.erl">>,
         <<"src/msg_journal_decision_relay.erl">>,
         <<"src/msg_journal_projection_remote.erl">>,
         <<"src/msg_journal_projector.erl">>,

@@ -8,10 +8,8 @@
 %% TSID-07：部署配置链合同测试直调（env > application env > 默认 的合成结果）
 -export([tsid_init_config/0]).
 
--ifdef(TEST).
-%% #145：Projector 门控合同测试直调（journal_projector_specs 同源判定）
+%% The native rehearsal starts the same projector children from the release.
 -export([journal_projector_specs/0]).
--endif.
 
 %% @doc 启动 supervisor
 -spec start_link() -> {ok, pid()} | {error, term()}.
@@ -452,6 +450,14 @@ projection_lane_specs() ->
             [];
         {ok, _} ->
             [
+                #{
+                    id => msg_journal_grant_coordinator,
+                    start => {msg_journal_grant_coordinator, start_link, []},
+                    restart => permanent,
+                    shutdown => 10000,
+                    type => worker,
+                    modules => [msg_journal_grant_coordinator]
+                },
                 #{
                     id => msg_journal_owned_lane,
                     start => {msg_journal_owned_lane, start_link, []},

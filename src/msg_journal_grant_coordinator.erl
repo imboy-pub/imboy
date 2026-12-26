@@ -2,12 +2,12 @@
 %% before installation. This process caches no authority across restarts.
 -module(msg_journal_grant_coordinator).
 -behaviour(gen_server).
--export([start_link/1, install/4, grant/3, renew/3]).
+-export([start_link/0, install/4, grant/3, renew/3]).
 -export([init/1, handle_call/3, handle_info/2, handle_cast/2, format_status/1]).
 -define(RELAY, msg_journal_decision_relay).
 
-start_link(Context) ->
-    gen_server:start_link({local, ?MODULE}, ?MODULE, {self(), Context}, []).
+start_link() ->
+    gen_server:start_link({local, ?MODULE}, ?MODULE, bootstrap, []).
 
 %% A timeout leaves the outcome unknown. Reconcile using the exact same
 %% escrowed plan. Never manufacture another identity on lost replies.
@@ -45,15 +45,50 @@ renew(_, _, _) ->
 grant(Root, K, Instance) ->
     gen_server:call(?MODULE, {grant, Root, K, Instance}).
 
-init(
-    {Parent, #{authority := Root, server := Server, writer := W, reader := R, sign := F} = Ctx}
-) when
-    is_pid(W), is_pid(R), W =/= R, is_function(F, 1)
-->
-    {ok, Root} = application:get_env(imboy_journal, projection_authority),
-    {ok, Server} = msg_journal_projection_remote:server(),
-    [monitor(process, P) || P <- [Parent, W, R]],
-    {ok, {Parent, Ctx, #{}}}.
+%% Only a preconfigured local controller may supply connections and the
+%% signing operation. Never put a capability in child specs or crash reports.
+init(bootstrap) ->
+    try
+        {ok, ?MODULE} = application:get_env(imboy, projection_grant_provider),
+        {ok, Name} = application:get_env(imboy, projection_controller),
+        Parent = whereis(Name),
+        true = is_pid(Parent) andalso Parent =/= self(),
+        {ok, {_, <<Pub:32/binary>>} = Root} = application:get_env(
+            imboy_journal, projection_authority
+        ),
+        {ok, Server} = msg_journal_projection_remote:server(),
+        Pid = whereis(msg_journal_projector),
+        #{managed := true, callback_is_owned := true, halted := false, instance := I} =
+            gen_server:call(Pid, status),
+        {ok, #{authority := Root, server := Server, writer := W, reader := R, sign := Sign} = Ctx} =
+            gen_server:call(Parent, {projection_context, Root, Pid, I}, 5000),
+        true = W =/= R andalso is_pid(W) andalso is_pid(R),
+        ok = check_roles(W, R),
+        Challenge = <<"imboy_projection_boot_v1", (crypto:strong_rand_bytes(32))/binary>>,
+        true = crypto:verify(eddsa, none, Challenge, Sign(Challenge), [Pub, ed25519]),
+        [monitor(process, P) || P <- [Parent, Pid, W, R]],
+        {ok, {Parent, Ctx, #{}}}
+    catch
+        _:_ -> {stop, projection_bootstrap_unconfirmed}
+    end.
+
+check_roles(W, R) ->
+    Sql =
+        "SELECT current_user::text, current_setting('transaction_read_only'), "
+        "current_setting('track_commit_timestamp'), pg_is_in_recovery(), current_database()::text,"
+        " inet_server_addr()::text, inet_server_port(), pg_postmaster_start_time()::text,"
+        " has_table_privilege(current_user,'public.msg_journal_projector_checkpoint','UPDATE')",
+    {ok, _, [
+        {<<"imboy_journal_decision_coordinator">>, <<"off">>, <<"on">>, false, Db, Host, Port,
+            Started, false}
+    ]} =
+        epgsql:equery(W, Sql, []),
+    {ok, _, [
+        {<<"imboy_journal_decision_reader">>, <<"on">>, <<"on">>, false, Db, Host, Port, Started,
+            false}
+    ]} =
+        epgsql:equery(R, Sql, []),
+    ok.
 
 handle_call({renew, K, Auth, TTL}, {Parent, _}, {Parent, Ctx, Grants} = State) ->
     Pid = whereis(msg_journal_projector),

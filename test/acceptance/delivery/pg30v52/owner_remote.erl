@@ -1,5 +1,5 @@
 -module(owner_remote).
--export([run/0, start_slot/3, slot_request/1, pool_connection/0]).
+-export([init/1, run/0, start_slot/3, slot_request/1, pool_connection/0]).
 -define(K, {<<"postgres-projector-v1">>, <<"c2c:1:2">>}).
 -define(D, {<<"lab">>, <<"t">>, <<"line1">>}).
 -define(R, msg_journal_projection_remote).
@@ -77,6 +77,10 @@ context(Root, Priv) ->
 
 exercise(Peer, Root, Priv) ->
     {ok, Server} = peer:call(Peer, imboy_journal_cluster, server_id, []),
+    63 = peer:call(Peer, imboy_journal_decision_machine, version, []),
+    {ok, #{effective_machine_version := 63}, _} = peer:call(
+        Peer, ra, member_overview, [Server, 5000], 10000
+    ),
     {ok, Config} = application:get_env(imboy, journal_transport_remote),
     Blue = slot("BLUE", Config, Root, Priv),
     try
@@ -128,7 +132,7 @@ start_slot(Config, Root, Priv) ->
         {ok, _} = msg_journal_transport_client:start_link(),
         ready(Root, 50),
         undefined = whereis(imboy_journal_cluster),
-        {ok, _} = msg_journal_grant_coordinator:start_link(context(Root, Priv)),
+        ok = application:set_env(imboy, projection_controller, owner_fixture),
         ok = application:set_env(imboy, sql_driver, pgsql),
         {ok, _} = application:ensure_all_started(pooler),
         {ok, _} = pooler:new_pool(#{
@@ -138,11 +142,14 @@ start_slot(Config, Root, Priv) ->
             start_mfa => {?MODULE, pool_connection, []}
         }),
         ok = elib_tsid:init(#{dc_id => 0, node_id => 1}),
-        {ok, _} = msg_journal_projector:start_link(),
-        {ok, _} = msg_journal_owned_lane:start_link(),
-        Conn = connect("imboy"),
-        Parent ! ready,
-        loop(Conn)
+        spawn_link(fun() ->
+            {ok, _} = supervisor:start_link(?MODULE, []),
+            Parent ! ready,
+            receive
+                stop -> ok
+            end
+        end),
+        loop(connect("imboy"), Root, Priv)
     end),
     receive
         ready -> ok
@@ -152,13 +159,28 @@ start_slot(Config, Root, Priv) ->
 slot_request(Req) -> gen_server:call(owner_fixture, Req, 15000).
 ask(P, Req) -> peer:call(P, ?MODULE, slot_request, [Req], 20000).
 
-loop(Conn) ->
+init([]) ->
+    Ids = [msg_journal_projector, msg_journal_grant_coordinator, msg_journal_owned_lane],
+    Specs = [
+        Spec
+     || #{id := Id} = Spec <- imboy_sup:journal_projector_specs(), lists:member(Id, Ids)
+    ],
+    Ids = [Id || #{id := Id} <- Specs],
+    {ok, {#{strategy => one_for_one}, Specs}}.
+
+loop(Conn, Root, Priv) ->
     receive
+        {'$gen_call', {Caller, _} = From, {projection_context, Root, Pid, I}} ->
+            Caller = whereis(msg_journal_grant_coordinator),
+            Pid = whereis(msg_journal_projector),
+            #{instance := I} = msg_journal_projector:status(),
+            gen_server:reply(From, {ok, context(Root, Priv)}),
+            loop(Conn, Root, Priv);
         {'$gen_call', From, Req} ->
             #{instance := I, managed := true, callback_is_owned := true} = msg_journal_projector:status(),
             Reply = slot_op(Req, I, Conn),
             gen_server:reply(From, Reply),
-            loop(Conn)
+            loop(Conn, Root, Priv)
     end.
 
 slot_op(identity, I, Conn) ->

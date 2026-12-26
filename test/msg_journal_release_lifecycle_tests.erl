@@ -161,7 +161,31 @@ managed_projection_lane_test() ->
         application:set_env(
             imboy_journal, projection_authority, {{<<"d">>, <<"t">>, <<"l">>}, <<0:256>>}
         ),
-        ?assert(HasLane())
+        ?assert(HasLane()),
+        ?assertMatch(
+            [
+                #{id := msg_journal_projector},
+                #{
+                    id := msg_journal_grant_coordinator,
+                    start := {msg_journal_grant_coordinator, start_link, []}
+                },
+                #{id := msg_journal_owned_lane}
+                | _
+            ],
+            imboy_sup:journal_projector_specs()
+        ),
+        with_env(
+            [
+                {projection_controller, missing_projection_controller},
+                {projection_grant_provider, msg_journal_grant_coordinator}
+            ],
+            fun() ->
+                ?assertEqual(
+                    {stop, projection_bootstrap_unconfirmed},
+                    msg_journal_grant_coordinator:init(bootstrap)
+                )
+            end
+        )
     after
         case Prior of
             undefined -> application:unset_env(imboy_journal, projection_authority);

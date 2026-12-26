@@ -62,9 +62,9 @@ with_grant(Root, K, Id, Fun, Failure) ->
     try
         {ok, Root} = application:get_env(imboy_journal, projection_authority),
         {ok, S} = msg_journal_projection_remote:server(),
-        {ok, Provider} = application:get_env(imboy, projection_grant_provider),
+        {ok, msg_journal_grant_coordinator} = application:get_env(imboy, projection_grant_provider),
         {ok, #{server := S, authority := Root} = Ctx, #{instance := Id, authority := Root} = Auth} =
-            Provider:grant(Root, K, Id),
+            msg_journal_grant_coordinator:grant(Root, K, Id),
         Fun(maps:without([writer], Ctx), K, Auth)
     catch
         _:_ -> Failure
