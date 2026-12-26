@@ -175,7 +175,7 @@ def _check_transition(row, manifests, dual):
                  nginx_node_before=old, nginx_node_after_cutover=new,
                  entry_port=row["old_route"]["entry_port"],
                  pg_receipt_target_matches=row["pg_receipt_exactly_once"])
-    prep.require(row == dual.evaluate_inflight_ack(facts) and row["status"] == "ATTESTED",
+    prep.require(row == dict(dual.evaluate_inflight_ack(facts), round=row["round"]) and row["status"] == "ATTESTED",
                  "inconsistent in-flight ACK")
 
 

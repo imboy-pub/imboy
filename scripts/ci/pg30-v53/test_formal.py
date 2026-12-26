@@ -745,7 +745,7 @@ class PairedFormalAdmission(unittest.TestCase):
                              ("nginx_node_before", "nginx_node_after_cutover")):
                     facts[x], facts[y] = facts[y], facts[x]
                 facts["local_port_before"] = facts["local_port_after"] = facts["old_route"]["local_port"]
-            transitions.append(dual.evaluate_inflight_ack(facts))
+            transitions.append(dict(dual.evaluate_inflight_ack(facts), round=i//2+1))
         drain = dict.fromkeys(("old_drain_readyz_503", "old_drain_http_503", "old_drain_new_ws_refused_503",
                                "old_drain_ack_confirmed", "old_drain_new_write_1012"), True)
         biz = dict(a2_send_ok=True, a4_ack_confirmed=True, a3_attempts=2, a3_stored_copies=1, catchup_wall_s=1)
@@ -760,6 +760,11 @@ class PairedFormalAdmission(unittest.TestCase):
                    wip398=dict(slot_manifests=dict(blue="a"*64, green="b"*64)),
                    inflight_persistent_ack=dual._aggregate_inflight(transitions))
         with self.assertRaisesRegex(ValueError, "exclusive writer"):
+            formal._rounds(doc, doc, dual)
+        for wrong in (True, 2, None):
+            with mock.patch.dict(transitions[1], round=wrong), self.assertRaisesRegex(ValueError, "ACK transitions"):
+                formal._rounds(doc, doc, dual)
+        with mock.patch.dict(transitions[1], unexpected=True), self.assertRaisesRegex(ValueError, "in-flight ACK"):
             formal._rounds(doc, doc, dual)
         transitions[1]["ack_replay_confirm_received"] = False
         with self.assertRaisesRegex(ValueError, "in-flight ACK"):

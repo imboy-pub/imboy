@@ -401,7 +401,9 @@ def _bound_routes(facts):
 def _aggregate_inflight(records):
     expected = [(BLUE_NODE, GREEN_NODE), (GREEN_NODE, BLUE_NODE)] * ROUNDS
     directions = [(row["old_slot_node"], row["target_node"]) for row in records]
-    ok = (directions == expected and all(row["status"] == "ATTESTED" for row in records)
+    rounds = all(type(row.get("round")) is int and row["round"] == i // 2 + 1
+                 for i, row in enumerate(records))
+    ok = (rounds and directions == expected and all(row["status"] == "ATTESTED" for row in records)
           and len({row["msg_id"] for row in records}) == len(expected))
     return {"status": "ATTESTED" if ok else "NOT_ATTESTED", "transitions": list(records),
             "via": "nginx_pre_cutover_persistent_socket", "substitutes_new_conn_drain": False,

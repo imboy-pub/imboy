@@ -877,7 +877,9 @@ class InflightLoopbackTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_original_reader_survives_reload(self):
         records = []
-        for _ in range(dsl.ROUNDS):
+        import formal_v53 as formal
+        manifests = dict(blue=dsl.BLUE_SHA[0]*64, green=dsl.GREEN_SHA[0]*64)
+        for number in range(1, dsl.ROUNDS + 1):
             for old, new in (self.slots, self.slots[::-1]):
                 result = await self.transition(old, new)
                 self.assertEqual(result["status"], "ATTESTED", result)
@@ -887,7 +889,9 @@ class InflightLoopbackTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result["events"], dsl.ACK_EVENTS)
                 self.assertNotEqual(result["old_route"]["connection_id"],
                                     result["new_route"]["connection_id"])
-                records.append(result)
+                record = dict(result, round=number)
+                formal._check_transition(record, manifests, dsl)
+                records.append(record)
         self.assertEqual(dsl._aggregate_inflight(records)["status"], "ATTESTED")
         self.assertEqual(dsl._aggregate_inflight(records[:-1])["status"], "NOT_ATTESTED")
         self.assertEqual(len(self.receipts), len(records))
