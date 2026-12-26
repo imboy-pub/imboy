@@ -2347,6 +2347,32 @@ def require_live_owner(sql, key, target, snapshots, position):
     prep.require(row.strip() == "|".join(map(str, blue[1:])), "live primary grant mismatch")
 
 
+def bind_formal_owner(bind, doc, cfg, sql, otp):
+    """Pin the last switchback grant and retain a per-run progress floor between online checks."""
+    last = doc["single_projection_owner"]["windows"][-1]
+    key = last["partition_key"]
+    alice, bob = sorted(live.TARGET_ROLES[name][0] for name in ("alice", "bob"))
+    prep.require(key == f"c2c:{alice}:{bob}", "unexpected formal projection partition")
+    writer = last["writer398"]
+    actors = tuple(writer["slot_instances"][slot] for slot in ("blue", "green"))
+    grant = (actors[0], writer["epoch"], writer["handoff_sha256"])
+    floor = last["checkpoint_seq_after"]
+
+    def checked():
+        nonlocal floor
+        result = bind()
+        cookie = live.private_value(Path(cfg.cookie_file), 48)
+        pair = [_remote_owner(otp, cfg.epmd_port, cookie, node, key) for node in (BLUE_NODE, GREEN_NODE)]
+        prep.require(all(pair) and tuple(row[0] for row in pair) == actors
+                     and pair[0][1:4] == grant and pair[0][4] >= floor,
+                     "formal switchback identity or progress changed")
+        require_live_owner(sql, key, BLUE_NODE, pair, pair[0][4])
+        floor = pair[0][4]
+        return result
+
+    return checked
+
+
 def _writer_receipts(sql, key, start, end):
     prep.require(PART_KEY_RE.fullmatch(key) and type(start) is type(end) is int and 0 <= start <= end,
                  "invalid writer audit bounds")

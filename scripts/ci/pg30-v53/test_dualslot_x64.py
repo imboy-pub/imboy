@@ -72,6 +72,33 @@ class GrantTests(unittest.TestCase):
 
 
 class ProjectionSampleTests(unittest.TestCase):
+    def test_formal_owner_tracks_switchback_across_admissions(self):
+        a, b, h = "a"*64, "b"*64, "d"*64
+        window = dict(partition_key="c2c:900101:900102", checkpoint_seq_after=7,
+                      writer398=dict(slot_instances=dict(blue=a, green=b), epoch=4, handoff_sha256=h))
+        cfg = SimpleNamespace(epmd_port=12345, cookie_file="unused")
+        doc = dict(single_projection_owner=dict(windows=[window]))
+        primary = []
+        bind = dsl.bind_formal_owner(lambda: "bound", doc, cfg, lambda _: primary[0], Path("otp"))
+
+        def observe(pos, blue=a, green=b, epoch=4, handoff=h, valid=True):
+            primary[:] = [f"{blue}|{epoch}|{handoff}|{pos}" if valid else ""]
+            pair = [(i, blue, epoch, handoff, pos) for i in (blue, green)]
+            with patch.object(live, "private_value", return_value="unused"), patch.object(
+                    dsl, "_remote_owner", side_effect=pair):
+                return bind()
+
+        self.assertEqual(observe(7), "bound")
+        self.assertEqual(observe(12), "bound")
+        for changes in (dict(pos=11), dict(pos=13, valid=False), dict(pos=13, epoch=5),
+                        dict(pos=13, blue="e"*64), dict(pos=13, green="f"*64), dict(pos=13, handoff="c"*64)):
+            with self.subTest(**changes), self.assertRaises(ValueError):
+                observe(**changes)
+        self.assertEqual(observe(12), "bound")
+        window["partition_key"] = "c2c:1:2"
+        with self.assertRaises(ValueError):
+            dsl.bind_formal_owner(lambda: None, doc, cfg, None, Path("otp"))
+
     def test_live_grant_requires_matching_primary_and_both_slots(self):
         a, b, handoff = "a"*64, "b"*64, "d"*64
         grants = [(i, a, 4, handoff, 7) for i in (a, b)]

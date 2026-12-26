@@ -306,11 +306,8 @@ def validate_bluegreen(doc, candidate, pg):
     prep.require(isinstance(candidate, dict) and candidate.get("migration_head_expected", 397) == 397
                  and "wip398" not in candidate and isinstance(doc, dict) and "wip398" not in doc,
                  "legacy gate cannot admit WIP398")
-    # Admission gate of this lane: only genuine dual-slot blue-green evidence
-    # binds this backend tree, candidate archive (tar + beam set), PG instance,
-    # loaded/effective Journal machine version and A2/A3/A4 attestations. A
-    # sequential-restart diagnostic can never satisfy this gate and fails
-    # closed before anything is allowed to run.
+    # Require dual-slot evidence for this release, PG instance, Journal and A2/A3/A4.
+    # Sequential restart diagnostics cannot satisfy this gate.
     prep.require(isinstance(doc, dict), "bluegreen evidence is missing or not a mapping")
     prep.require(isinstance(candidate, dict) and type(candidate.get("archive_sha256")) is str and
                  candidate["archive_sha256"], "candidate does not carry an archive digest")
@@ -724,11 +721,12 @@ def run(controller, cfg, root, env, pg, candidate, seen, group, repo, python, se
         if paired:
             gate = _pair_gate(bluegreen, native, candidate, pg, cfg, schema_sql)
             rehearsal, cases = _stock_preflight(controller, cfg, root, pg, candidate, group, tokens_path, key_path)
-            original_bind = bind
+            import dualslot_x64 as dual
+            original_bind = dual.bind_formal_owner(bind, bluegreen, cfg, schema_sql, ci.root() / "otp")
 
             def bind():
-                current = _pair_gate(bluegreen, native, candidate, pg, cfg, schema_sql)
-                prep.require(current == gate, "paired admission changed")
+                prep.require(_pair_gate(bluegreen, native, candidate, pg, cfg, schema_sql) == gate,
+                             "paired admission changed")
                 from live_v53 import bind_database_and_beams
                 actual = bind_database_and_beams(controller, cfg, pg, candidate)
                 prep.require(actual == original_bind(), "runtime binding mismatch")
