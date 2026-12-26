@@ -210,6 +210,18 @@ wal_drill(Dir) ->
             }},
             {<<"bad-peer">>, #{
                 payload_json => jsone:encode(#{<<"text">> => <<"x">>, <<"peer_id">> => <<"7">>})
+            }},
+            %% #325 卡片只认纯定位形态：带焚毁期限或带引用元数据键的卡片
+            %% 在投递回放面必须拒脸（受理面同样拒绝——两侧镜像）。
+            {<<"card-burn">>, #{
+                msg_type => <<"talk_record_card">>,
+                expire_at => <<"2026-12-05T01:00:00.123Z">>,
+                payload_json => card_locator_json()
+            }},
+            {<<"card-reply-metadata">>, #{
+                msg_type => <<"talk_record_card">>,
+                payload_json =>
+                    jsone:encode(maps:put(<<"reply_to">>, <<"m-1">>, card_locator()))
             }}
         ]
     ),
@@ -235,7 +247,10 @@ wal_drill(Dir) ->
             reply_to_msg_id => <<"older">>,
             payload_json => jsone:encode(#{<<"quote_text">> => <<"q">>})
         }},
-        {<<"burn-fresh">>, #{expire_at => <<"2026-12-05T01:00:00.123Z">>}}
+        {<<"burn-fresh">>, #{expire_at => <<"2026-12-05T01:00:00.123Z">>}},
+        %% #325 面聊记录卡片（纯定位形态）与 text 同链在线投递：信封无
+        %% 引用三键/焚毁期限/E2EE，载荷逐键放行。
+        {<<"card">>, #{msg_type => <<"talk_record_card">>, payload_json => card_locator_json()}}
     ],
     lists:foreach(
         fun({Suffix, Changes}) ->
@@ -350,6 +365,17 @@ proof(Audience, Identity) ->
     Identity#{
         aud => Audience, versions => Versions, issued_at_ms => Now, expires_at_ms => Now + 60000
     }.
+
+%% #325 卡片受控定位载荷（与客户端 talk_record_card_sender.dart 逐键一致）。
+card_locator() ->
+    #{
+        <<"content">> => <<"面聊记录"/utf8>>,
+        <<"title">> => <<"面聊记录"/utf8>>,
+        <<"record_id">> => <<"9007199254740993">>
+    }.
+
+card_locator_json() ->
+    jsone:encode(card_locator()).
 
 no_offer() ->
     receive
