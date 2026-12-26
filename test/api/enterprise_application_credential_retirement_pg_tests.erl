@@ -36,9 +36,9 @@ empty_db_full_up_and_393_roundtrip_test_() ->
                         []
                     )
                 ),
-                ok = erlang_migrate:down(Config, Head - 392),
+                ok = erlang_migrate:goto(Config, 392),
                 ?assertEqual({ok, 392, false}, erlang_migrate:version(Config)),
-                ok = erlang_migrate:up(Config, Head - 392),
+                ok = erlang_migrate:goto(Config, Head),
                 ?assertEqual({ok, Head, false}, erlang_migrate:version(Config)),
                 ?assertEqual(
                     true,
@@ -64,14 +64,14 @@ legacy_upgrade_replay_393_test_() ->
                 ?assertEqual({ok, 392, false}, erlang_migrate:version(Config)),
                 seed_legacy_rows(Conn),
                 Head = inttest_marker_db:migration_head(),
-                ok = erlang_migrate:up(Config, Head - 392),
+                ok = erlang_migrate:goto(Config, Head),
                 ?assertEqual({ok, Head, false}, erlang_migrate:version(Config)),
                 assert_retired(Conn),
-                ok = erlang_migrate:down(Config, Head - 392),
+                ok = erlang_migrate:goto(Config, 392),
                 ?assertEqual({ok, 392, false}, erlang_migrate:version(Config)),
                 %% 回滚边界：旧 active 行不得被恢复为 active，既有时间不改写
                 assert_retired(Conn),
-                ok = erlang_migrate:up(Config, Head - 392),
+                ok = erlang_migrate:goto(Config, Head),
                 ?assertEqual({ok, Head, false}, erlang_migrate:version(Config)),
                 assert_retired(Conn)
             after
