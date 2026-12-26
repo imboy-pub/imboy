@@ -91,10 +91,10 @@ def freeze(roots, approved, output):
     return {"stage": "SOURCE_ONLY", "sha256": digest(output), "files": len(files), "bases": BASES}
 
 
-PAIR_BASES = {"imboy": "d90ab36160280e53d2a3752d0b7d39830c628583",
+PAIR_BASES = {"imboy": "d1190f3f9d86ac9116fadf4797b748fbec500fee",
               "journal": "b6174e0b84ed4ed5f66df698814c2b948d373e58"}
-GREEN_SHA256 = "4aa49b3bb14f33dc7d573995c6b5c250a02d4e1d70b57f352d290d9ea2214236"
-BLUE_SHA256 = "d3445424ac46d726d994ab583b6bcb33e38ec9d8af2a6a92fa56a713c085d571"
+GREEN_SHA256 = "82fe5768d9150f17343c21c07013add796dda8550a181dca2e76593fd0e85f69"
+BLUE_SHA256 = "d5ee01bc32bbcd82774bc753c81e42400650e302a0797c2793ef98618e9222b1"
 BLUE_BASE = "9788374e9de7d92de9d477f6a5407162a1e21e79"
 
 

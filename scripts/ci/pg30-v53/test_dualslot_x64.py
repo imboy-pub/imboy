@@ -26,6 +26,51 @@ OLD_WORKFLOW = ROOT / ".github/workflows/pg30-v53-native-preflight.yml"
 DEDICATED_BRANCH = "ci/pg30-x64-dualslot-rehearsal"
 
 
+class GrantTests(unittest.TestCase):
+    def test_machine_binding(self):
+        expected = (63, "imboy_journal_decision_machine") if dsl.ci.paired() else (62, "imboy_journal_wal_machine")
+        self.assertEqual((dsl.MACHINE_VERSION, dsl.MACHINE_MODULE), expected)
+        with tempfile.TemporaryDirectory() as path:
+            directory = Path(path) / "lib/imboy_journal-1/ebin"
+            directory.mkdir(parents=True)
+            for name in ("imboy_journal_decision_machine", "imboy_journal_wal_machine"):
+                (directory / (name + ".beam")).write_text(name)
+            self.assertEqual(dsl._machine_beam_sha(path), dsl.prep.digest(directory / (expected[1] + ".beam")))
+            (directory / (expected[1] + ".beam")).unlink()
+            with self.assertRaises(ValueError):
+                dsl._machine_beam_sha(path)
+
+    def test_rejected_install_does_not_advance_or_change_partition(self):
+        with tempfile.TemporaryDirectory() as path:
+            authority = object.__new__(dsl.FixtureAuthority)
+            authority.directory = Path(path)
+            authority.key = authority.previous = authority.otp = None
+            authority.root = ((b"pg30", b"fixture", b"pair"), bytes(32))
+            calls = []
+            authority.sql = calls.append
+            def observed(_otp, _epmd, _cookie, node, _key):
+                digest = dsl.hashlib.sha256
+                local = b"A"*32 if node == dsl.BLUE_NODE else b"B"*32
+                return (digest(local).hexdigest(), digest(b"A"*32).hexdigest(), 1,
+                        digest(b"1"*32).hexdigest(), 0)
+
+            with (patch.object(dsl, "remote_eval", side_effect=["A"*32, "ok", "B"*32, "rejected"]),
+                  patch.object(dsl.secrets, "token_hex", side_effect=lambda size: "1"*(size*2)),
+                  patch.object(dsl, "_remote_owner", side_effect=observed),
+                  patch.object(dsl, "require_live_owner") as check):
+                authority.install(dsl.BLUE_NODE, "c2c:1:2", 12345, "")
+                with self.assertRaises(ValueError):
+                    authority.install(dsl.GREEN_NODE, "c2c:1:2", 12345, "")
+                with self.assertRaises(ValueError):
+                    authority.install(dsl.GREEN_NODE, "c2c:1:3", 12345, "")
+            check.assert_called_once()
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(authority.previous[dsl.Atom("epoch")], 1)
+            self.assertEqual(authority.previous[dsl.Atom("instance")], b"A"*32)
+            for file in Path(path).iterdir():
+                self.assertEqual(file.stat().st_mode & 0o077, 0)
+
+
 class ProjectionSampleTests(unittest.TestCase):
     def test_live_grant_requires_matching_primary_and_both_slots(self):
         a, b, handoff = "a"*64, "b"*64, "d"*64

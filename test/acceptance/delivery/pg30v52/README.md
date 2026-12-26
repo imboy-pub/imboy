@@ -91,9 +91,9 @@ do not update either frozen candidate.
 
 | Actions secret | Content | SHA-256 |
 | --- | --- | --- |
-| PG30_WIP398_BLUE_ARCHIVE_URL | Blue, historical 9788374e9 delta on d90ab3616 | d3445424ac46d726d994ab583b6bcb33e38ec9d8af2a6a92fa56a713c085d571 |
-| PG30_WIP398_GREEN_ARCHIVE_URL | Green, Backend d90ab3616 | 4aa49b3bb14f33dc7d573995c6b5c250a02d4e1d70b57f352d290d9ea2214236 |
-| PG30_WIP398_BASES_URL | Historical Git objects | 4eb81351d32fb4a964aaf27f1721eb53a95f25aa6fb668ac13239a2c591f8425 |
+| PG30_WIP398_BLUE_ARCHIVE_URL | Blue, historical 9788374e9 delta on d1190f3f9 | d5ee01bc32bbcd82774bc753c81e42400650e302a0797c2793ef98618e9222b1 |
+| PG30_WIP398_GREEN_ARCHIVE_URL | Green, Backend d1190f3f9 | 82fe5768d9150f17343c21c07013add796dda8550a181dca2e76593fd0e85f69 |
+| PG30_WIP398_BASES_URL | Historical Git objects | ea1ec7c79c96043883a9fc27b4cbbbc1c7d325c979c2cd42ed867771c021ad9d |
 
 Use temporary read-only HTTPS URLs. Keep downloads outside the repository
 and public evidence. The isolated controller must directly inherit the pinned
@@ -107,6 +107,14 @@ The r5 owner gate uses a separate disposable database and fresh Ra storage.
 Its ephemeral authority and mTLS role are confined to that fixture. The gate
 checks slot-specific Backend code against a shared verified Journal. Its receipt
 does not attest all OWN cases or grant authority to the non-stop rehearsal.
+
+The paired rehearsal uses a separate ephemeral Ed25519 root for a fresh v63
+store. Its domain binds the owned PG fixture and the verified pair receipt.
+The controller installs grants only for the Alice/Bob C2C partition, checks
+the live actor, generation and handoff on both slots against the plan and PG,
+and removes the private grant directory after the slots stop. Legacy runs
+keep v62. Never reopen a v62 data directory under the v63 machine. A successful
+handoff does not establish lease validity at Ra application time.
 
 ### 旧版 398 升级演练
 

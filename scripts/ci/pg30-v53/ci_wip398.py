@@ -32,7 +32,7 @@ SQL398 = {
     f"imboy/priv/migrations/{w.MIGRATION}.up.sql": "c563ef8cceff25ae617bae086b6bddddd61e366e0bdb34ef34a4dec08d05f018",
     f"imboy/priv/migrations/{w.MIGRATION}.down.sql": "bede1bc14ff648087f4a148a2feb4b844222e094377bff79be1d930f1cf1412d",
 }
-SOURCE_TREES = {"blue": "1aa977a01783283fb27597c0077474a0361fd24a", "green": "0ce5257311440f15f977a221a5cc86ecdd0907a7"}
+SOURCE_TREES = {"blue": "1aa977a01783283fb27597c0077474a0361fd24a", "green": "e00994e084eaffe0de6773eb4bf9e8840df1348e"}
 
 
 def paired():
@@ -353,7 +353,7 @@ def owner_gate():
     source = blue / "work/imboy"
     script = source / "test/acceptance/delivery/pg30v52/owner_remote.sh"
     files = w.archive_inputs(source_archive("blue"), ARCHIVES["blue"])
-    for path in (script, script.with_suffix(".erl")):
+    for path in (script, script.with_suffix(".erl"), script.with_name("pg30_slot_authority.erl")):
         p.require(p.digest(p.regular(path)) == files["imboy/" + str(path.relative_to(source))],
                   "owner fixture drift")
     args = ["bash", script, source / "deps/imboy_journal", blue / "slot/lib",

@@ -54,7 +54,8 @@ GREEN_SHA = "6ea04775699d5cf07d79f57e8a3fdb0f2f10b2d2"
 GREEN_TREE = "fa8db3253e4408ecb756f8e3ce7d78c33af19b07"
 GREEN_NODE = "prod_6ea047756@127.0.0.1"
 JOURNAL_SHA = "d42b0928c64e9d2f778400c574891b42493c0c12"
-MACHINE_VERSION = 62
+MACHINE_VERSION = 63 if ci.paired() else 62
+MACHINE_MODULE = "imboy_journal_decision_machine" if ci.paired() else "imboy_journal_wal_machine"
 JOURNAL_NODE = "imboyjournal@127.0.0.1"
 STAGE = "PG30_NATIVE_X64_DUALSLOT_REHEARSAL"
 
@@ -1037,7 +1038,7 @@ def journal_witness_body(journal_node=JOURNAL_NODE):
     # Same read-only checks as live_v53.verify_machine, run on the dedicated Journal node
     # (which has no imboy app running and therefore no imboy journal_lease_tenant env).
     return (
-        f"N = '{journal_node}', M = imboy_journal_wal_machine, "
+        f"N = '{journal_node}', M = {MACHINE_MODULE}, "
         f"{MACHINE_VERSION} = rpc:call(N, M, version, [], 8000), "
         "{file, _} = rpc:call(N, code, is_loaded, [M], 5000), "
         "{M, Bytes, _} = rpc:call(N, code, get_object_code, [M], 5000), "
@@ -1056,15 +1057,15 @@ def verify_journal_witness(otp_dir, epmd_port, cookie, machine_digest, timeout=2
     out = remote_eval(otp_dir, epmd_port, cookie, JOURNAL_NODE,
                       journal_witness_body(), timeout=timeout).strip()
     prep.require(out == machine_digest, "Journal loaded BEAM sha256 digest differs from pinned release")
-    # Confirm loaded and effective version 62 separately (version/0 and member_overview).
+    # Confirm loaded and effective version separately (version/0 and member_overview).
     body_v = (
-        f"N = '{JOURNAL_NODE}', {MACHINE_VERSION} = rpc:call(N, imboy_journal_wal_machine, version, [], 8000), "
+        f"N = '{JOURNAL_NODE}', {MACHINE_VERSION} = rpc:call(N, {MACHINE_MODULE}, version, [], 8000), "
         f"Server = {{imboy_journal, N}}, {{ok, Server}} = rpc:call(N, imboy_journal, server_id, [], 5000), "
         f"{{ok, #{{effective_machine_version := {MACHINE_VERSION}}}, Server}} = rpc:call(N, ra, member_overview, [Server, 5000], 8000), "
         f'io:format("{MACHINE_VERSION}|{MACHINE_VERSION}~n")'
     )
     out_v = remote_eval(otp_dir, epmd_port, cookie, JOURNAL_NODE, body_v, timeout=timeout)
-    prep.require(out_v == f"{MACHINE_VERSION}|{MACHINE_VERSION}\n", "Journal machine versions not both 62")
+    prep.require(out_v == f"{MACHINE_VERSION}|{MACHINE_VERSION}\n", "Journal machine versions disagree with candidate")
     return MACHINE_VERSION, MACHINE_VERSION
 
 
@@ -1181,6 +1182,99 @@ def build_mtls(mtls_dir):
     }
 
 
+class FixtureAuthority:
+    """Ephemeral trust for one verified pair, one isolated PG and a fixed C2C key."""
+
+    def __init__(self, directory, otp, pg, sql):
+        self.directory = directory
+        self.sql = sql
+        self.otp = otp
+        self.previous = None
+        self.key = None
+        digest = os.environ["PG30_PAIR_SHA256"]
+        prep.require(ci.paired() and prep.HEX64.fullmatch(digest)
+                     and SAFE_PATH_RE.fullmatch(str(directory))
+                     and sql("SHOW track_commit_timestamp").strip() == "on",
+                     "isolated grant prerequisites absent")
+        directory.mkdir(mode=0o700)
+        work = ci.root() / "wip-blue/build/work/imboy"
+        src = work / "test/acceptance/delivery/pg30v52/pg30_slot_authority.erl"
+        files = ci.w.archive_inputs(ci.source_archive("blue"), ci.ARCHIVES["blue"])
+        prep.require(prep.digest(prep.regular(src)) == files["imboy/" + str(src.relative_to(work))],
+                     "authority fixture not bound to the blue archive")
+        transport = work / "deps/imboy_journal/src/imboy_journal_transport.erl"
+        prep.require(prep.digest(prep.regular(transport)) == "597ee5833968dcc47567b44b9965b6c94e6e5dc0f668b63aea7be7688d414eb4",
+                     "Journal operation contract changed")
+        ops = transport.read_text().split("-define(OPS, [", 1)[1].split("]).", 1)[0]
+        names = re.findall(rb'<<"([a-z0-9_]+)">>', ops.encode())
+        names.remove(b"checkpoint")
+        self.ops = names + [b"projection_progress", b"projection_submit"]
+        prep.command([str(otp / "bin/erlc"), "-Werror", "-o", str(directory), str(src)],
+                     "compile isolated grant controller", env=prep.env_clean())
+        keys = subprocess.run(
+            [str(otp / "bin/erl"), "+S", "2:2", "-noshell", "-no_dot_erlang", "-eval",
+             '{P,K}=crypto:generate_key(eddsa,ed25519),io:format("~s",[binary:encode_hex(<<P/binary,K/binary>>)]),halt().'],
+            env=prep.env_clean(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=15, check=True)
+        prep.require(re.fullmatch(rb"[A-F0-9]{128}", keys.stdout), "invalid fixture key pair")
+        material = bytes.fromhex(keys.stdout.decode())
+        self.root = ((b"pg30", pg["owner"].encode(), digest.encode()), material[:32])
+        writer, reader = secrets.token_hex(24), secrets.token_hex(24)
+        sql(f"CREATE ROLE pg30_owner_writer LOGIN NOINHERIT PASSWORD '{writer}';"
+            f"CREATE ROLE pg30_owner_reader LOGIN NOINHERIT PASSWORD '{reader}';"
+            "GRANT imboy_journal_decision_coordinator TO pg30_owner_writer;"
+            "GRANT imboy_journal_decision_reader TO pg30_owner_reader;")
+        for node in (BLUE_NODE, GREEN_NODE):
+            fields = dict(node=node, root=self.root, key=material[32:], port=pg["port"],
+                          writer=writer, reader=reader)
+            prep.write_private(self.file(node), erlang_term({Atom(k): v for k, v in fields.items()}) + ".\n")
+
+    def file(self, node):
+        prep.require(node in (BLUE_NODE, GREEN_NODE), "unexpected grant target")
+        return self.directory / ("blue.config" if node == BLUE_NODE else "green.config")
+
+    def configure(self, text, node, owner):
+        anchor = journal_lease_anchor(owner)
+        journal = "{imboy_journal, ["
+        text = _replace_once(text, journal, journal + "\n{projection_authority," + erlang_term(self.root) + "},")
+        return _replace_once(text, anchor, anchor +
+                             "{projection_grant_provider,msg_journal_grant_coordinator},\n"
+                             "{projection_controller,pg30_slot_authority},\n"
+                             "{supervised_projection_controller,pg30_slot_authority},\n"
+                             "{projection_fixture_file," + erlang_term(str(self.file(node))) + "},\n")
+
+    def install(self, node, key, epmd, cookie):
+        path = self.file(node)
+        prep.require(re.fullmatch(r"c2c:[0-9]+:[0-9]+", key) and self.key in (None, key),
+                     "unexpected grant partition")
+        instance = remote_eval(self.otp, epmd, cookie, node,
+                               f"#{{managed:=true,callback_is_owned:=true,halted:=false,instance:=I}}="
+                               f"rpc:call('{node}',msg_journal_projector,status,[],5000),"
+                               'io:format("~s",[I])').strip()
+        prep.require(re.fullmatch("[A-F0-9]{32}", instance), "bad projector identity")
+        if self.previous is None:
+            _, tenant, lineage = self.root[0]
+            self.sql("INSERT INTO public.msg_journal_projector_scope VALUES "
+                     f"('{PROJECTOR_CONSUMER}','{key}','pg30','{tenant.decode()}','{lineage.decode()}')")
+            self.key = key
+        epoch = 1 if self.previous is None else self.previous[Atom("epoch")] + 1
+        grant = {Atom("instance"): instance.encode(), Atom("epoch"): epoch,
+                 Atom("authority"): self.root, Atom("handoff"): secrets.token_hex(16).encode(),
+                 Atom("capability"): secrets.token_hex(32).encode()}
+        plan = (node, (PROJECTOR_CONSUMER.encode(), key.encode()), self.previous or Atom("none"), grant)
+        _write_private_replace(str(path) + ".plan", erlang_term(plan) + ".\n")
+        result = remote_eval(self.otp, epmd, cookie, node,
+                             f"ok=rpc:call('{node}',pg30_slot_authority,sync,[],65000),"
+                             'io:format("ok")', timeout=75)
+        prep.require(result.strip() == "ok", "grant installation unconfirmed")
+        seen = [_remote_owner(self.otp, epmd, cookie, target, key) for target in (BLUE_NODE, GREEN_NODE)]
+        prep.require(all(seen), "installed grant missing from a live slot")
+        expected = (hashlib.sha256(instance.encode()).hexdigest(), epoch,
+                    hashlib.sha256(grant[Atom("handoff")]).hexdigest())
+        prep.require(seen[0][1:4] == expected, "installed grant differs from plan")
+        require_live_owner(self.sql, key, node, seen, seen[0][4])
+        self.previous = grant
+
+
 def start_journal(stack, job_root, otp_dir, blue_release, ports, cookie, certs, cleanup_notes):
     j_root = job_root / "journal"
     j_data = job_root / "journal-store"
@@ -1203,6 +1297,10 @@ def start_journal(stack, job_root, otp_dir, blue_release, ports, cookie, certs, 
             Atom("roles"): certs["roles"],
         }),
     ])]
+    if certs.get("authority"):
+        authority = certs["authority"]
+        proplist[0][1][-1][1][Atom("role_ops")] = {b"backend": authority.ops}
+        proplist[0][1].append((Atom("projection_authority"), authority.root))
     # erlang_term treats dict keys via Atom -> map keys become atoms (enabled/port/...).
     prep.write_private(cfg_path, erlang_sys_config(proplist))
 
@@ -1277,8 +1375,8 @@ def _find_garage(repo, blue_source):
 
 
 def _machine_beam_sha(release_dir):
-    matches = list(Path(release_dir).glob("lib/imboy_journal-*/ebin/imboy_journal_wal_machine.beam"))
-    prep.require(len(matches) == 1, "release must contain exactly one imboy_journal_wal_machine.beam")
+    matches = list(Path(release_dir).glob(f"lib/imboy_journal-*/ebin/{MACHINE_MODULE}.beam"))
+    prep.require(len(matches) == 1, "release must contain exactly one selected Journal machine beam")
     return prep.digest(matches[0])
 
 
@@ -1360,12 +1458,17 @@ def prepare_slot(stack, job_root, label, source_release, sha, node, http_port, d
                                 projector_key, shared["signing"], s3_port)
     scoped = inject_remote_transport(scoped, pg["owner"], j_tls_port, ca_pem,
                                      slot_cert_key[0], slot_cert_key[1])
+    authority = shared.get("authority")
+    if authority:
+        scoped = authority.configure(scoped, node, pg["owner"])
     sys_path = rel_conf / "sys.config"
     prep.regular(sys_path)
     sys_path.unlink()
     prep.write_private(sys_path, scoped)
 
     vm = build_vm_args(prep.regular(conf / "vm.args").read_text(), node, dist_port)
+    if authority:
+        vm += f"\n-pa {authority.directory}\n"
     vm_path = rel_conf / "vm.args"
     prep.regular(vm_path)
     vm_path.unlink()
@@ -2548,6 +2651,12 @@ def _rehearse_inner(args, job_root, stack, state, base):
 
     state["phase"] = "journal_start"
     certs = build_mtls(job_root / "mtls")
+    authority = None
+    if ci.paired():
+        # ExitStack stops both slots before removing their private plans and keys.
+        private = stack.enter_context(tempfile.TemporaryDirectory(prefix="grant-", dir=job_root))
+        authority = FixtureAuthority(Path(private) / "authority", otp_dir, pg, admin_sql)
+    certs["authority"] = authority
     cookie = secrets.token_hex(24)
     signing = secrets.token_hex(24)
     prep.write_private(job_root / "cookie", cookie + "\n")
@@ -2588,7 +2697,7 @@ def _rehearse_inner(args, job_root, stack, state, base):
 
     state["phase"] = "slot_start"
     shared = {
-        "cookie": cookie, "signing": signing, "repo": repo, "wip398": base.get("wip398"), "rsa_dir": shared_rsa_dir,
+        "authority": authority, "cookie": cookie, "signing": signing, "repo": repo, "wip398": base.get("wip398"), "rsa_dir": shared_rsa_dir,
         "secrets": {k: secrets.token_hex(sz) for k, sz in SHARED_SECRET_SIZES.items()},
         "cleanup_notes": cleanup_notes, "epmd_port": ports["epmd"],
     }
@@ -2679,6 +2788,9 @@ def _rehearse_inner(args, job_root, stack, state, base):
     ingress.assert_master_unchanged()
 
     alice_uid, bob_uid = tokens["alice"]["uid"], tokens["bob"]["uid"]
+    partition_key = f"c2c:{min(alice_uid, bob_uid)}:{max(alice_uid, bob_uid)}"
+    if authority:
+        authority.install(BLUE_NODE, partition_key, ports["epmd"], cookie)
     init_frame, _init_seq, init_biz = asyncio.run(
         _business_async(controller_mod, domain_ws, tokens, signing_key, raw_dir, "init"))
     init_poll = _poll_stored_once(sql_run, init_frame["id"], alice_uid, bob_uid)
@@ -2708,7 +2820,6 @@ def _rehearse_inner(args, job_root, stack, state, base):
     overlap_windows = ne["windows_list"]
     schema_columns = _schema_columns(admin_sql)
     ne["schema_columns"] = schema_columns
-    partition_key = f"c2c:{min(alice_uid, bob_uid)}:{max(alice_uid, bob_uid)}"
     prep.require(bool(PART_KEY_RE.fullmatch(partition_key)), "partition key outside safe shape")
     inflight_public = None
     single_owner_public = None
@@ -2730,6 +2841,8 @@ def _rehearse_inner(args, job_root, stack, state, base):
             if round_no == 1 and forward:
                 await asyncio.to_thread(overlap, "pre_cutover_overlap", BLUE_NODE, "ovpre")
             state["phase"] = "round_cutover" if forward else "round_switchback"
+            if authority:
+                await asyncio.to_thread(authority.install, new["node"], partition_key, ports["epmd"], cookie)
             state["cutover_started"] = True
             summary = await _switch_and_sample_async(
                 controller_mod, ingress, domain_base, domain_ws, tokens, signing_key, raw_dir,

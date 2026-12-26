@@ -77,9 +77,9 @@ jobs:
           [[ "$BASES_URL" == https://* ]]
           pack=$(mktemp "$RUNNER_TEMP/pg30-bases-XXXXXXXX")
           trap 'rm -f -- "$pack"' EXIT
-          curl -q --fail --silent --proto '=https' --max-time 90 --max-filesize 657486 \
+          curl -q --fail --silent --proto '=https' --max-time 90 --max-filesize 663207 \
             --output "$pack" "$BASES_URL"
-          printf '%s  %s\n' 4eb81351d32fb4a964aaf27f1721eb53a95f25aa6fb668ac13239a2c591f8425 "$pack" | sha256sum -c -
+          printf '%s  %s\n' ea1ec7c79c96043883a9fc27b4cbbbc1c7d325c979c2cd42ed867771c021ad9d "$pack" | sha256sum -c -
           git -C "$GITHUB_WORKSPACE/acceptance-lane" index-pack --strict --stdin < "$pack"
 
       - name: Verify Ubuntu x64, branch, both pins, and local object availability
@@ -122,7 +122,7 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          expected=d3445424ac46d726d994ab583b6bcb33e38ec9d8af2a6a92fa56a713c085d571
+          expected=d5ee01bc32bbcd82774bc753c81e42400650e302a0797c2793ef98618e9222b1
           [[ "$ARCHIVE_URL" == https://* ]]
           curl -q --fail --silent --proto '=https' --max-time 300 --max-filesize 134217728 \
             --output "$PG30_ROOT/candidate-blue.tar" "$ARCHIVE_URL"
@@ -137,7 +137,7 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          expected=4aa49b3bb14f33dc7d573995c6b5c250a02d4e1d70b57f352d290d9ea2214236
+          expected=82fe5768d9150f17343c21c07013add796dda8550a181dca2e76593fd0e85f69
           [[ "$ARCHIVE_URL" == https://* ]]
           curl -q --fail --silent --proto '=https' --max-time 300 --max-filesize 134217728 \
             --output "$PG30_ROOT/candidate-green.tar" "$ARCHIVE_URL"
@@ -453,7 +453,7 @@ jobs:
               assert doc["pg_stopped_or_restarted"] is False
               assert doc["journal_stopped_or_restarted_during_rehearsal"] is False
               assert doc.get("formal_pg30") == "NOT_RUN"
-              assert w["journal_machine_version_loaded"] == 62
+              assert w["journal_machine_version_loaded"] == w["journal_machine_version_effective"] == dsl.MACHINE_VERSION
               lines += ["dualslot=PASS", "dualslot_kind=DUALSLOT_PASS", "readiness=PASS",
                         "dualslot_rehearsal=PASS", "inflight_persistent_ack=ATTESTED",
                         "single_projection_owner=ATTESTED", "formal_pg30=NOT_RUN",

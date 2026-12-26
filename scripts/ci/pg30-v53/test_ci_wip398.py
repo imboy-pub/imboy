@@ -336,7 +336,7 @@ class Actions398(unittest.TestCase):
             script = source / "test/acceptance/delivery/pg30v52/owner_remote.sh"
             script.parent.mkdir(parents=True)
             files = {}
-            for path in (script, script.with_suffix(".erl")):
+            for path in (script, script.with_suffix(".erl"), script.with_name("pg30_slot_authority.erl")):
                 path.write_text("fixture")
                 files["imboy/" + str(path.relative_to(source))] = ci.p.digest(path)
             receipt = dict(container_id="pg", system_identifier="system", image_id="image")
@@ -406,13 +406,13 @@ class Actions398(unittest.TestCase):
                     self.assertIn(f"candidate-{slot}.tar\\n' \"$expected\" | sha256sum -c -", text)
             self.assertLess(text.index("--format=%P HEAD"), text.index("secrets.PG30_WIP398_BASES_URL"))
             self.assertIn(ci.PUBLIC_PARENT, text)
-            self.assertIn("--max-filesize 1645467 " if label == "native-r2" else "--max-filesize 657486 ", text)
+            self.assertIn("--max-filesize 1645467 " if label == "native-r2" else "--max-filesize 663207 ", text)
             if label == "native-r2":
                 self.assertIn('candidate.tar\\n\' "$PG30_WIP398_SHA256" | sha256sum -c -', text)
             self.assertRegex(ci.CONTENT, "^[0-9a-f]{64}$")
             pack = ("f2940917ebfe370878cd5840d5c54f90929850ebfb646fd44a885282da8e177c"
                     if label == "native-r2" else
-                    "4eb81351d32fb4a964aaf27f1721eb53a95f25aa6fb668ac13239a2c591f8425")
+                    "ea1ec7c79c96043883a9fc27b4cbbbc1c7d325c979c2cd42ed867771c021ad9d")
             self.assertIn(pack, text)
             self.assertLess(text.index("sha256sum -c -"), text.index("index-pack --strict --stdin"))
             self.assertLess(text.index("index-pack --strict --stdin"), text.index("Verify Ubuntu"))

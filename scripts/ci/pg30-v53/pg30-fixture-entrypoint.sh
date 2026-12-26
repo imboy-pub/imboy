@@ -32,7 +32,7 @@ c=$((16#${route_hex:2:2}))
 d=$((16#${route_hex:0:2}))
 (( a == 10 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168) )) || refuse
 bootstrap_hba="host postgres,imboy_pg30_isolated pg30_bootstrap $a.$b.$c.$d/32 scram-sha-256"
-app_hba="host imboy_pg30_isolated imboy,pg30_role_projection $a.$b.$c.$d/32 scram-sha-256"
+app_hba="host imboy_pg30_isolated imboy,pg30_role_projection,pg30_owner_reader,pg30_owner_writer $a.$b.$c.$d/32 scram-sha-256"
 if [[ ! -e "$PGDATA/PG_VERSION" ]]; then
     stage=initdb_started
     note "$stage"
@@ -59,4 +59,4 @@ stage=owned_bridge_hba_binding
 unset POSTGRES_PASSWORD
 stage=postgres_exec
 note "$stage"
-exec "$@"
+exec "$@" -c track_commit_timestamp=on
