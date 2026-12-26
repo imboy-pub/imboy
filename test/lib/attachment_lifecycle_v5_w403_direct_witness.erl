@@ -16,6 +16,8 @@
 -include_lib("eunit/include/eunit.hrl").
 
 -define(F, attachment_w403_http_fixture).
+%% 按调用方字节参数化的 widget 辅助（注册 / 确认链 / sealed 用例）。
+-define(WH, attachment_lifecycle_v5_w403_widget_direct_helpers).
 -define(BODY, <<"w403 original registered content">>).
 -define(REPLACEMENT, <<"w403 replacement after observed bytes">>).
 
@@ -67,7 +69,7 @@ ordinary_direct_roundtrip(S, Bytes) ->
 %% （访客发送带 asset_ids 的消息）。旧「存储层回读」同 ordinary 口径降为补充。
 widget_direct_roundtrip(S, Bytes) ->
     W2 = attachment_lifecycle_v5_w601_w2_upload_tests,
-    W2:with_widget_registration(S, garage, Bytes, fun(_Fixture, _Cid, Key, Grant) ->
+    ?WH:with_widget_registration(S, garage, Bytes, fun(_Fixture, _Cid, Key, Grant) ->
         ?assertEqual({ok, []}, winner_attempt_rows(Key)),
         Asset = reserved_asset(Key),
         assert_widget_unreadable(S, Asset),
@@ -76,7 +78,7 @@ widget_direct_roundtrip(S, Bytes) ->
         #{<<"attempt_id">> := Attempt} = Grant,
         ?assertEqual(409, maps:get(status, W2:widget_confirm(S, Key, Attempt))),
         assert_widget_unreadable(S, Asset),
-        W2:assert_widget_direct_confirmation(S, Key, Grant, Bytes),
+        ?WH:assert_widget_direct_confirmation(S, Key, Grant, Bytes),
         assert_widget_unreadable(S, Asset),
         ?assert(?F:success(widget_send_asset(S, Asset))),
         assert_widget_readable(S, Asset, Bytes),
@@ -286,7 +288,7 @@ gated_stat_then(S, ordinary) ->
     end);
 gated_stat_then(S, cs_widget) ->
     W2 = attachment_lifecycle_v5_w601_w2_upload_tests,
-    W2:with_widget_registration(S, garage, ?BODY, fun(_Fixture, _Cid, Key, Grant) ->
+    ?WH:with_widget_registration(S, garage, ?BODY, fun(_Fixture, _Cid, Key, Grant) ->
         {Url, Headers, _Bucket, _Staging} = W2:garage_put_grant(Grant),
         #{<<"attempt_id">> := Attempt} = Grant,
         ?assertEqual(200, W2:garage_put_status(Url, Headers, ?BODY)),
@@ -349,7 +351,7 @@ gated_inflight(S, ordinary) ->
     end);
 gated_inflight(S, cs_widget) ->
     W2 = attachment_lifecycle_v5_w601_w2_upload_tests,
-    W2:with_widget_registration(S, garage, ?BODY, fun(_Fixture, _Cid, Key, Grant) ->
+    ?WH:with_widget_registration(S, garage, ?BODY, fun(_Fixture, _Cid, Key, Grant) ->
         {Url, Headers, _Bucket, _Staging} = W2:garage_put_grant(Grant),
         #{<<"attempt_id">> := Attempt} = Grant,
         ?assertEqual(200, W2:garage_put_status(Url, Headers, ?BODY)),
@@ -428,8 +430,7 @@ same_key(S, ordinary) ->
         ?assertEqual({ok, ?BODY}, winner_read(Key))
     end);
 same_key(S, cs_widget) ->
-    W2 = attachment_lifecycle_v5_w601_w2_upload_tests,
-    W2:with_widget_registration(S, garage, ?BODY, fun(Fixture, Cid, Key, Grant) ->
+    ?WH:with_widget_registration(S, garage, ?BODY, fun(Fixture, Cid, Key, Grant) ->
         Competing = ?F:request(
             S,
             post,
@@ -447,7 +448,7 @@ same_key(S, cs_widget) ->
         ),
         ?assertEqual(409, maps:get(status, Competing)),
         ?assertMatch([_], cid_rows(Fixture, Cid)),
-        W2:assert_widget_direct_confirmation(S, Key, Grant, ?BODY),
+        ?WH:assert_widget_direct_confirmation(S, Key, Grant, ?BODY),
         Asset = linked_asset(Key),
         ?assert(?F:success(widget_send_asset(S, Asset))),
         assert_widget_readable(S, Asset, ?BODY),
@@ -518,7 +519,7 @@ expired_case(S, ordinary, Mode) ->
 expired_case(S, cs_widget, Mode) ->
     W2 = attachment_lifecycle_v5_w601_w2_upload_tests,
     with_short_garage_put_url(fun() ->
-        W2:with_widget_registration(S, garage, ?BODY, fun(_Fixture, _Cid, Key, Grant) ->
+        ?WH:with_widget_registration(S, garage, ?BODY, fun(_Fixture, _Cid, Key, Grant) ->
             {Url, Headers, _Bucket, _Staging} = W2:garage_put_grant(Grant),
             assert_expired_put_url(Url),
             %% 真实挂钟等待至签名窗过期（2s TTL + 裕量；无假时钟）。
@@ -577,12 +578,12 @@ publish(ordinary, S, Bytes, Wrap, Fun) ->
     end);
 publish(cs_widget, S, Bytes, Wrap, Fun) ->
     W2 = attachment_lifecycle_v5_w601_w2_upload_tests,
-    W2:with_widget_registration(S, garage, Bytes, fun(_Fixture, _Cid, Key, Grant) ->
+    ?WH:with_widget_registration(S, garage, Bytes, fun(_Fixture, _Cid, Key, Grant) ->
         {Url, Headers, _Bucket, _Staging} = W2:garage_put_grant(Grant),
         Measured =
             Wrap(fun() ->
                 ?assertEqual(200, W2:garage_put_status(Url, Headers, Bytes)),
-                W2:assert_widget_direct_confirmation(S, Key, Grant, Bytes)
+                ?WH:assert_widget_direct_confirmation(S, Key, Grant, Bytes)
             end),
         Asset = linked_asset(Key),
         %% 发布后经正常业务入口绑定到会话，访客读回才可用（见 roundtrip）。

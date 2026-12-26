@@ -77,7 +77,7 @@ sealed_body_validation_units() ->
                             Bytes = <<Prefix/binary, 1, "tail">>,
                             case Surface of
                                 cs_widget ->
-                                    attachment_lifecycle_v5_w601_w2_upload_tests:widget_sealed_body_case(
+                                    attachment_lifecycle_v5_w403_widget_direct_helpers:widget_sealed_body_case(
                                         S#{leaf => Leaf}, Bytes
                                     );
                                 enterprise_seat ->
