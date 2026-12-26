@@ -1,0 +1,524 @@
+name: PG30 non-stop native x64 dual-slot blue-green rehearsal
+
+# Dedicated, non-outage rehearsal lane. Proves dual-artifact coexistence, real
+# Nginx cutover/reload without master restart, drain of old connections with
+# in-flight ACKs, switchback, A2/A3/A4 business evidence, cross-slot same-ID
+# dedup, projector lease fence ownership and PG + independent Journal uptime.
+# It never stops or restarts PostgreSQL or the independent Journal, never opens
+# the Journal data directory from an app slot, and never runs the 95s window,
+# the reviewed PG-stop negative controls or the 1800s formal window.
+# Manual triggering is intentionally not configured: only the very first push
+# that creates refs/heads/ci/pg30-x64-dualslot-rehearsal runs (attempt == 1).
+on:
+  push:
+    branches: [ci/pg30-x64-dualslot-rehearsal, ci/pg30-wip398-dualslot-r2]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pg30-x64-dualslot-rehearsal
+  cancel-in-progress: false
+
+jobs:
+  dualslot-rehearsal:
+    if: github.repository == 'imboy-pub/imboy' && github.event.created && !github.event.forced && !github.event.deleted && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    defaults:
+      run:
+        working-directory: backend-frozen
+    env:
+      BLUE_SHA: 1334e93955c86e865aaf2f69363545864bda7555
+      BLUE_TREE: e3252d499285fa972a1a3558e7ec9810fff7631e
+      GREEN_SHA: 6ea04775699d5cf07d79f57e8a3fdb0f2f10b2d2
+      GREEN_TREE: fa8db3253e4408ecb756f8e3ce7d78c33af19b07
+      PG30_CONTROLLER_TREE: ${{ vars.PG30_WIP398_CONTROLLER_TREE }}
+      CANDIDATE_SHA: 1334e93955c86e865aaf2f69363545864bda7555
+      CANDIDATE_TREE: e3252d499285fa972a1a3558e7ec9810fff7631e
+      JOURNAL_SHA: d42b0928c64e9d2f778400c574891b42493c0c12
+      UBUNTU_IMAGE: docker.io/library/ubuntu@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a
+      PG30_APT_SNAPSHOT: '20261224T100000Z'
+    steps:
+      - name: Check out CI lane helpers (full history for both pinned artifacts)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          path: acceptance-lane
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check out workflow-pinned blue candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: 1334e93955c86e865aaf2f69363545864bda7555
+          path: backend-frozen
+          persist-credentials: false
+
+      - name: Require a single controller commit directly on the reviewed public main
+        if: github.ref == 'refs/heads/ci/pg30-wip398-dualslot-r2'
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_WORKSPACE/acceptance-lane"
+          [[ "$PG30_CONTROLLER_TREE" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$(git -C "$repo" rev-parse 'HEAD^{tree}')" == "$PG30_CONTROLLER_TREE" ]]
+          [[ "$(git -C "$repo" rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          [[ "$(git -C "$repo" show -s --format=%P HEAD)" == "5fd5303f2273ace65db4cb5a6834276586d5e5db" ]]
+
+      - name: Restore reviewed history objects without updating refs
+        if: github.ref == 'refs/heads/ci/pg30-wip398-dualslot-r2'
+        shell: bash
+        env:
+          BASES_URL: ${{ secrets.PG30_WIP398_BASES_URL }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$BASES_URL" == https://* ]]
+          pack=$(mktemp "$RUNNER_TEMP/pg30-bases-XXXXXXXX")
+          trap 'rm -f -- "$pack"' EXIT
+          curl -q --fail --silent --proto '=https' --max-time 90 --max-filesize 1645467 \
+            --output "$pack" "$BASES_URL"
+          printf '%s  %s\n' f2940917ebfe370878cd5840d5c54f90929850ebfb646fd44a885282da8e177c "$pack" | sha256sum -c -
+          git -C "$GITHUB_WORKSPACE/acceptance-lane" index-pack --strict --stdin < "$pack"
+
+      - name: Verify Ubuntu x64, branch, both pins, and local object availability
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          . /etc/os-release
+          [[ ( "$GITHUB_REF" == refs/heads/ci/pg30-x64-dualslot-rehearsal || "$GITHUB_REF" == refs/heads/ci/pg30-wip398-dualslot-r2 ) &&
+             "$GITHUB_EVENT_NAME" == push && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+          [[ "$ID:$VERSION_ID:$(uname -m):$RUNNER_ARCH" == ubuntu:24.04:x86_64:X64 ]]
+          [[ "$(git -C "$GITHUB_WORKSPACE/backend-frozen" rev-parse HEAD)" == "$BLUE_SHA" ]]
+          [[ "$(git -C "$GITHUB_WORKSPACE/backend-frozen" rev-parse 'HEAD^{tree}')" == "$BLUE_TREE" ]]
+          lane_repo="$GITHUB_WORKSPACE/acceptance-lane"
+          [[ "$(git -C "$lane_repo" rev-parse --verify "$GREEN_SHA^{commit}")" == "$GREEN_SHA" ]]
+          [[ "$(git -C "$lane_repo" rev-parse "$GREEN_SHA^{tree}")" == "$GREEN_TREE" ]]
+          [[ "$(git -C "$lane_repo" rev-parse --verify "$BLUE_SHA^{commit}")" == "$BLUE_SHA" ]]
+          # The 397 naming bases must match. The two WIP398 build inputs are checked separately.
+          diff_empty=$(git -C "$lane_repo" diff --stat "$BLUE_SHA" "$GREEN_SHA" -- src include config priv deploy/native-shell)
+          [[ -z "$diff_empty" ]]
+          root=$(mktemp -d "$RUNNER_TEMP/pg30-dsl-XXXXXXXX")
+          mkdir -m 700 "$root/evidence"
+          {
+            printf 'PG30_ROOT=%s\n' "$root"
+            printf 'PG30_EVIDENCE=%s\n' "$root/evidence"
+          } >> "$GITHUB_ENV"
+          {
+            printf 'runner=ubuntu:24.04/x86_64\n'
+            printf 'workflow_pinned_blue_sha=%s\nworkflow_pinned_blue_tree=%s\n' "$BLUE_SHA" "$BLUE_TREE"
+            printf 'updated_candidate_green_sha=%s\nupdated_candidate_green_tree=%s\n' "$GREEN_SHA" "$GREEN_TREE"
+            printf 'journal_sha=%s\nsrc_diff_between_slots=empty\npg_policy=NEVER_STOP\njournal_policy=START_ONCE_NEVER_RESTART\n' "$JOURNAL_SHA"
+            printf 'short_window=NOT_RUN\nformal_window=NOT_RUN\n'
+          } | tee "$root/evidence/admission.txt"
+
+      - name: Receive only the reviewed private blue WIP398 source archive
+        if: github.ref == 'refs/heads/ci/pg30-wip398-dualslot-r2'
+        shell: bash
+        env:
+          ARCHIVE_URL: ${{ secrets.PG30_WIP398_BLUE_ARCHIVE_URL }}
+        run: |
+          set -euo pipefail
+          umask 077
+          expected=984d81d0498ef1c0488e41e25336325510ce4a0e19f035a20a36c7ae88f759db
+          [[ "$ARCHIVE_URL" == https://* ]]
+          curl -q --fail --silent --proto '=https' --max-time 300 --max-filesize 134217728 \
+            --output "$PG30_ROOT/candidate-blue.tar" "$ARCHIVE_URL"
+          cd "$PG30_ROOT"
+          printf '%s  candidate-blue.tar\n' "$expected" | sha256sum -c -
+
+      - name: Receive only the reviewed private green WIP398 source archive
+        if: github.ref == 'refs/heads/ci/pg30-wip398-dualslot-r2'
+        shell: bash
+        env:
+          ARCHIVE_URL: ${{ secrets.PG30_WIP398_GREEN_ARCHIVE_URL }}
+        run: |
+          set -euo pipefail
+          umask 077
+          expected=0abcfe3365021004b9668ac170fd789860cb7daccccd70afaf34a7dfbca5e3ef
+          [[ "$ARCHIVE_URL" == https://* ]]
+          curl -q --fail --silent --proto '=https' --max-time 300 --max-filesize 134217728 \
+            --output "$PG30_ROOT/candidate-green.tar" "$ARCHIVE_URL"
+          cd "$PG30_ROOT"
+          printf '%s  candidate-green.tar\n' "$expected" | sha256sum -c -
+
+      - name: Verify both frozen sources before native compilation
+        if: github.ref == 'refs/heads/ci/pg30-wip398-dualslot-r2'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/acceptance-lane"
+          python3 -B scripts/ci/pg30-v53/ci_wip398.py --check-pair
+
+      - name: Install auxiliary host tools and mask host Nginx before and after install
+        shell: bash
+        working-directory: ${{ github.workspace }}/backend-frozen
+        run: |
+          set -euo pipefail
+          if systemctl is-active --quiet nginx.service; then
+            echo 'Refusing active host nginx in the disposable runner' >&2
+            exit 1
+          fi
+          sudo -n systemctl mask --runtime nginx.service
+          sudo -n apt-get update -q
+          sudo -n apt-get install -qy --no-install-recommends \
+            build-essential make pkg-config curl ca-certificates git perl jq file \
+            bison flex m4 autoconf automake libtool cmake libncurses-dev libreadline-dev \
+            libssl-dev zlib1g-dev libicu-dev libxml2-dev uuid-dev libgeos-dev libproj-dev \
+            libjson-c-dev libprotobuf-c-dev protobuf-c-compiler protobuf-compiler \
+            libpcre2-dev liblz4-dev libzstd-dev libedit-dev xsltproc unzip xz-utils bzip2 \
+            libsctp-dev libpam0g-dev libsystemd-dev libcrypt-dev libtirpc-dev \
+            nginx imagemagick fonts-dejavu-core iproute2 python3-venv
+          sudo -n systemctl mask --runtime nginx.service
+          if systemctl is-active --quiet nginx.service; then
+            echo 'Refusing active host nginx after package install' >&2
+            exit 1
+          fi
+
+      - name: Preflight pinned Ubuntu package root for native compilation
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          lane="$GITHUB_WORKSPACE/acceptance-lane/scripts/ci/pg30-v53"
+          export PG30_DIAGNOSTICS_FILE="$PG30_EVIDENCE/fixture-stages.tsv"
+          printf 'stage\tstatus\texit\tcode\n' > "$PG30_DIAGNOSTICS_FILE"
+          source "$lane/diagnostics.sh"
+          pg30_capture base_pull "$PG30_ROOT/base-image.private.log" \
+            docker pull --platform linux/amd64 "$UBUNTU_IMAGE"
+          # shellcheck disable=SC2016  # expands inside the bash -c child
+          pg30_capture base_manifest "$PG30_ROOT/base-manifest.private.log" bash -c \
+            'test "$(docker image inspect --format "{{.Os}}/{{.Architecture}}" "$1")" = linux/amd64' \
+            pg30-base-manifest "$UBUNTU_IMAGE"
+          if bash "$lane/build_publisher_image.sh" "$UBUNTU_IMAGE" \
+                   > "$PG30_ROOT/publisher-image-id" 2> "$PG30_ROOT/publisher-image.private.log"; then
+            image=$(cat "$PG30_ROOT/publisher-image-id")
+            [[ $image =~ ^sha256:[0-9a-f]{64}$ ]]
+            [[ "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" == linux/amd64 ]]
+            [[ "$(docker image inspect --format '{{index .Config.Labels "org.imboy.pg30.apt-snapshot"}}' "$image")" == "$PG30_APT_SNAPSHOT" ]]
+          else
+            rc=$?
+            echo "publisher image build failed rc=$rc" >&2
+            exit "$rc"
+          fi
+
+      - name: Admit host loopback policy and hash-locked Python runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          lane="$GITHUB_WORKSPACE/acceptance-lane/scripts/ci/pg30-v53"
+          export PG30_DIAGNOSTICS_FILE="$PG30_EVIDENCE/fixture-stages.tsv"
+          source "$lane/diagnostics.sh"
+          pg30_capture backend_host_policy "$PG30_ROOT/backend-host-policy.private.log" \
+            python3 -B "$lane/live_v53.py" --check-host-policy
+          pg30_capture live_wheels "$PG30_ROOT/live-venv.private.log" \
+            python3 -m venv "$PG30_ROOT/live-venv"
+          pg30_capture live_wheels "$PG30_ROOT/live-wheel-install.private.log" \
+            "$PG30_ROOT/live-venv/bin/python" -B -m pip --isolated --disable-pip-version-check install \
+              --no-deps --require-hashes --only-binary=:all: --index-url https://pypi.org/simple \
+              -r "$lane/live_requirements.txt"
+          pg30_capture live_wheels "$PG30_ROOT/live-wheel-check.private.log" \
+            "$PG30_ROOT/live-venv/bin/python" -B -m pip check
+
+      - name: Build blue and green artifacts in the identical pinned root
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          pg=/opt/imboy/runtime/postgresql
+          blue_repo="$GITHUB_WORKSPACE/backend-frozen"
+          green_repo="$GITHUB_WORKSPACE/acceptance-lane"
+          lane="$GITHUB_WORKSPACE/acceptance-lane/scripts/ci/pg30-v53"
+          test ! -e /opt/imboy
+          sudo -n install -d -m 0755 -o "$(id -u)" -g "$(id -g)" "${pg%/*}"
+          mkdir -m 700 "$PG30_ROOT/build-home"
+          image=$(cat "$PG30_ROOT/publisher-image-id")
+          [[ $image =~ ^sha256:[0-9a-f]{64}$ ]]
+          # Blue artifact: full pinned native deps + Backend via reviewed publisher script.
+          docker run --rm --pull=never --platform linux/amd64 --user "$(id -u):$(id -g)" \
+            --mount "type=bind,src=$blue_repo,dst=$blue_repo,readonly" \
+            --mount "type=bind,src=$lane,dst=$lane,readonly" \
+            --mount "type=bind,src=$PG30_ROOT,dst=$PG30_ROOT" --mount "type=bind,src=${pg%/*},dst=${pg%/*}" \
+            -e "HOME=$PG30_ROOT/build-home" -e PG30_APT_SNAPSHOT "$image" \
+            bash "$lane/publish_in_pinned_root.sh" "$blue_repo" "$BLUE_SHA" "$PG30_ROOT" "$pg" build
+          cp -- "$PG30_ROOT/publisher-proof/build.txt" "$PG30_EVIDENCE/build.txt"
+          # The 397 publisher supplies only the fresh fixture in WIP mode.
+          if [[ "$GITHUB_REF" == refs/heads/ci/pg30-wip398-dualslot-r2 ]]; then exit 0; fi
+          # Green artifact: same root, same OTP prefix and PG lib, archived from GREEN_SHA.
+          # --out must be a fresh non-existent path for build-backend.sh.
+          test ! -e "$PG30_ROOT/green-build"
+          docker run --rm --pull=never --platform linux/amd64 --user "$(id -u):$(id -g)" \
+            --mount "type=bind,src=$green_repo,dst=$green_repo,readonly" \
+            --mount "type=bind,src=$PG30_ROOT,dst=$PG30_ROOT" --mount "type=bind,src=${pg%/*},dst=${pg%/*}" \
+            -e "HOME=$PG30_ROOT/build-home" \
+            -e "PATH=$PG30_ROOT/otp/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+            -e "LD_LIBRARY_PATH=$pg/lib" \
+            "$image" \
+            bash "$green_repo/deploy/native-shell/tools/build-backend.sh" \
+              --repo "$green_repo" --sha "$GREEN_SHA" --out "$PG30_ROOT/green-build" --jobs 3
+          (cd "$PG30_ROOT/green-build/backend" && sha256sum --quiet -c BUILD_FILES.sha256)
+          (cd "$PG30_ROOT/backend-out/backend" && sha256sum --quiet -c BUILD_FILES.sha256)
+          # Bind each release directory to its exact commit via build receipts.
+          python3 - "$PG30_ROOT" "$PG30_EVIDENCE" "$BLUE_SHA" "$GREEN_SHA" <<'PY'
+          import hashlib, json, pathlib, sys
+          root, evidence = map(pathlib.Path, sys.argv[1:3])
+          blue_sha, green_sha = sys.argv[3:5]
+          blue_dir = root / "backend-out" / "backend"
+          green_dir = root / "green-build" / "backend"
+          def info(p, sha):
+              source = (p / "delivery-build/source.txt").read_text().splitlines()
+              assert source and source[0] == sha, (p, source[:1])
+              env = dict(l.split("=", 1) for l in (p / "delivery-build/build.env").read_text().splitlines() if "=" in l)
+              assert env["SOURCE_SHA"] == sha and env["PRODUCT_PROFILE"] == "phase1_delivery"
+              manifest = (p / "BUILD_FILES.sha256").read_bytes()
+              return {"path": str(p), "source_sha": env["SOURCE_SHA"],
+                      "manifest_sha256": hashlib.sha256(manifest).hexdigest()}
+          blue, green = info(blue_dir, blue_sha), info(green_dir, green_sha)
+          assert blue["manifest_sha256"] != green["manifest_sha256"], "artifact manifests must differ"
+          doc = {"blue": blue, "green": green, "distinct_release_dirs": str(blue_dir) != str(green_dir),
+                 "distinct_manifest_sha256": True}
+          (evidence / "artifact-binding.json").write_text(json.dumps(doc, sort_keys=True, indent=2) + "\n")
+          PY
+
+      - name: Assemble blue publisher payload and start owned PG fixture (never stopped afterwards)
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          repo="$GITHUB_WORKSPACE/backend-frozen"
+          lane="$GITHUB_WORKSPACE/acceptance-lane/scripts/ci/pg30-v53"
+          pg=/opt/imboy/runtime/postgresql
+          export PATH="$PG30_ROOT/otp/bin:$PATH" LD_LIBRARY_PATH="$pg/lib"
+          export PG30_DIAGNOSTICS_FILE="$PG30_EVIDENCE/fixture-stages.tsv"
+          source "$lane/diagnostics.sh"
+          image=$(cat "$PG30_ROOT/publisher-image-id")
+          [[ $image =~ ^sha256:[0-9a-f]{64}$ ]]
+          pg30_capture publisher "$PG30_ROOT/publisher.private.log" \
+            docker run --rm --pull=never --platform linux/amd64 --user "$(id -u):$(id -g)" \
+              --mount "type=bind,src=$repo,dst=$repo,readonly" \
+              --mount "type=bind,src=$lane,dst=$lane,readonly" \
+              --mount "type=bind,src=$PG30_ROOT,dst=$PG30_ROOT" --mount "type=bind,src=${pg%/*},dst=${pg%/*}" \
+              -e "HOME=$PG30_ROOT/build-home" -e PG30_APT_SNAPSHOT "$image" \
+              bash "$lane/publish_in_pinned_root.sh" "$repo" "$BLUE_SHA" "$PG30_ROOT" "$pg" publish
+          cp -- "$PG30_ROOT/publisher-proof/publisher-lock.txt" "$PG30_EVIDENCE/publisher-lock.txt"
+          bash "$lane/stage_after_native_build.sh" "$repo" "$PG30_ROOT/publisher-payload" \
+            "$UBUNTU_IMAGE" "$pg/bin/psql" > "$PG30_ROOT/fixture-stage.private.log" 2>&1
+          owned=$(sed -n 's/^owned_prep_directory=//p' "$PG30_ROOT/fixture-stage.private.log")
+          if [[ "$owned" == "$RUNNER_TEMP"/pg30-v53-prep-* && "$owned" != *$'\n'* &&
+                -d "$owned" && ! -L "$owned" && -O "$owned" &&
+                -f "$owned/pg-prep-receipt.json" && ! -L "$owned/pg-prep-receipt.json" &&
+                -f "$owned/candidate-binding.json" && ! -L "$owned/candidate-binding.json" ]] &&
+             cp -- "$owned/candidate-binding.json" "$PG30_EVIDENCE/candidate-binding.json" &&
+             cp -- "$owned/pg-prep-receipt.json" "$PG30_EVIDENCE/pg-prep-receipt.json"; then
+            printf 'PG30_OWNED_DIR=%s\n' "$owned" >> "$GITHUB_ENV"
+          else
+            echo 'owned fixture receipts missing or invalid' >&2
+            exit 1
+          fi
+
+      - name: Build and independently verify WIP398 in the pinned x64 root
+        if: github.ref == 'refs/heads/ci/pg30-wip398-dualslot-r2'
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          lane="$GITHUB_WORKSPACE/acceptance-lane/scripts/ci/pg30-v53"
+          "$PG30_ROOT/live-venv/bin/python" -B -m unittest discover -s "$lane" -p 'test_*.py' > "$PG30_ROOT/wip-tests.private.log" 2>&1
+          export PG30_DIAGNOSTICS_FILE="$PG30_EVIDENCE/fixture-stages.tsv"
+          source "$lane/diagnostics.sh"
+          pg30_capture wip_release "$PG30_ROOT/wip-build.private.log" \
+            python3 -B "$lane/ci_wip398.py"
+
+      - name: Apply all migrations on the running owned PG fixture to pinned head 397 or 398
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          lane="$GITHUB_WORKSPACE/acceptance-lane/scripts/ci/pg30-v53"
+          pg=/opt/imboy/runtime/postgresql
+          export LD_LIBRARY_PATH="$pg/lib"
+          export PG30_DIAGNOSTICS_FILE="$PG30_EVIDENCE/fixture-stages.tsv"
+          source "$lane/diagnostics.sh"
+          build="$PG30_ROOT/backend-out/work/imboy"
+          if [[ "$GITHUB_REF" == refs/heads/ci/pg30-wip398-dualslot-r2 ]]; then
+            build="$PG30_ROOT/wip-blue/build/work/imboy"
+          fi
+          pg30_capture fixture_migrations "$PG30_ROOT/migration-stage.private.log" \
+            python3 -B "$lane/migrate_v53.py" --repo "$GITHUB_WORKSPACE/backend-frozen" \
+            --build "$build" --owned "$PG30_OWNED_DIR" \
+            --psql "$pg/bin/psql" --escript "$PG30_ROOT/otp/bin/escript"
+          cp -- "$PG30_OWNED_DIR/migration-receipt.json" "$PG30_EVIDENCE/migration-receipt.json"
+          printf 'dualslot=NOT_RUN\nreadiness=NOT_RUN\nstage=NOT_RUN\nformal_pg30=NOT_RUN\nshort_window=NOT_RUN\npg_stopped_or_restarted=false\njournal_stopped_or_restarted=false\n' \
+            > "$PG30_EVIDENCE/verdict.txt"
+
+      - name: Run non-stop dual-slot blue-green rehearsal (exit 0 PASS, 3 HOLD, 2 FAIL)
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          lane="$GITHUB_WORKSPACE/acceptance-lane/scripts/ci/pg30-v53"
+          repo="$GITHUB_WORKSPACE/backend-frozen"
+          pg=/opt/imboy/runtime/postgresql
+          if systemctl is-active --quiet nginx.service; then
+            echo 'Host nginx.service must stay inactive/masked' >&2
+            exit 1
+          fi
+          [[ "$(git -C "$repo" rev-parse HEAD)" == "$BLUE_SHA" ]]
+          [[ -z "$(git -C "$repo" status --porcelain --untracked-files=normal)" ]]
+          python="$PG30_ROOT/live-venv/bin/python"
+          export PG30_ROOT LD_LIBRARY_PATH="$pg/lib"
+          export PATH="$PG30_ROOT/otp/bin:$PATH"
+          blue="$PG30_ROOT/backend-out/backend"
+          green="$PG30_ROOT/green-build/backend"
+          if [[ "$GITHUB_REF" == refs/heads/ci/pg30-wip398-dualslot-r2 ]]; then
+            blue="$PG30_ROOT/wip-blue/build/slot"
+            green="$PG30_ROOT/wip-green/build/slot"
+          fi
+          rc=0
+          "$python" -B "$lane/dualslot_x64.py" \
+            --repo "$repo" \
+            --blue-release "$blue" \
+            --green-release "$green" \
+            --owned "$PG30_OWNED_DIR" \
+            --otp "$PG30_ROOT/otp" \
+            --psql "$pg/bin/psql" \
+            --out "$PG30_EVIDENCE" > "$PG30_ROOT/dualslot.private.log" 2>&1 || rc=$?
+          rc_out=$("$python" -B - "$lane" "$PG30_EVIDENCE" "$rc" "$PG30_OWNED_DIR" <<'PY'
+          import json, sys
+          from pathlib import Path
+          lane, ev = Path(sys.argv[1]), Path(sys.argv[2])
+          rc = int(sys.argv[3])
+          sys.path.insert(0, str(lane))
+          import dualslot_x64 as dsl
+          import ci_wip398 as ci
+
+          def read_valid(name):
+              try:
+                  p = ev / name
+                  if not p.is_file() or p.is_symlink():
+                      return None
+                  doc = json.loads(p.read_text())
+                  dsl.validate_public_receipt(doc)
+                  return doc
+              except Exception:
+                  return None
+
+          def ev_status(doc, nat, key):
+              for src in (doc, nat):
+                  val = (src or {}).get(key)
+                  if isinstance(val, dict) and val.get("status") in ("ATTESTED", "NOT_ATTESTED"):
+                      return val["status"]
+              return "NOT_RUN"
+
+          lines = [
+              "short_window=NOT_RUN", "formal_window=NOT_RUN",
+              "pg_policy=NEVER_STOP", "journal_policy=START_ONCE_NEVER_RESTART",
+          ]
+          exit_rc = 2
+          if rc == 0:
+              doc = read_valid("dualslot-proof.json") or {}
+              nat = read_valid("dualslot-native-evidence.json") or {}
+              if ci.active():
+                  ci.check_verdict(doc, nat, ci.verify_pair())
+              s = doc.get("summary", {})
+              w = doc.get("witnesses", {})
+              assert doc.get("verdict") == "PASS" and doc.get("kind") == "DUALSLOT_PASS"
+              assert nat.get("verdict") == "PASS" and nat.get("kind") == "DUALSLOT_PASS"
+              assert doc.get("inflight_persistent_ack", {}).get("status") == "ATTESTED"
+              assert doc.get("single_projection_owner", {}).get("status") == "ATTESTED"
+              assert s.get("inflight_persistent_ack_attested") is True
+              assert s.get("single_projection_owner_attested") is True
+              assert len(doc.get("rounds", [])) >= 2
+              for key in ("pg_postmaster_unchanged", "journal_pid_unchanged", "contracts_compatible",
+                          "lease_fence_monotonic", "stale_lease_fence_rejected",
+                          "a2_send_ok", "a4_ack_confirmed", "old_drain_readyz_503",
+                          "old_drain_ack_confirmed", "old_drain_new_write_1012",
+                          "nginx_master_unchanged", "cutover_all_200", "cross_slot_stored_once"):
+                  assert s.get(key) is True, key
+              assert s["journal_restarted"] is False and s["a3_stored_copies"] == 1
+              assert doc["pg_stopped_or_restarted"] is False
+              assert doc["journal_stopped_or_restarted_during_rehearsal"] is False
+              assert doc.get("formal_pg30") == "NOT_RUN"
+              assert w["journal_machine_version_loaded"] == 62
+              lines += ["dualslot=PASS", "dualslot_kind=DUALSLOT_PASS", "readiness=PASS",
+                        "dualslot_rehearsal=PASS", "inflight_persistent_ack=ATTESTED",
+                        "single_projection_owner=ATTESTED", "formal_pg30=NOT_RUN",
+                        "formal_a2_a3_a4=NOT_ATTESTED", "pg_stopped_or_restarted=false",
+                        "journal_stopped_or_restarted_during_rehearsal=false"]
+              exit_rc = 0
+          elif rc == 3:
+              doc = read_valid("dualslot-hold.json")
+              nat = read_valid("dualslot-native-evidence.json")
+              if doc is None or doc["verdict"] != "HOLD" or doc["kind"] != "HOLD":
+                  lines += ["dualslot=FAIL", "dualslot_kind=HOLD_RECEIPT_INVALID", "readiness=UNKNOWN",
+                            "inflight_persistent_ack=NOT_RUN", "single_projection_owner=NOT_RUN",
+                            "formal_pg30=NOT_RUN"]
+                  exit_rc = 2
+              else:
+                  if ci.active():
+                      ci.check_verdict(doc, nat or {}, ci.verify_pair())
+                      assert nat.get("verdict") == "HOLD" and nat.get("kind") == "HOLD"
+                  cut = "true" if doc.get("cutover_attempted") is True else "false"
+                  lines += ["dualslot=HOLD", "dualslot_kind=HOLD", "readiness=PASS",
+                            "dualslot_rehearsal=HOLD", "cutover_attempted=" + cut,
+                            "inflight_persistent_ack=" + ev_status(doc, nat, "inflight_persistent_ack"),
+                            "single_projection_owner=" + ev_status(doc, nat, "single_projection_owner"),
+                            "formal_pg30=NOT_RUN"]
+                  exit_rc = 3
+          else:
+              kind = "UNVALIDATED"
+              try:
+                  doc = read_valid("dualslot-failure.json")
+                  if doc is not None and doc["verdict"] == "FAIL":
+                      kind = doc["kind"]
+              except Exception:
+                  kind = "UNVALIDATED"
+              if kind == "READINESS_FAIL":
+                  lines += ["dualslot=FAIL", "dualslot_kind=READINESS_FAIL", "readiness=FAIL", "stage=NOT_RUN"]
+              elif kind == "STAGE_FAIL":
+                  lines += ["dualslot=FAIL", "dualslot_kind=STAGE_FAIL", "readiness=PASS", "stage=FAIL"]
+              else:
+                  lines += ["dualslot=FAIL", "dualslot_kind=" + kind, "readiness=UNKNOWN", "stage=UNKNOWN"]
+              lines.append("formal_pg30=NOT_RUN")
+              exit_rc = rc if 1 <= rc <= 255 else 2
+          (ev / "verdict.txt").write_text("\n".join(lines) + "\n")
+          print(exit_rc)
+          PY
+          )
+          exit "$rc_out"
+
+      - name: Print public verdict summary
+        if: always() && env.PG30_EVIDENCE != ''
+        shell: bash
+        run: |
+          if [[ -f "$PG30_EVIDENCE/verdict.txt" ]]; then
+            cat -- "$PG30_EVIDENCE/verdict.txt"
+          fi
+
+      - name: Upload allowlisted dual-slot rehearsal evidence
+        if: always() && env.PG30_EVIDENCE != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: pg30-x64-dualslot-rehearsal-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ env.PG30_EVIDENCE }}/admission.txt
+            ${{ env.PG30_EVIDENCE }}/artifact-binding.json
+            ${{ env.PG30_EVIDENCE }}/build.txt
+            ${{ env.PG30_EVIDENCE }}/candidate-binding.json
+            ${{ env.PG30_EVIDENCE }}/pg-prep-receipt.json
+            ${{ env.PG30_EVIDENCE }}/wip398-binding.json
+            ${{ env.PG30_EVIDENCE }}/wip398-origin-blue.json
+            ${{ env.PG30_EVIDENCE }}/wip398-origin-green.json
+            ${{ env.PG30_EVIDENCE }}/migration-receipt.json
+            ${{ env.PG30_EVIDENCE }}/publisher-lock.txt
+            ${{ env.PG30_EVIDENCE }}/dualslot-proof.json
+            ${{ env.PG30_EVIDENCE }}/dualslot-hold.json
+            ${{ env.PG30_EVIDENCE }}/dualslot-native-evidence.json
+            ${{ env.PG30_EVIDENCE }}/dualslot-failure.json
+            ${{ env.PG30_EVIDENCE }}/verdict.txt
+            ${{ env.PG30_EVIDENCE }}/fixture-stages.tsv
+          if-no-files-found: warn
+          retention-days: 7

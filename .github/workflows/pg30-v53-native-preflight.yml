@@ -1,0 +1,477 @@
+name: PG30 latest main native x64 formal admission
+
+# One reviewed branch, one job: same-job native release, readiness and a
+# bounded sequential-restart diagnostic. The diagnostic cannot attest formal
+# dual-artifact blue-green/A2-A4 and holds before any owned PG stop, the 95s
+# window, the reviewed negative controls or the formal 1800s window.
+# No manual dispatch trigger: main has no reviewed entry; only this branch's
+# first push is admitted, and reruns are rejected.
+on:
+  push:
+    branches: [ci/pg30-latest-main-x64-formal, ci/pg30-wip398-native-r2]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pg30-latest-main-x64-formal
+  cancel-in-progress: false
+
+jobs:
+  native-candidate:
+    if: github.repository == 'imboy-pub/imboy' && github.event.created && !github.event.forced && !github.event.deleted && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    defaults:
+      run:
+        working-directory: backend-frozen
+    env:
+      PG30_WIP398_SHA256: ${{ vars.PG30_WIP398_SHA256 }}
+      CANDIDATE_SHA: 1334e93955c86e865aaf2f69363545864bda7555
+      CANDIDATE_TREE: e3252d499285fa972a1a3558e7ec9810fff7631e
+      JOURNAL_SHA: d42b0928c64e9d2f778400c574891b42493c0c12
+      # Official Docker Library Ubuntu 24.04, reviewed linux/amd64 child manifest.
+      UBUNTU_IMAGE: docker.io/library/ubuntu@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a
+      # Canonical signed Noble archive used in both ephemeral roots below.
+      # Both ephemeral image builds admit the same root-owned public CA path.
+      PG30_APT_SNAPSHOT: '20261224T100000Z'
+    steps:
+      - name: Check out CI-only acceptance helpers
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          path: acceptance-lane
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check out exact latest-main candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: 1334e93955c86e865aaf2f69363545864bda7555
+          path: backend-frozen
+          persist-credentials: false
+
+      - name: Require a single controller commit directly on the reviewed public main
+        if: github.ref == 'refs/heads/ci/pg30-wip398-native-r2'
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_WORKSPACE/acceptance-lane"
+          [[ "$(git -C "$repo" rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          [[ "$(git -C "$repo" show -s --format=%P HEAD)" == "5fd5303f2273ace65db4cb5a6834276586d5e5db" ]]
+
+      - name: Restore reviewed history objects without updating refs
+        if: github.ref == 'refs/heads/ci/pg30-wip398-native-r2'
+        shell: bash
+        env:
+          BASES_URL: ${{ secrets.PG30_WIP398_BASES_URL }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$BASES_URL" == https://* ]]
+          pack=$(mktemp "$RUNNER_TEMP/pg30-bases-XXXXXXXX")
+          trap 'rm -f -- "$pack"' EXIT
+          curl -q --fail --silent --proto '=https' --max-time 90 --max-filesize 1645467 \
+            --output "$pack" "$BASES_URL"
+          printf '%s  %s\n' f2940917ebfe370878cd5840d5c54f90929850ebfb646fd44a885282da8e177c "$pack" | sha256sum -c -
+          git -C "$GITHUB_WORKSPACE/acceptance-lane" index-pack --strict --stdin < "$pack"
+
+      - name: Verify Ubuntu x64, candidate tree, and socket isolation
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          . /etc/os-release
+          [[ ( "$GITHUB_REF" == refs/heads/ci/pg30-latest-main-x64-formal || "$GITHUB_REF" == refs/heads/ci/pg30-wip398-native-r2 ) &&
+             "$GITHUB_EVENT_NAME" == push && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+          [[ "$ID:$VERSION_ID:$(uname -m):$RUNNER_ARCH" == ubuntu:24.04:x86_64:X64 ]]
+          [[ "$(git rev-parse HEAD)" == "$CANDIDATE_SHA" ]]
+          [[ "$(git rev-parse 'HEAD^{tree}')" == "$CANDIDATE_TREE" ]]
+          [[ "$(awk '/^dep_imboy_journal = / {print $NF}' include/deps.mk)" == "$JOURNAL_SHA" ]]
+          root=$(mktemp -d "$RUNNER_TEMP/pg30-v53-XXXXXXXX")
+          mkdir -m 700 "$root/evidence"
+          {
+            printf 'PG30_ROOT=%s\n' "$root"
+            printf 'PG30_EVIDENCE=%s\n' "$root/evidence"
+          } >> "$GITHUB_ENV"
+          python3 - "$root" <<'PY'
+          import os, socket, sys
+          endpoint = os.path.join(sys.argv[1], "pg-preflight.sock")
+          try:
+              with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                  s.bind(endpoint)
+                  s.listen(1)
+              with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                  s.bind(("127.0.0.1", 0))
+                  s.listen(1)
+          finally:
+              if os.path.exists(endpoint):
+                  os.unlink(endpoint)
+          PY
+          test "$(docker version --format '{{.Server.Arch}}')" = amd64
+          {
+            printf 'runner=ubuntu:24.04/x86_64\ncandidate_sha=%s\ncandidate_tree=%s\njournal_sha=%s\n' \
+              "$CANDIDATE_SHA" "$CANDIDATE_TREE" "$JOURNAL_SHA"
+            printf 'unix_socket=ok\ntcp_loopback=ok\ndocker_server_arch=amd64\n'
+            df -Pk "$root"
+          } | tee "$root/evidence/admission.txt"
+
+      - name: Receive only the reviewed private WIP398 source archive
+        if: github.ref == 'refs/heads/ci/pg30-wip398-native-r2'
+        shell: bash
+        env:
+          ARCHIVE_URL: ${{ secrets.PG30_WIP398_ARCHIVE_URL }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$PG30_WIP398_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$ARCHIVE_URL" == https://* ]]
+          curl -q --fail --silent --proto '=https' --max-time 300 --max-filesize 134217728 \
+            --output "$PG30_ROOT/candidate.tar" "$ARCHIVE_URL"
+          cd "$PG30_ROOT"
+          printf '%s  candidate.tar\n' "$PG30_WIP398_SHA256" | sha256sum -c -
+
+      - name: Install auxiliary host tools for SQL admission and migration
+        shell: bash
+        run: |
+          set -euo pipefail
+          # These are auxiliary host tools only. The publisher observes only the
+          # independently isolated root pinned below; never start a host service.
+          if systemctl is-active --quiet nginx.service; then
+            echo 'Refusing active host nginx in the disposable runner' >&2
+            exit 1
+          fi
+          sudo -n systemctl mask --runtime nginx.service
+          sudo -n apt-get update -q
+          sudo -n apt-get install -qy --no-install-recommends \
+            build-essential make pkg-config curl ca-certificates git perl jq file \
+            bison flex m4 autoconf automake libtool cmake libncurses-dev libreadline-dev \
+            libssl-dev zlib1g-dev libicu-dev libxml2-dev uuid-dev libgeos-dev libproj-dev \
+            libjson-c-dev libprotobuf-c-dev protobuf-c-compiler protobuf-compiler \
+            libpcre2-dev liblz4-dev libzstd-dev libedit-dev xsltproc unzip xz-utils bzip2 \
+            libsctp-dev libpam0g-dev libsystemd-dev libcrypt-dev libtirpc-dev \
+            nginx imagemagick fonts-dejavu-core iproute2 python3-venv
+          if systemctl is-active --quiet nginx.service; then
+            echo 'Refusing active host nginx in the disposable runner' >&2
+            exit 1
+          fi
+
+      - name: Preflight the pinned Ubuntu package root before native compilation
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          lane="$GITHUB_WORKSPACE/acceptance-lane/scripts/ci/pg30-v53"
+          export PG30_DIAGNOSTICS_FILE="$PG30_EVIDENCE/fixture-stages.tsv"
+          printf 'stage\tstatus\texit\tcode\n' > "$PG30_DIAGNOSTICS_FILE"
+          source "$lane/diagnostics.sh"
+          pg30_capture base_pull "$PG30_ROOT/base-image.private.log" \
+            docker pull --platform linux/amd64 "$UBUNTU_IMAGE"
+          # shellcheck disable=SC2016  # expands inside the bash -c child
+          pg30_capture base_manifest "$PG30_ROOT/base-manifest.private.log" bash -c \
+            'test "$(docker image inspect --format "{{.Os}}/{{.Architecture}}" "$1")" = linux/amd64' \
+            pg30-base-manifest "$UBUNTU_IMAGE"
+          pg30_mark publisher_root START 0 not_finished
+          if bash "$lane/build_publisher_image.sh" "$UBUNTU_IMAGE" \
+                   > "$PG30_ROOT/publisher-image-id" 2> "$PG30_ROOT/publisher-image.private.log"; then
+            image=$(cat "$PG30_ROOT/publisher-image-id")
+            if [[ $image =~ ^sha256:[0-9a-f]{64}$ ]] &&
+               [[ "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" == linux/amd64 ]] &&
+               [[ "$(docker image inspect --format '{{index .Config.Labels "org.imboy.pg30.apt-snapshot"}}' "$image")" == "$PG30_APT_SNAPSHOT" ]]; then
+              pg30_mark publisher_root PASS 0 ok
+            else
+              pg30_mark publisher_root FAIL 1 fixture_image_architecture
+              exit 1
+            fi
+          else
+            rc=$?
+            code=$(pg30_classify fixture_image "$PG30_ROOT/publisher-image.private.log")
+            pg30_mark publisher_root FAIL "$rc" "$code"
+            exit "$rc"
+          fi
+
+      - name: Admit host isolation and hash-locked readiness client before native compilation
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          lane="$GITHUB_WORKSPACE/acceptance-lane/scripts/ci/pg30-v53"
+          export PG30_DIAGNOSTICS_FILE="$PG30_EVIDENCE/fixture-stages.tsv"
+          source "$lane/diagnostics.sh"
+          pg30_capture backend_host_policy "$PG30_ROOT/backend-host-policy.private.log" \
+            python3 -B "$lane/live_v53.py" --check-host-policy
+          pg30_capture live_wheels "$PG30_ROOT/live-venv.private.log" \
+            python3 -m venv "$PG30_ROOT/live-venv"
+          pg30_capture live_wheels "$PG30_ROOT/live-wheel-install.private.log" \
+            "$PG30_ROOT/live-venv/bin/python" -B -m pip --isolated --disable-pip-version-check install \
+              --no-deps --require-hashes --only-binary=:all: --index-url https://pypi.org/simple \
+              -r "$lane/live_requirements.txt"
+          pg30_capture live_wheels "$PG30_ROOT/live-wheel-check.private.log" \
+            "$PG30_ROOT/live-venv/bin/python" -B -m pip check
+
+      - name: Verify CI guards and materialize the stock short and long plans
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          lane="$GITHUB_WORKSPACE/acceptance-lane/scripts/ci/pg30-v53"
+          "$PG30_ROOT/live-venv/bin/python" -B -m unittest discover -s "$lane" -p 'test_*.py' > "$PG30_ROOT/helper-tests.private.log" 2>&1
+          python3 -B test/scripts/test_pg30v52_controller.py > "$PG30_ROOT/controller-tests.private.log" 2>&1
+          python3 -B test/acceptance/delivery/pg30v52/pg30v52_controller.py plan \
+            --profile short_rehearsal --run-id "pg30v53-plan-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            --run-dir "$PG30_ROOT/controller-plan" > "$PG30_ROOT/short-plan.private-summary.json"
+          python3 -B test/acceptance/delivery/pg30v52/pg30v52_controller.py plan \
+            --profile long_default --run-id "pg30v53-longplan-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            --run-dir "$PG30_ROOT/controller-long-plan" > "$PG30_ROOT/long-plan.private-summary.json"
+          python3 - "$PG30_ROOT" "$PG30_EVIDENCE" <<'PY'
+          import json, pathlib, re, sys
+          root, evidence = map(pathlib.Path, sys.argv[1:])
+          short = json.loads((root / "short-plan.private-summary.json").read_text())
+          long = json.loads((root / "long-plan.private-summary.json").read_text())
+          assert short["profile"] == "short_rehearsal" and short["units"] > 0 and short["planned_send_total"] > 0
+          assert long["profile"] == "long_default" and long["units"] > 0 and long["planned_send_total"] > 0
+          def count(name):
+              log = (root / name).read_text()
+              matches = re.findall(r"(?m)^Ran ([0-9]+) tests? ", log)
+              assert len(matches) == 1 and re.search(r"(?m)^OK$", log)
+              return int(matches[0])
+          report = {"stage":"OFFLINE_PLANS_ONLY", "profile":"short_rehearsal+long_default",
+                    "short_outage":"NOT_RUN", "formal_pg30":"NOT_RUN",
+                    "planned_units":short["units"], "planned_sends":short["planned_send_total"],
+                    "long_planned_units":long["units"], "long_planned_sends":long["planned_send_total"],
+                    "helper_offline_tests":count("helper-tests.private.log"),
+                    "controller_offline_tests":count("controller-tests.private.log")}
+          (evidence / "short-plan.json").write_text(json.dumps(report, sort_keys=True) + "\n")
+          PY
+
+      - name: Build pinned native dependencies and Backend in the reviewed root without starting services
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          pg=/opt/imboy/runtime/postgresql
+          repo="$GITHUB_WORKSPACE/backend-frozen"
+          lane="$GITHUB_WORKSPACE/acceptance-lane/scripts/ci/pg30-v53"
+          test ! -e /opt/imboy
+          # Mount the prefix parent: the frozen builder refuses an existing PG prefix.
+          sudo -n install -d -m 0755 -o "$(id -u)" -g "$(id -g)" "${pg%/*}"
+          mkdir -m 700 "$PG30_ROOT/build-home"
+          image=$(cat "$PG30_ROOT/publisher-image-id")
+          [[ $image =~ ^sha256:[0-9a-f]{64}$ ]]
+          docker run --rm --pull=never --platform linux/amd64 --user "$(id -u):$(id -g)" \
+            --mount "type=bind,src=$repo,dst=$repo,readonly" \
+            --mount "type=bind,src=$lane,dst=$lane,readonly" \
+            --mount "type=bind,src=$PG30_ROOT,dst=$PG30_ROOT" --mount "type=bind,src=${pg%/*},dst=${pg%/*}" \
+            -e "HOME=$PG30_ROOT/build-home" -e PG30_APT_SNAPSHOT "$image" \
+            bash "$lane/publish_in_pinned_root.sh" "$repo" "$CANDIDATE_SHA" "$PG30_ROOT" "$pg" build
+          cp -- "$PG30_ROOT/publisher-proof/build.txt" "$PG30_EVIDENCE/build.txt"
+
+      - name: Assemble the publisher payload and build the owned native PG fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          repo="$GITHUB_WORKSPACE/backend-frozen"
+          lane="$GITHUB_WORKSPACE/acceptance-lane/scripts/ci/pg30-v53"
+          pg=/opt/imboy/runtime/postgresql
+          export PATH="$PG30_ROOT/otp/bin:$PATH" LD_LIBRARY_PATH="$pg/lib"
+          export PG30_DIAGNOSTICS_FILE="$PG30_EVIDENCE/fixture-stages.tsv"
+          source "$lane/diagnostics.sh"
+          image=$(cat "$PG30_ROOT/publisher-image-id")
+          [[ $image =~ ^sha256:[0-9a-f]{64}$ ]]
+          pg30_capture publisher "$PG30_ROOT/publisher.private.log" \
+            docker run --rm --pull=never --platform linux/amd64 --user "$(id -u):$(id -g)" \
+              --mount "type=bind,src=$repo,dst=$repo,readonly" \
+              --mount "type=bind,src=$lane,dst=$lane,readonly" \
+              --mount "type=bind,src=$PG30_ROOT,dst=$PG30_ROOT" --mount "type=bind,src=${pg%/*},dst=${pg%/*}" \
+              -e "HOME=$PG30_ROOT/build-home" -e PG30_APT_SNAPSHOT "$image" \
+              bash "$lane/publish_in_pinned_root.sh" "$repo" "$CANDIDATE_SHA" "$PG30_ROOT" "$pg" publish
+          cp -- "$PG30_ROOT/publisher-proof/publisher-lock.txt" "$PG30_EVIDENCE/publisher-lock.txt"
+          bash "$lane/stage_after_native_build.sh" "$repo" "$PG30_ROOT/publisher-payload" \
+            "$UBUNTU_IMAGE" "$pg/bin/psql" > "$PG30_ROOT/fixture-stage.private.log" 2>&1
+          pg30_mark fixture_receipts START 0 not_finished
+          owned=$(sed -n 's/^owned_prep_directory=//p' "$PG30_ROOT/fixture-stage.private.log")
+          if [[ "$owned" == "$RUNNER_TEMP"/pg30-v53-prep-* && "$owned" != *$'\n'* &&
+                -d "$owned" && ! -L "$owned" && -O "$owned" &&
+                -f "$owned/pg-prep-receipt.json" && ! -L "$owned/pg-prep-receipt.json" &&
+                -f "$owned/candidate-binding.json" && ! -L "$owned/candidate-binding.json" ]] &&
+             cp -- "$owned/candidate-binding.json" "$PG30_EVIDENCE/candidate-binding.json" &&
+             cp -- "$owned/pg-prep-receipt.json" "$PG30_EVIDENCE/pg-prep-receipt.json"; then
+            printf 'PG30_OWNED_DIR=%s\n' "$owned" >> "$GITHUB_ENV"
+            pg30_mark fixture_receipts PASS 0 ok
+          else
+            pg30_mark fixture_receipts FAIL 1 fixture_receipt_missing_or_invalid
+            exit 1
+          fi
+
+      - name: Build and independently verify WIP398 in the pinned x64 root
+        if: github.ref == 'refs/heads/ci/pg30-wip398-native-r2'
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          lane="$GITHUB_WORKSPACE/acceptance-lane/scripts/ci/pg30-v53"
+          export PG30_DIAGNOSTICS_FILE="$PG30_EVIDENCE/fixture-stages.tsv"
+          source "$lane/diagnostics.sh"
+          pg30_capture wip_release "$PG30_ROOT/wip-build.private.log" \
+            python3 -B "$lane/ci_wip398.py"
+
+      - name: Run all pinned migrations and verify seeded non-superuser fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          lane="$GITHUB_WORKSPACE/acceptance-lane/scripts/ci/pg30-v53"
+          pg=/opt/imboy/runtime/postgresql
+          export LD_LIBRARY_PATH="$pg/lib"
+          export PG30_DIAGNOSTICS_FILE="$PG30_EVIDENCE/fixture-stages.tsv"
+          source "$lane/diagnostics.sh"
+          build="$PG30_ROOT/backend-out/work/imboy"
+          if [[ "$GITHUB_REF" == refs/heads/ci/pg30-wip398-native-r2 ]]; then
+            build="$PG30_ROOT/wip-blue/build/work/imboy"
+          fi
+          pg30_capture fixture_migrations "$PG30_ROOT/migration-stage.private.log" \
+            python3 -B "$lane/migrate_v53.py" --repo "$GITHUB_WORKSPACE/backend-frozen" \
+            --build "$build" --owned "$PG30_OWNED_DIR" \
+            --psql "$pg/bin/psql" --escript "$PG30_ROOT/otp/bin/escript"
+          cp -- "$PG30_OWNED_DIR/migration-receipt.json" "$PG30_EVIDENCE/migration-receipt.json"
+          printf 'phase1_live_readiness=NOT_RUN\nshort_window=NOT_RUN\nformal_pg30=NOT_RUN\nblue_green_rollback=NOT_RUN\na2_a3_a4=NOT_ATTESTED\n' > "$PG30_EVIDENCE/verdict.txt"
+          if [[ "$GITHUB_REF" == refs/heads/ci/pg30-wip398-native-r2 ]]; then
+            printf 'wip398_build=VERIFIED\nmigration_head=398\nfixture_base_only=397\n' >> "$PG30_EVIDENCE/verdict.txt"
+          fi
+
+      - name: Verify readiness and collect the sequential-restart diagnostic (formal HOLD)
+        if: github.ref == 'refs/heads/ci/pg30-latest-main-x64-formal'
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          lane="$GITHUB_WORKSPACE/acceptance-lane/scripts/ci/pg30-v53"
+          repo="$GITHUB_WORKSPACE/backend-frozen"
+          pg=/opt/imboy/runtime/postgresql
+          export PATH="$PG30_ROOT/otp/bin:$PATH" LD_LIBRARY_PATH="$pg/lib"
+          export PG30_DIAGNOSTICS_FILE="$PG30_EVIDENCE/fixture-stages.tsv"
+          source "$lane/diagnostics.sh"
+          continuation=$(sed -n 's/^continuation_root=//p' "$PG30_ROOT/fixture-stage.private.log")
+          archive="$continuation/frozen-1334e9395-relx.tar.gz"
+          pg30_mark live_inputs START 0 not_finished
+          if [[ "$continuation" == "$RUNNER_TEMP"/pg30-v53-continuation.* &&
+                "$continuation" != *$'\n'* && -O "$continuation" && -d "$continuation" && ! -L "$continuation" &&
+                -O "$archive" && -f "$archive" && ! -L "$archive" ]] &&
+             [[ "$(realpath -e -- "$continuation")" == "$continuation" ]]; then
+            pg30_mark live_inputs PASS 0 ok
+          else
+            pg30_mark live_inputs FAIL 2 live_inputs_unbound
+            exit 2
+          fi
+          python="$PG30_ROOT/live-venv/bin/python"
+          PG30_CONFIG_FROZEN_CHECKOUT="$repo" \
+            pg30_capture live_renderer_contract "$PG30_ROOT/live-renderer.private.log" \
+              "$python" -B -m unittest discover -s "$lane" -p 'test_live.py'
+          rc=0
+          ready="$PG30_ROOT/live-readiness.private.log"
+          ready_err="$PG30_ROOT/live-readiness.private.stderr.log"
+          # Do not wrap in pg30_capture: exit code 3 is a post-readiness diagnostic
+          # HOLD (readiness succeeded), distinct from readiness failure (other rc).
+          "$python" -B "$lane/live_v53.py" --repo "$repo" --owned "$PG30_OWNED_DIR" \
+            --publisher "$PG30_ROOT/publisher-payload" --archive "$archive" \
+            --psql "$pg/bin/psql" --otp "$PG30_ROOT/otp" --confirm-owned-short-95s \
+            > "$ready" 2> "$ready_err" || rc=$?
+          if ((rc != 0 && rc != 3)); then
+            reason=$(pg30_classify live_readiness "$ready_err")
+            pg30_mark live_readiness FAIL "$rc" "$reason"
+            printf 'phase1_live_readiness=FAIL\ndiagnostic_hold=NONE\nshort_window=NOT_RUN\nformal_pg30=NOT_RUN\nblue_green_rollback=NOT_RUN\na2_a3_a4=NOT_ATTESTED\n' > "$PG30_EVIDENCE/verdict.txt"
+            diagnostic="$PG30_ROOT/live-readyz-diagnostic.private.json"
+            if [[ -f "$diagnostic" && ! -L "$diagnostic" && -O "$diagnostic" ]]; then
+              "$python" -B - "$lane" "$diagnostic" "$PG30_EVIDENCE/live-readyz-diagnostic.json" <<'PY'
+          import json, sys
+          from pathlib import Path
+          lane, private, public = map(Path, sys.argv[1:])
+          sys.path.insert(0, str(lane))
+          import live_readyz_diagnostics as diag
+          try:
+              diag.prep.write_json(public, diag.validate_diag(json.loads(private.read_text())))
+          except (OSError, TypeError, ValueError, KeyError):
+              raise SystemExit("allowlisted readyz diagnostic unavailable") from None
+          PY
+            fi
+            bluegreen_failure="$PG30_ROOT/bluegreen-failure.private.json"
+            if [[ -O "$bluegreen_failure" && -f "$bluegreen_failure" && ! -L "$bluegreen_failure" ]]; then
+              cp -- "$bluegreen_failure" "$PG30_EVIDENCE/bluegreen-failure.json" || true
+            fi
+            exit "$rc"
+          fi
+          # rc=0 (defensive) or rc=3: readiness receipt and diagnostic receipt
+          # must both validate before reporting phase1_live_readiness=PASS.
+          # Even then formal admission remains HOLD; never exit 0 here.
+          pg30_mark live_readiness PASS 0 ok
+          if ! "$python" -B - "$lane" "$PG30_OWNED_DIR" "$ready" \
+              "$PG30_EVIDENCE/live-readiness.json" \
+              "$PG30_ROOT/bluegreen-diagnostic.private.json" \
+              "$PG30_EVIDENCE/bluegreen-diagnostic.json" <<'PY'
+          import json, sys
+          from pathlib import Path
+          lane, owned, raw, target, bg_raw, bg_target = map(Path, sys.argv[1:])
+          sys.path.insert(0, str(lane))
+          import bluegreen_v53 as bluegreen
+          import live_v53 as live
+          pg = json.loads((owned / "pg-prep-receipt.json").read_text())
+          candidate = json.loads((owned / "candidate-binding.json").read_text())
+          with raw.open() as source:
+              safe = live.validate_public_receipt(source, pg, candidate)
+          live.prep.write_json(target, safe)
+          doc = bluegreen.validate_diagnostic(json.loads(bg_raw.read_text()))
+          bluegreen.prep.write_json(bg_target, doc)
+          PY
+          then
+            printf 'phase1_live_readiness=FAIL\ndiagnostic_hold=INVALID\nshort_window=NOT_RUN\nnegative_controls=NOT_RUN\nformal_pg30=NOT_RUN\nblue_green_rollback=NOT_RUN\na2_a3_a4=NOT_ATTESTED\n' \
+              > "$PG30_EVIDENCE/verdict.txt"
+            exit 2
+          fi
+          # A sequential-restart diagnostic can never attest formal blue-green
+          # or A2-A4. Hold before membership, the 95s window, the negative
+          # controls and long_default; never translate a diagnostic or missing
+          # receipt into a passing verdict.
+          printf 'phase1_live_readiness=PASS\ndiagnostic_hold=HOLD\nshort_window=NOT_RUN\nnegative_controls=NOT_RUN\nformal_pg30=NOT_RUN\nblue_green_rollback=NOT_RUN\na2_a3_a4=NOT_ATTESTED\n' \
+            > "$PG30_EVIDENCE/verdict.txt"
+          exit 2
+
+      - name: Print public-safe fixture-stage milestones
+        if: always() && env.PG30_EVIDENCE != ''
+        shell: bash
+        run: |
+          if [[ -f "$PG30_EVIDENCE/fixture-stages.tsv" ]]; then
+            cat -- "$PG30_EVIDENCE/fixture-stages.tsv"
+          fi
+
+      - name: Upload allowlisted native readiness evidence
+        if: always() && env.PG30_EVIDENCE != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: pg30-latest-main-native-formal-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ env.PG30_EVIDENCE }}/admission.txt
+            ${{ env.PG30_EVIDENCE }}/short-plan.json
+            ${{ env.PG30_EVIDENCE }}/build.txt
+            ${{ env.PG30_EVIDENCE }}/candidate-binding.json
+            ${{ env.PG30_EVIDENCE }}/pg-prep-receipt.json
+            ${{ env.PG30_EVIDENCE }}/wip398-binding.json
+            ${{ env.PG30_EVIDENCE }}/migration-receipt.json
+            ${{ env.PG30_EVIDENCE }}/live-readiness.json
+            ${{ env.PG30_EVIDENCE }}/live-readyz-diagnostic.json
+            ${{ env.PG30_EVIDENCE }}/short-proof.json
+            ${{ env.PG30_EVIDENCE }}/formal-proof.json
+            ${{ env.PG30_EVIDENCE }}/bluegreen-diagnostic.json
+            ${{ env.PG30_EVIDENCE }}/short-failure.json
+            ${{ env.PG30_EVIDENCE }}/formal-failure.json
+            ${{ env.PG30_EVIDENCE }}/bluegreen-failure.json
+            ${{ env.PG30_EVIDENCE }}/verdict.txt
+            ${{ env.PG30_EVIDENCE }}/fixture-stages.tsv
+            ${{ env.PG30_EVIDENCE }}/pg-readiness-diagnostic.json
+            ${{ env.PG30_EVIDENCE }}/publisher-lock.txt
+            ${{ env.PG30_EVIDENCE }}/apt-missing-pins.tsv
+            ${{ env.PG30_EVIDENCE }}/apt-plan-conflicts.tsv
+            ${{ env.PG30_EVIDENCE }}/exact-ubuntu-runtime-lock.tsv
+            ${{ env.PG30_EVIDENCE }}/fixture-effective-runtime-lock.tsv
+          if-no-files-found: warn
+          retention-days: 7

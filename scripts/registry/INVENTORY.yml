@@ -3574,3 +3574,223 @@
   disposition: keep
   purpose: "Relay test-owned attachment proof asset IDs to the real worker under a separate login"
   evidence: "scripts/ci/native-eunit-run.sh; test/scripts/imboy/enterprise_asset_garage_gate.sh; .qa/yield-registry"
+
+- path: scripts/ci/pg30-v53/build_pg_fixture.sh
+  category: acceptance
+  disposition: keep
+  purpose: "Build a run-local fixture image from the verified native PG payload and package lock"
+  evidence: ".github/workflows/pg30-v53-native-preflight.yml"
+
+- path: scripts/ci/pg30-v53/migrate_v53.py
+  category: acceptance
+  disposition: keep
+  purpose: "Strict-migrate and seed one candidate-owned test DB; verify a non-superuser runtime login"
+  evidence: ".github/workflows/pg30-v53-native-preflight.yml"
+
+- path: scripts/ci/pg30-v53/pg30-fixture-entrypoint.sh
+  category: acceptance
+  disposition: keep
+  purpose: "Init and exec only the ephemeral candidate-bound PostgreSQL fixture"
+  evidence: ".github/workflows/pg30-v53-native-preflight.yml"
+
+- path: scripts/ci/pg30-v53/prepare_v53.py
+  category: acceptance
+  disposition: keep
+  purpose: "Validate the frozen native archive and create exactly one owned PG18 fixture"
+  evidence: ".github/workflows/pg30-v53-native-preflight.yml"
+
+- path: scripts/ci/pg30-v53/stage_after_native_build.sh
+  category: acceptance
+  disposition: keep
+  purpose: "Compose native publisher, candidate binding and fixture-only CI steps"
+  evidence: ".github/workflows/pg30-v53-native-preflight.yml"
+
+- path: scripts/ci/pg30-v53/test_prepare.py
+  category: acceptance
+  disposition: keep
+  purpose: "Offline candidate archive, native fixture and scope guard regressions"
+  evidence: ".github/workflows/pg30-v53-native-preflight.yml"
+
+- path: scripts/ci/pg30-v53/diagnostics.sh
+  category: acceptance
+  disposition: keep
+  purpose: "Expose only allowlisted PG30 fixture milestone and failure codes"
+  evidence: ".github/workflows/pg30-v53-native-preflight.yml"
+  notes: "Do not publish raw publisher, Docker, SQL or credential-bearing logs"
+
+- path: scripts/ci/pg30-v53/test_diagnostics.py
+  category: acceptance
+  disposition: keep
+  purpose: "Regression test fixture milestone integrity and private-log redaction"
+  evidence: ".github/workflows/pg30-v53-native-preflight.yml"
+  notes: "Offline only; deliberately fails simulated phases and checks the actual rc"
+
+- path: scripts/ci/pg30-v53/configure_ubuntu_snapshot.sh
+  category: acceptance
+  disposition: keep
+  purpose: "Configure one fixed Canonical-signed Noble archive for the disposable publisher and fixture"
+  evidence: ".github/workflows/pg30-v53-native-preflight.yml"
+  notes: "Linux amd64 build root only; no fallback to rolling archive or third-party repositories"
+
+- path: scripts/ci/pg30-v53/build_publisher_image.sh
+  category: acceptance
+  disposition: keep
+  purpose: "Build the verified temporary Ubuntu amd64 package root before compiling candidate sources"
+  evidence: ".github/workflows/pg30-v53-native-preflight.yml"
+  notes: "Job-local Docker image; no push or service startup"
+
+- path: scripts/ci/pg30-v53/publish_in_pinned_root.sh
+  category: acceptance
+  disposition: keep
+  purpose: "Build and package the frozen source inside the runtime fixture's identical reviewed Ubuntu package root"
+  evidence: ".github/workflows/pg30-v53-native-preflight.yml"
+  notes: "Requires a read-only candidate mount; host installed package versions are not publisher provenance"
+
+- path: scripts/ci/pg30-v53/apt_plan_audit.sh
+  category: acceptance
+  disposition: keep
+  purpose: "Emit only typed Ubuntu name/version/architecture plan discrepancies"
+  evidence: "scripts/ci/pg30-v53/build_pg_fixture.sh"
+  notes: "Diagnostics only, the immutable publisher lock and strict simulation remain authoritative"
+
+- path: scripts/ci/pg30-v53/apt_glibc_pair.sh
+  category: acceptance
+  disposition: keep
+  purpose: "Pin Ubuntu's installed libc-bin companion beside the exact libc6 fixture package"
+  evidence: "scripts/ci/pg30-v53/build_pg_fixture.sh"
+  notes: "No publisher payload mutation, wildcard, downgrades or generic Apt solver exceptions"
+
+- path: scripts/ci/pg30-v53/pg_readiness.py
+  category: acceptance
+  disposition: keep
+  purpose: "Diagnose the frozen owned PostgreSQL fixture using allowlisted startup and loopback facts"
+  evidence: "scripts/ci/pg30-v53/prepare_v53.py"
+  notes: "The original authenticated SELECT 1 gate remains authoritative; no raw logs or secrets"
+
+- path: scripts/ci/pg30-v53/test_pg_readiness.py
+  category: acceptance
+  disposition: keep
+  purpose: "Exercise typed PG readiness failure evidence and the unchanged strict host assertion"
+  evidence: "scripts/ci/pg30-v53/pg_readiness.py"
+  notes: "No service, database state or credentials required"
+
+- path: scripts/ci/pg30-v53/live_v53.py
+  category: acceptance
+  disposition: keep
+  purpose: "Check readiness of the exact frozen native V5.3 release on a disposable owned fixture"
+  evidence: ".github/workflows/pg30-v53-native-preflight.yml"
+  notes: "Default readiness-only. The dedicated approved temporary ref alone can run the fixed synthetic 95s proof."
+
+- path: scripts/ci/pg30-v53/baseline_fixture_v53.py
+  category: acceptance
+  disposition: keep
+  purpose: "Prepare documented membership for only the owned V5.3 no-outage baseline"
+  evidence: "scripts/ci/pg30-v53/live_v53.py"
+  notes: "One ordinary synthetic member self-leave, followed by Journal and PG projection readback; no guard, cutoff or outage changes."
+
+- path: scripts/ci/pg30-v53/baseline_v53.py
+  category: acceptance
+  disposition: keep
+  purpose: "Observe the stock V5.3 phase1 before-outage baseline without running an outage"
+  evidence: "scripts/ci/pg30-v53/live_v53.py"
+  notes: "Dedicated native runner ref, disposable fixture, no raw frames or lifecycle commands; does not attest short or formal outage."
+
+- path: scripts/ci/pg30-v53/test_live.py
+  category: acceptance
+  disposition: keep
+  purpose: "Exercise fail-closed candidate and runtime fixture admission and role-separated rendering"
+  evidence: ".github/workflows/pg30-v53-native-preflight.yml"
+  notes: "Offline only; no app startup or outage"
+
+- path: scripts/ci/pg30-v53/live_requirements.txt
+  category: acceptance
+  disposition: keep
+  purpose: "Hash-lock Python wheels for V5.3 readiness and the fixed synthetic short probe"
+  evidence: ".github/workflows/pg30-v53-native-preflight.yml"
+  notes: "No bundled libpq; verify the same-job native 18.7 library"
+
+- path: scripts/ci/pg30-v53/live_readyz_diagnostics.py
+  category: acceptance
+  disposition: keep
+  purpose: "Report only typed Backend state after the original native readyz gate already failed"
+  evidence: ".github/workflows/pg30-v53-native-preflight.yml"
+  notes: "Observe only the independently owned synthetic runtime; never expose raw logs or change the verdict"
+
+- path: scripts/ci/pg30-v53/test_live_readyz_diagnostics.py
+  category: acceptance
+  disposition: keep
+  purpose: "Test loopback diagnostic classifications, private-data omission and shared PG policy"
+  evidence: "scripts/ci/pg30-v53/live_readyz_diagnostics.py"
+  notes: "No real Backend, PG mutation, or outage"
+
+- path: scripts/ci/pg30-v53/short_v53.py
+  category: acceptance
+  disposition: keep
+  purpose: "Run only the stock fixed 95s proof after verifying the same owned synthetic fixture"
+  evidence: ".github/workflows/pg30-v53-native-preflight.yml"
+  notes: "No production, formal A9 or arbitrary outage duration. Export only private-log-independent typed receipt."
+
+- path: scripts/ci/pg30-v53/formal_v53.py
+  category: acceptance
+  disposition: keep
+  purpose: "Orchestrate the reviewed negative controls and the stock long_default 1800s window with the reviewed sidecar on the same owned fixture"
+  evidence: ".github/workflows/pg30-v53-native-preflight.yml; scripts/ci/pg30-v53/live_v53.py"
+  notes: "Dedicated approved temporary ref only; no controller assertion is relaxed or re-implemented; exports bounded typed receipts only."
+
+- path: scripts/ci/pg30-v53/test_formal.py
+  category: acceptance
+  disposition: keep
+  purpose: "Offline contract tests for the formal lane authorization, receipt bounds, negative summary and handoff argv"
+  evidence: "scripts/ci/pg30-v53/formal_v53.py"
+  notes: "No services, Docker, database or outage"
+
+- path: scripts/ci/pg30-v53/bluegreen_v53.py
+  category: acceptance
+  disposition: keep
+  purpose: "Diagnostic-only same-package sequential-restart drill collecting bounded business-entry telemetry, never formal A2/A3/A4 or blue-green rollback evidence"
+  evidence: ".github/workflows/pg30-v53-native-preflight.yml; scripts/ci/pg30-v53/live_v53.py"
+  notes: "Diagnostic-only: fresh systemd unit name per launch, same release/node/port/Journal data dir; PROOF reserved and never written; formal gate fails closed on diagnostic receipts"
+
+- path: scripts/ci/pg30-v53/test_bluegreen.py
+  category: acceptance
+  disposition: keep
+  purpose: "Offline regression tests for diagnostic-only sequential-restart receipts, fresh unit identity validation, bounded validate_diagnostic projection and no-outage guards"
+  evidence: "scripts/ci/pg30-v53/bluegreen_v53.py; scripts/ci/pg30-v53/live_v53.py; scripts/ci/pg30-v53/formal_v53.py"
+  notes: "Offline, no services, Docker, database or stop commands; proves diagnostic receipts cannot authorize formal A2/A3/A4 PASS, 95s, negatives or long_default"
+
+- path: scripts/ci/pg30-v53/dualslot_x64.py
+  category: acceptance
+  disposition: keep
+  purpose: "Non-stop native x64 two-artifact blue-green rehearsal with independent Journal, real Nginx ingress, drain/switchback and PG/Journal uptime witnesses"
+  evidence: ".github/workflows/pg30-x64-dualslot-rehearsal.yml"
+  notes: "Dedicated branch first push only; never stops PostgreSQL, never restarts independent Journal, never runs 95s window, negative outage controls or 1800s window; distinguishes HOLD (exit 3) from FAIL (exit 2). Adds pre-cutover Nginx persistent-socket in-flight ACK and overlap projection-owner probe; projector lacks per-slot lease owner/epoch so single_projection_owner stays NOT_ATTESTED and complete rehearsal holds (exit 3) with formal_pg30=NOT_RUN; temporary PG checkpoint audit trigger/table dropped in finally."
+
+- path: scripts/ci/pg30-v53/test_dualslot_x64.py
+  category: acceptance
+  disposition: keep
+  purpose: "Offline pure-function and workflow contract tests for non-stop dual-slot rehearsal, diagnostic HOLD vs readiness FAIL separation, in-flight ACK and single projection owner NOT_ATTESTED rules"
+  evidence: "scripts/ci/pg30-v53/dualslot_x64.py; .github/workflows/pg30-x64-dualslot-rehearsal.yml"
+  notes: "Offline only; no services, Docker, database, nginx runtime or outage; proves new-connection drain cannot substitute in-flight ACK and sequential ownership_verified cannot attest exclusive lease owner"
+- path: scripts/ci/pg30-v53/wip398.py
+  category: acceptance
+  disposition: keep
+  purpose: "Freeze reviewed dual-worktree inputs and verify native PG30 migration 398 build receipts"
+  evidence: "scripts/ci/pg30-v53/test_wip398.py"
+
+- path: scripts/ci/pg30-v53/test_wip398.py
+  category: acceptance
+  disposition: keep
+  purpose: "Check PG30 WIP snapshot, source, receipt and migration identity"
+  evidence: "scripts/ci/pg30-v53/wip398.py"
+
+- path: scripts/ci/pg30-v53/ci_wip398.py
+  category: acceptance
+  disposition: keep
+  purpose: "Bind reviewed PG30 WIP398 inputs, native build receipts, migration and dual-slot runtime"
+  evidence: ".github/workflows/pg30-v53-native-preflight.yml; .github/workflows/pg30-x64-dualslot-rehearsal.yml"
+
+- path: scripts/ci/pg30-v53/test_ci_wip398.py
+  category: acceptance
+  disposition: keep
+  purpose: "Offline tests of PG30 WIP398 workflow scope, slot identity, migration and evidence checks"
+  evidence: "scripts/ci/pg30-v53/ci_wip398.py"
