@@ -1492,6 +1492,16 @@ probe_boundary_dirty() {
   ssh_capture "docker exec '$DB_CONTAINER' psql -Atq -U '$DB_USER' -d '$DB_NAME' -c \"SELECT CASE WHEN to_regclass('public.schema_migrations') IS NOT NULL AND EXISTS (SELECT 1 FROM public.schema_migrations WHERE version IN (108,109,110,111,112) AND dirty = true) THEN 1 ELSE 0 END\""
 }
 
+# grep -q can close a pipeline early and turn a match into SIGPIPE under pipefail.
+expand_list_contains() {
+  local wanted=$1 item
+  shift
+  for item in "$@"; do
+    [ "$item" != "$wanted" ] || return 0
+  done
+  return 1
+}
+
 run_expand_migrations() {
   local migration
   local required
@@ -1552,7 +1562,7 @@ run_expand_migrations() {
           BOUNDARY_SCHEMA_REQUIRED=1
         fi
         if [ "${#migrations[@]}" -eq 0 ] \
-           || ! printf '%s\n' "${migrations[@]}" | grep -qx "$required"; then
+           || ! expand_list_contains "$required" "${migrations[@]}"; then
           # 清单未含时，台账已登记(dirty=false)视为历史已应用，放行
           if ! printf '%s\n' "${applied:-}" | grep -qx "$((10#${required%%_*}))"; then
             fail "release 包含必需的 expand 迁移但清单未配置且台账未登记: $required"
@@ -1578,8 +1588,7 @@ run_expand_migrations() {
 
   # 109 首次启用时，新代码与旧 C2G staging 形状不兼容。只有迁移已正式登记、
   # schema/backlog 完整且成功切流 marker 存在，才允许继续滚动发布。
-  if printf '%s\n' "${migrations[@]}" \
-      | grep -qx '00000109_c2g_timeline_generation_boundary.up.sql'; then
+  if expand_list_contains '00000109_c2g_timeline_generation_boundary.up.sql' "${migrations[@]}"; then
     boundary_dirty="$(probe_boundary_dirty)" \
       || fail "无法探测 C2G boundary migration dirty 状态，拒绝继续"
     case "$boundary_dirty" in 0|1) ;; *) fail "C2G boundary migration dirty 探测返回异常，拒绝继续" ;; esac
@@ -1625,22 +1634,22 @@ run_expand_migrations() {
   done
 
   # 对本轮关键列做机器验证；不把 psql 输出带回日志，避免泄漏环境细节。
-  if printf '%s\n' "${migrations[@]}" | grep -qx '00000064_msg_store_sender_did.up.sql'; then
+  if expand_list_contains '00000064_msg_store_sender_did.up.sql' "${migrations[@]}"; then
     ssh_exec "docker exec '$DB_CONTAINER' psql -Atq -U '$DB_USER' -d '$DB_NAME' -c \"SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='msg_store' AND column_name='sender_did'\" | grep -qx 1" \
       || fail "schema 验证失败：public.msg_store.sender_did 不存在"
     ok "schema 已确认：public.msg_store.sender_did"
   fi
-  if printf '%s\n' "${migrations[@]}" | grep -qx '00000108_group_attachment_anchor.up.sql'; then
+  if expand_list_contains '00000108_group_attachment_anchor.up.sql' "${migrations[@]}"; then
     ssh_exec "docker exec '$DB_CONTAINER' psql -Atq -U '$DB_USER' -d '$DB_NAME' -c \"SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND table_name='attachment' AND column_name IN ('anchor_msg_id','anchor_conv_seq','group_file_id')\" | grep -qx 3" \
       || fail "schema 验证失败：attachment group anchor 列不完整"
     ok "schema 已确认：attachment group anchor"
   fi
-  if printf '%s\n' "${migrations[@]}" | grep -qx '00000109_c2g_timeline_generation_boundary.up.sql'; then
+  if expand_list_contains '00000109_c2g_timeline_generation_boundary.up.sql' "${migrations[@]}"; then
     ssh_exec "docker exec '$DB_CONTAINER' psql -Atq -U '$DB_USER' -d '$DB_NAME' -c \"SELECT CASE WHEN to_regclass('public.msg_c2g_recipient_snapshot') IS NOT NULL AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='msg_c2g_timeline' AND column_name='conv_seq') AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='msg_c2g' AND column_name='sender_did') THEN 1 ELSE 0 END\" | grep -qx 1" \
       || fail "schema 验证失败：C2G boundary schema 不完整"
     ok "schema 已确认：C2G request ledger + recipient snapshot + timeline conv_seq + sender_did"
   fi
-  if printf '%s\n' "${migrations[@]}" | grep -qx '00000112_e2ee_group_session_attestation.up.sql'; then
+  if expand_list_contains '00000112_e2ee_group_session_attestation.up.sql' "${migrations[@]}"; then
     ssh_exec "docker exec '$DB_CONTAINER' psql -Atq -U '$DB_USER' -d '$DB_NAME' -c \"SELECT CASE WHEN $E2EE_ATTESTATION_SCHEMA_PREDICATE THEN 1 ELSE 0 END\" | grep -qx 1" \
       || fail "schema 验证失败：E2EE group session attestation schema 不完整"
     ok "schema 已确认：E2EE group session attestation + member generation"
