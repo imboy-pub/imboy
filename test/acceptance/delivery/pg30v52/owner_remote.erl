@@ -1,10 +1,13 @@
 -module(owner_remote).
--export([init/1, run/0, start_slot/4, slot_request/1, pool_connection/0]).
+-export([init/1, run/0, run_expiry/0, start_slot/4, slot_request/1, pool_connection/0]).
 -define(K, {<<"postgres-projector-v1">>, <<"c2c:1:2">>}).
 -define(D, {<<"lab">>, <<"t">>, <<"line1">>}).
 -define(R, msg_journal_projection_remote).
 
-run() ->
+run() -> run(fun exercise/3).
+run_expiry() -> run(fun expiry/3).
+
+run(Exercise) ->
     {ok, _} = application:ensure_all_started(ssl),
     {Pub, Priv} = crypto:generate_key(eddsa, ed25519),
     Root = {?D, Pub},
@@ -19,7 +22,7 @@ run() ->
         io:format("owner_stage=setup~n"),
         setup(Peer, Root),
         io:format("owner_stage=slots~n"),
-        exercise(Peer, Root, Priv)
+        Exercise(Peer, Root, Priv)
     after
         peer:stop(Peer)
     end.
@@ -74,6 +77,69 @@ context(Root, Priv) ->
         reader => Reader,
         sign => fun(Data) -> crypto:sign(eddsa, none, Data, [Priv, ed25519]) end
     }.
+
+%% Standalone red control. Do not mix this partition with the handoff rehearsal.
+expiry(Peer, Root, Priv) ->
+    {ok, Server} = peer:call(Peer, imboy_journal_cluster, server_id, []),
+    {ok, #{effective_machine_version := 63}, _} =
+        peer:call(Peer, ra, member_overview, [Server, 5000], 10000),
+    {ok, Config} = application:get_env(imboy, journal_transport_remote),
+    Blue = slot("BLUE", Config, Root, Priv, {none, 0, 0, 0}),
+    try
+        S = {Peer, Server},
+        {I, _} = ask(Blue, identity),
+        Actor = {I, 1, <<"expiry">>},
+        Auth = grant(Actor, Root),
+        {ok, {ok, _}, _} = command(
+            S, {activate_partition_cutover, element(2, ?K), <<"t">>, 1, 1, 1, 0}
+        ),
+        _ = append_message(S, 1, 2, <<"expiry-1">>, 1),
+        ok = ask(Blue, {expiry_install, Auth}),
+        ok = ask(Blue, {commit_only, ?K, Auth}),
+        delayed_checkpoint(context(Root, Priv), Actor)
+    after
+        peer:stop(Blue)
+    end.
+
+delayed_checkpoint(#{authority := Root, reader := Reader, sign := Sign} = Ctx, Actor) ->
+    Before = {ok, {Root, {active, Actor, 0}, 0, 0, 1}, remote},
+    Before = ?R:progress(?K),
+    Ref = make_ref(),
+    Delayed = fun(Bytes) ->
+        Sig = Sign(Bytes),
+        true = grant_live(Reader, Actor),
+        self() ! {Ref, binary_to_term(Bytes, [safe]), Sig},
+        timer:sleep(4100),
+        false = grant_live(Reader, Actor),
+        Sig
+    end,
+    {error, decision_fence} = msg_journal_decision_relay:step(Ctx#{sign => Delayed}, ?K),
+    Before = ?R:progress(?K),
+    Cmd =
+        receive
+            {Ref, Payload, Signature} -> {Payload, Signature}
+        after 0 -> error(no_command)
+        end,
+    false = grant_live(Reader, Actor),
+    io:format("lease_stage=relay_refused_expired~n"),
+    case {submit(Cmd), ?R:progress(?K)} of
+        {{ok, {error, decision_rejected}, remote}, Before} ->
+            io:format("lease_stage=journal_refused_expired~n");
+        {{ok, {ok, checkpointed, 1}, remote}, {ok, {Root, {active, Actor, 1}, 1, _, 1}, remote}} ->
+            false = grant_live(Reader, Actor),
+            io:format("lease_stage=expired_checkpoint_advanced~n")
+    end.
+
+grant_live(Reader, {I, E, H}) ->
+    {ok, _, [{I, E, H, 1, Live}]} = epgsql:equery(
+        Reader,
+        "SELECT o.instance_id,o.epoch,o.handoff_id,p.last_partition_seq,"
+        "public.fn_msg_journal_reader_live(o.consumer_id,o.partition_key) "
+        "FROM public.msg_journal_projector_owner o JOIN public.msg_journal_projector_checkpoint p "
+        "USING(consumer_id,partition_key) WHERE o.consumer_id=$1 AND o.partition_key=$2 AND o.phase='ACTIVE'",
+        tuple_to_list(?K)
+    ),
+    Live.
 
 exercise(Peer, Root, Priv) ->
     {ok, Server} = peer:call(Peer, imboy_journal_cluster, server_id, []),
@@ -259,6 +325,8 @@ loop(Conn, Root, Priv) ->
 slot_op(identity, I, Conn) ->
     true = is_pid(Conn),
     {I, elib_pg:with_conn(fun backend/1)};
+slot_op({expiry_install, Auth}, _, _) ->
+    msg_journal_grant_coordinator:install(?K, none, Auth, 4000);
 slot_op({install, Prev, Auth}, _, _) ->
     msg_journal_grant_coordinator:install(?K, Prev, Auth, 60000);
 slot_op({renew, Auth, TTL}, _, _) ->

@@ -445,14 +445,27 @@ def owner_gate():
     result = subprocess.run(args, check=True, stdout=subprocess.PIPE, text=True, timeout=300)
     p.require(result.stdout.splitlines()[-1:] == ["REMOTE_SIGNED_HANDOFF_OK"]
               and verify_pair() == pair, "incomplete owner gate")
+    if formal_pair():
+        require_expiry_refusal(args)
+        p.require(verify_pair() == pair, "pair changed during delayed checkpoint control")
     path = root() / "evidence/owner-handoff.json"
     p.write_json(path, owner_evidence(receipt["image_id"]))
     with Path(os.environ["GITHUB_ENV"]).open("a") as stream:
         stream.write("PG30_HANDOFF_SHA256=" + p.digest(path) + "\n")
 
 
+def require_expiry_refusal(args):
+    result = subprocess.run([*args, "--lease-apply"], check=False, stdout=subprocess.PIPE,
+                            text=True, timeout=300)
+    stages = result.stdout.splitlines()
+    p.require("lease_stage=expired_checkpoint_advanced" not in stages, "expired checkpoint advanced")
+    p.require(result.returncode == 0 and stages[-2:] == ["lease_stage=relay_refused_expired",
+              "lease_stage=journal_refused_expired"], "incomplete delayed checkpoint control")
+
+
 def owner_evidence(image):
-    return {"pair_sha256": os.environ["PG30_PAIR_SHA256"], "fixture_image": image,
+    expiry = {"delayed_checkpoint_refused": True} if formal_pair() else {}
+    return {**expiry, "pair_sha256": os.environ["PG30_PAIR_SHA256"], "fixture_image": image,
             "journal_base": w.PAIR_BASES["journal"], "effective_machine_version": 63,
             "migration_files_sha256": SQL_DIGEST, "same_epoch_renewal": "PASS",
             "isolated_business_outbox_handoff": "PASS", "ownership_contract": "NOT_ATTESTED"}

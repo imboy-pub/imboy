@@ -350,6 +350,24 @@ class Actions398(unittest.TestCase):
         with self.assertRaises(ValueError):
             ci.check_backend_pair(libs)
 
+    def test_formal_expiry_probe_needs_both_refusals_and_clean_exit(self):
+        relay = "lease_stage=relay_refused_expired\n"
+        journal = "lease_stage=journal_refused_expired\n"
+        failure = "lease_stage=expired_checkpoint_advanced\n"
+        with patch.object(ci.subprocess, "run") as run:
+            for rc, text in [(1, relay + failure), (0, relay), (0, journal), (0, failure + relay + journal),
+                             (2, relay + journal), (0, "")]:
+                run.return_value.returncode, run.return_value.stdout = rc, text
+                with self.subTest(rc=rc, text=text), self.assertRaises(ValueError):
+                    ci.require_expiry_refusal(["bash", "fixture"])
+            run.return_value.returncode, run.return_value.stdout = 0, relay + journal
+            ci.require_expiry_refusal(["bash", "fixture"])
+            self.assertEqual(run.call_args.args[0], ["bash", "fixture", "--lease-apply"])
+        with patch.object(ci, "formal_pair", return_value=False):
+            self.assertNotIn("delayed_checkpoint_refused", ci.owner_evidence("image"))
+        with patch.object(ci, "formal_pair", return_value=True):
+            self.assertIs(ci.owner_evidence("image")["delayed_checkpoint_refused"], True)
+
     def test_owner_receipt_requires_success_and_stable_pair(self):
         import migrate_v53
         with tempfile.TemporaryDirectory() as td:

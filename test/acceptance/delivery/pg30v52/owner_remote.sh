@@ -8,6 +8,11 @@ journal=$(cd "${1:?local Journal checkout required}" && pwd)
 unset FIXTURE_BLUE FIXTURE_GREEN
 image=imboy/pg18:3.7.0-2
 paths=("$base"/deps/*/ebin "$base"/ebin "$journal"/_build/test/lib/*/ebin)
+entry=run
+if [[ ${!#} == --lease-apply ]]; then
+  entry=run_expiry
+  set -- "${@:1:$#-1}"
+fi
 if [[ $# == 4 ]]; then
   [[ $4 =~ ^sha256:[0-9a-f]{64}$ ]]
   image=$4
@@ -128,10 +133,16 @@ SQL
 erlc -Werror "$base/test/acceptance/delivery/pg30v52/pg30_slot_authority.erl" "$base/test/acceptance/delivery/pg30v52/owner_remote.erl"
 # OTP exceptions can include capability-bearing call arguments. Keep raw output private.
 if ! erl -noshell -no_dot_erlang -pa "${paths[@]}" \
-    -s owner_remote run -s init stop >fixture.log 2>&1; then
+    -s owner_remote "$entry" -s init stop >fixture.log 2>&1; then
   grep -E '^owner_stage=(setup|slots|outbox|generation_[1-5]|freeze)$' fixture.log >&2 || true
   echo "remote owner rehearsal failed" >&2
-  exit 1
+  exit 2
+fi
+if [[ $entry == run_expiry ]]; then
+  grep -Fx 'lease_stage=relay_refused_expired' fixture.log || exit 2
+  if grep -Fx 'lease_stage=expired_checkpoint_advanced' fixture.log; then exit 1; fi
+  grep -Fx 'lease_stage=journal_refused_expired' fixture.log || exit 2
+  exit 0
 fi
 python3 -B - "$cid" <<'PY'
 import hashlib
