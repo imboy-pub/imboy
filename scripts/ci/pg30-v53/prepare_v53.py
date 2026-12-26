@@ -118,7 +118,7 @@ def build_receipt(path):
     return data
 
 
-def archive_evidence(path, reviewed_sha, beams):
+def archive_evidence(path, reviewed_sha, beams, *, backend_head=BACKEND):
     require(bool(HEX64.fullmatch(reviewed_sha)), "archive SHA must have 64 lowercase hex digits")
     require(digest(path) == reviewed_sha, "release archive SHA differs from reviewed value")
     with tarfile.open(path, "r:gz") as tar:
@@ -140,7 +140,7 @@ def archive_evidence(path, reviewed_sha, beams):
             manifest[beam] = stream_sha256(single(matches, f"{beam}.beam"))
         sha_head = [m for m in entries if m.isfile() and m.name == "etc/source-head"]
         if sha_head:
-            require(single(sha_head, "etc/source-head").read(42) == (BACKEND + "\n").encode(),
+            require(single(sha_head, "etc/source-head").read(42) == (backend_head + "\n").encode(),
                     "archive's etc/source-head disagrees with frozen source")
     return manifest
 

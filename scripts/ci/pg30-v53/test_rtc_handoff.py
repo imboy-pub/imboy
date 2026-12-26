@@ -1,11 +1,14 @@
 """Offline use of the stock parsers and fixture. No real child, server or outage."""
 import io
+import os
 import json
+import tempfile
 from pathlib import Path
 import sys
 import unittest
 from unittest.mock import Mock, patch
 
+import ci_wip398 as ci
 import formal_v53 as formal
 import rtc_handoff_v53 as handoff
 import short_v53 as short
@@ -34,6 +37,46 @@ class PairedObserver(unittest.TestCase):
         script = ctrl.DEFAULT_MATRIX.with_name("pg30v52_controller.py")
         self.short = short.cli_args(script, *self.args, "sessions", "key", self.root / "short.private")
         self.long = formal.controller_argv(script, *self.args, self.root / "formal.private", "sessions", "key")
+
+    def test_private_formal_review_uses_exact_blue_slot(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+                os.environ, PG30_ROOT=tmp, GITHUB_REF=formal.FORMAL_REF, PG30_FORMAL_PAIR="398-v63",
+                GITHUB_SHA=self.doc["controller_sha"]):
+            slot = ci.root() / "wip-blue/build/slot"
+            files = {"delivery-build/slot.json": json.dumps(self.doc["slot_descriptor"]).encode(),
+                     "etc/source-head": (self.doc["backend_head"] + "\n").encode(),
+                     "erts-17.1.4/bin/beam.smp": b"\x7fELF\x02\x01" + bytes(12) + b"\x3e\x00"}
+            files.update({f"lib/app/ebin/{name}.beam": name.encode() for name in ctrl.CANDIDATE_BEAMS})
+            rows = []
+            for name, value in files.items():
+                path = slot / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(value)
+                rows.append(f"{ci.p.digest(path)}  ./{name}\n")
+            manifest = slot / "BUILD_FILES.sha256"
+            manifest.write_text("".join(rows))
+            pins = self.doc["wip398"]
+            pins["slot_manifests"]["blue"] = ci.p.digest(manifest)
+            with patch.object(ci, "verify_pair", side_effect=ValueError("unverified pair")), self.assertRaises(ValueError):
+                ci.prepare_formal_review(ctrl)
+            self.assertFalse((ci.root() / "formal-blue.private.tar.gz").exists())
+            with patch.object(ci, "verify_pair", return_value={}), patch.object(ci, "binding", return_value=pins):
+                archive, doc = ci.prepare_formal_review(ctrl)
+                self.assertEqual(doc["archive_sha256"], ci.p.digest(archive))
+                self.assertEqual(set(doc["archive_beam_sha256"]), set(ctrl.CANDIDATE_BEAMS))
+                self.assertEqual(archive.stat().st_mode & 0o777, 0o600)
+                stamp = archive.stat().st_mtime_ns
+                self.assertEqual(ci.prepare_formal_review(ctrl), (archive, doc))
+                self.assertEqual(archive.stat().st_mtime_ns, stamp)
+                self.assertNotIn("t6_reviewed_manifest_sha256", doc)
+                duplicate = ci.root() / "second.tar.gz"
+                self.assertEqual(ci._review_archive(slot, ci.p.digest(manifest), duplicate), doc["archive_sha256"])
+                with self.assertRaises(ValueError):
+                    ci.p.archive_evidence(archive, doc["archive_sha256"], ctrl.CANDIDATE_BEAMS, backend_head="0"*40)
+                archive.write_bytes(b"unrelated")
+                with self.assertRaises((ValueError, ci.tarfile.ReadError)):
+                    ci.prepare_formal_review(ctrl)
+                self.assertEqual(archive.read_bytes(), b"unrelated")
 
     def test_profiles_have_separate_directories_and_same_tls_manifest(self):
         for argv, profile, suffix in ((self.short, short.PROFILE, short.RUN_SUFFIX),

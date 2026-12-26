@@ -1,5 +1,7 @@
 """Same-job WIP398 build, fixture and runtime bindings. No deployment privileges."""
+import gzip
 import hashlib
+import tempfile
 import sys
 import tarfile
 import json
@@ -347,6 +349,62 @@ def verify_pair():
     return doc
 
 
+def _review_archive(release, manifest_sha, target):
+    """Publish exact slot files once. Reuse an existing archive only after full verification."""
+    from formal_v53 import _check_archive
+
+    def verify(path):
+        st = p.regular(path).stat()
+        p.require(st.st_uid == os.getuid() and not st.st_mode & 0o077, "review archive must be private")
+        digest = p.digest(path)
+        _check_archive(path, digest, release, manifest_sha)
+        return digest
+
+    if target.exists():
+        return verify(target)
+    manifest = p.regular(release / "BUILD_FILES.sha256")
+    p.require(p.digest(manifest) == manifest_sha, "review manifest changed")
+    names = [manifest.name] + [line[68:] for line in manifest.read_text().splitlines()]
+    with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
+        path = Path(tmp) / "slot.tar.gz"
+        with path.open("xb") as raw, gzip.GzipFile(filename="", fileobj=raw, mode="wb", mtime=0) as gz:
+            os.fchmod(raw.fileno(), 0o600)
+            with tarfile.open(fileobj=gz, mode="w|") as archive:
+                for name in sorted(names):
+                    p.require(name and not Path(name).is_absolute() and ".." not in Path(name).parts,
+                              "invalid review path")
+                    source = release / name
+                    p.require(source.resolve(strict=True).is_relative_to(release.resolve())
+                              and source.is_file() and not source.is_symlink(), "invalid review source")
+                    info = archive.gettarinfo(str(source), arcname=name)
+                    p.require(info.isfile(), "unexpected review member")
+                    info.uid = info.gid = info.mtime = 0
+                    info.uname = info.gname = ""
+                    with source.open("rb") as stream:
+                        archive.addfile(info, stream)
+        digest = verify(path)
+        os.link(path, target)
+    return digest
+
+
+def prepare_formal_review(controller):
+    """Return private inputs for independent T6 review. This grants no execution approval."""
+    p.require(formal_pair(), "formal pair required for review")
+    pins = binding(verify_pair())
+    blue = pins["sources"]["blue"]
+    release = root() / "wip-blue/build/slot"
+    target = root() / "formal-blue.private.tar.gz"
+    digest = _review_archive(release, pins["slot_manifests"]["blue"], target)
+    beams = p.archive_evidence(target, digest, controller.CANDIDATE_BEAMS, backend_head=blue["bases"]["imboy"])
+    candidate = dict(profile="pro", migration_head_expected=398, journal_machine_version=63,
+                     wip398=pins, backend_head=blue["bases"]["imboy"], backend_tree=blue["backend_tree"],
+                     journal_head=pins["journal_base"], controller_sha=os.environ["GITHUB_SHA"],
+                     slot_descriptor=json.loads(p.regular(release / "delivery-build/slot.json").read_text()),
+                     archive_sha256=digest, archive_beam_sha256=beams)
+    controller.rtc_pair_identity(candidate)
+    return target, candidate
+
+
 def owner_gate():
     from types import SimpleNamespace
     import migrate_v53
@@ -399,6 +457,12 @@ def main():
     repo = Path(__file__).resolve().parents[3]
     check_controller(repo)
     source_check(repo, labels)
+    if sys.argv[1:] == ["--prepare-formal-review"]:
+        sys.path.insert(0, str(repo / "test/acceptance/delivery/pg30v52"))
+        import pg30v52_controller as controller
+        _, candidate = prepare_formal_review(controller)
+        p.write_json(root() / "formal-review-pending.private.json", candidate)
+        return
     if sys.argv[1:] == ["--owner-gate"]:
         return owner_gate()
     if sys.argv[1:] == ["--check-pair"]:
