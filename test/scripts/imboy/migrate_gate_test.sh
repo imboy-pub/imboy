@@ -61,6 +61,12 @@ cs_resolve_build_paths() { printf 'cs_resolve_build_paths\n' >>"$CS_FAKE_LOG"; }
 deploy_cs() { printf 'deploy_cs %s\n' "$*" >>"$CS_FAKE_LOG"; }
 MOCK
 
+cat >"$TEST_SCRIPT_DIR/lib/web_deploy.sh" <<'MOCK'
+cs_redact() { echo masked; }
+web_validate() { return 0; }
+web_source_head() { echo "$TEST_SOURCE_HEAD"; }
+MOCK
+
 write_env() {
   local nginx_conf="${1:-/etc/nginx/imboy.conf}"
   local admin_remote="${2:-/www/wwwroot/admin}"
@@ -281,6 +287,38 @@ no_backend_transport() {
 AUTO_ENV="$TMP_ROOT/auto.env"
 cp "$TEST_ENV" "$AUTO_ENV"
 
+# Stop at the Backend boundary so the all fixture never builds or uploads UI assets.
+run_all_prefix() {
+  : >"$MOCK_CALLS"
+  : >"$BLUE_GREEN_LOG"
+  cp "$AUTO_ENV" "$TMP_ROOT/prefix.env"
+  printf '%s\n' CS_WIDGET_DOMAIN=widget.example.invalid CS_REMOTE_ROOT=/srv/widget \
+    CS_NGINX_CONF=/etc/nginx/widget.conf CS_BUILD_PATH=/tmp/widget \
+    CS_SMOKE_SHOP_ORIGIN=https://shop.example.invalid >>"$TMP_ROOT/prefix.env"
+  printf 'DEPLOY_NODE_NAME=%s\n' "$1" >>"$TMP_ROOT/prefix.env"
+  env "${api_fixture_args[@]}" MOCK_BLUE_GREEN_STATUS=17 DEPLOY_NODE_NAME="${2:-}" \
+    bash "$TEST_DEPLOY" all -l -v --env-file "$TMP_ROOT/prefix.env" >"$TMP_ROOT/output.log" 2>&1
+}
+for name in '' "$TEST_NODE_NAME" "prod_${TEST_SOURCE_HEAD:0:10}" "prod_$TEST_SOURCE_HEAD"; do
+  if ! run_all_prefix "$name" && grep -Fxq "source_head=$TEST_SOURCE_HEAD" "$BLUE_GREEN_LOG" \
+     && grep -Fxq -- "-l -v example.invalid 1.0.0 ${name:-$TEST_NODE_NAME}" "$BLUE_GREEN_LOG"; then
+    ok "all 完整提交与节点 ${name:-default} 已传递到蓝绿入口"
+  else
+    bad "all 未绑定合法前缀 $name" "$(<"$TMP_ROOT/output.log")"
+  fi
+done
+for name in prod_01234567 prod_012345678A prod_fedcba9876 "prod_${TEST_SOURCE_HEAD}0" "$TEST_NODE_NAME"; do
+  inherited=''
+  if [[ "$name" == "$TEST_NODE_NAME" ]]; then inherited="prod_${TEST_SOURCE_HEAD:0:10}"; fi
+  if ! run_all_prefix "$name" "$inherited" && no_backend_transport \
+     && grep -q DEPLOY_NODE_NAME "$TMP_ROOT/output.log"; then
+    ok "all 在 SSH 前拒绝非法或冲突的 $name"
+  else
+    bad "all 未拒绝 $name" "$(<"$TMP_ROOT/output.log")"
+  fi
+done
+
+: >"$CS_FAKE_LOG"
 if run_api "$CUSTOM_ENV" -v -l \
    && grep -Fxq -- "-v -l example.invalid 1.0.0 $TEST_NODE_NAME" "$BLUE_GREEN_LOG" \
    && grep -Fxq 'internal=1' "$BLUE_GREEN_LOG" \

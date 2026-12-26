@@ -269,11 +269,15 @@ fi
   || { echo "LOCAL_SRC_DIR 必须是存在的绝对目录 / invalid LOCAL_SRC_DIR" >&2; exit 1; }
 case "$SALES_RELEASE" in true|false) ;; *) echo "IMBOY_DEPLOY_SALES_RELEASE 只能为 true/false" >&2; exit 1 ;; esac
 case "$E2EE_MODE" in disabled|optional|required|compliance) ;; *) echo "IMBOY_DEPLOY_E2EE_MODE 非法" >&2; exit 1 ;; esac
+matches_release_node() {
+  [[ "$2" =~ ^prod_([0-9a-f]{9,40})@127\.0\.0\.1$ && "$1" == "${BASH_REMATCH[1]}"* ]]
+}
+
 if [ "$ROLLBACK" -eq 0 ]; then
   [[ "$SOURCE_HEAD" =~ ^[0-9a-f]{40}$ ]] \
     || { echo "IMBOY_DEPLOY_SOURCE_HEAD 必须是 40 位 Git SHA" >&2; exit 1; }
-  [[ "$NODE_NAME" == "prod_${SOURCE_HEAD:0:9}" && "$NODE_HOST" == 127.0.0.1 ]] \
-    || { echo "节点身份必须由原始发布提交派生：prod_${SOURCE_HEAD:0:9}@127.0.0.1" >&2; exit 1; }
+  matches_release_node "$SOURCE_HEAD" "$NODE_NAME@$NODE_HOST" \
+    || { echo "节点身份必须由原始发布提交派生：prod_<SHA 前 9–40 位>@127.0.0.1" >&2; exit 1; }
   [[ "${IMBOY_DEPLOY_OFFLINE_WORKTREE:-0}" == 0 ]] \
     || { echo "禁止未提交的 release 工作区来源" >&2; exit 1; }
   case "$LEGACY_NAME_MIGRATION" in 0|1) ;; *) echo "无效历史节点迁移状态" >&2; exit 1 ;; esac
@@ -765,8 +769,7 @@ slot_binding_script() {
       printf '%s\n' "$2" | grep -Eq '^[0-9a-f]{40}$' || return 2
       [ "$(readlink -f -- "$1")" = "$1" ] || return 2
       binding=$(read_release_identity "$1") || return 2
-      node="prod_$(printf '%.9s' "$2")@127.0.0.1"
-      [ "$binding" = "$2 $node" ] || return 2
+      [ "$binding" = "$2 $3@127.0.0.1" ] || return 2
       hashes=$(fingerprint "$1") || return 2
       printf '%s' "$hashes" | sha256sum | awk '{print $1}'
     }
@@ -790,8 +793,10 @@ managed_release_identity() {
   local dir=$1 expected=${2:-} identity head
   identity="$(read_installed_release_identity "$dir")" || return 2
   head=${identity%% *}
-  [ "${identity#* }" = "prod_${head:0:9}@127.0.0.1" ] || return 2
-  [ -z "$expected" ] || [ "$head" = "$expected" ] || return 2
+  matches_release_node "$head" "${identity#* }" || return 2
+  if [ -n "$expected" ]; then
+    [ "$identity" = "$expected $NODE_NAME@127.0.0.1" ] || return 2
+  fi
   printf '%s\n' "$identity"
 }
 
@@ -830,11 +835,8 @@ diagnose_historical_fixed_active_node() {
   if [ "$OFFLINE_UPGRADE" -ne 1 ]; then
     HISTORICAL_VERIFY_FAIL_REASON="offline_required"; return 1
   fi
-  if [[ ! "$ACTIVE_NODE_FULL" =~ ^prod_[0-9a-f]{9}@127\.0\.0\.1$ ]]; then
+  if [[ ! "$ACTIVE_NODE_FULL" =~ ^prod_[0-9a-f]{9,40}@127\.0\.0\.1$ ]]; then
     HISTORICAL_VERIFY_FAIL_REASON="active_node_shape_invalid"; return 1
-  fi
-  if [ "${#ACTIVE_NODE_SHORT}" -ne "${#NODE_NAME}" ]; then
-    HISTORICAL_VERIFY_FAIL_REASON="node_name_length_mismatch"; return 1
   fi
   if [ "$NODE_NAME" = "$ACTIVE_NODE_SHORT" ]; then
     HISTORICAL_VERIFY_FAIL_REASON="candidate_node_name_unchanged"; return 1
@@ -844,7 +846,7 @@ diagnose_historical_fixed_active_node() {
   fi
   origin_prefix=${ACTIVE_NODE_SHORT#prod_}
   origin_sha="$(git -C "$LOCAL_SRC_DIR" rev-parse --verify --quiet "$origin_prefix^{commit}" 2>/dev/null || true)"
-  if [[ ! "$origin_sha" =~ ^[0-9a-f]{40}$ ]] || [ "${origin_sha:0:9}" != "$origin_prefix" ]; then
+  if [[ ! "$origin_sha" =~ ^[0-9a-f]{40}$ ]] || [ "${origin_sha:0:${#origin_prefix}}" != "$origin_prefix" ]; then
     HISTORICAL_VERIFY_FAIL_REASON="node_prefix_not_commit"; return 1
   fi
   if ! git -C "$LOCAL_SRC_DIR" merge-base --is-ancestor "$origin_sha" "$ACTIVE_SOURCE_HEAD" 2>/dev/null; then
@@ -1492,6 +1494,16 @@ probe_boundary_dirty() {
   ssh_capture "docker exec '$DB_CONTAINER' psql -Atq -U '$DB_USER' -d '$DB_NAME' -c \"SELECT CASE WHEN to_regclass('public.schema_migrations') IS NOT NULL AND EXISTS (SELECT 1 FROM public.schema_migrations WHERE version IN (108,109,110,111,112) AND dirty = true) THEN 1 ELSE 0 END\""
 }
 
+# grep -q can close a pipeline early and turn a match into SIGPIPE under pipefail.
+expand_list_contains() {
+  local wanted=$1 item
+  shift
+  for item in "$@"; do
+    [ "$item" != "$wanted" ] || return 0
+  done
+  return 1
+}
+
 run_expand_migrations() {
   local migration
   local required
@@ -1552,7 +1564,7 @@ run_expand_migrations() {
           BOUNDARY_SCHEMA_REQUIRED=1
         fi
         if [ "${#migrations[@]}" -eq 0 ] \
-           || ! printf '%s\n' "${migrations[@]}" | grep -qx "$required"; then
+           || ! expand_list_contains "$required" "${migrations[@]}"; then
           # 清单未含时，台账已登记(dirty=false)视为历史已应用，放行
           if ! printf '%s\n' "${applied:-}" | grep -qx "$((10#${required%%_*}))"; then
             fail "release 包含必需的 expand 迁移但清单未配置且台账未登记: $required"
@@ -1578,8 +1590,7 @@ run_expand_migrations() {
 
   # 109 首次启用时，新代码与旧 C2G staging 形状不兼容。只有迁移已正式登记、
   # schema/backlog 完整且成功切流 marker 存在，才允许继续滚动发布。
-  if printf '%s\n' "${migrations[@]}" \
-      | grep -qx '00000109_c2g_timeline_generation_boundary.up.sql'; then
+  if expand_list_contains '00000109_c2g_timeline_generation_boundary.up.sql' "${migrations[@]}"; then
     boundary_dirty="$(probe_boundary_dirty)" \
       || fail "无法探测 C2G boundary migration dirty 状态，拒绝继续"
     case "$boundary_dirty" in 0|1) ;; *) fail "C2G boundary migration dirty 探测返回异常，拒绝继续" ;; esac
@@ -1625,22 +1636,22 @@ run_expand_migrations() {
   done
 
   # 对本轮关键列做机器验证；不把 psql 输出带回日志，避免泄漏环境细节。
-  if printf '%s\n' "${migrations[@]}" | grep -qx '00000064_msg_store_sender_did.up.sql'; then
+  if expand_list_contains '00000064_msg_store_sender_did.up.sql' "${migrations[@]}"; then
     ssh_exec "docker exec '$DB_CONTAINER' psql -Atq -U '$DB_USER' -d '$DB_NAME' -c \"SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='msg_store' AND column_name='sender_did'\" | grep -qx 1" \
       || fail "schema 验证失败：public.msg_store.sender_did 不存在"
     ok "schema 已确认：public.msg_store.sender_did"
   fi
-  if printf '%s\n' "${migrations[@]}" | grep -qx '00000108_group_attachment_anchor.up.sql'; then
+  if expand_list_contains '00000108_group_attachment_anchor.up.sql' "${migrations[@]}"; then
     ssh_exec "docker exec '$DB_CONTAINER' psql -Atq -U '$DB_USER' -d '$DB_NAME' -c \"SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND table_name='attachment' AND column_name IN ('anchor_msg_id','anchor_conv_seq','group_file_id')\" | grep -qx 3" \
       || fail "schema 验证失败：attachment group anchor 列不完整"
     ok "schema 已确认：attachment group anchor"
   fi
-  if printf '%s\n' "${migrations[@]}" | grep -qx '00000109_c2g_timeline_generation_boundary.up.sql'; then
+  if expand_list_contains '00000109_c2g_timeline_generation_boundary.up.sql' "${migrations[@]}"; then
     ssh_exec "docker exec '$DB_CONTAINER' psql -Atq -U '$DB_USER' -d '$DB_NAME' -c \"SELECT CASE WHEN to_regclass('public.msg_c2g_recipient_snapshot') IS NOT NULL AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='msg_c2g_timeline' AND column_name='conv_seq') AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='msg_c2g' AND column_name='sender_did') THEN 1 ELSE 0 END\" | grep -qx 1" \
       || fail "schema 验证失败：C2G boundary schema 不完整"
     ok "schema 已确认：C2G request ledger + recipient snapshot + timeline conv_seq + sender_did"
   fi
-  if printf '%s\n' "${migrations[@]}" | grep -qx '00000112_e2ee_group_session_attestation.up.sql'; then
+  if expand_list_contains '00000112_e2ee_group_session_attestation.up.sql' "${migrations[@]}"; then
     ssh_exec "docker exec '$DB_CONTAINER' psql -Atq -U '$DB_USER' -d '$DB_NAME' -c \"SELECT CASE WHEN $E2EE_ATTESTATION_SCHEMA_PREDICATE THEN 1 ELSE 0 END\" | grep -qx 1" \
       || fail "schema 验证失败：E2EE group session attestation schema 不完整"
     ok "schema 已确认：E2EE group session attestation + member generation"
@@ -1713,7 +1724,7 @@ candidate_release_binding() {
     : imboy-candidate-binding
     set -eu
     $(slot_binding_script)
-    binding=\$(release_token '$dir' '$SOURCE_HEAD')
+    binding=\$(release_token '$dir' '$SOURCE_HEAD' '$NODE_NAME')
     if [ -n '$attempt' ]; then
       marker='$dir/log/deploy-attempt-$attempt'
       [ -f \"\$marker\" ] && [ ! -L \"\$marker\" ] \\
@@ -1769,7 +1780,7 @@ start_candidate() {
     : imboy-bounded-launch
     set -eu
     $(slot_binding_script)
-    test \"\$(release_token '$RELEASE_DIR' '$SOURCE_HEAD')\" = '$CANDIDATE_BOUND_SHA'
+    test \"\$(release_token '$RELEASE_DIR' '$SOURCE_HEAD' '$NODE_NAME')\" = '$CANDIDATE_BOUND_SHA'
     listeners=\$(ss -tlnH 'sport = :$port')
     test -z \"\$listeners\"
     cd '$RELEASE_DIR'
@@ -2330,12 +2341,12 @@ if [ "$CURRENT_COLOR" != none ]; then
   ACTIVE_SOURCE_HEAD=${ACTIVE_IDENTITY%% *}
   ACTIVE_NODE_FULL=${ACTIVE_IDENTITY#* }
   ACTIVE_EXPECTED_NODE="prod_${ACTIVE_SOURCE_HEAD:0:9}@127.0.0.1"
-  if [ "$ACTIVE_NODE_FULL" != "$ACTIVE_EXPECTED_NODE" ]; then
+  if ! matches_release_node "$ACTIVE_SOURCE_HEAD" "$ACTIVE_NODE_FULL"; then
     ACTIVE_NODE_SHORT=${ACTIVE_NODE_FULL%@*}
     HISTORICAL_VERIFY_FAIL_REASON=""
     ACTIVE_IDENTITY_DIAGNOSTIC=""
     ACTIVE_IDENTITY_HINT=""
-    if [[ "$ACTIVE_NODE_SHORT" =~ ^prod_[0-9a-f]{9}$ ]]; then
+    if [[ "$ACTIVE_NODE_SHORT" =~ ^prod_[0-9a-f]{9,40}$ ]]; then
       ACTIVE_IDENTITY_DIAGNOSTIC="historical_fixed_name_unverified"
       if diagnose_historical_fixed_active_node; then
         HISTORICAL_VERIFY_FAIL_REASON="artifact_and_recovery_evidence_required"

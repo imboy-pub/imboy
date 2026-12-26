@@ -45,7 +45,7 @@ usage() {
   echo "用法: bash scripts/imboy-deploy.sh <all|api|admin|cs|web|migrate|rollback> [-v|--verbose] [-l|--local] [--env-file PATH]"
   echo "      bash scripts/imboy-deploy.sh all -l                    # 全量：api + admin + cs + web（后端恰一次）"
   echo "      bash scripts/imboy-deploy.sh all --offline -l          # 全量，后端按发布提交绑定节点身份，走离线维护"
-  echo "      注：生产后端只接受已提交发布内容，node()=prod_<Git SHA 前9位>@127.0.0.1；既有 Journal 按离线时序校验。"
+  echo "      注：生产后端只接受已提交发布内容，node()=prod_<Git SHA 前9–40位，默认9位>@127.0.0.1；既有 Journal 按离线时序校验。"
   echo "      bash scripts/imboy-deploy.sh migrate --offline [-v] [-l] [--env-file PATH]"
   echo "      bash scripts/imboy-deploy.sh api --offline [-v] [-l] [--env-file PATH] [--c2g-backfill]"
   echo "      bash scripts/imboy-deploy.sh cs --skip-backend          # 仅发布 CS 面（后端不动）"
@@ -392,6 +392,9 @@ if [[ "$BACKEND_RELEASE" -eq 1 ]]; then
   [[ "${IMBOY_DEPLOY_OFFLINE_WORKTREE:-0}" == 0 ]] \
     || fail "生产 release 禁止 IMBOY_DEPLOY_OFFLINE_WORKTREE：只接受已提交的 Git 快照"
   RELEASE_NODE_NAME="prod_${BACKEND_SOURCE_HEAD:0:9}"
+  RELEASE_NODE_NAME=${DEPLOY_NODE_NAME:-${INHERITED_DEPLOY_NODE_NAME:-$RELEASE_NODE_NAME}}
+  [[ "$RELEASE_NODE_NAME" =~ ^prod_[0-9a-f]{9,40}$ && "$BACKEND_SOURCE_HEAD" == "${RELEASE_NODE_NAME#prod_}"* ]] \
+    || fail "DEPLOY_NODE_NAME 只能断言提交派生名 prod_<SHA 前 9–40 位>；拒绝建立 SSH"
   for asserted in "$INHERITED_DEPLOY_NODE_NAME" "${DEPLOY_NODE_NAME:-}"; do
     [[ -z "$asserted" || "$asserted" == "$RELEASE_NODE_NAME" ]] \
       || fail "DEPLOY_NODE_NAME 只能断言提交派生名 $RELEASE_NODE_NAME，实际为 $asserted；拒绝建立 SSH"
@@ -813,7 +816,7 @@ if [[ "$BACKEND_RELEASE" -eq 1 ]]; then
     [[ "$JOURNAL_MEMBER_NODE" =~ ^[a-zA-Z0-9_-]+@127\.0\.0\.1$ ]] \
       || fail "Journal 落盘成员不属于本机 127.0.0.1，拒绝启停节点"
     journal_member_name="${JOURNAL_MEMBER_NODE%@*}"
-    if [[ ! "$journal_member_name" =~ ^prod_[0-9a-f]{9}$ ]]; then
+    if [[ ! "$journal_member_name" =~ ^prod_[0-9a-f]{9,40}$ ]]; then
       [[ "$OFFLINE_UPGRADE" -eq 1 ]] \
         || fail "历史 Journal 节点 $journal_member_name 迁移必须显式使用 api --offline，并验证活动 release 与落盘成员；拒绝自动停机"
       RELEASE_LEGACY_NAME_MIGRATION=1

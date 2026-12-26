@@ -8,7 +8,7 @@ DEPLOY="scripts/lib/blue_green_deploy.sh"
 TEST_VSN="$(tr -d '[:space:]' < VERSION)"
 TEST_SOURCE_HEAD=0123456789abcdef0123456789abcdef01234567
 TEST_ACTIVE_HEAD=fedcba9876543210fedcba9876543210fedcba98
-TEST_CANDIDATE_NODE="prod_${TEST_SOURCE_HEAD:0:9}"
+TEST_CANDIDATE_NODE="prod_${TEST_SOURCE_HEAD:0:10}"
 TEST_ACTIVE_NODE="prod_${TEST_ACTIVE_HEAD:0:9}"
 TEST_ACTIVE_DIR="/usr/local/imboy-0.9.0-$TEST_ACTIVE_NODE"
 TEST_CANDIDATE_DIR="/usr/local/imboy-$TEST_VSN-$TEST_CANDIDATE_NODE"
@@ -70,7 +70,7 @@ case "$cmd" in
       mkdir -p "$dir/etc" "$dir/releases/$TEST_VSN"
       case "$MOCK_COLLISION_KIND" in
         same) printf '%s\n' "$TEST_SOURCE_HEAD" >"$dir/etc/source-head" ;;
-        prefix) printf '%s\n' "${TEST_SOURCE_HEAD:0:9}0000000000000000000000000000000" >"$dir/etc/source-head" ;;
+        prefix) printf '%s\n' "${TEST_SOURCE_HEAD:0:10}000000000000000000000000000000" >"$dir/etc/source-head" ;;
         multiline) printf '%s\n\n' "$TEST_SOURCE_HEAD" >"$dir/etc/source-head" ;;
         *) exit 2 ;;
       esac
@@ -1166,6 +1166,13 @@ elif grep -q '活动 release 缺少唯一的完整来源' "$TMP_ROOT/output.log"
 else
   bad '活动制品 provenance 门禁未阻断' "$(cat "$TMP_ROOT/output.log")"
 fi
+if MOCK_ACTIVE_NODE=prod_deadcafe01 TEST_LEGACY_NAME_MIGRATION=1 run_deploy '' blue --offline \
+   || grep -qxE 'BUILD|STOP|DAEMON|OFFLINE_MIGRATE|SWITCH' "$MOCK_LOG" \
+   || ! grep -q historical_fixed_name_unverified "$TMP_ROOT/output.log"; then
+  bad "十位旧名与完整提交冲突时未安全拒绝" "$(<"$TMP_ROOT/output.log")"
+else
+  ok "十位旧名与完整提交冲突时拒绝启停和切流"
+fi
 for active_mismatch_mode in auto explicit; do
   fixture_flags=()
   fixture_legacy=0
@@ -1288,7 +1295,8 @@ run_historical_reject_case MOCK_ACTIVE_NOT_ANCESTOR=1 active_source_not_ancestor
 run_historical_reject_case MOCK_GIT_ACTIVE_HEAD_MISSING=1 active_source_commit_missing
 run_historical_reject_case MOCK_PORT_DIR_RECHECK_MISMATCH=1 port_release_binding_mismatch
 
-if MOCK_CANDIDATE_VM_NODE=prod_deadcafe0 run_deploy '' blue --offline; then
+for vm_node in prod_deadcafe0 "prod_${TEST_SOURCE_HEAD:0:9}"; do
+if MOCK_CANDIDATE_VM_NODE="$vm_node" run_deploy '' blue --offline; then
   bad '与 SHA 不符的候选 vm.args 被放行' ""
 elif grep -q '候选 release 来源或实际 vm.args 节点名不匹配' "$TMP_ROOT/output.log" \
  \
@@ -1297,6 +1305,7 @@ elif grep -q '候选 release 来源或实际 vm.args 节点名不匹配' "$TMP_R
 else
   bad '候选 vm.args 门禁未阻断' "$(cat "$TMP_ROOT/output.log")"
 fi
+done
 if MOCK_EFFECTIVE_RUNTIME_FAIL=1 run_deploy '' blue --offline; then
   bad '候选有效运行配置不明仍被放行' ""
 elif grep -qx EFFECTIVE_RUNTIME_CHECK "$MOCK_LOG" \

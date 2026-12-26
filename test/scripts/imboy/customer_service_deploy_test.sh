@@ -35,12 +35,12 @@
 set -uo pipefail
 
 RUN_ID="20260920t150315"
-cd "$(dirname "$0")/../.." || exit 1
+cd -P "$(dirname "$0")/../../.." || exit 1
 REPO="$(pwd -P)"
 ENTRY="scripts/imboy-deploy.sh"
 LIB="scripts/lib/cs_deploy.sh"
-FIX_BASE="$REPO/scripts/test/fixtures/cs_deploy/fake-remote"
-FIX_OVERLAY="$REPO/scripts/test/fixtures/cs_deploy/fake-remote-upgrade-overlay"
+FIX_BASE="$REPO/test/scripts/imboy/fixtures/cs_deploy/fake-remote"
+FIX_OVERLAY="$REPO/test/scripts/imboy/fixtures/cs_deploy/fake-remote-upgrade-overlay"
 CANARY="CS_TEST_CANARY_9f2b"
 
 CS_ROOT_REL="www/wwwroot/cs.test.local"
@@ -101,7 +101,10 @@ git -C "$RUN_REPO" add scripts/imboy-deploy.sh scripts/lib/blue_green_deploy.sh 
 GIT_AUTHOR_NAME=leeyi GIT_AUTHOR_EMAIL=leeyisoft@qq.com \
 GIT_COMMITTER_NAME=leeyi GIT_COMMITTER_EMAIL=leeyisoft@qq.com \
   git -C "$RUN_REPO" -c commit.gpgsign=false commit --allow-empty -qm 'test: isolated deployment source' || exit 1
-BUILD_SRC="$RUN_REPO/scripts/test/fixtures/cs_deploy/build-src"
+TEST_VSN="$(git -C "$RUN_REPO" show HEAD:VERSION)" || exit 1
+[ -n "$TEST_VSN" ] || exit 1
+printf '%s\n' 'IMBOY_ATTACHMENT_REGISTRY=fixture' >"$TMP_ROOT/prod.env" || exit 1
+BUILD_SRC="$RUN_REPO/test/scripts/imboy/fixtures/cs_deploy/build-src"
 ART_DIR="$BUILD_SRC/widget-dist"
 ORIG_PATH="$PATH"
 cleanup() {
@@ -373,7 +376,11 @@ new_scenario() { # $1 = 场景名（fresh-install 基线）
 SERVER_HOST=deploy-fake-${RUN_ID}.test.invalid
 SERVER_PORT=2222
 SERVER_USER=fakeruser
-DEPLOY_VSN=9.9.9-test
+DEPLOY_VSN=$TEST_VSN
+DEPLOY_TSID_DC_ID=1
+DEPLOY_TSID_DC_BITS=3
+DEPLOY_TSID_BLUE_NODE_ID=1
+DEPLOY_TSID_GREEN_NODE_ID=2
 DEPLOY_BRANCH=cs-fake-${RUN_ID}
 DEPLOY_PROJECT_DIR=/srv/imboy-fake-${RUN_ID}
 DEPLOY_BLUE_PORT=9800
@@ -413,6 +420,7 @@ run_deploy() { # 驱动真实入口；EXIT_CODE → RUN_RC
       -u CS_SSH_EXEC_FN -u CS_SSH_CAP_FN -u CS_SCP_FN -u CS_RSYNC_FN \
       -u CS_BUN_FN -u CS_DEPLOY_API_FN -u FAIL_AT -u FAKE_LOG -u FAKE_ROOT \
       -u FAKE_SED -u CS_EVENT_LOG -u CS_FAKE_ART_DIR \
+      IMBOY_DEPLOY_PROD_ENV_FILE="$TMP_ROOT/prod.env" \
       PATH="$SD/bin:$ORIG_PATH" \
       FAKE_LOG="$SD/ops.events" FAKE_ROOT="$FROOT" FAKE_SED="$SD/fake-map.sed" \
       CS_EVENT_LOG="$SD/steps.events" \
@@ -576,7 +584,7 @@ suite_a01() {
 
   # 台账与 foreign/marker
   ck_eq "activations.log 恰一行台账" "$(wc -l <"$FROOT/$CS_ROOT_REL/activations.log" | tr -d ' ')" "1"
-  ck_contains "台账记录版本 vsn=9.9.9-test" "$FROOT/$CS_ROOT_REL/activations.log" "vsn=9.9.9-test"
+  ck_contains "台账记录版本 vsn=$TEST_VSN" "$FROOT/$CS_ROOT_REL/activations.log" "vsn=$TEST_VSN"
   ck_present "旧 release 仍存在（不删历史）" "$FROOT/$CS_ROOT_REL/releases/$OLD_RELEASE_NAME/loader.js"
   cs_foreign_ok
 
@@ -801,12 +809,12 @@ suite_a05() {
   ck_eq "私钥文件只存在于授权路径（恰一份 privkey.pem）" "$nkey" "1"
 
   # 3) 既有回归：migrate / restore 必须全绿
-  if bash "$REPO/scripts/test/migrate_gate_test.sh" >/dev/null 2>&1; then
+  if bash "$REPO/test/scripts/imboy/migrate_gate_test.sh" >/dev/null 2>&1; then
     pass "既有回归 migrate_gate_test.sh 全绿"
   else
     nope "既有回归 migrate_gate_test.sh 失败"
   fi
-  if bash "$REPO/scripts/test/restore_guard_test.sh" >/dev/null 2>&1; then
+  if bash "$REPO/test/scripts/imboy/restore_guard_test.sh" >/dev/null 2>&1; then
     pass "既有回归 restore_guard_test.sh 全绿"
   else
     nope "既有回归 restore_guard_test.sh 失败"
@@ -814,7 +822,7 @@ suite_a05() {
 
   # 4) deploy_sequence_test 仅记录（已知既有漂移；失败名单对比在证据侧完成）
   DS_RC=0
-  bash "$REPO/scripts/test/deploy_sequence_test.sh" >"$TMP_ROOT/deploy_sequence.post.log" 2>&1 || DS_RC=$?
+  bash "$REPO/test/scripts/imboy/deploy_sequence_test.sh" >"$TMP_ROOT/deploy_sequence.post.log" 2>&1 || DS_RC=$?
   DS_TOTAL="$(grep -E '^总计' "$TMP_ROOT/deploy_sequence.post.log" | tail -1)"
   printf 'INFO [a05] deploy_sequence_test 记录: exit=%s %s（既有漂移零新增由证据侧两份失败名单 diff 证明）\n' \
     "$DS_RC" "$DS_TOTAL"
@@ -822,7 +830,7 @@ suite_a05() {
   # 5) worktree 卫生自检：清理运行期产物后 worktree 必须无新增脏文件
   rm -rf -- "$ART_DIR" 2>/dev/null || true
   local dirt
-  dirt="$(cd "$REPO" && git status --porcelain -- scripts/test/fixtures/cs_deploy/build-src/widget-dist 2>/dev/null | head -3)"
+  dirt="$(cd "$REPO" && git status --porcelain -- test/scripts/imboy/fixtures/cs_deploy/build-src/widget-dist 2>/dev/null | head -3)"
   if [ -z "$dirt" ] && [ ! -e "$ART_DIR" ]; then
     pass "harness 无 worktree 残留（widget-dist 已清理）"
   else
