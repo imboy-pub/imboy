@@ -179,7 +179,7 @@ check_candidates([], _Deadline) ->
 check_candidates([{Issuer, Proof} | Rest], Deadline) ->
     case Deadline - erlang:monotonic_time(millisecond) of
         Left when Left > 0 ->
-            case msg_journal_route:check_c2c_lease(Proof, min(Left, 750)) of
+            case msg_journal_route_ops:check_c2c_lease(Proof, min(Left, 750)) of
                 {ok, ok, _} -> {ok, {lease_issuer, Issuer}, Proof};
                 _ -> check_candidates(Rest, Deadline)
             end;

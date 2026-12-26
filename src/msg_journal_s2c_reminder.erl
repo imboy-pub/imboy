@@ -26,7 +26,7 @@ drain_due_hints(Tenant, Deadline) ->
             {error, recipient_hint_timeout};
         Timeout ->
             case
-                msg_journal_route:request(due_recipient_hints, [?RECIPIENT_HINT_BATCH_SIZE, Timeout])
+                msg_journal_route_recipient:due_recipient_hints(?RECIPIENT_HINT_BATCH_SIZE, Timeout)
             of
                 {ok, {ok, Hints}, _} ->
                     case wake_hints(Hints, Tenant, Deadline) of
@@ -56,9 +56,9 @@ wake_hints([{Due, Id, Tenant, Recipient} | Rest], Tenant, Deadline) ->
             case notify_replay_recipient(Recipient) of
                 ok ->
                     case
-                        msg_journal_route:request(complete_recipient_hint, [
+                        msg_journal_route_recipient:complete_recipient_hint(
                             Due, Id, remaining(Deadline)
-                        ])
+                        )
                     of
                         {ok, ok, _} -> wake_hints(Rest, Tenant, Deadline);
                         {ok, {error, Reason}, _} -> {error, Reason};
@@ -167,7 +167,11 @@ append_scheduled(Tenant, User, Source, Payload, Due, Deadline) ->
     Body = jsone:encode(#{
         <<"from_id">> => 0, <<"action">> => <<"schedule_remind">>, <<"payload">> => Payload
     }),
-    case append_recipient_at(Tenant, User, Source, Body, Due, remaining(Deadline)) of
+    case
+        msg_journal_route_recipient:append_recipient_at(
+            Tenant, User, Source, Body, Due, remaining(Deadline)
+        )
+    of
         {ok, {ok, Status, _, _, _}, _} when Status =:= committed; Status =:= duplicate -> ok;
         {ok, {error, Reason}, _} -> {error, Reason};
         {error, _} = Error -> Error
@@ -206,9 +210,9 @@ hold_schedule_reminders(
             {error, reminder_hold_timeout};
         Timeout ->
             case
-                msg_journal_route:request(scheduled_recipient_mutation, [
+                msg_journal_route_recipient:scheduled_recipient_mutation(
                     Tenant, User, Source, hold, Token, Timeout
-                ])
+                )
             of
                 {ok, ok, _} ->
                     hold_schedule_reminders(Tail, Tenant, Token, Deadline);
@@ -238,7 +242,7 @@ recover_hold_pages(Tenant, Cursor, Deadline) ->
     end.
 
 recover_hold_page(Tenant, Cursor, Deadline, Timeout) ->
-    case msg_journal_route:request(scheduled_recipient_holds, [Tenant, Cursor, 64, Timeout]) of
+    case msg_journal_route_recipient:scheduled_recipient_holds(Tenant, Cursor, 64, Timeout) of
         {ok, {ok, Holds, Last}, _} ->
             case recover_holds(Holds, Tenant, Deadline) of
                 ok when length(Holds) =:= 64, Last =/= Cursor ->
@@ -263,9 +267,9 @@ recover_holds(
         {{ok, RemindId}, _} ->
             Resolve = fun(Action) ->
                 case
-                    msg_journal_route:request(scheduled_recipient_mutation, [
+                    msg_journal_route_recipient:scheduled_recipient_mutation(
                         Tenant, Recipient, Source, Action, Token, remaining(Deadline)
-                    ])
+                    )
                 of
                     {ok, ok, _} -> ok;
                     {ok, {error, Reason}, _} -> {error, Reason};
@@ -291,8 +295,3 @@ reminder_id(Value) ->
     catch
         error:badarg -> error
     end.
-
-append_recipient_at(Tenant, Recipient, Source, Payload, Due, Timeout) ->
-    msg_journal_route:request(append_recipient_at, [
-        Tenant, Recipient, Source, Payload, Due, Timeout
-    ]).

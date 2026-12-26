@@ -813,7 +813,8 @@ sent_offline_msg(Uid, DID, Type, [Row | Tail]) ->
     %% msg_c2c/msg_c2g 的 `id` 是数据库内部 TSID，`msg_id` 才是客户端
     %% 受保护头绑定的业务消息 ID。离线帧必须沿用后者，否则 PFv3
     %% 接收侧会稳定命中 context_mismatch_id。
-    #{<<"id">> := MsgId} = Msg = offline_envelope(Type, Row),
+    MsgId = maps:get(<<"msg_id">>, Row, maps:get(<<"id">>, Row)),
+    Msg = offline_envelope(Type, Row),
 
     ok = ?DEBUG_LOG({sent_offline_msg, MsgId, maps:get(<<"from">>, Msg, <<>>)}),
 
@@ -1091,12 +1092,12 @@ validate_message_by_type(<<"S2C">>, Msg) ->
 %% C2C/C2G 持久化消息 ID 均为 varchar(40)：保留 legacy xid 与 Journal
 %% 前缀形态，只拒绝必然无法落库的 >40 字节 ID；不增加格式硬拒。
 validate_message_by_type(Type, Msg) when Type =:= <<"C2G">>; Type =:= <<"C2C">> ->
+    %% device_ack 是游标控制帧（注册表含 c2c/c2g device_ack），App 原生
+    %% 信封不带聊天消息字段；身份权威在会话门（journal_auth_context），
+    %% 不信任客户端 from/to。信封校验整体落在 device_ack 领域模块。
     case maps:get(<<"action">>, Msg, <<>>) of
         <<"device_ack">> ->
-            %% device_ack 是游标控制帧（注册表含 c2c/c2g device_ack），App 原生
-            %% 信封不带聊天消息字段；身份权威在会话门（journal_auth_context），
-            %% 不信任客户端 from/to。
-            validate_device_ack_envelope(Msg);
+            msg_journal_device_ack:validate_envelope(Msg);
         _ ->
             case byte_size(maps:get(<<"id">>, Msg)) =< 40 of
                 true -> validate_content_message(Type, Msg);
@@ -1119,23 +1120,6 @@ validate_message_by_type(Type, Msg) when is_binary(Type) ->
 validate_message_by_type(_Type, _Msg) ->
     {error, <<"invalid_message_format">>}.
 
--spec validate_device_ack_envelope(map()) -> {ok, map()} | {error, binary()}.
-validate_device_ack_envelope(Msg) ->
-    case byte_size(maps:get(<<"id">>, Msg)) =< 40 of
-        false ->
-            {error, <<"invalid_msgid">>};
-        true ->
-            case maps:get(<<"payload">>, Msg, undefined) of
-                Payload when is_map(Payload) ->
-                    case validate_e2ee_envelope(maps:get(<<"e2ee">>, Msg, null)) of
-                        ok -> {ok, Msg};
-                        {error, _} = Err -> Err
-                    end;
-                _ ->
-                    {error, <<"invalid_device_ack_payload">>}
-            end
-    end.
-
 -spec validate_content_message(binary(), map()) -> {ok, map()} | {error, binary()}.
 validate_content_message(_Type, Msg) ->
     case validate_peer_fields(Msg) of
@@ -1152,7 +1136,11 @@ validate_content_message(_Type, Msg) ->
                         {error, _} = Err3 ->
                             Err3;
                         ok ->
-                            case validate_e2ee_envelope(maps:get(<<"e2ee">>, Msg, null)) of
+                            case
+                                message_e2ee_envelope:validate_e2ee_envelope(
+                                    maps:get(<<"e2ee">>, Msg, null)
+                                )
+                            of
                                 ok -> {ok, Msg};
                                 {error, _} = Err2 -> Err2
                             end
@@ -1171,10 +1159,12 @@ validate_content_message(_Type, Msg) ->
 %% E2EE 消息的 payload 对服务端不透明（v3 外层 payload 恒为空串，v1/v2 为
 %% 密文 base64），bundle 合同由客户端在加密前自查——此处仅对明文 bundle
 %% 做守护。豁免明文合同的唯一条件是 e2ee 为形状合法的 v3 信封
-%% （is_v3_e2ee_envelope/1，与 validate_e2ee_envelope/1 的 v3 判定同口径）；
+%% （message_e2ee_envelope:is_v3_e2ee_envelope/1，与 validate_e2ee_envelope/1
+%% 的 v3 判定同口径）；
 %% 空 map / legacy（meta_version<3）map 形态不是真 v3 信封，仍按明文 bundle
 %% 走合同校验（W3-L F-1：map 形态不得绕过 256KiB / 1..50 / bundle_version）。
-%% 真 v3 E2EE bundle 走既有外层信封形态校验（validate_e2ee_envelope/1），
+%% 真 v3 E2EE bundle 走既有外层信封形态校验
+%% （message_e2ee_envelope:validate_e2ee_envelope/1），
 %% 不解密、不重建，行为不变。
 -spec validate_msg_type_payload(binary(), map()) -> ok | {error, binary()}.
 validate_msg_type_payload(<<"chat_history_bundle">>, Msg) ->
@@ -1182,7 +1172,7 @@ validate_msg_type_payload(<<"chat_history_bundle">>, Msg) ->
         E2EE when E2EE =:= null; E2EE =:= <<>> ->
             validate_bundle_contract(Msg);
         E2EE when is_map(E2EE) ->
-            case is_v3_e2ee_envelope(E2EE) of
+            case message_e2ee_envelope:is_v3_e2ee_envelope(E2EE) of
                 true ->
                     case maps:get(<<"payload">>, Msg, <<>>) of
                         <<>> ->
@@ -1202,13 +1192,14 @@ validate_msg_type_payload(<<"chat_history_bundle">>, Msg) ->
                     %% 空 map / legacy map：按明文 bundle 走合同校验。畸形
                     %% 信封（meta_version>=3 但缺必填字段）保留既有
                     %% e2ee_envelope_invalid 优先语义（信封错误先于合同）。
-                    case validate_e2ee_envelope(E2EE) of
+                    case message_e2ee_envelope:validate_e2ee_envelope(E2EE) of
                         {error, _} = EnvErr -> EnvErr;
                         ok -> validate_bundle_contract(Msg)
                     end
             end;
         _Encrypted ->
-            %% 非 map 非 null/<<>> 形态：交由调用方 validate_e2ee_envelope/1
+            %% 非 map 非 null/<<>> 形态：交由调用方
+            %% message_e2ee_envelope:validate_e2ee_envelope/1
             %% 以 e2ee_envelope_invalid 拒绝（既有行为不变）。
             ok
     end;
@@ -1225,99 +1216,6 @@ validate_bundle_contract(Msg) ->
             ok;
         {error, Reason} when is_atom(Reason) ->
             {error, atom_to_binary(Reason, utf8)}
-    end.
-
-%% @private
-%% @doc e2ee map 是否为形状合法的 v3 信封：meta_version>=3 且
-%% validate_v3_envelope_shape/1 通过（与 validate_e2ee_envelope/1 的 v3
-%% 判定同口径）。尺寸上界不在此列——超大 v3 信封仍由调用方按
-%% e2ee_envelope_too_large 拒绝，对真 v3 E2EE bundle 行为零变化。
-%% 定义域仅 map()：唯一调用侧已用 is_map 守卫，非 map 非 null/<<>>
-%% 形态在 validate_msg_type_payload 处按既有行为交由调用方以
-%% e2ee_envelope_invalid 拒绝，不进入本判定。
--spec is_v3_e2ee_envelope(map()) -> boolean().
-is_v3_e2ee_envelope(E2EE) when is_map(E2EE) ->
-    case maps:get(<<"meta_version">>, E2EE, 0) of
-        V when is_integer(V), V >= 3 ->
-            validate_v3_envelope_shape(E2EE) =:= ok;
-        _ ->
-            false
-    end.
-
-%% @private
-%% @doc 外层 E2EE 信封校验（E2EE-060 / ADR 15 §10）
-%%
-%% 服务端**不解密、不解析** protected_header 内容，只做三件事：
-%%   1. 外层尺寸上界，避免未授权大分配；
-%%   2. meta_version >= 3 时必填字段存在且类型正确；
-%%   3. 通过后原样透传，不重建、不裁剪任何字段（含未知扩展字段）。
-%%
-%% 校验发生在 staging 落库与广播之前，因此超限/畸形信封得到的是稳定的
-%% 业务错误码，而不是 cowboy 层 max_frame_size 触发的连接断开。
--spec validate_e2ee_envelope(term()) -> ok | {error, binary()}.
-validate_e2ee_envelope(null) ->
-    ok;
-%% 未加密占位：契约（docs/reference/websocket-api-2.md）允许未加密消息
-%% e2ee 字段为不存在或空字符串 ""，客户端 action 帧（message_revoke 等）
-%% 按契约发 ""；空串等价于 null，不得按畸形信封拒绝（BUG#141）。
-validate_e2ee_envelope(<<>>) ->
-    ok;
-validate_e2ee_envelope(E2EE) when is_map(E2EE) ->
-    case e2ee_envelope_within_limit(E2EE) of
-        false ->
-            {error, <<"e2ee_envelope_too_large">>};
-        true ->
-            case maps:get(<<"meta_version">>, E2EE, 0) of
-                V when is_integer(V), V >= 3 -> validate_v3_envelope_shape(E2EE);
-                _ -> ok
-            end
-    end;
-validate_e2ee_envelope(_) ->
-    {error, <<"e2ee_envelope_invalid">>}.
-
-%% @private
-%% @doc v3 信封形态：ADR 15 §3.3 单信封，或 E2EE-029 per-device fan-out
--spec validate_v3_envelope_shape(map()) -> ok | {error, binary()}.
-validate_v3_envelope_shape(E2EE) ->
-    case maps:get(<<"devices">>, E2EE, undefined) of
-        undefined ->
-            require_envelope_fields(E2EE);
-        Devices when is_map(Devices), map_size(Devices) > 0 ->
-            case lists:all(fun(D) -> require_envelope_fields(D) =:= ok end, maps:values(Devices)) of
-                true -> ok;
-                false -> {error, <<"e2ee_envelope_invalid">>}
-            end;
-        _ ->
-            {error, <<"e2ee_envelope_invalid">>}
-    end.
-
-%% @private
-%% @doc 必填外层字段：存在且为非空 binary（不校验内容语义）
--spec require_envelope_fields(term()) -> ok | {error, binary()}.
-require_envelope_fields(M) when is_map(M) ->
-    Required = [<<"protected_header">>, <<"header_hash">>, <<"ciphertext">>],
-    case lists:all(fun(K) -> is_non_empty_binary(maps:get(K, M, undefined)) end, Required) of
-        true -> ok;
-        false -> {error, <<"e2ee_envelope_invalid">>}
-    end;
-require_envelope_fields(_) ->
-    {error, <<"e2ee_envelope_invalid">>}.
-
-%% @private
-%% @doc 外层信封尺寸上界
-%%
-%% 默认 1 MiB：远大于任何合法信封（PFv3 header 客户端上限 8 KiB，
-%% C2C fan-out 只针对对端少数几台设备），又低于 cowboy 的
-%% max_frame_size（2 MiB），保证超限时先返回稳定业务错误而不是断连。
-%% ponytail: 这里为取尺寸多做一次 jsone:encode；正常信封只有几 KB，
-%% 相对"投递不可解密消息"的代价可以忽略。若成为热点再换增量计数。
--spec e2ee_envelope_within_limit(map()) -> boolean().
-e2ee_envelope_within_limit(E2EE) ->
-    Max = application:get_env(imboy, e2ee_envelope_max_bytes, 1048576),
-    try
-        byte_size(jsone:encode(E2EE, [native_utf8])) =< Max
-    catch
-        _:_ -> false
     end.
 
 %% @private

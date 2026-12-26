@@ -11,7 +11,11 @@
 #   * Garage（按 digest 固定）——随机回环高端口、专属数据目录、合成密钥；
 #   * 在 imboy_v1 铺扩展并 strict 迁移到 head；
 #   * 由 config/sys.config.example 派生本轮专属 sys.config（只改端口/口令/
-#     Garage 合成密钥，并显式写入 test_db_*），供 `make eunit-local` 直连。
+#     Garage 合成密钥，并显式写入 test_db_*），供 `make eunit-local` 直连；
+#   * 企业直传夹具（eb_direct_test_support）的独立 proof worker：受限登录角色
+#     imboy_eb_proof_worker（随机口令，只落 secret.env）、运行根内的队列目录与后台
+#     worker，导出 EB_TEST_PROOF_QUEUE/NAMESPACE——proof 登录口令不进被测命令的环境；
+#   * 桶 synthetic-enterprise-assets（enterprise_*_garage_*checks 按名直用，与 nightly 同名）。
 #
 # 每一轮都是新实例：不复用旧容器、旧 system_identifier 或旧验收账本。
 #
@@ -50,6 +54,9 @@ readonly PG_DB="imboy_v1"
 readonly BUCKET_PRIVATE="imboy"
 readonly BUCKET_PUBLIC="imboy-public"
 readonly GARAGE_KEY_NAME="eunit-owned-rw"
+# enterprise_*_garage_*checks 按名直用的桶，与 nightly、native-eunit-run.sh 同名；
+# 本栈自有的 imboy / imboy-public 不能替代它。
+readonly BUCKET_ENTERPRISE="synthetic-enterprise-assets"
 readonly MAX_CONNECTIONS="${IMBOY_EUNIT_PG_MAX_CONNECTIONS:-400}"
 
 die() {
@@ -75,9 +82,20 @@ SECRET_FILES=(secret.env compose.json sys.config garage/garage.toml)
 GARAGE_STATE=garage/lib
 
 remove_secret_files() {
-    local f
+    local f q
     for f in "${SECRET_FILES[@]}"; do
         rm -f "$ROOT/$f"
+    done
+    # 被测命令被 SIGKILL 时 EXIT trap 不运行，proof worker 的队列目录（亦即它的
+    # IMBOY_WORKER_TMPDIR，可能留有含 Garage 密钥的 worker.task）会留在运行根里，一并清除。
+    # worker 进程本体也要停：先给它 stop 与 TERM（目录里记有 worker.pid），否则它会
+    # 带着一次性凭据在已删路径上空转；目录一旦消失，worker 循环按目录退场。
+    for q in "$ROOT"/eb-proof.????????; do
+        if [ -d "$q" ]; then
+            touch "$q/stop" 2>/dev/null || true
+            kill -TERM "$(cat "$q/worker.pid" 2>/dev/null)" 2>/dev/null || true
+            rm -rf "${q:?}"
+        fi
     done
     # 栈已拆除后这份状态无人再读；rm -rf 对符号链接只删链接本身，不跟随。
     rm -rf "${ROOT:?}/${GARAGE_STATE:?}"
@@ -247,6 +265,44 @@ bootstrap_garage_layout() {
         fail "garage layout assign failed"
     docker exec "$cid" /garage layout apply --version 1 >/dev/null 2>&1 ||
         fail "garage layout apply failed"
+}
+
+# enterprise_*_garage_*checks 按名直用 synthetic-enterprise-assets，缺桶即 404。
+# 与上面两个桶一样，分区表未就绪时建桶会失败，故对写操作重试，耗尽即失败。
+ensure_enterprise_bucket() {
+    local cid=$1
+    local i
+    for i in $(seq 1 60); do
+        if docker exec "$cid" /garage bucket create "$BUCKET_ENTERPRISE" >/dev/null 2>&1; then
+            docker exec "$cid" /garage bucket allow "$BUCKET_ENTERPRISE" --read --write --key "$GARAGE_KEY_NAME" >/dev/null 2>&1 ||
+                fail "garage bucket allow failed: $BUCKET_ENTERPRISE"
+            return 0
+        fi
+        sleep 1
+    done
+    fail "garage bucket create failed: $BUCKET_ENTERPRISE"
+}
+
+# 企业直传夹具的 proof worker 只以 imboy_eb_proof_worker 登录（priv/workers/
+# enterprise_direct_proof.escript 的 verify_identity/1 逐项校验角色名、LOGIN、NOINHERIT
+# 与唯一成员资格），其成员角色 eb_direct_proof_worker 由迁移 265 建出。与 nightly 同配方：
+# 口令随机生成，只经 stdin 进 psql 并追加到运行根的 secret.env，不进命令行、日志或
+# identity.json。检出尚无该成员角色时不建登录角色，夹具照旧 fail-closed。
+provision_eb_proof_login() {
+    local role
+    role=$(psql_in -d "$PG_DB" -Atc "SELECT rolname FROM pg_roles WHERE rolname='eb_direct_proof_worker'") ||
+        fail "cannot look up role eb_direct_proof_worker"
+    if [ -z "$role" ]; then
+        log "eb_direct_proof_worker role absent; EB proof worker login not provisioned"
+        return 0
+    fi
+    EB_PROOF_PASSWORD=$(rand_hex 32)
+    psql_in -d "$PG_DB" -q <<SQL || fail "EB proof worker login provisioning failed"
+CREATE ROLE imboy_eb_proof_worker LOGIN NOINHERIT PASSWORD '$EB_PROOF_PASSWORD';
+GRANT eb_direct_proof_worker TO imboy_eb_proof_worker;
+SQL
+    printf 'EUNIT_OWNED_EB_PROOF_PASSWORD=%s\n' "$EB_PROOF_PASSWORD" >>"$ROOT/secret.env"
+    log "EB proof worker login provisioned (imboy_eb_proof_worker)"
 }
 
 # ---------------------------------------------------------------- 写 compose.json
@@ -419,8 +475,9 @@ cmd_up() {
         fail "migration to head failed"
     }
     tail -n 3 "$ROOT/migrate.log"
+    provision_eb_proof_login
 
-    # Garage：两个桶 + 一把仅本轮存在的合成读写密钥。
+    # Garage：两个桶 + 一把仅本轮存在的合成读写密钥，外加企业检查按名直用的桶。
     # 进程就绪 ≠ 分区表就绪（CreateKey 返回 Layout not ready），故对写操作重试；
     # 重试耗尽即失败，不带着半成品栈继续。
     local g_key_out g_key_id g_secret g_ok=UNSET
@@ -456,6 +513,7 @@ cmd_up() {
         fail "garage bucket allow failed: $BUCKET_PRIVATE"
     docker exec "$garage_cid" /garage bucket allow "$BUCKET_PUBLIC" --read --write --key "$GARAGE_KEY_NAME" >/dev/null 2>&1 ||
         fail "garage bucket allow failed: $BUCKET_PUBLIC"
+    ensure_enterprise_bucket "$garage_cid"
     cat >>"$ROOT/secret.env" <<EOF
 EUNIT_OWNED_GARAGE_ACCESS_KEY=$g_key_id
 EUNIT_OWNED_GARAGE_SECRET_KEY=$g_secret
@@ -563,6 +621,77 @@ talk_owned_env() {
     export TALK_OWNED_PG_PASSWORD="$EUNIT_OWNED_PG_PASSWORD"
 }
 
+# 企业直传夹具（eb_direct_test_support）fail-closed：要有 EB_TEST_PROOF_NAMESPACE、已存在的
+# EB_TEST_PROOF_QUEUE 目录，以及一个以独立登录角色落扫描证明的 worker
+# （scripts/ci/native-eunit-widget-proof.sh，同 native-eunit-run.sh:216-225）。被测进程只
+# 投递资产 ID：proof 登录口令只交给 worker，不进被测命令的环境（同 nightly gate 的
+# --with-eb-proof 边界）。运行根早于本供给、没有该口令时照旧什么都不导出。
+# 队列目录建在运行根内：被测命令被 SIGKILL 时 trap 不运行，残留的队列由 down 一并清除。
+eb_proof_env() {
+    [ -n "$EB_PROOF_PASSWORD" ] || return 0
+    export EB_TEST_PROOF_NAMESPACE=w403-garage
+    EB_PROOF_QUEUE=$(mktemp -d "$ROOT/eb-proof.XXXXXXXX")
+    export EB_TEST_PROOF_QUEUE="$EB_PROOF_QUEUE"
+    (
+        cd "$REPO" &&
+            W601_PROOF_QUEUE="$EB_PROOF_QUEUE" IMBOY_WORKER_TMPDIR="$EB_PROOF_QUEUE" \
+            EB_PROOF_PG_HOST=127.0.0.1 EB_PROOF_PG_PORT="$EUNIT_OWNED_PG_PORT" EB_PROOF_PG_DB="$PG_DB" \
+            EB_PROOF_PG_USER=imboy_eb_proof_worker EB_PROOF_PG_PASSWORD="$EB_PROOF_PASSWORD" EB_PROOF_PG_SSL=false \
+            EB_PROOF_STORAGE_NAMESPACE="$EB_TEST_PROOF_NAMESPACE" EB_PROOF_STORAGE_ENDPOINT="$W202_GARAGE_ENDPOINT" \
+            EB_PROOF_STORAGE_CONTAINER="$W202_GARAGE_BUCKET" EB_PROOF_STORAGE_ACCESS_KEY="$W202_GARAGE_ACCESS_KEY" \
+            EB_PROOF_STORAGE_SECRET_KEY="$W202_GARAGE_SECRET_KEY" \
+            exec bash "$REPO/scripts/ci/native-eunit-widget-proof.sh"
+    ) &
+    EB_PROOF_PID=$!
+    printf '%s\n' "$EB_PROOF_PID" >"$EB_PROOF_QUEUE/worker.pid"
+    trap stop_eb_proof_worker EXIT
+    # 被测命令的 stdout 必须保持纯净（调用方会解析它），提示走 stderr。
+    echo "== eunit-owned: EB proof worker started (pid $EB_PROOF_PID)" >&2
+}
+
+# 被测命令退出（含非零）后停掉 worker 并清队列；不改写原退出码。队列同时是 worker 的
+# IMBOY_WORKER_TMPDIR：proof 被 timeout 中途杀掉时会留下 imboy-worker-*/worker.task
+# （含一次性 Garage 密钥），所以整目录删除——rmdir 会静默失败。worker 单个作业有
+# timeout 10s 兜底，这里最多再等 15s，仍在则 TERM。
+stop_eb_proof_worker() {
+    trap - EXIT
+    touch "$EB_PROOF_QUEUE/stop" 2>/dev/null || true
+    local i
+    for i in $(seq 1 60); do
+        kill -0 "$EB_PROOF_PID" 2>/dev/null || break
+        sleep 0.25
+    done
+    kill -TERM "$EB_PROOF_PID" 2>/dev/null || true
+    wait "$EB_PROOF_PID" 2>/dev/null || true
+    case "$EB_PROOF_QUEUE" in
+        "$ROOT"/eb-proof.????????) rm -rf "$EB_PROOF_QUEUE" ;;
+    esac
+}
+
+# 运行被测命令直至退出，原样返回其退出码。命令放后台再 wait：只按 pid 发到本脚本的
+# TERM/INT 才能立即转给命令本身（前台命令会让 trap 推迟到它返回），转发后仍等它真正退出。
+# 无作业控制的 shell 会让后台子进程忽略 INT/QUIT，故在子壳里先恢复默认处置：终端的
+# Ctrl-C 与转发的 INT 才能照常停掉被测命令。
+run_command() {
+    local rc=0
+    # trap 先于子进程装设（置空 pid 让提前到达的信号空发），消除 spawn 与装设之间
+    # 默认处置杀掉 wrapper、跳过 EXIT trap 的亚毫秒窗口。
+    EB_TEST_PID=
+    trap 'kill -TERM "$EB_TEST_PID" 2>/dev/null || true' TERM
+    trap 'kill -INT "$EB_TEST_PID" 2>/dev/null || true' INT
+    (
+        trap - INT QUIT
+        exec "$@"
+    ) &
+    EB_TEST_PID=$!
+    wait "$EB_TEST_PID" || rc=$?
+    while kill -0 "$EB_TEST_PID" 2>/dev/null; do
+        wait "$EB_TEST_PID" || rc=$?
+    done
+    trap - TERM INT
+    return "$rc"
+}
+
 # 模板克隆供给：在自有栈上构建或复用候选模板，并把
 # "<system_identifier>:<digest12>" 绑定交给本轮 EUnit VM；已显式给出绑定则沿用。
 # 构建失败只记录日志并回退 fresh 供给，不把优化失败当成通过或静默隐藏。
@@ -606,6 +735,9 @@ cmd_run() {
     # shellcheck disable=SC1091
     . "$ROOT/secret.env"
     set +a
+    # proof 登录口令只属于 worker：取回后立即从导出环境撤下，之后的任何子进程都拿不到。
+    EB_PROOF_PASSWORD=${EUNIT_OWNED_EB_PROOF_PASSWORD:-}
+    unset EUNIT_OWNED_EB_PROOF_PASSWORD
     local x make_bin audio_window
     export PGHOST=127.0.0.1 PGPORT="$EUNIT_OWNED_PG_PORT" PGUSER="$PG_USER" PGPASSWORD="$EUNIT_OWNED_PG_PASSWORD" PGDATABASE="$PG_DB"
     export EUNIT_CONFIG="$ROOT/sys" EUNIT_USE_RELAY=0 EUNIT_RELAY_TARGET="$EUNIT_OWNED_PG_PORT"
@@ -644,9 +776,12 @@ cmd_run() {
     unset IMBOY_ATTACHMENT_REGISTRY
     # 真 Garage gate 链夹具的 A0_* 约定（与 tools/imboy_quality 的 worker env 同名同源）。
     export A0_ENDPOINT="$W202_GARAGE_ENDPOINT" A0_AK="$EUNIT_OWNED_GARAGE_ACCESS_KEY" A0_SK="$EUNIT_OWNED_GARAGE_SECRET_KEY"
+    eb_proof_env
 
     # 0700/0600 只属于运行根；交给被测命令的构建产物（beam、.erlang.mk）用常规权限。
     umask 022
+    # 被测命令不 exec 而是由 run_command 代跑：它退出（含非零）后由 EXIT trap 停掉 proof
+    # worker 并删除队列；set -e 让脚本以它的退出码退出。
     if [ ${#ARGS[@]} -eq 0 ]; then
         cd "$REPO"
         # 本仓要求 GNU Make 4+；macOS 自带 make 3.81 时退到 gmake。
@@ -654,10 +789,11 @@ cmd_run() {
         make --version 2>/dev/null | grep -q 'GNU Make 4' || make_bin=gmake
         ensure_marker_template "$make_bin"
         log "full run: IMBOYENV=local $make_bin eunit-local (config=$EUNIT_CONFIG)"
-        exec env IMBOYENV=local "$make_bin" eunit-local EUNIT_CONFIG="$EUNIT_CONFIG" EUNIT_USE_RELAY=0 \
+        run_command env IMBOYENV=local "$make_bin" eunit-local EUNIT_CONFIG="$EUNIT_CONFIG" EUNIT_USE_RELAY=0 \
             EUNIT_RELAY_TARGET="$EUNIT_RELAY_TARGET"
+    else
+        run_command "${ARGS[@]}"
     fi
-    exec "${ARGS[@]}"
 }
 
 # ---------------------------------------------------------------- status / down

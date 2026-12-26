@@ -176,9 +176,6 @@ journal_fail_hint() {
       printf '%s' "Journal 数据目录存在未完成的重签事务（rekey-txn 残留）。用同一候选重试 api --offline，
   发布链会自动 resume 后重跑守卫；遗留事务目标名不是本候选时，先按部署手册「重签中断」
   人工核查 <journal_dir>/rekey-txn/。未完成事务下启动路径一律拒绝" ;;
-    *journal_rekey_length_mismatch*)
-      printf '%s' "候选节点名与落盘成员长度不同，不能原地重签。生产候选身份由完整 Git 提交派生，
-  DEPLOY_NODE_NAME 不可覆写；请保留现场并按 Journal 运维流程迁移数据目录" ;;
     *journal_member_node_mismatch*)
       printf '%s' "核对原 release 与 Journal 落盘成员的身份；换名按同一提交的离线重签流程处置，不覆写 DEPLOY_NODE_NAME" ;;
     *journal_machine_version_release_*|*journal_machine_version_override_*)

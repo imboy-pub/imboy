@@ -30,8 +30,6 @@
     reconcile_tick/2,
     bounded_sweep/0
 ]).
--type recovery_snapshot() :: #state{}.
-
 -spec discover(#state{}) -> {noreply, #state{}}.
 discover(#state{retries = R, recover_deadline_ms = Deadline} = State) when
     R > ?RECOVER_MAX_RETRY
@@ -55,7 +53,7 @@ discover(#state{recover_deadline_ms = Deadline} = State) ->
         false ->
             discover_peers(State)
     end.
--spec discover_peers(recovery_snapshot()) -> {noreply, recovery_snapshot()}.
+-spec discover_peers(#state{}) -> {noreply, #state{}}.
 discover_peers(State) ->
     {AllPeers, V2Peers} = imboy_cache_sync:scope_members_by_capability(),
     case length(AllPeers) > imboy_cache_policy:peer_max() of
@@ -193,7 +191,7 @@ has_snapshot_authority(#{peers := Peers}) ->
     lists:any(fun(P) -> maps:get(authority, P) end, maps:values(Peers));
 has_snapshot_authority(_) ->
     false.
--spec enter_degraded(recovery_snapshot()) -> {noreply, recovery_snapshot()}.
+-spec enter_degraded(#state{}) -> {noreply, #state{}}.
 enter_degraded(State) ->
     ?WARN_LOG(["cache sync recovery retries exhausted, entering DEGRADED"]),
     imboy_cache_sync:incr(degraded_total),
@@ -404,7 +402,11 @@ request_next_source(#state{snapshot_round = #{peers := Peers, cohort_epoch := Ta
 request_next_source(State) ->
     State.
 %% 报告分类全部完成后冻结最高合法同代来源，首份报告不能启动传输。
--spec select_cohort(recovery_snapshot()) -> {map(), recovery_snapshot()}.
+%% elvis no_spec_with_records：新 spec 以类型引用 state 记录（既有 13 处
+%% record spec 仍在基线内，不在本轮范围）。
+-type sync_state() :: #state{}.
+-type cohort_pair() :: {map(), #state{}}.
+-spec select_cohort(sync_state()) -> cohort_pair().
 select_cohort(#state{snapshot_round = #{cohort_epoch := _} = Round} = State) ->
     {Round, State};
 select_cohort(#state{snapshot_round = #{peers := Peers} = R} = State) ->
@@ -618,7 +620,7 @@ finish_source_cut(F, Origin, Boot, Seq, P, R) ->
                 {error, _} -> {abort, source_cut_unknown_incarnation, R}
             end
     end.
--spec merge_all_watermarks(map(), recovery_snapshot()) -> recovery_snapshot().
+-spec merge_all_watermarks(map(), #state{}) -> #state{}.
 merge_all_watermarks(#{peers := Peers}, #state{counter = C} = State) ->
     Watermarks = [maps:get(watermark, St, 0) || St <- maps:values(Peers)],
     MaxWm = lists:max([C | Watermarks]),
@@ -706,7 +708,7 @@ abort_round(Reason, #state{snapshot_round = RoundSt} = State) when is_map(RoundS
     end;
 abort_round(_Reason, State) ->
     State.
--spec recover_deadline_of(recovery_snapshot()) -> non_neg_integer().
+-spec recover_deadline_of(#state{}) -> non_neg_integer().
 recover_deadline_of(#state{recover_deadline_ms = Dl}) when is_integer(Dl) ->
     Dl;
 recover_deadline_of(_) ->
@@ -732,7 +734,7 @@ round_ready(Round) ->
     imboy_cache_sync_snapshot:round_complete(Round) andalso
         lists:max([imboy_cache_sync_proto:epoch() | authority_epochs(Round)]) >=
             imboy_cache_sync_apply:required_epoch().
--spec become_ready_state(recovery_snapshot()) -> recovery_snapshot().
+-spec become_ready_state(#state{}) -> #state{}.
 become_ready_state(State) ->
     %% 冷恢复完成：epoch 取 max(本 epoch, 本轮已授权来源 epoch)（C01 第 3 节）
     PeerEpochs = authority_epochs(State#state.snapshot_round),

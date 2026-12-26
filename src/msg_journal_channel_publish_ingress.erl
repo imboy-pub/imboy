@@ -166,10 +166,10 @@ compact_response(Digest, Message, Accepted, Expected) ->
 legacy_receipt(
     Id, #{<<"channel_id">> := Channel, <<"actor_id">> := Actor} = Expected, Proof, Timeout
 ) ->
-    case msg_journal_route:get_event(Id, Timeout) of
+    case msg_journal_route_ops:get_event(Id, Timeout) of
         {ok, {ok, #{payload := Encoded, accepted_at_ms := Accepted} = Event}, _} ->
-            {ok, ok, _} = msg_journal_route:check_session_lease(Proof, Timeout),
-            {ok, ok, _} = msg_journal_route:verify_fenced_event(Event, Timeout),
+            {ok, ok, _} = msg_journal_route_ops:check_session_lease(Proof, Timeout),
+            {ok, ok, _} = msg_journal_route_lease:verify_fenced_event(Event, Timeout),
             case msg_journal_channel_cutover:verify_publish_receipt(Channel, Actor) of
                 ok ->
                     Stored = json:decode(Encoded),

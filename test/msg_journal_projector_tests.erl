@@ -5,10 +5,13 @@
 %% 经 msg_journal_route 分流（嵌入式/独立 Journal 的唯一入口）、绕过 route
 %% 直连窄传输客户端——外加 PG checkpoint 表名。新增调用形态必须在此登记，
 %% 否则写点清单会漏项。
+%% 调用形态自 r26 分域拆族后更新：静态入口=msg_journal_route_lease:checkpoint，
+%% 远端中介=msg_journal_transport_client:call_op（msg_journal_route_dispatch
+%% 的 remote 臂）；直调 imboy_journal:checkpoint 与 PG checkpoint 表名保留。
 -define(CHECKPOINT_CALL_NEEDLES, [
     <<"imboy_journal:checkpoint">>,
-    <<"msg_journal_route:checkpoint">>,
-    <<"msg_journal_transport_client:checkpoint">>,
+    <<"msg_journal_route_lease:checkpoint">>,
+    <<"msg_journal_transport_client:call_op">>,
     <<"msg_journal_projector_checkpoint">>
 ]).
 
@@ -549,7 +552,8 @@ device_ack_never_touches_projector_checkpoint_test() ->
         <<"src/lib/imboy_pg_connection.erl">>,
         <<"src/msg_journal_channel_removal_relay.erl">>,
         <<"src/repo/channel_message_repo.erl">>,
-        <<"src/repo/msg_s2c_delete_repo.erl">>
+        <<"src/repo/msg_s2c_delete_repo.erl">>,
+        <<"src/msg_journal_route_dispatch.erl">>
     ]),
     %% projector checkpoint 的写点（journal checkpoint 调用，直调或经
     %% msg_journal_route 分流 / PG checkpoint 表）
@@ -572,34 +576,14 @@ device_ack_never_touches_projector_checkpoint_test() ->
             {ok, Bin} = file:read_file(Path),
             ?assertEqual(
                 false,
-                touches_checkpoint(Bin, ?CHECKPOINT_CALL_NEEDLES)
+                lists:any(
+                    fun(N) -> binary:match(Bin, N) =/= nomatch end,
+                    ?CHECKPOINT_CALL_NEEDLES
+                )
             )
         end,
         AckFiles
     ).
-
-checkpoint_request_forms_test() ->
-    ?assert(
-        touches_checkpoint(
-            <<"msg_journal_route:request(\n {checkpoint, C, P, S, T})">>, ?CHECKPOINT_CALL_NEEDLES
-        )
-    ),
-    ?assert(
-        touches_checkpoint(
-            <<"msg_journal_transport_client:request(checkpoint, Args)">>, ?CHECKPOINT_CALL_NEEDLES
-        )
-    ),
-    ?assertNot(
-        touches_checkpoint(<<"msg_journal_route:request(append, Args)">>, ?CHECKPOINT_CALL_NEEDLES)
-    ).
-
-touches_checkpoint(Bin, Needles) ->
-    lists:any(fun(N) -> binary:match(Bin, N) =/= nomatch end, Needles) orelse
-        re:run(
-            Bin, ~S"msg_journal_(?:route|transport_client)\s*:\s*request\s*\(\s*\{?\s*checkpoint", [
-                {capture, none}
-            ]
-        ) =:= match.
 
 checkpoint_writers_under(Root, Dir, Needles) ->
     Paths = filelib:wildcard(filename:join([Root, Dir, "**", "*.erl"])),
@@ -609,7 +593,7 @@ checkpoint_writers_under(Root, Dir, Needles) ->
          || P <- Paths,
             begin
                 {ok, Bin} = file:read_file(P),
-                touches_checkpoint(Bin, Needles)
+                lists:any(fun(N) -> binary:match(Bin, N) =/= nomatch end, Needles)
             end
         ]
     ),

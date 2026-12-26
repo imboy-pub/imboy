@@ -116,7 +116,7 @@ submit(Kind, Id, Uid, To, Peer, Request, Auth) ->
     end.
 
 append(Kind, Id, To, Epoch, Request, Proof, Auth, Peer, Timeout) ->
-    case msg_journal_route:request(append_c2c_mutation, [Epoch, Request, Proof, Timeout]) of
+    case msg_journal_route_c2c:append_c2c_mutation(Epoch, Request, Proof, Timeout) of
         {ok, {ok, Outcome, EventId, Partition, Seq}, _} when
             Outcome =:= committed; Outcome =:= duplicate
         ->
@@ -145,7 +145,7 @@ notify_devices(Actor, Peer) ->
     ).
 
 accepted(Kind, Id, To, Request, EventId, Partition, Seq, Timeout) ->
-    case msg_journal_route:request(c2c_mutation_accepted_at, [EventId, Timeout]) of
+    case msg_journal_route_c2c:c2c_mutation_accepted_at(EventId, Timeout) of
         {ok, {ok, AcceptedAt}, _} ->
             Base = receipt(Kind, Id, To, <<"journal_action_accepted">>),
             Committed = Base#{

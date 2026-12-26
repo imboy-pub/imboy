@@ -133,9 +133,9 @@ DB_USER=imboy_user             # 数据库用户
   同前缀不同 SHA、SHA/配置/运行身份不符、发布事务绑定冲突，都在停旧或切流前拒绝。
 - 不要在生产运行时配置里用 `VMARGS_PATH`、`RELX_CONFIG_PATH` 或额外 Erlang 参数绕开
   已绑定的 release 配置。停旧前和启动时均核对配置来源，切流前再核对实际就绪节点名。
-- 首次接管同主机、等字节长的非 `prod_<sha9>` 形态的历史 Journal 节点，须使用显式 `api --offline`
-  （也可用 `all --offline -l`）并通过归属验证。长度不同则在停旧前拒绝，不能靠给
-  `DEPLOY_NODE_NAME` 填旧值绕过，详见下文「Journal 数据目录与节点名」。
+- 首次接管同主机的非 `prod_<sha9>` 形态的历史 Journal 节点，须使用显式 `api --offline`
+  （也可用 `all --offline -l`）并通过归属验证；支持新旧节点名长度不同（上限 255 字符），
+  不能靠给 `DEPLOY_NODE_NAME` 填旧值绕过，详见下文「Journal 数据目录与节点名」。
 - 旧固定名 `prod_<9位hex>` 若与该旧包自己的 `etc/source-head` 不对应，脚本会拒绝接管，
   包括自动转离线的 `all -l` 和显式 `--offline`。离线时可诊断 Git 祖先关系、活动进程及
   Journal 落盘成员是否一致，但这些不是旧包制品来源、停机续跑或回退的证明；即使全部吻合，
@@ -312,7 +312,7 @@ CS_SMOKE_SHOP_ORIGIN=https://shop.example.com # smoke 用的宿主页 origin（�
   Journal 离线重签不允许新旧节点同时打开同一数据目录。
 - **Journal 单机落盘**：数据目录绑定落盘成员节点名。候选名与标准形态的落盘成员不同（如提交
   派生名变化）时，`all` 或 `api` 无需带 `--offline` 即转入离线流程，但不跳过旧槽身份核验。
-  通过后才停旧节点（出现停机窗口）→ 原地事务化重签（等长名）→ 离线迁移 → 启新并健康核验 →
+  通过后才停旧节点（出现停机窗口）→ 原地事务化重签（支持变长名）→ 离线迁移 → 启新并健康核验 →
   Nginx 切流。前端 admin/cs/web 在 `all` 中随后继续。重签完成后若后续步骤失败，不要手工起旧包，
   保持同一提交重跑同一命令自动续跑（resume）。
 
@@ -378,8 +378,8 @@ SELECT EXISTS (SELECT 1 FROM public.msg_journal_c2g_member_rejoin_intent) AS has
 |------|------|
 | SSH ControlMaster | 整个部署只握手一次，所有命令复用同一 TCP 连接 |
 | 远端编译 | 从远端分支取到与本地已确认的完整 Git SHA 一致的提交后 `make rel`；`-l` 改为上传 `git archive` 导出的同一提交 |
-| 节点命名 | 完整发布提交派生 `prod_<sha9>@127.0.0.1`；`DEPLOY_NODE_NAME` 只可断言该结果。非标准历史身份接管要求等长并显式 `--offline`；形如 `prod_<sha9>` 但与旧包自身提交不符的旧固定名仅作只读诊断，不准接管。 |
-| Journal 落盘身份 | 所有启停前只读核对 `ra/<uid>/config`、`identity/<cluster>.term` 与完整候选节点名。离线换名仅在身份自洽、等长时给出 `JOURNAL_STORE=REKEY_REQUIRED`；停旧并重签后必须严格复核。未完成事务只允许核实同一候选后续跑，不允许带遗留事务启动 |
+| 节点命名 | 完整发布提交派生 `prod_<sha9>@127.0.0.1`；`DEPLOY_NODE_NAME` 只可断言该结果。非标准历史身份接管允许变长（上限 255 字符），但须显式 `--offline` 并核验归属；形如 `prod_<sha9>` 但与旧包自身提交不符的旧固定名仅作只读诊断，不准接管。 |
+| Journal 落盘身份 | 所有启停前只读核对 `ra/<uid>/config`、`identity/<cluster>.term` 与完整候选节点名。离线换名在身份自洽（含变长）时给出 `JOURNAL_STORE=REKEY_REQUIRED`；停旧并重签后必须严格复核。未完成事务只允许核实同一候选后续跑，不允许带遗留事务启动 |
 | 就绪检测 | 每 2s 探 `GET /healthz`，默认每阶段预算变量为 40 秒；切流前除 HTTP 200 和版本外，还必须核对实际节点名、监听进程与已绑定的 release 归属。同版本返回 200 不足以切流 |
 | 依赖 pin 对齐 | 编译前 `scripts/lib/sync_pinned_deps.sh` 让服务器 `deps/` 的检出与 `include/deps.mk` 的 pin 一致（erlang.mk 只在依赖目录缺失时才拉取，pin 升级本身不触发），编译后 `--check` 复核。无漂移时零开销；有漂移时该次发布把漂移的依赖一次性升到 pin 并重编，构建明显变长 |
 | 输入校验 | `SERVER_HOST`、`VSN`、`COOKIE` 等均有正则校验，防注入 |
@@ -466,23 +466,28 @@ Journal 的 Ra 成员配置（数据目录下 `ra/<uid>/config`）与身份旁�
 - `JOURNAL_STORE=NEW data_dir=<dir>`：数据目录还没有落盘成员，候选以自己的节点名建库；
 - `JOURNAL_STORE=BOUND node=<name@host>`：落盘成员与候选节点名一致；
 - `JOURNAL_STORE=REKEY_REQUIRED persisted=<old@host> candidate=<new@host>`：仅 `api --offline`
-  时序（守卫收到 `--rekey-pending`）且落盘身份本身完全自洽而候选名不同——发布链在停旧节点
-  之后对数据目录原地重签（等长名前提，见下），再以目标完整名**严格**复核（不带该标志），
-  通过才允许启动候选；蓝绿并存模式不带该标志，候选≠落盘成员照旧拒绝；
+  时序（守卫收到 `--rekey-pending`）且落盘身份本身完全自洽而候选名不同（含变长名，上限 255
+  字符）——发布链在停旧节点之后对数据目录原地重签（见下），再以目标完整名**严格**复核
+  （不带该标志），通过才允许启动候选；蓝绿并存模式不带该标志，候选≠落盘成员照旧拒绝；
 - `BOOT_CONFIG=FAIL journal_member_node_mismatch`（节点名）、`journal_member_retention_mismatch`
-  （保留策略）、`journal_member_voters_mismatch`（集群选民集）、
-  `journal_rekey_length_mismatch_with_rasn_files`（变长名且目录含 RASN `.dat`，原地重签需重写
-  文件体，已在停旧节点之前拒绝，目录零修改）、`journal_rekey_txn_incomplete`（数据目录有未
-  完成的重签事务：锁/备份/未完成清单——**凡未完成事务，启动路径必须拒绝**）等：拒绝。
+  （保留策略）、`journal_member_voters_mismatch`（集群选民集）、`journal_node_name_invalid`
+  （非法字符或超过 255 字符上限）、`journal_rekey_txn_incomplete`（数据目录有未完成的重签
+  事务：锁/备份/未完成清单——**凡未完成事务，启动路径必须拒绝**）等：拒绝。
 
 处置要点：
 
 - **新目录**使用候选提交派生的节点名。**现有标准节点**与新提交异名时，部署入口走离线
   重签，不让两节点并存打开该目录；同名仅可在完整提交和已有 release 身份一致时幂等复用，
   或续跑已核验的同一事务。九位前缀相同而完整 SHA 不同不是幂等。
-- **非 `prod_<sha9>` 形态的历史节点**必须与派生完整名同主机且等字节长，使用显式
-  `api --offline`，并证明活动或已绑定的原 release、`vm.args`、实际节点及 Journal 落盘身份相符。
-  任何变长名都在停旧前拒绝；不能将 `DEPLOY_NODE_NAME` 改成旧名。
+- **非 `prod_<sha9>` 形态的历史节点**必须与派生完整名同主机，使用显式 `api --offline`（或
+  `all --offline -l`）并设置 `IMBOY_DEPLOY_LEGACY_NAME_MIGRATION=1`，证明活动或已绑定的原
+  release、`vm.args`、实际节点及 Journal 落盘身份相符。允许新旧节点名变长：重签工具按 RASN
+  Meta 字节长度是否变化分发——等长走原地 `pwrite` 快速路径；变长在同一文件系统写新头并分块
+  流式拷贝原 Body，fsync 后独立复读全文校验 CRC32，再原子 `rename` 覆盖目标（任何时刻目标只
+  可能是完整旧文件或完整新文件，且保留原文件权限位、best-effort 保留属主/属组），变长前
+  `preflight` 只读核对磁盘剩余空间。节点名总长度上限
+  为 BEAM atom 物理硬上限 255 字符，超过即 `invalid_node_name` 拒绝；不能将 `DEPLOY_NODE_NAME`
+  改成旧名或自定义新名。
 - **旧固定名 `prod_<sha9>` 与旧包自身 `source-head` 不符**：即使该前缀是旧包所声明提交的
   祖先，活动端口、进程、RPC 节点名、健康状态和落盘成员也都一致，脚本仍不启停该节点、
   不重签、不迁移、不切流。这些观察不能证明旧安装制品来源，也不能保证停旧后可续跑或回退。
@@ -676,7 +681,7 @@ curl -fsSL https://bun.sh/install | bash
 ### 活动 release 节点名与其完整提交不相符（historical_fixed_name_unverified）
 
 ```
-✗ 活动 release 节点名与其完整提交不相符，且不满足显式等长历史迁移；拒绝启停（identity_diagnostic=historical_fixed_name_unverified active_source_head=... active_node_observed=prod_a833bb49f@127.0.0.1 active_node_expected=prod_dbd5dda17@127.0.0.1 candidate_node=prod_5e89d3d44@127.0.0.1 verify_reason=...）
+✗ 活动 release 节点名与其完整提交不相符，且不满足显式历史迁移条件（--offline + IMBOY_DEPLOY_LEGACY_NAME_MIGRATION=1）；拒绝启停（identity_diagnostic=historical_fixed_name_unverified active_source_head=... active_node_observed=prod_a833bb49f@127.0.0.1 active_node_expected=prod_dbd5dda17@127.0.0.1 candidate_node=prod_5e89d3d44@127.0.0.1 verify_reason=...）
 ```
 
 停旧前核验的是**旧包自身**的 `etc/source-head` 与其 `vm.args` `-name`：新规则要求二者为

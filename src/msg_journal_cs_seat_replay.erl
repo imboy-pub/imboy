@@ -51,9 +51,9 @@ authorized(Scope, Actor, #{tenant := Tenant} = Proof, After, Limit, Upper) ->
             },
             Partition = imboy_journal:fenced_event_partition(Tenant, Key),
             present_page(
-                msg_journal_route:request(cs_conversation_replay, [
+                msg_journal_route_cs:cs_conversation_replay(
                     Request, Proof, msg_journal_projector:timeout_ms()
-                ]),
+                ),
                 Scope,
                 Session,
                 Partition,

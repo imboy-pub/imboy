@@ -3081,6 +3081,11 @@
   disposition: keep
   purpose: "NEW-10 清单 schema/pin/diff 语义与变异 fixture 回归"
   evidence: ".github/workflows/contract-gate.yml"
+- path: test/scripts/imboy/journal_node_rekey_test.py
+  category: core
+  disposition: keep
+  purpose: "Journal 节点 rekey 变长名/255 字符契约回归（真 ra_log_snapshot 写 recover 对拍）"
+  evidence: "scripts/release/journal_node_rekey.escript; 7d7cc0218 引入 12-26 未登记，scripts-registry guardrail 补登"
 - path: test/scripts/imboy/test_check_license_policy.py
   category: core
   disposition: keep

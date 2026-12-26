@@ -8,7 +8,7 @@
 %% it already has a durable notification intent. In-memory progress only avoids
 %% rereading ahead of that checkpoint while the database is unavailable.
 poll(Consumer, #{partition := Last, positions := Positions} = State) ->
-    case query_value(msg_journal_route:list_partitions()) of
+    case query_value(msg_journal_route_ops:list_partitions()) of
         {ok, Partitions} ->
             Feeds = lists:sort([
                 {P, High}
@@ -50,7 +50,7 @@ retain_retry(Partition, none, Pending) -> maps:remove(Partition, Pending);
 retain_retry(Partition, Retry, Pending) -> Pending#{Partition => Retry}.
 
 resume(Consumer, Partition, High, Local, Retry) ->
-    case query_value(msg_journal_route:checkpoint_position(Consumer, Partition)) of
+    case query_value(msg_journal_route_lease:checkpoint_position(Consumer, Partition)) of
         {ok, Position} when is_integer(Position), Position >= 0 ->
             Current = max(Position, Local),
             case Current < High of
@@ -68,7 +68,7 @@ read_page(Partition, Current, Retry) ->
     Timeout = msg_journal_projector:timeout_ms(),
     Deadline = erlang:monotonic_time(millisecond) + Timeout,
     PageSize = min(?PAGE_SIZE, application:get_env(imboy_journal, max_read_page_size, ?PAGE_SIZE)),
-    case msg_journal_route:read_partition_page(Partition, Current + 1, PageSize, Timeout) of
+    case msg_journal_route_ops:read_partition_page(Partition, Current + 1, PageSize, Timeout) of
         {ok, {ok, Events}, _} when is_list(Events) ->
             replay_page(Events, Partition, Current, Deadline, Retry);
         _ ->
@@ -161,7 +161,7 @@ relay_feed(
             Scope = <<"channel:", (integer_to_binary(Channel))/binary>>,
             case imboy_journal:fenced_event_partition(Tenant, Scope) of
                 Partition ->
-                    case msg_journal_route:verify_fenced_event(Event, Time) of
+                    case msg_journal_route_lease:verify_fenced_event(Event, Time) of
                         {ok, ok, _} ->
                             Notices = channel_message_ds:feed_notices(
                                 Channel, Message, Accepted, Body

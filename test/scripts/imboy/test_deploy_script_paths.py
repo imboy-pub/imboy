@@ -120,7 +120,8 @@ class DeploymentScriptPathTest(unittest.TestCase):
         # A persisted name may request an offline sequence but never supply the
         # candidate name. A maintenance marker binds the full original SHA/name.
         policy = cli[probe:cli.index('case "$COMPONENT" in', probe)]
-        self.assertIn('原地重签要求等长名', policy)
+        self.assertNotIn('原地重签要求等长名', policy)
+        self.assertNotIn('${#journal_member_name}', policy)
         self.assertIn('必须显式使用 api --offline', policy)
         self.assertIn('DEPLOY_ARGS+=(--offline)', policy)
         self.assertIn('"$txn_state" == "$BACKEND_SOURCE_HEAD $RELEASE_NODE_NAME"', policy)

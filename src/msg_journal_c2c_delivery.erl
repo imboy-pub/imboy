@@ -60,11 +60,11 @@ after_append(_Unconfirmed, _Event, _Mapping) ->
 
 -spec after_enterprise_append(binary(), {binary(), binary(), pos_integer()}) -> term().
 after_enterprise_append(Tenant, {Id, Partition, Seq}) ->
-    case msg_journal_route:partition_cutover(Partition, timeout()) of
+    case msg_journal_route_lease:partition_cutover(Partition, timeout()) of
         {ok, {ok, #{tenant := Tenant, journal_start_seq := Start, conv_start_seq := Base}}, _} ->
             case msg_journal_c2c_sequence:map(Seq, Start, Base) of
                 {ok, ConvSeq} ->
-                    case msg_journal_route:get_event(Id, timeout()) of
+                    case msg_journal_route_ops:get_event(Id, timeout()) of
                         {ok,
                             {ok,
                                 #{
@@ -88,7 +88,7 @@ after_enterprise_append(Tenant, {Id, Partition, Seq}) ->
 
 read_and_route(Tenant, EventId, Event, Seq, ConvSeq) ->
     Expected = Event#{event_type => <<"message.c2c.accepted">>, partition_seq => Seq},
-    case msg_journal_route:get_event(EventId, timeout()) of
+    case msg_journal_route_ops:get_event(EventId, timeout()) of
         {ok, {ok, Stored}, _Leader} when Stored =:= Expected ->
             route_committed(Tenant, Stored, ConvSeq);
         {ok, {ok, _Other}, _Leader} ->
@@ -454,9 +454,9 @@ pending_routes(
     Target = msg_journal_c2c_event:event_id(#{from_id => From, sender_did => Sender, msg_id => Id}),
     Devices = lists:usort([D || {_, {_, D}} <- Members]),
     try
-        msg_journal_route:request(confirmed_c2c_devices, [
+        msg_journal_route_ops:confirmed_c2c_devices(
             Target, Tenant, To, Devices, min(timeout(), 100)
-        ])
+        )
     of
         {ok, Confirmed, _} when is_list(Confirmed) ->
             [M || {_, {_, D}} = M <- Members, not lists:member(D, Confirmed)];
@@ -802,7 +802,9 @@ authorized_recipient(
             msg_journal_auth_lease:verify(Lease, State, ordinary_session),
         Remaining = Expiry - erlang:system_time(millisecond),
         true = Remaining > 0,
-        {ok, ok, _Leader} = msg_journal_route:check_session_lease(Proof, min(Remaining, timeout())),
+        {ok, ok, _Leader} = msg_journal_route_ops:check_session_lease(
+            Proof, min(Remaining, timeout())
+        ),
         %% Re-check both the signed wall-clock and recipient VM monotonic deadlines.
         {ok, CurrentProof} = msg_journal_auth_lease:verify(Lease, State, ordinary_session),
         true = msg_journal_ws_session:same_authority(Proof, CurrentProof),

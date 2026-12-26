@@ -53,9 +53,9 @@ admit_claim(
 ) ->
     Payload = Request#{primary => Primary, transaction_id => Tx},
     case
-        msg_journal_route:request(claim_external_enterprise_receipt, [
+        msg_journal_route_enterprise:claim_external_enterprise_receipt(
             Tenant, Epoch, Payload, Timeout
-        ])
+        )
     of
         {ok, {ok, pending, Generation, Tx, Primary}, _} when
             is_integer(Generation), Generation > 0
@@ -133,9 +133,9 @@ resolve_outcome(Conn, Claim) ->
 
 submit_settlement(Tenant, Epoch, Payload, Timeout) ->
     case
-        msg_journal_route:request(settle_external_enterprise_receipt, [
+        msg_journal_route_enterprise:settle_external_enterprise_receipt(
             Tenant, Epoch, Payload, Timeout
-        ])
+        )
     of
         {ok, ok, _} -> ok;
         {ok, {error, receipt_generation_conflict}, _} -> {error, receipt_generation_conflict};

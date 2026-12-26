@@ -38,10 +38,10 @@ page(Req) ->
 
 -spec page_param(atom(), cowboy_req:req(), integer()) -> integer().
 page_param(Key, Req, Default) ->
-    case int(Key, Req, Default) of
-        {ok, Value} when is_integer(Value) -> Value;
-        Unexpected -> erlang:error({case_clause, Unexpected})
-    end.
+    %% 形状断言（原单子句 case）：int 必须给 {ok, 整数}，否则 fail-closed。
+    {ok, Value} = int(Key, Req, Default),
+    true = is_integer(Value),
+    Value.
 
 %% @doc 从 query string 提取分页参数，size 上限 ?PAGE_SIZE_MAX
 %% @param Qs cowboy_req:parse_qs/1 的结果

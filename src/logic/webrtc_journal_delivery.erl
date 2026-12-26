@@ -144,9 +144,9 @@ encode_verified_frame(SocketLease, #{actor := Sender, subject := Recipient}, Dat
     {ok, jsone:encode(Frame)}.
 
 read_call({Tenant, Actor, Peer, CallKey}, {Deadline, SendExpiry, ReceiveExpiry}) ->
-    {ok, {ok, Head, Entries}, _} = msg_journal_route:request(read_rtc_call, [
+    {ok, {ok, Head, Entries}, _} = msg_journal_route_rtc:read_rtc_call(
         Tenant, {Actor, Peer, CallKey}, remaining(Deadline, SendExpiry, ReceiveExpiry)
-    ]),
+    ),
     {Head, Entries}.
 
 check_sibling(
@@ -162,7 +162,7 @@ check_sibling(
     ),
     WinningKey = imboy_journal:rtc_connection_key(Winner),
     case
-        msg_journal_route:check_rtc_sibling_leases(
+        msg_journal_route_rtc:check_rtc_sibling_leases(
             Winner, Sibling, Head, remaining(Deadline, WinnerExpiry, min(SiblingExpiry, CallExpiry))
         )
     of
@@ -187,9 +187,9 @@ check_delivery(
     true = authorized_sender(Actor, Sender, Entries),
     CallExpiry = check_event(Identity, Expected, Entries),
     case
-        msg_journal_route:request(check_rtc_delivery_leases, [
+        msg_journal_route_rtc:check_rtc_delivery_leases(
             Sender, Recipient, Head, remaining(Deadline, SendExpiry, min(ReceiveExpiry, CallExpiry))
-        ])
+        )
     of
         {ok, ok, _} ->
             {ok, CallExpiry};

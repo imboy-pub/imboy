@@ -74,7 +74,7 @@ accept([], _, _) ->
 accept([Id | Rest], Proof, Deadline) ->
     Remaining = Deadline - erlang:monotonic_time(millisecond),
     true = Remaining > 0,
-    case msg_journal_route:request(append_s2c_device_ack, [Id, Proof, Remaining]) of
+    case msg_journal_route_s2c:append_s2c_device_ack(Id, Proof, Remaining) of
         {ok, {ok, Status, _, _, _}, _} when Status =:= committed; Status =:= duplicate ->
             accept(Rest, Proof, Deadline);
         {ok, {error, s2c_delivery_denied}, _} ->

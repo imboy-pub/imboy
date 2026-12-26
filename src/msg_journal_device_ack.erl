@@ -30,6 +30,7 @@ CAS, freeze §4).
 """.
 
 -export([
+    validate_envelope/1,
     device_ack/3,
     decode_event/1,
     devack_partition_key/2,
@@ -53,6 +54,34 @@ CAS, freeze §4).
 %% WS entry (registered in imboy_ws_action_registry:
 %% {<<"c2c">>, <<"device_ack">>, ?MODULE, device_ack})
 %% ===================================================================
+
+%% @doc device_ack 信封校验（message_ds:validate_message/1 的 C2C/C2G
+%% device_ack 分派入口）。device_ack 是游标控制帧（注册表含 c2c/c2g
+%% device_ack），App 原生信封不带聊天消息字段；身份权威在会话门
+%% （journal_auth_context），不信任客户端 from/to。信封校验整体落在本
+%% 领域模块；e2ee 外层信封形态走 message_e2ee_envelope 同一入口。
+%% 自 message_ds 纯移入，逻辑与错误码逐字保留（invalid_msgid /
+%% invalid_device_ack_payload / e2ee_*）。
+-spec validate_envelope(map()) -> {ok, map()} | {error, binary()}.
+validate_envelope(Msg) ->
+    case byte_size(maps:get(<<"id">>, Msg)) =< 40 of
+        false ->
+            {error, <<"invalid_msgid">>};
+        true ->
+            case maps:get(<<"payload">>, Msg, undefined) of
+                Payload when is_map(Payload) ->
+                    case
+                        message_e2ee_envelope:validate_e2ee_envelope(
+                            maps:get(<<"e2ee">>, Msg, null)
+                        )
+                    of
+                        ok -> {ok, Msg};
+                        {error, _} = Err -> Err
+                    end;
+                _ ->
+                    {error, <<"invalid_device_ack_payload">>}
+            end
+    end.
 
 -spec device_ack(binary(), integer(), map()) -> ok | {reply, map()}.
 device_ack(MsgId, CurrentUid, Data) ->
@@ -266,7 +295,7 @@ accept(MsgId, Uid, Did, PartitionKey, #{applied_seq := AppliedSeq} = Frame, Time
                 #{log => InternalReason}
             )}
     end,
-    case msg_journal_route:request(append_device_ack, [Proof, JournalEvent, PayloadMap, Timeout]) of
+    case msg_journal_route:append_device_ack(Proof, JournalEvent, PayloadMap, Timeout) of
         {ok, {ok, Outcome, EventId, _Partition, _Seq}, _Leader} when
             Outcome =:= committed; Outcome =:= duplicate
         ->
@@ -444,12 +473,12 @@ committed_for_partition(PartitionKey, AppliedSeq, Timeout) ->
     end.
 
 journal_committed(PartitionKey, Timeout) ->
-    case journal_query(msg_journal_route:list_partitions()) of
+    case journal_query(msg_journal_route_ops:list_partitions()) of
         {ok, Partitions} when is_list(Partitions) ->
             HighSeq = high_water(Partitions, PartitionKey),
             %% wal_owner_command shape (same unwrap as msg_c2c_logic:journal_cutover_route/2):
             %% {ok, MachineResult, Leader}.
-            case msg_journal_route:partition_cutover(PartitionKey, Timeout) of
+            case msg_journal_route_lease:partition_cutover(PartitionKey, Timeout) of
                 {ok, {ok, #{journal_start_seq := JStart, conv_start_seq := CStart}}, _Leader} when
                     is_integer(JStart), JStart > 0, is_integer(CStart), CStart > 0
                 ->

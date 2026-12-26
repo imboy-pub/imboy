@@ -169,7 +169,7 @@ check_wal(
 open_handoff(Tenant, Scope, {ScopeKey, _, _} = Closed, Cutover, Session, Count, State, Deadline) ->
     case
         with_time(Deadline, fun(Time) ->
-            msg_journal_route:request(cs_legacy_reservation, [Tenant, ScopeKey, status, Time])
+            msg_journal_route_cs:cs_legacy_reservation(Tenant, ScopeKey, status, Time)
         end)
     of
         {ok,
@@ -185,7 +185,7 @@ open_handoff(Tenant, Scope, {ScopeKey, _, _} = Closed, Cutover, Session, Count, 
                 imboy, projector_consumer_id, <<"postgres-projector-v1">>
             ),
             Progress = with_time(Deadline, fun(Time) ->
-                msg_journal_route:request(fenced_partition_progress, [Consumer, Partition, Time])
+                msg_journal_route_lease:fenced_partition_progress(Consumer, Partition, Time)
             end),
             check_progress(Progress, Scope, Closed, Cutover, Session, Count, State);
         {timeout, _} ->

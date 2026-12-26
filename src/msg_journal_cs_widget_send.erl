@@ -103,7 +103,7 @@ send_pending(Scope, Contact, Admission, Input, Request, Proof, Deadline) ->
         missing ->
             case
                 within(Deadline, fun(Time) ->
-                    msg_journal_route:request(cs_widget_response, [Request, Proof, Time])
+                    msg_journal_route_cs:cs_widget_response(Request, Proof, Time)
                 end)
             of
                 {ok, {ok, #{session_id := Session, head := Head} = Response}, _} when
@@ -140,7 +140,7 @@ materialize({Org, Workspace, _} = Scope, Contact, Admission, Input, Head, Reques
                     },
                     case
                         within(Deadline, fun(Time) ->
-                            msg_journal_route:request(append_cs_widget_event, [Append, Proof, Time])
+                            msg_journal_route_cs:append_cs_widget_event(Append, Proof, Time)
                         end)
                     of
                         {ok, {ok, Result, _, _, _}, _} when
@@ -163,7 +163,7 @@ materialize({Org, Workspace, _} = Scope, Contact, Admission, Input, Head, Reques
 receipt(#{request_sha256 := Digest} = Request, Proof, Deadline) ->
     case
         within(Deadline, fun(Time) ->
-            msg_journal_route:request(cs_widget_receipt, [Request, Proof, Time])
+            msg_journal_route_cs:cs_widget_receipt(Request, Proof, Time)
         end)
     of
         {ok,

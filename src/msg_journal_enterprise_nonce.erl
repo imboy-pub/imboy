@@ -55,7 +55,7 @@ check_ready_epoch(Epoch, Timeout) when
 ->
     case configured_tenant() of
         {ok, Tenant} ->
-            try msg_journal_route:request(enterprise_nonce_cutover, [Tenant, status, Timeout]) of
+            try msg_journal_route_enterprise:enterprise_nonce_cutover(Tenant, status, Timeout) of
                 {ok, {ready, Epoch}, _} -> ok;
                 _ -> {error, security_gate_closed}
             catch
@@ -153,7 +153,7 @@ cutover_ok(Tenant, Operation, Deadline) ->
 cutover(Tenant, Operation, Deadline) ->
     case Deadline - erlang:monotonic_time(millisecond) of
         Left when Left > 0 ->
-            case msg_journal_route:request(enterprise_nonce_cutover, [Tenant, Operation, Left]) of
+            case msg_journal_route_enterprise:enterprise_nonce_cutover(Tenant, Operation, Left) of
                 {ok, Reply, _} -> Reply;
                 _ -> throw(security_gate_closed)
             end;
@@ -178,7 +178,7 @@ nonce_key(Domain, CredentialId, Nonce) ->
     <<"enterprise-nonce:v1:", (crypto:hash(sha256, Scope))/binary>>.
 
 reserve_once(Tenant, Key, SignedAt, Timeout) ->
-    try msg_journal_route:request(reserve_enterprise_nonce, [Tenant, Key, SignedAt, Timeout]) of
+    try msg_journal_route_enterprise:reserve_enterprise_nonce(Tenant, Key, SignedAt, Timeout) of
         {ok, ok, _} ->
             %% Do not admit a request whose window has closed during Ra wait.
             case abs(erlang:system_time(millisecond) - SignedAt) =< ?WINDOW_MS of

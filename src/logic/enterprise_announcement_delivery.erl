@@ -115,7 +115,7 @@ journal_not_ready() ->
     case application:get_env(imboy, journal_lease_tenant) of
         {ok, {dedicated, Tenant}} when is_binary(Tenant), byte_size(Tenant) > 0 ->
             Timeout = application:get_env(imboy_journal, default_timeout, 5000),
-            try msg_journal_route:request(enterprise_nonce_cutover, [Tenant, status, Timeout]) of
+            try msg_journal_route_enterprise:enterprise_nonce_cutover(Tenant, status, Timeout) of
                 {ok, missing, _} -> true;
                 _ -> false
             catch

@@ -158,7 +158,7 @@ receipt(#{
 }) ->
     case
         within(Deadline, fun(Time) ->
-            msg_journal_route:request(fenced_event_receipt, [Request, Proof, Time])
+            msg_journal_route_lease:fenced_event_receipt(Request, Proof, Time)
         end)
     of
         {ok,
@@ -201,7 +201,7 @@ materialize_after_response(
     Query = (maps:with([scope, expected_revisions], Request))#{session_id => Session},
     case
         within(Deadline, fun(Time) ->
-            msg_journal_route:request(cs_conversation_response, [Query, Proof, Time])
+            msg_journal_route_cs:cs_conversation_response(Query, Proof, Time)
         end)
     of
         {ok, {ok, #{session_id := Session, head := Head, state := State}}, _} when
@@ -283,7 +283,7 @@ encode_and_append(
             },
             case
                 within(Deadline, fun(Time) ->
-                    msg_journal_route:append_fenced_event(Append, Proof, Time)
+                    msg_journal_route_lease:append_fenced_event(Append, Proof, Time)
                 end)
             of
                 {ok, {ok, Kind, EventId, Partition, Seq}, _} when

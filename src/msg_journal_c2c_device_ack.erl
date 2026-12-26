@@ -41,7 +41,7 @@ accept_ids([], _Proof, _Deadline) ->
 accept_ids([Id | Rest], Proof, Deadline) ->
     Remaining = Deadline - erlang:monotonic_time(millisecond),
     true = Remaining > 0,
-    case msg_journal_route:request(append_c2c_message_ack, [Id, Proof, Remaining]) of
+    case msg_journal_route_c2c:append_c2c_message_ack(Id, Proof, Remaining) of
         {ok, {ok, Kind, _, _, _}, _} when Kind =:= committed; Kind =:= duplicate ->
             accept_ids(Rest, Proof, Deadline);
         {ok, {error, ambiguous_c2c_ack_target}, _} ->

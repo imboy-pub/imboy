@@ -284,11 +284,7 @@ accept(MsgId, Uid, Did, Proof, Action, Peer, Targets, Frame) ->
         producer_id => ?PRODUCER_ID,
         payload => jsone:encode(PayloadMap)
     },
-    case
-        msg_journal_route:request(append_c2c_action, [
-            Proof, JournalEvent, PayloadMap, journal_timeout()
-        ])
-    of
+    case msg_journal_route:append_c2c_action(Proof, JournalEvent, PayloadMap, journal_timeout()) of
         {ok, {ok, Outcome, EventId, _Partition, _Seq}, _Leader} when
             Outcome =:= committed; Outcome =:= duplicate
         ->

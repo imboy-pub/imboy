@@ -4,7 +4,8 @@
 
 一条经 mTLS 认证的持久连接，承载数十个并发调用方（WS 会话、发送逻辑、
 projector、离线补拉）：连接进程只负责成帧、按请求 id 路由回复与在途超时，
-不在连接进程里等待，所以慢调用不会阻塞其他调用。请求携带操作名和参数列表，返回值由 `msg_journal_transport_codec` 还原成 facade 的原生
+不在连接进程里等待，所以慢调用不会阻塞其他调用。API 与 `imboy_journal`
+facade 同签名，返回值由 `msg_journal_transport_codec` 还原成 facade 的原生
 形状，调用方无需区分嵌入式与独立 Journal。
 
 结果未知语义：wire 超时、断链、发送失败都返回 `{timeout, ServerId}`——请求
@@ -18,8 +19,8 @@ Dedicated-Journal narrow transport client (Backend side of ADR-0001 §2.2).
 One authenticated mTLS connection multiplexes many concurrent callers (WS
 sessions, send logic, the projector, offline replay). The connection process
 only frames, routes replies by request id and times out in-flight calls; it
-never waits inside, so a slow call cannot block others. Requests carry the operation and arguments.
-The codec restores native shapes, so callers do
+never waits inside, so a slow call cannot block others. The API mirrors the
+`imboy_journal` facade and the codec restores native shapes, so callers do
 not distinguish embedded from dedicated Journal.
 
 Unknown-outcome semantics: wire timeout, disconnect and send failure all
@@ -33,12 +34,23 @@ unknown; this process does not exit when the Journal is unavailable.
 
 -behaviour(gen_server).
 
--export([start_link/0]).
--export([child_spec/1]).
--export([load_config/0]).
--export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2]).
--export([request/2]).
+-export([
+    start_link/0,
+    child_spec/1,
+    load_config/0,
+    init/1,
+    handle_call/3,
+    handle_cast/2,
+    handle_info/2,
+    terminate/2
+]).
+-export([call_op/2]).
+-export([call/3, guarded_call/3]).
+-export([valid_wire_timeout/1, known_server/0]).
 -export([lines_within_limit/3]).
+-export([op_class/1]).
+
+%% facade 同签名 API（msg_journal_route 逐 op 转发）。
 
 -define(DEFAULT_MAX_RESPONSE_BYTES, 8388608).
 
@@ -72,30 +84,14 @@ child_spec(_) ->
         modules => [?MODULE]
     }.
 
-request(Op, Args) ->
-    case msg_journal_operations:policy(Op, length(Args)) of
-        invalid -> {error, invalid_operation};
-        default_timeout -> call(Op, Args, ?DEFAULT_TIMEOUT_MS);
-        direct -> direct(Op, Args);
-        guarded -> checked(msg_journal_wire_checks:check_timeout(lists:last(Args)), Op, Args);
-        validated -> checked(msg_journal_wire_checks:validate(Op, Args), Op, Args)
+guarded_call(Op, Args, Timeout) ->
+    case valid_wire_timeout(Timeout) of
+        true -> call(Op, Args, Timeout);
+        false -> {error, invalid_timeout}
     end.
 
-checked(ok, Op, Args) -> call(Op, Args, lists:last(Args));
-checked(Error, _, _) -> Error.
-
-direct(Op, [Proof, _, _, _]) when
-    (Op =:= append_device_ack orelse Op =:= append_c2c_action) andalso not is_map(Proof)
-->
-    {error, invalid_lease_proof};
-direct(append_c2c_mutation, [_, _, Proof, _]) when not is_map(Proof) ->
-    {error, invalid_lease_proof};
-direct(append_group_action, [_, _, _, Proof, _]) when not is_map(Proof) ->
-    {error, invalid_lease_proof};
-direct(group_action_recipients, [_, _, Proof, _]) when not is_map(Proof) ->
-    {error, invalid_lease_proof};
-direct(Op, Args) ->
-    call(Op, Args, lists:last(Args)).
+valid_wire_timeout(infinity) -> true;
+valid_wire_timeout(T) -> is_integer(T) andalso T > 0.
 
 lines_within_limit(Lines, Rest, MaxBytes) ->
     is_integer(MaxBytes) andalso MaxBytes > 0 andalso byte_size(Rest) =< MaxBytes andalso
@@ -356,3 +352,138 @@ ssl_opts(Config) ->
 
 new_epoch() ->
     binary:encode_hex(crypto:strong_rand_bytes(4), lowercase).
+
+% ===================================================================
+% 通用委托入口（route dispatch 的唯一 client 面）
+% ===================================================================
+
+% @doc 单入口委托：route 分流到本模块的唯一 op 面。special 类 op 保有
+% 本地守卫/静态校验（在 msg_journal_transport_ops，apply 语义不变）；
+% 纯委托 op 按 op_class 记录的原 call/guarded_call 风格直发。
+-spec call_op(atom(), [term()]) -> term().
+call_op(Op, Args) ->
+    case op_class(Op) of
+        special -> apply(msg_journal_transport_ops, Op, Args);
+        call -> call(Op, Args, lists:last(Args));
+        guarded_call -> guarded_call(Op, Args, lists:last(Args))
+    end.
+
+% op 分流表（单一真源）：special=型化守卫 op；call/guarded_call=原纯委托
+% 风格。未知 op 归入 guarded_call（fail-safe：先验超时再上 wire）。
+-spec op_class(atom()) -> special | call | guarded_call.
+op_class(activate_partition_cutover) -> call;
+op_class(admit_channel_group_member) -> guarded_call;
+op_class(append_c2c_action) -> special;
+op_class(append_c2c_mutation) -> special;
+op_class(append_device_ack) -> special;
+op_class(append_fenced_event) -> special;
+op_class(append_group_action) -> special;
+op_class(append_group_device_ack) -> special;
+op_class(append_group_with_sequence) -> special;
+op_class(append_s2c_delete) -> special;
+op_class(append_s2c_device_ack) -> special;
+op_class(channel_audience) -> special;
+op_class(expiring_grant) -> special;
+op_class(fenced_event_receipt) -> special;
+op_class(fenced_partition_progress) -> special;
+op_class(group_action_recipients) -> special;
+op_class(group_member_status_batch) -> special;
+op_class(group_send_context) -> special;
+op_class(partition_owner) -> special;
+op_class(revoke_group_parent_member) -> guarded_call;
+op_class(scheduled_recipient_mutation) -> call;
+op_class(set_lease_fence) -> special;
+op_class(verify_fenced_event) -> special;
+op_class(verify_s2c_delete) -> special;
+op_class(verify_s2c_device_ack) -> special;
+op_class(append_c2c_message_ack) -> call;
+op_class(append_if_owner_and_lease) -> call;
+op_class(append_recipient) -> call;
+op_class(append_recipient_at) -> call;
+op_class(c2c_mutation_accepted_at) -> call;
+op_class(c2c_projected_read_source_positions) -> call;
+op_class(c2c_replay_refs) -> call;
+op_class(check_c2c_lease) -> call;
+op_class(check_session_lease) -> call;
+op_class(checkpoint) -> call;
+op_class(checkpoint_position) -> call;
+op_class(complete_recipient_hint) -> call;
+op_class(confirmed_c2c_devices) -> call;
+op_class(current_lease_versions) -> call;
+op_class(due_recipient_hints) -> call;
+op_class(ensure_lease_versions) -> call;
+op_class(get_event) -> call;
+op_class(group_member_status) -> call;
+op_class(health) -> call;
+op_class(list_partitions) -> call;
+op_class(overview) -> call;
+op_class(partition_cutover) -> call;
+op_class(partition_head) -> call;
+op_class(read_partition_page) -> call;
+op_class(scheduled_recipient_holds) -> call;
+op_class(verify_c2c_mutation) -> call;
+op_class(verify_recipient) -> call;
+op_class(activate_group_baseline) -> guarded_call;
+op_class(activate_parent_group_baseline) -> guarded_call;
+op_class(append) -> guarded_call;
+op_class(append_authorized_group_mute) -> guarded_call;
+op_class(append_cs_device_ack) -> guarded_call;
+op_class(append_cs_widget_event) -> guarded_call;
+op_class(append_enterprise_c2c) -> guarded_call;
+op_class(append_enterprise_channel) -> guarded_call;
+op_class(append_enterprise_group) -> guarded_call;
+op_class(append_group_alias) -> guarded_call;
+op_class(append_group_mute) -> guarded_call;
+op_class(append_group_role_change) -> guarded_call;
+op_class(append_rtc_signal) -> guarded_call;
+op_class(c2c_mutation_replay_refs) -> guarded_call;
+op_class(c2c_read_source_positions) -> guarded_call;
+op_class(check_group_action_replay) -> guarded_call;
+op_class(check_group_alias_notice) -> guarded_call;
+op_class(check_group_mute_notice) -> guarded_call;
+op_class(check_group_parent_authority) -> guarded_call;
+op_class(check_group_replay_tenure) -> guarded_call;
+op_class(check_group_role_notice) -> guarded_call;
+op_class(check_rtc_delivery_leases) -> guarded_call;
+op_class(check_rtc_sender_at_head) -> guarded_call;
+op_class(check_rtc_sibling_leases) -> guarded_call;
+op_class(check_s2c_group_recipient) -> guarded_call;
+op_class(claim_external_enterprise_receipt) -> guarded_call;
+op_class(cs_conversation_replay) -> guarded_call;
+op_class(cs_conversation_response) -> guarded_call;
+op_class(cs_legacy_reservation) -> guarded_call;
+op_class(cs_widget_receipt) -> guarded_call;
+op_class(cs_widget_replay) -> guarded_call;
+op_class(cs_widget_response) -> guarded_call;
+op_class(dissolve_group) -> guarded_call;
+op_class(enable_group_encryption) -> guarded_call;
+op_class(enterprise_group_send_context) -> guarded_call;
+op_class(enterprise_nonce_cutover) -> guarded_call;
+op_class(enterprise_receipt_cutover) -> guarded_call;
+op_class(group_action_replay_ranges) -> guarded_call;
+op_class(group_alias_member_context) -> guarded_call;
+op_class(group_parent_departure_ready) -> guarded_call;
+op_class(group_parent_departure_snapshot) -> guarded_call;
+op_class(group_rejoin_context) -> guarded_call;
+op_class(group_replay_ranges) -> guarded_call;
+op_class(group_role_receipt) -> guarded_call;
+op_class(hold_group_parent_authority) -> guarded_call;
+op_class(leave_group) -> guarded_call;
+op_class(parent_group_moderation_roles_ready) -> guarded_call;
+op_class(peer_leave_status) -> guarded_call;
+op_class(personal_group_scope_ready) -> guarded_call;
+op_class(publish_enterprise_resource) -> guarded_call;
+op_class(publish_group_parent_authority) -> guarded_call;
+op_class(read_rtc_call) -> guarded_call;
+op_class(record_personal_group_scope) -> guarded_call;
+op_class(rejoin_group) -> guarded_call;
+op_class(reserve_enterprise_nonce) -> guarded_call;
+op_class(revision_fence) -> guarded_call;
+op_class(s2c_group_recipient_status) -> guarded_call;
+op_class(s2c_replay_refs) -> guarded_call;
+op_class(set_group_member) -> guarded_call;
+op_class(settle_external_enterprise_receipt) -> guarded_call;
+op_class(supports_channel_admission) -> guarded_call;
+op_class(supports_read_only_group_parent) -> guarded_call;
+op_class(verify_cs_device_ack) -> guarded_call;
+op_class(_) -> guarded_call.

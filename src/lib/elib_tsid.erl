@@ -349,10 +349,11 @@ generate(Name) when is_atom(Name) ->
     {Handle, Idx} = require_runtime(Name),
     #{combined_node := NodeId} = Handle,
     Budget = maps:get(capacity_wait_timeout_ms, Handle),
-    case reserve(Handle, Idx, 1, Budget) of
-        First when is_integer(First) -> slot_to_id(First, NodeId);
-        Unexpected -> erlang:error({case_clause, Unexpected})
-    end.
+    %% 形状断言（原单子句 case，elvis no_single_clause_case）：reserve 必须
+    %% 返回整数槽位，否则 fail-closed（case_clause→badmatch 崩溃类等价）。
+    First = reserve(Handle, Idx, 1, Budget),
+    true = is_integer(First),
+    slot_to_id(First, NodeId).
 
 %% @doc 指定 Namespace 批量生成 N 个 TSID (有序)
 %%

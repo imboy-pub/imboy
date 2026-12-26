@@ -6369,13 +6369,13 @@
       {
         "action": "c2c_action_confirm",
         "sources": [
-          "src/msg_journal_c2c_action.erl:333"
+          "src/msg_journal_c2c_action.erl:329"
         ]
       },
       {
         "action": "c2c_action_rejected",
         "sources": [
-          "src/msg_journal_c2c_action.erl:353"
+          "src/msg_journal_c2c_action.erl:349"
         ]
       },
       {
@@ -6387,13 +6387,13 @@
       {
         "action": "device_ack_confirm",
         "sources": [
-          "src/msg_journal_device_ack.erl:313"
+          "src/msg_journal_device_ack.erl:342"
         ]
       },
       {
         "action": "device_ack_rejected",
         "sources": [
-          "src/msg_journal_device_ack.erl:335"
+          "src/msg_journal_device_ack.erl:364"
         ]
       },
       {

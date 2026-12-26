@@ -35,10 +35,10 @@ edit(_, _, _, _) ->
 
 prior_edit(Tenant, Scope, Actor, Channel, Message, Key, Content, Proof, Timeout) ->
     {ok, Id} = imboy_journal:fenced_event_id(Tenant, Scope, Actor, Key),
-    case msg_journal_route:get_event(Id, Timeout) of
+    case msg_journal_route_ops:get_event(Id, Timeout) of
         {ok, {ok, #{payload := Payload} = Event}, _} ->
-            {ok, ok, _} = msg_journal_route:check_session_lease(Proof, Timeout),
-            {ok, ok, _} = msg_journal_route:verify_fenced_event(Event, Timeout),
+            {ok, ok, _} = msg_journal_route_ops:check_session_lease(Proof, Timeout),
+            {ok, ok, _} = msg_journal_route_lease:verify_fenced_event(Event, Timeout),
             case json:decode(Payload) of
                 #{
                     <<"domain">> := <<"channel_feed">>,
@@ -60,7 +60,7 @@ prior_edit(Tenant, Scope, Actor, Channel, Message, Key, Content, Proof, Timeout)
 
 accept_edit(Tenant, Scope, Actor, Channel, Message, Key, Content, Proof, Timeout) ->
     Partition = imboy_journal:fenced_event_partition(Tenant, Scope),
-    {ok, {{_, _}, Head}, _} = msg_journal_route:partition_head(Partition, Timeout),
+    {ok, {{_, _}, Head}, _} = msg_journal_route_lease:partition_head(Partition, Timeout),
     {ok, State} = msg_journal_channel_message_origin:current(Channel, Message, Head, Timeout),
     case State of
         #{author := Actor, state := active} ->

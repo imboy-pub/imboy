@@ -812,15 +812,15 @@ c2c_action_client_requires_proof_test_() ->
     [
         ?_assertEqual(
             {error, invalid_lease_proof},
-            msg_journal_transport_client:request(append_c2c_action, [
+            msg_journal_transport_ops:append_c2c_action(
                 undefined, c2c_action_local_event(), c2c_action_payload_map(), 100
-            ])
+            )
         ),
         ?_assertEqual(
             {error, invalid_lease_proof},
-            msg_journal_transport_client:request(append_c2c_mutation, [
+            msg_journal_transport_ops:append_c2c_mutation(
                 1, c2c_mutation_edit_request(), undefined, 100
-            ])
+            )
         )
     ].
 
@@ -1064,39 +1064,39 @@ set_lease_fence_wire_and_local_guard_test_() ->
         %% 本地守卫不发 wire：非法 key/status/timeout 返回 facade 同一错误
         ?_assertEqual(
             {error, invalid_lease_fence},
-            msg_journal_transport_client:request(set_lease_fence, [
+            msg_journal_transport_ops:set_lease_fence(
                 {relation, <<"tn-a">>, 51, 51}, 3, revoked, 500
-            ])
+            )
         ),
         ?_assertEqual(
             {error, invalid_lease_fence},
-            msg_journal_transport_client:request(set_lease_fence, [
+            msg_journal_transport_ops:set_lease_fence(
                 {user, <<"tn-a">>, 51}, 3, bad_status, 500
-            ])
+            )
         ),
         ?_assertEqual(
             {error, invalid_timeout},
-            msg_journal_transport_client:request(set_lease_fence, [
+            msg_journal_transport_ops:set_lease_fence(
                 {user, <<"tn-a">>, 51}, 3, revoked, 0
-            ])
+            )
         ),
         ?_assertEqual(
             {error, invalid_partition_key},
-            msg_journal_transport_client:request(partition_owner, [
+            msg_journal_transport_ops:partition_owner(
                 <<>>, 500
-            ])
+            )
         ),
         ?_assertEqual(
             {error, invalid_timeout},
-            msg_journal_transport_client:request(partition_owner, [
+            msg_journal_transport_ops:partition_owner(
                 <<"c2g:880001">>, 0
-            ])
+            )
         ),
         ?_assertEqual(
             {error, invalid_timeout},
-            msg_journal_transport_client:request(expiring_grant, [
+            msg_journal_transport_ops:expiring_grant(
                 <<"tn-a">>, {read, <<"k1">>}, -1
-            ])
+            )
         )
     ].
 
@@ -1142,6 +1142,9 @@ lines_within_limit_test_() ->
     ].
 
 roundtrip_native(Op, Native) ->
+    %% 定向（MODS 子集）运行下 deps 模块可能尚未加载；显式装载保证本套件
+    %% 自足（全量运行下为 no-op）。
+    {module, _} = code:ensure_loaded(imboy_journal_transport),
     J = imboy_journal_transport:jsonable(Native),
     Line = iolist_to_binary([
         <<"{\"ok\":true,\"v\":1,\"req\":\"rt-1\",\"result\":">>,
@@ -1264,49 +1267,45 @@ window9_client_local_guards_test_() ->
     [
         ?_assertEqual(
             {error, invalid_lease_proof},
-            msg_journal_transport_client:request(group_send_context, [60, 9, bad_proof, 500])
+            msg_journal_transport_ops:group_send_context(60, 9, bad_proof, 500)
         ),
         ?_assertEqual(
             {error, invalid_group_member_batch},
-            msg_journal_transport_client:request(group_member_status_batch, [<<"tn">>, 51, [], 500])
+            msg_journal_transport_ops:group_member_status_batch(<<"tn">>, 51, [], 500)
         ),
         ?_assertEqual(
             {error, invalid_lease_proof},
-            msg_journal_transport_client:request(append_group_device_ack, [
-                60, 9, #{}, bad_proof, 500
-            ])
+            msg_journal_transport_ops:append_group_device_ack(60, 9, #{}, bad_proof, 500)
         ),
         ?_assertEqual(
             {error, invalid_lease_proof},
-            msg_journal_transport_client:request(append_s2c_device_ack, [
-                <<"s2cnotice:x">>, bad_proof, 500
-            ])
+            msg_journal_transport_ops:append_s2c_device_ack(<<"s2cnotice:x">>, bad_proof, 500)
         ),
         ?_assertEqual(
             {error, invalid_s2c_device_ack},
-            msg_journal_transport_client:request(verify_s2c_device_ack, [<<"not-map">>, 500])
+            msg_journal_transport_ops:verify_s2c_device_ack(<<"not-map">>, 500)
         ),
         ?_assertEqual(
             {error, invalid_s2c_delete},
-            msg_journal_transport_client:request(verify_s2c_delete, [<<"not-map">>, 500])
+            msg_journal_transport_ops:verify_s2c_delete(<<"not-map">>, 500)
         ),
         ?_assertEqual(
             {error, invalid_s2c_delete},
-            msg_journal_transport_client:request(append_s2c_delete, [
+            msg_journal_transport_ops:append_s2c_delete(
                 <<"BAD_ACTION">>, 56, <<"t">>, 9, #{}, 500
-            ])
+            )
         ),
         ?_assertEqual(
             {error, invalid_s2c_delete},
-            msg_journal_transport_client:request(append_s2c_delete, [
+            msg_journal_transport_ops:append_s2c_delete(
                 <<"C2C_DEL_EVERYONE">>, 56, binary:copy(<<"t">>, 41), 9, #{}, 500
-            ])
+            )
         ),
         ?_assertEqual(
             {error, invalid_timeout},
-            msg_journal_transport_client:request(append_s2c_delete, [
+            msg_journal_transport_ops:append_s2c_delete(
                 <<"C2C_DEL_EVERYONE">>, 56, <<"t">>, 9, #{}, 0
-            ])
+            )
         )
     ].
 
@@ -1386,37 +1385,35 @@ window10_client_local_guards_test_() ->
     [
         ?_assertEqual(
             {error, invalid_idempotency_profile},
-            msg_journal_transport_client:request(append_fenced_event, [
+            msg_journal_transport_ops:append_fenced_event(
                 #{scope => <<"cs-conversation:x">>}, bad_proof, 500
-            ])
+            )
         ),
         ?_assertEqual(
             {error, invalid_lease_proof},
-            msg_journal_transport_client:request(fenced_event_receipt, [
+            msg_journal_transport_ops:fenced_event_receipt(
                 #{scope => <<"channel:1">>}, bad_proof, 500
-            ])
+            )
         ),
         ?_assertEqual(
             {error, invalid_fenced_event},
-            msg_journal_transport_client:request(verify_fenced_event, [<<"not-map">>, 500])
+            msg_journal_transport_ops:verify_fenced_event(<<"not-map">>, 500)
         ),
         ?_assertEqual(
             {error, invalid_channel_audience},
-            msg_journal_transport_client:request(channel_audience, [not_bin, {read, 1}, 500])
+            msg_journal_transport_ops:channel_audience(not_bin, {read, 1}, 500)
         ),
         ?_assertEqual(
             {error, invalid_fenced_partition_progress_request},
-            msg_journal_transport_client:request(fenced_partition_progress, [
-                <<"c">>, <<"fenced:short">>, 500
-            ])
+            msg_journal_transport_ops:fenced_partition_progress(<<"c">>, <<"fenced:short">>, 500)
         ),
         ?_assert(
-            msg_journal_transport_client:request(fenced_partition_progress, [<<"c">>, Part, 0]) =:=
+            msg_journal_transport_ops:fenced_partition_progress(<<"c">>, Part, 0) =:=
                 {error, invalid_fenced_partition_progress_request}
         )
     ].
 
-window11_all65_wire_args_journal_decode_and_routing_test() ->
+window11_all65_wire_args_journal_decode_and_exports_test() ->
     Cases = [
         {activate_group_baseline, [
             #{status => <<0, 159, 255>>, mode => active},
@@ -1735,28 +1732,56 @@ window11_all65_wire_args_journal_decode_and_routing_test() ->
         {verify_cs_device_ack, [#{status => <<0, 159, 255>>, mode => active}, 250]}
     ],
     ?assertEqual(65, length(Cases)),
-    {module, imboy_journal} = code:ensure_loaded(imboy_journal),
     lists:foreach(
         fun({Op, Args}) ->
             Timeout = lists:last(Args),
             Expected = list_to_tuple([Op | lists:sublist(Args, length(Args) - 1) ++ [Timeout]]),
             ?assertEqual({ok, Expected}, decode_with_journal(Op, Args)),
-            ?assertEqual(guarded, msg_journal_operations:policy(Op, length(Args))),
-            ?assert(erlang:function_exported(imboy_journal, Op, length(Args))),
-            BadArgs = lists:droplast(Args) ++ [0],
-            ?assertEqual(
-                {error, invalid_timeout}, msg_journal_transport_client:request(Op, BadArgs)
-            ),
-            ?assertEqual({error, invalid_operation}, msg_journal_route:request(Op, tl(Args)))
+            {module, _} = code:ensure_loaded(msg_journal_transport_client),
+            %% r26 分域拆族后，route 侧白名单完整性=每个 wire op 恰好被一个
+            %% msg_journal_route_* 族模块导出（不依赖族归属的硬编码清单，
+            %% 双重导出/漏导出都当场红）。
+            Owners = [
+                F
+             || F <- route_family_modules(),
+                begin
+                    {module, _} = code:ensure_loaded(F),
+                    erlang:function_exported(F, Op, length(Args))
+                end
+            ],
+            ?assertEqual(1, length(Owners)),
+            %% client 侧完整性=op_class 对每个 wire op 已知（未知 op 由
+            %% op_class 显式崩溃，fail-loud 语义与拆族前 undef 一致）。
+            ?assert(class_known(Op)),
+            ?assert(erlang:function_exported(msg_journal_transport_client, call_op, 2))
         end,
         Cases
     ),
-    ?assertEqual({error, invalid_operation}, msg_journal_route:request(module_info, [])),
-    ?assertEqual({error, invalid_operation}, msg_journal_transport_client:request(module_info, [])),
     %% Local timeout guard on client does not reach network
-    ?assertEqual({error, invalid_timeout}, msg_journal_transport_client:request(append, [#{}, 0])),
+    ?assertEqual({error, invalid_timeout}, msg_journal_transport_client:call_op(append, [#{}, 0])),
     ?assertEqual(
         {error, invalid_timeout},
-        msg_journal_transport_client:request(revision_fence, [<<"t">>, {read, <<"k">>}, -1])
+        msg_journal_transport_client:call_op(revision_fence, [<<"t">>, {read, <<"k">>}, -1])
     ),
     ok.
+
+%% msg_journal_route_* 族模块清单（window11 白名单覆盖面检查用）。
+route_family_modules() ->
+    [
+        msg_journal_route_c2c,
+        msg_journal_route_cs,
+        msg_journal_route_enterprise,
+        msg_journal_route_group_read,
+        msg_journal_route_group_write,
+        msg_journal_route_lease,
+        msg_journal_route_ops,
+        msg_journal_route_recipient,
+        msg_journal_route_rtc,
+        msg_journal_route_s2c
+    ].
+
+%% op_class 已知判定：special/call/guarded_call 任一已知类即真；未知 op
+%% 在 op_class 处直接 erlang:error，不会走到本判定。
+class_known(Op) ->
+    Class = msg_journal_transport_client:op_class(Op),
+    lists:member(Class, [special, call, guarded_call]).

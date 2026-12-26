@@ -127,7 +127,7 @@ prepare_targets(Targets, Uid, Token) ->
                         Timeout = Deadline - erlang:monotonic_time(millisecond),
                         Timeout > 0 andalso
                             case
-                                msg_journal_route:group_parent_departure_ready(
+                                msg_journal_route_group_read:group_parent_departure_ready(
                                     Tenant, Group, Epoch, Token, Timeout
                                 )
                             of

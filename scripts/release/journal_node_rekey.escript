@@ -1,6 +1,10 @@
 #!/usr/bin/env escript
 %%! -noshell +A2
 -include_lib("kernel/include/file.hrl").
+%% BEAM atom name hard limit is 255 codepoints; valid_node_name/1 restricts the
+%% name to ASCII so codepoint count == byte size. Must stay identical to
+%% check_node/1 in validate_boot_config.escript.
+-define(MAX_NODE_NAME_LEN, 255).
 %% journal_node_rekey.escript — IMBOY-PG30-RELEASE-REKEY v5 review-fix edition
 %% (task IMBOY-PG30-RELEASE-REKEY-REVIEW-FIX-20261216, agent A2).
 %% In-place, metadata-only rekey of a single-member imboy_journal (Ra 3.3.0,
@@ -12,8 +16,8 @@
 %%   preflight <dir> <new@host>   read-only eligibility gate (every check
 %%                                 except lock & liveness: multi-member,
 %%                                 unknown format, mixed identity, name
-%%                                 validity, same-name, CRC, length+RASN,
-%%                                 unreadable meta.dets, txn state);
+%%                                 validity, same-name, CRC, varlen disk
+%%                                 space, unreadable meta.dets, txn state);
 %%                                 prints REFUSED: {reason,...} -> exit 3
 %%   apply     <dir> <new@host>   transactional rekey; exclusive lock + two-path
 %%                                 liveness guard; re-checks all inputs (never
@@ -108,9 +112,10 @@
 %%     refuses as liveness_unverifiable.
 %%   - Refuses: multi-member, unknown storage format, corrupt CRC, live BEAM
 %%     holding files, epmd-registered live node, unverifiable liveness,
-%%     non-exclusive lock, length-mismatched names with RASN files present,
-%%     mixed identity (config/identity/dat metas/dets voted_for), corrupt /
-%%     multiple / orphan txn state.
+%%     non-exclusive lock, node names exceeding 255 chars or insufficient free
+%%     disk for varlen snapshot streaming rewrite, mixed identity (config /
+%%     identity / dat metas / dets voted_for), corrupt / multiple / orphan
+%%     txn state.
 %%   - Pure OTP so it runs against any pinned env (OTP 27+).
 
 main(Args) ->
@@ -187,7 +192,7 @@ print_plan_report(Dir, NewName, Ctx, Old) ->
               [case {LenOk, DatFiles} of
                    {true, _} -> "equal-length (in-place pwrite)";
                    {false, []} -> "length-differs but NO RASN files (safe: only atomic rewrites)";
-                   {false, _} -> "REFUSED: length-differs with RASN files present (body rewrite required)"
+                   {false, _} -> "length-differs with RASN files (atomic streaming snapshot rewrite; body shifted intact)"
                end]),
     io:format("  crc_report:~n"),
     lists:foreach(fun({P, R}) -> io:format("    ~s -> ~p~n", [trim_prefix(P, Dir), R]) end, CRCReport),
@@ -422,7 +427,9 @@ resume_cleanup_pending(Dir, Ctx, Complete, Info) ->
         Match = lists:any(fun({F, _}) ->
                               filename:rootname(F) =:= Base end, Complete),
         case Match of
-            true -> ok = del_recursive(filename:join(TxnDir, B));
+            true ->
+                ok = del_recursive(filename:join(TxnDir, Base ++ ".work")),
+                ok = del_recursive(filename:join(TxnDir, B));
             false -> throw({refused, {orphan_backup, B}})
         end
     end, Backups),
@@ -487,19 +494,28 @@ identity_step(Dir, Cluster, OldA, NewA) ->
     atomic_write(IdPath, term_to_binary(replace(Term, OldA, NewA), [compressed])).
 
 dat_steps(TxnPath, Dir, TxnDir, TxnBase, DatFiles, OldA, NewA) ->
+    WorkDir = txn_work_dir(TxnDir, TxnBase),
     lists:foreach(fun(P) ->
         Rel = trim_prefix(P, Dir),
         StepName = "dat:" ++ Rel,
         step(TxnPath, StepName, fun() ->
             fault_gate(StepName ++ ":backup", before),
-            ok = backup_dat_region(TxnPath, TxnDir, TxnBase, P),
+            ok = backup_dat_region(TxnPath, TxnDir, TxnBase, P, OldA, NewA),
             fault_gate(StepName ++ ":backup", 'after'),
             fault_gate(StepName ++ ":verify_input", before),
-            ok = patch_dat_file(P, OldA, NewA, StepName),
+            WorkRel = string:trim(Rel, leading, "/"),
+            WorkTmp = filename:join(WorkDir, WorkRel ++ ".tmp"),
+            ok = patch_dat_dispatch(P, OldA, NewA, StepName, WorkTmp),
             fault_gate(StepName ++ ":patch", 'after')
         end)
     end, DatFiles),
     ok.
+
+txn_work_dir(TxnDir, TxnBase) ->
+    %% ".work" suffix is intentionally neither .json, .backup nor lock, so the
+    %% three startup/txn structural predicates ignore it by contract while the
+    %% manifest (started) + lock keep the transaction INCOMPLETE to observers.
+    filename:join(TxnDir, TxnBase ++ ".work").
 
 meta_dets_step(Dir, OldA, NewA) ->
     MetaPath = filename:join([Dir, "ra", "meta.dets"]),
@@ -539,9 +555,14 @@ finalize_txn(Dir, TxnPath, NewName) ->
             throw({error, {post_verify_failed, R}})
     end.
 
-%% commit succeeded; remove backups + lock, keep the complete manifest only.
+%% commit succeeded; remove work temps + backups + lock, keep complete manifest.
 cleanup_after_commit(TxnDir, TxnBase) ->
+    WorkRoot = txn_work_dir(TxnDir, TxnBase),
     BackupRoot = filename:join(TxnDir, TxnBase ++ ".backup"),
+    %% .work first: any crash here leaves .backup in place => cleanup_pending
+    %% (never bare lock-only with leftover .work). By the time .backup can be
+    %% gone, .work is already removed.
+    ok = del_recursive(WorkRoot),
     case del_recursive(BackupRoot) of
         ok -> ok;
         {error, R} ->
@@ -550,7 +571,7 @@ cleanup_after_commit(TxnDir, TxnBase) ->
     end,
     release_lock(),
     ok = fsync_dir_must(TxnDir),
-    io:format("  cleanup: backups+lock removed, complete manifest kept~n"),
+    io:format("  cleanup: backups+work+lock removed, complete manifest kept~n"),
     ok.
 
 %% ----------------------------------------------------------------------------
@@ -601,7 +622,7 @@ txn_id(Old, New) ->
                                 [txn_name_part(Old), txn_name_part(New),
                                  base36(erlang:system_time(millisecond))])).
 
-%% 事务文件名/备份目录名需在 NAME_MAX(255) 内：两个 128 字符上限的合法节点名
+%% 事务文件名/备份目录名需在 NAME_MAX(255) 内：两个长节点名（上限 255 字符）
 %% 直接拼入会超过 255，apply 在拿锁后失败。短名保持可读原样；长名截断并附
 %% 全名 sha256 前缀（确定性、无碰撞歧义）。
 txn_name_part(S) when length(S) =< 48 ->
@@ -851,9 +872,13 @@ hex_c(N) when N < 10 -> N + $0;
 hex_c(N) -> N - 10 + $a.
 
 %% ----------------------------------------------------------------------------
-%% backups: RASN header+meta region (small) for crash recovery
+%% backups: RASN header+meta region (small) for crash recovery. Equal-length
+%% rekeys back only that region; variable-length rekeys back the same small
+%% header region plus kind=rasn-varlen and body_size (body itself never changes
+%% bytes, only shifts file offset) so restore stitches old header + body from
+%% the current target into a fresh temp file and atomically renames it back.
 %% ----------------------------------------------------------------------------
-backup_dat_region(TxnPath, TxnDir, TxnBase, Path) ->
+backup_dat_region(TxnPath, TxnDir, TxnBase, Path, OldA, NewA) ->
     DataRoot = filename:dirname(TxnDir),
     Rel = string:trim(trim_prefix(Path, DataRoot), leading, "/"),
     BackupPath = filename:join([TxnDir, TxnBase ++ ".backup", Rel]),
@@ -864,7 +889,8 @@ backup_dat_region(TxnPath, TxnDir, TxnBase, Path) ->
             %% 留下的未记账备份。读取其内容并补记账（幂等）；内容不可读/不合法
             %% 时由绑定检查与 fs 完整性拒绝，不静默继续。
             {ok, Existing} = file:read_file(BackupPath),
-            ok = record_backup_entry(TxnPath, Rel, Existing),
+            ok = record_backup_entry(TxnPath, Rel, Existing,
+                                     fun() -> backup_entry_extra(Path, Existing, OldA, NewA) end),
             ok;
         {error, enoent} ->
             {ok, Fd} = file:open(Path, [read, binary, raw]),
@@ -876,13 +902,28 @@ backup_dat_region(TxnPath, TxnDir, TxnBase, Path) ->
             ok = file:write_file(Tmp, Region, [sync, exclusive]),
             ok = file:rename(Tmp, BackupPath),
             ok = fsync_dir_must(filename:dirname(BackupPath)),
-            ok = record_backup_entry(TxnPath, Rel, Region)
+            ok = record_backup_entry(TxnPath, Rel, Region,
+                                     fun() -> backup_entry_extra(Path, Region, OldA, NewA) end)
+    end.
+
+%% Pure decision: Extra ledger fields for a .dat backup entry given its old
+%% Region header. Only uses BodySize = OldFileSize - byte_size(Region), valid
+%% while target is still in its pre-step state (guaranteed at backup time).
+backup_entry_extra(Path, Region, OldA, NewA) ->
+    <<"RASN", _V:8, _C:32, OldMetaSize:32, OldMetaBin:OldMetaSize/binary>> = Region,
+    NewMetaBin = patched_meta_bin(OldMetaBin, OldA, NewA),
+    case byte_size(NewMetaBin) =:= OldMetaSize of
+        true -> #{};
+        false ->
+            {ok, FI} = file:read_file_info(Path),
+            BodySize = (FI#file_info.size - byte_size(Region)),
+            #{<<"kind">> => <<"rasn-varlen">>, <<"body_size">> => BodySize}
     end.
 
 %% Append the backup to the manifest's "backups" ledger (path + sha256 +
-%% size) with an atomic manifest rewrite, so resume binding checks and the
-%% orphan-backup rule have an authoritative record.
-record_backup_entry(TxnPath, Rel, Region) ->
+%% size + optional varlen fields) with an atomic manifest rewrite, so resume
+%% binding checks and the orphan-backup rule have an authoritative record.
+record_backup_entry(TxnPath, Rel, Region, ExtraFun) ->
     T = read_txn_require(TxnPath),
     RelB = list_to_binary(Rel),
     Entries = maps:get(<<"backups">>, T, []),
@@ -890,9 +931,11 @@ record_backup_entry(TxnPath, Rel, Region) ->
     case Already of
         true -> ok;
         false ->
-            Entry = #{<<"path">> => RelB,
-                      <<"sha256">> => hex_sha(Region),
-                      <<"size">> => byte_size(Region)},
+            Extra = ExtraFun(),
+            Entry = maps:merge(
+                      #{<<"path">> => RelB,
+                        <<"sha256">> => hex_sha(Region),
+                        <<"size">> => byte_size(Region)}, Extra),
             write_txn(TxnPath, T#{<<"backups">> => Entries ++ [Entry]})
     end.
 
@@ -901,6 +944,7 @@ record_backup_entry(TxnPath, Rel, Region) ->
 %% ledger is the authoritative backup list.
 restore_backups(TxnDir, TxnBase, T) ->
     BackupRoot = filename:join([TxnDir, TxnBase ++ ".backup"]),
+    WorkDir = txn_work_dir(TxnDir, TxnBase),
     Entries = maps:get(<<"backups">>, T, []),
     case file:list_dir(BackupRoot) of
         {error, enoent} ->
@@ -911,29 +955,83 @@ restore_backups(TxnDir, TxnBase, T) ->
         {ok, _} ->
             DataRoot = filename:dirname(TxnDir),
             lists:foreach(fun(E) ->
-                              restore_one(DataRoot, BackupRoot, E)
+                              restore_one(DataRoot, BackupRoot, WorkDir, E, T)
                           end, Entries)
     end.
 
-restore_one(DataRoot, BackupRoot, E) ->
+restore_one(DataRoot, BackupRoot, WorkDir, E, T) ->
     Rel = binary_to_list(maps:get(<<"path">>, E)),
     Src = filename:join([BackupRoot, Rel]),
     Target = filename:join(DataRoot, Rel),
     {ok, Region} = file:read_file(Src),
-    io:format("  restoring region backup -> ~s~n", [Rel]),
-    {ok, Fd} = file:open(Target, [read, write, raw, binary]),
-    try
-        ok = file:pwrite(Fd, 0, Region),
-        ok = file:sync(Fd)
-    after
-        ok = file:close(Fd)
-    end,
-    {ok, Fd2} = file:open(Target, [read, binary, raw]),
-    {ok, Cur} = file:pread(Fd2, 0, byte_size(Region)),
-    ok = file:close(Fd2),
-    case Cur =:= Region of
+    case maps:get(<<"kind">>, E, undefined) of
+        <<"rasn-varlen">> ->
+            restore_varlen_one(Target, WorkDir, Rel, Region, E, T);
+        _ ->
+            io:format("  restoring region backup -> ~s~n", [Rel]),
+            {ok, Fd} = file:open(Target, [read, write, raw, binary]),
+            try
+                ok = file:pwrite(Fd, 0, Region),
+                ok = file:sync(Fd)
+            after
+                ok = file:close(Fd)
+            end,
+            case read_prefix(Target, byte_size(Region)) of
+                {ok, Region} -> ok;
+                _ -> erlang:error({restore_verify_failed, Rel})
+            end
+    end.
+
+%% IO adapter for variable-length restore: old header Region + unchanged Body
+%% sliced from offset 13+NewMetaSize of the patched target, verified against
+%% the old header's stored CRC32 and atomically renamed over Target.
+restore_varlen_one(Target, WorkDir, Rel, Region, E, T) ->
+    BodySize = maps:get(<<"body_size">>, E),
+    Old = binary_to_list(maps:get(<<"old">>, T)),
+    New = binary_to_list(maps:get(<<"new">>, T)),
+    {NewHeader, NewMetaSize} = expected_varlen_header(Region, Old, New, BodySize),
+    <<"RASN", _V:8, OldCrc:32, _M:32, _/binary>> = Region,
+    OldRegionSize = byte_size(Region),
+    OldTotalSize = OldRegionSize + BodySize,
+    io:format("  restoring varlen snapshot backup -> ~s~n", [Rel]),
+    {ok, FI} = file:read_file_info(Target),
+    TargetSize = FI#file_info.size,
+    AlreadyOld = TargetSize =:= OldTotalSize
+                 andalso read_prefix(Target, OldRegionSize) =:= {ok, Region},
+    case AlreadyOld of
         true -> ok;
-        false -> erlang:error({restore_verify_failed, Rel})
+        false ->
+            true = (TargetSize =:= byte_size(NewHeader) + BodySize),
+            {ok, NewHeader} = read_prefix(Target, byte_size(NewHeader)),
+            TmpPath = filename:join(WorkDir, Rel ++ ".restore-tmp"),
+            ok = del_regular_if_exists(TmpPath),
+            ok = filelib:ensure_dir(TmpPath),
+            {ok, SrcFd} = file:open(Target, [read, binary, raw]),
+            try
+            {ok, DstFd} = file:open(TmpPath, [write, binary, raw, exclusive]),
+            try
+                ok = file:write(DstFd, Region),
+                ok = stream_copy_range(SrcFd, DstFd, 13 + NewMetaSize, BodySize),
+                ok = preserve_file_metadata(TmpPath, DstFd, FI),
+                ok = file:sync(DstFd)
+                after
+                    ok = file:close(DstFd)
+                end
+            after
+                ok = file:close(SrcFd)
+            end,
+            ok = assert_stream_crc(TmpPath, OldTotalSize, OldCrc),
+            ok = file:rename(TmpPath, Target),
+            ok = fsync_dir_must(filename:dirname(Target)),
+            {ok, Region} = read_prefix(Target, OldRegionSize),
+            ok
+    end.
+
+del_regular_if_exists(Path) ->
+    case file:delete(Path) of
+        ok -> ok;
+        {error, enoent} -> ok;
+        {error, R} -> {error, R}
     end.
 
 list_backup_files(Root, Sub) ->
@@ -1149,6 +1247,14 @@ binding_backup_one(DataRoot, BackupRoot, E, Old, New) ->
         true -> ok;
         false -> throw({refused, {backup_ledger_mismatch, Rel}})
     end,
+    case maps:get(<<"kind">>, E, undefined) of
+        <<"rasn-varlen">> ->
+            binding_varlen_target(Rel, Target, Region, E, Old, New);
+        _ ->
+            binding_fixed_target(Rel, Target, Region, Old, New)
+    end.
+
+binding_fixed_target(Rel, Target, Region, Old, New) ->
     case file:read_file_info(Target) of
         {error, R} ->
             throw({refused, {backup_target_missing, Rel, R}});
@@ -1156,12 +1262,47 @@ binding_backup_one(DataRoot, BackupRoot, E, Old, New) ->
             case Size >= byte_size(Region) of
                 false -> throw({refused, {backup_target_too_small, Rel}});
                 true ->
-                    {ok, Fd} = file:open(Target, [read, binary, raw]),
-                    {ok, Cur} = file:pread(Fd, 0, byte_size(Region)),
-                    ok = file:close(Fd),
-                    binding_region_state(Rel, Cur, Region, Size, Old, New)
+                    case read_prefix(Target, byte_size(Region)) of
+                        {ok, Cur} -> binding_region_state(Rel, Cur, Region, Size, Old, New);
+                        error -> throw({refused, {backup_target_too_small, Rel}})
+                    end
             end
     end.
+
+%% Atomic temp+rename means the target on disk is always EITHER the complete old
+%% snapshot or the complete patched snapshot, never a partially written one.
+binding_varlen_target(Rel, Target, Region, E, Old, New) ->
+    BodySize = case maps:get(<<"body_size">>, E, undefined) of
+                   N when is_integer(N), N >= 0 -> N;
+                   _ -> throw({refused, {backup_ledger_mismatch, Rel}})
+               end,
+    ExpectedNew =
+        try expected_varlen_header(Region, Old, New, BodySize)
+        catch _C:_R -> throw({refused, {backup_target_unknown_state, Rel}})
+        end,
+    {NewHeader, _NewMetaSize} = ExpectedNew,
+    OldRegionSize = byte_size(Region),
+    OldTotalSize = OldRegionSize + BodySize,
+    NewTotalSize = byte_size(NewHeader) + BodySize,
+    case file:read_file_info(Target) of
+        {error, R} ->
+            throw({refused, {backup_target_missing, Rel, R}});
+        {ok, #file_info{size = Size}} ->
+            MaxHead = erlang:max(OldRegionSize, byte_size(NewHeader)),
+            CurHead = case read_prefix(Target, erlang:min(Size, MaxHead)) of
+                          {ok, B} -> B;
+                          _ -> <<>>
+                      end,
+            case (Size =:= OldTotalSize andalso has_bin_prefix(CurHead, Region))
+                 orelse (Size =:= NewTotalSize andalso has_bin_prefix(CurHead, NewHeader)) of
+                true -> ok;
+                false -> throw({refused, {backup_target_unknown_state, Rel}})
+            end
+    end.
+
+has_bin_prefix(Bin, Prefix) when is_binary(Bin), byte_size(Bin) >= byte_size(Prefix) ->
+    binary:part(Bin, 0, byte_size(Prefix)) =:= Prefix;
+has_bin_prefix(_, _) -> false.
 
 binding_region_state(Rel, Cur, Region, Size, Old, New) ->
     case Cur =:= Region of
@@ -1264,7 +1405,7 @@ eligibility_checks(Dir, NewName, Ctx) ->
      fun() -> dat_crc_check(Ctx) end,
      fun() -> dat_meta_check(Ctx) end,
      fun() -> meta_dets_readable(Dir) end,
-     fun() -> length_compat_check(Ctx, NewName) end].
+     fun() -> varlen_disk_space_check(Ctx, NewName) end].
 
 txn_eligibility(Dir) ->
     case txn_state(txn_dir(Dir)) of
@@ -1323,18 +1464,95 @@ meta_dets_readable(Dir) ->
             end
     end.
 
-length_compat_check(Ctx, NewName) ->
+%% Variable-length names with RASN .dat files are supported via atomic streaming
+%% temp-file rewrite (one file at a time, temp renamed over target). Because the
+%% temp file lives until rename, peak extra disk is the largest rewritten temp
+%% size (not the sum of all dat files). Check available space on Dir's filesystem
+%% before any mutation. Read-only check used by plan/preflight/apply alike.
+varlen_disk_space_check(Ctx, NewName) ->
+    Dir = ctx_dir(Ctx),
     Old = ctx_old_node(Ctx),
+    OldA = list_to_atom(Old),
+    NewA = list_to_atom(NewName),
     DatFiles = ctx_dat_files(Ctx),
-    case length(Old) =/= length(NewName) andalso DatFiles =/= [] of
-        true ->
-            {refused,
-             {length_mismatch_with_rasn_files,
-              {old, length(Old)}, {new, length(NewName)},
-              "in-place Meta patch requires equal-length names; "
-              "different lengths need a full snapshot body rewrite "
-              "(10GB-class), which is outside the safe contract"}};
-        false -> ok
+    NeedBytes = varlen_max_tmp_bytes(DatFiles, OldA, NewA),
+    case NeedBytes of
+        0 -> ok;
+        _ ->
+            case dir_free_bytes(Dir) of
+                {ok, Avail} when Avail >= NeedBytes -> ok;
+                {ok, Avail} ->
+                    {refused, {insufficient_disk_space_for_varlen_rekey,
+                               {available, Avail}, {required, NeedBytes}}};
+                {error, R} ->
+                    {refused, {disk_free_space_unverifiable, R}}
+            end
+    end.
+
+%% Pure computation over headers/sizes: max temp file byte size for a variable-
+%% length .dat (files needing no size change stay on in-place pwrite and need 0).
+varlen_max_tmp_bytes(DatFiles, OldA, NewA) ->
+    lists:max([0 | [varlen_tmp_size_for_dat(P, OldA, NewA) || P <- DatFiles]]).
+
+varlen_tmp_size_for_dat(Path, OldA, NewA) ->
+    {ok, Fd} = file:open(Path, [read, binary, raw]),
+    try
+        {ok, #file_info{size = Size}} = file:read_file_info(Fd),
+        {ok, <<"RASN", _V:8, _C:32, MetaSize:32>>} = file:pread(Fd, 0, 13),
+        {ok, MetaBin} = file:pread(Fd, 13, MetaSize),
+        MetaBin2 = term_to_binary(replace(binary_to_term(MetaBin), OldA, NewA)),
+        case byte_size(MetaBin2) of
+            MetaSize -> 0;
+            NewMetaSize ->
+                BodyLen = Size - 13 - MetaSize,
+                13 + NewMetaSize + BodyLen
+        end
+    after
+        ok = file:close(Fd)
+    end.
+
+dir_free_bytes(Dir) ->
+    Df = os:find_executable("df"),
+    case Df of
+        false -> {error, df_unavailable};
+        _ -> run_df_free(Df, Dir)
+    end.
+
+run_df_free(Df, Dir) ->
+    Port = open_port({spawn_executable, Df},
+                     [binary, exit_status, stderr_to_stdout, hide,
+                      {args, ["-Pk", Dir]}]),
+    collect_df(Port, <<>>).
+
+collect_df(Port, Acc) ->
+    receive
+        {Port, {data, Bin}} -> collect_df(Port, <<Acc/binary, Bin/binary>>);
+        {Port, {exit_status, 0}} ->
+            parse_df_avail(Acc);
+        {Port, {exit_status, Code}} ->
+            {error, {df_exit_nonzero, Code, string:slice(string:trim(binary_to_list(Acc)), 0, 200)}}
+    after 10000 ->
+        close_port_quietly(Port),
+        {error, df_timeout}
+    end.
+
+close_port_quietly(Port) ->
+    try port_close(Port) catch _:_ -> ok end.
+
+parse_df_avail(Bin) ->
+    Lines = [string:trim(L) || L <- string:split(binary_to_list(Bin), "\n", all),
+                               string:trim(L) =/= ""],
+    case Lines of
+        [_Header | _Rows] ->
+            Last = string:tokens(lists:last(Lines), " \t"),
+            case Last of
+                [_Fs, _Blocks, _Used, AvailStr | _] ->
+                    try {ok, list_to_integer(AvailStr) * 1024}
+                    catch _:_ -> {error, {df_parse_failed, Last}}
+                    end;
+                _ -> {error, {df_parse_failed, Last}}
+            end;
+        _ -> {error, {df_empty_output, binary_to_list(Bin)}}
     end.
 
 %% 单成员/身份结构门槛：原地重签只支持单成员 wal-v1 目录。config 的 id /
@@ -1723,9 +1941,9 @@ valid_node_name_throw(Name) ->
         {refused, R} -> throw({refused, R})
     end.
 
-valid_node_name(Name) when is_list(Name), length(Name) =< 128 ->
+valid_node_name(Name) when is_list(Name), length(Name) =< ?MAX_NODE_NAME_LEN ->
     %% 与 validate_boot_config.escript check_node/1 同一合同：守卫接受的候选名
-    %% 才允许被工具写入，避免 apply 成功后启动守卫拒绝。
+    %% 才允许被工具写入，避免 apply 成功后启动守卫拒绝。上限为 BEAM atom 255 字符物理边界。
     case re:run(Name, "^[A-Za-z0-9_-]+@[A-Za-z0-9._-]+$") of
         {match, _} -> ok;
         _ -> {refused, {invalid_node_name, Name}}
@@ -1811,6 +2029,129 @@ check_all_dat_crc(Dir) ->
         [] -> ok;
         _ -> {error, {corrupt_crc_after_apply, Bad}}
     end.
+
+%% --------------------------------------------------------------------------
+%% RASN header rewrite: pure domain functions + streaming IO adapter
+%% Layout: "RASN"(4) Ver(1) Crc(4) MetaSize(4) MetaBin(MetaSize) Body(rest).
+%% Stored Crc is crc32(<<MetaSize:32, MetaBin/binary>> ++ Body).
+%% --------------------------------------------------------------------------
+patched_meta_bin(OldMetaBin, OldA, NewA) ->
+    term_to_binary(replace(binary_to_term(OldMetaBin), OldA, NewA)).
+
+build_varlen_header(Ver, OldCrc, OldMetaSize, OldMetaBin, NewMetaBin, BodySize) ->
+    NewMetaSize = byte_size(NewMetaBin),
+    Delta = erlang:crc32(<<OldMetaSize:32, OldMetaBin/binary>>) bxor
+            erlang:crc32(<<NewMetaSize:32, NewMetaBin/binary>>),
+    NewCrc = OldCrc bxor crc_advance(Delta, BodySize),
+    {<<"RASN", Ver:8, NewCrc:32, NewMetaSize:32, NewMetaBin/binary>>, NewMetaSize}.
+
+expected_varlen_header(Region, Old, New, BodySize) ->
+    <<"RASN", Ver:8, OldCrc:32, OldMetaSize:32, OldMetaBin:OldMetaSize/binary, _/binary>> = Region,
+    NewMetaBin = patched_meta_bin(OldMetaBin, list_to_atom(Old), list_to_atom(New)),
+    build_varlen_header(Ver, OldCrc, OldMetaSize, OldMetaBin, NewMetaBin, BodySize).
+
+stream_copy_range(_SrcFd, _DstFd, _Offset, Bytes) when Bytes < 0 ->
+    erlang:error({invalid_copy_length, Bytes});
+stream_copy_range(SrcFd, DstFd, Offset, Bytes) ->
+    stream_copy_loop(SrcFd, DstFd, Offset, Bytes).
+
+stream_copy_loop(_SrcFd, _DstFd, _Off, 0) -> ok;
+stream_copy_loop(SrcFd, DstFd, Off, Left) ->
+    Want = erlang:min(?CRC_CHUNK, Left),
+    case file:pread(SrcFd, Off, Want) of
+        {ok, Bin} when byte_size(Bin) > 0 ->
+            ok = file:write(DstFd, Bin),
+            stream_copy_loop(SrcFd, DstFd, Off + byte_size(Bin), Left - byte_size(Bin));
+        Other ->
+            erlang:error({stream_copy_eof, Off, Left, Other})
+    end.
+
+assert_stream_crc(Path, TotalSize, WantCrc) ->
+    {ok, Fd} = file:open(Path, [read, binary, raw]),
+    try
+        Actual = stream_crc32(Fd, 9, TotalSize),
+        case Actual =:= WantCrc of
+            true -> ok;
+            false -> erlang:error({stream_crc_mismatch, Path, WantCrc, Actual})
+        end
+    after
+        ok = file:close(Fd)
+    end.
+
+%% Dispatch per dat file on whether MetaBin byte size actually changes: equal
+%% Meta size keeps the battle-tested in-place pwrite path; changed Meta size uses
+%% atomic streaming snapshot rewrite via a deterministic work-dir temp file.
+%% Atomic rename replaces the inode: carry over the original snapshot's uid/gid
+%% (best-effort for non-root callers; done BEFORE chmod) and strict permission
+%% mode, then let the caller fsync the open fd so metadata is persisted too.
+preserve_file_metadata(Path, DstFd, #file_info{mode = Mode, uid = Uid, gid = Gid}) ->
+    {ok, #file_info{uid = TUid, gid = TGid}} = file:read_file_info(DstFd),
+    case TUid =/= Uid orelse TGid =/= Gid of
+        true ->
+            _ = try file:change_owner(Path, Uid, Gid)
+                catch _:_ -> {error, chown_skipped}
+                end,
+            ok;
+        false -> ok
+    end,
+    ok = file:change_mode(Path, Mode band 8#7777).
+
+patch_dat_dispatch(Path, Old, New, GateBase, WorkTmp) ->
+    {ok, Fd} = file:open(Path, [read, binary, raw]),
+    {Ver, OldCrc, MetaSize, FI, MetaBin} =
+        try
+            {ok, FI0} = file:read_file_info(Fd),
+            {ok, <<"RASN", Ver0:8, OldCrc0:32, MetaSize0:32>>} = file:pread(Fd, 0, 13),
+            {ok, MB} = file:pread(Fd, 13, MetaSize0),
+            {Ver0, OldCrc0, MetaSize0, FI0, MB}
+        after
+            ok = file:close(Fd)
+        end,
+    MetaBin2 = patched_meta_bin(MetaBin, Old, New),
+    case byte_size(MetaBin2) =:= MetaSize of
+        true -> patch_dat_file(Path, Old, New, GateBase);
+        false ->
+            BodySize = (FI#file_info.size - (13 + MetaSize)),
+            patch_dat_varlen(Path, Ver, OldCrc, MetaSize, MetaBin, MetaBin2,
+                             BodySize, FI, WorkTmp, GateBase)
+    end.
+
+patch_dat_varlen(Path, Ver, OldCrc, OldMetaSize, OldMetaBin, MetaBin2, BodySize, SrcFI, TmpPath, GateBase) ->
+    {HeaderBin, _NewMetaSize} =
+        build_varlen_header(Ver, OldCrc, OldMetaSize, OldMetaBin, MetaBin2, BodySize),
+    <<_:5/binary, NewCrcBin:4/binary, _/binary>> = HeaderBin,
+    NewCrcInt = binary:decode_unsigned(NewCrcBin),
+    NewTotalSize = byte_size(HeaderBin) + BodySize,
+    ok = del_regular_if_exists(TmpPath),
+    ok = filelib:ensure_dir(TmpPath),
+    {ok, SrcFd} = file:open(Path, [read, binary, raw]),
+    try
+        fault_gate(GateBase ++ ":pwrite", before),
+        {ok, DstFd} = file:open(TmpPath, [write, binary, raw, exclusive]),
+        try
+            ok = file:write(DstFd, HeaderBin),
+            ok = stream_copy_range(SrcFd, DstFd, 13 + OldMetaSize, BodySize),
+            ok = preserve_file_metadata(TmpPath, DstFd, SrcFI),
+            ok = file:sync(DstFd)
+        after
+            ok = file:close(DstFd)
+        end,
+        fault_gate(GateBase ++ ":pwrite", 'after')
+    after
+        ok = file:close(SrcFd)
+    end,
+    %% Independent on-disk full-stream verification of the rewritten snapshot
+    %% before it is allowed to replace the original via atomic rename.
+    ok = assert_stream_crc(TmpPath, NewTotalSize, NewCrcInt),
+    ok = file:rename(TmpPath, Path),
+    ok = fsync_dir_must(filename:dirname(Path)),
+    fault_gate(GateBase ++ ":recheck", before),
+    ok = case check_dat_crc(Path) of
+             ok -> ok;
+             Err -> erlang:error({varlen_post_rename_crc_failed, Path, Err})
+         end,
+    fault_gate(GateBase ++ ":recheck", 'after'),
+    ok.
 
 patch_dat_file(Path, Old, New, GateBase) ->
     {ok, Fd} = file:open(Path, [read, write, raw, binary]),

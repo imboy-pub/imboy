@@ -48,7 +48,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 #   IMBOY_DEPLOY_GREEN_PORT  绿端口         Green port          (default: 9801)
 #   IMBOY_DEPLOY_LEGACY_PORT 旧单节点 upstream 端口（首次割接用，可空）
 #   IMBOY_DEPLOY_LEGACY_RELEASE_DIR 旧单节点 release 目录（首次割接恢复点，可空）
-#   IMBOY_DEPLOY_LEGACY_NAME_MIGRATION 1=已批准的等长历史节点名迁移（仅 --offline；default: 0）
+#   IMBOY_DEPLOY_LEGACY_NAME_MIGRATION 1=已批准的历史节点名迁移（支持变长；仅 --offline；default: 0）
 #   IMBOY_DEPLOY_NODE_HOST   节点 host      Node host           (default: 127.0.0.1)
 #   IMBOY_DEPLOY_COOKIE      节点 cookie    Node cookie         (default: imboy_local_dev_only)
 #   IMBOY_DEPLOY_BRANCH      部署分支       Deploy branch       (default: main)
@@ -972,7 +972,7 @@ wait_for_port_closed() {
 # T3 动态节点名合同：Journal 落盘成员身份的原地重签步骤（仅离线窗口、旧节点已停）。
 # 依赖 BOOT_GUARD_OUT 的判定行（journal_data_dir= / JOURNAL_STORE=BOUND node= 或
 # REKEY_REQUIRED persisted=）。候选名与落盘成员一致时 verify 后 no-op；不一致时按
-# 等长名前提执行 preflight→plan→apply→verify（全程完整 name@host）；检测到未完成
+# 执行 preflight→plan→apply→verify（全程完整 name@host，支持变长原子重写）；检测到未完成
 # 事务先 resume（同一候选续跑），任一步失败即返回非零（fail-closed），数据目录保留可 resume。
 rekey_journal_identity() {
   local BOUND JDIR TOOL BOUND_NAME CAND TXN_STATUS
@@ -990,10 +990,8 @@ rekey_journal_identity() {
   ssh_exec "test -f '$TOOL'" \
     || { echo "REKEY_ERROR: 重签工具缺失（远端 $TOOL）；请确认发布快照携带 scripts/release/journal_node_rekey.escript" >&2; return 1; }
   BOUND_NAME="${BOUND%@*}"
-  # 长度兼容性由工具 preflight 判定（变长 + RASN .dat 已在停旧节点前由启动前守卫
-  # 拒绝；变长且无 RASN 文件时工具支持原子改写，不再在停旧节点后重复拒绝——原先
-  # 的无条件等长检查与校验器/工具不一致，会让无 RASN 目录白停服务）。入口在
-  # imboy-deploy.sh 决策块对显式变长名已在任何启停之前拒绝。
+  # 长度与磁盘空间兼容性由工具 preflight 判定（变长名含 RASN .dat 由工具流式原子
+  # 重写支持，校验器与 shell 层均不再以等长为由拒绝；节点名上限 255 字符）。
   # 工具侧事务状态：NONE/COMPLETE 走正常路径；INCOMPLETE/CORRUPT 是同一候选的中断续跑
   # （发布锁与维护标记保证唯一写者），先 resume 收敛再继续；resume 后以 verify 严格核对
   # 目标身份，核对不过（如遗留事务目标名不同）即拒绝并给处置提示。
@@ -1844,14 +1842,6 @@ EOF
   部署手册「重签中断」处置。未完成事务下启动路径一律拒绝。
 EOF
       ;;
-    journal_rekey_length_mismatch_with_rasn_files)
-      cat <<EOF
-  原因：候选节点名与落盘成员长度不同，且数据目录存在 RASN .dat 文件——原地重签需要
-  重写文件体，无安全实现，已在停旧节点之前拒绝（目录零修改）。
-  处置：生产节点名固定由发布提交派生，不允许设置替代名。按 Journal 运维流程迁移
-  数据目录之前不要启停或手工改动落盘文件。
-EOF
-      ;;
     journal_machine_version_release_unknown|journal_machine_version_release_invalid)
       cat <<EOF
   原因：候选 release 的 Journal 机器版本无法确定（$reason：机器版本 beam 缺失/加载失败/版本非整数）。
@@ -2353,12 +2343,11 @@ if [ "$CURRENT_COLOR" != none ]; then
       ACTIVE_IDENTITY_HINT="
 当前不能自动接管历史固定节点：需要独立核验旧原生发布制品、运行安装绑定，以及可恢复备份和回退证据。
 请先在隔离副本核对；--offline 不会放行此身份冲突，请勿改写运行中 release 的信息、节点配置或槽位标记。"
-    elif [ "$LEGACY_NAME_MIGRATION" -ne 1 ] || [ "$OFFLINE_UPGRADE" -ne 1 ] \
-      || [ "${#ACTIVE_NODE_SHORT}" -ne "${#NODE_NAME}" ]; then
+    elif [ "$LEGACY_NAME_MIGRATION" -ne 1 ] || [ "$OFFLINE_UPGRADE" -ne 1 ]; then
       ACTIVE_IDENTITY_DIAGNOSTIC="legacy_name_requirements_not_met"
     fi
     if [ -n "$ACTIVE_IDENTITY_DIAGNOSTIC" ]; then
-      fail "活动 release 节点名与其完整提交不相符，且不满足显式等长历史迁移；拒绝启停（identity_diagnostic=$ACTIVE_IDENTITY_DIAGNOSTIC active_source_head=$ACTIVE_SOURCE_HEAD active_node_observed=$ACTIVE_NODE_FULL active_node_expected=$ACTIVE_EXPECTED_NODE candidate_node=${NODE_NAME}@${NODE_HOST}${HISTORICAL_VERIFY_FAIL_REASON:+ verify_reason=$HISTORICAL_VERIFY_FAIL_REASON}）$ACTIVE_IDENTITY_HINT"
+      fail "活动 release 节点名与其完整提交不相符，且不满足显式历史迁移条件（--offline + IMBOY_DEPLOY_LEGACY_NAME_MIGRATION=1）；拒绝启停（identity_diagnostic=$ACTIVE_IDENTITY_DIAGNOSTIC active_source_head=$ACTIVE_SOURCE_HEAD active_node_observed=$ACTIVE_NODE_FULL active_node_expected=$ACTIVE_EXPECTED_NODE candidate_node=${NODE_NAME}@${NODE_HOST}${HISTORICAL_VERIFY_FAIL_REASON:+ verify_reason=$HISTORICAL_VERIFY_FAIL_REASON}）$ACTIVE_IDENTITY_HINT"
     fi
   fi
   if [ "$ACTIVE_NODE_FULL" = "${NODE_NAME}@${NODE_HOST}" ] && [ "$ACTIVE_SOURCE_HEAD" != "$SOURCE_HEAD" ]; then
@@ -2893,9 +2882,6 @@ PERSISTED_NODE="$(printf '%s\n' "$BOOT_GUARD_OUT" \
 if [ -n "$PERSISTED_NODE" ]; then
   [[ "$PERSISTED_NODE" =~ ^[a-zA-Z0-9_-]+@127\.0\.0\.1$ ]] \
     || fail "Journal 落盘节点不是唯一的本机节点；拒绝启停"
-  persisted_short="${PERSISTED_NODE%@*}"
-  [ "${#persisted_short}" -eq "${#NODE_NAME}" ] \
-    || fail "Journal 落盘节点与提交派生名不等长；拒绝启停"
   if [ -n "${ACTIVE_NODE_FULL:-}" ] && [ "$UPGRADE_PENDING" -eq 0 ]; then
     [ "$PERSISTED_NODE" = "$ACTIVE_NODE_FULL" ] \
       || fail "已验证旧 release 的节点身份与 Journal 落盘成员不一致；拒绝启停"
@@ -2938,7 +2924,7 @@ $(printf '%s\n' "${BOOT_GUARD_OUT:-}" | grep -E '^(BOOT_CONFIG=|JOURNAL_STORE=|j
   fi
   run_deploy_hook IMBOY_DEPLOY_PRE_REKEY_HOOK pre_rekey
   # T3 动态节点名合同：Journal 落盘成员与候选节点名不一致时，在离线窗口内对
-  # 数据目录做原地身份重签（等长名、事务化、可 resume）。失败即中止发布，
+  # 数据目录做原地身份重签（支持变长名、事务化、可 resume）。失败即中止发布，
   # 不允许以旧身份或半完成状态启动候选。
   rekey_journal_identity || fail "Journal 原地重签失败，未启动新节点；数据目录保留原状，可按上方提示 resume 后重试"
   run_deploy_hook IMBOY_DEPLOY_POST_REKEY_HOOK post_rekey

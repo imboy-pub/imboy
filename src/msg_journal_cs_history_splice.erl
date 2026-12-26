@@ -119,12 +119,8 @@ prove_gap(#{proof := Proof, audience := Audience}, Request, Deadline) ->
         Remaining ->
             Reply =
                 case Audience of
-                    seat ->
-                        msg_journal_route:request(cs_conversation_replay, [
-                            Request, Proof, Remaining
-                        ]);
-                    {widget, _} ->
-                        msg_journal_route:request(cs_widget_replay, [Request, Proof, Remaining])
+                    seat -> msg_journal_route_cs:cs_conversation_replay(Request, Proof, Remaining);
+                    {widget, _} -> msg_journal_route_cs:cs_widget_replay(Request, Proof, Remaining)
                 end,
             case Reply of
                 {ok, {error, {sequence_reclaimed, Floor}}, _} when ?SEQ(Floor) -> {ok, Floor};
