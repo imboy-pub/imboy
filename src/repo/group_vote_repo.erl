@@ -241,16 +241,16 @@ update_vote_status_tx(_Conn, _VoteId, _Status) ->
 -spec lock_open_vote_tx(any(), binary()) -> ok | {error, term()}.
 lock_open_vote_tx(Conn, VoteId) ->
     Tb = tablename(),
-    Sql = <<"SELECT vote_id FROM ", Tb/binary,
-        " WHERE vote_id = $1 FOR UPDATE">>,
+    Sql = <<"SELECT vote_id FROM ", Tb/binary, " WHERE vote_id = $1 FOR UPDATE">>,
     lock_and_check_vote_tx(Conn, Sql, VoteId).
 
 -spec lock_open_record_vote_tx(any(), integer()) -> ok | {error, term()}.
 lock_open_record_vote_tx(Conn, RecordId) ->
     VoteTb = tablename(),
     RecordTb = tablename_record(),
-    Sql = <<"SELECT v.vote_id FROM ", RecordTb/binary, " r JOIN ", VoteTb/binary,
-        " v ON v.vote_id = r.vote_id WHERE r.id = $1 FOR UPDATE OF v">>,
+    Sql =
+        <<"SELECT v.vote_id FROM ", RecordTb/binary, " r JOIN ", VoteTb/binary,
+            " v ON v.vote_id = r.vote_id WHERE r.id = $1 FOR UPDATE OF v">>,
     lock_and_check_vote_tx(Conn, Sql, RecordId).
 
 lock_and_check_vote_tx(Conn, Sql, Ref) ->
@@ -266,9 +266,9 @@ lock_and_check_vote_tx(Conn, Sql, Ref) ->
 -spec check_open_vote_tx(any(), binary()) -> ok | {error, term()}.
 check_open_vote_tx(Conn, VoteId) ->
     Tb = tablename(),
-    Sql = <<"SELECT vote_id FROM ", Tb/binary,
-        " WHERE vote_id = $1 AND status = 1 ",
-        "AND (end_at IS NULL OR end_at > clock_timestamp())">>,
+    Sql =
+        <<"SELECT vote_id FROM ", Tb/binary, " WHERE vote_id = $1 AND status = 1 ",
+            "AND (end_at IS NULL OR end_at > clock_timestamp())">>,
     case elib_pg:query(Conn, Sql, [VoteId]) of
         {ok, [_]} -> ok;
         {ok, []} -> {error, vote_is_closed_or_expired};

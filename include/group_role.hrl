@@ -21,19 +21,25 @@
 %%% @end
 %%%-------------------------------------------------------------------
 
--define(ROLE_UNDEFINED, 0).     % 未定义
--define(ROLE_MEMBER, 1).        % 普通成员
--define(ROLE_GUEST, 2).         % 嘉宾
--define(ROLE_ADMIN, 3).         % 管理员
--define(ROLE_OWNER, 4).         % 群主
--define(ROLE_VICE_OWNER, 5).    % 副群主
+% 未定义
+-define(ROLE_UNDEFINED, 0).
+% 普通成员
+-define(ROLE_MEMBER, 1).
+% 嘉宾
+-define(ROLE_GUEST, 2).
+% 管理员
+-define(ROLE_ADMIN, 3).
+% 群主
+-define(ROLE_OWNER, 4).
+% 副群主
+-define(ROLE_VICE_OWNER, 5).
 
 %% 角色名称映射（用于显示）
 -define(ROLE_NAMES, #{
-    ?ROLE_MEMBER     => <<"普通成员"/utf8>>,
-    ?ROLE_GUEST      => <<"嘉宾"/utf8>>,
-    ?ROLE_ADMIN      => <<"管理员"/utf8>>,
-    ?ROLE_OWNER      => <<"群主"/utf8>>,
+    ?ROLE_MEMBER => <<"普通成员"/utf8>>,
+    ?ROLE_GUEST => <<"嘉宾"/utf8>>,
+    ?ROLE_ADMIN => <<"管理员"/utf8>>,
+    ?ROLE_OWNER => <<"群主"/utf8>>,
     ?ROLE_VICE_OWNER => <<"副群主"/utf8>>
 }).
 
@@ -50,11 +56,13 @@
 -define(IS_OWNER_ROLE(Role), (Role =:= ?ROLE_OWNER)).
 
 %% Compare moderation privileges independently of the persisted role number.
--define(GROUP_ROLE_RANK(Role), (case (Role) of
-    ?ROLE_MEMBER -> 1;
-    ?ROLE_GUEST -> 2;
-    ?ROLE_ADMIN -> 3;
-    ?ROLE_VICE_OWNER -> 4;
-    ?ROLE_OWNER -> 5;
-    _ -> 0
-end)).
+-define(GROUP_ROLE_RANK(Role),
+    (case (Role) of
+        ?ROLE_MEMBER -> 1;
+        ?ROLE_GUEST -> 2;
+        ?ROLE_ADMIN -> 3;
+        ?ROLE_VICE_OWNER -> 4;
+        ?ROLE_OWNER -> 5;
+        _ -> 0
+    end)
+).

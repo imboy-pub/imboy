@@ -34,7 +34,7 @@ normalize(
     Now >= 0
 ->
     Timestamp = maps:get(<<"ts">>, Data, maps:get(<<"created_at">>, Data, undefined)),
-    case action(cowboy_bstr:to_lower(Type)) of
+    case action(elib_str:to_lower(Type)) of
         invalid ->
             {error, invalid_signal};
         Action when

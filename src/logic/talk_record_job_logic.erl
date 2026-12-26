@@ -599,7 +599,8 @@ parse_final_audio(D) when is_map(D) ->
             talk_record_job_support:is_hex64(Sha) andalso
             positive_int(ByteSize) =/= error andalso positive_int(Rate) =/= error andalso
             Channels =:= 1 andalso positive_int(Samples) =/= error andalso
-            positive_int(DurationMs) =/= error
+            positive_int(DurationMs) =/= error andalso
+            talk_record_audio_validate:final_shape(D) =:= ok
     of
         true ->
             {ok, #{

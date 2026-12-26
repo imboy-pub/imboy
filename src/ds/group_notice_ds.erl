@@ -300,8 +300,8 @@ update(_NoticeId, _Data) ->
 
 %% @doc 根据ID查询群公告
 %% @param NoticeId 公告ID
-%% @return {ok, Notice} | {error, not_found}
--spec find_by_id(integer()) -> {ok, map()} | {error, not_found}.
+%% @return {ok, Notice} | {error, Reason}
+-spec find_by_id(integer()) -> {ok, map()} | {error, term()}.
 find_by_id(NoticeId) ->
     group_notice_repo:find_by_id(NoticeId).
 

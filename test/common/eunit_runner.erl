@@ -145,11 +145,7 @@ eunit_setup() ->
     %% data_dir 注释）——不补则整 app boot 的 projector 契约校验 fail-closed
     %% （projector_not_required_consumer，E2EE gate 2026-12-06 实证）。
     application:set_env(imboy_journal, required_consumers, [<<"postgres-projector-v1">>]),
-    application:set_env(
-        imboy_journal,
-        data_dir,
-        filename:join("/tmp", "imboy-journal-eunit-" ++ os:getpid())
-    ),
+    application:set_env(imboy_journal, data_dir, journal_test_data_dir()),
     snapshot_pg_conf_baseline(),
     enforce_pool_capacity(),
     application:set_env(imboy, sql_driver, pgsql),
@@ -358,7 +354,7 @@ do_ensure_cache() ->
 %% 共享测试库会被并发会话/本套件的迁移churn测试（cs_pg_widget_tests
 %% a01_roundtrip 对共享库跑 erlang_migrate:down 20+ 步 DDL 再 up，见其
 %% 139-168 行）短暂置 dirty，churn 完成自动复清，窗口可达 60-120s；此间
-%% 所有 app boot 在 imboy_app 的 maybe_migrate() 处中止（早于 TSID/syn
+%% 所有 app boot 在 imboy_migrate:maybe_migrate() 处中止（早于 TSID/syn
 %% init，下游呈 TSID not_registered / syn badarg 误导形态——final5 全量
 %% 实证 342 次失败）。长预算 25×3s≈75s+启动耗时 < setup 120s 超时，
 %% 等 churn 自然让出；真·死 dirty（迁移被杀无人恢复）也只是更慢地失败
@@ -719,7 +715,10 @@ cleanup_start_orphans() ->
     %% 常驻实例会干扰 repo 套件 delete_expired 的精确计数断言，且
     %% qr_login_cleanup_worker_tests 的 start_link 唯一名用例在全量跑
     %% 必撞 sup 已注册实例；静默后两者均直调/自建，不受影响。
-    {imboy_sup, qr_login_cleanup_worker}
+    {imboy_sup, qr_login_cleanup_worker},
+    %% Group parent authority recovery polls msg_journal_c2g_parent_authority_intent
+    %% through elib_pg; an unrelated suite's meck window would poison its query.
+    {imboy_sup, group_parent_authority_recovery}
 ]).
 
 quiesce_periodic_workers() ->
@@ -854,6 +853,27 @@ eunit_setup_db_or_skip() ->
     case eunit_setup_with_db() of
         {ok, _Conn} -> ok;
         {error, Reason} -> {skip, "Database connection not available", Reason}
+    end.
+
+%% Each BEAM gets a fresh Journal directory; reusing only os:getpid() can
+%% collide with a stale /tmp directory after PID reuse and fail startup with
+%% ra_member_config_mismatch.
+journal_test_data_dir() ->
+    Key = {?MODULE, journal_test_data_dir},
+    case persistent_term:get(Key, undefined) of
+        Dir when is_list(Dir) ->
+            Dir;
+        undefined ->
+            Suffix = lists:flatten([
+                os:getpid(),
+                "-",
+                integer_to_list(os:system_time(microsecond)),
+                "-",
+                integer_to_list(erlang:phash2(make_ref()))
+            ]),
+            Dir = filename:join("/tmp", "imboy-journal-eunit-" ++ Suffix),
+            persistent_term:put(Key, Dir),
+            Dir
     end.
 
 load_test_config() ->
@@ -1071,7 +1091,7 @@ ensure_default_pool() ->
 %% throttle_middleware 未认证分支委托的 login_attempt_ds 缺席时 admit 恒
 %% unavailable → 503——历史上只在「同 VM 先行 app boot 残留 DS」时侥幸
 %% 通过，与根调度顺序耦合。缺席才就地补齐：start_link + set_ip_rates +
-%% activate_empty（空态批准与 imboy_app:maybe_activate_limiter 同一 seam，
+%% activate_empty（空态批准与 imboy_rate_limit:maybe_activate_limiter 同一 seam，
 %% 本模块 eunit_setup 已置 limiter_allow_empty_start=true）；已存在则原样
 %% 复用（含 degraded 等真实状态，不掩盖）。RatesOverride 按 scope 覆写
 %% 默认三联（夹具放大配额防自限流），其余键保持生产默认。

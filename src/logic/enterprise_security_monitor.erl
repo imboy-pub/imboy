@@ -16,8 +16,6 @@
 %% @doc INT-02 映射成功后调用：同一 OA 5 分钟窗口映射量超过阈值即告警。
 %% 使用本节点 ETS 计数，避免每次映射都扫描 identity 表；多节点各自计数。
 -spec int02_mapped(any(), term(), integer(), integer()) -> ok.
-int02_mapped(_Conn, {application, AppId}, OrgId, UserId) ->
-    burst(<<"application">>, AppId, OrgId, UserId);
 int02_mapped(_Conn, {integration_system, SystemId}, OrgId, UserId) ->
     burst(<<"integration_system">>, SystemId, OrgId, UserId);
 int02_mapped(_Conn, _Dims, _OrgId, _UserId) ->

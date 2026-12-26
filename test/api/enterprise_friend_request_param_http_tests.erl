@@ -14,9 +14,13 @@
 %%%    409 idempotency_conflict；同 key 同 body 重放=存证响应原样回放
 %%%    （handler replay_json_body）且不再新增 user_friend 行。
 %%%
-%%% 载体：intbe02_http_support（App 域 cred_a + EXT_H1↔H_A1 / EXT_H2↔H_A2
-%%% 已种映射 + marker PG）。执行：`IMBOYENV=test INTBE02_INTTEST_PG_USER=..
-%%% INTBE02_INTTEST_PG_PASSWORD=.. make eunit t=enterprise_friend_request_param_http_tests`。
+%%% R08（IMBOY_Internal_API_ROOT）：R04 应用凭证域退役后全链走 ibs_ 系统腿
+%%% ——setup 换 intbe02_sso_support:setup_all/0（系统 995901 绑定 org_a），
+%%% 请求头换 sys_headers/1；源内映射 ext_h1→PRIN_A(995014)、ext_h2→H_A2、
+%%% ext_h3→H_A3。
+%%% 载体：intbe02_sso_support + marker PG。执行：`IMBOYENV=test
+%%% EUNIT_CONFIG=config/sys.intapi-test.config
+%%% make eunit t=enterprise_friend_request_param_http_tests`。
 -module(enterprise_friend_request_param_http_tests).
 
 -include_lib("eunit/include/eunit.hrl").
@@ -31,10 +35,10 @@ friend_request_param_matrix_test_() ->
     {timeout, 900, {setup, fun setup/0, fun teardown/1, fun build_cases/1}}.
 
 setup() ->
-    intbe02_http_support:setup_all().
+    intbe02_sso_support:setup_all().
 
 teardown(State) ->
-    intbe02_http_support:teardown_all(State).
+    intbe02_sso_support:teardown_all(State).
 
 build_cases(State) ->
     ok = intbe02_http_support:cover(<<"INT-11">>, State),
@@ -111,8 +115,8 @@ t_valid(State) ->
     ?assertEqual(<<"pending">>, maps:get(<<"request_status">>, Json)),
     ?assertEqual(Sender, maps:get(<<"sender_user_id">>, Json)),
     ?assertEqual(Target, maps:get(<<"target_user_id">>, Json)),
-    %% DB：pending 行恰一（status=0，方向 from=H_A1 -> to=H_A2）
-    FromUid = intbe02_http_support:fixture(h_a1, State),
+    %% DB：pending 行恰一（status=0，方向 from=PRIN_A(ext_h1 本源映射) -> to=H_A2）
+    FromUid = intbe02_http_support:fixture(prin_a, State),
     ToUid = intbe02_http_support:fixture(h_a2, State),
     {ok, Rows} =
         elib_pg:query(
@@ -129,7 +133,7 @@ t_valid(State) ->
         elib_pg:query(
             maps:get(conn, State),
             <<
-                "SELECT resource_type, resource_id FROM enterprise_audit_event"
+                "SELECT resource_type, resource_id, actor_role FROM enterprise_audit_event"
                 " WHERE action = 'friend_request.created'"
                 "   AND detail->>'sender_user_id' = $1"
                 "   AND detail->>'target_user_id' = $2"
@@ -138,6 +142,10 @@ t_valid(State) ->
         ),
     ?assertEqual(<<"friend_request">>, maps:get(<<"resource_type">>, AuditRow)),
     ?assertEqual(null, maps:get(<<"resource_id">>, AuditRow)),
+    %% R08：审计来源 = 集成系统（真实主体），非应用
+    ?assertEqual(
+        <<"enterprise_integration_system">>, maps:get(<<"actor_role">>, AuditRow)
+    ),
     ok.
 
 t_missing(State, Key) ->
@@ -245,7 +253,7 @@ t_already_requested(State) ->
     R = post(State, valid_body(Sender, Target), <<"intapi-t11-k10">>),
     ?assertEqual(400, maps:get(status, R), {case_id, <<"INT-11-PARAM-011">>, r, R}),
     ?assertEqual(<<"invalid_request">>, error_code(R)),
-    FromUid = intbe02_http_support:fixture(h_a1, State),
+    FromUid = intbe02_http_support:fixture(prin_a, State),
     ToUid = intbe02_http_support:fixture(h_a2, State),
     {ok, Rows} =
         elib_pg:query(
@@ -271,7 +279,6 @@ t_unknown_field(State) ->
 
 t_no_idem(State) ->
     Port = maps:get(port, State),
-    CredA = maps:get(cred_a, State),
     R = intbe02_http_support:http(
         Port,
         <<"POST">>,
@@ -280,7 +287,7 @@ t_no_idem(State) ->
             intbe02_http_support:fixture(ext_h1, State),
             intbe02_http_support:fixture(ext_h2, State)
         ),
-        #{signed_credential => CredA}
+        intbe02_sso_support:sys_headers(State)
     ),
     ?assertEqual(400, maps:get(status, R), {case_id, <<"INT-11-PARAM-013">>, r, R}),
     ?assertEqual(<<"invalid_request">>, error_code(R)),
@@ -342,12 +349,9 @@ replay_body(Sender, Target) ->
     (valid_body(Sender, Target))#{<<"priority">> => <<"urgent">>}.
 
 post(State, Body, IdemKey) ->
-    Port = maps:get(port, State),
-    CredA = maps:get(cred_a, State),
-    Headers = maps:merge(intbe02_http_support:idem(IdemKey), #{
-        signed_credential => CredA
-    }),
-    intbe02_http_support:http(Port, <<"POST">>, ?PATH, Body, Headers).
+    intbe02_sso_support:sys_http(
+        State, <<"POST">>, ?PATH, Body, intbe02_http_support:idem(IdemKey)
+    ).
 
 error_code(R) ->
     Error = maps:get(<<"error">>, jsone:decode(maps:get(body, R))),

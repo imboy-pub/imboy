@@ -18,10 +18,12 @@ proof_gate_test_() ->
             end),
             put(proof_scenario, no_receipt),
             %% 场景 1：legacy 分片（无 direct 账本）且无 receipt → fail-closed
-            %% （票据取自 open 产出——与产品签发同源，避免测试自签漂移）
-            {ok, Payload0} = talk_record_playback_parts:open(7, 8),
-            [P0] = maps:get(<<"parts">>, Payload0),
-            [_, T0] = binary:split(maps:get(<<"url">>, P0), <<"?ticket=">>),
+            %% （V3：open 直签分片 URL 同样 fail-closed，不下发不可播放地址）
+            ?assertEqual(
+                {error, part_proof_required},
+                talk_record_playback_parts:open(7, 8)
+            ),
+            T0 = test_ticket(),
             R1 = talk_record_playback_parts:edge_target(T0, 0),
             ?assertMatch({error, part_proof_required}, R1),
             %% 场景 2：同 legacy 分片 + 可信 receipt → 晋升
@@ -42,6 +44,23 @@ proof_gate_test_() ->
     end}.
 
 %% ===== 内部 =====
+
+test_ticket() ->
+    Key = <<"0123456789abcdef0123456789abcdef">>,
+    Now = os:system_time(second),
+    imboy_jwt:sign(
+        #{
+            <<"aud">> => <<"talk_record_playback_parts">>,
+            <<"sub">> => <<"talk_record_playback_parts">>,
+            <<"uid">> => 7,
+            <<"rid">> => 8,
+            <<"acl">> => 1,
+            <<"manifest">> => element(2, application:get_env(imboy, proof_manifest_hash)),
+            <<"iat">> => Now,
+            <<"exp">> => Now + 120
+        },
+        Key
+    ).
 
 row() ->
     #{
@@ -88,7 +107,7 @@ setup() ->
         }
     ],
     M = talk_record_assembly_logic:build_manifest(1, Parts),
-    put(manifest_hash, maps:get(<<"manifest_hash">>, M)),
+    application:set_env(imboy, proof_manifest_hash, maps:get(<<"manifest_hash">>, M)),
     AssemblyRow = #{
         <<"capture_id">> => 1,
         <<"manifest_hash">> => maps:get(<<"manifest_hash">>, M),
@@ -171,6 +190,7 @@ cleanup(Prev) ->
         ]
     ],
     application:unset_env(imboy, talk_record_playback_ttl_seconds),
+    application:unset_env(imboy, proof_manifest_hash),
     case Prev of
         {ok, K} -> application:set_env(imboy, jwt_key, K);
         undefined -> application:unset_env(imboy, jwt_key)

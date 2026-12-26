@@ -4,6 +4,8 @@
 -export([confirm_order/2]).
 -include("error_code.hrl").
 
+init(#{method := Method} = Req, State) when Method =/= <<"POST">> ->
+    {ok, cowboy_req:reply(405, #{<<"allow">> => <<"POST">>}, Req), maps:remove(action, State)};
 init(Req0, State0) ->
     Action = maps:get(action, State0),
     State = maps:remove(action, State0),

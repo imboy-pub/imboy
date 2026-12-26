@@ -207,6 +207,10 @@ build_reaction_stats(Reactions) ->
 clear_reaction_cache(MsgId, MsgType) ->
     % 构建缓存键
     CacheKey = {msg_reaction, MsgId, MsgType},
-    % 清除缓存（本地 + 跨节点扇出）
-    imboy_cache:invalidate(CacheKey),
-    ok.
+    % Repository write already succeeded; cache invalidation is best effort.
+    case imboy_cache:invalidate(CacheKey) of
+        ok ->
+            ok;
+        {error, sync_unavailable} ->
+            elib_metric:increment(msg_reaction_cache_invalidate_unavailable_total)
+    end.

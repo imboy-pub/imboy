@@ -1,12 +1,11 @@
-
 % type depcache_server() :: pid() | atom().
--define (DEPCACHE_SERVER, imboy_cache).
+-define(DEPCACHE_SERVER, imboy_cache).
 
 %% Some standard periods in seconds
--define(MINUTE,     60).
--define(HOUR,     3600).
--define(DAY,     86400).
--define(WEEK,   604800).
+-define(MINUTE, 60).
+-define(HOUR, 3600).
+-define(DAY, 86400).
+-define(WEEK, 604800).
 -define(YEAR, 31557600).
 
 -define(GEO_PEOPLE_NEARBY, 'geo:people_nearby').

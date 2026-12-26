@@ -8,6 +8,77 @@
 %%%   单端登出走设备管道（回归位）；restart 持久化（DB 权威）；
 %%%   跨账号隔离；store 不可用 fail-closed；legacy/malformed claim 语义。
 
+post_commit_cache_observation_keeps_rotation_order_test_() ->
+    pure_mock_fixture:isolated(fun() ->
+        check_post_commit_cache_observation(ok, log_ok, [invalidate, rotate]),
+        check_post_commit_cache_observation(
+            {error, sync_unavailable}, log_ok, [invalidate, rotate, warning]
+        ),
+        check_post_commit_cache_observation(
+            {error, sync_unavailable}, log_error, [invalidate, rotate, warning]
+        )
+    end).
+
+check_post_commit_cache_observation(CacheResult, LogResult, Expected) ->
+    TraceKey = {?MODULE, callback_trace},
+    ActionKey = {?MODULE, post_commit_action},
+    put(TraceKey, []),
+    Record = fun(Event) -> put(TraceKey, [Event | get(TraceKey)]) end,
+    Conn = self(),
+    Uid = 17,
+    try
+        pure_mock_fixture:with_mocks(
+            [
+                {epgsql, [
+                    {equery, 3, fun(C, _Sql, [U]) when C =:= Conn, U =:= Uid ->
+                        {ok, 1, [<<"epoch">>], [{2}]}
+                    end}
+                ]},
+                {elib_pg, [
+                    {after_commit, 3, fun(C, {auth_session_epoch, U}, Action) when
+                        C =:= Conn, U =:= Uid, is_function(Action, 0)
+                    ->
+                        put(ActionKey, Action),
+                        ok
+                    end}
+                ]},
+                {imboy_cache, [
+                    {invalidate, 1, fun({auth_session_epoch, U}) when U =:= Uid ->
+                        Record(invalidate),
+                        CacheResult
+                    end}
+                ]},
+                {msg_journal_lease_revoke, [
+                    {rotate_user, 1, fun(U) when U =:= Uid ->
+                        Record(rotate),
+                        ok
+                    end}
+                ]},
+                {elib_log, [
+                    {internal_log, 4, fun(
+                        warning, auth_session_epoch_invalidation_unavailable, auth_session_ds, _Line
+                    ) ->
+                        Record(warning),
+                        case LogResult of
+                            log_ok -> ok;
+                            log_error -> meck:exception(error, test_logging_failure)
+                        end
+                    end}
+                ]}
+            ],
+            fun() ->
+                ?assertEqual(ok, auth_session_ds:bump_in_tx(Conn, Uid)),
+                ?assertEqual([], get(TraceKey)),
+                Action = erase(ActionKey),
+                ?assertEqual(ok, Action()),
+                ?assertEqual(Expected, lists:reverse(get(TraceKey)))
+            end
+        )
+    after
+        erase(ActionKey),
+        erase(TraceKey)
+    end.
+
 uid() ->
     %% A1e（CP-TD-A02 run2 实证）：unique_integer rem 1e9 + 1000 落在小整数域，
     %% 与其他套件的固定小 uid（adm/adm_session 测试用 2350、3951 等）共享

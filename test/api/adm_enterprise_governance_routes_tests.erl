@@ -31,15 +31,6 @@
     %% A-03 POST 生命周期（CAS）
     {<<"/api/adm/enterprise/organizations/:org_id/applications/:application_id/status">>,
         application_status},
-    %% A-05 GET 列表 / A-06 POST 签发（同路径不同方法）
-    {<<"/api/adm/enterprise/organizations/:org_id/applications/:application_id/credentials">>,
-        credentials},
-    %% A-07 POST 轮换
-    {<<"/api/adm/enterprise/organizations/:org_id/applications/:application_id/credentials/:credential_id/rotate">>,
-        credential_rotate},
-    %% A-08 DELETE 撤销
-    {<<"/api/adm/enterprise/organizations/:org_id/applications/:application_id/credentials/:credential_id">>,
-        credential_revoke},
     %% A-16 GET 身份映射列表 / A-17 POST 绑定 / A-18 DELETE 解绑（同路径不同方法）
     {<<"/api/adm/enterprise/organizations/:org_id/applications/:application_id/identities">>,
         identities},
@@ -135,11 +126,16 @@ prefix_disjoint() ->
     Gov = [P || P <- Paths, is_governance(P)],
     Eb = [P || P <- Paths, is_eb_platform(P)],
     Internal = [P || P <- Paths, is_internal(P)],
-    %% A-01..A-18 共 13 条唯一路径（credentials/identities 各为同路径多方法
-    %% 收敛成一条；A-04 scopes / A-09 grants / A-11 grant 已随 HMAC-only
-    %% 迁移 210_internal_hmac_only 删除；owner-claims claim/change/transfer
-    %% 三条后增——与 imboy_router 治理面注册逐条对账）
-    ?assertEqual(13, length(Gov)),
+    %% A-01..A-18 共 10 条唯一路径：R10 移除 A-05..A-08 凭证列表/签发/
+    %% 轮换/撤销 3 条唯一路径（credentials + rotate + revoke），其余
+    %% identities 同路径多方法收敛一条；A-04 scopes / A-09 grants / A-11
+    %% grant 已随 HMAC-only 迁移 210 删除；owner-claims claim/change/transfer
+    %% 三条保留——与 imboy_router 治理面注册逐条对账。
+    ?assertEqual(10, length(Gov)),
+    ?assertEqual(
+        [],
+        [P || P <- Gov, binary:match(P, <<"/credentials">>) =/= nomatch]
+    ),
     %% 治理面路径不落在 enterprise-business 运营面或 OA internal 面之下
     ?assertEqual([], [P || P <- Gov, is_eb_platform(P)]),
     ?assertEqual([], [P || P <- Gov, is_internal(P)]),

@@ -60,10 +60,7 @@ rate_context(
         authentication => hmac,
         verified_witness => Witness
     },
-    case Domain of
-        application -> Ctx#{application_id => Source};
-        integration_system -> Ctx#{integration_system_id => Source}
-    end.
+    Ctx#{integration_system_id => Source}.
 
 send_with_route(Request, Witness, Deadline) ->
     case read_or_prepare_route(Request, Witness, Deadline) of
@@ -156,7 +153,7 @@ submit(
     case
         {
             GrantExpiry > Now,
-            imboy_journal:enterprise_receipt_cutover(Tenant, status, remaining(Deadline))
+            msg_journal_route:enterprise_receipt_cutover(Tenant, status, remaining(Deadline))
         }
     of
         {true, {ok, {ready, ReceiptEpoch, _, _}, _}} ->
@@ -257,7 +254,7 @@ publish_exact_event_grant(Tenant, Event, Authority, Expiry, Deadline) ->
     case imboy_journal_expiring_grant:enterprise_resource_binding(Authority, Event) of
         {ok, Key, Digest} ->
             case
-                imboy_journal:expiring_grant(
+                msg_journal_route:expiring_grant(
                     Tenant, {put, Key, missing, Expiry, Digest}, remaining(Deadline)
                 )
             of
@@ -304,7 +301,7 @@ submit_group(
     is_map(Receipt),
     is_list(Rules),
     Rules =/= [],
-    (Domain =:= application orelse Domain =:= integration_system),
+    Domain =:= integration_system,
     is_integer(Source),
     Source > 0,
     is_integer(Org),
@@ -333,10 +330,10 @@ submit_group(_, _, _) ->
 submit_group_snapshot(
     Group, Epoch, #{tenant := Tenant} = Lease, Resource, Witness, Now, Expiry, Deadline
 ) ->
-    case imboy_journal:enterprise_receipt_cutover(Tenant, status, remaining(Deadline)) of
+    case msg_journal_route:enterprise_receipt_cutover(Tenant, status, remaining(Deadline)) of
         {ok, {ready, ReceiptEpoch, _, _}, _} ->
             case
-                imboy_journal:enterprise_group_send_context(
+                msg_journal_route:enterprise_group_send_context(
                     Group, Epoch, Lease, remaining(Deadline)
                 )
             of
@@ -395,7 +392,7 @@ append_group(
     },
     case publish_exact_event_grant(Tenant, Event, Authority, Expiry, Deadline) of
         {ok, Key} ->
-            Result = imboy_journal:append_enterprise_group(
+            Result = msg_journal_route:append_enterprise_group(
                 Event,
                 Group,
                 Epoch,
@@ -502,7 +499,7 @@ submit_channel(
     Org > 0,
     is_integer(Source),
     Source > 0,
-    (Domain =:= application orelse Domain =:= integration_system),
+    Domain =:= integration_system,
     is_map(Receipt),
     is_map(Witness),
     is_list(Rules),
@@ -516,10 +513,12 @@ submit_channel(
     case application:get_env(imboy, journal_lease_tenant) of
         {ok, {dedicated, Tenant}} when GrantExpiry > Now ->
             Deadline = erlang:monotonic_time(millisecond) + Timeout,
-            case imboy_journal:enterprise_receipt_cutover(Tenant, status, remaining(Deadline)) of
+            case
+                msg_journal_route:enterprise_receipt_cutover(Tenant, status, remaining(Deadline))
+            of
                 {ok, {ready, ReceiptEpoch, _, _}, _} ->
                     MsgId = elib_uuid:gen_v7(),
-                    RowId = elib_tsid:generate(enterprise_channel_message),
+                    RowId = elib_tsid:generate(channel_message),
                     Body = #{
                         <<"kind">> => <<"publish">>,
                         <<"actor_id">> => Actor,
@@ -574,7 +573,7 @@ append_channel(
             case publish_exact_event_grant(Tenant, Event, Authority, Expiry, Deadline) of
                 {ok, Key} ->
                     channel_result(
-                        imboy_journal:append_enterprise_channel(
+                        msg_journal_route:append_enterprise_channel(
                             Request,
                             Lease,
                             Authority#{resource_grant_key => Key},
@@ -596,7 +595,7 @@ channel_result({timeout, _}) -> {error, outcome_unknown};
 channel_result(_) -> {error, security_gate_closed}.
 
 response_body(
-    #{sender_kind := Kind, sender_uid := Sender, source_kind := Domain, source_id := Source},
+    #{sender_kind := Kind, sender_uid := Sender, source_id := Source},
     MsgId,
     RowId,
     Now
@@ -613,18 +612,10 @@ response_body(
         <<"sender_user_id">> => SenderId,
         <<"accepted_at">> => Now
     },
-    case Domain of
-        application ->
-            Body#{
-                <<"origin_kind">> => <<"enterprise_application">>,
-                <<"origin_application_id">> => Source
-            };
-        integration_system ->
-            Body#{
-                <<"origin_kind">> => <<"integration_system">>,
-                <<"origin_application_id">> => null,
-                <<"integration_system_id">> => Source
-            }
-    end.
+    Body#{
+        <<"origin_kind">> => <<"integration_system">>,
+        <<"origin_application_id">> => null,
+        <<"integration_system_id">> => Source
+    }.
 
 remaining(Deadline) -> max(1, Deadline - erlang:monotonic_time(millisecond)).

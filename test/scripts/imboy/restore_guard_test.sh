@@ -9,7 +9,7 @@
 # ============================================================
 set -uo pipefail
 
-cd "$(dirname "$0")/../.." || exit 1
+cd "$(dirname "$0")/../../.." || exit 1
 SCRIPT="scripts/restore_pg.sh"
 PASS=0; FAIL=0
 RED='\033[0;31m'; GREEN='\033[0;32m'; NC='\033[0m'
@@ -76,7 +76,7 @@ assert_local_rejects "非生产 target 通过守卫（止于文件不存在）" 
 echo
 echo "== B-21 演练与真实恢复同路径 =="
 
-SMOKE="scripts/restore_smoke.sh"
+SMOKE="scripts/ops/verify/restore_smoke.sh"
 
 # 演练脚本必须**委托** restore_pg.sh，而不是自己再写一遍 pg_restore。
 # 这条断言就是"同路径"的尺子：有人把恢复逻辑抄回来时它先红。
@@ -165,9 +165,11 @@ echo "== C-51/C-52 部署脚本 =="
 DEPLOY="scripts/lib/blue_green_deploy.sh"
 UNIFIED_DEPLOY="scripts/imboy-deploy.sh"
 TEST_VSN="$(tr -d '[:space:]' < VERSION)"
+TEST_SOURCE_HEAD=0123456789abcdef0123456789abcdef01234567
+TEST_NODE_NAME="prod_${TEST_SOURCE_HEAD:0:9}"
 
 assert_local_rejects "私有蓝绿实现拒绝直接调用" "内部实现" \
-  bash "$DEPLOY" example.invalid "$TEST_VSN" testnode
+  bash "$DEPLOY" example.invalid "$TEST_VSN" "$TEST_NODE_NAME"
 assert_local_rejects "统一部署入口拒绝未知选项" "用法:" \
   bash "$UNIFIED_DEPLOY" api --unknown
 
@@ -187,16 +189,23 @@ fi
 # a valid, distinct blue/green TSID identity before checking path and mode.
 DEPLOY_GUARD_ENV=(IMBOY_DEPLOY_INTERNAL=1 IMBOY_DEPLOY_TSID_DC_ID=1
   IMBOY_DEPLOY_TSID_DC_BITS=3 IMBOY_DEPLOY_TSID_BLUE_NODE_ID=1
-  IMBOY_DEPLOY_TSID_GREEN_NODE_ID=2 "IMBOY_DEPLOY_SOURCE_HEAD=$(git rev-parse HEAD)")
+  IMBOY_DEPLOY_TSID_GREEN_NODE_ID=2 "IMBOY_DEPLOY_SOURCE_HEAD=$TEST_SOURCE_HEAD")
 assert_local_rejects "E2EE mode 含非法单引号被拒绝" "IMBOY_DEPLOY_E2EE_MODE 非法" \
   "${DEPLOY_GUARD_ENV[@]}" "IMBOY_DEPLOY_E2EE_MODE=required'" \
-  bash "$DEPLOY" example.invalid "$TEST_VSN" testnode
+  bash "$DEPLOY" example.invalid "$TEST_VSN" "$TEST_NODE_NAME"
 assert_local_rejects "蓝端口含非法分号被拒绝" "无效 BLUE_PORT" \
   "${DEPLOY_GUARD_ENV[@]}" "IMBOY_DEPLOY_BLUE_PORT=9800;" \
-  bash "$DEPLOY" example.invalid "$TEST_VSN" testnode
+  bash "$DEPLOY" example.invalid "$TEST_VSN" "$TEST_NODE_NAME"
 assert_local_rejects "远端项目路径含非法引号被拒绝" "unsafe PROJECT_DIR" \
   "${DEPLOY_GUARD_ENV[@]}" "IMBOY_DEPLOY_PROJECT_DIR=/tmp/guard-fixture'" \
-  bash "$DEPLOY" example.invalid "$TEST_VSN" testnode
+  bash "$DEPLOY" example.invalid "$TEST_VSN" "$TEST_NODE_NAME"
+
+
+assert_local_rejects "节点名必须来自完整源提交" "节点身份必须由原始发布提交派生" \
+  "${DEPLOY_GUARD_ENV[@]}" bash "$DEPLOY" example.invalid "$TEST_VSN" prod_123456789
+assert_local_rejects "拒绝把未提交工作区作为发布来源" "禁止未提交的 release 工作区来源" \
+  "${DEPLOY_GUARD_ENV[@]}" IMBOY_DEPLOY_OFFLINE_WORKTREE=1 \
+  bash "$DEPLOY" --offline example.invalid "$TEST_VSN" "$TEST_NODE_NAME"
 
 # C-51：就绪判断必须探 /healthz 并校验版本，不能只看端口
 if grep -q 'wait_for_health "\$APP_PORT" "\$VSN"' "$DEPLOY"; then
@@ -285,11 +294,13 @@ EXPAND_DEF_LINE="$(grep -n '^run_expand_migrations()' "$DEPLOY" | cut -d: -f1)"
 EXPAND_CALL_LINE="$(grep -nE '^[[:space:]]*run_expand_migrations$' "$DEPLOY" | cut -d: -f1)"
 START_LINE="$(grep -nE '^start_candidate "\$APP_PORT" "\$TSID_NODE_ENV"$' "$DEPLOY" | cut -d: -f1)"
 START_BODY="$(sed -n '/^start_candidate() {$/,/^}$/p' "$DEPLOY")"
-START_DAEMON_LINE="$(printf '%s\n' "$START_BODY" | grep -E '^[[:space:]]*ssh_exec .*bin/imboy daemon' || true)"
+# ssh_exec now sends a multiline command; inspect its actual bounded daemon exec, not a comment or the function name.
+START_DAEMON_LINE="$(printf '%s\n' "$START_BODY" |
+  grep -E '^[[:space:]]+IMBOYENV=pro .* \$identity_env timeout \$timeout_args -k 5 \$HEALTH_TIMEOUT_SECS \./bin/imboy daemon([[:space:]]|$)' || true)"
 if [ -n "$EXPAND_DEF_LINE" ] && [ -n "$EXPAND_CALL_LINE" ] \
    && [ -n "$START_LINE" ] && [ "$EXPAND_DEF_LINE" -lt "$EXPAND_CALL_LINE" ] \
    && [ "$EXPAND_CALL_LINE" -lt "$START_LINE" ] \
-   && printf '%s' "$START_DAEMON_LINE" | grep -Fq "\$identity_env ./bin/imboy daemon"; then
+   && printf '%s' "$START_DAEMON_LINE" | grep -Fq '$identity_env timeout $timeout_args -k 5 $HEALTH_TIMEOUT_SECS ./bin/imboy daemon'; then
   ok "新节点启动前执行显式 expand 迁移（行 ${EXPAND_CALL_LINE} < ${START_LINE}）"
 else
   bad "expand 迁移未排在新节点启动前" "expand=${EXPAND_CALL_LINE} start=${START_LINE}"

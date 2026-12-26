@@ -57,7 +57,7 @@ COMMENT ON CONSTRAINT pk_enterprise_internal_idempotency
     '幂等作用域=(org, source_kind, source_id, key)（ADR-08：幂等作用域不再依赖'
     'Application ID，PRD §6.5；App 行 source_id==application_id 回填恒等）';
 COMMENT ON COLUMN enterprise_internal_idempotency.source_kind IS
-    '来源域：application（App credential，ib_int_）| integration_system（'
+    '来源域：application（历史 App 凭证域，已退役）| integration_system（'
     '第三方系统，ibs_）；与 ck_eii_source_pair 双向钉死 domain-列对应';
 COMMENT ON COLUMN enterprise_internal_idempotency.source_id IS
     '来源主体 ID：application 域=application_id（与 application_id 列恒等，'

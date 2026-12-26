@@ -23,7 +23,7 @@ ws_session_drill_test_() ->
         Paths = [filename:absname(P) || P <- code:get_path(), filelib:is_dir(P)],
         Opts = #{connection => standard_io, args => ["+S", "2", "-pa" | lists:reverse(Paths)]},
         Dir = filename:join(
-            "/tmp",
+            imboy_eunit_tmp:root(),
             "imboy-m07-" ++ os:getpid() ++ "-" ++
                 integer_to_list(erlang:unique_integer([positive]))
         ),
@@ -75,25 +75,35 @@ ws_session_drill(Dir) ->
     {active, St2} = msg_journal_ws_session:heartbeat(unavailable, St1),
     true = maps:get(journal_restricted, St2, false),
 
-    %% --- L3 handler v1 restricted heartbeats under PG-down ----------------
+    %% --- L3 handler v1 heartbeats under PG-down liveness -----------------
+    %% 2026-12-07（f6e97c5ad）起 heartbeat_reply → renew_heartbeat/1 的续租
+    %% 走 PG-backed lease-facts 事实门（read_authorization 在 writable
+    %% primary 复验 user/device/session/relation），续租成功即解除受限；
+    %% 真正全库停机时该事实门失败 → lease_storage_unavailable →
+    %% heartbeat(unavailable) 保持受限（受限续命由 mock 级套件覆盖）。
+    %% 本夹具的 PG-down 只打 liveness seam，lease-facts seam 健康，
+    %% 故 handler 心跳续租成功 → 受限解除。受限态业务帧 fail-closed
+    %% 覆盖移到 L3b：先以 heartbeat(unavailable) 重新进入受限态。
     {reply, {text, <<"PONG">>}, St3a, hibernate} =
         websocket_handler:websocket_handle({text, <<"PING">>}, St2),
     {reply, {text, <<"pong">>}, St3b, hibernate} =
         websocket_handler:websocket_handle({text, <<"ping">>}, St3a),
-    true = maps:get(journal_restricted, St3b, false),
+    false = is_map_key(journal_restricted, St3b),
 
     %% --- L3b restricted business frame is refused (fail-closed) ----------
+    {active, St3r} = msg_journal_ws_session:heartbeat(unavailable, St3b),
+    true = maps:get(journal_restricted, St3r, false),
     {reply, {text, Refusal}, _St3c, hibernate} =
-        websocket_handler:websocket_handle({text, <<"{\"action\":\"im\"}">>}, St3b),
+        websocket_handler:websocket_handle({text, <<"{\"action\":\"im\"}">>}, St3r),
     true = binary:match(Refusal, <<"service_unavailable">>) =/= nomatch,
 
     %% --- L4 handler v2 heartbeat parity (same lease/quorum path) ----------
-    V2State = St3b#{framing => v2},
+    V2State = St3r#{framing => v2},
     {reply, {binary, PongBin}, St4, hibernate} =
         websocket_handler:websocket_handle({binary, imboy_frame:heartbeat_ping(16#05AA)}, V2State),
     {ok, #imboy_frame{type = ?FRAME_TYPE_HEARTBEAT_PONG, payload = <<16#05AA:16/big-unsigned>>}} =
         imboy_codec:unwrap_v2_frame(PongBin),
-    true = maps:get(journal_restricted, St4, false),
+    false = is_map_key(journal_restricted, St4),
 
     %% --- L5 Lease Renewal: active heartbeat re-issues a fresh lease -------
     {_, Sig2} = maps:get(journal_session_lease, St2),

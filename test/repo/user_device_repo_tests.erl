@@ -211,3 +211,21 @@ save_empty_did_test_() ->
         %% 空 DID 返回 {ok, 0}
         ?assertEqual({ok, 0}, Result)
     end).
+
+relogin_preserves_reported_key_test_() ->
+    ?TEST_WITH_DB_TIMEOUT(60, fun() ->
+        Uid = 999999,
+        Did = <<"test_relogin_device">>,
+        Now = elib_dt:now(),
+        Params = #{<<"cos">> => <<"ios">>},
+        Save = fun(P) -> user_device_repo:save(Now, Uid, Did, P) end,
+        Keys = fun() ->
+            {ok, Rows} = user_device_repo:list_public_keys(Uid),
+            [K || #{<<"device_id">> := D, <<"public_key">> := K} <- Rows, D =:= Did]
+        end,
+        {ok, Id} = Save(Params#{<<"public_key">> => <<"reported">>}),
+        ?assertEqual({ok, Id}, Save(Params)),
+        ?assertEqual([<<"reported">>], Keys()),
+        ?assertEqual({ok, Id}, Save(Params#{<<"public_key">> => <<"rotated">>})),
+        ?assertEqual([<<"rotated">>], Keys())
+    end).

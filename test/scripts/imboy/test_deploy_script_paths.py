@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import textwrap
 import unittest
@@ -102,20 +103,65 @@ class DeploymentScriptPathTest(unittest.TestCase):
         )
         self.assertIn('if [[ "$COMPONENT" == web || "$COMPONENT" == all ]]; then', cli)
 
-    def test_journal_member_node_overrides_config_and_auto_uses_offline_upgrade(self):
-        # 配置里的节点名与 Journal 落盘成员不一致时，以落盘成员为准并自动走离线升级。
+    def test_cli_uses_original_release_sha_not_persisted_node_name(self):
         cli = (ROOT / "scripts/imboy-deploy.sh").read_text(encoding="utf-8")
-        self.assertIn("PROBE_JOURNAL_MEMBER=1 check_prod_config", cli)
-        resolve = cli.index(
-            'if [[ ( "$COMPONENT" == api || "$COMPONENT" == all ) && -n "${JOURNAL_MEMBER_NODE:-}" ]]; then'
-        )
-        tail = cli[resolve:]
-        self.assertIn('DEPLOY_NODE_NAME="$journal_member_name"', tail)
-        self.assertIn("DEPLOY_ARGS+=(--offline)", tail)
-        self.assertIn("all) OFFLINE_UPGRADE=1; DEPLOY_ARGS+=(--offline) ;;", cli)
+        # Public CLI behavioral assertions run in migrate_gate_test.sh. These guards
+        # keep approval/immutable-source checks ahead of transport and blue/green.
+        clean = cli.index('require_clean_source "$BACKEND_REPO_ROOT" "Backend 源码" release')
+        bind = cli.index('RELEASE_NODE_NAME="prod_${BACKEND_SOURCE_HEAD:0:9}"')
+        probe = cli.index("PROBE_JOURNAL_MEMBER=1 check_prod_config")
+        connect = cli.index("\n_ssh_connect\n")
+        self.assertLess(clean, bind)
+        self.assertLess(bind, connect)
+        self.assertLess(connect, probe)
+        self.assertIn('show "$BACKEND_SOURCE_HEAD:VERSION"', cli[clean:bind])
+        self.assertNotIn("sync_local_release_version", cli)
+        self.assertNotIn('auto_gen_node_name', cli)
+        # A persisted name may request an offline sequence but never supply the
+        # candidate name. A maintenance marker binds the full original SHA/name.
+        policy = cli[probe:cli.index('case "$COMPONENT" in', probe)]
+        self.assertIn('原地重签要求等长名', policy)
+        self.assertIn('必须显式使用 api --offline', policy)
+        self.assertIn('DEPLOY_ARGS+=(--offline)', policy)
+        self.assertIn('"$txn_state" == "$BACKEND_SOURCE_HEAD $RELEASE_NODE_NAME"', policy)
+        self.assertNotRegex(policy, r"(?m)^\s*DEPLOY_NODE_NAME=")
+        self.assertNotIn("DEPLOY_ALLOW_REKEY", cli)
+
+    def test_backend_local_release_sync_reads_only_the_exact_git_archive(self):
         lib = (ROOT / "scripts/lib/blue_green_deploy.sh").read_text(encoding="utf-8")
-        # 同版本同固定节点名的离线升级：活动目录源码已变时给候选加源码头短 sha 后缀。
-        self.assertIn('RELEASE_DIR="${RELEASE_DIR}-${SOURCE_HEAD:0:9}"', lib)
+        declare = lib.index('LOCAL_SNAPSHOT=$(mktemp -d)')
+        archive = lib.index('git -C "$LOCAL_SRC_DIR" archive "$SOURCE_HEAD"', declare)
+        local_sync = lib.index('phase "源码与迁移同步"', archive)
+        self.assertRegex(lib[:declare], r"if \[ \"\$LOCAL_MODE\" -eq 1 \]; then\s*$")
+        self.assertIn('LOCAL_SRC_DIR=$LOCAL_SNAPSHOT', lib[archive:local_sync])
+        self.assertNotIn('OFFLINE_WORKTREE=1;', lib[declare:local_sync])
+        self.assertIn('禁止未提交的 release 工作区来源', lib[:declare])
+        self.assertIn("--exclude='/relxpro.config'", lib[local_sync:])
+        self.assertIn("active_release_node_is", lib)
+        self.assertIn('rm -f \'$PROJECT_DIR/.imboy-deploy-node-name\'', lib)
+
+    def test_release_identity_is_verified_before_stop_or_traffic_switch(self):
+        lib = (ROOT / "scripts/lib/blue_green_deploy.sh").read_text(encoding="utf-8")
+        # The substrate must use the actual healthy listener, not just the
+        # expected short name written into a release directory or /healthz.
+        admission = lib.index('managed_release_identity "$RELEASE_DIR" "$SOURCE_HEAD" >/dev/null')
+        effective = lib.index('require_release_runtime_inputs "$RELEASE_DIR"', admission)
+        stop = lib.index('stop_old_node\n', effective)
+        launch = lib.index('start_candidate "$APP_PORT"', stop)
+        ready = lib.index('require_running_release_identity "$APP_PORT" "$RELEASE_DIR" "$SOURCE_HEAD"', launch)
+        self.assertLess(admission, effective)
+        self.assertLess(effective, stop)
+        self.assertLess(stop, launch)
+        self.assertLess(launch, ready)
+        self.assertLess(ready, lib.index('switch_nginx "$OLD_PORT" "$APP_PORT"', ready))
+        self.assertIn('check_release_name_collision\n', lib[:admission])
+        rollback = lib.index('require_running_release_identity "$RB_PORT" "$RB_DIR_RB"')
+        self.assertLess(rollback, lib.index(': imboy-nginx-rollback', rollback))
+        running = lib[lib.index("require_running_release_identity() {"):]
+        running = running[:running.index("\n}")]
+        self.assertIn("/readyz", running)
+        self.assertIn("find_running_release_for_port", running)
+        self.assertIn("managed_release_identity", running)
 
 
 class BootConfigGuardTest(unittest.TestCase):
@@ -178,20 +224,30 @@ class BootConfigGuardTest(unittest.TestCase):
         # 离线升级先停旧节点、跑迁移才启动候选：启动级校验必须排在任何启停之前。
         source = (ROOT / "scripts/lib/blue_green_deploy.sh").read_text(encoding="utf-8")
         gate = source.index("escript '$PROJECT_DIR/scripts/release/validate_boot_config.escript'")
-        offline_stop = source.index("\n  stop_old_node\n  offline_upgrade_db migrate")
+        offline_branch = source.index('if [ "$OFFLINE_UPGRADE" -eq 1 ]; then\n  START_AUTO_MIGRATE=false')
+        offline_stop = source.index("stop_old_node\n", offline_branch)
+        offline_migrate = source.index("offline_upgrade_db migrate", offline_branch)
         first_start = source.index('start_candidate "$APP_PORT"')
         self.assertLess(gate, offline_stop)
         self.assertLess(gate, first_start)
         # 缺 PASS 判定必须失败，不得静默跳过（overlay 曾因 test 恒 false 被静默跳过）。
         self.assertIn("grep -q '^BOOT_CONFIG=PASS'", source)
         # 2026-12-15 第二次停机：候选换了节点名，Journal 落盘成员打不开，旧节点停掉之后才崩。
-        # 启动前门禁与续跑路径都必须带上候选节点名核对落盘身份。
-        main_gate = source.index('BOOT_GUARD_OUT="$(ssh_capture "')
+        # 启动前门禁（--rekey-pending 仅离线时序）与续跑路径都必须带上候选节点名核对落盘身份。
+        main_gate = source.index('boot_guard_run() {')
         self.assertIn("--node-name '${NODE_NAME}@${NODE_HOST}'", source[main_gate:offline_stop])
         resume_start = source.index('start_candidate "$OLD_PORT"')
         resume_gate = source.index("journal_store_gate || fail")
         self.assertLess(resume_gate, resume_start)
         self.assertIn("JOURNAL_STORE=", source[main_gate:offline_stop])
+        # 2026-12-16 v5 重签时序：--rekey-pending 只在离线时序传给守卫（蓝绿并存不得带）；
+        # 重签之后、启动候选之前以目标完整名严格复核（不带标志），未完成事务一律拒绝。
+        rekey_flag = source.index('REKEY_FLAG=""')
+        self.assertIn('REKEY_FLAG="--rekey-pending"', source[rekey_flag:main_gate])
+        strict_gate = source.index(": imboy-post-rekey-strict-gate")
+        self.assertLess(offline_stop, strict_gate)
+        self.assertLess(strict_gate, offline_migrate)
+        self.assertLess(offline_migrate, first_start)
 
     def test_guard_self_test_passes(self):
         self.require_escript()
@@ -410,6 +466,9 @@ class BootConfigGuardTest(unittest.TestCase):
         self.assertFalse(missing.exists())
 
     def test_apply_refuses_unsafe_dir_or_unbootable_result_without_writing(self):
+        # 本用例首段直接以 escript 为可执行文件拉起守卫；无 Erlang 的 CI job
+        # （Scripts registry guardrail 只装 Python）必须按惯例让位。
+        self.require_escript()
         config = self.config("incident.config", self.APP_BLOCK)
         before = config.read_bytes()
         result = subprocess.run(
@@ -483,17 +542,30 @@ class BootConfigGuardTest(unittest.TestCase):
     def gate_config(self, *blocks):
         return "[\n    " + ",\n    ".join(blocks) + "\n].\n"
 
+    def release_fixture(self, release, version=60):
+        """按 B-31 的真实 release 目录结构编译版本模块，不用声明值绕过侧加载。"""
+        ebin = release / "lib/imboy_journal-1.0.0/ebin"
+        ebin.mkdir(parents=True)
+        src = self.root / "imboy_journal_wal_machine.erl"
+        src.write_text(
+            "-module(imboy_journal_wal_machine).\n-export([version/0]).\n"
+            f"version() -> {version}.\n",
+            encoding="utf-8",
+        )
+        subprocess.run(["erlc", "-o", str(ebin), str(src)], check=True)
+        return release / "lib"
+
     def run_gate(self, case, sys_config_text, journal_dir=None, node_name=None):
-        """启动前门禁原样本地执行：从 blue_green_deploy.sh 截取门禁片段，ssh_capture
-        换成本地 bash，release 树是假的，守卫用仓库真身。返回 (进程结果, 版本目录)。"""
+        """启动前门禁原样本地执行：从 blue_green_deploy.sh 截取门禁片段（REKEY_FLAG 起、
+        成功 ok 行止，含 boot_guard_run 与遗留事务 resume 重试），ssh_capture 换成本地
+        bash，release 树是假的，守卫用仓库真身。返回 (进程结果, 版本目录)。"""
         self.require_escript()
         source = (ROOT / "scripts/lib/blue_green_deploy.sh").read_text(encoding="utf-8")
-        start = source.index(
-            'BOOT_GUARD_OUT="$(ssh_capture "\n  set -eu\n  REL_VSN_DIR='
-        )
+        start = source.index('REKEY_FLAG=""')
         tail = source[start:]
         gate = tail[: tail.index("\n", tail.index('ok "Journal 落盘存储身份校验通过'))]
         release = self.root / case / "release"
+        self.release_fixture(release)
         vsn_dir = release / "releases/1.0.0"
         vsn_dir.mkdir(parents=True)
         (vsn_dir / "sys.config").write_text(sys_config_text, encoding="utf-8")
@@ -520,8 +592,11 @@ class BootConfigGuardTest(unittest.TestCase):
                 f"""\
                 set -Eeuo pipefail
                 ssh_capture() {{ bash -c "$1"; }}
+                ssh_exec() {{ bash -c "$1"; }}
+                log()   {{ echo "LOG $*"; }}
                 fail() {{ echo "FAIL $*" >&2; exit 1; }}
                 ok()   {{ echo "OK $*"; }}
+                OFFLINE_UPGRADE=0
                 UPGRADE_MARKER=/unused/offline/marker
                 UPGRADE_PENDING=0
                 UPGRADE_HINT=""
@@ -634,27 +709,40 @@ class BootConfigGuardTest(unittest.TestCase):
         member = store / "ra" / "UID1"
         member.mkdir(parents=True)
         (member / "config").write_text(config, encoding="utf-8")
+        # 与守卫自测 mv_wal_noop 形态相同：仅为版本扫描提供 ETF 字节，不当作可恢复 WAL。
+        (store / ".imboy_journal_storage_format").write_bytes(b"wal-v1")
+        wal = store / "ra/wal/0000000000000001.wal"
+        wal.parent.mkdir()
         identity = store / "identity"
         identity.mkdir()
         script = self.root / "write_term.escript"
         script.write_text(
             "#!/usr/bin/env escript\n"
-            "main([Path]) ->\n"
-            "    file:write_file(Path, term_to_binary(#{schema_version => 1, system => imboy_journal,\n"
+            "main([Path, Wal]) ->\n"
+            "    Noop = term_to_binary({noop, #{ts => 1797426192000}, 58}),\n"
+            '    ok = file:write_file(Wal, [<<"RAWA", 1:8, 0:32>>, Noop]),\n'
+            "    ok = file:write_file(Path, term_to_binary(#{schema_version => 1, system => imboy_journal,\n"
             f"        cluster => imboy_journal, server_id => {{imboy_journal, '{node}'}},\n"
             f"        uid => <<\"UID1\">>, members => ['{node}']}}, [compressed])),\n"
             "    halt(0).\n",
             encoding="utf-8",
         )
-        subprocess.run(["escript", str(script), str(identity / "imboy_journal.term")], check=True)
+        subprocess.run(
+            ["escript", str(script), str(identity / "imboy_journal.term"), str(wal)], check=True,
+        )
 
     @staticmethod
     def store_bytes(store):
         return sorted((p.relative_to(store), p.read_bytes()) for p in store.rglob("*") if p.is_file())
 
-    def guard_with_node(self, config, node):
+    def guard_with_node(self, config, node, lib=None):
+        if lib is None:
+            lib = self.root / "candidate/lib"
+            if not lib.exists():
+                self.release_fixture(lib.parent)
         return subprocess.run(
-            ["escript", str(self.guard), "--node-name", node, str(config), *self.REQUIRED_KEYS],
+            ["escript", str(self.guard), "--node-name", node, "--release-lib-dir", str(lib),
+             str(config), *self.REQUIRED_KEYS],
             capture_output=True, text=True,
         )
 
@@ -670,6 +758,7 @@ class BootConfigGuardTest(unittest.TestCase):
         store_before = self.store_bytes(store)
         same = self.guard_with_node(config, self.OLD_NODE)
         self.assertEqual(same.returncode, 0, same.stdout + same.stderr)
+        self.assertIn("journal_machine_version=release=60 on_disk=58", same.stdout.splitlines())
         self.assertEqual(same.stdout.splitlines()[-1], f"JOURNAL_STORE=BOUND node={self.OLD_NODE}")
         renamed = self.guard_with_node(config, "prod_new@127.0.0.1")
         self.assert_no_secret(renamed)
@@ -686,6 +775,32 @@ class BootConfigGuardTest(unittest.TestCase):
         # 守卫对配置与落盘存储都只读。
         self.assertEqual(config.read_bytes(), config_before)
         self.assertEqual(self.store_bytes(store), store_before)
+
+    def test_store_guard_rejects_unproven_or_older_release_and_missing_format(self):
+        self.require_escript()
+        current = self.release_fixture(self.root / "current")
+        older = self.release_fixture(self.root / "older", version=57)
+        for lib, reason in (
+            (self.root / "missing/lib", "journal_machine_version_release_unknown"),
+            (older, "journal_machine_version_ahead_of_release"),
+            (current, "journal_storage_format_missing"),
+        ):
+            with self.subTest(reason=reason):
+                store = self.root / reason
+                self.journal_store(store)
+                config = self.config(
+                    f"{reason}.config", self.APP_BLOCK,
+                    self.JOURNAL_BLOCK.replace("/var/lib/imboy/journal", str(store)),
+                )
+                if reason == "journal_storage_format_missing":
+                    (store / ".imboy_journal_storage_format").unlink()
+                before = self.store_bytes(store)
+                result = self.guard_with_node(config, self.OLD_NODE, lib)
+                self.assert_no_secret(result)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(f"BOOT_CONFIG=FAIL {reason}", result.stdout)
+                self.assertNotIn("JOURNAL_STORE=BOUND", result.stdout)
+                self.assertEqual(before, self.store_bytes(store))
 
     def test_store_retention_change_is_refused_before_boot(self):
         # 库同样比对保留策略三项：候选改了 max_pending_payload_bytes 就打不开既有存储。
@@ -721,7 +836,9 @@ class BootConfigGuardTest(unittest.TestCase):
             "candidate prod_new@127.0.0.1",
             result.stderr,
         )
-        self.assertIn("DEPLOY_NODE_NAME=prod_old", result.stderr)
+        self.assertIn("保持该发布提交派生名不变", result.stderr)
+        self.assertIn("只有同宽且归属一致时才使用 api --offline", result.stderr)
+        self.assertNotIn("DEPLOY_NODE_NAME=prod_old", result.stderr)
         self.assertNotIn("补齐配置真源", result.stderr)
         self.assertEqual((vsn_dir / "sys.config").read_text(encoding="utf-8"), text)
         self.assertEqual(self.store_bytes(store), store_before)
@@ -1016,5 +1133,85 @@ fi
         self.assertEqual([source.index(s) for s in steps], sorted(source.index(s) for s in steps))
 
 
+# ---- `--ci` 严格入口 -----------------------------------------------------------
+# quality.yml 的 Scripts registry guardrail job 以 `python3 <本文件> --ci` 运行本套件。
+# 旧写法（unittest discover）在没有 Erlang 的 runner 上：绝大多数用例靠
+# require_escript()/setUp 的 skip 让位，个别直接 FileNotFoundError 报错；即便给报错的
+# 用例补上 skip 变成全绿，也证明不了用例真的执行过。严格入口不接受任何让位：工具先齐、
+# 用例全跑，只认 test_relxpro_release_apps_match_relx_config 这一条精确例外
+# （relxpro.config 被 .gitignore 覆盖，CI 检出里本就不存在）。
+CI_REQUIRED_TOOLS = ("python3", "bash", "git", "erl", "escript", "erlc")
+CI_ALLOWED_SKIP_ID = (
+    f"{DeploymentScriptPathTest.__module__}.{DeploymentScriptPathTest.__name__}"
+    f".{DeploymentScriptPathTest.test_relxpro_release_apps_match_relx_config.__name__}"
+)
+CI_ALLOWED_SKIP_REASON = "relxpro.config not present (untracked deploy-local file)"
+
+
+def ci_leaf_tests(suite):
+    """套件里的每个用例（套件可以嵌套）。"""
+    for item in suite:
+        if isinstance(item, unittest.TestSuite):
+            yield from ci_leaf_tests(item)
+        else:
+            yield item
+
+
+def ci_verdict(result, discovered):
+    """严格裁决一次跑完的 unittest 结果对象；返回 (是否通过, 统计行, 拒绝原因)。"""
+    reasons = []
+    allowed_skips = 0
+    unexpected = []
+    for test, reason in result.skipped:
+        if allowed_skips == 0 and test.id() == CI_ALLOWED_SKIP_ID and reason == CI_ALLOWED_SKIP_REASON:
+            allowed_skips = 1
+        else:
+            unexpected.append(f"{test.id()} ({reason})")
+    skipped = len(result.skipped)
+    executed = result.testsRun - skipped
+    stats = (
+        f"discovered={discovered} run={result.testsRun} executed={executed}"
+        f" allowed_skips={allowed_skips} unexpected_skips={len(unexpected)}"
+        f" failures={len(result.failures)} errors={len(result.errors)}"
+        f" expected_failures={len(result.expectedFailures)}"
+        f" unexpected_successes={len(result.unexpectedSuccesses)}"
+    )
+    if discovered == 0:
+        reasons.append("no tests discovered")
+    if result.testsRun != discovered:
+        reasons.append(f"ran {result.testsRun} of {discovered} discovered tests")
+    if executed == 0:
+        reasons.append("no test actually executed")
+    if result.failures or result.errors:
+        reasons.append(f"{len(result.failures)} failure(s), {len(result.errors)} error(s)")
+    if result.expectedFailures:
+        reasons.append(f"{len(result.expectedFailures)} expected failure(s) (xfail)")
+    if result.unexpectedSuccesses:
+        reasons.append(f"{len(result.unexpectedSuccesses)} unexpected success(es)")
+    reasons.extend(f"unexpected skip: {item}" for item in unexpected)
+    if allowed_skips and (ROOT / "relxpro.config").exists():
+        reasons.append("allowed skip claims relxpro.config is absent, but it is present")
+    return not reasons, stats, reasons
+
+
+def run_ci():
+    """`--ci` 入口：预检不过不进套件；任何静默让位都非零退出。"""
+    missing = [tool for tool in CI_REQUIRED_TOOLS if shutil.which(tool) is None]
+    if missing:
+        print(f"DEPLOY_TEST_GATE=FAIL tools missing on PATH: {', '.join(missing)}")
+        return 1
+    suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
+    discovered = sum(1 for _ in ci_leaf_tests(suite))
+    result = unittest.TextTestRunner(verbosity=2).run(suite)
+    passed, stats, reasons = ci_verdict(result, discovered)
+    print(f"DEPLOY_TEST_GATE {stats}")
+    for reason in reasons:
+        print(f"DEPLOY_TEST_GATE=REJECT {reason}")
+    print(f"DEPLOY_TEST_GATE={'PASS' if passed else 'FAIL'}")
+    return 0 if passed else 1
+
+
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--ci"]:
+        sys.exit(run_ci())
     unittest.main()

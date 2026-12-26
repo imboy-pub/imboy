@@ -10,9 +10,10 @@
 -- response (secret_once contract).
 -- secret_sha256 is an OPTIONAL audit digest only and never participates in
 -- verification.
--- credential_prefix is the global auth dispatch locator: systems use `ibs_`,
--- the existing App credential domain keeps `ib_int_` untouched (ADR-01
--- deterministic single-domain routing; no A-then-B fallthrough).
+-- credential_prefix is the global auth dispatch locator: systems use `ibs_`.
+-- (History note: the retired application credential domain was removed later;
+--   this migration predates the single-domain cutover and routed only the
+--   integration_system domain here.)
 -- erlang_migrate supplies the transaction; do not add BEGIN/COMMIT here.
 SET lock_timeout = '5s';
 SET statement_timeout = '15min';
@@ -46,7 +47,7 @@ COMMENT ON TABLE enterprise_integration_access_key IS
     'one system may hold several active keys to overlap rotation windows.';
 COMMENT ON COLUMN enterprise_integration_access_key.credential_prefix IS
     'Access Key ID locator, globally unique, shaped ibs_<id>; auth routes this '
-    'domain deterministically (ib_int_ stays App-only)';
+    'domain to the integration_system credential chain';
 COMMENT ON COLUMN enterprise_integration_access_key.signing_secret_enc IS
     'AEAD-encrypted API Secret (enterprise_application_credential pattern); '
     'HMAC-SHA256 verification requires a recoverable secret, so digest-only '

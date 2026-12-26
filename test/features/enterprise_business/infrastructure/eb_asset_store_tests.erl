@@ -10,6 +10,7 @@
 %%% 证明契约语义。**不得**据此宣称「真实 Garage 验收通过」；本卡结论口径固定为
 %%% `adapter_contract_verified_locally; real_garage_acceptance=NOT_RUN`。
 -module(eb_asset_store_tests).
+-export([cases/1]).
 
 -include_lib("eunit/include/eunit.hrl").
 -include("eunit_setup.hrl").

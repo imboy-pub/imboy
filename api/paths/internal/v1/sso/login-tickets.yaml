@@ -11,10 +11,10 @@ post:
     登录等价（G-6 非唯一映射 fail-closed）。断言原文/Secret 零入审计。
   operationId: integrationSsoLoginTicketIssue
   security:
-    - ibIntHmacCredential: []
-      ibIntHmacTimestamp: []
-      ibIntHmacNonce: []
-      ibIntHmacSignature: []
+    - ibsHmacCredential: []
+      ibsHmacTimestamp: []
+      ibsHmacNonce: []
+      ibsHmacSignature: []
   x-imboy-authentication: hmac
   x-imboy-rate-bucket: internal_sso
   x-imboy-idempotency: not_required

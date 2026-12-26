@@ -257,10 +257,13 @@ governance_cases(C) ->
                 govern(1, detail, #{business_identity_id => 1})
             ),
             ?assertEqual(1, count(C, <<"SELECT count(*) FROM customer_service_event">>)),
-            {ok, _, [{<<"application">>, null, <<"77">>, <<"synthetic-governance-request">>}]} =
+            {ok, _, [
+                {<<"integration_system">>, null, <<"integration_system">>, <<"77">>,
+                    <<"synthetic-governance-request">>}
+            ]} =
                 epgsql:equery(
                     C,
-                    <<"SELECT actor_kind,actor_user_id,detail->>'application_id',detail->>'correlation_id' FROM customer_service_event">>,
+                    <<"SELECT actor_kind,actor_user_id,detail->>'source_kind',detail->>'source_id',detail->>'correlation_id' FROM customer_service_event">>,
                     []
                 )
         end},
@@ -376,7 +379,7 @@ governance_params(Conn, Operation, Params) ->
     Params#{
         connection => Conn,
         operation => Operation,
-        application_id => 77,
+        integration_system_id => 77,
         correlation_id => <<"synthetic-governance-request">>
     }.
 
@@ -426,19 +429,23 @@ sql(C, Query) ->
 
 cs_seat_tx_eunit_test_() ->
     {timeout, 600,
-        {setup, fun cs_seat_tx_setup/0, fun cs_seat_tx_cleanup/1, fun({C, _Db}) ->
+        {setup, fun cs_seat_tx_setup/0, fun cs_seat_tx_cleanup/1, fun({State, C, _Db}) ->
             cases(C) ++ audit_cases(C) ++ governance_cases(C)
         end}}.
 
 cs_seat_tx_setup() ->
-    % 真 pooler 池指向 attv5_chain_cs15tx（裸库 DROP+CREATE 幂等）；生产代码
-    % 经 elib_pg→pooler 正常取连；仅保留 sql_driver / cs_tsid harness meck。
-    Base = #{host => "127.0.0.1", port => 4323, username => "imboy_user", password => "abc54321"},
-    Db = <<"attv5_chain_cs15tx">>,
-    {ok, Maint} = epgsql:connect(Base#{database => "postgres"}),
-    {ok, _, _} = epgsql:squery(Maint, <<"DROP DATABASE IF EXISTS ", Db/binary>>),
-    {ok, _, _} = epgsql:squery(Maint, <<"CREATE DATABASE ", Db/binary>>),
-    epgsql:close(Maint),
+    % 真 pooler 池指向一次性 marker 库（guardrails §7：原先钉名直连共享 dev
+    % 4323 的 attv5_chain_cs15tx 已禁）：连接目标由 env 前缀 CS15TX 解析
+    % （CS15TX_PG_HOST/_PG_PORT/_PG_USER/_PG_PASSWORD 可覆盖，回落 eunit VM
+    % 配置）；schema_mode => empty 承载本 harness 的最小 CS schema，release
+    % 时整库 DROP，不再残留钉名库；生产代码经 elib_pg→pooler 正常取连；
+    % 仅保留 sql_driver / cs_tsid harness meck。
+    State = inttest_marker_db:provision(#{
+        env_prefix => <<"CS15TX">>,
+        schema_mode => empty,
+        connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]}
+    }),
+    #{conn := C, db := Db, server := Server} = State,
     application:ensure_all_started(pooler),
     _ = pooler:rm_pool(pgsql),
     {ok, _} = pooler:new_pool(#{
@@ -447,14 +454,9 @@ cs_seat_tx_setup() ->
         max_count => 6,
         start_mfa =>
             {epgsql, connect, [
-                Base#{
-                    database => binary_to_list(Db),
-                    codecs => [{epgsql_codec_rfc3339_bin, []}]
-                }
+                inttest_marker_db:connect_opts(Server, Db)
             ]}
     }),
-    Connect = fun() -> epgsql:connect(Base#{database => binary_to_list(Db)}) end,
-    {ok, C} = Connect(),
     sql(C, <<
         "CREATE TABLE customer_service_seat (organization_id bigint, business_identity_id bigint PRIMARY KEY,"
         " function_key text, enabled boolean, max_concurrent integer, created_by_user_id bigint,"
@@ -471,19 +473,11 @@ cs_seat_tx_setup() ->
     meck:expect(config_ds, env, fun(sql_driver) -> pgsql end),
     meck:new(cs_tsid, [non_strict, no_link]),
     meck:expect(cs_tsid, new_id, fun(_) -> erlang:unique_integer([positive, monotonic]) end),
-    {C, Db}.
+    {State, C, Db}.
 
-cs_seat_tx_cleanup({C, Db}) ->
+cs_seat_tx_cleanup({State, C, _Db}) ->
     meck:unload(),
     epgsql:close(C),
     _ = pooler:rm_pool(pgsql),
-    {ok, Maint} = epgsql:connect(#{
-        host => "127.0.0.1",
-        port => 4323,
-        username => "imboy_user",
-        password => "abc54321",
-        database => "postgres"
-    }),
-    {ok, _, _} = epgsql:squery(Maint, <<"DROP DATABASE IF EXISTS ", Db/binary>>),
-    epgsql:close(Maint),
+    inttest_marker_db:release(State),
     ok.

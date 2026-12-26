@@ -65,13 +65,13 @@ replay_entitled(Channel, Message, User, Generation, Status, Audience, Rows, Rend
     Scope = <<"channel:", (integer_to_binary(Channel))/binary>>,
     Partition = imboy_journal:fenced_event_partition(Tenant, Scope),
     Timeout = msg_journal_projector:timeout_ms(),
-    {ok, {{_, _}, Head}, _} = imboy_journal:partition_head(Partition, Timeout),
+    {ok, {{_, _}, Head}, _} = msg_journal_route:partition_head(Partition, Timeout),
     {ok, State} = msg_journal_channel_message_origin:current(Channel, Message, Head, Timeout),
     case Render(State, Partition, Timeout) of
         {ok, Body} when is_map(Body) ->
             {ok, Status} = msg_journal_channel_cutover:replay_status_precondition(Channel),
             {ok, Audience} = msg_journal_channel_cutover:audience_precondition(Channel, Rows),
-            {ok, {{_, _}, Head}, _} = imboy_journal:partition_head(Partition, Timeout),
+            {ok, {{_, _}, Head}, _} = msg_journal_route:partition_head(Partition, Timeout),
             case entitled(User, Generation, Rows) of
                 true -> {ok, Body};
                 false -> {ok, false}
@@ -93,8 +93,8 @@ moderation_input(Channel, Message, #{publish_seq := Seq, author := Actor}, Parti
 
 read_event(Channel, Message, Partition, Seq, Timeout) ->
     {ok, {ok, [#{partition_key := Partition, partition_seq := Seq, payload := Payload} = Event]}, _} =
-        imboy_journal:read_partition_page(Partition, Seq, 1, Timeout),
-    {ok, ok, _} = imboy_journal:verify_fenced_event(Event, Timeout),
+        msg_journal_route:read_partition_page(Partition, Seq, 1, Timeout),
+    {ok, ok, _} = msg_journal_route:verify_fenced_event(Event, Timeout),
     #{<<"domain">> := <<"channel_feed">>, <<"channel_id">> := Channel, <<"message_id">> := Message} =
         Body =
         json:decode(Payload),

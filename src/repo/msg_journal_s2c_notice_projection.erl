@@ -17,7 +17,7 @@ project(
         payload := Encoded
     } = Event
 ) ->
-    case imboy_journal:verify_recipient(Event, msg_journal_projector:timeout_ms()) of
+    case msg_journal_route:verify_recipient(Event, msg_journal_projector:timeout_ms()) of
         {ok, {ok, {_Tenant, Recipient}}, _Leader} ->
             project_verified(Conn, EventId, Recipient, json:decode(Encoded));
         Other ->

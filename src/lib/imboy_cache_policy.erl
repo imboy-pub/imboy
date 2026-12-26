@@ -127,8 +127,11 @@ registry_entry(NS) ->
 %% 元组首项和裸原子均为 namespace；不按元组长度遗漏凭据 Key。
 -spec namespace_of(term()) -> atom() | undefined.
 namespace_of(Key) when is_atom(Key) -> Key;
-namespace_of(Key) when is_tuple(Key), tuple_size(Key) > 0, is_atom(element(1, Key)) ->
-    element(1, Key);
+namespace_of(Key) when is_tuple(Key), tuple_size(Key) > 0 ->
+    case element(1, Key) of
+        Namespace when is_atom(Namespace) -> Namespace;
+        _ -> undefined
+    end;
 namespace_of(_) ->
     undefined.
 
@@ -372,7 +375,7 @@ registry_parts(Overrides) ->
 %% while retaining only a binary token rather than a local fun.
 cached_digest(Name, Inputs, PartsFun) ->
     Key = {?MODULE, digest, Name},
-    {new_uniq, CodeVersion} = erlang:fun_info(PartsFun, new_uniq),
+    {new_uniq, CodeVersion} = lists:keyfind(new_uniq, 1, erlang:fun_info(PartsFun)),
     case erlang:get(Key) of
         {Inputs, CodeVersion, Digest} ->
             Digest;
@@ -694,7 +697,15 @@ event_origin_checks(Event) ->
         },
         {fun() -> is_integer(Seq) andalso Seq >= 0 end, invalid_origin_seq},
         {fun() -> maps:is_key(origin_node, Event) andalso is_atom(Origin) end, invalid_origin_node},
-        {fun() -> element(2, Rev) =:= Origin end, revision_origin_mismatch},
+        {
+            fun() ->
+                case Rev of
+                    {_, Origin} -> true;
+                    _ -> false
+                end
+            end,
+            revision_origin_mismatch
+        },
         {fun() -> is_binary(Boot) andalso byte_size(Boot) =:= 16 end, invalid_boot_id}
     ].
 

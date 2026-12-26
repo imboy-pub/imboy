@@ -116,12 +116,11 @@ cleanup(_) ->
 first_write_precedes_barrier() ->
     ets:delete(?TAB, barrier),
     ets:insert(?TAB, {old_status, 409}),
-    Result = ?C:imm_scenario(
+    Result = ?C:imm_scenario_barrier(
         #{leaf => <<"test">>},
         ordinary,
         %% V3-20：disk 驱动退役，imm_scenario 维度仅 garage。
-        garage,
-        <<"put_A_confirm_old_capability_put_B">>
+        garage
     ),
     ?assertEqual(409, maps:get(old_capability_put_status, Result)),
     ?assertEqual(<<"confirm">>, maps:get(confirm_request_id, Result)).
@@ -131,12 +130,11 @@ backend_failure_is_not_a_conflict() ->
     ets:insert(?TAB, {old_status, 500}),
     ?assertError(
         {assertEqual, _},
-        ?C:imm_scenario(
+        ?C:imm_scenario_barrier(
             #{leaf => <<"test">>},
             ordinary,
             %% V3-20：disk 驱动退役，imm_scenario 维度仅 garage。
-            garage,
-            <<"put_A_confirm_old_capability_put_B">>
+            garage
         )
     ).
 
@@ -145,12 +143,11 @@ unexpected_provider_write_is_released_and_rejected() ->
     ets:insert(?TAB, {old_status, provider}),
     ?assertError(
         old_capability_reached_provider,
-        ?C:imm_scenario(
+        ?C:imm_scenario_barrier(
             #{leaf => <<"test">>},
             ordinary,
             %% V3-20：disk 驱动退役，imm_scenario 维度仅 garage。
-            garage,
-            <<"put_A_confirm_old_capability_put_B">>
+            garage
         )
     ).
 
@@ -160,11 +157,10 @@ changed_pin_is_rejected() ->
     ets:insert(?TAB, {old_status, pin_mutated}),
     ?assertError(
         {assertEqual, _},
-        ?C:imm_scenario(
+        ?C:imm_scenario_barrier(
             #{leaf => <<"test">>},
             ordinary,
             %% V3-20：disk 驱动退役，imm_scenario 维度仅 garage。
-            garage,
-            <<"put_A_confirm_old_capability_put_B">>
+            garage
         )
     ).

@@ -32,9 +32,15 @@
 -spec page(cowboy_req:req()) -> {non_neg_integer(), pos_integer()}.
 
 page(Req) ->
-    {ok, Page} = int(page, Req, 1),
-    {ok, Size} = int(size, Req, 20),
+    Page = page_param(page, Req, 1),
+    Size = page_param(size, Req, 20),
     pase_page_size(Page, Size).
+
+-spec page_param(atom(), cowboy_req:req(), integer()) -> integer().
+page_param(Key, Req, Default) ->
+    case int(Key, Req, Default) of
+        {ok, Value} when is_integer(Value) -> Value
+    end.
 
 %% @doc 从 query string 提取分页参数，size 上限 ?PAGE_SIZE_MAX
 %% @param Qs cowboy_req:parse_qs/1 的结果
@@ -64,40 +70,26 @@ qs_int(Qs, Key, Default) ->
     Default :: term().
 
 int(Key, Req, Def) ->
-    % ?DEBUG_LOG([get_int, Key, Val, Def, Val == Def]),
-    Method = cowboy_req:method(Req),
-    case true of
-        _ when Method == <<"POST">> ->
-            PostVals = post(Req),
-            KeyBin = ec_cnv:to_binary(Key),
-            case maps:get(KeyBin, PostVals, undefined) of
-                undefined ->
-                    {ok, Def};
-                Val when is_integer(Val) ->
-                    {ok, Val};
-                Val ->
-                    case string:to_integer(ec_cnv:to_list(Val)) of
-                        {error, _} ->
-                            {ok, Def};
-                        {Val2, _} ->
-                            {ok, Val2}
-                    end
-            end;
-        _ ->
-            KeyBin = ec_cnv:to_binary(Key),
-            Val = maps:get(KeyBin, qs_map(Req), Def),
-            case Val of
-                V when is_integer(V) ->
-                    {ok, V};
-                V ->
-                    case string:to_integer(ec_cnv:to_list(V)) of
-                        {error, _} ->
-                            {ok, Def};
-                        {Val2, _} ->
-                            {ok, Val2}
-                    end
-            end
-    end.
+    KeyBin = ec_cnv:to_binary(Key),
+    Value =
+        case cowboy_req:method(Req) of
+            <<"POST">> -> maps:get(KeyBin, post(Req), undefined);
+            _ -> maps:get(KeyBin, qs_map(Req), Def)
+        end,
+    read_int(Value, Def).
+
+-spec read_int(term(), Default) -> {ok, integer() | Default} when Default :: term().
+read_int(Value, _) when is_integer(Value) ->
+    {ok, Value};
+read_int(Value, Def) when
+    is_atom(Value); is_list(Value); is_binary(Value); is_float(Value)
+->
+    case string:to_integer(ec_cnv:to_list(Value)) of
+        {error, _} -> {ok, Def};
+        {Int, _} -> {ok, Int}
+    end;
+read_int(_, Def) ->
+    {ok, Def}.
 
 %% @doc 从请求中获取二进制参数
 %% 优先从POST参数获取，如果没有则从GET参数获取
@@ -266,22 +258,22 @@ param(Key, Req, Default) ->
 %% @param Page 页码
 %% @param Size 每页大小
 %% @returns {Page, Size} 规范化后的分页参数
--spec pase_page_size(number() | binary(), number() | binary()) ->
+-spec pase_page_size(integer(), integer()) ->
     {non_neg_integer(), pos_integer()}.
 
-pase_page_size(Page, Size) when Page < 1; Page =:= error; Page =:= undefined ->
+pase_page_size(Page, Size) when Page < 1 ->
     pase_page_size(1, Size);
-pase_page_size(Page, Size) when Size < 1; Size =:= error; Size =:= undefined ->
+pase_page_size(Page, Size) when Size < 1 ->
     pase_page_size(Page, ?DEFAULT_PAGE_SIZE);
 pase_page_size(Page, Size) when Size > ?MAX_PAGE_SIZE ->
     pase_page_size(Page, ?MAX_PAGE_SIZE);
 pase_page_size(Page, Size) ->
-    {ec_cnv:to_integer(Page), ec_cnv:to_integer(Size)}.
+    {Page, Size}.
 
 %% @doc 将 URL 编码的参数列表转换为映射
 %% @param Params 参数键值对列表
 %% @returns 参数映射
--spec urlencoded_to_map([{binary(), binary()} | {binary(), binary(), boolean()}]) -> map().
+-spec urlencoded_to_map([{binary(), binary() | true}]) -> map().
 urlencoded_to_map(Params) when is_list(Params) ->
     lists:foldl(
         fun({Key, Value}, Acc) ->

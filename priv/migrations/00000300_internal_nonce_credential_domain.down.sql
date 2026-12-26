@@ -3,7 +3,7 @@
 -- table is a short-lived replay window; production rollback plans its own
 -- drain window per the 00000144 down precedent). After this down, the ibs_
 -- domain degrades to {error, security_gate_closed} at nonce reservation
--- (deny-by-default); the App (ib_int_) domain is restored byte-identically.
+-- (deny-by-default).
 -- erlang_migrate supplies the transaction; do not add BEGIN/COMMIT here.
 SET lock_timeout = '5s';
 SET statement_timeout = '15min';

@@ -3,8 +3,6 @@
 %%% NEG-14/15/16 三负例 + origin human 腿 fail-closed 文档化）。
 %%%
 %%% 覆盖：
-%%%   ① App 域 human 回归：direct 逐字节（origin enterprise_application +
-%%%      human uid + from_id + usage bump 保留）
 %%%   ② NEG-14：解绑后的 ext human 发送 → identity_not_mapped（resolve 只认
 %%%      active 行）
 %%%   ③ NEG-15：跨企业（请求 org 无该 ext 映射）→ identity_not_mapped
@@ -39,23 +37,18 @@
 %%%===================================================================
 
 message_human_sender_pg_test_() ->
-    case env_ready() of
-        true -> {timeout, 900, {setup, fun setup/0, fun cleanup/1, fun cases/1}};
-        false -> []
-    end.
+    isolated_pg_fixture:test(fun message_human_sender_pg_fixture/0).
 
-env_ready() ->
-    ready(os:getenv("BE07SBX_PG_USER")) andalso ready(os:getenv("BE07SBX_PG_PASSWORD")).
-
-ready(V) when is_list(V) -> V =/= "";
-ready(_) -> false.
+message_human_sender_pg_fixture() ->
+    {timeout, 900, {setup, fun setup/0, fun cleanup/1, fun cases/1}}.
 
 setup() ->
     ok = elib_tsid:init(#{dc_id => 1, node_id => 9}),
     State =
         inttest_marker_db:provision(#{
             env_prefix => ?PREFIX,
-            connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]}
+            connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]},
+            candidate_template => true
         }),
     C = maps:get(conn, State),
     ok = exec(C, <<"BEGIN">>),
@@ -76,7 +69,6 @@ cleanup(State) ->
 
 cases(State) ->
     [
-        {"app_human_direct_regression", with_tx(State, fun a01_app_human_regression/1)},
         {"neg14_unmapped_sender", with_tx(State, fun a02_neg14_unmapped/1)},
         {"neg15_cross_org_sender", with_tx(State, fun a03_neg15_cross_org/1)},
         {"neg16_non_group_member", with_tx(State, fun a04_neg16_non_member/1)},
@@ -154,52 +146,6 @@ binary_contains(Bin, Needle) when is_binary(Bin) ->
     nomatch =/= binary:match(Bin, Needle);
 binary_contains(IoList, Needle) ->
     binary_contains(iolist_to_binary(IoList), Needle).
-
-%%%===================================================================
-%%% ① App human 回归（逐字节）
-%%%===================================================================
-
-a01_app_human_regression(State) ->
-    C = conn(State),
-    Ctx = app_ctx(State),
-    %% App 域映射走 bind_tx 通道（esp person 行同事务链；raw INSERT 撞
-    %% enterprise_source_person FK——BE05/BE08 已验证路径）。
-    AppId0 = maps:get(app_id, State),
-    {ok, _} = enterprise_external_identity_repo:bind_tx(C, ?ORG_A, AppId0, ?EXT_S1, ?H_A1),
-    {ok, _} = enterprise_external_identity_repo:bind_tx(C, ?ORG_A, AppId0, ?EXT_R1, ?H_A2),
-    {ok, Reply} =
-        enterprise_message_logic:direct_tx(C, Ctx, #{
-            sender_mode => <<"human">>,
-            sender_user_id => ?EXT_S1,
-            recipient_user_id => ?EXT_R1,
-            msg_type => <<"text">>,
-            content => <<"be07 app human">>
-        }),
-    ?assertEqual(<<"human">>, maps:get(<<"sender_kind">>, Reply)),
-    MsgId = maps:get(<<"msg_id">>, Reply),
-    %% 消息行 from_id=解析 Human；origin 行现行形状（enterprise_application）
-    {ok, _, [{FromId}]} =
-        epgsql:equery(C, "SELECT from_id FROM msg_c2c WHERE msg_id=$1", [MsgId]),
-    ?assertEqual(?H_A1, FromId),
-    {ok, _, [{OKind, SenderKind, Uid}]} =
-        epgsql:equery(
-            C,
-            "SELECT origin_kind,sender_kind,sender_user_id"
-            " FROM enterprise_message_origin WHERE msg_id=$1",
-            [MsgId]
-        ),
-    ?assertEqual(<<"enterprise_application">>, OKind),
-    ?assertEqual(<<"human">>, SenderKind),
-    ?assertEqual(?H_A1, Uid),
-    %% usage bump 保留
-    {ok, _, [{1}]} =
-        epgsql:equery(
-            C,
-            "SELECT COALESCE(SUM(counter),0)::int FROM enterprise_application_usage"
-            " WHERE application_id=$1 AND metric='message.accepted'",
-            [AppId0]
-        ),
-    ok.
 
 %%%===================================================================
 %%% ② NEG-14：解绑后发送 → identity_not_mapped
@@ -445,7 +391,7 @@ seed_matrix(C) ->
         <<
             "INSERT INTO enterprise_application_credential (id, organization_id,"
             " application_id, credential_prefix, secret_digest, signing_secret_enc)"
-            " VALUES (986112, $1, $2, 'ib_int_986112', $3, 'be07-synthetic')"
+            " VALUES (986112, $1, $2, 'r10legacy_986112', $3, 'be07-synthetic')"
         >>,
         [
             ?ORG_A,

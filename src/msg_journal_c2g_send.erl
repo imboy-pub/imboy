@@ -1,5 +1,5 @@
 -module(msg_journal_c2g_send).
--moduledoc "Route plain group text through the explicitly activated Journal cutover.".
+-moduledoc "Route group text through the explicitly activated Journal cutover.".
 
 -export([route/5, notify/5]).
 
@@ -12,7 +12,7 @@
 route(Id, Uid, To, Group, Data) ->
     Timeout = application:get_env(imboy_journal, default_timeout, 5000),
     Partition = msg_archive_repo:conv_key(<<"c2g">>, Uid, Group),
-    case imboy_journal:partition_cutover(Partition, Timeout) of
+    case msg_journal_route:partition_cutover(Partition, Timeout) of
         {ok, {ok, #{cutover_epoch := Epoch} = Mapping}, _} ->
             append(Id, Uid, To, Group, Data, Mapping, Epoch, Timeout);
         _ ->
@@ -21,33 +21,74 @@ route(Id, Uid, To, Group, Data) ->
 
 append(Id, Uid, To, Group, Data, Mapping, Epoch, Timeout) ->
     Auth = maps:get(journal_auth_context, Data, #{}),
-    case {plain_text(Group, Data), msg_journal_ws_session:group_text_proof(Auth)} of
-        {{ok, Text, Created, Extra}, {ok, #{actor := Uid, device := Device} = Proof}} ->
-            Body = maps:merge(
-                #{
-                    group_id => Group,
-                    from_id => Uid,
-                    sender_did => Device,
-                    msg_id => Id,
-                    text => Text,
-                    created_at => Created
-                },
-                Extra
-            ),
-            case msg_journal_writer:append_group_text(Body, Mapping, Proof, Timeout) of
-                {ok, Kind, Seq, #{event_id := EventId}} ->
-                    Ack = message_policy:build_server_ack(Id, elib_dt:millisecond()),
-                    self() !
-                        {journal_commit_ack, Ack#{
-                            <<"type">> => <<"C2G_SERVER_ACK">>, <<"conv_seq">> => Seq
-                        }},
-                    notify(Kind, Group, Epoch, EventId, Timeout);
+    case group_text(Group, Data) of
+        {ok, Text, Created, Extra} ->
+            case msg_journal_ws_session:group_text_proof(Auth) of
+                {ok, #{actor := Uid, device := Device} = Proof} ->
+                    Body = maps:merge(
+                        #{
+                            group_id => Group,
+                            from_id => Uid,
+                            sender_did => Device,
+                            msg_id => Id,
+                            text => Text,
+                            created_at => Created
+                        },
+                        Extra
+                    ),
+                    case msg_journal_writer:append_group_text(Body, Mapping, Proof, Timeout) of
+                        {ok, Kind, Seq, #{event_id := EventId}} ->
+                            Ack = message_policy:build_server_ack(Id, elib_dt:millisecond()),
+                            self() !
+                                {journal_commit_ack, Ack#{
+                                    <<"type">> => <<"C2G_SERVER_ACK">>, <<"conv_seq">> => Seq
+                                }},
+                            notify(Kind, Group, Epoch, EventId, Timeout);
+                        {error, encrypted_message_required} ->
+                            msg_journal_send_reply:policy_violation(
+                                Id, <<"encrypted_message_required">>
+                            );
+                        {error, _} ->
+                            unavailable(Id, To)
+                    end;
+                {error, plaintext_forbidden} ->
+                    msg_journal_send_reply:policy_violation(
+                        Id, <<"encrypted_message_required">>
+                    );
                 {error, _} ->
                     unavailable(Id, To)
             end;
-        _ ->
+        unsupported ->
             unavailable(Id, To)
     end.
+
+group_text(
+    Group,
+    #{
+        <<"msg_type">> := <<"text">>,
+        <<"e2ee">> := Meta,
+        <<"payload">> := Cipher,
+        <<"created_at">> := Created
+    } = Data
+) when is_map(Meta) ->
+    case
+        {
+            maps:get(<<"action">>, Data, <<>>),
+            group_text_extra(Data),
+            msg_journal_c2g_event:encrypted_text(Group, Meta, Cipher)
+        }
+    of
+        {Action, Extra, {ok, Encoded}} when
+            map_size(Extra) =:= 0,
+            (Action =:= <<>> orelse Action =:= <<"message">>),
+            not is_map_key(<<"reply_to_msg_id">>, Data)
+        ->
+            {ok, Cipher, created_ms(Created), #{encrypted_meta => Encoded}};
+        _ ->
+            unsupported
+    end;
+group_text(Group, Data) ->
+    plain_text(Group, Data).
 
 %% PG30 quote/burn 白名单扩展：群文本受理在纯文本之上放行两个可选元数据键——
 %%  * 顶层 expire_secs（阅后即焚时长，须在 msg_burn_logic 白名单内）；
@@ -55,6 +96,22 @@ append(Id, Uid, To, Group, Data, Mapping, Epoch, Timeout) ->
 %% payload 内的 burn/quote 回声键（客户端 metadata 形态）剥离不透传；
 %% 引用摘要由投影端 reply_to_msg_id/reply_to_from_id 列承载，snippet 置空
 %% （journal 受理不查 PG，读取面配对约束兜底）。
+%% Only server-generated cards carry this atom key. Wire payloads stay strict.
+plain_text(
+    Group,
+    #{
+        agent_task_card := Card,
+        <<"payload">> :=
+            #{<<"content">> := Text, <<"text">> := Text, <<"agent_task">> := Card}
+    } = Data
+) when
+    is_map(Card)
+->
+    Plain = maps:remove(agent_task_card, Data#{<<"payload">> := #{<<"content">> => Text}}),
+    case plain_text(Group, Plain) of
+        {ok, Text, Created, Extra} -> {ok, Text, Created, Extra#{agent_task_card => Card}};
+        Other -> Other
+    end;
 plain_text(
     Group,
     #{
@@ -168,16 +225,49 @@ notify(new, Group, Epoch, EventId, Timeout) ->
     ok.
 
 notify_group(Group, Epoch, EventId, Timeout) ->
-    case imboy_journal:get_event(EventId, Timeout) of
+    case msg_journal_route:get_event(EventId, Timeout) of
         {ok, {ok, #{recipient_uids := Recipients} = Event}, _} ->
-            Delivery = {journal_c2g_delivery, Group, Epoch, Event},
-            lists:foreach(fun(Uid) -> notify_user(Uid, Delivery) end, Recipients);
+            push_group_new(Group, Event, Recipients),
+            lists:foreach(
+                fun(Uid) -> notify_user(Uid, Group, Epoch, Event) end, Recipients
+            );
         _ ->
             ok
     end.
 
-notify_user(Uid, Delivery) ->
-    lists:foreach(fun({Pid, _}) -> Pid ! Delivery end, imboy_syn:list_by_uid(Uid)).
+push_group_new(Group, Event, Recipients) ->
+    case msg_journal_c2g_event:decode_event(Event) of
+        {ok, #{from_id := FromId, msg_type := MsgType}} ->
+            push_notification_logic:maybe_push_for_c2g(
+                FromId, Group, MsgType, Recipients
+            );
+        _ ->
+            ok
+    end.
+
+notify_user(Uid, Group, Epoch, Event) ->
+    lists:foreach(
+        fun({Pid, _}) -> offer_journal_c2g(Pid, Uid, Group, Epoch, Event) end,
+        imboy_syn:list_by_uid(Uid)
+    ).
+
+%% Journal C2G fan-out uses the same slow-device budget as legacy group push;
+%% deferred devices get the coalesced pull notice instead of unbounded mailbox
+%% growth, and recover the committed event through offline pull.
+offer_journal_c2g(Pid, Uid, Group, Epoch, Event) when node(Pid) =:= node() ->
+    Bytes = erlang:external_size({journal_c2g_delivery, Group, Epoch, Event}),
+    message_ds:deliver_with_budget(Pid, Uid, bulk, Bytes, fun() ->
+        Pid ! {journal_c2g_delivery, Group, Epoch, Event},
+        ok
+    end);
+offer_journal_c2g(Pid, Uid, Group, Epoch, Event) ->
+    case imboy_syn:supports_remote_delivery_budget(node(Pid)) of
+        true ->
+            erpc:cast(node(Pid), ?MODULE, offer_journal_c2g, [Pid, Uid, Group, Epoch, Event]);
+        false ->
+            Pid ! {journal_c2g_delivery, Group, Epoch, Event},
+            ok
+    end.
 
 unavailable(Id, To) ->
     {reply, message_ds:assemble_s2c(Id, <<"service_unavailable">>, To)}.

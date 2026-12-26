@@ -162,6 +162,7 @@ project_group_control_runs(Consumer, Partition, [First | _] = Events) ->
         {error, _} = Error -> Error
     end.
 
+is_group_role_event(#{event_type := <<"group.encryption.enabled">>}) -> true;
 is_group_role_event(#{event_type := <<"group.member.role.changed">>}) -> true;
 is_group_role_event(_) -> false.
 
@@ -452,12 +453,12 @@ project_enterprise_origin(Conn, Payload, Mode) ->
 find_existing(Conn, MsgId) ->
     Sql =
         <<"SELECT true AS is_staging,id,from_id,to_id,conv_seq,msg_type,action,payload::text AS payload,",
-            "e2ee::text AS e2ee,sender_did FROM public.msg_store_staging ",
+            "e2ee::text AS e2ee,sender_did,conversation_kind,conversation_id FROM public.msg_store_staging ",
             "WHERE type='c2c' AND msg_id=$1 ",
             "UNION ALL SELECT false,id,from_id,to_id,conv_seq,msg_type,NULL::varchar,payload::text AS payload,",
-            "e2ee::text AS e2ee,sender_did FROM public.msg_c2c WHERE msg_id=$1 ",
+            "e2ee::text AS e2ee,sender_did,conversation_kind,conversation_id FROM public.msg_c2c WHERE msg_id=$1 ",
             "UNION ALL SELECT false,id,from_id,to_id,conv_seq,msg_type,NULL::varchar,payload::text AS payload,",
-            "e2ee::text AS e2ee,sender_did FROM public.msg_store ",
+            "e2ee::text AS e2ee,sender_did,conversation_kind,conversation_id FROM public.msg_store ",
             "WHERE chat_type='c2c' AND msg_id=$1">>,
     query(Conn, Sql, [MsgId]).
 
@@ -474,6 +475,8 @@ verify_identity_rows(Rows, Payload, ConvSeq) ->
     ExpectedType = maps:get(<<"msg_type">>, Payload),
     ExpectedAction = maps:get(<<"action">>, Payload),
     ExpectedDid = maps:get(<<"sender_did">>, Payload, <<>>),
+    ExpectedKind = maps:get(<<"conversation_kind">>, Payload, null),
+    ExpectedConvId = maps:get(<<"conversation_id">>, Payload, null),
     Matches = lists:all(
         fun(Row) ->
             staging_row_id_matches(Row, Payload) andalso
@@ -485,7 +488,9 @@ verify_identity_rows(Rows, Payload, ConvSeq) ->
                     maps:get(<<"action">>, Row) =:= ExpectedAction) andalso
                 json_term(maps:get(<<"payload">>, Row)) =:= ExpectedPayload andalso
                 json_term(maps:get(<<"e2ee">>, Row, null)) =:= ExpectedE2EE andalso
-                normalize_did(maps:get(<<"sender_did">>, Row, null)) =:= ExpectedDid
+                normalize_did(maps:get(<<"sender_did">>, Row, null)) =:= ExpectedDid andalso
+                maps:get(<<"conversation_kind">>, Row, null) =:= ExpectedKind andalso
+                maps:get(<<"conversation_id">>, Row, null) =:= ExpectedConvId
         end,
         Rows
     ),
@@ -545,7 +550,9 @@ insert_staging(Conn, Payload, ConvSeq) ->
     Row2 = optional_row_field(<<"expire_at">>, expire_at, Payload, Row1),
     Row3 = optional_row_field(<<"reply_to_msg_id">>, reply_to_msg_id, Payload, Row2),
     Row4 = optional_row_field(<<"reply_to_from_id">>, reply_to_from_id, Payload, Row3),
-    Row = optional_row_field(<<"reply_snippet">>, reply_snippet, Payload, Row4),
+    Row5 = optional_row_field(<<"reply_snippet">>, reply_snippet, Payload, Row4),
+    Row6 = optional_row_field(<<"conversation_kind">>, conversation_kind, Payload, Row5),
+    Row = optional_row_field(<<"conversation_id">>, conversation_id, Payload, Row6),
     {Sql, Params} = elib_pg_sql:insert(<<"public.msg_store_staging">>, Row),
     case elib_pg:execute(Conn, Sql, Params) of
         {ok, _} -> ok;

@@ -308,6 +308,16 @@ update_schedule_success_test() ->
         <<"2026-02-20T11:30:00Z">>
     ),
 
+    ?assertEqual(
+        ok,
+        group_schedule_logic:update_schedule(
+            <<"sched_123">>, 456, <<"edited">>, undefined, undefined, undefined, undefined
+        )
+    ),
+    ?assert(
+        meck:called(group_schedule_repo, update_tx, [fake_conn, 1001, #{title => <<"edited">>}])
+    ),
+    ?assertEqual(1, meck:num_calls(group_schedule_repo, cancel_pending_reminds_tx, '_')),
     ?assertEqual(ok, Result),
     _ = catch meck:unload(workspace_resolver),
     _ = catch meck:unload(elib_pg),

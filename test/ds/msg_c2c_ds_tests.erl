@@ -221,7 +221,7 @@ read_msg_for_conversation_uses_latest_per_peer_reader_test_() ->
                 {'read_latest_for_conversation', 4, fun(Where, Column, ReadLimit, Params) ->
                     ?assertMatch(
                         <<
-                            "(to_id = $1 OR from_id = $1)"
+                            "(to_id = $1 OR from_id = $1) AND conversation_kind IS NULL"
                             " AND CASE WHEN msg_type = 'custom' AND e2ee IS NULL",
                             _/binary
                         >>,

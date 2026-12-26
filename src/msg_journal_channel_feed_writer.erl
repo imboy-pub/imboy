@@ -14,7 +14,7 @@ publish_receipt(Channel, RequestId, #{actor := Actor, tenant := Tenant} = Proof,
                         request_id => RequestId,
                         expected_revisions => Revisions
                     },
-                    imboy_journal:fenced_event_receipt(Request, Proof, Timeout);
+                    msg_journal_route:fenced_event_receipt(Request, Proof, Timeout);
                 {error, _} = Error ->
                     Error
             end;
@@ -72,7 +72,7 @@ enterprise_publish_request(
     case {valid_operation(<<"publish">>, Body), application:get_env(imboy, journal_lease_tenant)} of
         {true, {ok, {dedicated, Tenant}}} ->
             Partition = imboy_journal:fenced_event_partition(Tenant, channel_scope(Channel)),
-            case imboy_journal:partition_head(Partition, Timeout) of
+            case msg_journal_route:partition_head(Partition, Timeout) of
                 {ok, {{_, _}, Head}, _} when is_integer(Head), Head >= 0 ->
                     case channel_snapshot(Channel) of
                         {ok, Revisions, Rows} ->
@@ -123,7 +123,7 @@ append_authorized(_, _, _, _, _, _) ->
 append_after_head(Channel, RequestId, Body, Authority, #{tenant := Tenant} = Proof, Timeout) ->
     Partition = imboy_journal:fenced_event_partition(Tenant, channel_scope(Channel)),
     Deadline = erlang:monotonic_time(millisecond) + Timeout,
-    case imboy_journal:partition_head(Partition, Timeout) of
+    case msg_journal_route:partition_head(Partition, Timeout) of
         {ok, {{_, _}, Head}, _} when is_integer(Head), Head >= 0 ->
             case remaining(Deadline) of
                 0 ->
@@ -208,7 +208,7 @@ find_receipt(
     case {remaining(Deadline), imboy_journal:fenced_event_id(Tenant, Scope, Actor, RequestId)} of
         {Time, {ok, Id}} when Time > 0 ->
             Partition = imboy_journal:fenced_event_partition(Tenant, Scope),
-            case imboy_journal:get_event(Id, Time) of
+            case msg_journal_route:get_event(Id, Time) of
                 {ok,
                     {ok,
                         #{
@@ -242,7 +242,7 @@ verify_receipt(Stored, Expected, Event, Proof, Deadline, Receipt) ->
         0 ->
             {error, journal_channel_receipt_unavailable};
         LeaseTime ->
-            case imboy_journal:check_session_lease(Proof, LeaseTime) of
+            case msg_journal_route:check_session_lease(Proof, LeaseTime) of
                 {ok, ok, _} ->
                     case verify_current_receipt_authority(Expected) of
                         ok -> verify_receipt_body(Stored, Expected, Event, Deadline, Receipt);
@@ -265,7 +265,7 @@ verify_current_receipt_authority(_) ->
 verify_receipt_body(Stored, Expected, Event, Deadline, Receipt) ->
     case {remaining(Deadline), maps:remove(<<"recipients">>, json:decode(Stored)) =:= Expected} of
         {Time, true} when Time > 0 ->
-            case imboy_journal:verify_fenced_event(Event, Time) of
+            case msg_journal_route:verify_fenced_event(Event, Time) of
                 {ok, ok, _} -> Receipt;
                 _ -> {error, journal_channel_receipt_unavailable}
             end;
@@ -460,13 +460,15 @@ append(Channel, RequestId, Body, Head, Revisions, Proof, Timeout) ->
 %% An older Ra leader explicitly rejects the new command before committing.
 %% Keep the same proof, request identity, head and revision fences on the old WAL command.
 append_with_receipt_compatibility(Request, Proof, Deadline, Timeout) ->
-    case imboy_journal:append_fenced_event(Request, Proof, Timeout) of
+    case msg_journal_route:append_fenced_event(Request, Proof, Timeout) of
         {ok, {error, unsupported_command}, _} = Unsupported when is_map_key(receipt, Request) ->
             case remaining(Deadline) of
                 0 ->
                     Unsupported;
                 Left ->
-                    imboy_journal:append_fenced_event(maps:remove(receipt, Request), Proof, Left)
+                    msg_journal_route:append_fenced_event(
+                        maps:remove(receipt, Request), Proof, Left
+                    )
             end;
         Reply ->
             Reply
@@ -545,7 +547,7 @@ read_committed(Id, Partition, Sequence, Deadline) ->
         0 ->
             {error, journal_channel_read_timeout};
         Time ->
-            case imboy_journal:get_event(Id, Time) of
+            case msg_journal_route:get_event(Id, Time) of
                 {ok,
                     {ok,
                         #{event_id := Id, partition_key := Partition, partition_seq := Sequence} =

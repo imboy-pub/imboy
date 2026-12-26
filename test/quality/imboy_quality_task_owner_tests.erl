@@ -175,7 +175,4 @@ token() -> string:lowercase(binary:encode_hex(crypto:strong_rand_bytes(32))).
 
 %% Resolve the macOS /tmp symlink while retaining the real Linux /tmp path.
 tmp_root() ->
-    case file:read_link_all("/tmp") of
-        {ok, Target} -> filename:absname(Target, "/");
-        {error, einval} -> "/tmp"
-    end.
+    imboy_eunit_tmp:real_root().

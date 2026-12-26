@@ -4,9 +4,9 @@
 M08 / C-04 方案A device ACK entry-chain EUnit suite (freeze §1/§4/§6).
 
 Runs without PG and without a booted Ra: `imboy_journal` is mocked at the exact
-wire the entry module uses (append/2, list_partitions/0, partition_cutover/2),
-so every assertion below pins the frozen shapes — the event handed to
-`imboy_journal:append/2` field-by-field, the CONFIRM/REJECT envelopes, the
+wire the entry module uses via msg_journal_route (append_if_session_lease/3,
+list_partitions/0, partition_cutover/2), so every assertion below pins the
+frozen shapes — the event handed to `imboy_journal:append_if_session_lease/3`, the CONFIRM/REJECT envelopes, the
 AHEAD / TRANSIENT fail-closed branches, and the uid/did stamping rule (T04 §3:
 frame values never trusted).
 """.
@@ -79,10 +79,12 @@ frame_data(PayloadOverrides) ->
 
 %% The event map is the first argument of the single append/2 call.
 captured_event() ->
-    meck:capture(first, imboy_journal, append, ['_', '_'], 1).
+    meck:capture(first, imboy_journal, append_if_session_lease, ['_', '_', '_'], 2).
 
 expect_append(Result) ->
-    meck:expect(imboy_journal, append, 2, fun(_Event, _Timeout) -> Result end).
+    meck:expect(imboy_journal, append_if_session_lease, 3, fun(_Proof, _Event, _Timeout) ->
+        Result
+    end).
 
 %% ===================================================================
 %% §6 chain: committed query + append + CONFIRM shape
@@ -140,7 +142,7 @@ duplicate_append_confirms_with_same_shape_test_() ->
             ?assertEqual(<<"device_ack_confirm">>, maps:get(<<"action">>, Reply)),
             ?assertEqual(<<"8">>, maps:get(<<"acked_seq">>, Reply)),
             ?assertEqual(?PARTITION, maps:get(<<"partition_key">>, Reply)),
-            ?assertEqual(1, meck:num_calls(imboy_journal, append, 2))
+            ?assertEqual(1, meck:num_calls(imboy_journal, append_if_session_lease, 3))
         end
     end}.
 
@@ -159,7 +161,9 @@ ack_ahead_of_cache_refreshes_committed_watermark_test_() ->
             meck:expect(imboy_journal, list_partitions, 0, fun() ->
                 {ok, [{?PARTITION, 11}], ?LEADER}
             end),
-            meck:expect(imboy_journal, append, 2, fun(#{event_id := Id}, _) ->
+            meck:expect(imboy_journal, append_if_session_lease, 3, fun(
+                _Proof, #{event_id := Id}, _
+            ) ->
                 {ok, {ok, committed, Id, devack_partition(), 3}, ?LEADER}
             end),
             {reply, Reply} = msg_journal_device_ack:device_ack(
@@ -188,7 +192,7 @@ ahead_claim_is_rejected_test_() ->
             ?assertEqual(<<"ACK_REJECTED_AHEAD">>, maps:get(<<"reason">>, Reply)),
             ?assertEqual(?PARTITION, maps:get(<<"partition_key">>, Reply)),
             ?assertEqual(<<"le-1">>, maps:get(<<"correlation">>, Reply)),
-            ?assertEqual(0, meck:num_calls(imboy_journal, append, 2))
+            ?assertEqual(0, meck:num_calls(imboy_journal, append_if_session_lease, 3))
         end
     end}.
 
@@ -230,7 +234,7 @@ unowned_cutover_has_no_committed_watermark_test_() ->
             {reply, Reply} =
                 msg_journal_device_ack:device_ack(<<"xid-6">>, ?UID, frame_data(#{})),
             ?assertEqual(<<"ACK_REJECTED_TRANSIENT">>, maps:get(<<"reason">>, Reply)),
-            ?assertEqual(0, meck:num_calls(imboy_journal, append, 2))
+            ?assertEqual(0, meck:num_calls(imboy_journal, append_if_session_lease, 3))
         end
     end}.
 
@@ -291,7 +295,7 @@ foreign_conversation_cursor_key_rejected_test_() ->
                     })
                 ),
             ?assertEqual(<<"ACK_REJECTED_TRANSIENT">>, maps:get(<<"reason">>, Reply)),
-            ?assertEqual(0, meck:num_calls(imboy_journal, append, 2))
+            ?assertEqual(0, meck:num_calls(imboy_journal, append_if_session_lease, 3))
         end
     end}.
 
@@ -308,7 +312,7 @@ missing_auth_context_fails_closed_test_() ->
                     <<"payload">> => BarePayload
                 }),
             ?assertEqual(<<"ACK_REJECTED_TRANSIENT">>, maps:get(<<"reason">>, Reply)),
-            ?assertEqual(0, meck:num_calls(imboy_journal, append, 2))
+            ?assertEqual(0, meck:num_calls(imboy_journal, append_if_session_lease, 3))
         end
     end}.
 

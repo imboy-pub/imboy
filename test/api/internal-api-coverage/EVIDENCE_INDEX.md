@@ -114,7 +114,7 @@
 - 命令：`cd /private/tmp/imboy-intapi-cov && IMBOYENV=test INTBE02_INTTEST_PG_… make eunit t=enterprise_message_direct_param_http_tests`
 - 日志：`/tmp/intapi-cov-a1/p04c_r2.log`（`All 26 tests passed.`，MAKE_EXIT=0；r1=1 红=PARAM-020 语境错，r2 全绿）
 - 新文件：`test/api/enterprise_message_direct_param_http_tests.erl`（26 例；confirmed 附件夹具镜像 enterprise_message_authorization_http_checks:confirmed/3）
-- 覆盖：application/human 双正例（msg_c2c from_id=principal 995014 / H_A1 + enterprise_message_origin sender_kind/application_id DB 断言）/缺 sender_mode/未知枚举/ib_int_ 误用 system 态 400/缺 recipient/未映射 422/缺 msg_type/未知枚举 video(DRIFT-09a 真值)/text 缺 content/空 content/4001B/human 缺 sender/application 带 sender(INV-5)/display 别名(BE08)/as_user_id(INV-5)→400/image 缺 object_key/link_card 缺 url/ftp scheme/action_params 非 map(card 语境)→400/width 负数与 description 2001B→200 静默不带(payload 断言)/缺幂等键 400/重放存证原样+零新行/异 body 409
+- 覆盖：application/human 双正例（msg_c2c from_id=principal 995014 / H_A1 + enterprise_message_origin sender_kind/application_id DB 断言）/缺 sender_mode/未知枚举/退役域凭证误用 system 态 400/缺 recipient/未映射 422/缺 msg_type/未知枚举 video(DRIFT-09a 真值)/text 缺 content/空 content/4001B/human 缺 sender/application 带 sender(INV-5)/display 别名(BE08)/as_user_id(INV-5)→400/image 缺 object_key/link_card 缺 url/ftp scheme/action_params 非 map(card 语境)→400/width 负数与 description 2001B→200 静默不带(payload 断言)/缺幂等键 400/重放存证原样+零新行/异 body 409
 - **实现真值修正（对 params-a.md 盘点）**：action_params 非 map 校验**仅在 business_action_card 分支**（logic action_params/1 只被 card payload 调用）——text 语境非 map 静默忽略 200（PARAM-024 留证）；card 语境必拒（PARAM-020）
 - 复用：App A principal=PRIN_A(995014) 已种（:733 注释+DB 断言实证），application 态正例零额外种子
 
@@ -124,7 +124,7 @@
 - 日志：`/tmp/intapi-cov-a1/p04d_r3.log`（`All 13 tests passed.`，MAKE_EXIT=0；r1=2 红（group_info 表名猜错+system 态语境）/r2=1 红（42P18 参数类型）/r3 全绿）
 - 新文件：`test/api/enterprise_message_group_param_http_tests.erl`（13 例；grp_human=995301 唯一成员 H_A1 既有夹具）
 - 覆盖：human 成员/application 双正例（msg_c2g from_id=H_A1/principal）+非成员 403 organization_boundary_violation 零新行+未知群 404+归档 ws 404（临时群挂 WS_A2 用后恢复）+recipient 键静默忽略 200+human 缺 sender/content 4001B/as_user_id 400+幂等重放零新行+**同 key 换群路径 409**（digest 含 group_path）
-- **真值三钉（r1/r2 实证）**：①ib_int_ 凭证 system 态=400 invalid_request（sender 解析先于群 scope 门；403 system_group_scope_denied 仅真 ibs_ 可达→P10）；②非数字 group_id=400 invalid_request（handler guard 生效，与 INT-56 CD-025 404 对照）；③归档夹具坑=`"group"` 表整型列须字符串拼接（42P18 indeterminate_datatype，elib_pg 参数无类型提示）
+- **真值三钉（r1/r2 实证）**：①退役域凭证（原前缀字面量已从交付树退役）system 态=400 invalid_request（sender 解析先于群 scope 门；403 system_group_scope_denied 仅真 ibs_ 可达→P10）；②非数字 group_id=400 invalid_request（handler guard 生效，与 INT-56 CD-025 404 对照）；③归档夹具坑=`"group"` 表整型列须字符串拼接（42P18 indeterminate_datatype，elib_pg 参数无类型提示）
 
 ## EVD-012 — T-07/P04e INT-01 self 读 + INT-02 bind 参数矩阵 17 例全绿（2026-12-09T00:4xZ）
 
@@ -366,3 +366,46 @@
 - `enterprise_directory_provision_param_http_tests` 22/22：新增 PARAM-021（跨键重指合并两个活跃配对 → `conflict/identity_conflict`，整批 200、配对原样）与 PARAM-022（来源停用后登录不产生 claim，恢复后消费成功），另加 NUL `external_user_id` 信封 400 用例。
 - `enterprise_oa_role_source_pg_tests` 10/10：新增 ROLE-08（跨源 C 态：S1 已 claim、S2 provision → link_required → 本人登录按源 claim）、ROLE-09（owner 升降级归属：升 owner 清空、降级写 local、OA member 不撤）、ROLE-10（多源 admin 本地移除后来源恢复不 500）。
 - `enterprise_integration_binding_http_pg_tests` 6/6：新增绑定 disable 与系统 disable 均撤本源 grant。
+
+## EVD-038 — R05c INT-64/65 参数级真实 HTTP 矩阵（2026-12-17）
+
+- `enterprise_department_admin_param_http_tests` 10/10（INT-64 部门管理员读族）：合法页+source 投影、缺参/未知键（含 application_id 拒）/坏 view/超长 id 400、未映射部门 404、page_size=1 游标走查、跨系统游标 400（family/来源 fail-closed）、未绑定组织头 403、audit 视图走查。
+- `enterprise_workspace_governance_param_http_tests` 12/12（INT-65 工作区成员治理）：valid suspend/restore + DB + integration 审计（actor_role=enterprise_integration_system、source 双键、无 origin_application_id）、缺幂等键/缺 action/未知 action/多余 application_id 键/NUL 400、未映射 422、未知工作区 404、owner 目标 400、同键重放/同键异体 409。
+- 环境：隔离 PG18（intapi-root-pg18:15433）一次性 marker 库，ibs_ 腿（intbe02_sso_support 种子系统）。日志 `run/main/r05c_dept_param.log`、`run/main/r05c_gov_param.log`。
+- 种子配方新增坑账：①已绑定 ibs_ 源的 INT-43 sync 不走 bootstrap（仅 org-less Ctx 开放）——须预种 `enterprise_directory_organization_source` 行（uq_edos_source_org 源内首行）；②同 org 跨源同 external_id 部门 name 唯一（第二系统须换部门名，先例 directory_sources 的 A/B 部门名）；③池连接仅装时间戳 codec——jsonb 列回文本需 jsone:decode。
+
+## EVD-039 — R06 群域显式授权依赖删除（2026-12-17）
+
+- 产品面（契约 §5「群显式授权依赖」删除）：`own_origin`/`assert_source_manage_tx`/`assert_read_tx` 三门改判 org 绑定 + 目标一致性（调用方决定业务授权；跨 org 掩蔽在 locate 层保持）；INT-04 停写 creator 授权行（`origin_source` 响应键改调用来源 scope 纯回显）；INT-26 ibs_ 行集 = 绑定 org 全量 active workspace-scope 群（与 INT-28 projects 同判；App 分支逐字保留，R04 后 HTTP 面仅 ibs_ 可达）。`enterprise_group_source_grant_repo` 模块删除；迁移 392 落幕表/触发器/三索引（down 按 380 对称重建空表）。
+- 文档同步：manifest INT-18/26/27（grant 措辞 → org 定位措辞，actor 对齐 R04 后 ibs_-only）；OpenAPI 叶子 group/detail、create(list)、members；endpoints.md 群读段；`flatten_internal.py` 重生成 bundle（46 paths / 62 operations，`enterprise_group_source_grant` 残留 0）；data-disposition 条目改「已落幕」。
+- 测试（隔离 PG18 intapi-root-pg18:15433，全部 exit 0）：
+  - `enterprise_group_source_decouple_pg_tests` 13/13：R06 翻转重写——跨来源治理/读/成员操作 org 绑定放行（含 App 归属群与人类群归档 200）、INT-26 org 域行集（S1=S2 同集、App 行集不变）、grant 通道不存在机械断言（code:which non_existing + information_schema 零表）、跨 org/幽灵群 404 掩蔽保持、游标跨来源拒绝保持、b01 建群未映射 identity_not_mapped 保持。
+  - `enterprise_group_param_http_tests` 26/26：全套件腿迁移 sso 系统腿（NON_WS 锚直插模式）。
+  - `enterprise_group_read_patch_param_http_tests` 21/21：ibs_ 读系统建群 origin=null 断言 + owner 推导随 sso 映射（ext_h1→prin_a）。
+  - `enterprise_group_list_members_param_http_tests` 14/14：INT-26 org 域行集翻转（人类群可见）。
+  - `enterprise_group_roles_archive_param_http_tests` 21/21：人类群归档 200 翻转、sys 建群无 origin 行断言。
+  - `enterprise_group_source_read_pg_tests` 8/8：重写——org 绑定读权（S2 读 S1 群 200）、App 凭证 internal 面 401 invalid_credential 拒绝测试（契约 §5 允许的必要拒绝测试）、no-grant 机械断言、游标跨来源/跨 org 掩蔽保持。
+  - `enterprise_internal_wiring_http_tests` 9/9：62-op conformance 回归（INT-26 人类群可见断言翻转）。
+- 坑账新增：①BE06 系套件有独立 env 门 `BE06_INTTEST_PG_*`（marker 库 provision 凭据，从隔离容器口令注入，勿裸跑——裸跑会静默 0 tests）；②`uq_eesp_source_user`——R05b sso 种子已占 ext_h1/2/3→prin_a/h_a2/h_a3（源 995901），T06 时代套件自补种 M2/M3 同源同用户必撞 23505，须复用种子 ext id；③`bind_tx` 是 App 域原语（写 application_id FK），ibs_ 映射种子用直插模式；④R06 翻转在 logic 级套件走 BEGIN/ROLLBACK 每例隔离，HTTP 套件各自独占 marker 库。
+- 日志：`run/main/r06_decouple.log`、`r06_group_param.log`、`r06_read_patch.log`、`r06_list_members.log`、`r06_roles_archive.log`、`r06_source_read.log`、`r06_wiring.log`。
+
+## EVD-040 — R07 身份/目录/SSO 家族套件 ibs_ 腿迁移（2026-12-17）
+
+- 六套件腿迁移（App 凭证腿已随 R04 退役，全部换 `intbe02_sso_support:setup_all()` 系统腿，隔离 PG18 intapi-root-pg18:15433，全部 exit 0）：
+  - `enterprise_directory_sync_param_http_tests` 15/15（INT-43）：setup 换 sso 腿 + 预种 `enterprise_directory_organization_source` 行（绑定的 ibs_ 源无 bootstrap 路径，见 EVD-038 坑①）+ org_map external_id 对齐 `intapi-sso-ext-org` + source 行按 `integration_system_id` 查询；第二系统跨源用例部门名参数化（同 org 跨源 name 唯一，坑②）。
+  - `enterprise_identity_bind_param_http_tests` 17/17（INT-01）：绑定 payload 重锚 5 键（integration_system_id/organization_id/credential_id/authentication/integration_system）；DB 断言 `integration_system_id`。
+  - `enterprise_identity_resolve_param_http_tests` 7/7（INT-02）：post helper → `sys_headers`；ext_h1 在 sso 种子下解析到 prin_a。
+  - `enterprise_identity_revoke_directory_param_http_tests` 15/15（INT-03）：bind_tx 为 App 域原语（写 application_id FK）→ 直插映射模式（EVD-039 坑③）；断言列 `integration_system_id`。
+  - `enterprise_directory_source_read_param_http_tests` 20/20（INT-15）：ext-org-1 → `intapi-sso-ext-org`。
+  - `enterprise_oa_sso_exchange_param_http_tests` 13/13（INT-16）：仅 setup+auth 换腿——exchange logic 的 ibs_ 分支为 any_application，code 行仍按 App 归属（语义未翻转，注释在案）。
+- 两套件纯复验（R05b 时代已在 ibs_ 腿）：`enterprise_sso_issue_param_http_tests` 21/21（GI-31；目录 23 行含 BLOCKED/NA 各 1）；`enterprise_directory_provision_param_http_tests` 24/24（INT-57）。
+- 语义翻转一处：INT-57-PARAM-013 App 凭证负例——原断言「域门 404」，R04 删除 App 凭证腿后认证层即拒 `invalid_credential`（401），域门不可达；用例更名 `t_app_credential_401`，负例意图不变（App 腿不可达本域面）断言前移；目录行 scenario+receipt（EVD-034→EVD-040）同步。
+- 日志：`run/main/r07_sync.log`、`r07_bind.log`、`r07_identity_resolve.log`、`r07_identity_revoke_directory.log`、`r07_directory_source_read.log`、`r07_oa_sso_exchange.log`、`r07_sso_issue.log`、`r07_directory_provision.log`。
+
+## EVD-041 — R08 消息/公告/客服参数套件 ibs_ 腿迁移 + INT-66/67 参数矩阵（2026-12-17）
+
+- 迁移 8 族套件 App 腿（cred_a/退役域形态（中性化 r10legacy_））→ ibs_ 系统腿（intbe02_sso_support:setup_all + sys_http/sys_headers），R04 应用凭证域退役后全绿（隔离 PG18）：`enterprise_message_direct_param_http_tests` 26/26、`enterprise_message_group_param_http_tests` 13/13、`enterprise_friend_request_param_http_tests` 15/15、`enterprise_governance_deliveries_param_http_tests` 26/26、`enterprise_cs_seat_read_param_http_tests` 13/13、`enterprise_cs_seat_write_param_http_tests` 19/19、`enterprise_membership_message_param_http_tests` 19/19、`enterprise_message_authorization_http_checks` passed。
+- 语义重锚（R01 契约）：INT-09/10/50 正例改 system 发送者（`esys_<sysid>` 影子账号 from_id、origin_kind=integration_system、application_id=NULL）与 human 代发（ext_sub→H_A1 / ext_h1→PRIN_A 995014）；application sender_mode 在 ibs_ 域 400 invalid_request（应用 principal 退役钉）；CS 读不计量 application usage；INT-23 在 ibs_ 域走系统投递列表信封（无 summary；须先经 INT-52 system 自服务配置建 config 行）；INT-11 审计 actor_role=enterprise_integration_system。
+- 产品修复 2：`enterprise_message_payload:find_confirmed_source_tx/4` 仅在 application 分支读 application_id（ibs_ file/image 消息原 500 badarg）；`enterprise_message_logic:resolve_active_identity/3` 增 is_binary 守卫（缺 recipient_user_id 400 invalid_request，原 422 identity_not_mapped）。
+- 新套件 `enterprise_announcement_delivery_param_http_tests` 29/29（INT-66 23 例 + INT-67 6 例）：合法组织目标投递+DB+审计、13 类参数/幂等/边界 400、无 grant/跨组织目标 failed boundary 零业务落库、同 announcement+target 同内容重放同 message_id 零新行、异内容 conflict、异 announcement 新行；GET 投递结果/未知 404/坏 id 400/跨系统不可见 404/pending 不可见 404/未绑定组织头 403。
+- 目录：CASE_CATALOG.tsv 增 INT-66/67 共 29 行（op 覆盖 60→62，全 62 op 补齐）；日志 `run/main/r08b_*.log`（终绿）、`run/main/r08a_*.log`（迁移初轮基线）。

@@ -7,7 +7,7 @@ retained_wal_online_attempt_test_() ->
         Paths = [filename:absname(P) || P <- code:get_path(), filelib:is_dir(P)],
         Opts = #{connection => standard_io, args => ["+S", "2", "-pa" | lists:reverse(Paths)]},
         Dir = filename:join(
-            "/tmp",
+            imboy_eunit_tmp:root(),
             "imboy-delivery-" ++ os:getpid() ++ "-" ++
                 integer_to_list(erlang:unique_integer([positive]))
         ),
@@ -197,6 +197,9 @@ wal_drill(Dir) ->
             %% PG30 残余收口后 burn 仍须严格晚于 accepted_at（受理面
             %% accepted_at + 正 TTL 的镜像不变量）；零 TTL 时戳保持拒绝。
             {<<"burn">>, #{expire_at => Stamp}},
+            {<<"incomplete-forward">>, #{
+                payload_json => jsone:encode(#{<<"text">> => <<"hello">>, <<"forwarded">> => true})
+            }},
             {<<"nested">>, #{
                 payload_json => jsone:encode(#{<<"text">> => <<"x">>, <<"action">> => <<"edit">>})
             }},
@@ -213,6 +216,14 @@ wal_drill(Dir) ->
     %% PG30 残余收口（quote/burn realtime 投递面）：reply/quote 与 burn
     %% 形态放行进 notify——在线实时投递不再对停库期提交的富元数据缺席。
     DeliveryFaces = [
+        {<<"forward">>, #{
+            payload_json => jsone:encode(#{
+                <<"text">> => <<"hello">>,
+                <<"forwarded">> => true,
+                <<"original_type">> => <<"c2c">>,
+                <<"original_msg_id">> => <<"original">>
+            })
+        }},
         {<<"quote">>, #{reply_to_msg_id => <<"older">>}},
         {<<"quote-body">>, #{
             reply_to_msg_id => <<"older">>,

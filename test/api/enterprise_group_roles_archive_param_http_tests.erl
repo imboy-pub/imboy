@@ -16,7 +16,7 @@
 %%%    DB group.status=0 + 归属行 archived + 审计 group.archived 同事务；
 %%%    重放同 key → 200 already=true（天然幂等）；归档后 GET 详情 → 404
 %%%    （internal 全路径 fail-closed 交叉实证）；人类自建群（grp_human 无
-%%%    归属行）→ 400 not_group_owner_application；未知群 → 404；缺幂等键 →
+%%%    归属行）→ 200 归档成功（R06 org 绑定即归档边界）；未知群 → 404；缺幂等键 →
 %%%    400；同 key 异 body → 409（digest 含 body）。
 %%%
 %%% 载体：setup 经真实 INT-04 建 roles-group（members=[EXT_H1,EXT_H2]，owner
@@ -39,7 +39,7 @@ group_roles_archive_matrix_test_() ->
     {timeout, 900, {setup, fun setup/0, fun teardown/1, fun build_cases/1}}.
 
 setup() ->
-    State0 = intbe02_http_support:setup_all(),
+    State0 = intbe02_sso_support:setup_all(),
     %% roles-group：owner=EXT_H1（首成员），EXT_H2 为可改角色成员
     RolesGid = create_group(
         State0,
@@ -111,7 +111,7 @@ build_cases(State) ->
         end},
 
         %% ---- INT-21 归档终态 ----
-        {<<"INT-21-PARAM-001 archive app-owned group -> 200 + status=0 + audit">>, fun() ->
+        {<<"INT-21-PARAM-001 archive system-created group -> 200 + status=0 + audit">>, fun() ->
             t21_archive(State)
         end},
         {<<"INT-21-PARAM-002 same-key replay -> stored bytes; new-key re-archive -> 404">>, fun() ->
@@ -120,7 +120,7 @@ build_cases(State) ->
         {<<"INT-21-PARAM-003 GET detail after archive -> 404 fail-closed">>, fun() ->
             t21_detail_after_archive(State)
         end},
-        {<<"INT-21-PARAM-004 human-created group -> 400 not_group_owner_application">>, fun() ->
+        {<<"INT-21-PARAM-004 human-created group -> 200 archived (R06 org binding)">>, fun() ->
             t21_human_group(State)
         end},
         {<<"INT-21-PARAM-005 unknown group -> 404 resource_not_found">>, fun() ->
@@ -283,7 +283,7 @@ t20_unchanged(State) ->
 
 t20_no_idem(State) ->
     Ext2 = intbe02_http_support:fixture(ext_h2, State),
-    Headers = intbe02_http_support:auth(maps:get(cred_a, State)),
+    Headers = intbe02_sso_support:sys_headers(State),
     R =
         intbe02_http_support:http(
             maps:get(port, State),
@@ -335,13 +335,13 @@ t21_archive(State) ->
             [Gid]
         ),
     ?assertEqual(0, maps:get(<<"status">>, Row), {not_archived, Row}),
-    {ok, [OriginRow]} =
+    %% R06 腿迁移：系统建群无 origin 行（BE06：系统来源不建 App 归属行）
+    {ok, []} =
         elib_pg:query(
             maps:get(conn, State),
             <<"SELECT status FROM enterprise_group_origin WHERE group_id = $1">>,
             [Gid]
         ),
-    ?assertEqual(<<"archived">>, maps:get(<<"status">>, OriginRow)),
     {ok, [_]} =
         elib_pg:query(
             maps:get(conn, State),
@@ -381,11 +381,13 @@ t21_detail_after_archive(State) ->
     ok.
 
 t21_human_group(State) ->
-    %% grp_human 人类自建（无 App 归属行）→ not_group_owner_application 400
+    %% R06 翻转：grp_human 人类自建（无归属行）→ org 绑定即归档边界 200
     Gid = intbe02_http_support:fixture(grp_human, State),
     R = archive(State, Gid, #{}, <<"intapi-t21-k4">>),
-    ?assertEqual(400, maps:get(status, R), {case_id, <<"INT-21-PARAM-004">>, r, R}),
-    ?assertEqual(<<"invalid_request">>, error_code(R)),
+    ?assertEqual(200, maps:get(status, R), {case_id, <<"INT-21-PARAM-004">>, r, R}),
+    Json = json(R),
+    ?assertEqual(true, maps:get(<<"archived">>, Json)),
+    ?assertEqual(Gid, maps:get(<<"group_id">>, Json)),
     ok.
 
 t21_unknown(State) ->
@@ -395,7 +397,7 @@ t21_unknown(State) ->
     ok.
 
 t21_no_idem(State) ->
-    Headers = intbe02_http_support:auth(maps:get(cred_a, State)),
+    Headers = intbe02_sso_support:sys_headers(State),
     R =
         intbe02_http_support:http(
             maps:get(port, State),
@@ -432,7 +434,7 @@ create_group(State, Title, Members, IdemKey) ->
         <<"members">> => Members
     },
     Headers = maps:merge(
-        intbe02_http_support:auth(maps:get(cred_a, State)),
+        intbe02_sso_support:sys_headers(State),
         intbe02_http_support:idem(IdemKey)
     ),
     CR =
@@ -459,7 +461,7 @@ archive(State, GroupId, Body, IdemKey) ->
     send(State, <<"DELETE">>, group_path(GroupId), Body, IdemKey).
 
 get_detail(GroupId, State) ->
-    Headers = intbe02_http_support:auth(maps:get(cred_a, State)),
+    Headers = intbe02_sso_support:sys_headers(State),
     intbe02_http_support:http(
         maps:get(port, State), <<"GET">>, group_path(GroupId), #{}, Headers
     ).
@@ -474,7 +476,7 @@ group_path(GroupId) ->
 
 send(State, Method, Path, Body, IdemKey) ->
     Headers = maps:merge(
-        intbe02_http_support:auth(maps:get(cred_a, State)),
+        intbe02_sso_support:sys_headers(State),
         intbe02_http_support:idem(IdemKey)
     ),
     intbe02_http_support:http(maps:get(port, State), Method, Path, Body, Headers).

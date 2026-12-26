@@ -382,7 +382,7 @@ init([]) ->
                 type => worker,
                 modules => [talk_record_job_worker]
             }
-        ] ++
+        ] ++ enterprise_announcement_push_specs() ++
             %% Q02 二期域常驻 runtime 条件启动（AC03"无任务/外呼"）：
             %% AI Agent presence 与 MCP 协议引擎仅在其域 feature 开启时
             %% 进入 supervision tree；phase1_delivery 下不启动、零后台触发。
@@ -397,7 +397,8 @@ init([]) ->
             ]) ++
             attachment_delete_reaper:child_specs() ++
             eb_retention_purge_children() ++
-            journal_projector_specs() ++ CacheSyncSpec,
+            journal_transport_specs() ++ journal_projector_specs() ++ CacheSyncSpec ++
+            imboy_cluster_reconnect:child_specs(application:get_env(imboy, cluster_nodes, [])),
     % intensity/period 放宽：顶层 supervisor 下挂了十余个 worker，
     % 5次/50s 门槛偏紧，短时多个worker同时重启（如DB抖动）易触发supervisor整体退出
     % CI-00：再放宽到 50/60s——全量 eunit 实测单个 child（imboy_cache）被
@@ -405,6 +406,21 @@ init([]) ->
     % 拖垮整个 app（run10）；单子进程崩溃风暴不应带崩整个 IM 服务。
     Restart = #{strategy => one_for_one, intensity => 50, period => 60},
     {ok, {Restart, Specs}}.
+
+%% 独立 Journal 的连接进程；嵌入式形态下 start_transport_client/0 返回 ignore。
+%% 排在 projector 之前：remote 下 projector 的 Journal 读面经它。
+-spec journal_transport_specs() -> [map()].
+journal_transport_specs() ->
+    [
+        #{
+            id => msg_journal_transport_client,
+            start => {imboy_journal_boot, start_transport_client, []},
+            restart => permanent,
+            shutdown => 5000,
+            type => worker,
+            modules => [msg_journal_transport_client]
+        }
+    ].
 
 %% PG outages are handled by the worker's bounded backoff.
 -spec journal_projector_specs() -> [map()].
@@ -427,6 +443,29 @@ journal_projector_specs() ->
             modules => [group_parent_authority_recovery]
         }
     ].
+
+%% 企业公告推送 worker：TEST boot（WITH_MECKS eunit）不启动——5s tick 的
+%% 过期清扫会向 elib_pg 写公告 SQL，撞挂按 SQL 精确匹配 meck 子句的测试
+%% （E2EE Verify Gate 实证：group_member_ds_tests:function_clause，
+%% 2026-12-23；主 push 亦有同型偶发红）。需要驱动它的测试用导出的
+%% run_once/0 自行触发（enterprise_announcement_offline_http_pg_tests 的
+%% 既有用法；其 suspend_worker(undefined) 亦兼容 worker 缺席）。
+-ifdef(TEST).
+enterprise_announcement_push_specs() ->
+    [].
+-else.
+enterprise_announcement_push_specs() ->
+    [
+        #{
+            id => enterprise_announcement_push_worker,
+            start => {enterprise_announcement_push_worker, start_link, []},
+            restart => permanent,
+            shutdown => 5000,
+            type => worker,
+            modules => [enterprise_announcement_push_worker]
+        }
+    ].
+-endif.
 
 %% @private feature 门控的 child spec 过滤：域 feature 关闭时不启动。
 %% imboy_feature:enabled/1 读 policy 有效特性（profile 白名单 + 运行时

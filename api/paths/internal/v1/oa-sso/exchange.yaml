@@ -14,10 +14,10 @@ post:
     「二次成功」。code TTL 60 秒。成功 payload 永不含 IMBoy 凭证（R-6）；
     TSID 以 JSON integer 输出（INV-8）。独立限流桶 internal_sso。
   security:
-    - ibIntHmacCredential: []
-      ibIntHmacTimestamp: []
-      ibIntHmacNonce: []
-      ibIntHmacSignature: []
+    - ibsHmacCredential: []
+      ibsHmacTimestamp: []
+      ibsHmacNonce: []
+      ibsHmacSignature: []
   operationId: internalOaSsoExchange
   x-imboy-authentication: hmac
   x-imboy-rate-bucket: internal_sso

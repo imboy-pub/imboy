@@ -26,11 +26,12 @@ filter_mobile(Mobile) ->
 %% @returns {ok, success} | {error, Reason} | map()
 %% @example
 %% imboy_sms:send(<<"13800138000">>, <<"123456">>, <<"jsms">>).
--spec send(binary(), binary(), binary()) -> {ok, binary()} | {error, binary()} | map().
+-spec send(binary(), binary(), binary()) ->
+    {ok, binary() | map()} | {error, term()} | {error, number(), map()}.
 send(Mobile, Content, <<"yjsms">>) ->
-    Username = config_ds:env(yjsms_account, <<>>),
-    Password = config_ds:env(yjsms_secret, <<>>),
-    URL = config_ds:env(yjsms_url, <<>>),
+    Username = require_binary(config_ds:env(yjsms_account, <<>>)),
+    Password = require_text(config_ds:env(yjsms_secret, <<>>)),
+    URL = require_text(config_ds:env(yjsms_url, <<>>)),
     Ts = elib_dt:millisecond(),
     Headers = [
         {"Content-Type", "application/json"}
@@ -71,8 +72,8 @@ send(Mobile, Content, <<"yjsms">>) ->
 % 发送单条模板短信 API
 % imboy_sms:send(<<"13692177080">>, <<"123456">>).
 send(Mobile, Code, <<"jsms">>) ->
-    Username = config_ds:env(jpush_app_key, <<>>),
-    Password = config_ds:env(jpush_master_secret, <<>>),
+    Username = require_binary(config_ds:env(jpush_app_key, <<>>)),
+    Password = require_binary(config_ds:env(jpush_master_secret, <<>>)),
     TempId = config_ds:env(jsms_temp_id, <<>>),
     SignId = config_ds:env(jsms_sign_id, <<>>),
     Base64Credentials = base64:encode(<<Username/binary, ":", Password/binary>>),
@@ -111,10 +112,48 @@ send(Mobile, _Content, Platform) ->
 %% @see https://docs.jiguang.cn/jverification/server/rest_api/loginTokenVerify_api
 -spec jverification(binary()) -> {ok, binary()} | {error, binary()}.
 jverification(Tk) ->
-    Username = config_ds:env(jpush_app_key, <<>>),
-    Password = config_ds:env(jpush_master_secret, <<>>),
+    case application:get_env(imboy, login_test_profile) of
+        undefined ->
+            URL = <<"https://api.verification.jpush.cn/v1/web/loginTokenVerify">>,
+            verify(
+                Tk,
+                URL,
+                config_ds:env(jpush_app_key, <<>>),
+                config_ds:env(jpush_master_secret, <<>>),
+                fun elib_req:post/3
+            );
+        {ok, #{
+            jverification_url := URL,
+            jpush_app_key := Key,
+            jpush_master_secret := Secret,
+            jverification_rsa_priv_key := Pem
+        }} when
+            Key =/= <<>>, Secret =/= <<>>, Pem =/= <<>>
+        ->
+            verify(Tk, URL, Key, Secret, fun test_post/3);
+        _ ->
+            {error, <<"一键登录认证服务未配置"/utf8>>}
+    end.
+
+test_post(Url, Data, Headers) ->
+    Request = {binary_to_list(Url), Headers, "application/json", jsone:encode(Data)},
+    case
+        httpc:request(post, Request, [{autoredirect, false}, {timeout, 10000}], [
+            {body_format, binary}
+        ])
+    of
+        {ok, {{_, 200, _}, _, Body}} when is_binary(Body) ->
+            try
+                {ok, jsone:decode(Body)}
+            catch
+                _:_ -> {error, invalid_response}
+            end;
+        _ ->
+            {error, unavailable}
+    end.
+
+verify(Tk, URL, Username, Password, Post) ->
     Base64Credentials = base64:encode(<<Username/binary, ":", Password/binary>>),
-    URL = <<"https://api.verification.jpush.cn/v1/web/loginTokenVerify">>,
     Headers = [
         {"Content-Type", "application/json"},
         {"Authorization", "Basic " ++ binary_to_list(Base64Credentials)}
@@ -122,7 +161,7 @@ jverification(Tk) ->
     Data = #{
         <<"loginToken">> => Tk
     },
-    case elib_req:post(URL, Data, Headers) of
+    case Post(URL, Data, Headers) of
         {ok, RespMap} when is_map(RespMap) ->
             case maps:get(<<"code">>, RespMap, undefined) of
                 8000 ->
@@ -145,8 +184,18 @@ decrypt_jverification_phone(<<>>) ->
     {error, <<"一键登录认证服务暂时不可用"/utf8>>};
 decrypt_jverification_phone(Phone) ->
     try
-        PemBin = config_ds:env(jverification_rsa_priv_key, <<>>),
-        {ok, elib_cipher:rsa_decrypt(Phone, PemBin)}
+        PemBin = imboy_login_test_config:read(jverification_rsa_priv_key, fun() ->
+            config_ds:env(jverification_rsa_priv_key, <<>>)
+        end),
+        {ok, elib_cipher:rsa_decrypt(Phone, require_binary(PemBin))}
     catch
         _:_ -> {error, <<"一键登录认证服务暂时不可用"/utf8>>}
     end.
+
+-spec require_binary(term()) -> binary().
+require_binary(Value) when is_binary(Value) -> Value;
+require_binary(_) -> erlang:error(badarg).
+
+-spec require_text(term()) -> binary() | list().
+require_text(Value) when is_binary(Value); is_list(Value) -> Value;
+require_text(_) -> erlang:error(badarg).

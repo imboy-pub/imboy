@@ -19,18 +19,23 @@ contract).
 
 == instance_id derivation (deterministic, restart-stable) ==
 
-`instance_id/0` renders the Journal's own Ra server identity
-`imboy_journal:server_id/0` = `{ClusterName, node()}` as
+`instance_id/0` renders the Journal's Ra server identity as
 `"<cluster_name>@<node_name>"`:
 
-* `ClusterName` is the `imboy_journal` `cluster_name` app env (default
-  `imboy_journal`), fixed by deployment config.
-* `node()` is the BEAM node name from vm.args/start scripts, fixed per
-  deployment. Both survive restarts, so the rendered id is stable.
+* In local (embedded) mode it uses `imboy_journal:server_id/0`
+  = `{ClusterName, node()}`, where `node()` is the local Journal node.
+* In remote (dedicated) Journal mode the Backend node never hosts the Ra
+  server, so `imboy_journal:server_id/0` locally is always `not_started`.
+  Instead it reads `msg_journal_route:health()` (the narrow transport's
+  `ra:members` result) and renders the lexicographically smallest member
+  server identity `{ClusterName, JournalNode}`. This identity belongs to the
+  dedicated Journal (not the rotating Backend node name), is deterministic
+  across members/leader elections and stays unchanged across Backend
+  releases and rollbacks.
 
-`{ok, ServerId}` is only returned by the journal when its Ra member is
-admission-ready, so a half-started or revoked member degrades to no contract
-instead of advertising an identity that cannot accept appends yet.
+`{ok, ServerId}` / a non-empty `ra:members` list is only returned when a Ra
+leader is reachable, so a half-started or revoked Journal degrades to no
+contract instead of advertising an identity that cannot accept appends yet.
 
 == message_id_prefix derivation ==
 
@@ -95,25 +100,61 @@ supply() ->
 %% @end
 -spec instance_id() -> {ok, binary()} | {error, Reason :: term()}.
 instance_id() ->
+    case msg_journal_route:mode() of
+        remote -> remote_instance_id();
+        _ -> local_instance_id()
+    end.
+
+local_instance_id() ->
     try imboy_journal:server_id() of
         {ok, {ClusterName, Node}} when is_atom(ClusterName), is_atom(Node) ->
-            InstanceId = iolist_to_binary([
-                atom_to_binary(ClusterName, utf8),
-                <<"@">>,
-                atom_to_binary(Node, utf8)
-            ]),
-            case
-                byte_size(InstanceId) > 0 andalso
-                    byte_size(InstanceId) =< ?INSTANCE_ID_MAX_BYTES
-            of
-                true -> {ok, InstanceId};
-                false -> {error, instance_id_out_of_budget}
-            end;
+            validate_instance_id(render_server_id(ClusterName, Node));
         {error, _Reason} = Error ->
             Error
     catch
         _Class:_Reason ->
             {error, instance_unavailable}
+    end.
+
+remote_instance_id() ->
+    try msg_journal_route:health() of
+        {ok, Members, Leader} when is_list(Members), Members =/= [], Leader =/= undefined ->
+            remote_instance_from_members(Members);
+        {error, _Reason} = Error ->
+            Error;
+        _ ->
+            {error, journal_not_ready}
+    catch
+        _Class:_Reason ->
+            {error, instance_unavailable}
+    end.
+
+remote_instance_from_members(Members) ->
+    try
+        Rendered = lists:sort([
+            render_server_id(ClusterName, Node)
+         || {ClusterName, Node} <- Members, is_atom(ClusterName), is_atom(Node)
+        ]),
+        case length(Rendered) =:= length(Members) andalso Rendered =/= [] of
+            true -> validate_instance_id(lists:nth(1, Rendered));
+            false -> {error, invalid_member}
+        end
+    catch
+        _Class:_Reason ->
+            {error, invalid_member}
+    end.
+
+render_server_id(ClusterName, Node) ->
+    iolist_to_binary([
+        atom_to_binary(ClusterName, utf8),
+        <<"@">>,
+        atom_to_binary(Node, utf8)
+    ]).
+
+validate_instance_id(InstanceId) ->
+    case byte_size(InstanceId) > 0 andalso byte_size(InstanceId) =< ?INSTANCE_ID_MAX_BYTES of
+        true -> {ok, InstanceId};
+        false -> {error, instance_id_out_of_budget}
     end.
 
 %% @doc Build the journal_c2c_text contract map for a stable instance id.

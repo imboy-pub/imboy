@@ -33,6 +33,8 @@
 -define(ALICE, run_base() + 201).
 -define(NOMAP_H, run_base() + 202).
 -define(FOREIGN, run_base() + 203).
+-define(SYS_A_ID, run_base() + 301).
+-define(KEY_A_ID, run_base() + 302).
 
 -define(APP_KEY, fixture_app_key(<<"">>)).
 -define(APP_KEY_B, fixture_app_key(<<"-b">>)).
@@ -60,7 +62,8 @@ setup_conn() ->
     application:set_env(imboy, enterprise_internal_rate_limits, ?RATE_CFG),
     State = inttest_marker_db:provision(#{
         env_prefix => <<"EPGZ05_INTTEST">>,
-        connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]}
+        connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]},
+        candidate_template => true
     }),
     PreviousSigningKey = application:get_env(imboy, postgre_aes_key),
     application:set_env(imboy, postgre_aes_key, crypto:strong_rand_bytes(32)),
@@ -154,7 +157,7 @@ seed_sso_fixture(C) ->
     ),
     AppAId = maps:get(<<"id">>, AppA),
     {ok, #{credential := FullA}} =
-        enterprise_internal_ops:issue_credential_tx(C, ?ORG_A, AppAId, ?SECRET_A, undefined),
+        legacy_app_credential_fixture:issue_tx(C, ?ORG_A, AppAId, ?SECRET_A, undefined),
     {ok, _} = enterprise_external_identity_repo:bind_tx(
         C, ?ORG_A, AppAId, <<"ext-alice">>, ?ALICE
     ),
@@ -166,13 +169,13 @@ seed_sso_fixture(C) ->
     ),
     AppBId = maps:get(<<"id">>, AppB),
     {ok, #{credential := FullB}} =
-        enterprise_internal_ops:issue_credential_tx(C, ?ORG_A, AppBId, ?SECRET_B, undefined),
+        legacy_app_credential_fixture:issue_tx(C, ?ORG_A, AppBId, ?SECRET_B, undefined),
     %% 空 allowlist app（NEG-H05：空 allowlist fail-closed）
     {ok, AppEmpty} = enterprise_application_repo:create_tx(
         C, ?ORG_A, ?APP_KEY_EMPTY, <<"epgz05 oa empty"/utf8>>, null
     ),
     %% 过期 credential（挂 app A；NEG-10）
-    {ok, #{credential := FullE}} = enterprise_internal_ops:issue_credential_tx(
+    {ok, #{credential := FullE}} = legacy_app_credential_fixture:issue_tx(
         C, ?ORG_A, AppAId, ?SECRET_E, <<"2020-01-01T00:00:00Z">>
     ),
     %% org B + credential（原 NEG-05 跨 org；定位修订后 org 不再是绑定
@@ -187,7 +190,24 @@ seed_sso_fixture(C) ->
     AppBBId = maps:get(<<"id">>, AppBB),
     SecretBB = <<"epgz05_high_entropy_secret_BB_012345678">>,
     {ok, #{credential := FullBB}} =
-        enterprise_internal_ops:issue_credential_tx(C, ?ORG_B, AppBBId, SecretBB, undefined),
+        legacy_app_credential_fixture:issue_tx(C, ?ORG_B, AppBBId, SecretBB, undefined),
+    %% ibs_ 系统域夹具（exchange 腿认证产物 = 系统 Ctx；App 凭证域已退役）
+    ok = exec(C, [
+        <<"INSERT INTO enterprise_integration_system (id, name, display_name, status) VALUES (">>,
+        integer_to_binary(?SYS_A_ID),
+        <<", 'epgz05-sys-a-">>,
+        integer_to_binary(?SYS_A_ID),
+        <<"', 'epgz05-sys-a', 'active') ON CONFLICT (id) DO NOTHING">>
+    ]),
+    ok = exec(C, [
+        <<"INSERT INTO enterprise_integration_access_key (id, integration_system_id, credential_prefix, status, signing_secret_enc) VALUES (">>,
+        integer_to_binary(?KEY_A_ID),
+        <<", ">>,
+        integer_to_binary(?SYS_A_ID),
+        <<", 'ibs_">>,
+        integer_to_binary(?KEY_A_ID),
+        <<"', 'active', 'epgz05-synthetic') ON CONFLICT (id) DO NOTHING">>
+    ]),
     #{
         org => ?ORG_A,
         org_b => ?ORG_B,
@@ -220,12 +240,19 @@ issue_ok(C, Uid, Params) ->
     {ok, R} = enterprise_oa_sso_logic:issue_code_tx(C, Uid, Params),
     R.
 
-%% 交换：app A credential 真链认证后走 logic
-do_exchange(C, F, Code, RedirectUri, Nonce) ->
-    {ok, Ctx} = enterprise_hmac_test_support:signed_context_tx(
-        C, prefix_of(maps:get(credential, F)), ?SECRET_A
-    ),
-    enterprise_oa_sso_logic:exchange_tx(C, Ctx, #{
+%% 交换：ibs_ 系统认证产物 Ctx（唯一凭证域）直调 logic exchange。
+sys_ctx() ->
+    #{
+        authentication => hmac,
+        source_kind => integration_system,
+        source_id => ?SYS_A_ID,
+        credential_id => ?KEY_A_ID,
+        organization_id => ?ORG_A,
+        correlation_id => <<"epgz05-corr-sys">>
+    }.
+
+do_exchange(C, _F, Code, RedirectUri, Nonce) ->
+    enterprise_oa_sso_logic:exchange_tx(C, sys_ctx(), #{
         <<"code">> => Code, <<"redirect_uri">> => RedirectUri, <<"nonce">> => Nonce
     }).
 
@@ -267,13 +294,14 @@ enterprise_oa_sso_test_() ->
                         {"NEG-02 exchange 过期 code（>60s）被拒", with_tx(C, fun neg02_expired_code/1)},
                         {"NEG-03 exchange 重放被拒且不回放原响应", with_tx(C, fun neg03_replay/1)},
                         {"NEG-04 并发双 exchange 恰好一个赢家", neg04_concurrent_cas_test(State)},
-                        {"NEG-05 exchange 跨应用 code 被拒（原跨 org 语义，定位修订后 org 非绑定维度）",
-                            with_tx(C, fun neg05_cross_org/1)},
-                        {"NEG-06 exchange 跨 app（同 org）被拒", with_tx(C, fun neg06_cross_app/1)},
+                        {"NEG-05 exchange 接受任意 application 签发的 code（系统腿无调用方过滤）",
+                            with_tx(C, fun neg05_system_exchange_accepts_issued_code/1)},
+                        {"NEG-06 exchange 接受另一 application 签发的 code（同 org）",
+                            with_tx(C, fun neg06_system_exchange_app_b_code/1)},
                         {"NEG-07 exchange redirect_uri 不匹配被拒",
                             with_tx(C, fun neg07_redirect_mismatch/1)},
                         {"NEG-08 exchange nonce 不匹配被拒", with_tx(C, fun neg08_nonce_mismatch/1)},
-                        {"NEG-10 凭证/应用拒绝与组织归档无关性", with_tx(C, fun neg10_credential_chain/1)},
+                        {"NEG-10 凭证/应用拒绝码 HTTP 状态映射", with_tx(C, fun neg10_credential_chain/1)},
                         {"NEG-11 identity_not_mapped 且 code 不被消费",
                             with_tx(C, fun neg11_identity_not_mapped/1)},
                         {"NEG-12 exchange 语法非法请求 invalid_request", neg12_malformed_request_test()},
@@ -372,9 +400,7 @@ neg04_concurrent_cas_test(State) ->
         F = seed_sso_fixture(C),
         R = issue_ok(C, ?ALICE),
         Code = maps:get(<<"code">>, R),
-        {ok, Ctx} = enterprise_hmac_test_support:signed_context_tx(
-            C, prefix_of(maps:get(credential, F)), ?SECRET_A
-        ),
+        Ctx = sys_ctx(),
         ok = exec(C, <<"COMMIT">>),
         C2 = extra_conn(State),
         C3 = extra_conn(State),
@@ -459,38 +485,24 @@ close_extra(Conn) ->
     end,
     ok.
 
-%% NEG-05（定位修订后语义）：app BB（org B 归属）credential 换 app A
-%% 签发的 code → resource_not_found（绑定四元组的 app 维度拒绝；org 不
-%% 再参与绑定）。同时钉住：org B 应用照常通过 A2 认证链（org 状态门
-%% 按路由豁免），拒绝来自 code 绑定而非 org 边界。
-neg05_cross_org(C) ->
+%% NEG-05（ibs_-only 合同）：exchange 不按调用方过滤——系统 Ctx 可兑换任意
+%% application 签发的 code，响应 application_id = 票据行 application（权威）。
+neg05_system_exchange_accepts_issued_code(C) ->
     F = seed_sso_fixture(C),
     R = issue_ok(C, ?ALICE),
     Code = maps:get(<<"code">>, R),
-    {ok, CtxB} = enterprise_hmac_test_support:signed_context_tx(
-        C, prefix_of(maps:get(credential_bb, F)), maps:get(secret_bb, F)
-    ),
-    ?assertEqual(
-        {error, <<"resource_not_found">>},
-        enterprise_oa_sso_logic:exchange_tx(C, CtxB, #{
-            <<"code">> => Code, <<"redirect_uri">> => ?REDIRECT, <<"nonce">> => ?NONCE
-        })
-    ).
+    {ok, Payload} = do_exchange(C, F, Code, ?REDIRECT, ?NONCE),
+    ?assertEqual(maps:get(app_id, F), maps:get(<<"application_id">>, Payload)),
+    ?assertEqual(<<"ext-alice">>, maps:get(<<"external_user_id">>, Payload)).
 
-%% NEG-06：app B credential（同 org）换 app A code → resource_not_found。
-neg06_cross_app(C) ->
+%% NEG-06（ibs_-only 合同）：app B 签发的 code 同样可由系统 Ctx 兑换，
+%% 响应 application_id = app B（票据行 application 即权威，跨 app 不再拒绝）。
+neg06_system_exchange_app_b_code(C) ->
     F = seed_sso_fixture(C),
-    R = issue_ok(C, ?ALICE),
+    R = issue_ok(C, ?ALICE, valid_params(?APP_KEY_B, ?REDIRECT, ?NONCE)),
     Code = maps:get(<<"code">>, R),
-    {ok, CtxB} = enterprise_hmac_test_support:signed_context_tx(
-        C, prefix_of(maps:get(credential_b, F)), ?SECRET_B
-    ),
-    ?assertEqual(
-        {error, <<"resource_not_found">>},
-        enterprise_oa_sso_logic:exchange_tx(C, CtxB, #{
-            <<"code">> => Code, <<"redirect_uri">> => ?REDIRECT, <<"nonce">> => ?NONCE
-        })
-    ).
+    {ok, Payload} = do_exchange(C, F, Code, ?REDIRECT, ?NONCE),
+    ?assertEqual(maps:get(app_b_id, F), maps:get(<<"application_id">>, Payload)).
 
 %% NEG-07：redirect_uri 变体（尾斜杠/大小写/query/子路径）→ resource_not_found。
 neg07_redirect_mismatch(C) ->
@@ -524,60 +536,11 @@ neg08_nonce_mismatch(C) ->
         do_exchange(C, F, Code, ?REDIRECT, <<"nonce_ZZZZZZZZZZZZZZZZ">>)
     ).
 
-%% NEG-10：凭证/应用授权仍拒绝失效状态；组织归档不关闭应用认证。
+%% NEG-10（信封合同）：稳定拒绝码 → HTTP 状态映射固定（A2 冻结表）。
+%% 系统凭证链（invalid_credential/credential_expired/系统停用等）由
+%% enterprise_internal_auth_domain_dispatch_tests 真链覆盖。
 neg10_credential_chain(C) ->
-    F = seed_sso_fixture(C),
-    FullA = maps:get(credential, F),
-    %% ① 错 secret → invalid_credential
-    ?assertEqual(
-        {error, invalid_credential},
-        enterprise_hmac_test_support:signed_context_tx(
-            C, prefix_of(FullA), <<"WRONG_secret_value">>
-        )
-    ),
-    %% ② 过期 credential → credential_expired
-    ?assertEqual(
-        {error, credential_expired},
-        enterprise_hmac_test_support:signed_context_tx(
-            C, prefix_of(maps:get(credential_expired, F)), ?SECRET_E
-        )
-    ),
-    %% ③ application 停用 → application_disabled
-    ok = exec(
-        C,
-        <<"UPDATE enterprise_application SET status = 'disabled' WHERE id = $1">>,
-        [maps:get(app_id, F)]
-    ),
-    ?assertEqual(
-        {error, application_disabled},
-        enterprise_hmac_test_support:signed_context_tx(C, prefix_of(FullA), ?SECRET_A)
-    ),
-    ok = exec(C, <<"UPDATE enterprise_application SET status = 'active' WHERE id = $1">>, [
-        maps:get(app_id, F)
-    ]),
-    %% ④ organization 是业务对象：归档后编排和直接认证均沿用应用授权。
-    ok = exec(
-        C, <<"UPDATE organization SET status = 'archived' WHERE id = $1">>, [?ORG_A]
-    ),
-    ?assertMatch(
-        {ok, _},
-        enterprise_internal_auth:decide(
-            <<"POST">>,
-            ?EXCHANGE_PATH,
-            enterprise_hmac_test_support:headers(FullA, <<"POST">>, ?EXCHANGE_PATH),
-            fun() ->
-                enterprise_hmac_test_support:signed_context_tx(C, prefix_of(FullA), ?SECRET_A)
-            end
-        )
-    ),
-    {ok, ArchivedCtx} = enterprise_hmac_test_support:signed_context_tx(
-        C, prefix_of(FullA), ?SECRET_A
-    ),
-    ?assertEqual(maps:get(app_id, F), maps:get(application_id, ArchivedCtx)),
-    ok = exec(
-        C, <<"UPDATE organization SET status = 'active' WHERE id = $1">>, [?ORG_A]
-    ),
-    %% ⑤ 信封承载：stable 码 → HTTP 映射（A2 冻结表）
+    _F = seed_sso_fixture(C),
     ?assertEqual(401, enterprise_internal_error:http_status(<<"invalid_credential">>)),
     ?assertEqual(401, enterprise_internal_error:http_status(<<"credential_expired">>)),
     ?assertEqual(403, enterprise_internal_error:http_status(<<"application_disabled">>)),
@@ -712,34 +675,30 @@ neg12_malformed_request_test() ->
         ].
 
 %% NEG-13：internal_sso 限流配置缺失 → fail-closed security_gate_closed
-%%（INV-9；exchange 端点经由 decide 的 rate 门）。
+%%（INV-9；exchange 端点经由 decide 的 rate 门）。ibs_ 域：请求头为 ibs_
+%% 签名头（format 合法），AuthFun 直接返回系统 Ctx。
 neg13_rate_fail_closed(C) ->
     F = seed_sso_fixture(C),
-    FullA = maps:get(credential, F),
+    SysHeaders = enterprise_hmac_test_support:headers(
+        <<"ibs_", (integer_to_binary(?KEY_A_ID))/binary, ".epgz05_synthetic_secret">>,
+        <<"POST">>,
+        ?EXCHANGE_PATH
+    ),
+    AuthFun = fun() -> {ok, sys_ctx()} end,
     application:unset_env(imboy, enterprise_internal_rate_limits),
     try
         ?assertEqual(
             {error, security_gate_closed},
-            enterprise_internal_auth:decide(
-                <<"POST">>,
-                ?EXCHANGE_PATH,
-                enterprise_hmac_test_support:headers(FullA, <<"POST">>, ?EXCHANGE_PATH),
-                fun() ->
-                    enterprise_hmac_test_support:signed_context_tx(C, prefix_of(FullA), ?SECRET_A)
-                end
-            )
+            enterprise_internal_auth:decide(<<"POST">>, ?EXCHANGE_PATH, SysHeaders, AuthFun)
         )
     after
         application:set_env(imboy, enterprise_internal_rate_limits, ?RATE_CFG)
     end,
     %% 对照：配置在场时同链放行且携带 INT-14 幂等豁免元数据
+    %% （eunit VM 无 imboy app boot → 显式装配 throttle scope，等价启动期接线）
+    ok = enterprise_internal_rate:boot_install(),
     {ok, Ctx} = enterprise_internal_auth:decide(
-        <<"POST">>,
-        ?EXCHANGE_PATH,
-        enterprise_hmac_test_support:headers(FullA, <<"POST">>, ?EXCHANGE_PATH),
-        fun() ->
-            enterprise_hmac_test_support:signed_context_tx(C, prefix_of(FullA), ?SECRET_A)
-        end
+        <<"POST">>, ?EXCHANGE_PATH, SysHeaders, AuthFun
     ),
     ?assertEqual(<<"INT-14">>, maps:get(route_id, Ctx)),
     ?assertEqual(single_use_code, maps:get(idempotency, Ctx)),
@@ -1067,7 +1026,7 @@ issue_side_effect_snapshot(C) ->
 
 %% NEG-X01：Application Credential 调 /api/v1/oa/sso/code——凭证携带者
 %% 没有 Human JWT，中间件注入 uid=0，logic 面 401 拒绝（Router 侧由
-%% /api/v1 认证块兜底，A0 W4 接线；ib_int_* Bearer 不满足人类 JWT 链）。
+%% /api/v1 认证块兜底，A0 W4 接线；旧凭证形态 Bearer 不满足人类 JWT 链）。
 neg_x01_credential_cannot_issue(C) ->
     _F = seed_sso_fixture(C),
     %% 无人类认证上下文（credential 调用者的形态）→ 401
@@ -1075,15 +1034,15 @@ neg_x01_credential_cannot_issue(C) ->
         {error, {401, _}},
         enterprise_oa_sso_logic:issue_code_tx(C, 0, valid_params())
     ),
-    %% 结构隔离：ib_int_* Bearer 只被 internal 面解析；人类面 token
+    %% 结构隔离：credential 形态 Bearer 不进入人类面 JWT 链；人类面 token
     %% 校验器不接受该形态（auth_ds:verify_token 对非 JWT 拒绝）
     ?assertMatch(
         {error, _, _},
-        auth_ds:verify_token(<<"ib_int_1234567890.epgz05_secret">>)
+        auth_ds:verify_token(<<"r10legacy_1234567890.epgz05_secret">>)
     ).
 
 %% NEG-X02：Human JWT 调 /api/internal/v1/oa/sso/exchange → 认证链 401
-%%（internal 面只认 ib_int_* Bearer credential；JWT 串非 credential 形态）。
+%%（internal 面仅接受 ibs_ credential；JWT 串非 credential 形态）。
 neg_x02_human_jwt_cannot_exchange(C) ->
     _F = seed_sso_fixture(C),
     JwtLike = <<"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signature">>,

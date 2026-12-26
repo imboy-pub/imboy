@@ -349,22 +349,38 @@ body_version(V) ->
 %% default workspace（organization_default_workspace_app）
 %% get/1 的 {error, not_set} 是**可空语义**（应用层冻结注释），映射为
 %% default_workspace_id => null 的成功信封；其余错误 500 兜底。
+%% T02（ENT48H-RUN1 / X04）：成功信封恒带 single_active_workspace 布尔键
+%% （snake_case；true 仅确认态——恰一 active 且即默认关系行；Flutter T28
+%% 对 false/缺键保留完整导航）。纯追加键，既有键不动。
+%% OPEN-02：GET 调用者必须是该 Organization 的 active 成员（组织权限校验
+%% 在计算 single_active_workspace 之前进行）；非成员 / suspended / removed /
+%% 组织不存在统一返回业务错误码 403（同形不泄露组织存在性），DB 异常 503。
 %% ===================================================================
 
 default_workspace_get(Req0, State) ->
-    _Uid = auth_ds:current_uid(State),
+    Uid = auth_ds:current_uid(State),
     with_organization_id(Req0, fun(OrgId) ->
-        case organization_default_workspace_app:get(OrgId) of
-            {ok, WsId} ->
-                elib_response:success(Req0, #{
-                    organization_id => OrgId, default_workspace_id => WsId
-                });
-            {error, not_set} ->
-                elib_response:success(Req0, #{
-                    organization_id => OrgId, default_workspace_id => null
-                });
-            {error, _Reason} ->
-                elib_response:error(Req0, <<"读取默认 Workspace 失败，请稍后重试"/utf8>>, 500)
+        case organization_workspace_access:ensure_org_member(OrgId, Uid) of
+            ok ->
+                Single = organization_default_workspace_app:single_active_workspace(OrgId),
+                case organization_default_workspace_app:get(OrgId) of
+                    {ok, WsId} ->
+                        elib_response:success(Req0, #{
+                            organization_id => OrgId,
+                            default_workspace_id => WsId,
+                            single_active_workspace => Single
+                        });
+                    {error, not_set} ->
+                        elib_response:success(Req0, #{
+                            organization_id => OrgId,
+                            default_workspace_id => null,
+                            single_active_workspace => Single
+                        });
+                    {error, _Reason} ->
+                        elib_response:error(Req0, <<"读取默认 Workspace 失败，请稍后重试"/utf8>>, 500)
+                end;
+            {error, {Code, Msg}} ->
+                elib_response:error(Req0, Msg, Code)
         end
     end).
 

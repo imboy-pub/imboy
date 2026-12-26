@@ -23,10 +23,13 @@
 
 -export([
     setup_all/0,
+    ensure_seeded/1,
     teardown_all/1,
     sso_post/3,
     sso_post/4,
     sys_http/5,
+    sys_headers/1,
+    full_credential/1,
     mint_valid/1,
     mint_valid/2,
     sql_one/2,
@@ -81,6 +84,28 @@ setup_all() ->
 teardown_all(State) ->
     intbe02_http_support:teardown_all(State).
 
+%% 为第三方 setup（如 three_gap 夹具）补种 ibs_ 系统栈并挂 sso map——
+%% 幂等由 sso_seed 的 ON CONFLICT（system）/新库单次调用保证。
+ensure_seeded(State) ->
+    case maps:is_key(sso, State) of
+        true ->
+            State;
+        false ->
+            sso_seed(State),
+            State#{
+                sso => #{
+                    system_id => ?SSO_SYSTEM_ID,
+                    key_id => ?SSO_KEY_ID,
+                    key_prefix => ?SSO_KEY_PREFIX,
+                    secret => ?SSO_SECRET,
+                    ext_org => ?SSO_EXT_ORG,
+                    ext_sub => ?SSO_EXT_SUB,
+                    aud => ?SSO_AUD,
+                    challenge => ?SSO_CHALLENGE
+                }
+            }
+    end.
+
 %% 顺序依赖：system → binding → aud → key（signing_secret_enc 用当前
 %% postgre_aes_key 派生密钥，intbe02 setup_storage 已设随机值）→ 映射。
 sso_seed(State) ->
@@ -132,6 +157,37 @@ sso_seed(State) ->
         >>,
         [elib_tsid:generate(enterprise_external_identity), OrgA, SysId, ?SSO_EXT_SUB, HumanA1]
     ),
+    %% R05 家族迁移（IMBOY_Internal_API_ROOT）：wiring/audit 等业务链依赖
+    %% ext_h1/h2/h3 身份映射可见性。应用域凭证删除后，intbe02_http_support
+    %% 按 application 源播种的映射对 ibs_ 腿不可见（R02 起目录页/resolve 按
+    %% 调用凭证源 scope）——这里按同一 integration_system 源补种同体映射。
+    lists:foreach(
+        fun({Ext, Uid}) ->
+            sql_q(
+                State,
+                <<
+                    "INSERT INTO enterprise_external_identity"
+                    " (id, organization_id, integration_system_id, external_user_id,"
+                    " user_id, status) VALUES ($1,$2,$3,$4,$5,'active')"
+                >>,
+                [
+                    elib_tsid:generate(enterprise_external_identity),
+                    intbe02_http_support:fixture(org_a, x),
+                    SysId,
+                    Ext,
+                    Uid
+                ]
+            )
+        end,
+        [
+            %% ext_h1 的旧映射用户 h_a1 已被 sso-sub 行占用
+            %% （uq_eesp_source_user：同一 integration 源内 user 唯一）——
+            %% 改绑 PRIN_A（同为 ws_a1 成员，满足链路成员资格语义）。
+            {intbe02_http_support:fixture(ext_h1, x), intbe02_http_support:fixture(prin_a, x)},
+            {intbe02_http_support:fixture(ext_h2, x), intbe02_http_support:fixture(h_a2, x)},
+            {intbe02_http_support:fixture(ext_h3, x), intbe02_http_support:fixture(h_a3, x)}
+        ]
+    ),
     ok.
 
 %% 与 enterprise_sso_repo:signing_secret/1 解密对称：AES key =
@@ -178,6 +234,17 @@ sys_http(State, Method, Path, Body, Extra) ->
     %% body==header 成对换目标）
     Headers = maps:merge(#{<<"x-imboy-organization">> => maps:get(ext_org, Sso)}, Extra),
     intbe02_http_support:http(Port, Method, Path, Body, Headers#{signed_credential => Full}).
+
+%% R05 家族迁移（IMBOY_Internal_API_ROOT）：应用域凭证腿被 R04 删除后的
+%% 单点替代——返回与 intbe02_http_support:auth/1 同形的头 map，供
+%% wiring/audit 等直接拼头调用点原地换腿。要求 State 携带 sso
+%% （intbe02_sso_support:setup_all/0）。
+sys_headers(State) ->
+    Sso = maps:get(sso, State),
+    #{
+        <<"x-imboy-organization">> => maps:get(ext_org, Sso),
+        signed_credential => full_credential(Sso)
+    }.
 
 %% 铸造一份合法断言 + 请求 body。Opts（二进制键）覆盖：
 %%   <<"iss">> / <<"ext_org">> / <<"ext_sub">> / <<"aud">> /

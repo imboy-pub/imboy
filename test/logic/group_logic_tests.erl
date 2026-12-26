@@ -457,8 +457,20 @@ add_workspace_with_title_updates_group_in_create_tx_test_() ->
             {group_member_logic, [
                 {'join_group', 5, fun(_Conn, _Mode, _Uid, _Gid, _Data) -> {ok, 1} end}
             ]},
+            {group_member_admission_ds, [
+                {'admit_batch_tx', 5, fun(_Conn, _WsId, undefined, _Uids, _Opts) ->
+                    {ok, [], []}
+                end}
+            ]},
             {elib_pg, [
-                {'with_tx', 1, fun(Fun) -> Fun(self()) end}
+                {'with_tx', 1, fun(Fun) -> Fun(self()) end},
+                %% T05：workspace_add_tx 先无锁读 organization_id 决定分支；
+                %% 返回整数 org id 走准入原语（已 mock 为成功）。
+                {'query', 3, fun(
+                    _Conn, <<"SELECT organization_id FROM workspace", _/binary>>, [42]
+                ) ->
+                    {ok, [#{<<"organization_id">> => 7}]}
+                end}
             ]},
             {elib_tsid, [
                 {'generate', 1, fun(group_info) -> 4242 end}

@@ -588,12 +588,9 @@ forward_c2g_send_rejected_propagates_error_test_() ->
             {group_ds, [
                 {'is_member', 2, fun(_Uid, _Gid) -> true end}
             ]},
-            %% msg_c2g_logic:c2g/3 走真实代码，只 mock 限流器与禁言判定
+            %% msg_c2g_logic:c2g/3 走真实代码，使用全局限速拒绝分支验证带外错误帧
             {msg_rate_logic, [
-                {'check_and_record', 1, fun(_Uid) -> ok end}
-            ]},
-            {group_member_logic, [
-                {'send_precheck', 2, fun(_Gid, _Uid) -> muted end}
+                {'check_and_record', 1, fun(_Uid) -> {error, muted} end}
             ]},
             {elib_uuid, [{'gen_v7', 0, fun() -> <<"018f0000-0000-7000-8000-000987654321">> end}]},
             {elib_dt, [
@@ -607,7 +604,7 @@ forward_c2g_send_rejected_propagates_error_test_() ->
         ],
         fun() ->
             Result = msg_forward_logic:forward([<<"msg_123">>], 123, 1001, <<"c2g">>),
-            ?assertMatch({error, {forward_rejected, <<"You are muted in this group">>}}, Result),
+            ?assertMatch({error, {forward_rejected, <<"Message rate limit exceeded">>}}, Result),
             %% 带外帧必须被消费掉，不留在进程邮箱里当死信
             ?assertEqual([], drain_reply_frames())
         end
@@ -1093,7 +1090,7 @@ batch_conflict_stops_before_loading_sources_test_() ->
     ?WITH_MECKS(
         [
             {friend_ds, [
-                {'check_relationship', 2, fun(789, 123) -> {true, false} end}
+                {'check_relationship', 2, fun(_ToId, _FromUid) -> {true, false} end}
             ]},
             {msg_forward_repo, [
                 {'bind_batch', 5, fun(_, _, _, _, _) -> {error, forward_request_conflict} end},
@@ -1110,5 +1107,103 @@ batch_conflict_stops_before_loading_sources_test_() ->
                     [<<"changed">>], 123, 789, <<"c2c">>, <<"batch-retry-token">>
                 )
             )
+        end
+    ).
+
+organization_direct_message_is_not_forwardable_test_() ->
+    ?WITH_MECKS(
+        [
+            {msg_c2c_ds, [
+                {'find_msg_by_id', 1, fun(<<"org-msg">>) ->
+                    {ok, #{
+                        <<"from_id">> => 123,
+                        <<"to_id">> => 456,
+                        <<"msg_type">> => <<"text">>,
+                        <<"payload">> => <<"{\"text\":\"secret\"}">>,
+                        <<"conversation_kind">> => <<"organization_direct">>,
+                        <<"conversation_id">> => 777
+                    }}
+                end}
+            ]},
+            {friend_ds, [
+                {'check_relationship', 2, fun(_ToId, _FromUid) -> {true, false} end}
+            ]},
+            {msg_c2c_logic, [
+                {'c2c', 3, fun(_, _, _) -> error(org_message_forwarded) end}
+            ]}
+        ],
+        fun() ->
+            ?assertMatch(
+                {error, {permission_denied, _}},
+                msg_forward_logic:forward([<<"org-msg">>], 123, 789, <<"c2c">>)
+            )
+        end
+    ).
+
+forward_http_uses_authenticated_device_test_() ->
+    ?WITH_MECKS(
+        [
+            {msg_c2c_ds, [
+                {'find_msg_by_id', 1, fun(_MsgId) ->
+                    {ok, #{
+                        <<"from_id">> => 123,
+                        <<"to_id">> => 456,
+                        <<"msg_type">> => <<"text">>,
+                        <<"payload">> => #{
+                            <<"text">> => <<"hello">>,
+                            <<"content">> => <<"hello">>,
+                            <<"sender_did">> => <<"old">>,
+                            <<"peer_id">> => 456
+                        }
+                    }}
+                end}
+            ]},
+            {msg_c2c_logic, [
+                {'c2c', 3, fun(_MsgId, _FromUid, Data) ->
+                    ?assertMatch(
+                        #{
+                            <<"to">> := 789,
+                            <<"sender_did">> := <<"new">>,
+                            journal_auth_context := #{current_uid := 123},
+                            server_forward := true
+                        },
+                        Data
+                    ),
+                    Payload = maps:get(<<"payload">>, Data),
+                    ?assertMatch(
+                        #{
+                            <<"forwarded">> := true,
+                            <<"text">> := <<"hello">>,
+                            <<"original_msg_id">> := <<"msg_123">>
+                        },
+                        Payload
+                    ),
+                    ?assertNot(maps:is_key(<<"sender_did">>, Payload)),
+                    ?assertNot(maps:is_key(<<"peer_id">>, Payload)),
+                    ?assertNot(maps:is_key(<<"content">>, Payload)),
+                    ok
+                end}
+            ]},
+            {friend_ds, [
+                {'check_relationship', 2, fun(_ToId, _FromUid) -> {true, false} end}
+            ]},
+            {elib_uuid, [{'gen_v7', 0, fun() -> <<"018f0000-0000-7000-8000-000987654321">> end}]},
+            {elib_dt, [
+                {'millisecond', 0, fun() -> 1700000000000 end}
+            ]},
+            {msg_forward_ds, [
+                {'save_forward_record', 8, fun(_, _, _, _, _, _, _, _) -> ok end}
+            ]}
+        ],
+        fun() ->
+            MsgIds = [<<"msg_123">>],
+            FromUid = 123,
+            ToId = 789,
+            ToType = <<"c2c">>,
+
+            Result = msg_forward_logic:forward_http(MsgIds, FromUid, ToId, ToType, #{
+                current_uid => FromUid, auth_did => <<"new">>
+            }),
+            ?assertMatch({ok, [_]}, Result)
         end
     ).

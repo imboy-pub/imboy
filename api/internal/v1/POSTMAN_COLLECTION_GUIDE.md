@@ -291,12 +291,12 @@ INT-14 与 INT-44 是两个方向不同的协议，不能互换。客户端的 `
 | 操作 | API | 前置条件 | 说明 |
 |---|---|---|---|
 | 创建群组 | INT-04 · `POST /groups` | 初始成员必须是本组织已映射且有效的用户 | 创建企业群并设置初始成员 |
-| 查询群组列表 | INT-26 · `GET /groups` | 当前凭证对目标业务组织有效 | 分页查询当前应用可访问的企业群 |
-| 查询群组详情 | INT-18 · `GET /groups/{group_id}` | 群必须属于当前业务组织/应用可见范围 | 读取群资料等元数据 |
+| 查询群组列表 | INT-26 · `GET /groups` | 当前凭证对目标业务组织有效 | 分页查询来源作用域内的企业群（仅 ibs_ 系统凭证：绑定组织全量 active workspace 内 scope=workspace 的群，R06 已删除显式授权依赖；item 含 status） |
+| 查询群组详情 | INT-18 · `GET /groups/{group_id}` | 群必须属于当前绑定组织（目标一致性校验；R06 已删除显式授权依赖，跨组织与不存在同响应 404） | 读取群资料等元数据（含 status 键） |
 | 修改群资料 | INT-19 · `PATCH /groups/{group_id}` | 群归属校验通过；提供允许修改的字段 | 修改群标题、介绍等允许字段 |
 | 解散群组 | INT-21 · `DELETE /groups/{group_id}` | 确认目标群及业务影响；必须幂等 | 解散企业群，属于破坏性操作 |
 | 添加群成员 | INT-05 · `PUT /groups/{group_id}/members` | 成员必须是本组织已映射且有效的用户 | 将已映射且有效的企业用户加入群组 |
-| 查询群成员 | INT-27 · `GET /groups/{group_id}/members` | 群必须属于当前业务组织/应用可见范围 | 分页查询指定群成员 |
+| 查询群成员 | INT-27 · `GET /groups/{group_id}/members` | 群必须属于当前绑定组织（目标一致性校验；R06 已删除显式授权依赖） | 分页查询指定群成员 |
 | 移除群成员 | INT-06 · `DELETE /groups/{group_id}/members` | 成员标识必须属于目标群及本组织 | 从指定群移除成员 |
 | 修改群成员角色 | INT-20 · `PUT /groups/{group_id}/members/roles` | 成员必须有效；群主角色不可修改 | 设置普通成员、嘉宾、管理员或副群主角色 |
 
@@ -424,11 +424,11 @@ INT-14 与 INT-44 是两个方向不同的协议，不能互换。客户端的 `
 | 64 位 ID | 按 int64 无损处理；JavaScript 不要用普通 Number 保存可能超过安全整数范围的 ID |
 | 凭证保护 | 完整凭证含 secret，不放入浏览器、Flutter 客户端、日志、截图或公共仓库 |
 
-**凭证域注意：** Postman 预请求脚本能够为 `ib_int_` 与 `ibs_` 两种凭证生成 HMAC，但不代表每个端点都同时接受两种凭证。端点实际允许的凭证域仍由该端点的后端路由/授权合同决定；使用前必须核对接口对应的凭证域，不能只因签名成功就认为业务授权通过。
+**凭证注意：** Internal API 仅接受 `ibs_` 系统级凭证（其他任何凭证前缀按无效凭证拒绝，无兼容、无回退）。Postman 预请求脚本按 `ibs_` 凭证生成 HMAC，并强制从 `directory_external_organization_id` 读取并签名 `X-Imboy-Organization`；业务授权仍由调用方与目标绑定决定，不能只因签名成功就认为业务授权通过。
 
 ## 5. Postman 集合状态与验收边界
 
-当前集合已补齐请求 URL，并为 58 个 Internal 路径请求配置双凭证域 HMAC 预请求脚本；脚本按凭证前缀区分 `ib_int_` 与 `ibs_`，系统凭证强制从 `directory_external_organization_id` 读取并签名 `X-Imboy-Organization`。集合含 57 个编号 INT 操作、1 个 provisional GI-31 和 3 个 Human 侧伴随请求。
+当前集合已补齐请求 URL，并为 62 个 Internal 路径请求配置 `ibs_` HMAC 预请求脚本；脚本强制从 `directory_external_organization_id` 读取并签名 `X-Imboy-Organization`。集合含 61 个编号 INT 操作（INT-01..57、INT-64..67）、1 个 GI-31 和 3 个 Human 侧伴随请求。
 
 这代表集合结构和脚本已完成静态修复，不代表已使用真实广州系统凭证对所有端点完成 HTTP 实测。当前真实请求、权限负例和环境联调证据由内部 [Postman QA 记录](./POSTMAN_COLLECTION_QA.md) 跟踪；对外联调前，应先用 INT-01 或对应系统自服务端点验证实际环境的凭证、来源绑定和网络配置。GI-31 仍为 provisional，不应与已冻结的 INT-44 入站票据流程混用。
 

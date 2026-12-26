@@ -18,7 +18,7 @@
 %    状态显式置该字段，绝不对 E2EE 群投递服务端观察事件。
 %%%
 
--export([run_demo/3]).
+-export([run_demo/3, run_demo/4]).
 
 -include("log.hrl").
 
@@ -28,6 +28,9 @@
 %% 用一个全新 task_id 串起两个事件（emit 内部据 task_id 登记待审）。
 -spec run_demo(integer(), integer(), [integer()]) -> ok.
 run_demo(AgentUid, GroupId, MemberUids) ->
+    run_demo(AgentUid, GroupId, MemberUids, #{}).
+
+run_demo(AgentUid, GroupId, MemberUids, Auth) ->
     try
         TaskId = ec_cnv:to_binary(elib_tsid:generate(agent_task)),
         Base = #{
@@ -44,6 +47,7 @@ run_demo(AgentUid, GroupId, MemberUids) ->
         }),
         agent_task_observer:emit(Base#{
             status => awaiting_approval,
+            journal_auth_context => Auth,
             text => <<"⏳ [演示] 任务需要人工审批：请群内有权成员批准或拒绝"/utf8>>
         }),
         ok

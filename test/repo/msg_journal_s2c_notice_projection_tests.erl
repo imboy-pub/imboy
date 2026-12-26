@@ -143,15 +143,51 @@ due_notice_hint_completes_only_after_routing_test() ->
                     end},
                     {complete_recipient_hint, 3, fun(1000, <<"notice">>, _) -> {ok, ok, leader} end}
                 ]},
-                {imboy_syn, [{notify_offline_pull, 1, fun(7) -> {error, registry_unavailable} end}]}
+                {imboy_syn, [
+                    {notify_offline_pull, 2, fun(7, notify_wal_offline_pull) ->
+                        {error, registry_unavailable}
+                    end}
+                ]}
             ],
             fun() ->
                 ?assertEqual(
                     {error, registry_unavailable}, msg_journal_s2c_notice:wake_due_recipients()
                 ),
                 ?assertEqual(0, meck:num_calls(imboy_journal, complete_recipient_hint, 3)),
-                meck:expect(imboy_syn, notify_offline_pull, fun(7) -> ok end),
+                meck:expect(imboy_syn, notify_offline_pull, fun(7, notify_wal_offline_pull) ->
+                    ok
+                end),
                 ?assertEqual(ok, msg_journal_s2c_notice:wake_due_recipients()),
+                ?assertEqual(1, meck:num_calls(imboy_journal, complete_recipient_hint, 3))
+            end
+        )
+    end).
+
+%% 定时提醒（append_recipient_at，Due != 0）在 WAL 中是"预定 recipient"hint：
+%% collector 给出裸整数 Recipient。到期唤醒必须走 WAL-committed 通知（150ms
+%% 批量、wal_committed=true），而不是退回 1-arg notify_offline_pull 的 35s
+%% 背压重试定时器（到期 ~35s 才通知，停库窗内还会被租约校验静默吞掉）。
+scheduled_reminder_hint_uses_wal_committed_notice_test() ->
+    with_notice_tenant(fun() ->
+        pure_mock_fixture:with_mocks(
+            [
+                {imboy_journal, [
+                    {due_recipient_hints, 2, fun(64, _) ->
+                        {ok, {ok, [{1000, <<"remind">>, <<"tenant">>, 7}]}, leader}
+                    end},
+                    {complete_recipient_hint, 3, fun(1000, <<"remind">>, _) -> {ok, ok, leader} end}
+                ]},
+                {imboy_syn, [{notify_offline_pull, 2, fun(7, notify_wal_offline_pull) -> ok end}]}
+            ],
+            fun() ->
+                ?assertEqual(ok, msg_journal_s2c_notice:wake_due_recipients()),
+                ?assertEqual(
+                    1,
+                    meck:num_calls(
+                        imboy_syn, notify_offline_pull, [7, notify_wal_offline_pull]
+                    )
+                ),
+                ?assertEqual(0, meck:num_calls(imboy_syn, notify_offline_pull, 1)),
                 ?assertEqual(1, meck:num_calls(imboy_journal, complete_recipient_hint, 3))
             end
         )
@@ -854,7 +890,7 @@ due_notice_ra_timeout_is_retryable_test() ->
                     {due_recipient_hints, 2, fun(64, _) -> {timeout, peer} end},
                     {complete_recipient_hint, 3, fun(_, _, _) -> {timeout, peer} end}
                 ]},
-                {imboy_syn, [{notify_offline_pull, 1, fun(7) -> ok end}]}
+                {imboy_syn, [{notify_offline_pull, 2, fun(7, notify_wal_offline_pull) -> ok end}]}
             ],
             fun() ->
                 ?assertEqual(
@@ -871,7 +907,14 @@ due_notice_ra_timeout_is_retryable_test() ->
         )
     end).
 
-parent_revocation_projects_exact_generation_without_self_leave_notice_test() ->
+parent_revocation_projects_exact_generation_without_self_leave_notice_test_() ->
+    {timeout, 35, fun() ->
+        pure_mock_fixture:run(
+            fun parent_revocation_projects_exact_generation_without_self_leave_notice/0
+        )
+    end}.
+
+parent_revocation_projects_exact_generation_without_self_leave_notice() ->
     {ok, #{partition_key := Partition} = Event} =
         imboy_journal_parent_auth:revocation_event(12, 3, 7, 5),
     pure_mock_fixture:with_mocks(

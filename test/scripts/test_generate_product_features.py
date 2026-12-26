@@ -392,9 +392,8 @@ class ProductFeatureManifestTest(unittest.TestCase):
         )
         base_output = base[composition_path]
         for symbol in (
-            "ChannelListPage", "ChannelInvitationPage", "ChannelOrderPage",
-            "GroupVoteManagePage", "GroupScheduleManagePage",
-            "GroupTaskManagePage", "ComplianceKeyPage",
+            "ChannelListPage", "GroupVoteManagePage", "GroupScheduleManagePage",
+            "GroupTaskManagePage",
         ):
             self.assertNotIn(symbol, base_output)
 
@@ -418,11 +417,17 @@ class ProductFeatureManifestTest(unittest.TestCase):
             )
         )[composition_path]
         for symbol in (
-            "ChannelListPage", "ChannelInvitationPage", "ChannelOrderPage",
-            "GroupVoteManagePage", "GroupScheduleManagePage",
-            "GroupTaskManagePage", "ComplianceKeyPage",
+            "ChannelListPage", "GroupVoteManagePage", "GroupScheduleManagePage",
+            "GroupTaskManagePage",
         ):
             self.assertIn(symbol, selected)
+        # imboyadmin 8fc3fa9 removed the unrouted channel invitation/order and
+        # compliance-key UI pages; generated composition must not import them.
+        for deleted_symbol in (
+            "ChannelInvitationPage", "ChannelOrderPage", "PaidChannelOpsPage",
+            "ComplianceKeyPage",
+        ):
+            self.assertNotIn(deleted_symbol, selected)
 
     def test_android_location_metadata_follows_compiled_feature(self):
         base = MODULE.render(MODULE.validate(self.manifest(), self.catalog))

@@ -61,9 +61,9 @@ generate(Plaintext, hmac_sha512) ->
     {ok, map()} | {error, binary()}.
 verify_and_plan(Plaintext, Ciphertext) ->
     PlainBin = iolist_to_binary(Plaintext),
-    case elib_kdf:parse_v2(Ciphertext) of
-        {ok, _} ->
-            case verify_v2(PlainBin, Ciphertext) of
+    case v2_stored(Ciphertext) of
+        {ok, Stored} ->
+            case verify_v2(PlainBin, Stored) of
                 {ok, _} -> {ok, #{version => v2}};
                 Err -> Err
             end;
@@ -108,9 +108,9 @@ verify(Plaintext, Ciphertext) ->
     % 列表输入会 badarg；spec 声明 iodata，两态皆须可用
     PlainBin = iolist_to_binary(Plaintext),
     % Task 11 / LT-05：v2 形态先走 versioned KDF 验证
-    case elib_kdf:parse_v2(Ciphertext) of
-        {ok, _} ->
-            verify_v2(PlainBin, Ciphertext);
+    case v2_stored(Ciphertext) of
+        {ok, Stored} ->
+            verify_v2(PlainBin, Stored);
         error ->
             verify_legacy(PlainBin, Ciphertext)
     end.
@@ -138,7 +138,7 @@ verify_legacy(PlainBin, Ciphertext) ->
 -spec try_decode_hmac_sha512(iodata()) -> {ok, binary(), binary()} | error.
 try_decode_hmac_sha512(Ciphertext) ->
     try
-        Decoded = base64:decode(Ciphertext, #{padding => false}),
+        Decoded = base64:decode(legacy_base64_bytes(Ciphertext), #{padding => false}),
         case binary:split(Decoded, <<$:>>, [global]) of
             [Salt, <<"hmac_sha512">>, Ciphertext3] ->
                 {ok, Salt, Ciphertext3};
@@ -148,6 +148,29 @@ try_decode_hmac_sha512(Ciphertext) ->
     catch
         _:_:_ -> error
     end.
+
+%% Versioned records have always been binary-only. Do not normalize a legacy
+%% list into a v2 value or change the fallback order.
+-spec v2_stored(iodata()) -> {ok, binary()} | error.
+v2_stored(Bin) when is_binary(Bin) ->
+    case elib_kdf:parse_v2(Bin) of
+        {ok, _} -> {ok, Bin};
+        error -> error
+    end;
+v2_stored(_) ->
+    error.
+
+%% OTP's legacy list decoder accepts flat byte strings, not nested iodata.
+%% Validate that shape before using the equivalent binary decoder.
+-spec legacy_base64_bytes(iodata()) -> binary().
+legacy_base64_bytes(Bin) when is_binary(Bin) -> Bin;
+legacy_base64_bytes(List) -> list_to_binary(flat_bytes(List)).
+
+-spec flat_bytes(iodata()) -> [byte()].
+flat_bytes([]) ->
+    [];
+flat_bytes([Byte | Rest]) when is_integer(Byte), Byte >= 0, Byte =< 255 ->
+    [Byte | flat_bytes(Rest)].
 
 -ifdef(TEST).
 
@@ -180,20 +203,19 @@ hmac_sha512_test_() ->
 %% Internal Function Definitions
 %% ===================================================================
 
--spec verify(iodata(), atom(), binary(), binary()) -> {ok, []} | {error, binary()}.
+-spec verify(iodata(), default_md5, term(), iodata()) -> {ok, []} | {error, binary()}.
 verify(Plaintext, default_md5, Salt, Ciphertext) when is_list(Plaintext) ->
     verify(list_to_binary(Plaintext), default_md5, Salt, Ciphertext);
 verify(Plaintext, default_md5, Salt, Ciphertext) when is_list(Ciphertext) ->
     verify(Plaintext, default_md5, Salt, list_to_binary(Ciphertext));
-verify(Plaintext, default_md5, Salt, Ciphertext) ->
+verify(Plaintext, default_md5, Salt, Ciphertext) when is_binary(Salt) ->
     Plaintext2 = <<Plaintext/binary, Salt/binary>>,
     % ?DEBUG_LOG(Plaintext2),
     Ciphertext2 = elib_hasher:md5(binary_to_list(Plaintext2)),
     % ?DEBUG_LOG([default_md5, Ciphertext2, Ciphertext]),
     eq(Ciphertext, Ciphertext2);
-verify(Plaintext, hmac_sha512, Salt, Ciphertext) ->
-    Ciphertext2 = elib_hasher:hmac_sha512(Plaintext, Salt),
-    eq(Ciphertext, Ciphertext2).
+verify(_, default_md5, _, _) ->
+    erlang:error(badarg).
 
 %% @private 验证 HMAC-SHA512 格式密码（按预哈希变体依次尝试，全部走 eq/2 常数时间比较）
 %% ① 直值：与 generate/1 存储的 hmac(P, Salt) 成对，必须最先尝试——

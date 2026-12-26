@@ -10,7 +10,7 @@
 # and creates DATA_DIR/backend/log/sasl and DATA_DIR/backend/mnesia afterwards.
 
 # Changing the upstream config requires a reviewed renderer update and new UAT.
-IMBOY_NATIVE_CONFIG_SHA256=f15e034bda22525e9ffca9c38efa552277161af643e507eb7b18f1260e118ad9
+IMBOY_NATIVE_CONFIG_SHA256=f3a55b7879a1e2da936ce5cfb01d3dbd6b5159b60332011c87be359277d68250
 
 render_backend_config() (
     set -euo pipefail
@@ -260,6 +260,8 @@ render_backend_config() (
         printf 'IMBOY_GARAGE_BUCKET=%s\nIMBOY_GARAGE_PUBLIC_BUCKET=%s\n' "$private_bucket" "$public_bucket"
         printf 'IMBOY_GARAGE_ACCESS_KEY=%s\nIMBOY_GARAGE_SECRET_KEY=%s\n' "$GARAGE_ACCESS_KEY" "$GARAGE_SECRET_KEY"
         printf '%s\n' 'IMBOY_ATTACHMENT_REGISTRY_FROM_GARAGE=true'
+        printf '%s\n' 'IMBOY_TALK_RECORD_JOB_WORKER_ENABLED=true'
+        printf 'IMBOY_ATTACHMENT_DELETE_WORKER_ENABLED=%s\n' "${IMBOY_ATTACHMENT_DELETE_WORKER_ENABLED:-true}"
         printf '%s\n' 'IMBOY_TRUSTED_PROXY_IPS=127.0.0.1,::1'
         printf '%s\n' 'IMBOY_FEATURE_E2EE=false' 'IMBOY_E2EE_MODE=disabled'
         printf '%s\n' 'IMBOY_FEATURE_CHANNEL=true' 'IMBOY_FEATURE_CHANNEL_ORDER=false'
@@ -503,10 +505,9 @@ imboy_native_base_config() {
             }
         ]},
 
-        % 集群节点配置，用于节点间通信和集群管理
-        % 示例: ['imboy1@127.0.0.1', 'imboy2@127.0.0.1']
-        % 也可以通过环境变量 CLUSTER_NODES 设置
-        {cluster_nodes, ['node1@127.0.0.1', 'node2@127.0.0.1']},
+        %% 默认单节点。多节点部署请填写实际节点列表，或用 IMBOY_CLUSTER_NODES
+        %% 覆盖（JSON 字符串数组）。非空配置必须等待就绪节点提供缓存快照。
+        {cluster_nodes, []},
 
         %% ====================================================================
         %% SECTION B — 业务参数（功能开关、阈值、运行时策略）

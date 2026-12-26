@@ -19,6 +19,10 @@
 -export([init/2]).
 -export([handle_action/3]).
 
+-ifdef(TEST).
+-export([delete_dispatch/2]).
+-endif.
+
 % 导入错误消息函数
 -import(imboy_error, [error_msg/1]).
 
@@ -108,13 +112,33 @@ delete(Req0, State) ->
             _ ->
                 true
         end,
-    case Allowed of
-        true ->
+    case delete_dispatch(Allowed, PostVals) of
+        legacy_delete ->
             user_device_logic:delete(CurrentUid, DID),
             elib_response:success(Req0);
-        false ->
+        stale_target ->
+            elib_response:error_with_status(
+                Req0,
+                409,
+                <<"设备状态无法确认，请刷新设备列表"/utf8>>,
+                #{<<"reason">> => <<"device_revocation_target_stale">>},
+                ?ERR_CONFLICT
+            );
+        invalid_web_device ->
             elib_response:error(Req0, <<"Invalid Web device">>, ?ERR_BAD_REQUEST)
     end.
+
+%% The old DID-only path has no generation comparison. A request carrying
+%% the new field expresses an exact selection, even if its value is empty or
+%% malformed. Refuse it until the managed handler can honor that selection.
+%% No durable attempt has been made, so this must not report pending.
+-spec delete_dispatch(boolean(), map()) -> invalid_web_device | stale_target | legacy_delete.
+delete_dispatch(false, _PostVals) ->
+    invalid_web_device;
+delete_dispatch(true, #{<<"revocation_target">> := _}) ->
+    stale_target;
+delete_dispatch(true, _PostVals) ->
+    legacy_delete.
 
 %% ===================================================================
 %% Device Session Actions

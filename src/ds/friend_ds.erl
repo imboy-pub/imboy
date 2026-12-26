@@ -609,18 +609,23 @@ move_to_category(FromUID, ToUID, CategoryId) ->
 %% @return ok
 -spec invalidate_cache(integer(), integer()) -> ok.
 invalidate_cache(FromUid, ToUid) ->
-    %% 清除 is_friend2 缓存
-    imboy_cache:invalidate({is_friend2, FromUid, ToUid}),
-    imboy_cache:invalidate({is_friend2, ToUid, FromUid}),
-    %% 清除 check_relationship3 缓存（双向）
-    imboy_cache:invalidate({check_relationship3, FromUid, ToUid}),
-    imboy_cache:invalidate({check_relationship3, ToUid, FromUid}),
-    imboy_cache:invalidate({check_directional_relationship, FromUid, ToUid}),
-    imboy_cache:invalidate({check_directional_relationship, ToUid, FromUid}),
-    %% 级联清除 is_friend_fields2 缓存（键含 Fields 无法逐一枚举，经依赖标签失效，双向）
-    imboy_cache:invalidate(?FRIEND_REL_DEP(FromUid, ToUid)),
-    imboy_cache:invalidate(?FRIEND_REL_DEP(ToUid, FromUid)),
-    ok.
+    %% Cascade field-dependent cache entries using dependency keys, in both directions.
+    Keys = [
+        {is_friend2, FromUid, ToUid},
+        {is_friend2, ToUid, FromUid},
+        {check_relationship3, FromUid, ToUid},
+        {check_relationship3, ToUid, FromUid},
+        {check_directional_relationship, FromUid, ToUid},
+        {check_directional_relationship, ToUid, FromUid},
+        ?FRIEND_REL_DEP(FromUid, ToUid),
+        ?FRIEND_REL_DEP(ToUid, FromUid)
+    ],
+    %% Send every invalidation, even if an earlier one reports unavailable.
+    Results = [imboy_cache:invalidate(Key) || Key <- Keys],
+    case lists:member({error, sync_unavailable}, Results) of
+        true -> elib_metric:increment(friend_relation_cache_invalidate_unavailable_total);
+        false -> ok
+    end.
 
 %% G3: adm_user_handler 不应直调 friend_repo
 -spec count_by_uid(integer()) -> non_neg_integer().

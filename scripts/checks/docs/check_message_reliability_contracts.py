@@ -10,6 +10,9 @@ from pathlib import Path
 import yaml
 
 CONTRACT_IDS = {"MSG-C2C", "MSG-C2G", "MSG-C2S", "MSG-S2C"}
+# Domain extensions are documented in the same manifest but do not replace or
+# count as one of the four core direction contracts.
+EXTENSION_CONTRACT_IDS = {"MSG-ORGDIRECT"}
 # request_reply: an answer to one client request (ack/confirm/reject or an
 # error reply). It is not stored or replayed; the client retries the request.
 ACTION_CLASSES = {"durable", "ephemeral", "read_only", "side_effecting",
@@ -17,6 +20,7 @@ ACTION_CLASSES = {"durable", "ephemeral", "read_only", "side_effecting",
                   "unknown"}
 EVIDENCE_CLASSES = {"mocked_eunit", "unit_eunit", "common_test", "real_postgresql",
                     "historical_websocket_postgresql_drill"}
+EXTENSION_EVIDENCE_CLASSES = EVIDENCE_CLASSES | {"real_http_postgresql"}
 REQUIRED_ASSERTIONS = {
     "MSG-C2C": {"C2C-ACCEPT-ACK", "C2C-DUPLICATE", "C2C-STAGE-FAILURE",
                 "C2C-ACTION-REPLAY", "C2C-DEVICE-ACK", "C2C-PG-OUTAGE",
@@ -74,7 +78,7 @@ def validate_contract_document(root: Path, document: dict | None = None):
         errors.append("contracts must be a mapping")
         contracts = {}
     missing = CONTRACT_IDS - set(contracts)
-    extra = set(contracts) - CONTRACT_IDS
+    extra = set(contracts) - CONTRACT_IDS - EXTENSION_CONTRACT_IDS
     errors.extend(f"missing independent contract: {key}" for key in sorted(missing))
     errors.extend(f"unknown contract id: {key}" for key in sorted(extra))
 
@@ -204,6 +208,68 @@ def validate_contract_document(root: Path, document: dict | None = None):
             "mapped_assertions": len(tests),
         }
 
+    report_extensions = {}
+    for contract_id in sorted(EXTENSION_CONTRACT_IDS & set(contracts)):
+        contract = contracts[contract_id]
+        prefix = contract_id
+        if not isinstance(contract, dict):
+            errors.append(f"{prefix}: contract must be a mapping")
+            continue
+        required = ("direction", "identity", "acceptance_point", "acknowledgement",
+                    "ordering", "retry", "persistence", "authorization",
+                    "unknown_outcome", "recovery", "telemetry")
+        for field in required:
+            if not isinstance(contract.get(field), str) or not contract[field].strip():
+                errors.append(f"{prefix}: missing non-empty {field}")
+        complete = contract.get("inventory_complete")
+        if not isinstance(complete, bool):
+            errors.append(f"{prefix}: inventory_complete must be boolean")
+        unclassified = contract.get("unclassified")
+        if not isinstance(unclassified, list):
+            errors.append(f"{prefix}: unclassified must be a list")
+            unclassified = []
+        if complete is False and not unclassified:
+            errors.append(f"{prefix}: incomplete inventory must explain unclassified scope")
+        tests = contract.get("tests")
+        if not isinstance(tests, list) or not tests:
+            errors.append(f"{prefix}: tests must be a non-empty assertion-to-test mapping")
+            tests = []
+        seen_test_ids = set()
+        for index, item in enumerate(tests):
+            if not isinstance(item, dict):
+                errors.append(f"{prefix}: tests[{index}] must be a mapping")
+                continue
+            test_id, test_path = item.get("id"), item.get("test")
+            if not isinstance(test_id, str) or not test_id.strip():
+                errors.append(f"{prefix}: tests[{index}] missing assertion id")
+            elif test_id in seen_test_ids:
+                errors.append(f"{prefix}: duplicate assertion id {test_id}")
+            else:
+                seen_test_ids.add(test_id)
+            if not isinstance(test_path, str) or not test_path.strip():
+                errors.append(f"{prefix}: tests[{index}] requires test path")
+                continue
+            source_path = root / test_path
+            if not source_path.is_file():
+                errors.append(f"{prefix}: mapped test file missing: {test_path}")
+                continue
+            try:
+                source = source_path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                errors.append(f"{prefix}: mapped test file unreadable: {test_path}: {exc}")
+                continue
+            selector = item.get("selector")
+            if selector is not None:
+                if not isinstance(selector, str) or not selector or selector not in source:
+                    errors.append(f"{prefix}: selector {selector!r} not found in {test_path}")
+            if item.get("evidence") not in EXTENSION_EVIDENCE_CLASSES:
+                errors.append(f"{prefix}: {test_id} has invalid evidence class {item.get('evidence')!r}")
+        report_extensions[contract_id] = {
+            "inventory_complete": complete is True,
+            "unclassified_count": len(unclassified),
+            "mapped_assertions": len(tests),
+        }
+
     # A contract with any validation error is BLOCKED even if its input says PASS.
     if errors:
         for item in report_contracts.values():
@@ -218,6 +284,7 @@ def validate_contract_document(root: Path, document: dict | None = None):
         "definition_gate": "FAIL" if errors else "PASS",
         "runtime_acceptance": runtime_status,
         "contracts": report_contracts,
+        "extensions": report_extensions,
         "note": "Definition-gate success is not runtime-reliability acceptance.",
     }
     return errors, report

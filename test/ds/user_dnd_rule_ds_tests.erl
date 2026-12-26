@@ -60,7 +60,8 @@ save_upserts_and_invalidates_cache_test_() ->
     ?LOCAL_MOCKS(
         [
             {user_dnd_rule_repo, [{'upsert', 1, fun(#{<<"user_id">> := 1}) -> ok end}]},
-            {imboy_cache, [{'invalidate', 1, fun({user_dnd_rule, 1}) -> ok end}]}
+            {imboy_cache, [{'invalidate', 1, fun({user_dnd_rule, 1}) -> ok end}]},
+            {elib_metric, []}
         ],
         fun() ->
             Data = #{
@@ -74,10 +75,98 @@ delete_removes_and_invalidates_cache_test_() ->
     ?LOCAL_MOCKS(
         [
             {user_dnd_rule_repo, [{'delete_by_uid', 1, fun(1) -> ok end}]},
-            {imboy_cache, [{'invalidate', 1, fun({user_dnd_rule, 1}) -> ok end}]}
+            {imboy_cache, [{'invalidate', 1, fun({user_dnd_rule, 1}) -> ok end}]},
+            {elib_metric, []}
         ],
         fun() ->
             ?assertEqual(ok, user_dnd_rule_ds:delete(1))
+        end
+    ).
+
+cache_sync_unavailable_is_counted_after_committed_write_test_() ->
+    [
+        post_commit_sync_unavailable(save, ok),
+        post_commit_sync_unavailable(delete, ok),
+        post_commit_sync_unavailable(save, sink_unavailable)
+    ].
+
+post_commit_sync_unavailable(Op, Observation) ->
+    {Repo, Write} =
+        case Op of
+            save ->
+                {
+                    {user_dnd_rule_repo, [
+                        {'upsert', 1, fun(#{<<"user_id">> := 1}) ->
+                            self() ! committed,
+                            ok
+                        end}
+                    ]},
+                    fun() -> user_dnd_rule_ds:save(#{<<"user_id">> => 1}) end
+                };
+            delete ->
+                {
+                    {user_dnd_rule_repo, [
+                        {'delete_by_uid', 1, fun(1) ->
+                            self() ! committed,
+                            ok
+                        end}
+                    ]},
+                    fun() -> user_dnd_rule_ds:delete(<<"1">>) end
+                }
+        end,
+    ?LOCAL_MOCKS(
+        [
+            Repo,
+            {imboy_cache, [
+                {'invalidate', 1, fun({user_dnd_rule, 1}) ->
+                    self() ! invalidation_unconfirmed,
+                    {error, sync_unavailable}
+                end}
+            ]},
+            {elib_metric, [
+                {'increment', 1, fun(dnd_cache_invalidation_unconfirmed_total) ->
+                    self() ! observed,
+                    case Observation of
+                        ok -> ok;
+                        sink_unavailable -> meck:exception(error, metric_sink_unavailable)
+                    end
+                end}
+            ]}
+        ],
+        fun() ->
+            ?assertEqual(ok, Write()),
+            {messages, Messages} = process_info(self(), messages),
+            ?assertEqual(
+                [committed, invalidation_unconfirmed, observed],
+                [
+                    M
+                 || M <- Messages, lists:member(M, [committed, invalidation_unconfirmed, observed])
+                ]
+            ),
+            ?assertEqual(
+                1,
+                meck:num_calls(
+                    elib_metric,
+                    increment,
+                    [dnd_cache_invalidation_unconfirmed_total]
+                )
+            )
+        end
+    ).
+
+repo_rejection_does_not_invalidate_or_report_test_() ->
+    ?LOCAL_MOCKS(
+        [
+            {user_dnd_rule_repo, [
+                {'upsert', 1, fun(#{<<"user_id">> := 1}) -> {error, invalid_zone} end},
+                {'delete_by_uid', 1, fun(1) -> meck:exception(error, dnd_write_failed) end}
+            ]},
+            {imboy_cache, []},
+            {elib_metric, []}
+        ],
+        fun() ->
+            ?assertEqual({error, invalid_zone}, user_dnd_rule_ds:save(#{<<"user_id">> => 1})),
+            ?assertError(dnd_write_failed, user_dnd_rule_ds:delete(1))
         end
     ).
 

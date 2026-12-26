@@ -156,7 +156,8 @@ setup_db() ->
     State =
         inttest_marker_db:provision(#{
             env_prefix => <<"GZAPP06">>,
-            connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]}
+            connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]},
+            candidate_template => true
         }),
     %% 短信平台固定 fake（真实发送 = BLOCKED_EXTERNAL_CONFIRMATION）。
     %% 必须在 provision 之后：provision 内 application:load(imboy) 会以

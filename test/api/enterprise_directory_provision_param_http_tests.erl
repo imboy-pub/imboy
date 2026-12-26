@@ -80,9 +80,10 @@ build_cases(State) ->
             t_envelope_400(State)
         end},
         {<<"INT-57-PARAM-012 batch >100 -> 400">>, fun() -> t_over_100(State) end},
-        {<<"INT-57-PARAM-013 application credential -> 404 (domain gate)">>, fun() ->
-            t_app_domain_404(State)
-        end},
+        {<<"INT-57-PARAM-013 application credential retired (R04) -> 401 invalid_credential">>,
+            fun() ->
+                t_app_credential_401(State)
+            end},
         {<<"INT-57-PARAM-014 unknown external org header -> 403">>, fun() ->
             t_unknown_org_404(State)
         end},
@@ -178,13 +179,14 @@ t_b_create(State) ->
         elib_pg:query(
             Conn,
             <<
-                "SELECT projected_user_id FROM enterprise_directory_membership_source"
+                "SELECT projected_user_id, managed FROM enterprise_directory_membership_source"
                 " WHERE source_kind='integration_system' AND source_id=$1"
                 " AND external_user_id=$2 AND organization_id=$3"
             >>,
             [?SYS_ID, Ext, Org]
         ),
     ?assertEqual(Uid, maps:get(<<"projected_user_id">>, Ms)),
+    ?assertEqual(true, maps:get(<<"managed">>, Ms)),
     ok.
 
 t_a_idempotent(State) ->
@@ -372,7 +374,10 @@ t_over_100(State) ->
     ?assertEqual(400, maps:get(status, R)),
     ok.
 
-t_app_domain_404(State) ->
+t_app_credential_401(State) ->
+    %% R04 腿迁移：旧应用（App）凭证已整体退役 → 认证层即拒
+    %% invalid_credential（401），原域门 404 不可达；负例意图不变
+    %% （App 腿不可达本域面），断言前移到认证层。
     Headers = maps:merge(
         intbe02_http_support:auth(maps:get(cred_a, State)),
         intbe02_http_support:idem(<<"p3-k14">>)
@@ -385,7 +390,8 @@ t_app_domain_404(State) ->
             persons([{<<"p3-app">>, <<"13800000012">>}]),
             Headers
         ),
-    ?assertEqual(404, maps:get(status, R), {r, R}),
+    ?assertEqual(401, maps:get(status, R), {r, R}),
+    ?assertEqual(<<"invalid_credential">>, error_code(R)),
     ok.
 
 t_unknown_org_404(State) ->
@@ -810,11 +816,11 @@ pending_count(Conn, Ext, Predicate) ->
 %%%===================================================================
 
 post(State, Body, Key) ->
-    %% ibs_ 域必须走 sys_http（auth/1 只认 ib_int_ 前缀；ibs_ 走 Bearer 分支
+    %% ibs_ 域必须走 sys_http（auth/1 仅对历史前缀走 signed_credential；ibs_ 走 Bearer 分支
     %% 不签名 → 401）。sys_http 内置 org 头 + signed_credential。
     intbe02_sso_support:sys_http(State, <<"POST">>, ?PATH, Body, intbe02_http_support:idem(Key)).
 
-%% ibs_ 域请求一律经 intbe02_sso_support:sys_http/5（auth/1 只认 ib_int_
+%% ibs_ 域请求一律经 intbe02_sso_support:sys_http/5（auth/1 仅对历史前缀走
 %% 前缀；ibs_ 前缀走 Bearer 分支不签名 → 401）。
 
 persons(Pairs) ->
@@ -915,6 +921,10 @@ pending_row(Conn, Ext) ->
 
 json(R) ->
     jsone:decode(maps:get(body, R)).
+
+error_code(R) ->
+    Error = maps:get(<<"error">>, jsone:decode(maps:get(body, R))),
+    maps:get(<<"code">>, Error).
 
 conn(State) ->
     maps:get(conn, State).

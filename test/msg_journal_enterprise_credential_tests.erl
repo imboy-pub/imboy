@@ -23,8 +23,6 @@ roundtrip_and_bound_test() ->
                 ?assertNotEqual(Value, OtherValue)
             end,
             [
-                {application, 73, #{application_organization_id => 15}},
-                {application, null, #{application_organization_id => 15}},
                 {integration_system, null, #{}}
             ]
         )
@@ -32,8 +30,16 @@ roundtrip_and_bound_test() ->
 
 scope_and_expiry_are_authenticated_test() ->
     with_config(fun() ->
-        Binding = binding(application),
-        Grant = (grant(73, 43))#{application_organization_id => 15},
+        Binding = binding(integration_system),
+        Grant = grant(null, 43),
+        %% Application credential domain is retired from Journal grants.
+        ?assertEqual(
+            {error, invalid_grant}, msg_journal_enterprise_credential:key(binding(application))
+        ),
+        ?assertEqual(
+            {error, invalid_grant},
+            msg_journal_enterprise_credential:seal(binding(application), Grant, ?NOW)
+        ),
         {ok, Value} = msg_journal_enterprise_credential:seal(Binding, Grant, ?NOW),
         {ok, Key} = msg_journal_enterprise_credential:key(Binding),
         lists:foreach(
@@ -45,7 +51,7 @@ scope_and_expiry_are_authenticated_test() ->
                 )
             end,
             [
-                Binding#{credential_domain := integration_system},
+                Binding#{credential_domain := application},
                 Binding#{organization_id := 16},
                 Binding#{credential_id := 12}
             ]
@@ -156,17 +162,16 @@ configured_previous_key_reads_only_unexpired_grants_test() ->
 
 wire_envelope_binds_locator_and_database_identity_test() ->
     with_config(fun() ->
-        Scope = wire(application, <<"ib_int_12345">>, <<"alias-a">>),
+        Scope = wire(integration_system, <<"ibs_12345">>, <<"alias-a">>),
         Ctx = #{
             authentication => hmac,
-            source_kind => application,
+            source_kind => integration_system,
             source_id => 14,
             credential_id => 11,
             organization_id => 15,
-            principal_user_id => 73,
+            principal_user_id => null,
             organization_revision => 17,
-            organization_binding => {18, 0},
-            application_organization_id => 16
+            organization_binding => {18, 0}
         },
         Secret = binary:copy(<<"s">>, 96),
         {ok, Value} = msg_journal_enterprise_credential:seal_wire(
@@ -176,7 +181,7 @@ wire_envelope_binds_locator_and_database_identity_test() ->
         {ok, Binding, Grant, 99, 5, 7, 17, {18, 0}, 0} = msg_journal_enterprise_credential:open_wire(
             Scope, ?EXPIRES, Value, ?NOW
         ),
-        ?assertEqual(binding(application), Binding),
+        ?assertEqual(binding(integration_system), Binding),
         ?assertEqual(Secret, maps:get(signing_secret, Grant)),
         {ok, Key} = msg_journal_enterprise_credential:wire_key(Scope),
         lists:foreach(
@@ -188,19 +193,19 @@ wire_envelope_binds_locator_and_database_identity_test() ->
                 )
             end,
             [
-                wire(application, <<"ib_int_54321">>, <<"alias-a">>),
-                wire(application, <<"ib_int_12345">>, <<"alias-b">>),
-                wire(integration_system, <<"ibs_12345">>, <<"alias-a">>),
-                wire(application, <<"ib_int_12345">>, absent)
+                wire(application, <<"r10legacy_54321">>, <<"alias-a">>),
+                wire(application, <<"r10legacy_12345">>, <<"alias-b">>),
+                wire(integration_system, <<"ibs_54321">>, <<"alias-a">>),
+                wire(application, <<"r10legacy_12345">>, absent)
             ]
         ),
-        <<7, 11:64, 15:64, 99:64, 5:64, 7:64, 17:64, 18:64, 0:64, 0:64, Cipher/binary>> = Value,
+        <<8, 11:64, 15:64, 99:64, 5:64, 7:64, 17:64, 18:64, 0:64, 0:64, Cipher/binary>> = Value,
         ?assertEqual(
             {error, invalid_grant},
             msg_journal_enterprise_credential:open_wire(
                 Scope,
                 ?EXPIRES,
-                <<7, 12:64, 15:64, 99:64, 5:64, 7:64, 17:64, 18:64, 0:64, 0:64, Cipher/binary>>,
+                <<8, 12:64, 15:64, 99:64, 5:64, 7:64, 17:64, 18:64, 0:64, 0:64, Cipher/binary>>,
                 ?NOW
             )
         ),
@@ -209,7 +214,7 @@ wire_envelope_binds_locator_and_database_identity_test() ->
             msg_journal_enterprise_credential:open_wire(
                 Scope,
                 ?EXPIRES,
-                <<7, 11:64, 16:64, 99:64, 5:64, 7:64, 17:64, 18:64, 0:64, 0:64, Cipher/binary>>,
+                <<8, 11:64, 16:64, 99:64, 5:64, 7:64, 17:64, 18:64, 0:64, 0:64, Cipher/binary>>,
                 ?NOW
             )
         ),
@@ -218,7 +223,7 @@ wire_envelope_binds_locator_and_database_identity_test() ->
             msg_journal_enterprise_credential:open_wire(
                 Scope,
                 ?EXPIRES,
-                <<7, 11:64, 15:64, 100:64, 5:64, 7:64, 17:64, 18:64, 0:64, 0:64, Cipher/binary>>,
+                <<8, 11:64, 15:64, 100:64, 5:64, 7:64, 17:64, 18:64, 0:64, 0:64, Cipher/binary>>,
                 ?NOW
             )
         ),
@@ -227,7 +232,7 @@ wire_envelope_binds_locator_and_database_identity_test() ->
             msg_journal_enterprise_credential:open_wire(
                 Scope,
                 ?EXPIRES,
-                <<7, 11:64, 15:64, 99:64, 6:64, 7:64, 17:64, 18:64, 0:64, 0:64, Cipher/binary>>,
+                <<8, 11:64, 15:64, 99:64, 6:64, 7:64, 17:64, 18:64, 0:64, 0:64, Cipher/binary>>,
                 ?NOW
             )
         ),
@@ -236,7 +241,7 @@ wire_envelope_binds_locator_and_database_identity_test() ->
             msg_journal_enterprise_credential:open_wire(
                 Scope,
                 ?EXPIRES,
-                <<7, 11:64, 15:64, 99:64, 5:64, 8:64, 17:64, 18:64, 0:64, 0:64, Cipher/binary>>,
+                <<8, 11:64, 15:64, 99:64, 5:64, 8:64, 17:64, 18:64, 0:64, 0:64, Cipher/binary>>,
                 ?NOW
             )
         ),
@@ -270,8 +275,8 @@ wire_envelope_binds_locator_and_database_identity_test() ->
 
 wire_distinguishes_absent_organization_and_accepts_verified_system_test() ->
     with_config(fun() ->
-        Absent = wire(application, <<"ib_int_12345">>, absent),
-        Empty = wire(application, <<"ib_int_12345">>, <<>>),
+        Absent = wire(integration_system, <<"ibs_12345">>, absent),
+        Empty = wire(integration_system, <<"ibs_12345">>, <<>>),
         ?assertNotEqual(
             msg_journal_enterprise_credential:wire_key(Absent),
             msg_journal_enterprise_credential:wire_key(Empty)
@@ -280,6 +285,18 @@ wire_distinguishes_absent_organization_and_accepts_verified_system_test() ->
             {error, invalid_grant},
             msg_journal_enterprise_credential:wire_key(
                 wire(application, <<"ibs_12345">>, <<>>)
+            )
+        ),
+        ?assertEqual(
+            {error, invalid_grant},
+            msg_journal_enterprise_credential:wire_key(
+                wire(application, <<"r10legacy_12345">>, <<>>)
+            )
+        ),
+        ?assertEqual(
+            {error, invalid_grant},
+            msg_journal_enterprise_credential:wire_key(
+                wire(integration_system, <<"r10legacy_12345">>, <<>>)
             )
         ),
         Signed = wire(integration_system, <<"ibs_12345">>, <<"system-alias">>),

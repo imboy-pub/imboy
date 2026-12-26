@@ -9,7 +9,7 @@
 "段边界帧对齐；截断帧拒绝——与客户端 talk_record_adts.dart 同一结构规则）；</li>"
 "<li>真实样本总数（帧数×1024）、统一整数舍入时长与冻结输入逐项比对；</li>"
 "<li>限额取 capabilities 与通用附件上限的有效较小值，fail-closed。</li></ul>".
--export([validate/3, validate/4, limits/0]).
+-export([validate/3, validate/4, limits/0, final_shape/1]).
 
 -define(READ_CHUNK, 65536).
 -define(MAX_PARTS, 2000).
@@ -67,7 +67,8 @@ seg_size(P) ->
         _ -> 0
     end.
 
-%% 冻结输入形态校验（输入已在 complete 事务准入，这里只防内部漂移）。
+%% complete 准入和后台成品复核共用帧数、时长约束。
+-spec final_shape(map()) -> ok | {error, final_input_invalid}.
 final_shape(Final) ->
     Rate = maps:get(<<"sample_rate">>, Final, 0),
     Channels = maps:get(<<"channels">>, Final, 0),

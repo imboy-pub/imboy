@@ -55,7 +55,8 @@ setup_conn() ->
     State =
         inttest_marker_db:provision(#{
             env_prefix => <<"AGENT_PF_INTTEST">>,
-            connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]}
+            connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]},
+            candidate_template => true
         }),
     ok = install_marker_query(State),
     State.

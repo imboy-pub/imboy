@@ -53,23 +53,23 @@ route_table() ->
     %% 唯一 path 42→43（directory/persons/provision）。注册形态另由
     %% manifest_v21_entries 断言。
     Manifest = enterprise_internal_routes:routes(),
-    ?assertEqual(58, length(Manifest)),
+    ?assertEqual(62, length(Manifest)),
     %% 多方法共享 cowboy path，58 条 operation 对应 43 条唯一 path。
     Wired = Manifest,
-    ?assertEqual(58, length(Wired)),
+    ?assertEqual(62, length(Wired)),
     %% 冻结表用 {name} 占位符语法，cowboy 路由用 :name —— 归一后逐条比对。
     WiredPaths = lists:usort([
         cowboy_path(binary_to_list(maps:get(path, R)))
      || R <- Wired
     ]),
-    ?assertEqual(43, length(WiredPaths)),
+    ?assertEqual(46, length(WiredPaths)),
     lists:foreach(
         fun(P) ->
             ?assert(lists:member(P, Paths))
         end,
         WiredPaths
     ),
-    ?assertEqual(43, length([P || P <- Paths, lists:prefix("/api/internal/v1/", P)])),
+    ?assertEqual(46, length([P || P <- Paths, lists:prefix("/api/internal/v1/", P)])),
 
     %% ③ internal 前缀不在匿名白名单；零 open 面
     Open = imboy_router:open(),
@@ -98,14 +98,15 @@ manifest_v21_entries_test_() ->
 
 manifest_v21_entries() ->
     Manifest = enterprise_internal_routes:routes(),
-    ?assertEqual(58, length(Manifest)),
+    ?assertEqual(62, length(Manifest)),
     Ids = lists:sort([maps:get(id, R) || R <- Manifest]),
     %% BE10 GI-31（SSO 登录票）+ INT-51..56（BE11 webhook system 腿族）
     %% + BE21 INT-57（OA 免人工接入）合入后：manifest = GI-31 + INT-01..57
     %% 共 58 条。
     ?assertEqual(
         [<<"GI-31">>] ++
-            [iolist_to_binary(io_lib:format("INT-~2..0B", [N])) || N <- lists:seq(1, 57)],
+            [iolist_to_binary(io_lib:format("INT-~2..0B", [N])) || N <- lists:seq(1, 57)] ++
+            [<<"INT-64">>, <<"INT-65">>, <<"INT-66">>, <<"INT-67">>],
         Ids
     ),
     lists:foreach(
@@ -134,7 +135,7 @@ http_wiring() ->
     Dispatch = cowboy_router:compile(imboy_router:get_routes()),
     {ok, _Pid} = cowboy:start_clear(
         ?LISTENER,
-        [{port, 0}],
+        [{ip, {127, 0, 0, 1}}, {port, 0}],
         #{env => #{dispatch => Dispatch}, middlewares => ?MIDDLEWARES}
     ),
     try
@@ -152,7 +153,7 @@ assert_unauthenticated_chain(Port) ->
     ?assertNotMatch(<<"HTTP/1.1 902", _/binary>>, NoAuth),
     assert_error_envelope(NoAuth, <<"invalid_credential">>),
 
-    %% 形态畸形（非 ib_int_ 前缀 / 无 .secret / 空 secret）→ 同一 stable 码。
+    %% 形态畸形（非 ibs_ 前缀 / 无 .secret / 空 secret）→ 同一 stable 码。
     %% 这些都在 parse_bearer 阶段拒绝，**不触碰 PG 池**，故可在无 app 的 eunit
     %% VM 内断言。形状合法但 locator 不存在的凭证必须过 DB，归 EPGZ-09 真节点
     %% E2E（本套件刻意不起 pool，不得用 mock 伪造该分支）。
@@ -166,14 +167,20 @@ assert_unauthenticated_chain(Port) ->
             ),
             assert_error_envelope(Resp, <<"invalid_credential">>)
         end,
-        [<<"nope">>, <<"ib_int_abc">>, <<"ib_int_abc.">>, <<"ib_int_.x">>, <<"ib_int_1.">>]
+        [
+            <<"nope">>,
+            <<"r10legacy_abc">>,
+            <<"r10legacy_abc.">>,
+            <<"r10legacy_.x">>,
+            <<"r10legacy_1.">>
+        ]
     ),
     %% 裸 Authorization（无 Bearer 前缀）同样在解析阶段拒绝
     Bare = request(
         Port,
         <<"GET">>,
         <<"/api/internal/v1/application">>,
-        [{<<"authorization">>, <<"ib_int_1.deadbeef">>}]
+        [{<<"authorization">>, <<"r10legacy_1.deadbeef">>}]
     ),
     assert_error_envelope(Bare, <<"invalid_credential">>).
 
@@ -321,7 +328,7 @@ normalize_code() ->
 
 conformance_test_() ->
     {timeout, 900,
-        {setup, fun intbe02_http_support:setup_all/0, fun teardown_marker/1, fun(
+        {setup, fun intbe02_sso_support:setup_all/0, fun teardown_marker/1, fun(
             S
         ) ->
             {timeout, 900, fun() -> run_conformance(S) end}
@@ -354,10 +361,18 @@ run_conformance(S) ->
     %% 拒绝→整批回滚、放行→恰 1 行审计、replay 零写（缺腿则 assert_complete
     %% 恒缺 INT-57）。
     ok = enterprise_internal_audit_http_checks:directory_provision(S),
-    %% BE10/BE11 六条新面（GI-31 + INT-52..56）：覆盖登记走真实 HTTP 腿
-    %% （无凭据 → 401 invalid_credential，证明 dispatch+中间件链贯通、
-    %% 非裸 404）；正例业务腿随审计演练腿一并补齐（见
-    %% enterprise_internal_audit_policy 欠账登记）。
+    ok = enterprise_integration_binding_http_pg_tests:department_admin_wiring(S),
+    cover(<<"INT-64">>),
+    ok = enterprise_integration_binding_http_pg_tests:workspace_membership_wiring(S),
+    cover(<<"INT-65">>),
+    ok = enterprise_announcement_delivery_http_pg_tests:coverage(S),
+    #{status := 200} = enterprise_internal_audit_http_checks:announcement_delivery(S),
+    cover(<<"INT-66">>),
+    cover(<<"INT-67">>),
+    %% 三条无凭据探针（GI-31 + INT-53 + INT-56）：覆盖
+    %% 登记走真实 HTTP 腿（无凭据 → 401 invalid_credential，证明
+    %% dispatch+中间件链贯通、非裸 404）；INT-52/54/55 已由上面正例链
+    %% 带审计演练补齐真实凭据腿，此处不重复 cover。
     Port1 = maps:get(port, S),
     lists:foreach(
         fun({M, P}) ->
@@ -368,10 +383,7 @@ run_conformance(S) ->
         end,
         [
             {<<"POST">>, <<"/api/internal/v1/sso/login/tickets">>},
-            {<<"PUT">>, <<"/api/internal/v1/integration/webhook">>},
             {<<"GET">>, <<"/api/internal/v1/integration/webhook/deliveries">>},
-            {<<"POST">>, <<"/api/internal/v1/integration/webhook/deliveries/1/replay">>},
-            {<<"POST">>, <<"/api/internal/v1/integration/webhook/test-delivery">>},
             {<<"POST">>, <<"/api/internal/v1/conversations/1/notifications">>}
         ]
     ),
@@ -379,35 +391,48 @@ run_conformance(S) ->
     assert_coverage(),
     ok.
 
-%% INT-13 正例需要一条本 App 归属、终态（success）的 bot_delivery 行。
-%% 企业行生而 pending 是 DB 守卫（trg_ewh_delivery_guard）强制，故沿用
-%% enterprise_webhook_governance_pg_tests 的「插 pending → 迁 success」两步。
+%% INT-13 正例需要一条本系统归属、终态（success）的 bot_delivery 行
+%% （R05b：R04 删 App 腿后 replay_owner_ok 的 ibs_ 分支要求双证 =
+%% ewh_owner_integration_system_id + bot_id 'esys:<sysid>'；live config 行由
+%% 正例链 INT-12 configure 先建）。
+%% 企业行生而 pending 是 DB 守卫强制，故沿用「插 pending → 迁 success」两步。
 %% webhook host 必须是 with_public_dns 替身认领的 oa.customer.example.com
 %% （replay_finalize 会重新 validate_and_pin 当前端点）。
 seed_delivery_row(C, S) ->
-    AppA = integer_to_binary(maps:get(app_a, S)),
-    %% 账本守卫三元一致（migration 00000141）：bot_delivery 归属校验要求数据库
-    %% 存在 bot 行（bot.user_id = application.principal_user_id）——先补 PRIN_A
-    %% 的 bot 行，再插 pending 投递行、迁移到终态 success。
-    ok = intbe02_http_support:sql_exec(C, [
-        <<"INSERT INTO bot (user_id, name, username, owner_uid, webhook_url, events,">>,
-        <<" is_public, status, created_at, updated_at) VALUES (995014, 'intbe02 bot',">>,
-        <<" 'intbe02-bot-995014', 995001, 'https://oa.customer.example.com/intbe02/hook',">>,
-        <<" '[]'::jsonb, false, 1, NOW(), NOW())">>
-    ]),
-    ok = intbe02_http_support:sql_exec(C, [
-        <<"INSERT INTO bot_delivery (delivery_id, bot_id, event_type, payload,">>,
-        <<" correlation_id, idempotency_key, webhook_url, webhook_host, pinned_ip,">>,
-        <<" status, ewh_owner_organization_id, ewh_owner_application_id,">>,
-        <<" created_at, updated_at) VALUES ('intbe02-dlv-0001', 'eapp:995014',">>,
-        <<" 'file.confirmed', '{}', 'intbe02-corr-0001', 'intbe02-dlv-idem-0001',">>,
-        <<" 'https://oa.customer.example.com/intbe02/hook',">>,
-        <<" 'oa.customer.example.com', '93.184.216.34', 'pending', 995101, ">>,
-        AppA,
-        <<", NOW() - INTERVAL '2 days', NOW() - INTERVAL '2 days')">>
-    ]),
+    SysBin = integer_to_binary(maps:get(system_id, maps:get(sso, S))),
+    lists:foreach(
+        fun({Id, Corr, Idem}) ->
+            ok = intbe02_http_support:sql_exec(C, [
+                <<"INSERT INTO bot_delivery (delivery_id, bot_id, event_type, payload,">>,
+                <<" correlation_id, idempotency_key, webhook_url, webhook_host, pinned_ip,">>,
+                <<" status, ewh_owner_organization_id, ewh_owner_integration_system_id,">>,
+                <<" created_at, updated_at) VALUES ('">>,
+                Id,
+                <<"', 'esys:">>,
+                SysBin,
+                <<"',">>,
+                <<" 'file.confirmed', '{}', '">>,
+                Corr,
+                <<"', '">>,
+                Idem,
+                <<"',">>,
+                <<" 'https://oa.customer.example.com/intbe02/hook',">>,
+                <<" 'oa.customer.example.com', '93.184.216.34', 'pending', 995101, ">>,
+                SysBin,
+                <<", NOW() - INTERVAL '2 days', NOW() - INTERVAL '2 days')">>
+            ])
+        end,
+        [
+            {<<"intbe02-dlv-0001">>, <<"intbe02-corr-0001">>, <<"intbe02-dlv-idem-0001">>},
+            {<<"intbe02-dlv-0002">>, <<"intbe02-corr-0002">>, <<"intbe02-dlv-idem-0002">>}
+        ]
+    ),
     ok = intbe02_http_support:sql_exec(
-        C, <<"UPDATE bot_delivery SET status = 'success' WHERE delivery_id = 'intbe02-dlv-0001'">>
+        C,
+        <<
+            "UPDATE bot_delivery SET status = 'success'"
+            " WHERE delivery_id IN ('intbe02-dlv-0001','intbe02-dlv-0002')"
+        >>
     ),
     ok.
 
@@ -418,8 +443,8 @@ seed_delivery_row(C, S) ->
 positive_chain(S) ->
     Port = maps:get(port, S),
     C = maps:get(conn, S),
-    A = intbe02_http_support:auth(maps:get(cred_a, S)),
-    SSO = intbe02_http_support:auth(maps:get(cred_sso, S)),
+    A = intbe02_sso_support:sys_headers(S),
+    SSO = intbe02_sso_support:sys_headers(S),
     H1 = intbe02_http_support:fixture(ext_h1, x),
     H2 = intbe02_http_support:fixture(ext_h2, x),
     H3 = intbe02_http_support:fixture(ext_h3, x),
@@ -571,7 +596,9 @@ positive_chain(S) ->
         ),
     #{<<"object_key">> := ObjectKey} = Registration = assert_ok_json(R07),
     ?assert(is_binary(ObjectKey), ObjectKey),
-    ?assertNotEqual(nomatch, binary:match(ObjectKey, <<"eoa/">>)),
+    %% R05b：系统腿 object key 走 eis/<org>/<sys>/ 槽位（应用 eoa/ 槽位保留
+    %% 给 OA/App 既有行）。
+    ?assertNotEqual(nomatch, binary:match(ObjectKey, <<"eis/">>)),
     cover(<<"INT-07">>),
     %% V5 caches stable registration only; capability signing is post-COMMIT.
     %% Exercise this equivalence while the session is still registered.
@@ -670,9 +697,24 @@ positive_chain(S) ->
     cover(<<"INT-10">>),
 
     %% ---- INT-50 POST /channels/{cid}/messages（企业频道代发，W4/V3-23：
-    %%      application 模式无订阅要求；channel W 边界在 logic fail-closed）----
+    %%      R05b 后 ibs_ 腿原生 sender_mode=system（application 模式需 App
+    %%      principal，系统域 fail-closed 400）——先播种频道 target grant
+    %%      （system 发送边界 = announcement send scope + grant）----
+    {ok, _} = elib_pg:query(
+        C,
+        <<
+            "INSERT INTO enterprise_announcement_target_grant"
+            " (system_id, organization_id, target_type, target_id)"
+            " VALUES ($1, $2, 'channel', $3) ON CONFLICT DO NOTHING"
+        >>,
+        [
+            maps:get(system_id, maps:get(sso, S)),
+            intbe02_http_support:fixture(org_a, x),
+            ChnA1
+        ]
+    ),
     Body50 = #{
-        <<"sender_mode">> => <<"application">>,
+        <<"sender_mode">> => <<"system">>,
         <<"msg_type">> => <<"text">>,
         <<"content">> => <<"intbe02 channel hello"/utf8>>
     },
@@ -765,6 +807,51 @@ positive_chain(S) ->
     } = assert_ok_json(R32),
     cover(<<"INT-32">>),
 
+    %% ---- INT-52/54/55（R09：升格 required_audit 后的审计演练腿——与
+    %%      INT-12/13/32 同 action；两路径族共用同一 system 实现）----
+    R52 = with_dns(fun() ->
+        enterprise_internal_audit_http_checks:http(
+            C,
+            Port,
+            <<"PUT">>,
+            <<"/api/internal/v1/integration/webhook">>,
+            Body12,
+            maps:merge(A, intbe02_http_support:idem(<<"intbe02-idem-52">>))
+        )
+    end),
+    #{<<"url">> := _, <<"events">> := _} = assert_ok_json(R52),
+    cover(<<"INT-52">>),
+
+    R54 = with_dns(fun() ->
+        enterprise_internal_audit_http_checks:http(
+            C,
+            Port,
+            <<"POST">>,
+            <<"/api/internal/v1/integration/webhook/deliveries/intbe02-dlv-0002/replay">>,
+            #{},
+            maps:merge(A, intbe02_http_support:idem(<<"intbe02-idem-54">>))
+        )
+    end),
+    #{<<"replayed">> := true} = assert_ok_json(R54),
+    cover(<<"INT-54">>),
+
+    R55 = with_dns(fun() ->
+        enterprise_internal_audit_http_checks:http(
+            C,
+            Port,
+            <<"POST">>,
+            <<"/api/internal/v1/integration/webhook/test-delivery">>,
+            #{},
+            maps:merge(A, intbe02_http_support:idem(<<"intbe02-idem-55">>))
+        )
+    end),
+    #{
+        <<"enqueued">> := true,
+        <<"event_type">> := <<"webhook.ping">>,
+        <<"delivery_id">> := _
+    } = assert_ok_json(R55),
+    cover(<<"INT-55">>),
+
     %% ---- INT-14 POST oa/sso/exchange（真签发真消费；code 一次性）----
     {ok, #{<<"code">> := SsoCode}} =
         enterprise_oa_sso_logic:issue_code_tx(C, 995017, #{
@@ -822,8 +909,11 @@ positive_chain(S) ->
             A
         ),
     #{<<"items">> := Items16} = assert_page(R16),
+    %% R05b：sso_support 在同一 ibs_ 源（995901）播种 ext_sub↔h_a1——本源
+    %% scope 目录列表如实含该行（R02 契约：按调用凭证源 scope，不混来源）。
+    SsoExtSub = maps:get(ext_sub, maps:get(sso, S)),
     ?assertEqual(
-        lists:sort([H1, H2, H3]),
+        lists:sort([H1, H2, H3, SsoExtSub]),
         lists:sort([maps:get(<<"external_user_id">>, M) || M <- Items16])
     ),
     cover(<<"INT-16">>),
@@ -858,14 +948,15 @@ positive_chain(S) ->
     #{<<"workspace_id">> := WsA1} = assert_ok_json(R25),
     cover(<<"INT-25">>),
 
-    %% ---- INT-26 GET /groups（origin=本 App：企业群可见、人类群不可见）----
+    %% ---- INT-26 GET /groups（R06：org 域行集——绑定 org 全量 active
+    %% workspace-scope 群，企业群与人类群均可见；与 INT-28 projects 同判）----
     R26 = enterprise_internal_audit_http_checks:http(
         C, Port, <<"GET">>, <<"/api/internal/v1/groups">>, <<>>, A
     ),
     #{<<"items">> := Items26} = assert_page(R26),
     Gids26 = [maps:get(<<"group_id">>, M) || M <- Items26],
     ?assert(lists:member(Gid, Gids26)),
-    ?assertNot(lists:member(GrpHuman, Gids26)),
+    ?assert(lists:member(GrpHuman, Gids26)),
     cover(<<"INT-26">>),
 
     %% ---- INT-28 GET /projects?workspace_id（W 必填过滤）----
@@ -1102,7 +1193,7 @@ assert_presign_window(C, Registration) ->
 
 seat_concurrent_update(S) ->
     Port = maps:get(port, S),
-    A = intbe02_http_support:auth(maps:get(cred_a, S)),
+    A = intbe02_sso_support:sys_headers(S),
     Path = <<"/api/internal/v1/customer-service/seats/995701">>,
     Parent = self(),
     Workers = [
@@ -1177,7 +1268,7 @@ seat_audit_rollback(S, A, Path) ->
 seat_negative_matrix(S) ->
     Port = maps:get(port, S),
     C = maps:get(conn, S),
-    A = intbe02_http_support:auth(maps:get(cred_a, S)),
+    A = intbe02_sso_support:sys_headers(S),
     Seats = <<"/api/internal/v1/customer-service/seats">>,
     Detail = <<Seats/binary, "/995701">>,
     assert_err(
@@ -1221,9 +1312,12 @@ seat_negative_matrix(S) ->
         ),
         <<"resource_not_found">>
     ),
-    AppId = maps:get(app_a, S),
+    %% R05b：App 状态事实随 R04 腿退役——ibs_ 腿授权事实=系统停用
+    %% （auth 中间件 system disabled 先拒 403 integration_system_disabled，
+    %% 实证同 enterprise_internal_authorization_http_checks）。
+    SysId = maps:get(system_id, maps:get(sso, S)),
     ok = intbe02_http_support:sql_exec(
-        C, <<"UPDATE enterprise_application SET status='disabled' WHERE id=$1">>, [AppId]
+        C, <<"UPDATE enterprise_integration_system SET status='disabled' WHERE id=$1">>, [SysId]
     ),
     try
         assert_err(
@@ -1233,17 +1327,17 @@ seat_negative_matrix(S) ->
                 #{<<"workspace_id">> => Ws, <<"expected_version">> => 1, <<"enabled">> => false},
                 <<"intbe02-idem-36">>
             ),
-            <<"application_disabled">>
+            <<"integration_system_disabled">>
         )
     after
         ok = intbe02_http_support:sql_exec(
-            C, <<"UPDATE enterprise_application SET status='active' WHERE id=$1">>, [AppId]
+            C, <<"UPDATE enterprise_integration_system SET status='active' WHERE id=$1">>, [SysId]
         )
     end.
 
 idempotency_matrix(S, Specs) ->
     Port = maps:get(port, S),
-    A = intbe02_http_support:auth(maps:get(cred_a, S)),
+    A = intbe02_sso_support:sys_headers(S),
     [{<<"INT-08">>, _, _, _, _, Confirmed}] = [D || D <- Specs, element(1, D) =:= <<"INT-08">>],
     ConfirmedId = maps:get(<<"file_id">>, jsone:decode(maps:get(body, Confirmed))),
     lists:foreach(
@@ -1353,7 +1447,7 @@ grp_id_from(Specs) ->
 
 negative_matrix(S) ->
     Port = maps:get(port, S),
-    A = intbe02_http_support:auth(maps:get(cred_a, S)),
+    A = intbe02_sso_support:sys_headers(S),
     WsB = intbe02_http_support:fixture(ws_b1, S),
     R = intbe02_http_support:http(
         Port,
@@ -1368,7 +1462,7 @@ assert_coverage() ->
     Expected =
         lists:sort([maps:get(id, R) || R <- enterprise_internal_routes:routes()]),
     Actual = intbe02_http_support:covered_ids(),
-    ?assertEqual(58, length(Expected)),
+    ?assertEqual(62, length(Expected)),
     ?assertEqual(Expected, Actual, {coverage_gap, Expected -- Actual, Actual -- Expected}),
     write_coverage(Actual).
 

@@ -338,3 +338,24 @@ oversized_body_rejected_test_() ->
                 restore_conversation
             ]
     ].
+
+manual_pending_method_test_() ->
+    ?WITH_MECKS(
+        [{cowboy_req, [{reply, 3, fun(Status, Headers, Req) -> {Status, Headers, Req} end}]}],
+        fun() ->
+            [
+                begin
+                    Req = #{method => Method},
+                    ?assertEqual(
+                        {ok, {405, #{<<"allow">> => Allowed}, Req}, #{current_uid => 100}},
+                        conversation_handler:init(Req, #{action => Action, current_uid => 100})
+                    )
+                end
+             || {Action, Allowed} <- [
+                    {set_manual_pending, <<"POST">>}, {manual_pending_list, <<"GET">>}
+                ],
+                Method <- [<<"GET">>, <<"POST">>, <<"DELETE">>, <<"HEAD">>, <<"PATCH">>, <<"PUT">>],
+                Method =/= Allowed
+            ]
+        end
+    ).

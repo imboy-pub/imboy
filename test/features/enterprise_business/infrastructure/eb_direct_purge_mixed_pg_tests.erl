@@ -379,10 +379,24 @@ with_storage_mock(Inner) ->
     ok = meck:expect(
         attachment_storage_garage, head_bounded, 3, fun(_N, _C, _T) -> {ok, #{size => 12}} end
     ),
+    %% finalize 校验 candidate 字节；此 fixture 用真实 registry，但没有可达的
+    %% 存储端点。仅桩 worker 返回 ok，字节校验负向行为由 W403/W601 覆盖。
+    WPStarted =
+        try
+            ok = meck:new(attachment_worker_port, [passthrough, no_link]),
+            true
+        catch
+            error:{already_started, _} -> false
+        end,
+    ok = meck:expect(attachment_worker_port, verify_location, fun(_Loc, _Sha, _Size) -> ok end),
     try
         Inner()
     after
-        meck:unload(attachment_storage_garage)
+        meck:unload(attachment_storage_garage),
+        case WPStarted of
+            true -> meck:unload(attachment_worker_port);
+            false -> ok
+        end
     end.
 
 hex64(N) -> iolist_to_binary(io_lib:format("~64.16.0b", [N])).

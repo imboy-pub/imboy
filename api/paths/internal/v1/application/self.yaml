@@ -10,10 +10,10 @@ get:
 
     '
   security:
-    - ibIntHmacCredential: []
-      ibIntHmacTimestamp: []
-      ibIntHmacNonce: []
-      ibIntHmacSignature: []
+    - ibsHmacCredential: []
+      ibsHmacTimestamp: []
+      ibsHmacNonce: []
+      ibsHmacSignature: []
   operationId: internalApplicationSelf
   x-imboy-authentication: hmac
   x-imboy-rate-bucket: internal_read

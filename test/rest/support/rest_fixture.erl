@@ -18,6 +18,7 @@
     ensure_login_throttle_capacity/0,
     ensure_ct_priv_alias/0,
     ensure_sign_key/0,
+    prepare_group_cutover/1,
     flip_signature_bit/1
 ]).
 
@@ -61,7 +62,36 @@ ensure_ct_priv_alias() ->
         ok -> ok;
         {error, {already_loaded, imboy}} -> ok
     end,
+    ok = ensure_journal_test_env(),
     application:set_env(imboy, limiter_ip_rates, amplified_ip_rates()).
+
+%% REST suites exercise the WAL-only Journal paths (self-leave, dissolve, role
+%% changes). The repository example config intentionally leaves these
+%% deployment-specific values out, so the runner supplies them through the
+%% environment / provisioning; never overwrite a caller-provided config value.
+ensure_journal_test_env() ->
+    case application:get_env(imboy, journal_lease_tenant) of
+        undefined ->
+            ok = application:set_env(imboy, journal_lease_tenant, {dedicated, <<"ct">>});
+        {ok, _} ->
+            ok
+    end,
+    case application:get_env(imboy, journal_role_pg_conf) of
+        undefined ->
+            case {os:getenv("REST_JOURNAL_ROLE_USER"), os:getenv("REST_JOURNAL_ROLE_PASSWORD")} of
+                {User, Password} when
+                    is_list(User), User =/= "", is_list(Password), Password =/= ""
+                ->
+                    ok = application:set_env(imboy, journal_role_pg_conf, #{
+                        username => User, password => Password
+                    });
+                _ ->
+                    ok
+            end;
+        {ok, _} ->
+            ok
+    end,
+    ok.
 
 -spec create_user(map()) -> map().
 create_user(Overrides) ->
@@ -324,6 +354,14 @@ amplified_ip_rates() ->
         api_per_ip => {100000, 60000},
         oidc_request => {1000000, 3600000}
     }.
+
+%% Prepare and activate the Journal cutover fence for a freshly created group
+%% so self-leave/role-change REST calls exercise the current WAL contract.
+-spec prepare_group_cutover(pos_integer()) -> ok.
+prepare_group_cutover(Gid) when is_integer(Gid), Gid > 0 ->
+    {ok, _} = msg_journal_c2g_cutover_repo:prepare(Gid),
+    {ok, _} = msg_journal_c2g_cutover_logic:activate(Gid, 1, 5000),
+    ok.
 
 login_port() ->
     ranch:get_port(imboy_listener).

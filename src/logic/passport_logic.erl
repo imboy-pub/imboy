@@ -161,19 +161,11 @@ alipay_authinfo() ->
 %% app_cert_sn/alipay_root_cert_sn 仅证书模式需要（部署脚本由证书 PEM 算好注入）。
 -spec alipay_cfg() -> {ok, alipay_openapi:cfg()} | {error, binary()}.
 alipay_cfg() ->
-    AppId = application:get_env(imboy, alipay_app_id, <<>>),
-    PriKey = application:get_env(imboy, alipay_private_key, <<>>),
-    case AppId =/= <<>> andalso PriKey =/= <<>> of
-        true ->
-            {ok, #{
-                app_id => AppId,
-                private_key => PriKey,
-                pid => application:get_env(imboy, alipay_pid, <<>>),
-                aes_key => application:get_env(imboy, alipay_aes_key, <<>>),
-                app_cert_sn => application:get_env(imboy, alipay_app_cert_sn, <<>>),
-                alipay_root_cert_sn => application:get_env(imboy, alipay_root_cert_sn, <<>>)
-            }};
-        false ->
+    Cfg = imboy_login_test_config:read_alipay_cfg(),
+    case {maps:get(app_id, Cfg), maps:get(private_key, Cfg)} of
+        {AppId, PriKey} when AppId =/= <<>> andalso PriKey =/= <<>> ->
+            {ok, Cfg};
+        _ ->
             {error, <<"支付宝登录未配置凭据"/utf8>>}
     end.
 
@@ -1414,7 +1406,7 @@ compat_device_type(PostVals, Did) ->
     end.
 
 infer_device_type(Did) when is_binary(Did) ->
-    LowerDid = cowboy_bstr:to_lower(Did),
+    LowerDid = elib_str:to_lower(Did),
     case binary:match(LowerDid, <<"android">>) of
         {_, _} ->
             <<"android">>;

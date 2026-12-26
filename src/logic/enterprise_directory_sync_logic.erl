@@ -7,12 +7,24 @@
 
 %% Login proves an identity, not directory write authority. Keep unauthorized
 %% memberships pending; only project memberships from a current trusted source.
-claim_login_tx(Conn, Ctx, ExternalId, UserId) ->
-    AppId = maps:get(application_id, Ctx),
-    _ = must(enterprise_oa_login_repo:authority_tx(Conn, AppId, maps:get(credential_id, Ctx))),
-    Person = must(enterprise_source_person_repo:claim_tx(Conn, AppId, ExternalId, UserId)),
-    Sources = must(enterprise_directory_source_repo:login_projections_tx(Conn, AppId, ExternalId)),
-    Pending = lists:foldl(
+claim_login_tx(
+    Conn, #{source_kind := integration_system, source_id := SysId} = Ctx, ExternalId, UserId
+) ->
+    %% 系统源登录投影臂——签发方在环校验 authority_system_tx
+    %% （system+key+binding pinned org），claim/projection 走 scope 通用入口。
+    _ = must(
+        enterprise_oa_login_repo:authority_system_tx(
+            Conn, SysId, maps:get(credential_id, Ctx), maps:get(organization_id, Ctx)
+        )
+    ),
+    Source = {<<"integration_system">>, SysId},
+    Person = must(enterprise_source_person_repo:claim_tx(Conn, Source, ExternalId, UserId)),
+    Sources = must(enterprise_directory_source_repo:login_projections_tx(Conn, Source, ExternalId)),
+    Pending = claim_login_project(Conn, Ctx, ExternalId, Person, Sources, UserId),
+    {ok, Person#{<<"projection_pending">> => Pending > 0}}.
+
+claim_login_project(Conn, Ctx, ExternalId, Person, Sources, UserId) ->
+    lists:foldl(
         fun(Source, Count) ->
             case maps:get(<<"source_current">>, Source) of
                 true -> ok;
@@ -22,6 +34,11 @@ claim_login_tx(Conn, Ctx, ExternalId, UserId) ->
             case enterprise_directory_source_repo:authorize_tx(Conn, TxCtx) of
                 {ok, _} ->
                     project_claim(Conn, Ctx, ExternalId, Person, Source),
+                    %% T03 首次进入：投影成功后同事务补默认工作区成员
+                    %% （缺失/已有行均 ok 跳过；失败 abort_tx 整体回滚认证写）。
+                    ok = organization_first_entry_app:ensure_default_member_tx(
+                        Conn, maps:get(<<"organization_id">>, Source), UserId
+                    ),
                     Count;
                 {error, organization_boundary_violation} ->
                     Count + 1;
@@ -31,19 +48,23 @@ claim_login_tx(Conn, Ctx, ExternalId, UserId) ->
         end,
         0,
         Sources
-    ),
-    {ok, Person#{<<"projection_pending">> => Pending > 0}}.
+    ).
 
-claim_and_project_tx(Conn, Ctx, ExternalId, UserId) ->
+claim_and_project_tx(
+    Conn, #{source_kind := integration_system, source_id := SysId} = Ctx, ExternalId, UserId
+) ->
     _ = must(enterprise_directory_source_repo:lock_source_tx(Conn, Ctx)),
-    AppId = maps:get(application_id, Ctx),
-    Person = must(enterprise_source_person_repo:claim_tx(Conn, AppId, ExternalId, UserId)),
+    Source = {<<"integration_system">>, SysId},
+    Person = must(enterprise_source_person_repo:claim_tx(Conn, Source, ExternalId, UserId)),
     Sources = must(
-        enterprise_directory_source_repo:pending_projections_tx(Conn, AppId, ExternalId)
+        enterprise_directory_source_repo:pending_projections_tx(Conn, Source, ExternalId)
     ),
     lists:foreach(
-        fun(Source) ->
-            project_claim(Conn, Ctx, ExternalId, Person, Source)
+        fun(Projection) ->
+            project_claim(Conn, Ctx, ExternalId, Person, Projection),
+            ok = organization_first_entry_app:ensure_default_member_tx(
+                Conn, maps:get(<<"organization_id">>, Projection), UserId
+            )
         end,
         Sources
     ),
@@ -69,15 +90,20 @@ project_claim(Conn, Ctx, ExternalId, Person, Source) ->
             resource_type => <<"directory_sync">>,
             resource_id => OrgId,
             action => <<"directory.claim_projected">>,
-            actor_role => <<"directory_source">>,
-            detail => #{
-                <<"application_id">> => maps:get(application_id, Ctx),
-                <<"user_id">> => maps:get(<<"user_id">>, Person)
-            }
+            actor_role => claim_actor_role(Ctx),
+            detail => claim_audit_detail(Ctx, Person)
         })
     ),
     _ = must(enterprise_directory_source_repo:authorize_tx(Conn, TxCtx)),
     ok.
+
+claim_actor_role(#{source_kind := integration_system}) -> <<"enterprise_integration_system">>.
+
+claim_audit_detail(#{source_kind := integration_system} = Ctx, Person) ->
+    #{
+        <<"integration_system_id">> => maps:get(source_id, Ctx),
+        <<"user_id">> => maps:get(<<"user_id">>, Person)
+    }.
 
 sync(Ctx, Key, Body) ->
     case validate(Body) of
@@ -88,9 +114,6 @@ sync(Ctx, Key, Body) ->
 sync_tx(Conn, Ctx0, Key, Body) ->
     ok = enterprise_internal_idempotency:serialize_tx(Conn, Ctx0, Key),
     must(validate(Body)),
-    %% D-04：域感知预检必须在 admit/锁之前、且以显式 400 拒绝（不能只靠 DB
-    %% CHECK —— 23514 会变成 500/静默失败）。
-    precheck_role(Ctx0, Body),
     case enterprise_internal_idempotency:valid_key(Key) of
         true -> ok;
         false -> fail(invalid_idempotency_key)
@@ -126,30 +149,7 @@ sync_organization(
 ) ->
     Org;
 sync_organization(_, #{source_kind := integration_system}, _, _, _) ->
-    fail(organization_boundary_violation);
-sync_organization(Conn, Ctx, _, #{<<"organization_id">> := null} = Source, Spec) ->
-    bootstrap_organization(Conn, Ctx, Source, Spec);
-sync_organization(Conn, _, _, Source, Spec) ->
-    organization(Conn, Source, Spec).
-
-bootstrap_organization(Conn, Ctx, Source, Spec) ->
-    Org = must(enterprise_directory_source_repo:bootstrap_tx(Conn, Ctx, Source, Spec)),
-    OrgId = maps:get(<<"id">>, Org),
-    _ = must(
-        enterprise_audit_event_repo:append_tx(Conn, OrgId, #{
-            resource_type => <<"directory_sync">>,
-            resource_id => OrgId,
-            action => <<"directory.bootstrapped">>,
-            actor_role => <<"directory_source">>,
-            detail => #{
-                <<"application_id">> => maps:get(application_id, Ctx),
-                <<"credential_id">> => maps:get(credential_id, Ctx),
-                <<"confirmed_owner_user_id">> => maps:get(<<"owner_id">>, Org)
-            }
-        })
-    ),
-    Org.
-
+    fail(organization_boundary_violation).
 %% BE17 Strategy-A admission (ADR-000-14 F-3). An org-less ibs_ Ctx means the
 %% auth chain's bootstrap policy found NO binding for the header external org
 %% id. The body external id must equal the header byte-for-byte (SD-01), the
@@ -214,15 +214,6 @@ organization(Conn, #{<<"organization_id">> := OrgId}, _) ->
         _ -> fail(organization_not_active)
     end.
 
-prepare_application_mapping(_, _, #{<<"organization_id">> := Org}, Org) ->
-    ok;
-prepare_application_mapping(Conn, #{source_kind := application, source_id := App}, _, _) ->
-    must(enterprise_application_directory_revision:prepare_tx(Conn, App));
-prepare_application_mapping(Conn, #{application_id := App}, _, _) when is_integer(App), App > 0 ->
-    must(enterprise_application_directory_revision:prepare_tx(Conn, App));
-prepare_application_mapping(_, _, _, _) ->
-    ok.
-
 apply_sync(Conn, Ctx, Key, Body, Source, Org) ->
     Scope = enterprise_source_scope:from_context(Ctx),
     OrgId = maps:get(organization_id, Ctx),
@@ -231,8 +222,6 @@ apply_sync(Conn, Ctx, Key, Body, Source, Org) ->
         replay ->
             ok;
         advance ->
-            ok = prepare_application_mapping(Conn, Ctx, Source, OrgId),
-            ok = update_org_name(Conn, Ctx, OrgId, Spec),
             must(
                 enterprise_directory_source_repo:save_organization_tx(
                     Conn, Scope, maps:get(<<"external_id">>, Spec), OrgId, Spec
@@ -266,6 +255,10 @@ apply_sync(Conn, Ctx, Key, Body, Source, Org) ->
             ])
         )
     ),
+    Changes = maps:get(<<"department_admin_changes">>, Body, []),
+    lists:foreach(
+        fun(Change) -> apply_admin_change(Conn, Scope, OrgId, Change) end, lists:sort(Changes)
+    ),
     Response = jsone:encode(#{<<"organization_id">> => OrgId, <<"synced">> => true}),
     _ = must(
         enterprise_audit_event_repo:append_tx(Conn, OrgId, #{
@@ -284,27 +277,56 @@ apply_sync(Conn, Ctx, Key, Body, Source, Org) ->
     ),
     {ok, applied, #{resource_id => OrgId, response_code => 200, response_body => Response}}.
 
-update_org_name(_, #{source_kind := integration_system}, _, _) ->
-    %% System labels are imported source data and do not overwrite the shared
-    %% local organization name when multiple systems bind the same organization.
-    ok;
-update_org_name(Conn, _, OrgId, Spec) ->
-    _ = must(organization_repo:update_tx(Conn, OrgId, maps:get(<<"name">>, Spec), null, null)),
-    ok.
+apply_admin_change(Conn, Scope, OrgId, #{
+    <<"department_external_id">> := DeptExt,
+    <<"external_user_id">> := UserExt,
+    <<"is_admin">> := Flag
+}) ->
+    #{<<"department_id">> := DeptId} = must(
+        enterprise_directory_source_repo:department_tx(Conn, Scope, OrgId, DeptExt)
+    ),
+    case must(enterprise_directory_source_repo:membership_tx(Conn, Scope, OrgId, UserExt)) of
+        #{<<"status">> := <<"active">>, <<"projected_user_id">> := UserId} when
+            is_integer(UserId)
+        ->
+            set_source_admin(Conn, Scope, OrgId, DeptId, UserId, Flag);
+        _ ->
+            fail(resource_conflict)
+    end.
 
-sync_actor(#{source_kind := integration_system}) -> <<"enterprise_integration_system">>;
-sync_actor(_) -> <<"directory_source">>.
+set_source_admin(Conn, {<<"integration_system">>, SystemId}, OrgId, DeptId, UserId, Flag) ->
+    case
+        must(
+            organization_department_pg:set_source_admin_tx(
+                Conn, OrgId, DeptId, UserId, SystemId, Flag
+            )
+        )
+    of
+        unchanged ->
+            ok;
+        changed ->
+            _ = must(
+                enterprise_audit_event_repo:append_tx(Conn, OrgId, #{
+                    resource_type => <<"department_admin">>,
+                    resource_id => DeptId,
+                    actor_role => <<"enterprise_integration_system">>,
+                    action => <<"department_admin.changed">>,
+                    detail => #{
+                        <<"system_id">> => SystemId, <<"user_id">> => UserId, <<"is_admin">> => Flag
+                    }
+                })
+            ),
+            ok
+    end.
+
+sync_actor(#{source_kind := integration_system}) -> <<"enterprise_integration_system">>.
 
 sync_audit_detail(Ctx, Body) ->
-    Base = (enterprise_internal_auth:audit_detail(Ctx))#{
+    (enterprise_internal_auth:audit_detail(Ctx))#{
         <<"credential_id">> => maps:get(credential_id, Ctx),
         <<"request_digest">> => digest(Body),
         <<"correlation_id">> => maps:get(correlation_id, Ctx, null)
-    },
-    case maps:find(application_id, Ctx) of
-        {ok, AppId} -> Base#{<<"application_id">> => AppId};
-        error -> Base
-    end.
+    }.
 
 order_departments([]) ->
     [];
@@ -596,7 +618,12 @@ version(#{<<"source_version">> := Current} = Source, Spec) ->
 
 validate(Body) ->
     try
-        keys(Body, [<<"organization">>, <<"departments">>, <<"persons">>]),
+        keys(maps:remove(<<"department_admin_changes">>, Body), [
+            <<"organization">>, <<"departments">>, <<"persons">>
+        ]),
+        Changes = maps:get(<<"department_admin_changes">>, Body, []),
+        bounded(Changes),
+        unique(lists:map(fun valid_admin_change/1, Changes)),
         Org = maps:get(<<"organization">>, Body),
         validate_org(Org, Body),
         Departments = maps:get(<<"departments">>, Body),
@@ -611,6 +638,15 @@ validate(Body) ->
     catch
         _:_ -> {error, invalid_request}
     end.
+
+valid_admin_change(Change) ->
+    keys(Change, [<<"department_external_id">>, <<"external_user_id">>, <<"is_admin">>]),
+    Dept = maps:get(<<"department_external_id">>, Change),
+    User = maps:get(<<"external_user_id">>, Change),
+    text(Dept, 256),
+    text(User, 256),
+    true = is_boolean(maps:get(<<"is_admin">>, Change)),
+    {Dept, User}.
 
 valid_department(Dept) ->
     keys(Dept, [
@@ -689,26 +725,6 @@ positive(Value) -> true = is_integer(Value) andalso Value > 0 andalso Value =< 9
 status(Value) -> true = Value =:= <<"active">> orelse Value =:= <<"removed">>.
 role(Value) -> true = Value =:= <<"member">> orelse Value =:= <<"admin">>.
 
-%% D-04 凭证域权限隔离：application 域一律不得授 admin；显式 400
-%% invalid_request（fail → abort_tx → handler sync_error(invalid_request)）。
-%% integration_system（ibs_）域可授 admin（D-11），owner 语义两域均已在
-%% validate/1 被 role/1 拒绝（只认 member|admin）。
-precheck_role(#{source_kind := application}, Body) ->
-    case
-        lists:any(
-            fun(Person) ->
-                maps:get(
-                    <<"role">>, maps:get(<<"membership">>, Person), <<"member">>
-                ) =:= <<"admin">>
-            end,
-            maps:get(<<"persons">>, Body)
-        )
-    of
-        true -> fail(invalid_request);
-        false -> ok
-    end;
-precheck_role(_, _) ->
-    ok.
 bounded(List) -> true = is_list(List) andalso length(List) =< 100.
 unique(List) -> true = length(List) =:= length(lists:usort(List)).
 digest(Spec) ->

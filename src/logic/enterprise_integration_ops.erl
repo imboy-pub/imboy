@@ -7,7 +7,7 @@
 % 镜像 enterprise_internal_ops 的 App Credential 管线（create/issue/rotate/
 % revoke/CAS 状态），差异：
 %   * 归属是平台级 enterprise_integration_system（无 organization_id 维）；
-%   * 凭证前缀是 `ibs_` 域（App 域 `ib_int_` 一字不动——确定性单域路由，
+%   * 凭证前缀是 `ibs_` 域（历史 Application 域已退役——确定性单域路由，
 %     禁止 A-then-B fallthrough，ADR-01）；
 %   * 轮换/撤销不触发企业绑定与员工身份映射重建（绑定挂 system 不挂 key，
 %     PRD §3.2——表结构直接保证：绑定表 FK 引 integration_system_id，
@@ -320,14 +320,22 @@ revoke_key(SystemId, KeyId) ->
 
 %% @doc 事务内查询系统状态与密钥列表（仅元数据；redaction 红线）。
 -spec system_status_tx(any(), integer()) -> {ok, map()} | {error, term()}.
+%% BUG-005（API 验收 2026-12-19）：keys 原样嵌入了 list_keys_tx 的 {ok, [...]}
+%% 元组——jsone 对未知 term 退化为 ~p 文本串，自检面
+%% GET /api/internal/v1/application 返回 "keys":"{ok,[#{...}]}"。
+%% 修复：解包为纯列表；任一查询失败统一 fail-closed 返回 error。
 system_status_tx(Conn, SystemId) ->
-    case enterprise_integration_system_repo:find_tx(Conn, SystemId) of
-        {ok, System} ->
+    case
+        {enterprise_integration_system_repo:find_tx(Conn, SystemId), list_keys_tx(Conn, SystemId)}
+    of
+        {{ok, System}, {ok, Keys}} ->
             {ok, #{
                 system => system_view(System),
-                keys => list_keys_tx(Conn, SystemId)
+                keys => Keys
             }};
-        {error, Reason} ->
+        {{error, Reason}, _} ->
+            {error, Reason};
+        {_, {error, Reason}} ->
             {error, Reason}
     end.
 

@@ -103,7 +103,7 @@ send_pending(Scope, Contact, Admission, Input, Request, Proof, Deadline) ->
         missing ->
             case
                 within(Deadline, fun(Time) ->
-                    imboy_journal:cs_widget_response(Request, Proof, Time)
+                    msg_journal_route:cs_widget_response(Request, Proof, Time)
                 end)
             of
                 {ok, {ok, #{session_id := Session, head := Head} = Response}, _} when
@@ -140,7 +140,7 @@ materialize({Org, Workspace, _} = Scope, Contact, Admission, Input, Head, Reques
                     },
                     case
                         within(Deadline, fun(Time) ->
-                            imboy_journal:append_cs_widget_event(Append, Proof, Time)
+                            msg_journal_route:append_cs_widget_event(Append, Proof, Time)
                         end)
                     of
                         {ok, {ok, Result, _, _, _}, _} when
@@ -161,7 +161,9 @@ materialize({Org, Workspace, _} = Scope, Contact, Admission, Input, Head, Reques
     end.
 
 receipt(#{request_sha256 := Digest} = Request, Proof, Deadline) ->
-    case within(Deadline, fun(Time) -> imboy_journal:cs_widget_receipt(Request, Proof, Time) end) of
+    case
+        within(Deadline, fun(Time) -> msg_journal_route:cs_widget_receipt(Request, Proof, Time) end)
+    of
         {ok,
             {ok, #{
                 request_sha256 := Digest,

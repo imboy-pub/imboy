@@ -18,11 +18,17 @@ legacy_migration_test_() ->
                     {"sequence_collision_rolls_back_entire_migration", fun sequence_conflict/1},
                     {"same_message_sequence_conflict_rolls_back", fun message_sequence_conflict/1},
                     {"archive_conversation_key_conflict_rolls_back", fun archive_key_conflict/1},
-                    {"compressed_formal_legacy_chunk", fun compressed_legacy/1},
-                    {"migration_waits_for_accepted_transaction", fun concurrent_acceptance/1}
+                    {"compressed_formal_legacy_chunk", fun compressed_legacy/1}
                 ]
             ]}
         end}}.
+
+%% 169 的锁与回填在历史版本验证。当前写入器需要后续切换表，
+%% 使用单独的 marker 库前滚到最新版本，避免回滚穿越不可逆迁移。
+migration_waits_for_accepted_transaction_test_() ->
+    {setup, fun setup/0, fun close/1, fun(S) ->
+        {timeout, 60, fun() -> concurrent_acceptance(S) end}
+    end}.
 
 setup() ->
     S = inttest_marker_db:provision(#{
@@ -276,6 +282,7 @@ concurrent_acceptance(S) ->
         end,
         ?assertEqual([8], sequences(C, <<"inflight-accepted">>)),
         ?assertEqual([9], sequences(C, <<"legacy-null">>)),
+        ok = erlang_migrate:up(config(C)),
         Data = #{
             id => 203,
             type => <<"c2c">>,

@@ -14,10 +14,10 @@ post:
 
     '
   security:
-  - ibIntHmacCredential: []
-    ibIntHmacTimestamp: []
-    ibIntHmacNonce: []
-    ibIntHmacSignature: []
+  - ibsHmacCredential: []
+    ibsHmacTimestamp: []
+    ibsHmacNonce: []
+    ibsHmacSignature: []
   operationId: internalFileGovernance
   parameters:
   - name: Idempotency-Key

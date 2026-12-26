@@ -112,7 +112,7 @@ with_face_listener(Routes, Fun) ->
         "corsface_" ++ integer_to_list(erlang:unique_integer([positive]))
     ),
     Dispatch = cowboy_router:compile([{'_', Routes}]),
-    {ok, _} = cowboy:start_clear(Name, [{port, 0}], #{
+    {ok, _} = cowboy:start_clear(Name, [{ip, {127, 0, 0, 1}}, {port, 0}], #{
         env => #{dispatch => Dispatch},
         middlewares => [
             cowboy_router,

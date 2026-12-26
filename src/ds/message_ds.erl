@@ -17,7 +17,7 @@
 -export([send_next/4, send_next/6, send_group_next/4]).
 %% 跨节点投递使用 erpc 在连接所在节点执行预算检查和定时器调度。
 -export([budgeted_immediate/5, budgeted_retry/9, deliver_group_batch/3]).
--export([offer_journal_c2c/5]).
+-export([offer_journal_c2c/5, deliver_with_budget/5]).
 -export([check_and_notify_offline_msgs/1, check_and_notify_offline_msgs/2]).
 -export([inject_sender_device/2]).
 -export([stamp_sender_device/2, with_sender_device/2]).
@@ -654,7 +654,7 @@ decode_websocket_message(Data) ->
             _ -> undefined
         end,
 
-    Decoded = #{
+    Decoded0 = #{
         <<"ver">> => Ver,
         <<"id">> => maps:get(<<"id">>, Msg, <<>>),
         <<"type">> => Type,
@@ -671,6 +671,7 @@ decode_websocket_message(Data) ->
         %% 上线以来从未落库。undefined 由 extract_reply_info 兜底为无引用。
         <<"reply_to">> => maps:get(<<"reply_to">>, Msg, undefined)
     },
+    Decoded = message_conversation_envelope:maybe_carry_conversation_keys(Msg, Decoded0),
     case Type of
         <<"C2C">> ->
             %% Capture raw JSON intent before compatibility defaults add null.
@@ -887,10 +888,7 @@ offline_envelope(Type, Row) ->
             _ ->
                 Msg
         end,
-    case maps:get(<<"sender_did">>, Row, null) of
-        Did when is_binary(Did), Did =/= <<>> -> WithSequence#{<<"sender_did">> => Did};
-        _ -> WithSequence
-    end.
+    message_conversation_envelope:enrich(WithSequence, Row).
 
 -spec e2ee_relay_action(term()) -> binary().
 e2ee_relay_action(E2EE) when is_map(E2EE) ->
@@ -1094,9 +1092,17 @@ validate_message_by_type(<<"S2C">>, Msg) ->
 %% C2C/C2G 持久化消息 ID 均为 varchar(40)：保留 legacy xid 与 Journal
 %% 前缀形态，只拒绝必然无法落库的 >40 字节 ID；不增加格式硬拒。
 validate_message_by_type(Type, Msg) when Type =:= <<"C2G">>; Type =:= <<"C2C">> ->
-    case byte_size(maps:get(<<"id">>, Msg)) =< 40 of
-        true -> validate_content_message(Type, Msg);
-        false -> {error, <<"invalid_msgid">>}
+    case maps:get(<<"action">>, Msg, <<>>) of
+        <<"device_ack">> ->
+            %% device_ack 是游标控制帧（注册表含 c2c/c2g device_ack），App 原生
+            %% 信封不带聊天消息字段；身份权威在会话门（journal_auth_context），
+            %% 不信任客户端 from/to。
+            validate_device_ack_envelope(Msg);
+        _ ->
+            case byte_size(maps:get(<<"id">>, Msg)) =< 40 of
+                true -> validate_content_message(Type, Msg);
+                false -> {error, <<"invalid_msgid">>}
+            end
     end;
 validate_message_by_type(<<"C2S">> = Type, Msg) ->
     validate_content_message(Type, Msg);
@@ -1113,6 +1119,23 @@ validate_message_by_type(Type, Msg) when is_binary(Type) ->
     end;
 validate_message_by_type(_Type, _Msg) ->
     {error, <<"invalid_message_format">>}.
+
+-spec validate_device_ack_envelope(map()) -> {ok, map()} | {error, binary()}.
+validate_device_ack_envelope(Msg) ->
+    case byte_size(maps:get(<<"id">>, Msg)) =< 40 of
+        false ->
+            {error, <<"invalid_msgid">>};
+        true ->
+            case maps:get(<<"payload">>, Msg, undefined) of
+                Payload when is_map(Payload) ->
+                    case validate_e2ee_envelope(maps:get(<<"e2ee">>, Msg, null)) of
+                        ok -> {ok, Msg};
+                        {error, _} = Err -> Err
+                    end;
+                _ ->
+                    {error, <<"invalid_device_ack_payload">>}
+            end
+    end.
 
 -spec validate_content_message(binary(), map()) -> {ok, map()} | {error, binary()}.
 validate_content_message(_Type, Msg) ->
@@ -1322,7 +1345,7 @@ is_valid_peer_id(_) -> false.
 %% @doc 判断是否为 WebRTC 信令类型
 -spec is_webrtc_type(binary()) -> boolean().
 is_webrtc_type(Type) when is_binary(Type) ->
-    case cowboy_bstr:to_lower(Type) of
+    case elib_str:to_lower(Type) of
         <<"webrtc_", _Rest/binary>> -> true;
         _ -> false
     end.
@@ -1406,6 +1429,7 @@ adm_scope_sql(c2c, Tbc2c, _Tbc2g, _Tbc2s, _Tbs2c, _TbTimeline) ->
         Tbc2c,
         <<" m ">>,
         <<"WHERE ($1 = 0 OR from_id = $1 OR to_id = $1) ">>,
+        <<"AND m.conversation_kind IS NULL ">>,
         <<"AND ($2 = 0 OR ((from_id = $2 AND to_id = $3) OR (from_id = $3 AND to_id = $2))) ">>,
         <<"AND ($5::timestamptz IS NULL OR created_at >= $5::timestamptz) ">>,
         <<"AND ($6::timestamptz IS NULL OR created_at <= $6::timestamptz) ">>,

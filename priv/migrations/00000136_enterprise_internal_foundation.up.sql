@@ -206,7 +206,7 @@ CREATE TABLE IF NOT EXISTS enterprise_application_credential (
 );
 
 COMMENT ON TABLE  enterprise_application_credential IS
-    'Application 凭证（形态 ib_int_<credential_id>.<secret>；DB 只存 SHA-256 digest 与非敏感 prefix，明文不落库）';
+    'Application 凭证（形态 <credential_id>.<secret>；历史凭证前缀域已退役，仅存历史行；DB 只存 SHA-256 digest 与非敏感 prefix，明文不落库）';
 COMMENT ON COLUMN enterprise_application_credential.credential_prefix IS
     '认证定位键（credential 的非 secret 部分；全局唯一）；按 prefix 定位后 secret 走 constant-time digest 比对';
 COMMENT ON COLUMN enterprise_application_credential.secret_digest IS 'secret 的 SHA-256 hex（64 字符）；明文只在创建/轮换响应出现一次';

@@ -48,8 +48,8 @@ set_e2ee_mode_owner_enables_and_broadcasts_test_() ->
                 end}
             ]},
             {group_ds, [
-                {'update_by_id', 2, fun(42, Data) ->
-                    ?assertEqual(1, maps:get(e2ee_mode, Data)),
+                {'set_e2ee_mode', 3, fun(42, 1001, Mode) ->
+                    ?assertEqual(1, Mode),
                     {ok, 1}
                 end},
                 {'flush_e2ee_mode', 1, fun(42) -> ok end},

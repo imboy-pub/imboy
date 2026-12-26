@@ -64,7 +64,7 @@ build_cases(State) ->
         end},
         {<<"ROLE-04 multi-source transfer ordering">>, fun() -> t_transfer(State) end},
         {<<"ROLE-05 owner rows exempt from grant/revoke">>, fun() -> t_owner_exempt(State) end},
-        {<<"ROLE-06 app domain admin -> 400; owner -> 400 (both domains)">>, fun() ->
+        {<<"ROLE-06 retired app credential -> 401; ibs owner -> 400">>, fun() ->
             t_domain_guard(State)
         end},
         {<<"ROLE-07 C-state pending-link consumed by real SMS login">>, fun() ->
@@ -111,6 +111,18 @@ t_grant(#{conn := C, s1 := #{sys := Sys, cred := Cred, org := Org}} = S) ->
     ?assertEqual(200, maps:get(status, P), {prov, P}),
     Uid = person_uid(C, Sys, <<"role-p1">>),
     ?assert(is_integer(Uid)),
+    %% A previous marker's cached batch can otherwise provision successfully
+    %% here but make a later refill collide with this marker's own sequence.
+    {ok, [#{<<"reserved_here">> := true}]} =
+        elib_pg:query(
+            C,
+            <<
+                "SELECT s.is_called AND u.account::bigint <= s.last_value AS reserved_here"
+                " FROM public.imboy_account_id_seq s CROSS JOIN public.\"user\" u"
+                " WHERE u.id=$1"
+            >>,
+            [Uid]
+        ),
     {ok, #{
         <<"role">> := <<"admin">>,
         <<"role_source_kind">> := <<"integration_system">>,
@@ -244,21 +256,20 @@ t_domain_guard(#{conn := C, s4 := #{cred := IbsCred, org := IbsOrg}} = S) ->
             [AppId, Ext, OrgId]
         )
     end),
+    %% R05b/Root cutover：旧应用域凭证整体退役，必须 401 invalid_credential
+    %% （不再进入域校验/业务 400 分支）；directory source 行存在也不得恢复旧域。
     R1 = app_post(S, app_sync_body(Ext, <<"admin">>), <<"role-app-admin">>),
-    ?assertEqual(400, maps:get(status, R1), {app_admin, R1}),
+    ?assertEqual(401, maps:get(status, R1), {app_admin, R1}),
     ?assertEqual(
-        <<"invalid_request">>,
+        <<"invalid_credential">>,
         maps:get(<<"code">>, maps:get(<<"error">>, json(R1))),
         {app_admin_body, R1}
     ),
-    %% role=owner：两域均 400（validate 层拒绝）
+    %% role=owner：ibs 域同样 400（validate 层拒绝）
     R2 = sync(S, IbsCred, IbsOrg, <<"role-owner-b">>, 1, [
         #{ext => <<"role-o1">>, name => <<"Role O1">>, role => <<"owner">>, mver => 1}
     ]),
     ?assertEqual(400, maps:get(status, R2), {ibs_owner, R2}),
-    %% 对照：App 域 role=member 正常（证明只有 admin 被域隔离）
-    R3 = app_post(S, app_sync_body(Ext, <<"member">>), <<"role-app-member">>),
-    ?assertEqual(200, maps:get(status, R3), {app_member, R3}),
     ok.
 
 t_pending_link(#{conn := C, s5 := #{sys := Sys, cred := Cred, org := Org}} = S) ->
@@ -547,12 +558,14 @@ t_owner_attribution(#{conn := C, s4 := #{sys := Sys, cred := Cred, org := Org}} 
 %% 保留为 admin/removed；S2 恢复 active 时不得 500（local_membership_conflict），
 %% 应恢复行并由 apply_source_role + rederive 收敛。
 t_multi_source_restore(#{conn := C, s2 := #{sys := Sys, cred := Cred, org := Org}} = S) ->
-    Ext = <<"role-restore-p">>,
+    %% 套件唯一前缀（ROLE-10 专用）：全局换池夹具下与跨套件 mobile/ext 池零重叠，
+    %% 杜绝全量并发时未映射原子走 provision_error(_) 兜底 500（run22l 首曝）。
+    Ext = <<"role10-restore-p">>,
     ok = sync_ok(S, Cred, Org, <<"role-r-a">>, 1, [
         #{ext => Ext, name => <<"Restore P">>, role => <<"admin">>, mver => 1}
     ]),
     P = provision(S, Cred, Org, <<"role-r-p">>, [
-        #{ext => Ext, mobile => <<"13900010004">>}
+        #{ext => Ext, mobile => <<"13900100004">>}
     ]),
     ?assertEqual(200, maps:get(status, P), {prov, P}),
     OrgId = org_id(C, Sys, Org),
@@ -812,7 +825,7 @@ code_of(C, Account) ->
         {ok, [#{<<"code">> := Code}]} -> Code
     end.
 
-tx(C, Fun) ->
+tx(_C, Fun) ->
     case elib_pg:with_tx(Fun) of
         ok -> ok;
         {error, Reason} -> erlang:error({tx_error, Reason});

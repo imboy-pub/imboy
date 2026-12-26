@@ -36,13 +36,14 @@ contract_test_() ->
     {foreach,
         fun() ->
             application:set_env(imboy, jwt_key, ?JWT_KEY),
-            meck:new([elib_pg, attachment_ds, attachment_storage, attachment_repo], [
+            meck:new([elib_pg, attachment_ds, attachment_storage, attachment_repo, channel_ds], [
                 passthrough, no_link
             ]),
+            meck:expect(channel_ds, find_ids_by_avatar, fun(_) -> {ok, []} end),
             ok
         end,
         fun(_) ->
-            meck:unload([elib_pg, attachment_ds, attachment_storage, attachment_repo]),
+            meck:unload([elib_pg, attachment_ds, attachment_storage, attachment_repo, channel_ds]),
             application:unset_env(imboy, jwt_key),
             ok
         end,
@@ -268,7 +269,7 @@ avatar_preview_envelope() ->
 %% ===== 常量冻结（防回归）=====
 
 ttl_matrix_frozen() ->
-    GetExpires = read_define("src/logic/attach_logic.erl", "define(GET_EXPIRES"),
+    GetExpires = read_define("src/logic/attach_download_logic.erl", "define(GET_EXPIRES"),
     ?assertEqual(120, GetExpires),
     TicketTtl = read_define("src/lib/attachment_download_ticket.erl", "define(TTL"),
     ?assertEqual(120, TicketTtl),

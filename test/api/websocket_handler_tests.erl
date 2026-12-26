@@ -172,13 +172,47 @@ restricted_upgrade_notice_runs_after_recovery_test() ->
         meck:unload(Modules)
     end.
 
+online_register_failure_closes_with_1013_test() ->
+    Modules = [ws_admission, user_logic, msg_journal_ws_session, elib_log],
+    ok = meck:new(Modules, [passthrough, no_link]),
+    try
+        ok = meck:expect(ws_admission, admit, fun() -> {ok, 1} end),
+        ok = meck:expect(msg_journal_ws_session, attach, fun(State) -> {ok, State} end),
+        ok = meck:expect(user_logic, online, fun(_, _, _, _) -> {error, badpid} end),
+        ok = meck:expect(elib_log, internal_log, 5, fun(_Level, _Msg, _Module, _Line) -> ok end),
+        State = #{current_uid => 123, dtype => <<"android">>, did => <<"isolated-device">>},
+        {reply, {close, 1013, <<"online_registry_unavailable">>}, State} =
+            websocket_handler:websocket_init(State),
+        ?assertEqual(1, meck:num_calls(user_logic, online, '_')),
+        ?assert(
+            meck:called(elib_log, internal_log, [
+                warning, {ws_online_register_failed, 123, badpid}, '_', '_'
+            ])
+        )
+    after
+        meck:unload(Modules)
+    end.
+
 websocket_handle_ping_text_test_() ->
-    ?TEST_SIMPLE(fun() ->
-        {reply, {text, <<"pong">>}, #{}, hibernate} = websocket_handler:websocket_handle(
-            {text, <<"ping">>}, #{}
-        ),
-        ok
-    end).
+    State = #{current_uid => 123, did => <<"heartbeat-device">>},
+    Renewed = State#{fixture_renewed => true},
+    ?WITH_MECKS(
+        [
+            {msg_journal_ws_session, [
+                {'renew_heartbeat', 1, fun(Seen) ->
+                    ?assertEqual(State, Seen),
+                    {active, Renewed}
+                end}
+            ]}
+        ],
+        fun() ->
+            ?assertEqual(
+                {reply, {text, <<"pong">>}, Renewed, hibernate},
+                websocket_handler:websocket_handle({text, <<"ping">>}, State)
+            ),
+            ?assertEqual(1, meck:num_calls(msg_journal_ws_session, renew_heartbeat, 1))
+        end
+    ).
 
 websocket_handle_client_ack_success_test_() ->
     ?WITH_MECKS(

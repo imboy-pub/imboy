@@ -141,13 +141,12 @@ verify_bytes(_Uid, _RecordId, _Part, Row) ->
                     {error, upload_not_confirmed};
                 {ok, _Rejected} ->
                     {error, audio_part_verification_failed};
-                {error, attempt_not_dispatchable} ->
-                    %% attempt 已收口但会话未 confirm（proof 拒绝）或已
-                    %% CONFIRMED 竞态——重读会话态裁决
-                    case session_confirmed(Key) of
-                        true -> ok;
-                        false -> {error, audio_part_verification_failed}
-                    end;
+                {error, Race} when
+                    Race =:= attempt_not_dispatchable;
+                    Race =:= dispatch_cas_lost;
+                    Race =:= illegal_state
+                ->
+                    await_finalize_winner(Key, erlang:monotonic_time(millisecond) + 500);
                 Error ->
                     Error
             end;
@@ -165,15 +164,31 @@ latest_attempt(Key) ->
             none
     end.
 
-session_confirmed(Key) ->
+%% A duplicate caller never dispatches another copy. Give the winner a bounded
+%% window to publish its result without holding a database transaction open.
+await_finalize_winner(Key, Deadline) ->
     case
         elib_pg:query(
-            <<"SELECT session_state FROM attach_pending WHERE object_key=$1">>,
+            <<"SELECT session_state,direct_state FROM attach_pending WHERE object_key=$1">>,
             [Key]
         )
     of
-        {ok, [#{<<"session_state">> := <<"confirmed">>}]} -> true;
-        _ -> false
+        {ok, [#{<<"session_state">> := <<"confirmed">>}]} ->
+            ok;
+        {ok, [#{<<"direct_state">> := <<"FINALIZING">>}]} ->
+            case Deadline - erlang:monotonic_time(millisecond) of
+                Remaining when Remaining > 0 ->
+                    timer:sleep(min(Remaining, 25)),
+                    await_finalize_winner(Key, Deadline);
+                _ ->
+                    {error, upload_not_confirmed}
+            end;
+        {ok, [_]} ->
+            {error, audio_part_verification_failed};
+        {ok, []} ->
+            {error, upload_not_confirmed};
+        Error ->
+            Error
     end.
 
 confirmed_asset_tx(Conn, Uid, RecordId, Part) ->

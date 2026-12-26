@@ -376,6 +376,12 @@
   purpose: "INTAPI 参数级覆盖率门禁（P11）：CASE_CATALOG 零占位、57/57 op 覆盖对齐、状态门前缀语义"
   evidence: "test/api/internal-api-coverage/CASE_CATALOG.tsv; RUN intapi-cov-20261208T1250Z"
 
+- path: scripts/checks/check_resource_isolation.sh
+  category: core
+  disposition: keep
+  purpose: "强制资源隔离检查（guardrails §7，2026-12-16 共享 PG 数据卷事故）：compose-check 拦外来裸名卷/保留端口/bind 重叠/容器名冲突；verify 事后存证；pg-check 默认拒绝共享 dev PG 4323/15432（IMBOY_ALLOW_SHARED_PG=1 显式放行）；--self-test 自建自清 pg30v5-a6-selftest-* 资源"
+  evidence: "docs/engineering/engineering-guardrails.md §7; test/common/test_pg_guard.erl（同口径测试侧闸）; scripts/quality.escript refuse_shared_pg; Makefile:rest-api-test"
+
 - path: scripts/check_scripts_registry.py
   category: core
   disposition: keep
@@ -632,6 +638,30 @@
   disposition: keep
   purpose: "core-eunit CI 步"
   evidence: ".github/workflows native-eunit/lee5/xref 链"
+
+- path: scripts/ci/ensure_marker_template.sh
+  category: core
+  disposition: keep
+  purpose: "为全量 EUnit 构建/复用候选模板并输出克隆绑定（失败空输出回退 fresh）"
+  evidence: "test/scripts/test_ensure_marker_template.py"
+
+- path: scripts/ci/eunit_owned_pg.sh
+  category: core
+  disposition: keep
+  purpose: "一次性自有 PG+Garage 隔离 EUnit 环境（up/run/status/down）"
+  evidence: "test/scripts/test_eunit_owned_pg.py"
+
+- path: scripts/ci/eunit_timing_profile.py
+  category: core
+  disposition: keep
+  purpose: "自有栈上的逐根 EUnit 耗时采集与 TOP-N 报告（legacy 轨道 + 计时监听器）"
+  evidence: "test/scripts/test_eunit_timing_profile.py"
+
+- path: scripts/ci/eunit_perf_gate.escript
+  category: core
+  disposition: keep
+  purpose: "EUnit 600s 性能回归门禁（LPT 车道模型对照入仓棘轮）"
+  evidence: "test/scripts/test_eunit_perf_gate.py"
 
 - path: scripts/ci/lee5-acceptance.sh
   category: core
@@ -996,7 +1026,7 @@
   category: core
   disposition: keep
   purpose: "质量单一 CLI 入口（eunit/full/backend-acceptance）"
-  evidence: "include/quality.mk:108-151"
+  evidence: "include/quality.mk:15-142"
 
 - path: scripts/README.md
   category: core
@@ -1112,11 +1142,29 @@
   purpose: "销售发布配置校验"
   evidence: "lib/blue_green_deploy.sh"
 
+- path: scripts/release/journal_node_rekey.escript
+  category: optional
+  disposition: keep
+  purpose: "Journal 原地重签工具（换节点名时只改写 ra/identity/meta 身份；事务清单与崩溃恢复；权威副本在 imboy-journal/tools，两份须字节一致）"
+  evidence: "lib/blue_green_deploy.sh（rekey_journal_identity 与恢复处理器）"
+
 - path: scripts/release/validate_boot_config.escript
   category: optional
   disposition: keep
   purpose: "启动级配置校验（Journal 块；部署预检与候选启动前共用）"
   evidence: "lib/check_prod_config.sh / lib/blue_green_deploy.sh"
+
+- path: scripts/release/journal_machine_version.escript
+  category: optional
+  disposition: keep
+  purpose: "B-31 Journal 机器版本只读探针（release 版本 / 落盘有效版本 / --self-test；与启动守卫同口径，读取失败返回 unknown）"
+  evidence: "lib/blue_green_deploy.sh（备份清单与 rollback 降版判定）; docs/guides/operations/deployment/deploy-script.md"
+
+- path: scripts/release/journal_backup_manifest.escript
+  category: optional
+  disposition: keep
+  purpose: "B-31 升级前 Journal 备份清单生成与恢复前校验（write/verify/sum/--self-test；fail-closed，历史清单兼容规则显式标记）"
+  evidence: "lib/blue_green_deploy.sh（backup_journal_before_upgrade / b31_rollback_restore）; docs/guides/operations/deployment/deploy-script.md"
 
 - path: scripts/release/validation/check_enterprise_release_manifest.py
   category: acceptance
@@ -1435,6 +1483,30 @@
   disposition: keep
   purpose: "Garage 附件直传 E2E"
   evidence: "poc acceptance matrix; smoke_extended"
+
+- path: test/acceptance/textguard/ac082_cipher/Cargo.lock
+  category: acceptance
+  disposition: keep
+  purpose: "AC-082 E2EE 密文夹具 Rust 依赖锁文件（vodozemac 0.11.2）"
+  evidence: "docs/testing/rc-v2.2-ac082/TEST_COMMANDS.md"
+
+- path: test/acceptance/textguard/ac082_cipher/Cargo.toml
+  category: acceptance
+  disposition: keep
+  purpose: "AC-082 E2EE 密文夹具 Rust crate 定义（cargo run --manifest-path 生成合成密文）"
+  evidence: "docs/testing/rc-v2.2-ac082/TEST_COMMANDS.md"
+
+- path: test/acceptance/textguard/ac082_cipher/src/main.rs
+  category: acceptance
+  disposition: keep
+  purpose: "AC-082 合成 Megolm 加密内容生成器（输出 session_id 与密文）"
+  evidence: "docs/testing/rc-v2.2-ac082/TEST_COMMANDS.md"
+
+- path: test/acceptance/textguard/ac082_wal_e2ee_probe.erl
+  category: acceptance
+  disposition: keep
+  purpose: "AC-082 独立 release 内 WAL-only 加密投递验收探针（HTTP/gRPC）"
+  evidence: "docs/testing/rc-v2.2-ac082/TEST_COMMANDS.md; test/acceptance/textguard/ac082_cipher/src/main.rs"
 
 - path: test/acceptance/textguard/verify_textguard_business.py
   category: acceptance
@@ -2345,6 +2417,12 @@
   purpose: "脚本/文档/.qa 锚定门禁"
   evidence: "customer_service_deploy_test.sh"
 
+- path: test/scripts/imboy/journal_upgrade_backup_test.sh
+  category: acceptance
+  disposition: keep
+  purpose: "Journal 升级前备份清单/恢复校验/机器版本守卫回归测试（S2/S1/P0-03）"
+  evidence: "scripts/release/journal_backup_manifest.escript; scripts/release/validate_boot_config.escript"
+
 - path: test/scripts/imboy/dev_compose_test.sh
   category: core
   disposition: keep
@@ -2934,7 +3012,7 @@
   category: core
   disposition: keep
   purpose: "蓝绿发布校验器路径迁移回归"
-  evidence: "quality.yml scripts-registry job discover -p test_deploy_script_paths.py"
+  evidence: "quality.yml scripts-registry job python3 test/scripts/imboy/test_deploy_script_paths.py --ci"
 
 - path: test/scripts/imboy/test_check_validation_entrypoints.py
   category: core
@@ -3174,6 +3252,108 @@
   purpose: "Private Ra and PG Backend admission/projection runner"
   evidence: "docs/guides/operations/s2c-pg30.md; test/acceptance/delivery/s2c/README.md"
 
+- path: test/acceptance/delivery/pg30v52/README.md
+  category: acceptance
+  disposition: keep
+  purpose: "PG30 synthetic fixture and verification contract"
+  evidence: "test/acceptance/delivery/pg30v52/README.md; test/scripts/test_pg30v52_controller.py"
+
+- path: test/acceptance/delivery/pg30v52/fixture_seed.sql
+  category: acceptance
+  disposition: keep
+  purpose: "Synthetic identities, devices and group fixture for the PG30 core matrix"
+  evidence: "test/acceptance/delivery/pg30v52/README.md; test/scripts/test_pg30v52_controller.py"
+
+- path: test/acceptance/delivery/pg30v52/pg30v52_admission.py
+  category: acceptance
+  disposition: keep
+  purpose: "Pure PG30 acceptance and Docker target evidence rules"
+  evidence: "test/acceptance/delivery/pg30v52/README.md; test/scripts/test_pg30v52_controller.py"
+
+- path: test/acceptance/delivery/pg30v52/pg30v52_controller.py
+  category: acceptance
+  disposition: keep
+  purpose: "Scoped PG outage driver, WebSocket matrix and per-event evidence"
+  evidence: "test/acceptance/delivery/pg30v52/README.md; test/scripts/test_pg30v52_controller.py"
+
+- path: test/acceptance/delivery/pg30v52/pg30v52_journal_probe.escript
+  category: acceptance
+  disposition: keep
+  purpose: "Read-only release binary, cluster, lease and journal probe"
+  evidence: "test/acceptance/delivery/pg30v52/README.md; test/scripts/test_pg30v52_controller.py"
+
+- path: test/acceptance/delivery/pg30v52/pg30v52_loopback_tls.py
+  category: acceptance
+  disposition: keep
+  purpose: "Exact local HTTPS/WSS CA and endpoint policy for the owned PG30 rehearsal"
+  evidence: "test/acceptance/delivery/pg30v52/README.md; test/scripts/test_pg30v52_loopback_tls.py"
+
+- path: test/acceptance/delivery/pg30v52/pg30v52_reconcile.py
+  category: acceptance
+  disposition: keep
+  purpose: "Diagnostic PG30 projection reconciliation without modifying the run receipt"
+  evidence: "test/acceptance/delivery/pg30v52/README.md; test/scripts/test_pg30v52_controller.py"
+
+- path: test/acceptance/delivery/pg30v52/run_negative_controls.sh
+  category: acceptance
+  disposition: keep
+  purpose: "Run harness fault controls against a dedicated synthetic fixture"
+  evidence: "test/acceptance/delivery/pg30v52/README.md; test/scripts/test_pg30v52_controller.py"
+
+- path: test/acceptance/delivery/pg30v52/run_short_rehearsal.sh
+  category: acceptance
+  disposition: keep
+  purpose: "Short PG30 rehearsal against a dedicated synthetic fixture"
+  evidence: "test/acceptance/delivery/pg30v52/README.md; test/scripts/test_pg30v52_controller.py"
+
+- path: test/acceptance/delivery/pg30v52/s7_lm_chat_probe.py
+  category: acceptance
+  disposition: keep
+  purpose: "Synthetic before/after-rekey C2C continuity probe"
+  evidence: "test/acceptance/delivery/pg30v52/README.md; test/scripts/test_pg30v52_controller.py"
+
+- path: test/acceptance/delivery/pg30v52/s7_rtc_probe.py
+  category: acceptance
+  disposition: keep
+  purpose: "Synthetic RTC signaling probe across short PG outage"
+  evidence: "test/acceptance/delivery/pg30v52/README.md; test/scripts/test_pg30v52_controller.py"
+
+- path: test/acceptance/delivery/pg30v52/s7_schedule_remind_probe.py
+  category: acceptance
+  disposition: keep
+  purpose: "Synthetic protocol-level schedule reminder probe"
+  evidence: "test/acceptance/delivery/pg30v52/README.md; test/scripts/test_pg30v52_controller.py"
+
+- path: test/acceptance/delivery/pg30v52/send_matrix.json
+  category: acceptance
+  disposition: keep
+  purpose: "Machine-readable PG30 business phases, events and controls"
+  evidence: "test/acceptance/delivery/pg30v52/README.md; test/scripts/test_pg30v52_controller.py"
+
+- path: test/acceptance/delivery/pg30v52/pg30v52_rtc_sidecar.py
+  category: acceptance
+  disposition: keep
+  purpose: "Signed RTC signaling-only observer for a dedicated, independently driven PG30 fixture"
+  evidence: "test/acceptance/delivery/pg30v52/README.md"
+
+- path: test/acceptance/delivery/pg30v52/rtc_fixture_seed.sql
+  category: acceptance
+  disposition: keep
+  purpose: "Owned synthetic RTC pair with exact PG system/database and existing A5 fixture guards"
+  evidence: "test/acceptance/delivery/pg30v52/README.md"
+
+- path: test/scripts/test_pg30v52_loopback_tls.py
+  category: acceptance
+  disposition: keep
+  purpose: "Offline PG30 TLS admission, trust, transport and handoff tests"
+  evidence: "test/acceptance/delivery/pg30v52/README.md"
+
+- path: test/scripts/test_pg30v52_rtc_sidecar.py
+  category: acceptance
+  disposition: keep
+  purpose: "Offline RTC sidecar provenance, timing and rejection adjudication tests"
+  evidence: "test/acceptance/delivery/pg30v52/README.md"
+
 - path: test/acceptance/delivery/pg30acc/bootstrap_stack.sh
   category: acceptance
   disposition: keep
@@ -3299,3 +3479,93 @@
   disposition: keep
   purpose: "S2C PG30 protocol oracle regression fixtures"
   evidence: "docs/guides/operations/s2c-pg30.md; test/acceptance/delivery/s2c/README.md"
+
+- path: scripts/api_acceptance/aa_auth.py
+  category: acceptance
+  disposition: keep
+  purpose: "API acceptance executor authentication domain implementations (human JWT, internal HMAC, admin cookie)"
+  evidence: "scripts/api_acceptance/aa_executor.py; scripts/api_acceptance/aa_round.sh"
+
+- path: scripts/api_acceptance/aa_bootstrap.py
+  category: acceptance
+  disposition: keep
+  purpose: "Synthetic API acceptance bootstrap users, integration seed and credential file writer"
+  evidence: "scripts/api_acceptance/aa_round.sh; scripts/api_acceptance/aa_executor.py"
+
+- path: scripts/api_acceptance/aa_discover.py
+  category: acceptance
+  disposition: keep
+  purpose: "Runtime route discovery and method probing for API acceptance denominator"
+  evidence: "scripts/api_acceptance/aa_round.sh; scripts/api_acceptance/aa_method_truth.py"
+
+- path: scripts/api_acceptance/aa_executor.py
+  category: acceptance
+  disposition: keep
+  purpose: "Data-driven full HTTP API acceptance executor with checkpointing and recursive redaction"
+  evidence: "scripts/api_acceptance/aa_round.sh; scripts/api_acceptance/test_aa_executor.py"
+
+- path: scripts/api_acceptance/aa_gen_catalog.py
+  category: acceptance
+  disposition: keep
+  purpose: "Mechanical API acceptance case catalog generator from routes, method truth and OpenAPI schemas"
+  evidence: "scripts/api_acceptance/aa_round.sh; scripts/api_acceptance/aa_executor.py"
+
+- path: scripts/api_acceptance/aa_method_truth.py
+  category: acceptance
+  disposition: keep
+  purpose: "API acceptance method truth assembly and denominator freeze"
+  evidence: "scripts/api_acceptance/aa_round.sh; scripts/api_acceptance/aa_discover.py"
+
+- path: scripts/api_acceptance/aa_report.py
+  category: acceptance
+  disposition: keep
+  purpose: "API acceptance round report generator (summary, HTML, COVERAGE.tsv, xlsx)"
+  evidence: "scripts/api_acceptance/aa_round.sh; scripts/api_acceptance/test_aa_report.py"
+
+- path: scripts/api_acceptance/aa_round.sh
+  category: acceptance
+  disposition: keep
+  purpose: "Run one isolated API acceptance round with owned fixtures and synthetic credentials"
+  evidence: "scripts/api_acceptance/aa_executor.py; scripts/api_acceptance/aa_report.py"
+
+- path: scripts/api_acceptance/aa_sanitize.py
+  category: acceptance
+  disposition: keep
+  purpose: "Recursive API acceptance redaction for URLs, headers, bodies and failure text"
+  evidence: "scripts/api_acceptance/test_aa_sanitize.py; scripts/api_acceptance/aa_executor.py"
+
+- path: scripts/api_acceptance/aa_xlsx.py
+  category: acceptance
+  disposition: keep
+  purpose: "Minimal standard-library xlsx writer for API acceptance reports"
+  evidence: "scripts/api_acceptance/aa_report.py"
+
+- path: scripts/api_acceptance/test_aa_executor.py
+  category: acceptance
+  disposition: keep
+  purpose: "API acceptance executor unit tests"
+  evidence: "python3 -m unittest discover -s scripts/api_acceptance -p 'test_aa_*.py'"
+
+- path: scripts/api_acceptance/test_aa_report.py
+  category: acceptance
+  disposition: keep
+  purpose: "API acceptance report unit tests"
+  evidence: "python3 -m unittest discover -s scripts/api_acceptance -p 'test_aa_*.py'"
+
+- path: scripts/api_acceptance/test_aa_sanitize.py
+  category: acceptance
+  disposition: keep
+  purpose: "API acceptance redaction unit tests"
+  evidence: "python3 -m unittest discover -s scripts/api_acceptance -p 'test_aa_*.py'"
+
+- path: scripts/api_acceptance/test_aa_web.py
+  category: acceptance
+  disposition: keep
+  purpose: "API acceptance web authentication fixture unit tests"
+  evidence: "python3 -m unittest discover -s scripts/api_acceptance -p 'test_aa_*.py'"
+
+- path: scripts/ci/native-eunit-widget-proof.sh
+  category: core
+  disposition: keep
+  purpose: "Relay test-owned attachment proof asset IDs to the real worker under a separate login"
+  evidence: "scripts/ci/native-eunit-run.sh; test/scripts/imboy/enterprise_asset_garage_gate.sh; .qa/yield-registry"

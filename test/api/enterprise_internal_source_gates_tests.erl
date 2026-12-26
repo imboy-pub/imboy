@@ -52,9 +52,10 @@ t_rate_dual_dim() ->
         Method = <<"GET">>,
         Path = <<"/api/internal/v1/application">>,
         H = intbe02_http_support:signed_headers(
-            <<"ib_int_1.synthetic-secret">>, Method, Path, <<>>, #{}, sha256
+            <<"ibs_1.synthetic-secret">>, Method, Path, <<>>, #{}, sha256
         ),
-        %% 同 org 双来源：App 与 integration 键必不同（不共桶）
+        %% R04：旧应用凭证域退役——App Ctx 在域门即 resource_not_found；
+        %% 限流键唯一维度 = integration_system（同 org 不再区分来源键）。
         AppCtx = #{
             authentication => hmac,
             source_kind => application,
@@ -65,16 +66,20 @@ t_rate_dual_dim() ->
             authentication => hmac,
             source_kind => integration_system,
             source_id => 983777,
+            credential_id => 983777,
             organization_id => ?ORG_A
         },
-        %% App 腿走 decide 真路径；integration 腿打 App 路由会被 BE03 域门
-        %% resource_not_found 拦下（设计行为，BE02 路由落地前无法经 decide
-        %% 驱动）——双维键本体断言直调 rate_key/3（纯函数）。
-        {ok, _} = enterprise_internal_auth:decide(Method, Path, H, fun() -> {ok, AppCtx} end),
+        %% App 腿走 decide 真路径 → 域门收敛拒绝（无 oracle）
         ?assertEqual(
-            {ok, {internal_read, <<"application:983555:983101">>}},
+            {error, resource_not_found},
+            enterprise_internal_auth:decide(Method, Path, H, fun() -> {ok, AppCtx} end)
+        ),
+        ?assertEqual(
+            {error, security_gate_closed},
             enterprise_internal_auth:rate_key(#{}, internal_read, AppCtx)
         ),
+        %% ibs_ 腿走 decide 真路径（全表 integration_system 域）
+        {ok, _} = enterprise_internal_auth:decide(Method, Path, H, fun() -> {ok, SysCtx} end),
         ?assertEqual(
             {ok, {internal_read, <<"integration_system:983777:983101">>}},
             enterprise_internal_auth:rate_key(#{}, internal_read, SysCtx)
@@ -108,7 +113,7 @@ t_rate_fail_closed() ->
     Method = <<"GET">>,
     Path = <<"/api/internal/v1/application">>,
     H = intbe02_http_support:signed_headers(
-        <<"ib_int_1.synthetic-secret">>, Method, Path, <<>>, #{}, sha256
+        <<"ibs_1.synthetic-secret">>, Method, Path, <<>>, #{}, sha256
     ),
     try
         %% 无来源 Ctx（伪造不了：Ctx 是服务端认证产物）→ fail-closed 拒绝，
@@ -118,31 +123,28 @@ t_rate_fail_closed() ->
             {error, security_gate_closed},
             enterprise_internal_auth:decide(Method, Path, H, fun() -> {ok, GhostCtx} end)
         ),
-        %% App 缺 org（未解析态）→ 同拒
+        %% R04：App Ctx（无论缺 org 与否）→ 域门收敛 resource_not_found
         AppNoOrg = #{authentication => hmac, source_kind => application, application_id => 1},
         ?assertEqual(
-            {error, security_gate_closed},
+            {error, resource_not_found},
             enterprise_internal_auth:decide(Method, Path, H, fun() -> {ok, AppNoOrg} end)
         ),
+        %% application:* 实例级单维键已随 App 域退役——任何 App 形态 Ctx
+        %% 走 integration 维缺 source_id → fail-closed
         InstanceAppCtx = AppNoOrg#{organization_id => null},
-        lists:foreach(
-            fun(RouteId) ->
-                ?assertEqual(
-                    {ok, {internal_read, <<"application:1">>}},
-                    enterprise_internal_auth:rate_key(
-                        #{id => RouteId}, internal_read, InstanceAppCtx
-                    )
-                )
-            end,
-            [<<"INT-01">>, <<"INT-14">>, <<"INT-23">>, <<"INT-44">>]
+        ?assertEqual(
+            {error, security_gate_closed},
+            enterprise_internal_auth:rate_key(#{id => <<"INT-01">>}, internal_read, InstanceAppCtx)
         ),
         ?assertEqual(
             {error, security_gate_closed},
             enterprise_internal_auth:rate_key(#{id => <<"INT-02">>}, internal_write, InstanceAppCtx)
         ),
+        %% ibs_ 缺 source_id 同拒（负例 #25 腿 a 的现役形态）
+        SysNoSource = #{authentication => hmac, source_kind => integration_system},
         ?assertEqual(
-            {error, organization_boundary_violation},
-            enterprise_internal_auth:rate_key(#{id => <<"INT-24">>}, internal_read, InstanceAppCtx)
+            {error, security_gate_closed},
+            enterprise_internal_auth:rate_key(#{}, internal_read, SysNoSource)
         )
     after
         application:unset_env(imboy, enterprise_internal_rate_limits)
@@ -174,20 +176,17 @@ t_bucket_lifecycle() ->
     end.
 
 t_audit_source() ->
+    %% 退役应用凭证域：App 形态 Ctx 不再产出 application 源——audit_source
+    %% 恒为 integration_system（无 source_id 时落 null，不产 origin_application_id）。
     AppCtx = #{source_kind => application, application_id => 983555, correlation_id => <<"c1">>},
     App = enterprise_internal_auth:audit_source(AppCtx),
-    ?assertEqual(application, maps:get(source_kind, App)),
-    ?assertEqual(983555, maps:get(source_id, App)),
-    ?assertEqual(983555, maps:get(origin_application_id, App)),
-    ?assertEqual(<<"enterprise_application">>, maps:get(actor_role, App)),
+    ?assertEqual(integration_system, maps:get(source_kind, App)),
+    ?assertEqual(null, maps:get(source_id, App)),
+    ?assertEqual(<<"enterprise_integration_system">>, maps:get(actor_role, App)),
+    ?assertNot(maps:is_key(origin_application_id, App)),
     AppDetail = enterprise_internal_auth:audit_detail(AppCtx),
-    %% App 行：origin 逐字保留 + source 双键追加（jsonb 追加零迁移）
     ?assertEqual(
-        #{
-            <<"origin_application_id">> => 983555,
-            <<"source_kind">> => <<"application">>,
-            <<"source_id">> => 983555
-        },
+        #{<<"source_kind">> => <<"integration_system">>, <<"source_id">> => null},
         AppDetail
     ),
     SysCtx = #{source_kind => integration_system, source_id => 983777},
@@ -229,7 +228,8 @@ setup_conn() ->
     State = inttest_marker_db:provision(
         #{
             env_prefix => <<"BE12_INTTEST">>,
-            connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]}
+            connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]},
+            candidate_template => true
         }
     ),
     State.

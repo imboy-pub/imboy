@@ -52,28 +52,26 @@ find_by_uid(Uid) when is_integer(Uid) ->
         end,
     imboy_cache:memo(Fun, MemoKey, ?CACHE_TTL).
 
-%% @doc 保存（upsert）免打扰规则并失效缓存
+%% @doc 保存（upsert）免打扰规则，提交后尝试失效缓存。ok 仅确认落库。
 %% @param Data 含 <<"user_id">> 的规则 map（可选 <<"time_zone">>，D02）
 %% @return ok | {error, invalid_zone} | {error, term()}（非法 zone 不写库不清缓存）
 -spec save(map()) -> ok | {error, term()}.
 save(#{<<"user_id">> := Uid0} = Data) ->
     case user_dnd_rule_repo:upsert(Data) of
         ok ->
-            imboy_cache:invalidate(?CACHE_KEY(ec_cnv:to_integer(Uid0))),
-            ok;
+            invalidate_after_commit(ec_cnv:to_integer(Uid0));
         {error, _} = Err ->
             Err
     end.
 
-%% @doc 删除免打扰规则并失效缓存
+%% @doc 删除免打扰规则，提交后尝试失效缓存。ok 仅确认落库。
 %% @param Uid 用户ID（支持 binary 或 integer）
 %% @return ok
 -spec delete(binary() | integer()) -> ok.
 delete(Uid0) ->
     Uid = ec_cnv:to_integer(Uid0),
     ok = user_dnd_rule_repo:delete_by_uid(Uid),
-    imboy_cache:invalidate(?CACHE_KEY(Uid)),
-    ok.
+    invalidate_after_commit(Uid).
 
 %% @doc 判断给定时刻（自 0 点起的分钟数，0-1439）是否落在用户免打扰时段
 %%   仅当规则 status=1（启用）时生效；支持跨午夜区间（start_min > end_min）
@@ -93,6 +91,23 @@ is_dnd_at(Uid, NowMin) ->
 %% ===================================================================
 %% Internal functions
 %% ===================================================================
+
+%% Repository success is already committed. An unavailable cache sync
+%% neither confirms invalidation nor rolls back the mutation; record it
+%% without retrying, changing read policy, or changing the write result.
+-spec invalidate_after_commit(integer()) -> ok.
+invalidate_after_commit(Uid) ->
+    case imboy_cache:invalidate(?CACHE_KEY(Uid)) of
+        ok ->
+            ok;
+        {error, sync_unavailable} ->
+            try
+                _ = elib_metric:increment(dnd_cache_invalidation_unconfirmed_total),
+                ok
+            catch
+                _:_ -> ok
+            end
+    end.
 
 %% 起止相等视为未设置时段
 in_window(_Now, S, E) when S =:= E -> false;

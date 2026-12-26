@@ -35,7 +35,7 @@ init_add_success_test_() ->
             ]},
             {user_denylist_logic, [
                 {'add', 2, fun(12345, 67890) ->
-                    <<"2026-03-16T00:00:00Z">>
+                    {ok, <<"2026-03-16T00:00:00Z">>}
                 end}
             ]},
             {elib_response, [

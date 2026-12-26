@@ -28,3 +28,13 @@ E2EE 协议定义见 [协议规范](./e2ee-protocol-specification.md)，部署�
 运行测试、攻击复测、代码审查和恢复演练的证据保存在仓外，并绑定冻结提交与产物哈希。历史候选的通过数量、单元测试或协议描述不能替代当前端到端验收。
 
 安全问题报告入口见 [SECURITY.md](https://github.com/imboy-pub/imboy/blob/main/SECURITY.md)。本参考不复制旧执行报告、竞争产品比较、销售周期或安全认证承诺。
+
+## 企业单聊（组织级直聊）补充说明
+
+本节只补充企业单聊消息域的行为，不改变上述一期 E2EE 锁定结论（`e2ee_mode=disabled` 与 `phase1_delivery` 交付锁保持原样）。
+
+部署整体关闭 E2EE（`storage_mode=disabled`，`imboy_policy:e2ee_disabled/0` 为真）时，默认构建的企业单聊与个人单聊处于同一保护级别：允许明文传输与存储，服务端审计只暴露元数据，对外不得宣称企业单聊正文已端到端加密；检索仅作用于该会话内的明文消息。
+
+部署未整体关闭 E2EE 时（`e2ee_disabled/0` 为假，包括 `storage_mode=secure_e2ee`/`compliance_e2ee` 或 `e2ee_mode=required`/`compliance`），企业单聊必须从第一条消息起携带 E2EE 信封（`e2ee` 逐设备密文，服务端不解密、不落明文）；明文消息一律拒绝并返回 `encrypted_message_required`，不存在“先明文、出现过密文后再加锁”的降级路径。此种部署下服务端无法检索企业单聊正文，检索接口只匹配 `e2ee IS NULL` 的明文行。
+
+企业单聊沿用既有 C2C Journal 受理、设备 ACK 与离线补拉链路，域标记由服务端写入事件与消息行（`conversation_kind=organization_direct` + `conversation_id`）；个人单聊的列表、历史、检索、离线与同步路径均排除企业单聊行。T22 的 E2EE 验收只在两端显式启用 E2EE 的部署与设备上进行。

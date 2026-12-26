@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""FULL-07 §8：企业 internal 面**发布候选**机械断言（12 项，fail-closed）。
+"""FULL-07 §8：企业 internal 面**发布候选**机械断言（15 项，fail-closed）。
 
 把四方真源一次性对齐，任何一侧漂移即 exit 1：
 
@@ -27,6 +27,7 @@ import argparse
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -51,11 +52,86 @@ PREFIX = "/api/internal/v1/"
 # （路由 50->56、cowboy 35->42），重算口径=本脚本自身统计逻辑；
 # 重锚（P06, 2026-12-09）：INT-57 批量人员开通（路由 56->57、cowboy 42->43）。
 # manifest 总条目=常量+1（HUMAN-SSO-01 不计入）。
-MANIFEST_ROUTE_COUNT = 58
-ROUTER_PATH_COUNT = 43
+MANIFEST_ROUTE_COUNT = 62
+ROUTER_PATH_COUNT = 46
 # 代码类扫描根（§8「含 alias / handler / migration / OpenAPI 全谱」）
 CODE_ROOTS = ("src", "config", "priv")
 CODE_SUFFIXES = {".erl", ".hrl", ".config", ".example", ".json", ".yaml", ".sql"}
+
+# ---------------- ⑮ 退役凭据域全树零命中守卫（Q05 / RC v2） ----------------
+# 唯一认证域 = ibs_。历史凭据域字面量（旧前缀 / 旧 OpenAPI scheme）在交付树
+# 内零命中：无按文件放行名单、无目录豁免。退役词清单外置
+# （IMBOY_RETIRED_TERMS 指向 UTF-8 文本，每行一词，# 注释）；守卫自身不得
+# 内嵌退役字面量（守卫文件也在扫描范围内）。缺失外部规则 = 明确 FAIL。
+RETIRED_TERMS_ENV = "IMBOY_RETIRED_TERMS"
+RETIRED_SCAN_SKIP_DIRS = {".git", "deps", "_build", "node_modules", "docs-site"}
+
+
+def retired_terms() -> list[bytes] | None:
+    """Load the external retired-terms list (env IMBOY_RETIRED_TERMS).
+
+    Returns None when the rule file is absent — callers must treat that as an
+    explicit failure (a delivery gate may not silently skip the residue scan).
+    """
+    ref = os.environ.get(RETIRED_TERMS_ENV, "").strip()
+    if not ref:
+        return None
+    try:
+        raw = Path(ref).read_bytes()
+    except OSError:
+        return None
+    terms = []
+    for line in raw.decode("utf-8", errors="replace").splitlines():
+        s = line.strip()
+        if s and not s.startswith("#"):
+            terms.append(s.lower().encode("utf-8"))
+    return terms or None
+
+
+def retired_scan_paths(repo: Path) -> list[Path]:
+    """Tracked files only (git checkout truth); fall back to a bounded walk."""
+    try:
+        listed = subprocess.run(
+            ["git", "-C", str(repo), "ls-files", "-z"],
+            check=True,
+            capture_output=True,
+        ).stdout
+        return [
+            repo / rel.decode("utf-8", errors="surrogateescape")
+            for rel in listed.split(b"\x00")
+            if rel
+        ]
+    except (OSError, subprocess.CalledProcessError):
+        paths: list[Path] = []
+        for root, dirs, files in os.walk(repo):
+            dirs[:] = sorted(d for d in dirs if d not in RETIRED_SCAN_SKIP_DIRS)
+            paths.extend(Path(root) / name for name in sorted(files))
+        return paths
+
+
+def retired_token_hits(repo: Path, terms: list[bytes]) -> dict[str, list[str]]:
+    """Case-insensitive raw-byte scan of every tracked file; no allowlist.
+
+    Symlinks (git blob = link-target string) are scanned as their target
+    string; symlinked directories are covered by their real tracked files.
+    """
+    hits: dict[str, list[str]] = {}
+    for path in retired_scan_paths(repo):
+        rel = str(path.relative_to(repo))
+        if path.is_symlink():
+            data = os.readlink(path).encode("utf-8", "surrogateescape")
+        else:
+            try:
+                data = path.read_bytes()
+            except OSError:
+                hits[rel] = ["<unreadable>"]
+                continue
+        blob = data.lower()
+        found = [t.decode("utf-8", "replace") for t in terms if t in blob]
+        if found:
+            hits[rel] = found
+    return hits
+
 
 failures: list[str] = []
 checks = 0
@@ -326,7 +402,7 @@ def main() -> int:
 
     # Internal requests have exactly one authentication protocol.
     root = yaml.safe_load((repo / "api/openapi-internal.yaml").read_text())
-    expected_auth = {"ibIntHmacCredential", "ibIntHmacTimestamp", "ibIntHmacNonce", "ibIntHmacSignature"}
+    expected_auth = {"ibsHmacCredential", "ibsHmacTimestamp", "ibsHmacNonce", "ibsHmacSignature"}
     check(len(root.get("security", [])) == 1 and set(root["security"][0]) == expected_auth,
           "10) HMAC-only authentication", "unexpected authentication alternative")
 
@@ -384,11 +460,13 @@ def main() -> int:
             r'<<"([a-z_]+)">>',
             err_src.split("-define(STABLE_CODES,")[1].split("]).")[0],
         )
-        manifest_codes = re.findall(
-            r"stable_error_codes:\s*\[([^\]]+)\]",
-            mf.read_text(encoding="utf-8"),
-        )
-        manifest_set = sorted(re.findall(r"[a-z_]+", "".join(manifest_codes)))
+        manifest_doc = yaml.load(mf.read_text(encoding="utf-8"), Loader=UniqueKeyLoader)
+        declared_codes = manifest_doc.get("stable_error_codes")
+        if not isinstance(declared_codes, list) or not all(
+            isinstance(code, str) for code in declared_codes
+        ):
+            raise ValueError("manifest.stable_error_codes must be a list of strings")
+        manifest_set = sorted(declared_codes)
         envelope = yaml.safe_load(
             (repo / "api/components/schemas/internal/ErrorEnvelope.yaml").read_text(encoding="utf-8")
         )
@@ -418,6 +496,27 @@ def main() -> int:
         )
     except (OSError, KeyError, TypeError, ValueError, IndexError) as error:
         check(False, "14) stable_error_codes 4-source readable", str(error))
+
+    # ---------------- ⑮ 退役凭据域（旧前缀 / 旧 scheme）全树零命中 ----------------
+    try:
+        terms = retired_terms()
+        if terms is None:
+            check(
+                False,
+                "15) retired_credential_surface=0 (external rules)",
+                f"{RETIRED_TERMS_ENV} 未设置或词表缺失/为空——发布检查不得在缺"
+                "外部规则时放行；请提供退役词清单文件后重试",
+            )
+        else:
+            legacy_hits = retired_token_hits(repo, terms)
+            check(
+                not legacy_hits,
+                "15) retired_credential_surface=0 (全树零命中; "
+                f"无放行名单; 词表={len(terms)} 词)",
+                f"hits={sorted(legacy_hits)}" if legacy_hits else "",
+            )
+    except OSError as error:
+        check(False, "15) retired_credential_surface readable", str(error))
 
     print()
     if failures:

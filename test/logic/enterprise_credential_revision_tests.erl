@@ -8,7 +8,9 @@ locked_revoke_and_rotation_test() ->
     SystemKey = enterprise_integration_access_key_repo,
     Nonce = enterprise_internal_signature_repo,
     Guard = journal_revision_guard,
-    Modules = [App, AppCred, System, SystemKey, Nonce, Guard, msg_journal_enterprise_nonce],
+    Modules = [
+        App, AppCred, System, SystemKey, Nonce, Guard, msg_journal_enterprise_nonce, elib_pg
+    ],
     [ok = meck:new(Module, [non_strict, no_link]) || Module <- Modules],
     try
         AppRow = #{
@@ -55,16 +57,22 @@ locked_revoke_and_rotation_test() ->
                     throw({abort_tx, simulated_unavailable})
             end
         end),
-        ok = meck:expect(AppCred, revoke_tx, fun(conn, 28, 41) ->
-            simulate_revocation(application)
-        end),
         ok = meck:expect(SystemKey, revoke_tx, fun(conn, 41) ->
             simulate_revocation(integration_system)
         end),
-        ok = meck:expect(AppCred, next_id, fun() -> 151 end),
-        ok = meck:expect(AppCred, create_tx, fun(conn, 28, 18, <<"ib_int_151">>, _, undefined) ->
-            {ok, #{<<"id">> => 51}}
+        ok = meck:expect(elib_pg, query, fun(conn, Sql, _Params) ->
+            case binary:match(Sql, <<"UPDATE enterprise_application_credential">>) of
+                {_, _} ->
+                    simulate_revocation(application),
+                    {ok, [#{<<"id">> => 41}]};
+                nomatch ->
+                    case binary:match(Sql, <<"INSERT INTO enterprise_application_credential">>) of
+                        {_, _} -> {ok, [#{<<"id">> => 51}]};
+                        nomatch -> {ok, []}
+                    end
+            end
         end),
+        ok = meck:expect(AppCred, next_id, fun() -> 151 end),
         ok = meck:expect(SystemKey, next_id, fun() -> 161 end),
         ok = meck:expect(SystemKey, create_tx, fun(conn, 38, <<"ibs_161">>, _, undefined, _, null) ->
             {ok, #{<<"id">> => 61}}
@@ -74,7 +82,7 @@ locked_revoke_and_rotation_test() ->
             enterprise_credential_revision:key(integration_system, 41)
         ),
         put(authority, {ok, pg}),
-        ?assertEqual(ok, enterprise_internal_ops:revoke_credential_tx(conn, 28, 41)),
+        ?assertEqual(ok, legacy_app_credential_fixture:revoke_row_tx(conn, 28, 41)),
         ?assertEqual(ok, enterprise_integration_ops:revoke_key_tx(conn, 38, 41)),
         ?assertEqual(0, meck:num_calls(Guard, prepare_tx, 3)),
         ?assertEqual(0, meck:num_calls(msg_journal_enterprise_nonce, check_ready_epoch, 2)),
@@ -84,7 +92,7 @@ locked_revoke_and_rotation_test() ->
         put(ready_epoch, 2),
         ?assertEqual(
             {error, security_gate_closed},
-            enterprise_internal_ops:revoke_credential_tx(conn, 28, 41)
+            legacy_app_credential_fixture:revoke_row_tx(conn, 28, 41)
         ),
         ?assertEqual(
             {error, security_gate_closed},
@@ -95,7 +103,7 @@ locked_revoke_and_rotation_test() ->
         put(fence_available, true),
         ?assertMatch(
             {ok, #{credential_id := 51}},
-            enterprise_internal_ops:rotate_credential_tx(conn, 28, 41)
+            legacy_app_credential_fixture:rotate_row_tx(conn, 28, 41)
         ),
         erase(fence),
         ?assertMatch(
@@ -107,7 +115,7 @@ locked_revoke_and_rotation_test() ->
         put(integration_system_status, <<"active">>),
         ?assertEqual(
             {error, security_gate_closed},
-            enterprise_internal_ops:revoke_credential_tx(conn, 28, 41)
+            legacy_app_credential_fixture:revoke_row_tx(conn, 28, 41)
         ),
         ?assertEqual(
             {error, security_gate_closed},
@@ -115,13 +123,12 @@ locked_revoke_and_rotation_test() ->
         ),
         ?assertThrow(
             {rollback, security_gate_closed},
-            enterprise_internal_ops:rotate_credential_tx(conn, 28, 41)
+            legacy_app_credential_fixture:rotate_row_tx(conn, 28, 41)
         ),
         ?assertThrow(
             {rollback, security_gate_closed},
             enterprise_integration_ops:rotate_key_tx(conn, 38, 41, undefined, null)
         ),
-        ?assertEqual(2, meck:num_calls(AppCred, revoke_tx, 3)),
         ?assertEqual(2, meck:num_calls(SystemKey, revoke_tx, 2))
     after
         [

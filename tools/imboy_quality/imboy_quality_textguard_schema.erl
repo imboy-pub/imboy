@@ -8,7 +8,7 @@ textguard_schema_subset(Repo, Dir) ->
     Groups = [
         {"00000001_foundation.up.sql", ["\"user\"", "user_friend", "user_denylist"]},
         {"00000003_channel.up.sql", [
-            "channel", "channel_admin", "channel_message", "channel_subscription"
+            "channel", "channel_admin", "channel_message", "channel_subscription", "channel_order"
         ]},
         {"00000004_social.up.sql", ["moment_post", "moment_post_acl", "moment_timeline"]}
     ],
@@ -23,9 +23,21 @@ textguard_schema_subset(Repo, Dir) ->
         begin
             Pattern = lists:flatten(io_lib:format("~8..0B_*.up.sql", [N])),
             Name = schema_one(filelib:wildcard(Pattern, Migrations), {migration, N}),
-            schema_text(filename:join(Migrations, Name))
+            Text = schema_text(filename:join(Migrations, Name)),
+            case N of
+                229 ->
+                    %% The other 229 effects require message tables outside this subset.
+                    schema_one(
+                        schema_matches(
+                            Text, "ALTER TABLE IF EXISTS public[.]msg_store_staging\\s+[^;]+;"
+                        ),
+                        staging_accepted_at
+                    );
+                _ ->
+                    Text
+            end
         end
-     || N <- [22, 34, 39, 59, 63, 72, 197, 230, 233]
+     || N <- [22, 34, 39, 59, 63, 72, 165, 197, 229, 230, 233]
     ],
     Scope = schema_text(filename:join(Migrations, "00000077_resource_scope.up.sql")),
     Tail = [

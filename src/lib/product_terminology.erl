@@ -69,7 +69,11 @@ select_profile(_Profile, _Profiles) ->
 
 -spec load_entry(file:filename()) -> {binary(), map()}.
 load_entry(Path) ->
-    Profile = unicode:characters_to_binary(filename:basename(Path, ".json")),
+    Profile =
+        case unicode:characters_to_binary(filename:basename(Path, ".json")) of
+            Name when is_binary(Name) -> Name;
+            _ -> erlang:error({invalid_terminology_profile, Path})
+        end,
     ok = validate_profile_name(Profile),
     {Profile, load_file(Path, Profile)}.
 
@@ -82,8 +86,8 @@ load_file(Path, ExpectedProfile) ->
             {error, FileReason} ->
                 erlang:error({terminology_file_error, Path, FileReason})
         end,
-    Document = decode_json(Json, Path),
-    ok = validate_document(ExpectedProfile, Document),
+    Document = document_map(decode_json(Json, Path)),
+    ok = validate_fields(ExpectedProfile, Document),
     Hex = binary:encode_hex(crypto:hash(sha256, Json), lowercase),
     #{
         profile => ExpectedProfile,
@@ -124,8 +128,18 @@ duplicate_key([{Key, _Value} | Rest], Seen) ->
 
 -spec validate_document(binary(), term()) -> ok.
 validate_document(ExpectedProfile, Json) when is_binary(Json) ->
-    validate_document(ExpectedProfile, decode_json(Json, memory));
-validate_document(ExpectedProfile, Document) when is_map(Document) ->
+    validate_fields(ExpectedProfile, document_map(decode_json(Json, memory)));
+validate_document(ExpectedProfile, Term) ->
+    validate_fields(ExpectedProfile, document_map(Term)).
+
+-spec document_map(term()) -> map().
+document_map(Map) when is_map(Map) ->
+    Map;
+document_map(Other) ->
+    erlang:error({invalid_terminology, {document_must_be_object, Other}}).
+
+-spec validate_fields(binary(), map()) -> ok.
+validate_fields(ExpectedProfile, Document) ->
     AllowedFields = [<<"schema_version">>, <<"profile">>, <<"terms">>],
     ok = reject_unknown_fields(Document, AllowedFields, document),
     SchemaVersion = required_field(<<"schema_version">>, Document),
@@ -148,9 +162,7 @@ validate_document(ExpectedProfile, Document) when is_map(Document) ->
             validate_terms(Terms);
         false ->
             erlang:error({invalid_terminology, {invalid_terms, Terms}})
-    end;
-validate_document(_ExpectedProfile, Document) ->
-    erlang:error({invalid_terminology, {document_must_be_object, Document}}).
+    end.
 
 -spec validate_terms(map()) -> ok.
 validate_terms(Terms) ->

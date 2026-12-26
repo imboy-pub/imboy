@@ -314,6 +314,39 @@ class SbomWorkflowTest(unittest.TestCase):
                          {"pkg:npm/" + entry[0] for entry in lock["packages"].values()})
         self.assertEqual(set(hashes), set(inventory.MANIFESTS))
 
+    def test_cargo_fixture_inventory_is_exact_and_does_not_inflate_old_baseline_diff(self):
+        previous = self.current()
+        manifest = self.root / inventory.CARGO_MANIFEST
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text('[package]\nname = "fixture"\nversion = "0.1.0"\n', encoding="utf-8")
+        (self.root / inventory.CARGO_LOCK).write_text(
+            'version = 4\n[[package]]\nname = "fixture"\nversion = "0.1.0"\n'
+            '[[package]]\nname = "registry-crate"\nversion = "2.0.0+test"\n'
+            f'source = "{inventory.CRATES_IO_SOURCE}"\nchecksum = "{"b" * 64}"\n',
+            encoding="utf-8")
+        content = raw_bom(self.packages)
+        content["components"].extend([
+            {"type": "application", "name": inventory.CARGO_LOCK, "bom-ref": "cargo-lock"},
+            {"type": "library", "name": "fixture", "version": "0.1.0",
+             "purl": "pkg:cargo/fixture@0.1.0", "bom-ref": "fixture"},
+            {"type": "library", "name": "registry-crate", "version": "2.0.0+test",
+             "purl": "pkg:cargo/registry-crate@2.0.0%2Btest", "bom-ref": "registry-crate"},
+        ])
+        current = inventory.prepare(self.root, content)
+        self.assertEqual(2, inventory.validate(current, self.root)["domains"]["cargo"]["count"])
+        summary, counts = inventory.summary(self.root, current, previous)
+        self.assertIn("Cargo test-fixture coverage added", summary)
+        self.assertEqual({"sbom_added": "0", "sbom_removed": "0", "sbom_changed": "0"}, counts)
+        omitted = copy.deepcopy(content)
+        omitted["components"].pop()
+        with self.assertRaisesRegex(ValueError, "Cargo coverage differs"):
+            inventory.prepare(self.root, omitted)
+        extra = copy.deepcopy(content)
+        extra["components"].append({"type": "library", "name": "x", "version": "1.0.0",
+                                    "purl": "pkg:cargo/x@1.0.0", "bom-ref": "unknown"})
+        with self.assertRaisesRegex(ValueError, "Cargo coverage differs"):
+            inventory.prepare(self.root, extra)
+
     def test_adding_overrides_keeps_existing_baselines_and_real_differences(self):
         previous = self.current()
         for version in ("3.5.13", "3.5.14"):
@@ -467,6 +500,9 @@ class SbomWorkflowTest(unittest.TestCase):
         self.assertTrue(binary, "SBOM_TRIVY_BINARY must identify a runnable scanner")
         lock = json.loads(re.sub(r",(\s*[}\]])", r"\1", (ROOT / "docs-site/bun.lock").read_text()))
         expected = {"pkg:npm/" + package[0] for package in lock["packages"].values()}
+        import tomllib
+        crate_lock = tomllib.loads((ROOT / inventory.CARGO_LOCK).read_text())
+        expected_crates = {f"pkg:cargo/{crate['name']}@{crate['version']}" for crate in crate_lock["package"]}
         for include_dev in (False, True):
             output = self.root / ("dev.json" if include_dev else "default.json")
             command = [binary, "fs", str(ROOT), "--format", "cyclonedx", "--output", str(output),
@@ -478,7 +514,11 @@ class SbomWorkflowTest(unittest.TestCase):
             if include_dev:
                 self.assertEqual(packages, expected)
                 self.assertTrue(any(p.startswith("pkg:npm/vitepress@") for p in packages))
-                inventory.validate(inventory.prepare(ROOT, bom), ROOT)
+                crates = {unquote(c["purl"]) for c in bom["components"]
+                          if c.get("purl", "").startswith("pkg:cargo/")}
+                self.assertEqual(crates, expected_crates)
+                coverage = inventory.validate(inventory.prepare(ROOT, bom), ROOT)
+                self.assertEqual(len(expected_crates), coverage["domains"]["cargo"]["count"])
             else:
                 self.assertFalse(any(p.startswith("pkg:npm/vitepress@") for p in packages))
                 with self.assertRaises(ValueError):

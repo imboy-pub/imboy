@@ -101,24 +101,61 @@ with_message_mocks(F) ->
 c2c_relationship_failure_preserves_retry() ->
     with_message_mocks(fun() ->
         MsgId = <<"fixture">>,
-        Send = fun() -> msg_c2c_logic:c2c(MsgId, 1, #{<<"to">> => <<"2">>}) end,
-        ?assertMatch(
-            {reply, #{
-                <<"type">> := <<"S2C">>, <<"id">> := <<>>, <<"action">> := <<"service_unavailable">>
-            }},
-            Send()
-        ),
-        ?assertEqual(undefined, depcache:get({check_relationship3, 2, 1}, imboy_cache)),
-        ?assertEqual(0, meck:num_calls(ai_agent_ds, is_agent, 1)),
-        meck:expect(elib_pg, query, fun(_, _) ->
-            {ok, [#{<<"is_friend">> => true, <<"in_denylist">> => true}]}
-        end),
-        ?assertMatch(
-            {reply, #{
-                <<"type">> := <<"S2C">>, <<"id">> := MsgId, <<"action">> := <<"in_denylist">>
-            }},
-            Send()
-        )
+        Auth = #{
+            current_uid => 1,
+            auth_did => <<"did-fixture">>,
+            token_type => <<"tk">>,
+            session_epoch => 1,
+            journal_session_id => binary:copy(<<"f">>, 64),
+            token_expire_at => erlang:system_time(second) + 3600
+        },
+        Data = #{
+            <<"to">> => <<"2">>,
+            <<"payload">> => #{<<"content">> => <<"hello">>},
+            <<"msg_type">> => <<"text">>,
+            <<"action">> => <<>>,
+            <<"e2ee">> => null,
+            <<"sender_did">> => <<"did-fixture">>,
+            <<"sender_dtype">> => <<"ios">>,
+            <<"created_at">> => elib_dt:millisecond(),
+            journal_auth_context => Auth
+        },
+        Mods = [imboy_journal, msg_journal_c2c_lease_cache],
+        lists:foreach(fun(M) -> ok = meck:new(M, [no_link, passthrough]) end, Mods),
+        try
+            meck:expect(imboy_journal, partition_cutover, fun(_, _) ->
+                {ok, {ok, unowned}, node()}
+            end),
+            meck:expect(msg_journal_c2c_lease_cache, get, fun(_, 2, _) ->
+                {error, unavailable}
+            end),
+            Send = fun() -> msg_c2c_logic:c2c(MsgId, 1, Data) end,
+            ?assertMatch(
+                {reply, #{
+                    <<"type">> := <<"S2C">>,
+                    <<"id">> := MsgId,
+                    <<"action">> := <<"service_unavailable">>
+                }},
+                Send()
+            ),
+            ?assertEqual(1, meck:num_calls(msg_journal_c2c_lease_cache, get, 3)),
+            ?assertEqual(undefined, depcache:get({check_relationship3, 2, 1}, imboy_cache)),
+            ?assertEqual(0, meck:num_calls(ai_agent_ds, is_agent, 1)),
+            meck:expect(msg_journal_c2c_lease_cache, get, fun(_, 2, _) ->
+                {error, denied}
+            end),
+            ?assertMatch(
+                {reply, #{
+                    <<"type">> := <<"S2C">>,
+                    <<"id">> := MsgId,
+                    <<"action">> := <<"service_unavailable">>
+                }},
+                Send()
+            ),
+            ?assertEqual(2, meck:num_calls(msg_journal_c2c_lease_cache, get, 3))
+        after
+            [meck:unload(M) || M <- lists:reverse(Mods)]
+        end
     end).
 read_receipt_failure_is_denied() ->
     with_message_mocks(fun() ->

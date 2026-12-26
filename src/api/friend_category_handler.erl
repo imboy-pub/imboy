@@ -60,12 +60,21 @@ add(Req0, State) ->
 delete(Req0, State) ->
     CurrentUid = auth_ds:current_uid(State),
     PostVals = elib_param:post(Req0),
-    Id = maps:get(<<"id">>, PostVals, undefined),
-    case friend_category_logic:delete(CurrentUid, Id) of
-        {error, ErrorMsg} ->
-            elib_response:error(Req0, ErrorMsg);
-        {ok, 1} ->
-            elib_response:success(Req0, #{}, "success.")
+    %% BUG-007（API 验收 2026-12-19）：原样透传 id（字符串/对象等脏输入）直达
+    %% epgsql int8 参数 → integer_overflow 崩溃，且 pooler worker 被临时
+    %% brutal_kill（child_terminated），重复触发耗尽连接池。
+    %% 修复：边界 safe 归一，非数值 id 返回参数错误信封。
+    Id = elib_cnv:safe_to_integer(maps:get(<<"id">>, PostVals, undefined)),
+    case Id of
+        0 ->
+            elib_response:error(Req0, <<"分类ID必须是整数"/utf8>>);
+        _ ->
+            case friend_category_logic:delete(CurrentUid, Id) of
+                {error, ErrorMsg} ->
+                    elib_response:error(Req0, ErrorMsg);
+                {ok, 1} ->
+                    elib_response:success(Req0, #{}, "success.")
+            end
     end.
 
 %% @doc 重命名好友分组

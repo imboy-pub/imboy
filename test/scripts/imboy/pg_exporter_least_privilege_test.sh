@@ -15,7 +15,7 @@
 # 目录（它从自己所在目录读 .env），mock df/ss，真实执行 preflight。
 set -uo pipefail
 
-cd "$(dirname "$0")/../.." || exit 1
+cd "$(dirname "$0")/../../.." || exit 1
 
 TMP_ROOT="$(mktemp -d /tmp/imboy_pg_exporter.XXXXXX)"
 cleanup() { rm -rf -- "$TMP_ROOT"; }

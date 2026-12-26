@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Offline behavior regressions: never call real Docker, skopeo, or Git."""
+import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -61,6 +63,17 @@ sys.exit(1)
 
 
 class DockerfileLayoutTest(unittest.TestCase):
+    def test_pg18_image_uses_the_native_timescaledb_pin(self):
+        pin_file = ROOT / "scripts/ci/native-eunit-pins.json"
+        [pin] = [
+            source for source in json.loads(pin_file.read_text())["sources"]
+            if source.get("url") == "https://github.com/timescale/timescaledb.git"
+        ]
+        recipe = (ROOT / "docker/pg18_Dockerfile").read_text()
+        self.assertRegex(recipe, rf"\bTIMESCALEDB_VERSION={re.escape(pin['version'])}(?:\s|$)")
+        self.assertRegex(recipe, rf"\bTIMESCALEDB_COMMIT={re.escape(pin['commit'])}(?:\s|$)")
+        self.assertIn('test "$(git rev-parse HEAD)" = "$TIMESCALEDB_COMMIT"', recipe)
+
     def test_backend_production_and_dev_recipes_have_distinct_roles(self):
         production = ROOT / "docker/backend_Dockerfile"
         development = ROOT / "docker/backend_dev_Dockerfile"

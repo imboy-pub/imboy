@@ -18,10 +18,10 @@ post:
     `page_opts/1`（cursor / page_size / workspace_id）；响应实证自
     `enterprise_directory_logic`（`{items, page_size, has_more, next_cursor}`）。
   security:
-    - ibIntHmacCredential: []
-      ibIntHmacTimestamp: []
-      ibIntHmacNonce: []
-      ibIntHmacSignature: []
+    - ibsHmacCredential: []
+      ibsHmacTimestamp: []
+      ibsHmacNonce: []
+      ibsHmacSignature: []
   operationId: internalIdentityDirectory
   x-imboy-authentication: hmac
   x-imboy-rate-bucket: internal_read

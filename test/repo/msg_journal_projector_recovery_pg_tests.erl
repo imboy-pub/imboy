@@ -16,7 +16,7 @@ exercise_restart(Conn) ->
     Epoch = erlang:unique_integer([positive]),
     Partition = msg_archive_repo:conv_key(<<"c2c">>, From, To),
     MsgId = <<"jr-crash-", (integer_to_binary(From))/binary>>,
-    Dir = filename:join("/tmp", binary_to_list(MsgId) ++ "-" ++ os:getpid()),
+    Dir = filename:join(imboy_eunit_tmp:root(), binary_to_list(MsgId) ++ "-" ++ os:getpid()),
     Ts = elib_dt:now(),
     Context = #{
         from_id => From,

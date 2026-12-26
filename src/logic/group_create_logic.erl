@@ -110,37 +110,52 @@ add_scoped(Count, Uid, Type, MemberUids, {<<"personal">>, _WorkspaceId}, Title) 
     add_personal(Count, Uid, Type, MemberUids, Title).
 
 %% @doc workspace 建群单事务：归档写守卫 + scoped 群行 + 初始名 + 初始成员。
+%% T05（T05-contract v1_5）：组织归属工作区先走共享准入原语
+%% group_member_admission_ds:admit_batch_tx/5（org FOR SHARE → ws FOR UPDATE
+%% → 成员批行，同事务补齐缺失的工作区成员，归档守卫由该原语承担）；个人域
+%% 工作区（organization_id 为空，chat 形态）保持既有路径逐字不变。
 -spec workspace_add_tx(integer(), integer(), [integer()], integer(), binary()) ->
     {ok, integer()} | {error, binary() | pos_integer() | {pos_integer(), binary()}}.
 workspace_add_tx(Uid, Type, MemberUids4, WorkspaceId, Title) ->
     Now = elib_dt:now(),
     case
         elib_pg:with_tx(fun(Conn) ->
-            %% T7 归档写守卫（P0 收口）：workspace 域建群 = 对 workspace 的写入，
-            %% archived 时整事务拒绝（{workspace, WsId} 行锁与建群同事务；
-            %% 镜像 project_ds:create 模板）。
-            ok = workspace_guard:abort_on_error(
-                workspace_guard:ensure_writable_tx(Conn, {workspace, WorkspaceId})
-            ),
-            Gid = elib_tsid:generate(group_info),
-            Gid2 = group_ds:create_scoped_group(
-                Conn, Gid, Uid, Now, Type, <<"workspace">>, WorkspaceId
-            ),
-            %% F2-C：初始群名与群行同事务（复用 receipt 路径的写入函数）。
-            ok = set_initial_title_tx(Conn, Gid2, Title),
-            %% 初始成员入群：非 active workspace_member 的成员在 DS 层
-            %% throw({abort_tx, workspace_membership_required}) 整体回滚
-            lists:foreach(
-                fun(Uid2) ->
-                    join_initial_member(Conn, <<"workspace_group_create">>, Uid2, Gid2)
-                end,
-                MemberUids4
-            ),
-            {ok, Gid2}
+            case workspace_organization_id_tx(Conn, WorkspaceId) of
+                {ok, OrgId} when is_integer(OrgId) ->
+                    case
+                        group_member_admission_ds:admit_batch_tx(
+                            Conn, WorkspaceId, undefined, MemberUids4, #{scope => app_jwt}
+                        )
+                    of
+                        {ok, _Admitted, _Backfilled} ->
+                            create_workspace_group_tx(
+                                Conn, Uid, Type, MemberUids4, WorkspaceId, Title, Now
+                            );
+                        {error, Reason} ->
+                            throw({abort_tx, {admission_failed, Reason}})
+                    end;
+                {ok, null} ->
+                    %% 个人域工作区：保持既有行为（无组织可校验）
+                    ok = workspace_guard:abort_on_error(
+                        workspace_guard:ensure_writable_tx(Conn, {workspace, WorkspaceId})
+                    ),
+                    create_workspace_group_tx(
+                        Conn, Uid, Type, MemberUids4, WorkspaceId, Title, Now
+                    );
+                {error, Reason} ->
+                    throw({abort_tx, {workspace_read_failed, Reason}})
+            end
         end)
     of
         {ok, Gid2} ->
             {ok, Gid2};
+        {error, {admission_failed, {workspace_archived, _WsId}}} ->
+            {error, ?ERR_WORKSPACE_ARCHIVED};
+        {error, {admission_failed, {batch_member_rejected, Rejected}}} ->
+            {error, {409, membership_rejected_message(Rejected)}};
+        {error, {admission_failed, Reason}} ->
+            ?ERROR_LOG([workspace_group_create_admission_failed, Uid, WorkspaceId, Reason]),
+            {error, <<"群创建失败，请稍后重试"/utf8>>};
         {error, {?ERR_WORKSPACE_ARCHIVED, _Msg}} ->
             {error, ?ERR_WORKSPACE_ARCHIVED};
         {error, workspace_membership_required} ->
@@ -149,6 +164,49 @@ workspace_add_tx(Uid, Type, MemberUids4, WorkspaceId, Title) ->
             ?ERROR_LOG([workspace_group_create_failed, Uid, WorkspaceId, Reason]),
             {error, <<"群创建失败，请稍后重试"/utf8>>}
     end.
+
+%% @doc 无锁读 workspace.organization_id（admit_batch_tx 必须是本事务首个
+%% 取锁步骤，故不能先以 workspace_guard 取 workspace 行锁）。
+-spec workspace_organization_id_tx(any(), integer()) -> {ok, integer() | null} | {error, term()}.
+workspace_organization_id_tx(Conn, WorkspaceId) ->
+    case
+        elib_pg:query(Conn, <<"SELECT organization_id FROM workspace WHERE id = $1">>, [
+            WorkspaceId
+        ])
+    of
+        {ok, [#{<<"organization_id">> := OrgId}]} -> {ok, OrgId};
+        {ok, []} -> {error, workspace_not_found};
+        {error, Reason} -> {error, Reason}
+    end.
+
+%% @doc 建群本体（组织准入通过后或个人域工作区共用）：scoped 群行 + 初始名
+%% + 初始成员入群（非 active workspace_member 仍由 DS 层 abort 整体回滚）。
+-spec create_workspace_group_tx(
+    any(), integer(), integer(), [integer()], integer(), binary(), binary()
+) -> {ok, integer()}.
+create_workspace_group_tx(Conn, Uid, Type, MemberUids4, WorkspaceId, Title, Now) ->
+    Gid = elib_tsid:generate(group_info),
+    Gid2 = group_ds:create_scoped_group(
+        Conn, Gid, Uid, Now, Type, <<"workspace">>, WorkspaceId
+    ),
+    %% F2-C：初始群名与群行同事务（复用 receipt 路径的写入函数）。
+    ok = set_initial_title_tx(Conn, Gid2, Title),
+    lists:foreach(
+        fun(Uid2) ->
+            join_initial_member(Conn, <<"workspace_group_create">>, Uid2, Gid2)
+        end,
+        MemberUids4
+    ),
+    {ok, Gid2}.
+
+%% @doc App 建群混批拒绝文案（AC-G1-2：含可执行原因；取第一个被拒成员）。
+-spec membership_rejected_message([{integer(), atom()}]) -> binary().
+membership_rejected_message([{Uid, Reason} | _]) ->
+    ReasonBin = atom_to_binary(Reason, utf8),
+    <<"workspace_membership_required：成员 ", (integer_to_binary(Uid))/binary, " 不属于本企业或不可入群（",
+        ReasonBin/binary, "）"/utf8>>;
+membership_rejected_message(_) ->
+    <<"workspace_membership_required：初始成员不属于本企业或不可入群"/utf8>>.
 
 %% @doc 初始群名规范形式（legacy add/6 与 receipt 共用同一口径）：
 %% Unicode 原值仅 trim（不大小写/NFKC）、长度 <=200 字符；空串由

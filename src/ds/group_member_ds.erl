@@ -17,6 +17,8 @@
 -export([list_members_with_info/1]).
 -export([add_member/2]).
 -export([join_group/5, authorize_journal_rejoin_tx/4]).
+%% F-1：已 cutover 普通群的 join 入口 —— Journal admission 暂存（事务内）
+-export([journal_group_epoch/1, stage_member_admission_tx/5]).
 -export([leave/4]).
 %% E2EE-2026-012：workspace_logic.remove_member_tx 级联关闭世代（跨模块消费）
 -export([close_history_generation/4]).
@@ -217,6 +219,87 @@ ordinary_rejoin_capacity(Conn, Gid, Uid, Epoch) ->
         {ok, _} -> {error, journal_rejoin_requires_ordinary_member};
         {error, _} = Error -> Error
     end.
+
+%% ===================================================================
+%% F-1：已 cutover 普通群的成员加入（Journal admission）
+%% 成员权威在 Journal：PG 只暂存 intent（含邀请授权/工作区资格/容量预留），
+%% WAL set_group_member 与投影行由 logic 层在事务提交后落地。
+%% ===================================================================
+
+%% 只读探测（query_ro seam，无独立提交）：群是否已 cutover 及其权威世代。
+%% fence 读不到 = PG 不可达，调用方必须显式拒绝（不得当作 unowned 直写）。
+-spec journal_group_epoch(pos_integer()) ->
+    {ok, pos_integer()} | unowned | {error, term()}.
+journal_group_epoch(Gid) ->
+    case msg_journal_c2g_cutover_repo:committed_fence(Gid) of
+        {ok, #{<<"cutover_epoch">> := Epoch}} when is_integer(Epoch), Epoch > 0 ->
+            {ok, Epoch};
+        {ok, _} ->
+            unowned;
+        {error, _} = Error ->
+            Error
+    end.
+
+%% 事务内暂存单个目标成员的 admission intent。授权/资格检查与
+%% authorize_journal_rejoin_tx 同序同锁（群行锁经 capacity_tx 持有）；
+%% Journal 状态决定路径：absent → WAL+投影；active 无行 → 仅投影
+%% （先前尝试的 WAL 已落地，收敛窗口）；其余显式合同错误，绝不静默。
+%% 返回 intent：{Uid, Capacity, Token, NeedsWal}。
+-spec stage_member_admission_tx(pid(), pos_integer(), pos_integer(), pos_integer(), map()) ->
+    {ok, {pos_integer(), pos_integer(), binary(), boolean()}}
+    | {ok, already_member}
+    | {error, term()}.
+stage_member_admission_tx(Conn, Gid, Epoch, Uid, OptData) ->
+    ok = ensure_join_authorization(Conn, Gid, OptData),
+    ok = ensure_workspace_membership(Conn, Gid, Uid),
+    case micro_community_access_ds:eligible_tx(Conn, Gid, Uid) of
+        true -> stage_member_admission_authorized_tx(Conn, Gid, Epoch, Uid);
+        false -> {error, discussion_access_denied}
+    end.
+
+stage_member_admission_authorized_tx(Conn, Gid, Epoch, Uid) ->
+    case msg_journal_c2g_member_admission_repo:has_member_row_tx(Conn, Gid, Uid) of
+        none -> stage_member_admission_absent_tx(Conn, Gid, Epoch, Uid);
+        current -> {ok, already_member};
+        revoked_retained -> {error, group_member_requires_rejoin};
+        {error, _} = Error -> Error
+    end.
+
+stage_member_admission_absent_tx(Conn, Gid, Epoch, Uid) ->
+    case admission_journal_status(Gid, Epoch, Uid) of
+        {ok, {ok, absent}, _} ->
+            stage_reserved_admission_tx(Conn, Gid, Epoch, Uid, true);
+        {ok, {ok, active, _}, _} ->
+            %% WAL 已落地而投影未落（崩溃窗口）：暂存 intent 供收敛，仅投影。
+            stage_reserved_admission_tx(Conn, Gid, Epoch, Uid, false);
+        {ok, {ok, revoked, _}, _} ->
+            {error, group_member_requires_rejoin};
+        _ ->
+            %% Journal 权威不可达：显式拒绝（合同错误码，不静默）。
+            {error, group_member_admission_unavailable}
+    end.
+
+stage_reserved_admission_tx(Conn, Gid, Epoch, Uid, NeedsWal) ->
+    case msg_journal_c2g_member_admission_repo:capacity_tx(Conn, Gid, Uid) of
+        {ok, Capacity} ->
+            case msg_journal_c2g_member_admission_repo:stage_tx(Conn, Gid, Epoch, Uid, Capacity) of
+                {ok, Token} -> {ok, {Uid, Capacity, Token, NeedsWal}};
+                {error, _} = Error -> Error
+            end;
+        {error, _} = Error ->
+            Error
+    end.
+
+admission_journal_status(Gid, Epoch, Uid) ->
+    case application:get_env(imboy, journal_lease_tenant) of
+        {ok, {dedicated, Tenant}} when is_binary(Tenant), byte_size(Tenant) > 0 ->
+            msg_journal_route:group_member_status(Gid, Tenant, Epoch, Uid, admission_timeout());
+        _ ->
+            {error, journal_tenant_unavailable}
+    end.
+
+admission_timeout() ->
+    msg_journal_projector:timeout_ms().
 
 %% API/QR callers carry server-resolved authorization, never raw client fields.
 %% Internal creation/workspace flows already authorize their own transaction.
@@ -648,7 +731,10 @@ page_by_gid(Gid, Page, Size, Column) -> group_member_repo:page_by_gid(Gid, Page,
 -spec update_remark(integer(), integer(), binary()) -> {ok, integer()} | {error, any()}.
 update_remark(Gid, Uid, Remark) ->
     Tb = group_member_repo:tablename(),
-    elib_pg:update(Tb, #{<<"remark">> => Remark}, <<" WHERE group_id = $1 AND user_id = $2">>, [
+    %% BUG-006（API 验收 2026-12-19）：elib_pg_sql:update 的 WhereSql 是「不含
+    %% WHERE 关键字的拼接片段」（模块自身拼 WHERE），原调用多传一个前缀 →
+    %% "WHERE WHERE group_id = ..." SQL 语法错 → 群备注写恒「更新失败」。
+    elib_pg:update(Tb, #{<<"remark">> => Remark}, <<"group_id = $1 AND user_id = $2">>, [
         Gid, Uid
     ]).
 

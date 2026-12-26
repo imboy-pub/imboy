@@ -1,38 +1,35 @@
 %% enterprise_msg_asset_webhook_pg_tests
-%% EPGZ-04 — 企业附件（INT-07/08）/ OA 代发消息（INT-09/10）/ Webhook
-%% （INT-12/13）真库集成测试。
+%% 企业附件（INT-07/08）/ 内部 API 消息代发（INT-09/10）/ Webhook 事件与回放
+%% 真库集成测试（ibs_ integration_system 来源域）。
 %%
 %% 一次性 marker 库（inttest_marker_db 配方，env 前缀 EPGZ04_INTTEST，直连
 %% imboy_pg18:4323）。setup 阶段 COMMIT 提交双 Org × 双 Workspace 基线夹具
-%% （含 principal 绑定）；业务用例每条 BEGIN ... ROLLBACK，不留数据。
+%% （含系统映射）；业务用例每条 BEGIN ... ROLLBACK，不留数据。
 %% 池化路径（worker 投递执行 / secret 解密）一律 meck——eunit VM 未起
 %% imboy app，池化连接不可用；DB 断言全部走直连事务连接。
 %%
-%% 覆盖（plan-gz §4.3/§6/§7.1；manifest INV-5/6/7）：
-%%   ① INT-07 presign：企业域前缀/pending 登记/参数矩阵
+%% 覆盖（ibs_ system 域）：
+%%   ① INT-07 presign：企业域前缀 eis/<org>/<sys>/ / pending 登记 / 参数矩阵
 %%   ② INT-08 confirm：HEAD 核实（meck elib_oss）/ownership 前缀校验/
 %%      未 presign 拒/对象不存在拒/超限拒（删对象）/attachment 行
 %%      scope='enterprise' + origin 元数据/pending 销账
-%%   ③ INT-09 direct sender 全矩阵：human/application 成功/跨 org 未映射/
-%%      运行时停用/as_user_id 与 actor_user_id 别名拒/缺 sender_user_id/
-%%      scope 无隐含包含/无 principal/参数矩阵/file 未 confirm 拒
+%%   ③ INT-09 direct sender：human 代发成功/跨 org 未映射/运行时停用/
+%%      别名拒/缺 sender_user_id/参数矩阵/file 未 confirm 拒
+%%      （application principal 模式随旧应用凭证域退役删除）
 %%   ④ INT-10 group：成功/跨 org/personal 群/archived ws/sender 非群成员/
 %%      sender 非 ws 成员
 %%   ⑤ 幂等三态：inserted->complete->replay / digest_conflict / pending
 %%   ⑥ 非 E2EE 断言：msg_c2c/msg_c2g e2ee IS NULL + payload 无 e2ee 键 +
-%%      OA 路径零调用 msg_store_ds:stage（meck 计数）+ Human E2EE 回归
-%%      （required 模式明文 C2C/C2G 仍 policy_violation，门与既有
-%%      msg_c2c/c2g_logic_tests 同源 imboy_policy:validate_message_write/5）
-%%   ⑦ origin_application_id 持久化断言（audit 行 detail 列级）
-%%   ⑧ INT-12 webhook 配置：成功（bot 行 eapp_ 命名空间 + secret 一次）/
-%%      HTTPS 强制/SSRF 私网拒（meck inet）/白名单外事件拒/无 principal 拒/
-%%      轮换换新 secret/停用后事件跳过
-%%   ⑨ 事件入箱：envelope 形态（无 secret/正文/签名 URL）/未订阅跳过/
+%%      零触 msg_store_ds:stage + Human E2EE 回归（required 模式明文
+%%      C2C/C2G 仍 policy_violation）
+%%   ⑦ 来源归因持久化断言（audit 行 detail 列级）
+%%   ⑧ INT-52 system webhook 配置（enterprise_webhook_config 行/HTTPS/SSRF/
+%%      白名单/轮换/停用）
+%%   ⑨ 事件入箱：envelope v2 形态（无 secret/正文/签名 URL）/未订阅跳过/
 %%      file.confirmed 随 confirm 原子入箱
-%%   ⑩ INT-13 replay：仅本 app（跨 org / 个人 bot 行拒）/新 delivery id
-%%      保留 event id/在途拒
+%%   ⑩ INT-54 replay：system 行重放/跨 org 拒/在途拒
 %%   ⑪ 投递执行：2xx success/4xx dead/5xx retry + HMAC(secret, ts "." body)
-%%      签名头断言/worker 企业分派 hook（eapp: 委托、纯数字不委托）
+%%      签名头断言/worker 企业分派 hook（eapp:/esys: 委托、纯数字不委托）
 %%   ⑫ 导出面负例：无 list-all/批量导出形态
 -module(enterprise_msg_asset_webhook_pg_tests).
 -export([attachment_contract_cases/0]).
@@ -70,6 +67,11 @@
 -define(EXT_A2, <<"ext-a2">>).
 -define(EXT_A3, <<"ext-a3">>).
 -define(EXT_B1, <<"ext-b1">>).
+
+-define(SYS_A, 991601).
+-define(SYS_B, 991602).
+-define(KEY_A, 991611).
+-define(KEY_B, 991612).
 
 -define(PUBLIC_IP, {93, 184, 216, 34}).
 
@@ -126,9 +128,7 @@ setup_conn_with_keys() ->
         case
             {
                 maps:get(owned_connection, State, false),
-                one(C, <<"SELECT id FROM enterprise_application WHERE application_key = $1">>, [
-                    <<"epgz04-oa-a">>
-                ])
+                one(C, <<"SELECT id FROM enterprise_integration_system WHERE id = $1">>, [?SYS_A])
             }
         of
             {true, #{<<"id">> := _}} -> ok;
@@ -141,15 +141,7 @@ setup_conn_with_keys() ->
             attachment_fixture_release(State),
             erlang:raise(Class, {fixture_seed_failed, Reason}, Stack)
     end,
-    {AppA, AppB, AppNoPin, AppASendOnly, AppAHumanOnly} = app_ids(C),
-    State#{
-        conn => C,
-        app_a => AppA,
-        app_b => AppB,
-        app_nopin => AppNoPin,
-        app_send_only => AppASendOnly,
-        app_human_only => AppAHumanOnly
-    }.
+    State#{conn => C}.
 
 close_conn(State) ->
     try
@@ -199,7 +191,6 @@ seed_matrix(C) ->
     seed_user(C, ?H_A1, 0, 1),
     seed_user(C, ?H_A2, 0, 1),
     seed_user(C, ?H_A3, 0, 1),
-    seed_user(C, ?PRIN_A, 0, 1),
     seed_user(C, ?REMOVED_A, 0, 1),
     seed_user(C, ?H_B1, 0, 1),
     seed_org(C, ?ORG_A, ?OWNER_A, <<"epgz04-org-a">>),
@@ -207,7 +198,6 @@ seed_matrix(C) ->
     seed_org_member(C, ?ORG_A, ?H_A1, <<"active">>),
     seed_org_member(C, ?ORG_A, ?H_A2, <<"active">>),
     seed_org_member(C, ?ORG_A, ?H_A3, <<"active">>),
-    seed_org_member(C, ?ORG_A, ?PRIN_A, <<"active">>),
     seed_org_member(C, ?ORG_A, ?REMOVED_A, <<"active">>),
     seed_org_member(C, ?ORG_B, ?H_B1, <<"active">>),
     seed_workspace(C, ?WS_A1, ?ORG_A, ?OWNER_A, <<"active">>),
@@ -216,7 +206,6 @@ seed_matrix(C) ->
     seed_ws_member(C, ?WS_A1, ?OWNER_A),
     seed_ws_member(C, ?WS_A1, ?H_A1),
     seed_ws_member(C, ?WS_A1, ?H_A2),
-    seed_ws_member(C, ?WS_A1, ?PRIN_A),
     %% H_A3 不在 WS_A1（ws 边界负例用）
     seed_ws_member(C, ?WS_B1, ?H_B1),
     seed_group(C, ?GRP_A1, ?WS_A1, ?OWNER_A, <<"workspace">>, 1),
@@ -226,27 +215,16 @@ seed_matrix(C) ->
     seed_group_member(C, ?GM_ID_BASE, ?GRP_A1, ?H_A1, 1),
     seed_group_member(C, ?GM_ID_BASE + 1, ?GRP_A1, ?OWNER_A, 4),
     seed_group_member(C, ?GM_ID_BASE + 2, ?GRP_PERSONAL, ?OWNER_A, 4),
-    {ok, AppA} = enterprise_application_repo:create_tx(
-        C, ?ORG_A, <<"epgz04-oa-a">>, <<"epgz04 org A oa"/utf8>>, ?PRIN_A
-    ),
-    {ok, AppB} = enterprise_application_repo:create_tx(
-        C, ?ORG_B, <<"epgz04-oa-b">>, <<"epgz04 org B oa"/utf8>>, ?H_B1
-    ),
-    {ok, _AppNoPin} = enterprise_application_repo:create_tx(
-        C, ?ORG_A, <<"epgz04-oa-nopin">>, <<"epgz04 no principal"/utf8>>, null
-    ),
-    {ok, AppSendOnly} = enterprise_application_repo:create_tx(
-        C, ?ORG_A, <<"epgz04-oa-send">>, <<"epgz04 send only"/utf8>>, ?PRIN_A
-    ),
-    {ok, AppHumanOnly} = enterprise_application_repo:create_tx(
-        C, ?ORG_A, <<"epgz04-oa-human">>, <<"epgz04 human only"/utf8>>, ?PRIN_A
-    ),
-    ok = seed_mapping(C, ?ORG_A, maps:get(<<"id">>, AppA), ?EXT_A1, ?H_A1),
-    ok = seed_mapping(C, ?ORG_A, maps:get(<<"id">>, AppA), ?EXT_A2, ?H_A2),
-    ok = seed_mapping(C, ?ORG_A, maps:get(<<"id">>, AppA), ?EXT_A3, ?REMOVED_A),
-    ok = seed_mapping(C, ?ORG_B, maps:get(<<"id">>, AppB), ?EXT_B1, ?H_B1),
-    ok = seed_mapping(C, ?ORG_A, maps:get(<<"id">>, AppSendOnly), ?EXT_A1, ?H_A1),
-    ok = seed_mapping(C, ?ORG_A, maps:get(<<"id">>, AppHumanOnly), ?EXT_A1, ?H_A1),
+    seed_system(C, ?SYS_A, <<"epgz04-sys-a">>, <<"epgz04 system A"/utf8>>),
+    seed_system(C, ?SYS_B, <<"epgz04-sys-b">>, <<"epgz04 system B"/utf8>>),
+    seed_access_key(C, ?KEY_A, ?SYS_A, <<"ibs_991611">>),
+    seed_access_key(C, ?KEY_B, ?SYS_B, <<"ibs_991612">>),
+    seed_binding(C, ?SYS_A, <<"epgz04-ext-org-a">>, ?ORG_A),
+    seed_binding(C, ?SYS_B, <<"epgz04-ext-org-b">>, ?ORG_B),
+    ok = seed_mapping(C, ?ORG_A, ?SYS_A, ?EXT_A1, ?H_A1),
+    ok = seed_mapping(C, ?ORG_A, ?SYS_A, ?EXT_A2, ?H_A2),
+    ok = seed_mapping(C, ?ORG_A, ?SYS_A, ?EXT_A3, ?REMOVED_A),
+    ok = seed_mapping(C, ?ORG_B, ?SYS_B, ?EXT_B1, ?H_B1),
     ok.
 
 seed_user(C, Uid, AccountType, Status) ->
@@ -345,50 +323,73 @@ seed_group_member(C, GmId, Gid, Uid, Role) ->
         <<", true, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)">>
     ]).
 
-seed_mapping(C, OrgId, AppId, Ext, Uid) ->
-    case enterprise_external_identity_repo:bind_tx(C, OrgId, AppId, Ext, Uid) of
+seed_system(C, SysId, Name, DisplayName) ->
+    exec(C, [
+        <<"INSERT INTO enterprise_integration_system (id, name, display_name, status) VALUES (">>,
+        integer_to_binary(SysId),
+        ", '",
+        Name,
+        "', '",
+        DisplayName,
+        "', 'active')"
+    ]).
+
+seed_access_key(C, KeyId, SysId, Prefix) ->
+    exec(C, [
+        <<
+            "INSERT INTO enterprise_integration_access_key"
+            " (id, integration_system_id, credential_prefix, status, signing_secret_enc)"
+            " VALUES ("
+        >>,
+        integer_to_binary(KeyId),
+        ", ",
+        integer_to_binary(SysId),
+        ", '",
+        Prefix,
+        <<"', 'active', 'synthetic-dummy-enc'::bytea)">>
+    ]).
+
+seed_binding(C, SysId, ExternalOrgId, OrgId) ->
+    exec(C, [
+        <<
+            "INSERT INTO enterprise_integration_org_binding"
+            " (system_id, external_organization_id, organization_id, enabled) VALUES ("
+        >>,
+        integer_to_binary(SysId),
+        ", '",
+        ExternalOrgId,
+        "', ",
+        integer_to_binary(OrgId),
+        ", true)"
+    ]).
+
+seed_mapping(C, OrgId, SysId, Ext, Uid) ->
+    case enterprise_external_identity_repo:bind_system_tx(C, OrgId, SysId, Ext, Uid) of
         {ok, _} -> ok;
         {error, Reason} -> erlang:error({seed_mapping_failed, Ext, Reason})
     end.
-
-app_ids(C) ->
-    A = one(
-        C, <<"SELECT id FROM enterprise_application WHERE application_key = 'epgz04-oa-a'">>, []
-    ),
-    B = one(
-        C, <<"SELECT id FROM enterprise_application WHERE application_key = 'epgz04-oa-b'">>, []
-    ),
-    N = one(
-        C, <<"SELECT id FROM enterprise_application WHERE application_key = 'epgz04-oa-nopin'">>, []
-    ),
-    S = one(
-        C, <<"SELECT id FROM enterprise_application WHERE application_key = 'epgz04-oa-send'">>, []
-    ),
-    H = one(
-        C, <<"SELECT id FROM enterprise_application WHERE application_key = 'epgz04-oa-human'">>, []
-    ),
-    {
-        maps:get(<<"id">>, A),
-        maps:get(<<"id">>, B),
-        maps:get(<<"id">>, N),
-        maps:get(<<"id">>, S),
-        maps:get(<<"id">>, H)
-    }.
 
 %%%===================================================================
 %%% Ctx helpers
 %%%===================================================================
 
-ctx_a(State) ->
-    enterprise_hmac_test_support:context_tx(maps:get(conn, State), ?ORG_A, maps:get(app_a, State)).
+ctx_a(_State) ->
+    sys_ctx(?ORG_A, ?SYS_A, ?KEY_A).
 
-ctx_a_nopin(State) ->
-    enterprise_hmac_test_support:context_tx(
-        maps:get(conn, State), ?ORG_A, maps:get(app_nopin, State)
-    ).
+ctx_b(_State) ->
+    sys_ctx(?ORG_B, ?SYS_B, ?KEY_B).
 
-ctx_b(State) ->
-    enterprise_hmac_test_support:context_tx(maps:get(conn, State), ?ORG_B, maps:get(app_b, State)).
+sys_ctx(OrgId, SysId, KeyId) ->
+    #{
+        authentication => hmac,
+        source_kind => integration_system,
+        source_id => SysId,
+        integration_system_id => SysId,
+        credential_id => KeyId,
+        organization_id => OrgId,
+        principal_user_id => null,
+        correlation_id => <<"epgz04-corr">>
+    }.
 
 direct_input_human() ->
     #{
@@ -397,14 +398,6 @@ direct_input_human() ->
         recipient_user_id => ?EXT_A2,
         msg_type => <<"text">>,
         content => <<"hello from oa"/utf8>>
-    }.
-
-direct_input_app() ->
-    #{
-        sender_mode => <<"application">>,
-        recipient_user_id => ?EXT_A2,
-        msg_type => <<"text">>,
-        content => <<"notice from application"/utf8>>
     }.
 
 %%%===================================================================
@@ -457,8 +450,8 @@ enterprise_msg_asset_webhook_pg_suite() ->
                     with_tx(C, fun(C1) -> confirm_success(C1, State) end)},
                 {"confirm_not_presigned_rejected",
                     with_tx(C, fun(C1) -> confirm_not_presigned(C1, State) end)},
-                {"confirm_cross_app_key_rejected",
-                    with_tx(C, fun(C1) -> confirm_cross_app(C1, State) end)},
+                {"confirm_cross_system_key_rejected",
+                    with_tx(C, fun(C1) -> confirm_cross_system(C1, State) end)},
                 {"confirm_object_not_found",
                     with_tx(C, fun(C1) -> confirm_not_found(C1, State) end)},
                 {"confirm_file_too_large_queued_without_delete",
@@ -466,8 +459,6 @@ enterprise_msg_asset_webhook_pg_suite() ->
                 %% ③ INT-09 direct sender 矩阵
                 {"direct_human_success_non_e2ee",
                     with_tx(C, fun(C1) -> direct_human_success(C1, State) end)},
-                {"direct_application_success",
-                    with_tx(C, fun(C1) -> direct_application_success(C1, State) end)},
                 {"direct_cross_org_recipient_not_mapped",
                     with_tx(C, fun(C1) -> direct_cross_org(C1, State) end)},
                 {"direct_unmapped_recipient_not_mapped",
@@ -480,8 +471,6 @@ enterprise_msg_asset_webhook_pg_suite() ->
                     with_tx(C, fun(C1) -> direct_alias_rejected(C1, State) end)},
                 {"direct_missing_sender_user_id",
                     with_tx(C, fun(C1) -> direct_missing_sender(C1, State) end)},
-                {"direct_application_without_principal",
-                    with_tx(C, fun(C1) -> direct_no_principal(C1, State) end)},
                 {"direct_invalid_msg_params",
                     with_tx(C, fun(C1) -> direct_invalid_params(C1, State) end)},
                 {"direct_file_message_requires_confirmed",
@@ -519,8 +508,6 @@ enterprise_msg_asset_webhook_pg_suite() ->
                 {"webhook_configure_ssrf_private_rejected", wh_ssrf_test_()},
                 {"webhook_configure_events_whitelist",
                     with_tx(C, fun(C1) -> wh_events_whitelist(C1, State) end)},
-                {"webhook_configure_no_principal",
-                    with_tx(C, fun(C1) -> wh_no_principal(C1, State) end)},
                 {"webhook_rotate_new_secret", with_tx(C, fun(C1) -> wh_rotate(C1, State) end)},
                 {"webhook_disable", with_tx(C, fun(C1) -> wh_disable(C1, State) end)},
                 %% ⑨ 事件入箱
@@ -567,7 +554,7 @@ presign_success(C, State) ->
         file_name => <<"report.pdf">>, mime_type => <<"application/pdf">>, size_bytes => 1024
     }),
     Key = maps:get(<<"object_key">>, Result),
-    Prefix = enterprise_asset_repo:object_key_prefix(?ORG_A, maps:get(app_a, State)),
+    Prefix = enterprise_asset_repo:object_key_prefix(integration_system, ?ORG_A, ?SYS_A),
     PrefixLen = byte_size(Prefix),
     ?assertMatch(true, byte_size(Key) > PrefixLen),
     ?assertEqual(Prefix, binary:part(Key, 0, PrefixLen)),
@@ -612,10 +599,11 @@ presign_invalid(C, State) ->
 %%% ② INT-08 confirm
 %%%===================================================================
 
-presigned_key(C, State) ->
+presigned_key(C, _State) ->
     %% Explicit historical fixture; V5 bytes/confirm are covered by enterprise_asset_driver_pg_tests.
-    AppId = maps:get(app_a, State),
-    Key = enterprise_asset_repo:build_object_key(?ORG_A, AppId, <<"data.txt">>),
+    Key = enterprise_asset_repo:build_object_key(
+        integration_system, ?ORG_A, ?SYS_A, <<"data.txt">>
+    ),
     {ok, inserted} = enterprise_asset_repo:pending_add_tx(
         C,
         Key,
@@ -645,12 +633,13 @@ confirm_success(C, State) ->
         ),
         ?assertEqual(<<"enterprise">>, maps:get(<<"scope">>, Row)),
         ?assertEqual(
-            enterprise_asset_repo:scope_ref(?ORG_A, maps:get(app_a, State)),
+            enterprise_asset_repo:scope_ref(integration_system, ?ORG_A, ?SYS_A),
             maps:get(<<"scope_ref">>, Row)
         ),
         Info = jsone:decode(maps:get(<<"info">>, Row)),
-        ?assertEqual(maps:get(app_a, State), maps:get(<<"origin_application_id">>, Info)),
-        ?assertEqual(<<"enterprise_application">>, maps:get(<<"origin_kind">>, Info)),
+        ?assertEqual(?SYS_A, maps:get(<<"origin_integration_system_id">>, Info)),
+        ?assertEqual(<<"enterprise_integration_system">>, maps:get(<<"origin_kind">>, Info)),
+        ?assertEqual(false, maps:is_key(<<"origin_application_id">>, Info)),
         %% pending 销账
         ?assertMatch(
             #{},
@@ -662,8 +651,7 @@ confirm_success(C, State) ->
 
 confirm_not_presigned(C, State) ->
     Key =
-        <<"eoa/", (integer_to_binary(?ORG_A))/binary, "/",
-            (integer_to_binary(maps:get(app_a, State)))/binary,
+        <<"eis/", (integer_to_binary(?ORG_A))/binary, "/", (integer_to_binary(?SYS_A))/binary,
             "/20260921/file_1_ab/not-presigned.txt">>,
     meck:new(elib_oss, [passthrough, no_passthrough_cover]),
     meck:expect(
@@ -680,12 +668,12 @@ confirm_not_presigned(C, State) ->
         meck:unload(elib_oss)
     end.
 
-confirm_cross_app(C, State) ->
+confirm_cross_system(C, State) ->
     Key =
-        <<"eoa/", (integer_to_binary(?ORG_B))/binary, "/",
-            (integer_to_binary(maps:get(app_b, State)))/binary, "/20260921/file_1_ab/other.txt">>,
+        <<"eis/", (integer_to_binary(?ORG_A))/binary, "/", (integer_to_binary(?SYS_B))/binary,
+            "/20260921/file_1_ab/other.txt">>,
     %% V3-14 两级裁决（同体不可见，HEAD 合同）：well-formed key 格式好但
-    %% 不属于本 (org, app) 时返回 resource_not_found/key_not_visible，
+    %% 不属于本 (org, sys) 时返回 resource_not_found/key_not_visible，
     %% 不泄露 key 是否存在/归属（防归属泄露，比旧断言 invalid_confirm_input
     %% 更安全；见 src/logic/enterprise_asset_logic.erl confirm_tx）。
     ?assertMatch(
@@ -754,7 +742,9 @@ direct_human_success(C, State) ->
     ?assertMatch(true, is_binary(MsgId) andalso byte_size(MsgId) > 0),
     ?assertEqual(<<"human">>, maps:get(<<"sender_kind">>, Result)),
     ?assertEqual(?H_A1, maps:get(<<"sender_user_id">>, Result)),
-    ?assertEqual(<<"enterprise_application">>, maps:get(<<"origin_kind">>, Result)),
+    ?assertEqual(<<"integration_system">>, maps:get(<<"origin_kind">>, Result)),
+    ?assertEqual(null, maps:get(<<"origin_application_id">>, Result)),
+    ?assertEqual(?SYS_A, maps:get(<<"integration_system_id">>, Result)),
     Row = one(
         C,
         <<"SELECT from_id, to_id, e2ee, payload::text AS payload FROM msg_c2c WHERE msg_id = $1">>,
@@ -767,20 +757,11 @@ direct_human_success(C, State) ->
     ?assertEqual(<<"hello from oa"/utf8>>, maps:get(<<"content">>, Payload)),
     ?assertMatch(false, maps:is_key(<<"e2ee">>, Payload)),
     Origin = maps:get(<<"origin">>, Payload),
+    ?assertEqual(<<"integration_system">>, maps:get(<<"kind">>, Origin)),
+    ?assertEqual(?SYS_A, maps:get(<<"integration_system_id">>, Origin)),
     ?assertEqual(<<"human">>, maps:get(<<"sender_kind">>, Origin)),
     ?assertEqual(?H_A1, maps:get(<<"sender_user_id">>, Origin)),
-    ?assertEqual(maps:get(app_a, State), maps:get(<<"application_id">>, Origin)).
-
-direct_application_success(C, State) ->
-    {ok, Result} = enterprise_message_logic:direct_tx(C, ctx_a(State), direct_input_app()),
-    ?assertEqual(<<"application">>, maps:get(<<"sender_kind">>, Result)),
-    Row = one(
-        C,
-        <<"SELECT from_id, e2ee FROM msg_c2c WHERE msg_id = $1">>,
-        [maps:get(<<"msg_id">>, Result)]
-    ),
-    ?assertEqual(?PRIN_A, maps:get(<<"from_id">>, Row)),
-    ?assertEqual(null, maps:get(<<"e2ee">>, Row)).
+    ?assertEqual(false, maps:is_key(<<"application_id">>, Origin)).
 
 direct_cross_org(C, State) ->
     Input = (direct_input_human())#{recipient_user_id => ?EXT_B1},
@@ -854,12 +835,6 @@ direct_missing_sender(C, State) ->
         enterprise_message_logic:direct_tx(C, ctx_a(State), Input)
     ).
 
-direct_no_principal(C, State) ->
-    ?assertMatch(
-        {error, {<<"invalid_request">>, application_principal_required}},
-        enterprise_message_logic:direct_tx(C, ctx_a_nopin(State), direct_input_app())
-    ).
-
 direct_invalid_params(C, State) ->
     ?assertMatch(
         {error, {<<"invalid_request">>, invalid_sender_mode}},
@@ -908,8 +883,8 @@ direct_invalid_params(C, State) ->
 
 direct_file_unconfirmed(C, State) ->
     Key =
-        <<"eoa/", (integer_to_binary(?ORG_A))/binary, "/",
-            (integer_to_binary(maps:get(app_a, State)))/binary, "/20260921/file_1_ab/never.txt">>,
+        <<"eis/", (integer_to_binary(?ORG_A))/binary, "/", (integer_to_binary(?SYS_A))/binary,
+            "/20260921/file_1_ab/never.txt">>,
     Input = ((direct_input_human())#{msg_type => <<"file">>, object_key => Key}),
     ?assertMatch(
         {error, {<<"resource_not_found">>, file_not_confirmed}},
@@ -1109,11 +1084,9 @@ non_e2ee(C, State) ->
         meck:unload(msg_store_ds)
     end.
 
-%% Human E2EE 回归：required 模式明文 C2C/C2G 仍拒（policy_violation）。
-%% 与 msg_c2c_logic_tests / msg_c2g_logic_tests 的同名既有用例同判定源
-%% （imboy_policy:validate_message_write/5 是 Human 链的真实门）——EPGZ-04
-%% 零改动 msg_c2c_logic / msg_c2g_logic / imboy_policy（diff 证明），此处
-%% 重钉一次证明门行为未被放宽。
+%% Human E2EE 回归：WAL-only 路径对未携带 Journal 授权上下文的明文/E2EE
+%% 提交 fail-closed（service_unavailable）；E2EE-in-WAL 按属主决定延后
+%% （G1/#238）。此用例保证未放宽的拒绝语义且 msg_store_ds:stage 零副作用。
 human_e2ee_regression_test_() ->
     unit_mecks(
         [
@@ -1158,7 +1131,8 @@ human_e2ee_regression_test_() ->
                 <<"e2ee">> => null
             },
             {reply, Reply} = msg_c2c_logic:c2c(<<"epgz04-e2ee-reg-1">>, 123, DataC2C),
-            ?assertEqual(<<"policy_violation">>, maps:get(<<"action">>, Reply)),
+            ?assertEqual(<<"S2C">>, maps:get(<<"type">>, Reply)),
+            ?assertEqual(<<"service_unavailable">>, maps:get(<<"action">>, Reply)),
             DataC2G = #{
                 <<"to">> => <<"100">>,
                 <<"payload">> => #{<<"content">> => <<"hello group">>, <<"mentions">> => []},
@@ -1168,7 +1142,8 @@ human_e2ee_regression_test_() ->
                 <<"e2ee">> => null
             },
             {reply, ReplyG} = msg_c2g_logic:c2g(<<"epgz04-e2ee-reg-2">>, 1001, DataC2G),
-            ?assertEqual(<<"policy_violation">>, maps:get(<<"action">>, ReplyG)),
+            ?assertEqual(<<"S2C">>, maps:get(<<"type">>, ReplyG)),
+            ?assertEqual(<<"service_unavailable">>, maps:get(<<"action">>, ReplyG)),
             ?assertEqual(0, meck:num_calls(msg_store_ds, stage, 11)),
             ?assertEqual(0, meck:num_calls(msg_store_ds, stage, 12))
         end
@@ -1185,44 +1160,48 @@ origin_persisted(C, State) ->
     ?assertMatch(true, length(Audits) >= 1),
     Audit = lists:last(Audits),
     ?assertEqual(<<"message.enterprise.accepted">>, maps:get(<<"action">>, Audit)),
-    ?assertEqual(<<"enterprise_application">>, maps:get(<<"actor_role">>, Audit)),
     Detail = jsone:decode(maps:get(<<"detail">>, Audit)),
-    ?assertEqual(maps:get(app_a, State), maps:get(<<"origin_application_id">>, Detail)),
-    ?assertEqual(<<"enterprise_application">>, maps:get(<<"origin_kind">>, Detail)),
+    ?assertEqual(null, maps:get(<<"origin_application_id">>, Detail)),
+    ?assertEqual(<<"integration_system">>, maps:get(<<"origin_kind">>, Detail)),
+    ?assertEqual(?SYS_A, maps:get(<<"integration_system_id">>, Detail)),
+    ?assertEqual(<<"integration_system">>, maps:get(<<"source_kind">>, Detail)),
+    ?assertEqual(?SYS_A, maps:get(<<"source_id">>, Detail)),
     ?assertEqual(?H_A1, maps:get(<<"sender_user_id">>, Detail)),
     ?assertEqual(<<"human">>, maps:get(<<"sender_kind">>, Detail)).
 
 %%%===================================================================
-%%% ⑧ INT-12 webhook 配置
+%%% ⑧ INT-52 system webhook 配置
 %%%===================================================================
 
 wh_configure(C, State) ->
     with_public_dns(fun() ->
-        {ok, Result} = enterprise_webhook_logic:configure_tx(C, ctx_a(State), #{
+        {ok, Result} = enterprise_webhook_logic:configure_system_tx(C, ctx_a(State), #{
             url => <<"https://oa.example.com/hook">>,
             events => [<<"message.enterprise.accepted">>, <<"file.confirmed">>]
         }),
         ?assertEqual(<<"https://oa.example.com/hook">>, maps:get(<<"url">>, Result)),
-        Secret = maps:get(<<"secret">>, Result),
+        #{<<"secret">> := Secret} = maps:get(<<"secret_once">>, Result),
         ?assertMatch(true, is_binary(Secret) andalso byte_size(Secret) > 40),
-        Bot = one(
+        Conf = one(
             C,
-            <<"SELECT username, webhook_url, status, events::text AS events FROM bot WHERE user_id = $1">>,
-            [?PRIN_A]
+            <<
+                "SELECT url, status, events::text AS events FROM enterprise_webhook_config"
+                " WHERE organization_id = $1 AND integration_system_id = $2 AND deleted_at IS NULL"
+            >>,
+            [?ORG_A, ?SYS_A]
         ),
-        ?assertEqual(<<"eapp_epgz04-oa-a">>, maps:get(<<"username">>, Bot)),
-        ?assertEqual(<<"https://oa.example.com/hook">>, maps:get(<<"webhook_url">>, Bot)),
-        ?assertEqual(1, maps:get(<<"status">>, Bot)),
-        Events = jsone:decode(maps:get(<<"events">>, Bot)),
+        ?assertEqual(<<"https://oa.example.com/hook">>, maps:get(<<"url">>, Conf)),
+        ?assertEqual(1, maps:get(<<"status">>, Conf)),
+        Events = jsone:decode(maps:get(<<"events">>, Conf)),
         ?assertEqual(true, lists:member(<<"file.confirmed">>, Events))
     end).
 
 wh_https_required(C, State) ->
-    %% 6c08eca6 起 scheme 校验移交 SSRF guard：HTTP 非 loopback 由 guard 以
+    %% scheme 校验由 SSRF guard 负责：HTTP 非 loopback 由 guard 以
     %% invalid_scheme 拒（与 wh_ssrf_test_ 的 forbidden_host 同族错误结构）。
     ?assertMatch(
         {error, {<<"invalid_request">>, {ssrf_or_invalid_url, invalid_scheme}}},
-        enterprise_webhook_logic:configure_tx(C, ctx_a(State), #{
+        enterprise_webhook_logic:configure_system_tx(C, ctx_a(State), #{
             url => <<"http://oa.example.com/hook">>, events => [<<"file.confirmed">>]
         })
     ).
@@ -1235,9 +1214,11 @@ wh_ssrf_test_() ->
         try
             ?assertMatch(
                 {error, {<<"invalid_request">>, {ssrf_or_invalid_url, forbidden_host}}},
-                enterprise_webhook_logic:configure_tx(undefined, #{}, #{
-                    url => <<"https://internal.corp/hook">>, events => [<<"file.confirmed">>]
-                })
+                enterprise_webhook_logic:configure_system_tx(
+                    undefined,
+                    #{organization_id => ?ORG_A, integration_system_id => ?SYS_A},
+                    #{url => <<"https://internal.corp/hook">>, events => [<<"file.confirmed">>]}
+                )
             )
         after
             meck:unload(inet)
@@ -1248,57 +1229,54 @@ wh_events_whitelist(C, State) ->
     with_public_dns(fun() ->
         ?assertMatch(
             {error, {<<"invalid_request">>, invalid_webhook_config}},
-            enterprise_webhook_logic:configure_tx(C, ctx_a(State), #{
+            enterprise_webhook_logic:configure_system_tx(C, ctx_a(State), #{
                 url => <<"https://oa.example.com/hook">>,
                 events => [<<"message.personal.received">>]
             })
         ),
         ?assertMatch(
             {ok, _},
-            enterprise_webhook_logic:configure_tx(C, ctx_a(State), #{
+            enterprise_webhook_logic:configure_system_tx(C, ctx_a(State), #{
                 url => <<"https://oa.example.com/hook">>,
                 events => [<<"group.member.changed">>]
             })
         )
     end).
 
-wh_no_principal(C, State) ->
-    with_public_dns(fun() ->
-        ?assertMatch(
-            {error, {<<"invalid_request">>, application_principal_required}},
-            enterprise_webhook_logic:configure_tx(C, ctx_a_nopin(State), #{
-                url => <<"https://oa.example.com/hook">>, events => [<<"file.confirmed">>]
-            })
-        )
-    end).
-
 wh_rotate(C, State) ->
     with_public_dns(fun() ->
-        {ok, R1} = enterprise_webhook_logic:configure_tx(C, ctx_a(State), #{
+        {ok, R1} = enterprise_webhook_logic:configure_system_tx(C, ctx_a(State), #{
             url => <<"https://oa.example.com/hook">>, events => [<<"file.confirmed">>]
         }),
-        {ok, R2} = enterprise_webhook_logic:configure_tx(C, ctx_a(State), #{
+        {ok, R2} = enterprise_webhook_logic:configure_system_tx(C, ctx_a(State), #{
             url => <<"https://oa.example.com/hook">>,
             events => [<<"file.confirmed">>],
             rotate => true
         }),
-        S1 = maps:get(<<"secret">>, R1),
-        S2 = maps:get(<<"secret">>, R2),
+        #{<<"secret">> := S1} = maps:get(<<"secret_once">>, R1),
+        #{<<"secret">> := S2} = maps:get(<<"secret_once">>, R2),
         ?assertMatch(true, is_binary(S1) andalso is_binary(S2) andalso S1 =/= S2)
     end).
 
 wh_disable(C, State) ->
     with_public_dns(fun() ->
-        {ok, _} = enterprise_webhook_logic:configure_tx(C, ctx_a(State), #{
+        {ok, _} = enterprise_webhook_logic:configure_system_tx(C, ctx_a(State), #{
             url => <<"https://oa.example.com/hook">>, events => [<<"file.confirmed">>]
         }),
-        {ok, _} = enterprise_webhook_logic:configure_tx(C, ctx_a(State), #{
+        {ok, _} = enterprise_webhook_logic:configure_system_tx(C, ctx_a(State), #{
             url => <<"https://oa.example.com/hook">>,
             events => [<<"file.confirmed">>],
             status => disabled
         }),
-        Bot = one(C, <<"SELECT status FROM bot WHERE user_id = $1">>, [?PRIN_A]),
-        ?assertEqual(0, maps:get(<<"status">>, Bot)),
+        Conf = one(
+            C,
+            <<
+                "SELECT status FROM enterprise_webhook_config"
+                " WHERE organization_id = $1 AND integration_system_id = $2 AND deleted_at IS NULL"
+            >>,
+            [?ORG_A, ?SYS_A]
+        ),
+        ?assertEqual(0, maps:get(<<"status">>, Conf)),
         %% 停用后事件入箱跳过
         ?assertMatch(
             {ok, skipped},
@@ -1317,24 +1295,32 @@ wh_disable(C, State) ->
 
 emit_envelope(C, State) ->
     with_public_dns(fun() ->
-        {ok, _} = enterprise_webhook_logic:configure_tx(C, ctx_a(State), #{
+        Ctx = ctx_a(State),
+        {ok, _} = enterprise_webhook_logic:configure_system_tx(C, Ctx, #{
             url => <<"https://oa.example.com/hook">>,
             events => [<<"message.enterprise.accepted">>]
         }),
-        {ok, Result} = enterprise_message_logic:direct_tx(C, ctx_a(State), direct_input_human()),
-        RowId = msg_row_id(C, maps:get(<<"msg_id">>, Result)),
+        ?assertEqual(
+            {ok, emitted},
+            enterprise_webhook_logic:emit_event_tx(
+                C,
+                Ctx,
+                <<"message.enterprise.accepted">>,
+                #{resource_type => <<"msg_c2c">>, resource_id => 991}
+            )
+        ),
         Delivery = one(
             C,
             <<
                 "SELECT bot_id, event_type, payload::text AS payload, idempotency_key,"
                 " webhook_url, pinned_ip FROM bot_delivery WHERE idempotency_key LIKE 'evt-%'"
-                " ORDER BY created_at DESC LIMIT 1"
+                " AND bot_id = $1 ORDER BY created_at DESC LIMIT 1"
             >>,
-            []
+            [<<"esys:", (integer_to_binary(?SYS_A))/binary>>]
         ),
         ?assertEqual(<<"message.enterprise.accepted">>, maps:get(<<"event_type">>, Delivery)),
         ?assertEqual(
-            <<"eapp:", (integer_to_binary(?PRIN_A))/binary>>,
+            <<"esys:", (integer_to_binary(?SYS_A))/binary>>,
             maps:get(<<"bot_id">>, Delivery)
         ),
         Env = jsone:decode(maps:get(<<"payload">>, Delivery)),
@@ -1349,22 +1335,29 @@ emit_envelope(C, State) ->
                 <<"version">>,
                 <<"occurred_at">>,
                 <<"organization_id">>,
-                <<"application_id">>,
-                <<"resource">>
+                <<"resource">>,
+                <<"source">>
             ]
         ),
         ?assertMatch(false, maps:is_key(<<"secret">>, Env)),
         ?assertMatch(false, maps:is_key(<<"body">>, Env)),
         ?assertMatch(false, maps:is_key(<<"put_url">>, Env)),
         ?assertEqual(?ORG_A, maps:get(<<"organization_id">>, Env)),
-        ?assertEqual(maps:get(app_a, State), maps:get(<<"application_id">>, Env)),
+        ?assertEqual(
+            #{
+                <<"kind">> => <<"integration_system">>,
+                <<"id">> => ?SYS_A,
+                <<"display">> => null
+            },
+            maps:get(<<"source">>, Env)
+        ),
         ?assertEqual(<<"msg_c2c">>, maps:get(<<"type">>, maps:get(<<"resource">>, Env))),
-        ?assertEqual(RowId, maps:get(<<"id">>, maps:get(<<"resource">>, Env)))
+        ?assertEqual(991, maps:get(<<"id">>, maps:get(<<"resource">>, Env)))
     end).
 
 emit_unsubscribed(C, State) ->
     with_public_dns(fun() ->
-        {ok, _} = enterprise_webhook_logic:configure_tx(C, ctx_a(State), #{
+        {ok, _} = enterprise_webhook_logic:configure_system_tx(C, ctx_a(State), #{
             url => <<"https://oa.example.com/hook">>, events => [<<"file.confirmed">>]
         }),
         ?assertMatch(
@@ -1389,7 +1382,7 @@ emit_unsubscribed(C, State) ->
 
 emit_file_confirmed(C, State) ->
     with_public_dns(fun() ->
-        {ok, _} = enterprise_webhook_logic:configure_tx(C, ctx_a(State), #{
+        {ok, _} = enterprise_webhook_logic:configure_system_tx(C, ctx_a(State), #{
             url => <<"https://oa.example.com/hook">>, events => [<<"file.confirmed">>]
         }),
         Key = presigned_key(C, State),
@@ -1403,8 +1396,11 @@ emit_file_confirmed(C, State) ->
             {ok, Confirm} = enterprise_asset_logic:confirm_tx(C, ctx_a(State), #{object_key => Key}),
             Delivery = one(
                 C,
-                <<"SELECT event_type FROM bot_delivery WHERE payload::text LIKE $1 LIMIT 1">>,
-                [<<"%", (integer_to_binary(maps:get(<<"file_id">>, Confirm)))/binary, "%">>]
+                <<"SELECT event_type FROM bot_delivery WHERE bot_id = $1 AND payload::text LIKE $2 LIMIT 1">>,
+                [
+                    <<"esys:", (integer_to_binary(?SYS_A))/binary>>,
+                    <<"%", (integer_to_binary(maps:get(<<"file_id">>, Confirm)))/binary, "%">>
+                ]
             ),
             ?assertEqual(<<"file.confirmed">>, maps:get(<<"event_type">>, Delivery))
         after
@@ -1418,26 +1414,30 @@ emit_file_confirmed(C, State) ->
 
 seed_dead_delivery(C, State) ->
     with_public_dns(fun() ->
-        {ok, _} = enterprise_webhook_logic:configure_tx(C, ctx_a(State), #{
+        Ctx = ctx_a(State),
+        {ok, _} = enterprise_webhook_logic:configure_system_tx(C, Ctx, #{
             url => <<"https://oa.example.com/hook">>,
             events => [<<"message.enterprise.accepted">>]
         }),
-        {ok, Result} = enterprise_message_logic:direct_tx(C, ctx_a(State), direct_input_human()),
-        _ = msg_row_id(C, maps:get(<<"msg_id">>, Result)),
-        %% 种子选择必须自隔离：无归属过滤的全表 LIMIT 1 会拿到同事务族/
-        %% 同套件先前用例已 replay 过的投递（ewh_replay_of 在途唯一索引
-        %% 仲裁 → replay_already_queued）。限定本 org 且排除已 replay 行。
+        {ok, emitted} = enterprise_webhook_logic:emit_event_tx(
+            C,
+            Ctx,
+            <<"message.enterprise.accepted">>,
+            #{resource_type => <<"msg_c2c">>, resource_id => 99}
+        ),
+        %% 种子选择必须自隔离：限定本 org/system 且排除已 replay 行。
         Did = one(
             C,
             <<
                 "SELECT delivery_id FROM bot_delivery d"
                 " WHERE d.idempotency_key LIKE 'evt-%'"
                 " AND d.ewh_owner_organization_id = $1"
+                " AND d.ewh_owner_integration_system_id = $2"
                 " AND NOT EXISTS ("
                 "   SELECT 1 FROM bot_delivery r WHERE r.ewh_replay_of = d.delivery_id)"
                 " ORDER BY d.created_at DESC LIMIT 1"
             >>,
-            [?ORG_A]
+            [?ORG_A, ?SYS_A]
         ),
         maps:get(<<"delivery_id">>, Did)
     end).
@@ -1524,7 +1524,8 @@ find_delivery_row(C, DeliveryId) ->
         C,
         <<
             "SELECT delivery_id, bot_id, event_type, payload::text AS payload,"
-            " attempt_count, webhook_url, webhook_host, pinned_ip"
+            " attempt_count, webhook_url, webhook_host, pinned_ip,"
+            " ewh_owner_organization_id, ewh_owner_integration_system_id"
             " FROM bot_delivery WHERE delivery_id = $1"
         >>,
         [DeliveryId]
@@ -1601,6 +1602,11 @@ with_delivery_stubs(_Captured, SenderReply, Fun) ->
             _ -> <<"stub-secret">>
         end,
     meck:expect(enterprise_webhook_repo, get_secret, fun(_Principal) -> {ok, Secret} end),
+    ok = meck:new(enterprise_webhook_config_repo, [passthrough, no_passthrough_cover]),
+    meck:expect(enterprise_webhook_config_repo, secret_enc_of, fun(_O, _S) ->
+        {ok, <<"stub-enc">>}
+    end),
+    meck:expect(enterprise_webhook_config_repo, decrypt_secret, fun(_E) -> {ok, Secret} end),
     ok = meck:new(bot_webhook_delivery_repo, [passthrough, no_passthrough_cover]),
     meck:expect(bot_webhook_delivery_repo, mark_success, fun(_D, _N) -> {ok, 1} end),
     meck:expect(bot_webhook_delivery_repo, mark_retry, fun(_D, _S, _N, _T) -> {ok, 1} end),
@@ -1616,6 +1622,7 @@ with_delivery_stubs(_Captured, SenderReply, Fun) ->
         Fun()
     after
         meck:unload(enterprise_webhook_repo),
+        meck:unload(enterprise_webhook_config_repo),
         meck:unload(bot_webhook_delivery_repo),
         meck:unload(bot_webhook_delivery_sender)
     end.
@@ -1628,6 +1635,11 @@ with_secret_stub(Fun) ->
             _ -> <<"stub-secret">>
         end,
     meck:expect(enterprise_webhook_repo, get_secret, fun(_P) -> {ok, Secret} end),
+    ok = meck:new(enterprise_webhook_config_repo, [passthrough, no_passthrough_cover]),
+    meck:expect(enterprise_webhook_config_repo, secret_enc_of, fun(_O, _S) ->
+        {ok, <<"stub-enc">>}
+    end),
+    meck:expect(enterprise_webhook_config_repo, decrypt_secret, fun(_E) -> {ok, Secret} end),
     ok = meck:new(bot_webhook_delivery_repo, [passthrough, no_passthrough_cover]),
     meck:expect(bot_webhook_delivery_repo, mark_success, fun(_D, _N) -> {ok, 1} end),
     meck:expect(bot_webhook_delivery_repo, mark_retry, fun(_D, _S, _N, _T) -> {ok, 1} end),
@@ -1637,6 +1649,7 @@ with_secret_stub(Fun) ->
         Fun()
     after
         meck:unload(enterprise_webhook_repo),
+        meck:unload(enterprise_webhook_config_repo),
         meck:unload(bot_webhook_delivery_repo)
     end.
 
@@ -1823,11 +1836,11 @@ reply_captured_raw() ->
 
 %% INT-09 POST /api/internal/v1/messages/direct（application 代发）：
 %% 修前在 with_principal/2 → find_tx(Conn, AppId) 处 undef → 500。
-repair_int09_handler(C, State) ->
-    Ctx = repair_ctx(C, State),
+repair_int09_handler(C, _State) ->
+    Ctx = sys_ctx(?ORG_A, ?SYS_A, ?KEY_A),
     Body =
         jsone:encode(#{
-            <<"sender_mode">> => <<"application">>,
+            <<"sender_mode">> => <<"system">>,
             <<"recipient_user_id">> => ?EXT_A1,
             <<"msg_type">> => <<"text">>,
             <<"content">> => <<"repair-f2-high INT-09 via handler"/utf8>>
@@ -1847,10 +1860,39 @@ repair_int09_handler(C, State) ->
         end
     end).
 
+%% R09（IMBOY_Internal_API_ROOT）：旧 INT-12/23 HTTP 面已收敛到 system 腿，
+%% handler 壳测试改走 ibs_ integration_system Ctx + 配置表（旧 App 域 ctx 不再
+%% 是 internal 面合法主体）；legacy 模块保留薄委托，仍经其 init/2 验证分派链。
+-define(REPAIR_SYS_ID, 991701).
+
+seed_repair_system(C) ->
+    {ok, _} = elib_pg:query(
+        C,
+        <<
+            "INSERT INTO enterprise_integration_system (id, name, display_name, status)"
+            " VALUES ($1, $2, $2, 'active')"
+        >>,
+        [?REPAIR_SYS_ID, <<"epgz04-wh-sys">>]
+    ),
+    ?REPAIR_SYS_ID.
+
+repair_system_ctx(SysId) ->
+    #{
+        authentication => hmac,
+        source_kind => integration_system,
+        source_id => SysId,
+        integration_system_id => SysId,
+        organization_id => ?ORG_A,
+        principal_user_id => null,
+        credential_id => 0
+    }.
+
 %% INT-12 PUT /api/internal/v1/webhook（configure）：
-%% 修前在 with_principal/2 → find_tx(Conn, AppId) 处 undef → 500。
-repair_int12_handler(C, State) ->
-    Ctx = repair_ctx(C, State),
+%% 修前在 with_principal/2 → find_tx(Conn, AppId) 处 undef → 500；R09 起为
+%% system 配置语义（secret_once 外壳）。
+repair_int12_handler(C, _State) ->
+    SysId = seed_repair_system(C),
+    Ctx = repair_system_ctx(SysId),
     Body =
         jsone:encode(#{
             <<"url">> => <<"https://oa.example.com/hook">>,
@@ -1866,7 +1908,8 @@ repair_int12_handler(C, State) ->
                     }),
                 {200, Decoded} = reply_captured(),
                 ?assertEqual(<<"https://oa.example.com/hook">>, maps:get(<<"url">>, Decoded)),
-                Secret = maps:get(<<"secret">>, Decoded),
+                ?assertEqual(true, maps:get(<<"rotated">>, Decoded)),
+                #{<<"secret">> := Secret} = maps:get(<<"secret_once">>, Decoded),
                 ?assert(is_binary(Secret) andalso byte_size(Secret) > 40)
             after
                 meck:unload(cowboy_req)
@@ -1874,13 +1917,23 @@ repair_int12_handler(C, State) ->
         end)
     end).
 
-%% INT-23 GET /api/internal/v1/webhook/deliveries（投递列表 + 健康度摘要）：
+%% INT-23 GET /api/internal/v1/webhook/deliveries（投递列表）：
 %% 修前在 delivery_ctx/2 → find_tx(Conn, AppId) 处 undef → 500。
-%% CP-CON-02：CURSOR-V2 keyset 读面（DEC-INT23-COMPAT）——形状为
-%% {items, page_size, has_more, next_cursor, summary}；旧 page/size query
-%% 出现即 versioned 400 cursor_required_v1（进事务前拒绝）。
-repair_int23_handler(C, State) ->
-    Ctx = repair_ctx(C, State),
+%% CP-CON-02：CURSOR-V2 keyset 读面（DEC-INT23-COMPAT）——R09 统一 system
+%% 语义信封 {items, page_size, has_more, next_cursor}（无 summary）；旧 page/size
+%% query 出现即 versioned 400 cursor_required_v1（进事务前拒绝）。
+repair_int23_handler(C, _State) ->
+    SysId = seed_repair_system(C),
+    Ctx = repair_system_ctx(SysId),
+    {ok, _} = enterprise_webhook_config_repo:insert_tx(C, #{
+        id => enterprise_webhook_config_repo:next_id(),
+        organization_id => ?ORG_A,
+        integration_system_id => SysId,
+        url => <<"https://oa.example.com/hook">>,
+        events_json => jsone:encode([<<"file.confirmed">>]),
+        status => 1,
+        signing_secret_enc => <<"dummy-enc">>
+    }),
     with_pool_shim(C, fun() ->
         mock_cowboy(<<"GET">>, #{qs => []}),
         try
@@ -1889,11 +1942,10 @@ repair_int23_handler(C, State) ->
                     action => deliveries, enterprise_internal => Ctx
                 }),
             {200, Decoded} = reply_captured(),
-            %% 形状：CURSOR-V2 页（items/page_size/has_more/next_cursor）+
-            %% summary（健康度摘要），见 enterprise_webhook_repo:
-            %% page_deliveries_tx/6（CP-CON-02 keyset）。
+            %% 形状：CURSOR-V2 页（items/page_size/has_more/next_cursor），见
+            %% enterprise_webhook_repo:page_deliveries_system_tx（R09 统一语义）。
             ?assert(is_list(maps:get(<<"items">>, Decoded))),
-            ?assert(is_map(maps:get(<<"summary">>, Decoded))),
+            ?assertNot(maps:is_key(<<"summary">>, Decoded)),
             ?assertEqual(false, maps:get(<<"has_more">>, Decoded)),
             ?assertEqual(null, maps:get(<<"next_cursor">>, Decoded)),
             ?assertEqual(20, maps:get(<<"page_size">>, Decoded))
@@ -2005,14 +2057,12 @@ attachment_contract_suite() ->
                     {"presign_invalid", fun presign_invalid/2},
                     {"confirm_success", fun confirm_success/2},
                     {"confirm_not_presigned", fun confirm_not_presigned/2},
-                    {"confirm_cross_app", fun confirm_cross_app/2},
+                    {"confirm_cross_system", fun confirm_cross_system/2},
                     {"confirm_not_found", fun confirm_not_found/2},
                     {"confirm_too_large", fun confirm_too_large/2}
                 ]
             ]
         end}}.
-
-repair_ctx(C, State) -> enterprise_hmac_test_support:context_tx(C, ?ORG_A, maps:get(app_a, State)).
 
 %% This policy-only case owns its mocks; it must not boot/stop the PG fixture's application.
 unit_mecks(Configs, Test) ->

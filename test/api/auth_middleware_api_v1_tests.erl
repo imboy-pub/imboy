@@ -79,7 +79,8 @@ web_seat_auth_case(Path) ->
             ]}
         ],
         fun() ->
-            Result = auth_middleware_api_v1:execute(#{}, #{}),
+            Req = #{method => <<"POST">>},
+            Result = auth_middleware_api_v1:execute(Req, #{}),
             %% 免设备签名：verify_sign 一次都不进（修复前 902 拦死点）。
             ?assertEqual(0, meck:num_calls(auth_ds, verify_sign, 2)),
             %% JWT 门不放宽：非 option 非 open → do_authorization 强校验分支。
@@ -119,10 +120,11 @@ qr_login_auth_case(Path, Expected) ->
             ]}
         ],
         fun() ->
-            Result = auth_middleware_api_v1:execute(#{}, #{}),
+            Req = #{method => <<"POST">>},
+            Result = auth_middleware_api_v1:execute(Req, #{}),
             case Expected of
                 open ->
-                    ?assertEqual({ok, #{}, #{}}, Result),
+                    ?assertEqual({ok, Req, #{}}, Result),
                     ?assertEqual(0, meck:num_calls(auth_ds, verify_sign, 2));
                 protected ->
                     ?assertMatch({stop, #{auth_error := 902}}, Result),

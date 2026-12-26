@@ -1,0 +1,6 @@
+[package]
+name = "ac082-cipher-fixture"
+version = "0.1.0"
+edition = "2021"
+[dependencies]
+vodozemac = "=0.11.2"

@@ -366,7 +366,8 @@ journey_steps_1_4(State, J) ->
         ),
     ?assertEqual(200, maps:get(status, RPersons), {persons, RPersons}),
     ?assertEqual(4, length(maps:get(<<"items">>, json(RPersons))), {r, RPersons}),
-    %% ④ (A) 域隔离：application 凭证调 INT-57 → 404（仅 ibs_ 可开通）。
+    %% ④ (A) 域隔离：旧应用凭证已退役，parse 层即 invalid_credential(401)；
+    %% 只有 ibs_ 系统凭证可开通（无兼容、无回退）。
     AppHeaders = maps:merge(
         intbe02_http_support:auth(maps:get(cred_a, State)),
         intbe02_http_support:idem(<<"e2e-j-app-1">>)
@@ -379,7 +380,11 @@ journey_steps_1_4(State, J) ->
             persons_body([{AdminExt, AdminMob}]),
             AppHeaders
         ),
-    ?assertEqual(404, maps:get(status, RApp), {app_domain, RApp}),
+    ?assertEqual(401, maps:get(status, RApp), {app_domain, RApp}),
+    ?assertEqual(
+        <<"invalid_credential">>,
+        maps:get(<<"code">>, maps:get(<<"error">>, json(RApp)))
+    ),
     J#{org_id => OrgId}.
 
 %% ⑤⑥⑦⑧：批量开通 → 幂等重放 → 同号幂等 → 异号拒绝。

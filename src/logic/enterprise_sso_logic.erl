@@ -205,11 +205,6 @@ verify_order(Conn, Ctx, Assertion, AssertionSig, A, CodeChallenge, _CCM) ->
     case enterprise_sso_repo:find_key_by_credential_id(Conn, CredId) of
         {ok, #{<<"credential_prefix">> := Iss, <<"signing_secret">> := Secret} = KeyRow} ->
             ExpectedSig = sign_assertion(Assertion, Secret),
-            io:format(
-                user,
-                "~nBE10DBG sig_actual=~p sig_expected=~p secret_sha=~p iss=~p~n",
-                [AssertionSig, ExpectedSig, crypto:hash(sha256, Secret), Iss]
-            ),
             case const_time_eq(AssertionSig, ExpectedSig) of
                 true ->
                     %% ④ 时间窗（R1-b-D ④′：iat≤now+300；时间窗未命中≠重放）

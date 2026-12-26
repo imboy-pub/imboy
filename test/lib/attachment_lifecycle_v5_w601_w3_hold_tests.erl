@@ -126,13 +126,18 @@ hold_all_entrypoint(S, ScBin, Idx, ScopeVal, EP) ->
     Id = leaf_id(Driver, Idx),
     CtrlKey = he_ctrl_key(Key),
     CtrlId = Id + 1,
+    ScopeRef =
+        case EP of
+            app_retention_purge -> ?SUP:governance_scope_ref();
+            _ -> scope_ref_fixture(ScopeVal)
+        end,
     Quad = ?SUP:seed_identity(S, Driver, Key),
     ok = ?SUP:seed_confirmed_live(
-        Conn, Key, Id, null, Quad, ScopeVal, scope_ref_fixture(ScopeVal), null
+        Conn, Key, Id, null, Quad, ScopeVal, ScopeRef, null
     ),
     CtrlQuad = ?SUP:seed_identity(S, Driver, CtrlKey),
     ok = ?SUP:seed_confirmed_live(
-        Conn, CtrlKey, CtrlId, null, CtrlQuad, ScopeVal, scope_ref_fixture(ScopeVal), null
+        Conn, CtrlKey, CtrlId, null, CtrlQuad, ScopeVal, ScopeRef, null
     ),
     %% Independent primary/control windows overlap; governance still runs serially
     %% only after BOTH original three-second windows have naturally elapsed.
@@ -153,7 +158,11 @@ hold_all_entrypoint(S, ScBin, Idx, ScopeVal, EP) ->
         Conn, "SELECT lifecycle_state FROM attachment WHERE path=$1", [CtrlKey]
     ),
     %% 主资产：治理行在场 => 协议入口 23510 且资产行保留。
-    Cleanup = ?SUP:install_governance(Conn, Id, fixture_atom(ScBin)),
+    Cleanup =
+        case EP of
+            app_retention_purge -> ?SUP:install_system_governance(Conn, Id, fixture_atom(ScBin));
+            _ -> ?SUP:install_governance(Conn, Id, fixture_atom(ScBin))
+        end,
     ?assertMatch(
         {error, #error{code = <<"23510">>}},
         ?SUP:e(Conn, "SELECT fn_v5_intent_ordinary_delete($1,'w601w3 hold')", [Key])
@@ -417,8 +426,13 @@ hold_gc_race(S, Driver, ScBin, DomBin, Idx, Scope) ->
     Key = hr_key(Driver, ScBin, DomBin),
     Id = leaf_id(Driver, Idx),
     Quad = ?SUP:seed_identity(S, Driver, Key),
+    ScopeRef =
+        case DomBin of
+            <<"enterprise">> -> ?SUP:governance_scope_ref();
+            <<"ordinary">> -> scope_ref_fixture(Scope)
+        end,
     ok = ?SUP:seed_confirmed(
-        Conn, Key, Id, Id, Quad, Scope, scope_ref_fixture(Scope), null
+        Conn, Key, Id, Id, Quad, Scope, ScopeRef, null
     ),
     %% 迁移 270 hold_guard（fn_cross_enterprise_hold_guard loop 1）在装
     %% workspace hold 时对 ws 内 live 资产按物理键复核——key 已入任一删除

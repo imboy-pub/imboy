@@ -595,12 +595,11 @@ e2ee_c2g_push_body_never_leaks_test() ->
 %% 防止"断言不执行静默通过"。
 %% ===================================================================
 
-%% DND 桩辅助：按 Uid 返回是否命中，并把收到的分钟数回传供域断言
+%% 通过 meck 调用记录核对用户，避免向后续用例遗留邮箱消息。
 stub_dnd(HitUids) ->
     %% D02 后 dnd_muted 委托 is_dnd_now/1：当地分钟换算在 DS 内部（PG）完成，
     %% mock 面只按 Uid 判定（传输仍全 mock，不触真推送渠道）。
     meck:expect(user_dnd_rule_ds, is_dnd_now, fun(Uid) ->
-        self() ! {dnd_checked, Uid},
         lists:member(Uid, HitUids)
     end).
 
@@ -714,11 +713,66 @@ dnd_checked_once_for_offline_user_test() ->
         stub_dnd([]),
         meck:expect(push_notification_ds, send_to_user_with_data, fun(_, _, _, _) -> ok end),
         ?assertEqual(ok, push_notification_logic:notify_offline_user(9, <<"title">>, <<"body">>)),
-        receive
-            {dnd_checked, 9} ->
-                ok
-        after 1000 ->
-            erlang:error(dnd_not_checked)
-        end,
+        ?assertEqual(1, meck:num_calls(user_dnd_rule_ds, is_dnd_now, [9])),
         ?assertEqual(1, meck:num_calls(user_dnd_rule_ds, is_dnd_now, '_'))
     end).
+
+organization_direct_read_key_test() ->
+    ?WITH_MECKS(
+        [
+            imboy_syn,
+            msg_read_repo,
+            organization_direct_conversation_access_ds,
+            push_notification_ds
+        ],
+        fun() ->
+            meck:expect(imboy_syn, count_user, fun(202) -> 0 end),
+            meck:expect(organization_direct_conversation_access_ds, admit, fun(9001, 101, 202) ->
+                {ok, #{}}
+            end),
+            meck:expect(organization_direct_conversation_access_ds, deliver, fun(9001, 202, 123456) ->
+                ok
+            end),
+            meck:expect(msg_read_repo, get_read_status, fun(<<"org-push-1">>, 101) -> {ok, []} end),
+            meck:expect(push_notification_ds, send_organization_direct, fun(
+                202, Title, Body, Key, Guard
+            ) ->
+                ?assertEqual(<<"新消息"/utf8>>, Title),
+                ?assertEqual(<<"发来一条消息"/utf8>>, Body),
+                ?assertEqual(
+                    <<"1e7dd42e6975ce62c9a47f2565435b7b51956284f102bdfab486e2b64ce0f783">>, Key
+                ),
+                ?assert(Guard()),
+                meck:expect(msg_read_repo, get_read_status, fun(<<"org-push-1">>, 101) ->
+                    {ok, [#{<<"to_uid">> => 202}]}
+                end),
+                ?assertNot(Guard()),
+                meck:expect(msg_read_repo, get_read_status, fun(_, _) -> {ok, []} end),
+                meck:expect(organization_direct_conversation_access_ds, deliver, fun(
+                    9001, 202, 123456
+                ) ->
+                    {error, not_visible}
+                end),
+                ?assertNot(Guard()),
+                meck:expect(organization_direct_conversation_access_ds, deliver, fun(
+                    9001, 202, 123456
+                ) ->
+                    ok
+                end),
+                meck:expect(organization_direct_conversation_access_ds, admit, fun(_, _, _) ->
+                    {error, revoked}
+                end),
+                ?assertNot(Guard()),
+                ok
+            end),
+            Send = fun() ->
+                push_notification_logic:notify_organization_direct(
+                    202, 9001, 424242, <<"org-push-1">>, 101, 123456
+                )
+            end,
+            ?assertEqual(ok, Send()),
+            meck:expect(imboy_syn, count_user, fun(202) -> 1 end),
+            ?assertEqual(ok, Send()),
+            ?assertEqual(1, meck:num_calls(push_notification_ds, send_organization_direct, 5))
+        end
+    ).

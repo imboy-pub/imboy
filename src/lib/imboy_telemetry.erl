@@ -8,7 +8,7 @@
 %%% 设计约束 / Design:
 %%%   1. 零侵入：IMBOY_UPTRACE_DSN 未配置时 init/0 直接返回，不启动任何
 %%%      otel 组件，未对接 Uptrace 的环境行为与此前完全一致。
-%%%   2. 不阻断启动：init 由 imboy_app:start/2 在 maybe_migrate 之后调用，
+%%%   2. 不阻断启动：init 由 imboy_app:start/2 在迁移（imboy_migrate:maybe_migrate）之后调用，
 %%%      内部异常全部捕获并记日志，遥测故障不影响 IM 主链路。
 %%%   3. 敏感值不落仓：DSN（含项目 token）只经 IMBOY_UPTRACE_DSN 环境变量
 %%%      注入（imboy_env:override_from_env/0），sys.config 不携带。
@@ -32,8 +32,8 @@
 -define(DEFAULT_OTLP_ENDPOINT, <<"http://127.0.0.1:14318">>).
 
 %% 本地等价类型：otel_span:name/0 在部分 SDK/PLT 组合下不可解析
-%% （dialyzer "Unknown type"），span 名实为 chardata，调用点均传 binary。
--type span_name() :: unicode:chardata().
+%% （dialyzer "Unknown type"），SDK 接受 binary 或 atom。
+-type span_name() :: binary() | atom().
 
 %% ===================================================================
 %% Public API
@@ -175,6 +175,21 @@ imboy_version() ->
 
 -spec imboy_telemetry_bin(term()) -> binary().
 imboy_telemetry_bin(V) when is_binary(V) -> V;
-imboy_telemetry_bin(V) when is_list(V) -> unicode:characters_to_binary(V);
+imboy_telemetry_bin(V) when is_list(V) ->
+    try unicode:characters_to_binary(version_chars(V)) of
+        Bin when is_binary(Bin) -> Bin;
+        _ -> <<>>
+    catch
+        error:badarg -> <<>>
+    end;
 imboy_telemetry_bin(V) when is_atom(V) -> atom_to_binary(V, utf8);
-imboy_telemetry_bin(_) -> <<>>.
+imboy_telemetry_bin(_) ->
+    <<>>.
+
+-spec version_chars(list()) -> string().
+version_chars([]) ->
+    [];
+version_chars([Char | Rest]) when is_integer(Char), Char >= 0, Char =< 16#10FFFF ->
+    [Char | version_chars(Rest)];
+version_chars(_) ->
+    erlang:error(badarg).

@@ -367,3 +367,38 @@ role_accepts_vice_owner_value_test_() ->
             ?assertEqual(200, maps:get(response_status, Req))
         end
     ).
+
+invite_scope_failure_stops_join_test() ->
+    pure_mock_fixture:run(fun() -> invite_scope_failure_stops_join() end).
+
+invite_scope_failure_stops_join() ->
+    %% This peer inherits the production code path in a warm build.
+    Source = "src/api/group_member_handler.erl",
+    {ok, group_member_handler, Beam} = compile:file(Source, [binary, {d, 'TEST'}, {i, "include"}]),
+    {module, group_member_handler} = code:load_binary(group_member_handler, Source, Beam),
+    pure_mock_fixture:with_mocks(
+        [
+            {group_member_logic, [
+                {get_group_capacity, 1, fun(55) -> #{<<"member_max">> => 20} end}
+            ]},
+            {group_logic, [{find_by_id, 2, fun(55, _) -> {error, unavailable} end}]},
+            {elib_response, [
+                {error_with_status, 4, fun(req, Status, Code, Status) -> {Status, Code} end}
+            ]}
+        ],
+        fun() ->
+            ?assertEqual(
+                {503, <<"service_unavailable">>},
+                group_member_handler:join_with_capacity(req, <<"55">>, 55, [77], <<"invite">>, #{
+                    invite_issuer => 88
+                })
+            ),
+            ?assertEqual(0, meck:num_calls(group_member_logic, journal_group_epoch, 1)),
+            ?assertEqual(
+                {403, <<"invalid_group_invitation">>},
+                group_member_handler:join_admission_failure_response(
+                    req, 55, invalid_group_invitation
+                )
+            )
+        end
+    ).

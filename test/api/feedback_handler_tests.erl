@@ -218,3 +218,36 @@ page_reply_permission_denied_test_() ->
             ?assertEqual(?ERR_FORBIDDEN, maps:get(response_status, Req))
         end
     ).
+
+write_feedback_test_() ->
+    ?WITH_MECKS(
+        [
+            {elib_param, [{post, 1, fun(Req) -> Req end}]},
+            {feedback_ds, [
+                {write, 4, fun
+                    (change, 501, 11, <<"edit">>) -> ok;
+                    (reply, 501, 11, <<"append">>) -> ok;
+                    (_, 501, 12, _) -> {error, forbidden}
+                end}
+            ]},
+            {elib_response, [
+                {success, 1, fun(Req) -> Req#{status => 200} end},
+                {error_with_status, 4, fun(Req, S, _, _) -> Req#{status => S} end}
+            ]}
+        ],
+        fun() ->
+            Check = fun(Op, Id, Body, Expected) ->
+                {ok, Result, _} = feedback_handler:init(
+                    #{<<"id">> => Id, <<"content">> => Body},
+                    #{action => Op, current_uid => 501}
+                ),
+                ?assertEqual(Expected, maps:get(status, Result))
+            end,
+            Check(change, 11, <<"edit">>, 200),
+            Check(reply, 11, <<"append">>, 200),
+            Check(change, 12, <<"edit">>, 403),
+            Check(reply, 12, <<"append">>, 403),
+            Check(change, 11, <<" ">>, 400),
+            Check(reply, 1 bsl 63, <<"append">>, 400)
+        end
+    ).

@@ -13,10 +13,10 @@ post:
     仅可对**同组织已映射用户**发起；发送者形态固定为 human（代 OA 用户）。
     平台没有自动通过/确认、删除好友、批量加好友的 API。
   security:
-    - ibIntHmacCredential: []
-      ibIntHmacTimestamp: []
-      ibIntHmacNonce: []
-      ibIntHmacSignature: []
+    - ibsHmacCredential: []
+      ibsHmacTimestamp: []
+      ibsHmacNonce: []
+      ibsHmacSignature: []
   operationId: internalFriendRequestCreate
   parameters:
     - name: Idempotency-Key

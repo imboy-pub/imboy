@@ -1,5 +1,6 @@
 -module(attachment_avatar_publication_repo).
 -moduledoc "头像公开复制意图；未知远端结果保留源附件。".
+-export([claim_tx/3, complete_tx/3]).
 -export([reserve/2, start_copy/1, finish_copy/3, discard_reserved/1]).
 
 %% This transaction commits before scanning or Copy. Source and destination
@@ -28,6 +29,15 @@ reserve(ObjectKey, PublicBucket) when
     );
 reserve(_, _) ->
     {error, invalid_avatar_publication}.
+
+%% Called only after the scanned winner has been rechecked under the attachment lock.
+claim_tx(C, #{<<"id">> := Aid} = Row, Bucket) ->
+    case reserve_row(C, Row, Bucket) of
+        {ok, _, <<"reserved">>} -> mark_unknown(C, Aid);
+        {ok, _, <<"complete">>} -> {ok, already_complete};
+        {ok, _, _} -> {error, avatar_publication_unsettled};
+        {error, _} = Error -> Error
+    end.
 
 reserve_row(
     C, #{<<"id">> := Aid, <<"path">> := Key, <<"storage_container">> := Source} = Row, Bucket
@@ -131,8 +141,17 @@ finish_copy(_, _, {error, _} = Error) ->
     Error.
 
 settle(Aid, Token, State) when is_binary(Token), byte_size(Token) =:= 36 ->
+    elib_pg:with_conn(fun(C) -> settle_tx(C, Aid, Token, State) end);
+settle(_, _, _) ->
+    {error, avatar_publication_unsettled}.
+
+complete_tx(C, Aid, Token) when is_binary(Token), byte_size(Token) =:= 36 ->
+    settle_tx(C, Aid, Token, <<"complete">>).
+
+settle_tx(C, Aid, Token, State) ->
     case
         elib_pg:query(
+            C,
             <<
                 "UPDATE public.attachment_avatar_publication SET state=$3,"
                 " dispatch_token=CASE WHEN $3='reserved' THEN NULL ELSE dispatch_token END,"
@@ -144,9 +163,7 @@ settle(Aid, Token, State) when is_binary(Token), byte_size(Token) =:= 36 ->
     of
         {ok, [#{<<"state">> := State}]} -> ok;
         _ -> {error, avatar_publication_unsettled}
-    end;
-settle(_, _, _) ->
-    {error, avatar_publication_unsettled}.
+    end.
 
 %% Only a never-dispatched reservation may be discarded after scan failure.
 discard_reserved(Aid) ->

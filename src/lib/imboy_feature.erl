@@ -64,7 +64,10 @@ compiled(Feature) when is_binary(Feature) ->
     lists:member(Feature, [atom_to_binary(Name, utf8) || Name <- ?IMBOY_COMPILED_FEATURES]) orelse
         lists:member(Feature, [atom_to_binary(Name, utf8) || Name <- ?RUNTIME_DOMAIN_FEATURES]);
 compiled(Feature) when is_list(Feature) ->
-    compiled(unicode:characters_to_binary(Feature)).
+    case unicode:characters_to_binary(Feature) of
+        Bin when is_binary(Bin) -> compiled(Bin);
+        _ -> error(function_clause)
+    end.
 
 -spec compiled_features() -> [atom()].
 compiled_features() ->
@@ -134,6 +137,8 @@ route_feature(admin, adm_admin_handler, Action) when
     e2ee;
 route_feature(api, channel_discovery_handler, _Action) ->
     channel_discover;
+route_feature(api, channel_handler_order_confirm, _Action) ->
+    channel_order;
 route_feature(api, channel_handler_order, _Action) ->
     channel_order;
 route_feature(api, channel_handler_admin, Action) when
@@ -344,7 +349,10 @@ normalize_feature_key(Feature) when is_atom(Feature) ->
 normalize_feature_key(Feature) when is_binary(Feature) ->
     maybe_existing_feature_atom(Feature);
 normalize_feature_key(Feature) when is_list(Feature) ->
-    maybe_existing_feature_atom(unicode:characters_to_binary(Feature)).
+    case unicode:characters_to_binary(Feature) of
+        Bin when is_binary(Bin) -> maybe_existing_feature_atom(Bin);
+        _ -> undefined
+    end.
 
 -spec maybe_existing_feature_atom(binary()) -> atom() | undefined.
 maybe_existing_feature_atom(Feature) ->

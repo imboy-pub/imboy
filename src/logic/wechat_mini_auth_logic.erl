@@ -68,8 +68,16 @@ valid_code(Code) ->
 
 -spec provider_config() -> {ok, binary(), binary()} | {error, provider_unconfigured}.
 provider_config() ->
-    AppId = elib_cnv:safe_to_binary(config_ds:env(wechat_mini_appid, <<>>)),
-    Secret = elib_cnv:safe_to_binary(config_ds:env(wechat_mini_secret, <<>>)),
+    AppId = elib_cnv:safe_to_binary(
+        imboy_login_test_config:read(wechat_mini_appid, fun() ->
+            config_ds:env(wechat_mini_appid, <<>>)
+        end)
+    ),
+    Secret = elib_cnv:safe_to_binary(
+        imboy_login_test_config:read(wechat_mini_secret, fun() ->
+            config_ds:env(wechat_mini_secret, <<>>)
+        end)
+    ),
     case {AppId, Secret} of
         {<<>>, _} -> {error, provider_unconfigured};
         {_, <<>>} -> {error, provider_unconfigured};

@@ -178,8 +178,11 @@ reply_429(Req) ->
     reply_429(Req, 1000).
 
 reply_429(Req0, RetryAfterMs) ->
-    Req = cowboy_req:set_resp_header(<<"retry-after">>,
-        integer_to_binary(imboy_rate_limit:retry_after_seconds(RetryAfterMs)), Req0),
+    Req = cowboy_req:set_resp_header(
+        <<"retry-after">>,
+        integer_to_binary(imboy_rate_limit:retry_after_seconds(RetryAfterMs)),
+        Req0
+    ),
     Req1 = elib_response:error_with_status(
         Req,
         429,

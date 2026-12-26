@@ -84,10 +84,17 @@ seed_tenants(Conn) ->
     ),
     q(
         Conn,
-        "INSERT INTO enterprise_application"
-        " (id, organization_id, application_key, name, status)"
-        " VALUES (9103, 9101, 'w401h-9103', 'w401h app', 'active')"
-        " ON CONFLICT (organization_id, id) DO NOTHING"
+        "INSERT INTO enterprise_integration_system"
+        " (id, name, display_name, status)"
+        " VALUES (9103, 'w401h-sys', 'w401h-sys', 'active')"
+        " ON CONFLICT (name) DO NOTHING"
+    ),
+    q(
+        Conn,
+        "INSERT INTO enterprise_integration_org_binding"
+        " (system_id, external_organization_id, organization_id, enabled)"
+        " VALUES (9103, 'w401h-ext-org', 9101, true)"
+        " ON CONFLICT DO NOTHING"
     ),
     ok.
 
@@ -215,8 +222,8 @@ install_governance(Conn, AttId, hold_message) ->
     q(
         Conn,
         "INSERT INTO enterprise_attachment_retention(attachment_id,organization_id,"
-        " application_id,retention_until,hold_state,hold_set_at,hold_reason)"
-        " VALUES ($1,9101,9103,now()+interval '30 days','held',now(),'w401h message hold')"
+        " source_kind,integration_system_id,retention_until,hold_state,hold_set_at,hold_reason)"
+        " VALUES ($1,9101,'integration_system',9103,now()+interval '30 days','held',now(),'w401h message hold')"
         " ON CONFLICT (attachment_id) DO UPDATE SET hold_state='held',"
         " hold_set_at=now(), hold_reason='w401h message hold'",
         [AttId]
@@ -233,8 +240,8 @@ install_governance(Conn, AttId, hold_attachment) ->
     q(
         Conn,
         "INSERT INTO enterprise_attachment_retention(attachment_id,organization_id,"
-        " application_id,retention_until,hold_state,hold_set_at,hold_reason)"
-        " VALUES ($1,9101,9103,now()+interval '30 days','held',now(),'w401h attachment hold')"
+        " source_kind,integration_system_id,retention_until,hold_state,hold_set_at,hold_reason)"
+        " VALUES ($1,9101,'integration_system',9103,now()+interval '30 days','held',now(),'w401h attachment hold')"
         " ON CONFLICT (attachment_id) DO UPDATE SET hold_state='held',"
         " hold_set_at=now(), hold_reason='w401h attachment hold'",
         [AttId]
@@ -251,8 +258,8 @@ install_governance(Conn, AttId, future_retention) ->
     q(
         Conn,
         "INSERT INTO enterprise_attachment_retention(attachment_id,organization_id,"
-        " application_id,retention_until,hold_state,hold_set_at,hold_reason)"
-        " VALUES ($1,9101,9103,now() + interval '50 years','none',NULL,NULL)"
+        " source_kind,integration_system_id,retention_until,hold_state,hold_set_at,hold_reason)"
+        " VALUES ($1,9101,'integration_system',9103,now() + interval '50 years','none',NULL,NULL)"
         " ON CONFLICT (attachment_id) DO UPDATE SET retention_until=now()+ interval '50 years'",
         [AttId]
     ),
@@ -309,7 +316,7 @@ run_matrix(Conn, Fixture) ->
         <<"v5e2e/w401h/ent-", (integer_to_binary(run_base()))/binary, "-",
             (atom_to_binary(Fixture, utf8))/binary>>,
     seed_scoped_asset(
-        Conn, EntKey, Base + 2, enterprise, <<"org:9101/app:9103">>
+        Conn, EntKey, Base + 2, enterprise, <<"org:9101/sys:9103">>
     ),
     EntCleanup = install_governance(Conn, ?ASSET_BASE + Base + 2, Fixture),
 
@@ -339,7 +346,7 @@ run_matrix(Conn, Fixture) ->
     {ok, _, [{1}]} = epgsql:equery(
         Conn,
         "SELECT COUNT(*) FROM attachment WHERE path=$1 AND status=1"
-        " AND scope='enterprise' AND scope_ref='org:9101/app:9103'",
+        " AND scope='enterprise' AND scope_ref='org:9101/sys:9103'",
         [EntKey]
     ),
     {error, {<<"invalid_request">>, _}} = elib_pg:with_tx(fun(C) ->
@@ -443,7 +450,7 @@ run_matrix(Conn, Fixture) ->
     EbHold,
     ok.
 
-w401h_ctx() -> #{organization_id => 9101, application_id => 9103}.
+w401h_ctx() -> #{organization_id => 9101, source_kind => integration_system, source_id => 9103}.
 
 %% metadata 资产断言：行保留 + 零 ready job
 assert_no_delete(Conn, Key, Tag) ->

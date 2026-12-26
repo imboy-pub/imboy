@@ -129,10 +129,12 @@ garage_url(Url, Garage) ->
             {error, forbidden};
         true ->
             try uri_string:parse(Url) of
-                #{scheme := _, host := _, path := Path, query := Query} = U ->
+                #{scheme := _, host := _, path := Path, query := Query} = U when
+                    is_binary(Query), byte_size(Query) > 0
+                ->
                     Prefix = <<Garage/binary, "/">>,
                     Valid =
-                        safe_object_path(Path) andalso byte_size(Query) > 0 andalso
+                        safe_object_path(Path) andalso
                             not maps:is_key(userinfo, U) andalso not maps:is_key(fragment, U),
                     garage_url_result(Url, Prefix, Valid);
                 _ ->

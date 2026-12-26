@@ -20,6 +20,11 @@ result that may be used as the durable SERVER_ACK boundary.
     c2c_idempotency_key/3
 ]).
 -export_type([event/0]).
+%% 窄传输客户端的线还原结果须经同一归一入口（含 {timeout,_} → outcome_unknown），
+%% 契约测试据此锁定 remote 与 embedded 模式的 SERVER_ACK 边界逐字一致。
+-ifdef(TEST).
+-export([normalize_append_result/3]).
+-endif.
 
 -type event() :: #{
     event_id := binary(),
@@ -61,7 +66,9 @@ append_enterprise_c2c(Context, Epoch, Lease, Authority, Timeout) when
 ->
     case encode_enterprise_c2c(Context) of
         {ok, Event} ->
-            Result = imboy_journal:append_enterprise_c2c(Event, Epoch, Lease, Authority, Timeout),
+            Result = msg_journal_route:append_enterprise_c2c(
+                Event, Epoch, Lease, Authority, Timeout
+            ),
             normalize_enterprise_append_result(Result);
         {error, _} = Error ->
             Error
@@ -112,7 +119,7 @@ append_owned(#{event_id := EventId, partition_key := Partition} = Encoded, Epoch
     %% passes the same validation.
     Event = Encoded#{event_type => <<"message.c2c.accepted">>},
     normalize_append_result(
-        imboy_journal:append_if_owner_and_lease(Event, Epoch, Proof, Timeout),
+        msg_journal_route:append_if_owner_and_lease(Event, Epoch, Proof, Timeout),
         EventId,
         Partition
     ).
@@ -159,12 +166,27 @@ append_group_text(
 ->
     ExpireSecs = maps:get(expire_secs, Request, undefined),
     ReplyTo = maps:get(reply_to, Request, undefined),
+    Envelope = maps:get(encrypted_meta, Request, undefined),
     ValidMeta =
-        (ExpireSecs =:= undefined orelse is_integer(ExpireSecs)) andalso
+        (Envelope =:= undefined orelse
+            (is_binary(Envelope) andalso byte_size(Envelope) > 0 andalso byte_size(Envelope) =< 256 andalso
+                Created < 1 bsl 63 andalso ExpireSecs =:= undefined andalso
+                ReplyTo =:= undefined andalso not is_map_key(agent_task_card, Request))) andalso
+            (ExpireSecs =:= undefined orelse is_integer(ExpireSecs)) andalso
             (ReplyTo =:= undefined orelse is_map(ReplyTo)),
     case ValidMeta of
         true ->
-            Body = group_text_body(Group, Actor, Device, Id, Text, Created, ExpireSecs, ReplyTo),
+            Base = group_text_body(Group, Actor, Device, Id, Text, Created, ExpireSecs, ReplyTo),
+            Body =
+                case Request of
+                    #{encrypted_meta := Meta} when is_binary(Meta), byte_size(Meta) =< 256 ->
+                        <<"C2GE", Group:64, Actor:64, (byte_size(Meta)):16, Meta/binary,
+                            (byte_size(Device)):16, Device/binary, (byte_size(Id)):8, Id/binary,
+                            Created:64, 1:8, Text/binary>>;
+                    #{agent_task_card := Card} when is_map(Card) -> Base#{<<"agent_task">> => Card};
+                    _ ->
+                        Base
+                end,
             append_group_text_with_meta(Group, Actor, Id, Body, Mapping, Proof, Timeout);
         false ->
             {error, invalid_group_text}
@@ -185,21 +207,26 @@ append_group_text_with_meta(
     %% The PostgreSQL recipient snapshot uses a single C2G message-ID namespace.
     %% Keep it global in the WAL while binding retries to the full event body.
     EventId = msg_journal_c2g_device_ack:message_event_id(Id),
+    {Schema, Payload} =
+        case is_binary(Body) of
+            true -> {3, Body};
+            false -> {1, jsone:encode(Body)}
+        end,
     Event = #{
         event_id => EventId,
         idempotency_key => EventId,
         partition_key => Partition,
         event_type => <<"message.c2g.accepted">>,
         producer_id => integer_to_binary(Actor),
-        schema_version => 1,
+        schema_version => Schema,
         accepted_at_ms => erlang:system_time(millisecond),
-        payload => jsone:encode(Body)
+        payload => Payload
     },
     Deadline = erlang:monotonic_time(millisecond) + Timeout,
-    case imboy_journal:group_send_context(Group, Epoch, Proof, Timeout) of
+    case msg_journal_route:group_send_context(Group, Epoch, Proof, Timeout) of
         {ok, {ok, #{member_version := Version, recipient_uids := Uids}}, _} ->
             Append = fun(Request, Budget) ->
-                Result = imboy_journal:append_group_with_sequence(
+                Result = msg_journal_route:append_group_with_sequence(
                     Request, Group, Epoch, Version, Proof, Budget
                 ),
                 normalize_group_append_result(Result, EventId, Partition)
@@ -260,7 +287,7 @@ group_retry(#{event_id := EventId} = Event, Append, Deadline) ->
     ReadBudget = (Deadline - erlang:monotonic_time(millisecond)) div 3,
     case ReadBudget > 0 of
         true ->
-            case imboy_journal:get_event(EventId, ReadBudget) of
+            case msg_journal_route:get_event(EventId, ReadBudget) of
                 {ok,
                     {ok,
                         #{recipient_uids := OriginalUids, accepted_at_ms := OriginalTime} = Stored},
@@ -307,7 +334,7 @@ recover_retry(#{event_id := EventId} = Event, Deadline) ->
         false ->
             {error, outcome_unknown};
         true ->
-            case imboy_journal:get_event(EventId, Timeout) of
+            case msg_journal_route:get_event(EventId, Timeout) of
                 {ok, {ok, Stored}, _Leader} -> match_committed_retry(Event, Stored);
                 _ -> {error, outcome_unknown}
             end
@@ -365,7 +392,7 @@ append(
         producer_id => ProducerId,
         payload => Payload
     },
-    normalize_append_result(imboy_journal:append(JournalEvent, Timeout), EventId, Partition);
+    normalize_append_result(msg_journal_route:append(JournalEvent, Timeout), EventId, Partition);
 append(_Event, _Timeout) ->
     {error, invalid_c2c_journal_event}.
 

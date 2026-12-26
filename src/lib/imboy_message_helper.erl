@@ -79,9 +79,16 @@ build_and_send(ToUid, MsgId, Msg, RetryType) ->
 %% % 使用自定义重试间隔
 %% Intervals = [2000, 5000, 7000],
 %% imboy_message_helper:build_and_send(ToId, MsgId, Msg, Intervals, []).
--spec build_and_send(pos_integer() | binary(), binary(), map(),
-                    binary() | [non_neg_integer()], list()) -> ok.
-build_and_send(ToUid, MsgId, Msg, RetryTypeOrIntervals, _Options) when is_list(RetryTypeOrIntervals) ->
+-spec build_and_send(
+    pos_integer() | binary(),
+    binary(),
+    map(),
+    binary() | [non_neg_integer()],
+    list()
+) -> ok.
+build_and_send(ToUid, MsgId, Msg, RetryTypeOrIntervals, _Options) when
+    is_list(RetryTypeOrIntervals)
+->
     % 自定义重试间隔
     MsgJson = encode_json(Msg),
     message_ds:send_next(ToUid, MsgId, MsgJson, RetryTypeOrIntervals);
@@ -128,9 +135,16 @@ encode_and_send(ToUid, MsgId, Msg, RetryType) ->
 %% % 使用自定义重试间隔
 %% Intervals = [2000, 5000, 7000],
 %% imboy_message_helper:encode_and_send(ToId, MsgId, Msg, Intervals, []).
--spec encode_and_send(pos_integer() | binary(), binary(), map(),
-                     binary() | [non_neg_integer()], list()) -> ok.
-encode_and_send(ToUid, MsgId, Msg, RetryTypeOrIntervals, _Options) when is_list(RetryTypeOrIntervals) ->
+-spec encode_and_send(
+    pos_integer() | binary(),
+    binary(),
+    map(),
+    binary() | [non_neg_integer()],
+    list()
+) -> ok.
+encode_and_send(ToUid, MsgId, Msg, RetryTypeOrIntervals, _Options) when
+    is_list(RetryTypeOrIntervals)
+->
     MsgJson = encode_json(Msg),
     message_ds:send_next(ToUid, MsgId, MsgJson, RetryTypeOrIntervals);
 encode_and_send(ToUid, MsgId, Msg, RetryType, _Options) when is_binary(RetryType) ->

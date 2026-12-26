@@ -47,9 +47,15 @@ decide(Req0, State, Action) ->
             elib_response:error(Req0, <<"task_id 必须提供"/utf8>>, ?ERR_BAD_REQUEST);
         TaskId ->
             Result =
-                case Action of
-                    approve -> agent_task_observer:approve(TaskId, CurrentUid);
-                    reject -> agent_task_observer:reject(TaskId, CurrentUid)
+                case {Action, State} of
+                    {approve, #{journal_http_auth := Auth}} ->
+                        agent_task_observer:approve(TaskId, CurrentUid, Auth);
+                    {reject, #{journal_http_auth := Auth}} ->
+                        agent_task_observer:reject(TaskId, CurrentUid, Auth);
+                    {approve, _} ->
+                        agent_task_observer:approve(TaskId, CurrentUid);
+                    {reject, _} ->
+                        agent_task_observer:reject(TaskId, CurrentUid)
                 end,
             respond(Req0, TaskId, Result)
     end.

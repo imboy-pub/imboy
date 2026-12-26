@@ -15,7 +15,7 @@ validate_test_() ->
     ]}.
 
 setup() ->
-    Scratch = os:getenv("I03_TEST_ROOT"),
+    Scratch = os:getenv("I03_TEST_ROOT", os:getenv("TMPDIR", "/tmp")),
     true = is_list(Scratch) andalso filename:pathtype(Scratch) =:= absolute,
     Dir = filename:join(Scratch, binary_to_list(binary:encode_hex(crypto:strong_rand_bytes(12)))),
     ok = file:make_dir(Dir),

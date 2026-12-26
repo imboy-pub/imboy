@@ -120,7 +120,14 @@ a01_duplicate_seat_pk_conflicts() ->
             function_key => <<"customer_service">>,
             enabled => true,
             max_concurrent => 1
-        })
+        }),
+        ?assertEqual(
+            {error, conflict},
+            cs_seat_app:create_seat(Org, #{
+                workspace_id => ws(Scope),
+                business_identity_id => Service
+            })
+        )
     after
         ?FIX:cleanup(Scope)
     end.

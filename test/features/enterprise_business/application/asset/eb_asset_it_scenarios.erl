@@ -387,12 +387,17 @@ a03(Scope) ->
 %% ===================================================================
 
 a04(Scope) ->
+    eb_direct_test_support:with_direct_asset_fixture(fun() -> direct_scope_checks(Scope) end).
+
+direct_scope_checks(Scope) ->
     {Org, Ws} = ?L:tenant(Scope),
     OtherOrg = maps:get(other_org_id, Scope),
     OtherWs = maps:get(other_workspace_id, Scope),
     Actor = maps:get(actor_user_id, Scope),
 
-    {ok, AssetId, _Ref} = ?L:upload_and_confirm(Scope, Actor, <<"EB07-A04-scope">>),
+    Payload = <<"EB07-A04-scope">>,
+    Hash = ?L:sha256_hex(Payload),
+    AssetId = eb_direct_test_support:upload_canonical_owned(Scope, Actor, Payload, Hash),
     Guessed = eb_pg_test_fixture:id(),
 
     check(<<"EB-07-A04.1">>, <<"跨 Org 读取（同 asset id / 同 actor）被拒"/utf8>>, fun() ->
@@ -441,17 +446,12 @@ a04(Scope) ->
 
     check(<<"EB-07-A04.6">>, <<"object key 不可猜：对外可见值里不出现对象 key"/utf8>>, fun() ->
         {ok, Stream} = ?L:facade_content(Scope, Actor, AssetId),
-        {ok, Row} = ?L:asset_row(Org, Ws, AssetId),
-        Key = maps:get(object_key, Row),
-        Binary = iolist_to_binary(io_lib:format("~p", [Stream])),
-        case binary:match(Binary, Key) of
-            nomatch ->
-                %% V3-17：redirect_url（自家边缘）是视图合法组成，深扫剥离
-                Url = maps:get(redirect_url, Stream, undefined),
-                ?L:no_storage_reference(Stream, Org, Ws, AssetId, [Url]);
-            _ ->
-                {error, {object_key_leaked, Key}}
-        end
+        %% V3 signed download URL legitimately carries the physical object key;
+        %% verify it serves the exact bytes and reject unsigned access, then
+        %% exclude this one URL and scan every other visible value for leaks.
+        Url = maps:get(redirect_url, Stream, undefined),
+        ok = eb_direct_test_support:assert_owned_direct_download(Url, Payload, Hash),
+        ?L:no_storage_reference(Stream, Org, Ws, AssetId, [Url])
     end).
 
 cross_org_delete_probe(Scope, Actor, AssetId, OtherOrg, OtherWs) ->

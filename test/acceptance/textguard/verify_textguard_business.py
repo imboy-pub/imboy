@@ -49,7 +49,7 @@ def schema_subset(snapshot, output, save):
     statements = []
     table_sources = {
         "00000001_foundation.up.sql": ['"user"', "user_friend", "user_denylist"],
-        "00000003_channel.up.sql": ["channel", "channel_admin", "channel_message", "channel_subscription"],
+        "00000003_channel.up.sql": ["channel", "channel_admin", "channel_message", "channel_subscription", "channel_order"],
         "00000004_social.up.sql": ["moment_post", "moment_post_acl", "moment_timeline"],
     }
     migrations = snapshot / "priv/migrations"
@@ -67,13 +67,20 @@ def schema_subset(snapshot, output, save):
                                          r"\s+ADD CONSTRAINT [^;]+;", text))
             statements.extend(re.findall(r"CREATE (?:UNIQUE )?INDEX [^;]+ ON public\." +
                                          escaped + r"\s+[^;]+;", text))
-    for number in [22, 34, 39, 59, 63, 72, 197, 230, 233]:
+    for number in [22, 34, 39, 59, 63, 72, 165, 197, 229, 230, 233]:
         paths = sorted(migrations.glob(f"{number:08d}_*.up.sql"))
         if len(paths) != 1:
             raise RuntimeError("ambiguous required migration " + str(number))
         path = paths[0]
         sources[path.name] = sha(path)
-        statements.append(path.read_text())
+        text = path.read_text()
+        if number == 229:
+            # The other 229 effects require message tables outside this subset.
+            matches = re.findall(r"ALTER TABLE IF EXISTS public[.]msg_store_staging\s+[^;]+;", text)
+            if len(matches) != 1:
+                raise RuntimeError("staging accepted-at fixture production DDL changed")
+            text = matches[0]
+        statements.append(text)
     scope = migrations / "00000077_resource_scope.up.sql"
     sources[scope.name] = sha(scope)
     for expression in [

@@ -106,3 +106,22 @@ test_replay_truncated() ->
     ok = barrel_mcp_session:record_sse_event(Sid, <<"10">>, #{}),
     %% LastId 不在缓冲窗口 → truncated（handler 据此提示客户端全量重拉）
     ?assertEqual(truncated, barrel_mcp_session:events_since(Sid, <<"unknown">>)).
+
+heartbeat_keeps_request_test() ->
+    Req = #{has_sent_resp => headers, method => <<"GET">>},
+    meck:new(cowboy_req, [no_link]),
+    try
+        meck:expect(cowboy_req, cast, fun({set_options, #{idle_timeout := 60000}}, R) ->
+            ?assertEqual(Req, R)
+        end),
+        meck:expect(cowboy_req, stream_body, fun(<<": heartbeat\n\n">>, nofin, R) ->
+            ?assertEqual(Req, R),
+            ok
+        end),
+        {ok, Next, #{heartbeat_timer := Timer}} = mcp_handler:info(mcp_sse_heartbeat, Req, #{}),
+        erlang:cancel_timer(Timer),
+        ?assertEqual(1, meck:num_calls(cowboy_req, cast, 2)),
+        ?assertEqual(Req, Next)
+    after
+        meck:unload(cowboy_req)
+    end.

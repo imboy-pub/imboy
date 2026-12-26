@@ -10,30 +10,72 @@ face_to_face_http_test_() ->
 
 %% 同一隔离 fixture 供真实 HTTP 和真机专项复用；只包含合成用户。
 setup() ->
-    S = intbe02_http_support:setup_all(),
-    ok = intbe02_http_support:sql_exec(
-        maps:get(conn, S),
-        <<"UPDATE public.\"user\" SET nickname=CASE id WHEN 995011 THEN 'F2F Alice' ELSE 'F2F Bob' END WHERE id IN (995011,995012)">>
-    ),
-    S.
+    case application:load(imboy) of
+        ok -> ok;
+        {error, {already_loaded, imboy}} -> ok
+    end,
+    Previous = [{Key, application:get_env(imboy, Key)} || Key <- [cluster_nodes, dsync_enabled]],
+    try
+        (setup_cache_fixture())#{f2f_previous_env => Previous}
+    catch
+        Class:Reason:Stack ->
+            restore_cache_env(Previous),
+            erlang:raise(Class, Reason, Stack)
+    end.
 
-cleanup(S) ->
-    intbe02_http_support:teardown_all(S),
-    inttest_marker_db:release(S).
-
-run(S) ->
-    application:set_env(imboy, cluster_nodes, []),
-    application:set_env(imboy, dsync_enabled, false),
+setup_cache_fixture() ->
+    ok = application:set_env(imboy, cluster_nodes, []),
+    ok = application:set_env(imboy, dsync_enabled, false),
+    %% Start the cache before the marker fixture borrows its metadata table.
     {ok, Cache} = imboy_cache_sync:start_link(),
     try
-        _ = throttle:setup(three_second_once, 1, 3000),
-        matched_members_and_friend_request(S),
-        concurrent_match(S),
-        invalid_and_expired(S),
-        quota_and_rollback(S)
-    after
-        gen_server:stop(Cache)
+        setup_with_cache(Cache)
+    catch
+        Class:Reason:Stack ->
+            gen_server:stop(Cache),
+            erlang:raise(Class, Reason, Stack)
     end.
+
+setup_with_cache(Cache) ->
+    S = intbe02_http_support:setup_all(),
+    try
+        ok = intbe02_http_support:sql_exec(
+            maps:get(conn, S),
+            <<"UPDATE public.\"user\" SET nickname=CASE id WHEN 995011 THEN 'F2F Alice' ELSE 'F2F Bob' END WHERE id IN (995011,995012)">>
+        ),
+        S#{f2f_cache_owner => Cache}
+    catch
+        Class:Reason:Stack ->
+            intbe02_http_support:teardown_all(S),
+            erlang:raise(Class, Reason, Stack)
+    end.
+
+cleanup(#{f2f_cache_owner := Cache, f2f_previous_env := Previous} = S) ->
+    try
+        intbe02_http_support:teardown_all(S)
+    after
+        try
+            gen_server:stop(Cache)
+        after
+            restore_cache_env(Previous)
+        end
+    end.
+
+restore_cache_env(Previous) ->
+    lists:foreach(
+        fun
+            ({Key, undefined}) -> application:unset_env(imboy, Key);
+            ({Key, {ok, Value}}) -> application:set_env(imboy, Key, Value)
+        end,
+        Previous
+    ).
+
+run(S) ->
+    _ = throttle:setup(three_second_once, 1, 3000),
+    matched_members_and_friend_request(S),
+    concurrent_match(S),
+    invalid_and_expired(S),
+    quota_and_rollback(S).
 
 matched_members_and_friend_request(S) ->
     First = request(S, 995011, <<"GET">>, match_path(<<"0123">>, <<"116.4000">>), #{}),

@@ -10,22 +10,32 @@
 
 ## [Unreleased]
 
-### Added
+### 变更
 
-**运维可观测 / Operations**
+- **Erlang/OTP 29.2 → 29.2.1（2026-12-22）**：生产宿主机与全仓 pin 同步升级至 OTP 29.2.1 / ERTS 17.1.4——CI 阻塞编译门矩阵、native 接受源码包 pin（tarball SHA-256 双端核对）、官方 `erlang:29.2.1.0` / `29.2.1.0-slim` 镜像 digest、native-shell 交付载荷契约（`OTP_VERSION`/`ERTS_VERSION` 断言）与运维安装文档一并更新；OTP 28 兼容门保持不变。
+
+### 新增
 
 - **健康端点运行时详情（/healthz、/readyz）**：`nodes` 数组升级为对象——每节点带 `name`、`uptime_seconds`（VM 运行时长秒数）与 `started_at_utc`（VM 启动时刻，RFC3339 UTC，由"当前时刻 − 已运行时长"反推；远端节点经 rpc 采集，失联降级为 null 不影响探针 200/503 判据）；新增 `otp` / `erts` / `os` 运行时指纹字段。可见性遵循 C-51 既有政策：**仅内网（部署探活走的 127.0.0.1）可见真实值，公网一律 `hidden`**——向匿名者精确报运行时版本等于替攻击者做 CVE 匹配（owner 2026-12-11 确认按此收敛，不公开）。
-
-**企业集成与 OA / Enterprise Integration**
-
 - **OA 免人工接入批量开通（Zero-Touch V2 / INT-57）**：新增 `POST /api/internal/v1/directory/persons/provision`——仅 `ibs_` 集成系统域（HMAC 认证、`Idempotency-Key` 幂等重放）、整批单事务（崩溃全回滚零残留）；逐人确定性判定链覆盖已关联幂等（A）、手机号冲突/歧义、C 态待本人验证关联、B 策略自动建号（随机不可登录初始密码、`source=directory_provision`）；手机号统一 +86 归一，不修改任何既有账号 `mobile`；同手机号并发开通收敛为明确冲突结果，不再 500、不产生重复账号。
 - **组织成员角色来源模型（P06）**：新增迁移 00000320 `organization_member_role_source`，目录同步的成员角色带来源归属——`ibs_` 集成源可授 `admin`（缺省 `member`），application 源授 `admin` 显式拒绝（400），任何 OA 输入不可写入 `owner`（不触碰 `organization.owner_id` 与 Owner Claim 流程）。
 - **企业用户通知**：新增迁移 00000321、`GET /api/v1/user/enterprise_notices` 与 `POST /api/v1/user/enterprise_notices/confirm`——登录通知下发、用户确认后回执、存量管理员补偿与 P10 监控规则。
+- 企业工作区：属主认领企业后创建默认工作区，符合条件的成员首次通过 OA 登录时加入该工作区。
+- 企业单聊：新增独立于个人单聊的组织内会话列表、消息历史和撤回功能。
+- 企业公告：支持按指定目标投递，并记录投递回执和已读状态。
+- 蓝绿发布：按发布提交绑定节点名，支持符合条件的离线 Journal 节点身份重签。
+- PostgreSQL：开发、测试和生产默认使用 `imboy/pg18:3.7.0-2`，仅通过 `PG_IMAGE` 覆盖，不随 `IMBOY_VERSION` 变化。
 
-### Changed
+### 修复
 
-**运行时支持口径 / Runtime Support**
+- 消息推送：恢复 Journal 受理成功后的单聊和群聊推送。
+- Web 接口：补齐设备管理、申诉、反馈和朋友圈路由。
+- 组织成员：修复并发接受邀请或变更成员时的数据库锁升级死锁。
+- 群组：修复群备注保存、文本投票选项和不存在的群公告错误响应。
 
+### 删除
+
+- 企业集成：移除旧版应用凭据入口，升级时请按[迁移契约](docs/architecture/internal-api-ibs-root-contract.md)重新签发 `ibs_` 系统凭据并切换调用方。
 - **Erlang/OTP 27 停止支持（2026-12-11 宣布）**：支持面收敛为 **OTP 28、29 及后续新版本**。CI 阻塞编译门为 OTP 29.2（精确版）+ OTP 28 兼容门，原 OTP 27.3 experimental 观察门移除；全部 67 个依赖已在 29.2/28 双门下从零重编并通过编译、核心 EUnit、Dialyzer（OTP 28 递减基线）与真实 release Compose 冒烟，高风险上游口径已核（ra v3.3.0 官方支持 27/28/29，逐库盘点见 `docs/plans/2026-12-10-imboy-otp-29-2-upgrade-v1.md` §15）；生产宿主机已同步升级至 OTP 29.2（在跑节点为自包含 release 不受宿主机切换影响，下一次部署起 release 打包 ERTS 17.x）。仍运行在 OTP 27 的存量环境请升级至 28+（安装与切换见 `docs/guides/operations/erlang-otp29-installation.md`）。
 
 ---

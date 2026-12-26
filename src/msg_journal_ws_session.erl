@@ -8,6 +8,8 @@ Journal notifications. A heartbeat does not grant permission to send a message.
 A send renews an expired lease only from PG-backed facts, as a heartbeat does.
 A successful attach or heartbeat also re-anchors cached per-peer C2C leases
 from the same PG-backed facts so they span a 30 min outage.
+A cold node admits a reconnecting session restricted by re-issuing its handle
+from the Journal's own active fences; a revoked or unknown fence is refused.
 """.
 -define(C2C_REANCHOR_BUDGET_MS, 1000).
 -export([
@@ -137,12 +139,47 @@ reconnect(Identity) ->
 reconnect_http(Identity) ->
     case reconnect_lease(Identity) of
         {ok, State} ->
-            case check_lease_authority(State) of
-                {active, Verified} -> {ok, Verified};
-                Reason -> {error, Reason}
-            end;
-        {error, unavailable} = Error ->
-            Error
+            restricted_or_error(State);
+        {error, unavailable} ->
+            %% W-1 冷节点（PG30 验收）：缓存与 peer 都没有证明 → 先按常规向 PG 重签发；
+            %% PG 事实门不可用时凭 Journal（Ra）已为该会话记录的 active fence 受限重签
+            %% ——那正是它曾在 PG 校验通过并签发过的机器状态证明。撤权 fence 或全新
+            %% 会话（无 fence）被 Ra 拒绝，fail-closed 不变；温会话心跳不在此列
+            %% （PG 失败只进受限态，见 heartbeat/2）。
+            %% 不经 issue_http_lease：那会在 Journal 也宕机时与 reconnect_http
+            %% 互相递归（issue_http_lease 对 lease_storage_unavailable 又调回
+            %% reconnect_http）。
+            case attach_session(Identity) of
+                {ok, State} ->
+                    confirm_http_lease(State);
+                {error, lease_storage_unavailable} ->
+                    case issue_restricted_offline(Identity) of
+                        {ok, State} -> restricted_or_error(State);
+                        _ -> {error, unavailable}
+                    end;
+                _ ->
+                    {error, unavailable}
+            end
+        %% reconnect_lease/1 的成功类型只有 {ok, _} | {error, unavailable}，不保留
+        %% 不可达的 {error, _} 兜底子句（dialyzer can-never-match，同
+        %% imboy_app:stop_listener/1 先例）：出现新错误形态时应显式扩其返回类型。
+    end.
+
+%% 受限会话 = 租约仍有效且 Ra 多数派确认 fence active；Ra 判撤权即 revoked。
+restricted_or_error(State) ->
+    case check_lease_authority(State) of
+        {active, Verified} -> {ok, Verified};
+        Reason -> {error, Reason}
+    end.
+
+issue_restricted_offline(State) ->
+    Ttl = application:get_env(imboy, journal_lease_ttl_seconds, 2040),
+    case msg_journal_auth_lease:issue_restricted_offline(State, Ttl, timeout()) of
+        {ok, Lease} ->
+            remember_http_lease(State, Lease),
+            {ok, State#{journal_session_lease => Lease}};
+        _ ->
+            {error, unavailable}
     end.
 
 reconnect_lease(#{journal_session_id := Sid} = Identity) ->
@@ -265,19 +302,34 @@ group_text_proof(State) ->
 %% the caller still runs its ordered Journal check on the returned proof. The
 %% stored lease is left to the handler. Receive paths keep proof/1: they
 %% re-verify one unchanged lease around a quorum wait and must not mint one.
+%%
+%% OBS-001（v2.1 RELEASE-02）：租约 claims 里的 policy 是**签发时刻**的 PG 快照
+%% （msg_journal_auth_lease:verify 校验 check_policy(Purpose, claims.policy)）。
+%% 处女库首启时 msg_journal_c2g_policy_fence.frozen 尚为 false（迁移 317 种子），
+%% 首个 cutover prepare 经触发器才翻 true——此窗口前 attach 的会话租约永远缺
+%% group_policy_frozen=true，群文本首发被拒 plaintext_policy_unavailable，且
+%% 同 boot 内不会自愈（二连 boot 全绿即此因）。该错误类与 expired 同属「租约
+%% 快照落后于 PG 现值」，同走单次心跳续租：issue_heartbeat 从 PG 现值重签
+%% （fence 已翻 true 则新 claims 带上 frozen），重验一次；fence 仍 false 则
+%% 续租后同样拒绝，fail-closed 语义不变、无副作用、不循环。
 renewing_proof(#{journal_session_lease := {#{}, _}} = State, Purpose) ->
     case verify_proof(State, Purpose) of
         {error, expired} ->
-            Ttl = application:get_env(imboy, journal_lease_ttl_seconds, 2040),
-            case msg_journal_auth_lease:issue_heartbeat(State, Ttl, timeout()) of
-                {ok, Renewed} -> verify_proof(State#{journal_session_lease => Renewed}, Purpose);
-                {error, _} = Error -> Error
-            end;
+            renew_from_pg_facts(State, Purpose);
+        {error, plaintext_policy_unavailable} ->
+            renew_from_pg_facts(State, Purpose);
         Result ->
             Result
     end;
 renewing_proof(State, Purpose) ->
     verify_proof(State, Purpose).
+
+renew_from_pg_facts(State, Purpose) ->
+    Ttl = application:get_env(imboy, journal_lease_ttl_seconds, 2040),
+    case msg_journal_auth_lease:issue_heartbeat(State, Ttl, timeout()) of
+        {ok, Renewed} -> verify_proof(State#{journal_session_lease => Renewed}, Purpose);
+        {error, _} = Error -> Error
+    end.
 
 %% A successful issuance proves PostgreSQL is readable right now, so the same
 %% facts keep cached per-peer C2C leases fresh inside their lead window
@@ -321,7 +373,7 @@ check_lease_authority(State) ->
         {ok, #{expires_at_ms := Expires} = Proof} = proof(State),
         Timeout = min(timeout(), Expires - erlang:system_time(millisecond)),
         true = Timeout > 0,
-        case imboy_journal:check_session_lease(Proof, Timeout) of
+        case msg_journal_route:check_session_lease(Proof, Timeout) of
             {ok, ok, _Leader} ->
                 %% Include the quorum wait in the local absolute/monotonic expiry.
                 {ok, CurrentProof} = proof(State),

@@ -292,6 +292,9 @@ scratch_databases() {
 
 DROP_DONE=0
 DB_CREATED=0
+ROLE_CREATED=0
+ROLE_NAME=""
+ROLE_PASSWORD=""
 CLEANUP_DONE=0
 CLEANUP_FAILED=0
 cleanup() {
@@ -317,6 +320,14 @@ cleanup() {
   elif [[ "${REST_KEEP_DB:-0}" == "1" && $DB_CREATED -eq 1 ]]; then
     echo "run_rest_api_tests: REST_KEEP_DB=1; scratch database kept: $DB_NAME" >&2
     DROP_DONE=1
+  fi
+  if [[ $ROLE_CREATED -eq 1 ]]; then
+    if ! psql -X -q -h "$PG_HOST" -p "$PG_PORT" -U "$PG_USER" -d "$PG_MAINT_DB" \
+        -v ON_ERROR_STOP=1 -c "DROP ROLE IF EXISTS $ROLE_NAME" >/dev/null 2>&1; then
+      CLEANUP_FAILED=1
+      echo "run_rest_api_tests: CLEANUP FAILED: journal test role could not be dropped: $ROLE_NAME" >&2
+      [[ -n "${REPORT_ROOT:-}" && -d "$REPORT_ROOT" ]] && : >"$REPORT_ROOT/CLEANUP_FAILED" 2>/dev/null
+    fi
   fi
   # Leave config/sys.config exactly as found on every exit path (round 8).
   sys_config_restore
@@ -377,6 +388,42 @@ wait_ct_node_free || {
   echo '{"result":"BLOCKED_SHARED_CT","run_id":"'"$RUN_ID"'"}' >"$REPORT_ROOT/result.json"
   die 75 "ct_imboy busy; CT not executed (WAITING_SHARED_CT)"
 }
+
+# Journal group-role projection requires a dedicated non-superuser login with
+# membership in imboy_journal_role_projector (created by migration 00000349).
+# The REST suites exercise role changes, so provision a run-scoped identity on
+# the isolated scratch cluster and inject it through the fixture environment.
+# The migration grants the projector privileges to the group role after boot;
+# pre-creating the group role (NOLOGIN) is idempotent with its IF NOT EXISTS.
+provision_journal_role() {
+  local sanitized
+  sanitized=$(printf '%s' "$RUN_ID" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9_' '_' | cut -c1-20)
+  ROLE_NAME="imboy_rest_p_${sanitized}_$$"
+  [[ "$ROLE_NAME" =~ ^[a-z_][a-z0-9_]*$ ]] ||
+    die 2 "invalid generated journal test role name"
+  if ! psql_scratch -d "$DB_NAME" -Atc \
+      "SELECT 1 FROM pg_roles WHERE rolname = 'imboy_journal_role_projector'" | grep -qx 1; then
+    psql_scratch -d "$DB_NAME" \
+      -c "CREATE ROLE imboy_journal_role_projector NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS" \
+      >/dev/null ||
+      die 3 "could not pre-create imboy_journal_role_projector role"
+  fi
+  ROLE_PASSWORD=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
+  [[ -n "$ROLE_PASSWORD" ]] || die 3 "could not generate journal test role password"
+  psql_scratch -d "$DB_NAME" >/dev/null <<SQL ||
+BEGIN;
+CREATE ROLE $ROLE_NAME LOGIN PASSWORD '$ROLE_PASSWORD'
+  NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+GRANT imboy_journal_role_projector TO $ROLE_NAME;
+COMMIT;
+SQL
+    die 3 "journal test role provisioning failed"
+  ROLE_CREATED=1
+}
+
+provision_journal_role
+export REST_JOURNAL_ROLE_USER="$ROLE_NAME"
+export REST_JOURNAL_ROLE_PASSWORD="$ROLE_PASSWORD"
 
 # ---------------------------------------------------------------------------
 # Environment for the Common Test node and the application under test.

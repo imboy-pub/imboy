@@ -3,11 +3,15 @@ get:
   - internal
   summary: 读取企业群详情
   description: 读取本组织工作空间内的群资料，跨组织或不存在均返回 resource_not_found；执行当前资源归属检查。
+    （R06 IMBOY_Internal_API_ROOT：显式授权依赖删除（契约 §5）——读权 =
+    org 绑定定位 + 目标一致性，跨 Org 目标在定位层与不存在同响应
+    resource_not_found/group_not_found，不泄露存在性；响应新增 status 键
+    （1=active），其余键不变。）
   security:
-    - ibIntHmacCredential: []
-      ibIntHmacTimestamp: []
-      ibIntHmacNonce: []
-      ibIntHmacSignature: []
+    - ibsHmacCredential: []
+      ibsHmacTimestamp: []
+      ibsHmacNonce: []
+      ibsHmacSignature: []
   operationId: internalGroupDetail
   parameters:
   - name: group_id
@@ -36,6 +40,7 @@ get:
             - title
             - owner_user_id
             - member_count
+            - status
             - members
             - origin
             additionalProperties: false
@@ -53,6 +58,9 @@ get:
                 format: int64
               member_count:
                 type: integer
+              status:
+                type: integer
+                description: 群状态（1=active；详情仅可达 active 群）
               members:
                 type: array
                 items:
@@ -97,10 +105,10 @@ patch:
     部分更新群标题或简介，至少提供 title / introduction 中的一项；未提供的字段保持原值。
     成员变更通过 INT-05/06 调用，本接口不提供成员覆盖。
   security:
-    - ibIntHmacCredential: []
-      ibIntHmacTimestamp: []
-      ibIntHmacNonce: []
-      ibIntHmacSignature: []
+    - ibsHmacCredential: []
+      ibsHmacTimestamp: []
+      ibsHmacNonce: []
+      ibsHmacSignature: []
   operationId: internalGroupUpdate
   parameters:
   - name: group_id
@@ -185,10 +193,10 @@ delete:
 
     '
   security:
-    - ibIntHmacCredential: []
-      ibIntHmacTimestamp: []
-      ibIntHmacNonce: []
-      ibIntHmacSignature: []
+    - ibsHmacCredential: []
+      ibsHmacTimestamp: []
+      ibsHmacNonce: []
+      ibsHmacSignature: []
   operationId: internalGroupArchive
   parameters:
   - name: group_id

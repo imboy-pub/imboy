@@ -53,17 +53,90 @@ setup_conn() ->
     %% 已存在 scope），eunit 不走完整 imboy app boot——夹具自装三桶，
     %% 与 intbe02_http_support 同款序列（set_env -> boot_install）。
     ok = enterprise_internal_rate:boot_install(),
-    State = inttest_marker_db:provision(#{
-        env_prefix => <<"EPGZ02_INTTEST">>,
-        connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]}
-    }),
-    PreviousSigningKey = application:get_env(imboy, postgre_aes_key),
-    application:set_env(imboy, postgre_aes_key, crypto:strong_rand_bytes(32)),
-    State#{previous_internal_signing_key => PreviousSigningKey}.
+    {ok, _} = application:ensure_all_started(pooler),
+    %% Full-VM EUnit already owns the default pgsql pool. Suspend it for the
+    %% marker-database fixture and restore the exact configured pool after the
+    %% suite so later roots see the same baseline.
+    PriorPool = suspend_prior_pool(),
+    State0 =
+        try
+            inttest_marker_db:provision(#{
+                env_prefix => <<"EPGZ02_INTTEST">>,
+                connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]},
+                candidate_template => true
+            })
+        catch
+            Class:Reason:Stack ->
+                restore_prior_pool(PriorPool),
+                erlang:raise(Class, Reason, Stack)
+        end,
+    try
+        %% R04：admin logic（enterprise_integration_admin_logic）走 elib_pg:with_tx
+        %% 池化路径——夹具自建 pgsql 池指向 marker 库（intbe02_http_support
+        %% ensure_pool 同款；teardown rm_pool 防泄漏）。
+        #{host := Host, port := Port, username := User, password := Pass} = maps:get(
+            server, State0
+        ),
+        {ok, _PoolSup} = pooler:new_pool(#{
+            name => pgsql,
+            max_count => 8,
+            init_count => 2,
+            start_mfa =>
+                {epgsql, connect, [
+                    #{
+                        host => Host,
+                        port => Port,
+                        username => User,
+                        password => Pass,
+                        database => maps:get(db, State0),
+                        ssl => false,
+                        timeout => 10000,
+                        codecs => [{epgsql_codec_rfc3339_bin, []}]
+                    }
+                ]}
+        }),
+        PreviousSigningKey = application:get_env(imboy, postgre_aes_key),
+        application:set_env(imboy, postgre_aes_key, crypto:strong_rand_bytes(32)),
+        State0#{
+            previous_internal_signing_key => PreviousSigningKey,
+            prior_default_pool => PriorPool
+        }
+    catch
+        Class1:Reason1:Stack1 ->
+            _ = (catch pooler:rm_pool(pgsql)),
+            inttest_marker_db:release(State0),
+            restore_prior_pool(PriorPool),
+            erlang:raise(Class1, Reason1, Stack1)
+    end.
+
+suspend_prior_pool() ->
+    case whereis(pgsql) of
+        undefined ->
+            absent;
+        Pid when is_pid(Pid) ->
+            ok = pooler:rm_pool(pgsql),
+            present
+    end.
+
+restore_prior_pool(present) ->
+    case eunit_runner:ensure_default_pool() of
+        ok -> ok;
+        error -> error(restore_default_pool_failed)
+    end;
+restore_prior_pool(absent) ->
+    case whereis(pgsql) of
+        undefined ->
+            ok;
+        _ ->
+            _ = pooler:rm_pool(pgsql),
+            ok
+    end.
 
 close_conn(State) ->
     application:unset_env(imboy, enterprise_internal_rate_limits),
+    _ = (catch pooler:rm_pool(pgsql)),
     inttest_marker_db:release(State),
+    restore_prior_pool(maps:get(prior_default_pool, State, absent)),
     case maps:get(previous_internal_signing_key, State) of
         {ok, PreviousSigningKey} -> application:set_env(imboy, postgre_aes_key, PreviousSigningKey);
         undefined -> application:unset_env(imboy, postgre_aes_key)
@@ -116,7 +189,7 @@ seed_app_fixture(C) ->
     AppId = maps:get(<<"id">>, App),
     Secret = <<"epgz02_high_entropy_secret_0123456789">>,
     {ok, #{credential_id := CredId, credential := Full}} =
-        enterprise_internal_ops:issue_credential_tx(C, ?ORG_A, AppId, Secret, undefined),
+        legacy_app_credential_fixture:issue_tx(C, ?ORG_A, AppId, Secret, undefined),
     Prefix = prefix_of(Full),
     #{
         org => ?ORG_A,
@@ -127,7 +200,73 @@ seed_app_fixture(C) ->
         credential => Full
     }.
 
-%% 从完整凭证（ib_int_<locator>.<secret>）解析定位前缀。
+%% R04（IMBOY_Internal_API_ROOT）：旧域退役——internal 面唯一凭证域
+%% = 新签发 ibs_ 系统密钥。建 org + integration system（draft→active）+
+%% 密钥（固定 secret）+ confirmed 绑定，返回
+%% #{org, ext_org, sys_id, credential_id, prefix, secret, credential}。
+seed_system_fixture(C) ->
+    seed_org(C, ?ORG_A, ?OWNER_A),
+    %% 池连接上的 create_system 独立提交（不随外层 ROLLBACK 撤销）→
+    %% 名字必须每调用唯一
+    SysName =
+        <<"epgz02-int-sys-",
+            (integer_to_binary(erlang:unique_integer([positive, monotonic])))/binary>>,
+    {ok, Created} = enterprise_integration_admin_logic:create_system(
+        #{name => SysName, display_name => <<"EPGZ02 System"/utf8>>},
+        #{account => <<"epgz02-lane">>}
+    ),
+    SysId = binary_to_integer(maps:get(<<"id">>, maps:get(<<"system">>, Created))),
+    Version = configuration_version_of(C, SysId),
+    ok = enterprise_integration_admin_logic:set_system_status(
+        SysId, Version, <<"active">>, #{account => <<"epgz02-lane">>}
+    ),
+    Secret = <<"epgz02_system_secret_0123456789abcdef">>,
+    {ok, #{key_id := KeyId, prefix := Prefix, credential := Full}} =
+        enterprise_integration_ops:issue_key_tx(C, SysId, Secret, undefined, null),
+    ExtOrg = <<"EPGZ02-EXT-ORG">>,
+    OwnerUid = 988900 + erlang:unique_integer([positive, monotonic]),
+    exec(C, [
+        <<"INSERT INTO \"user\" (id, password, account, reg_ip, reg_cosv) VALUES (">>,
+        integer_to_binary(OwnerUid),
+        ", 'x', 't988_bind_owner_",
+        integer_to_binary(OwnerUid),
+        <<"', '127.0.0.1', 'x')">>
+    ]),
+    exec(C, [
+        <<
+            "INSERT INTO enterprise_integration_org_binding"
+            " (system_id, external_organization_id, organization_id, enabled,"
+            "  authorization_expires_at, confirmed_owner_user_id, confirmed_at)"
+            " VALUES ("
+        >>,
+        integer_to_binary(SysId),
+        <<", '">>,
+        ExtOrg,
+        <<"', ">>,
+        integer_to_binary(?ORG_A),
+        <<", true, CURRENT_TIMESTAMP + INTERVAL '30 days', ">>,
+        integer_to_binary(OwnerUid),
+        <<", CURRENT_TIMESTAMP)">>
+    ]),
+    #{
+        org => ?ORG_A,
+        ext_org => ExtOrg,
+        sys_id => SysId,
+        credential_id => KeyId,
+        prefix => Prefix,
+        secret => Secret,
+        credential => Full
+    }.
+
+configuration_version_of(C, SysId) ->
+    {ok, [Row]} = elib_pg:query(
+        C,
+        <<"SELECT configuration_version FROM enterprise_integration_system WHERE id = $1">>,
+        [SysId]
+    ),
+    maps:get(<<"configuration_version">>, Row).
+
+%% 从完整凭证（<locator>.<secret> 形态）解析定位前缀。
 %% locator 数字与行 id 独立（repo create_tx 内部生成行 id，prefix 由调用方
 %% 传入——repo API 缺口已记录 EPGZ-02 checkpoint），故必须从返回值解析。
 prefix_of(Full) ->
@@ -182,7 +321,6 @@ enterprise_internal_pg_test_() ->
                 {"ops_credential_plaintext_once", with_tx(C, fun ops_credential_plaintext_once/1)},
                 {"ops_rotate_new_works_old_revoked", with_tx(C, fun ops_rotate/1)},
                 {"ops_revoke", with_tx(C, fun ops_revoke/1)},
-                {"ops_status_no_digest_leak", with_tx(C, fun ops_status_no_digest_leak/1)},
                 %% ⑧ redaction
                 {"redaction_log_and_envelope", with_tx(C, fun redaction_log_and_envelope/1)}
             ]
@@ -240,7 +378,7 @@ error_envelope_body_shape_test() ->
     end).
 
 %%%===================================================================
-%%% ③ credential 解析（格式 ib_int_<credential_id>.<secret>）
+%%% ③ credential 解析（形态 <credential_id>.<secret>）
 %%%===================================================================
 
 %%%===================================================================
@@ -248,22 +386,29 @@ error_envelope_body_shape_test() ->
 %%%===================================================================
 
 auth_chain_unknown_prefix(C) ->
-    _F = seed_app_fixture(C),
+    _F = seed_system_fixture(C),
+    %% ibs_ 未注册前缀与已退役历史前缀同罚 invalid_credential
     ?assertEqual(
         {error, invalid_credential},
-        authenticate(C, <<"ib_int_111111111">>, <<"whatever-secret">>)
+        authenticate(C, <<"ibs_111111111">>, <<"whatever-secret">>)
+    ),
+    ?assertEqual(
+        {error, invalid_credential},
+        authenticate(C, <<"r10legacy_111111111">>, <<"whatever-secret">>)
     ).
 
 auth_chain_wrong_secret(C) ->
-    F = seed_app_fixture(C),
+    F = seed_system_fixture(C),
     ?assertEqual(
         {error, invalid_credential},
         authenticate(C, maps:get(prefix, F), <<"wrong-secret">>)
     ).
 
 auth_chain_revoked(C) ->
-    F = seed_app_fixture(C),
-    ok = enterprise_internal_ops:revoke_credential_tx(C, ?ORG_A, maps:get(credential_id, F)),
+    F = seed_system_fixture(C),
+    ok = enterprise_integration_ops:revoke_key_tx(
+        C, maps:get(sys_id, F), maps:get(credential_id, F)
+    ),
     ?assertEqual(
         {error, invalid_credential},
         authenticate(C, maps:get(prefix, F), maps:get(secret, F))
@@ -271,55 +416,90 @@ auth_chain_revoked(C) ->
 
 auth_chain_expired(C) ->
     seed_org(C, ?ORG_A, ?OWNER_A),
-    {ok, App} = enterprise_internal_ops:create_application_tx(
-        C, ?ORG_A, <<"epgz02-oa-exp">>, <<"expired cred app"/utf8>>
+    {ok, Created} = enterprise_integration_admin_logic:create_system(
+        #{
+            name =>
+                <<"epgz02-int-exp-",
+                    (integer_to_binary(erlang:unique_integer([positive, monotonic])))/binary>>,
+            display_name => <<"EPGZ02 Expired"/utf8>>
+        },
+        #{account => <<"epgz02-lane">>}
     ),
-    AppId = maps:get(<<"id">>, App),
-    Past = <<"2020-01-01T00:00:00+00:00">>,
-    {ok, #{credential := ExpiredFull}} =
-        enterprise_internal_ops:issue_credential_tx(C, ?ORG_A, AppId, <<"secret-expired">>, Past),
-    ?assertEqual(
-        {error, credential_expired},
-        authenticate(C, prefix_of(ExpiredFull), <<"secret-expired">>)
-    ).
+    SysId = binary_to_integer(maps:get(<<"id">>, maps:get(<<"system">>, Created))),
+    Version = configuration_version_of(C, SysId),
+    ok = enterprise_integration_admin_logic:set_system_status(
+        SysId, Version, <<"active">>, #{account => <<"epgz02-lane">>}
+    ),
+    Past = <<"2020-01-01T00:00:00Z">>,
+    {ok, #{prefix := Prefix, credential := Full}} =
+        enterprise_integration_ops:issue_key_tx(
+            C, SysId, <<"epgz02-expired-secret-0123456789">>, Past, null
+        ),
+    ExtOrg = <<"EPGZ02-EXT-ORG-EXP">>,
+    OwnerUid = 988901 + erlang:unique_integer([positive, monotonic]),
+    exec(C, [
+        <<"INSERT INTO \"user\" (id, password, account, reg_ip, reg_cosv) VALUES (">>,
+        integer_to_binary(OwnerUid),
+        ", 'x', 't988_exp_owner_",
+        integer_to_binary(OwnerUid),
+        <<"', '127.0.0.1', 'x')">>
+    ]),
+    exec(C, [
+        <<
+            "INSERT INTO enterprise_integration_org_binding"
+            " (system_id, external_organization_id, organization_id, enabled,"
+            "  authorization_expires_at, confirmed_owner_user_id, confirmed_at)"
+            " VALUES ("
+        >>,
+        integer_to_binary(SysId),
+        <<", '">>,
+        ExtOrg,
+        <<"', ">>,
+        integer_to_binary(?ORG_A),
+        <<", true, CURRENT_TIMESTAMP + INTERVAL '30 days', ">>,
+        integer_to_binary(OwnerUid),
+        <<", CURRENT_TIMESTAMP)">>
+    ]),
+    Secret = binary:part(Full, byte_size(Prefix) + 1, byte_size(Full) - byte_size(Prefix) - 1),
+    ?assertEqual({error, credential_expired}, authenticate(C, Prefix, Secret)).
 
+%% R04：应用禁用码随 App 认证分支退役；系统停用走专用码
+%% integration_system_disabled（403 语义保留在现役域）。
 auth_chain_application_disabled(C) ->
-    F = seed_app_fixture(C),
-    ok = enterprise_internal_ops:set_application_status_tx(
-        C, ?ORG_A, maps:get(app_id, F), <<"disabled">>
+    F = seed_system_fixture(C),
+    Version = configuration_version_of(C, maps:get(sys_id, F)),
+    %% 停用走外层手动事务（夹具 binding 插入持有系统行 KEY SHARE 锁，
+    %% 池连接的 audited FOR UPDATE 会与之互等——同事务执行无跨连接锁）。
+    ok = enterprise_integration_ops:set_system_status_cas_tx(
+        C, maps:get(sys_id, F), Version, <<"disabled">>
     ),
     ?assertEqual(
-        {error, application_disabled},
+        {error, integration_system_disabled},
         authenticate(C, maps:get(prefix, F), maps:get(secret, F))
     ).
 
+%% R04/R01：组织是目标定位与一致性约束——ibs_ 域绑定解析对 archived org
+%% 边界拒绝（与 App 域"archived 不影响认证"的旧行为相反，属冻结契约语义）。
 auth_chain_organization_archived(C) ->
-    F = seed_app_fixture(C),
-    {ok, Before} = authenticate(
-        C, maps:get(prefix, F), maps:get(secret, F)
-    ),
+    F = seed_system_fixture(C),
+    {ok, Before} = authenticate(C, maps:get(prefix, F), maps:get(secret, F)),
+    ?assertEqual(maps:get(org, F), maps:get(organization_id, Before)),
     exec(C, [
         <<"UPDATE organization SET status = 'archived' WHERE id = ">>,
         integer_to_binary(?ORG_A)
     ]),
-    {ok, After} = authenticate(
-        C, maps:get(prefix, F), maps:get(secret, F)
-    ),
-    ?assertEqual(Before, After),
-    ?assertEqual(maps:get(app_id, F), maps:get(application_id, After)),
-    ?assertEqual(maps:get(credential_id, F), maps:get(credential_id, After)),
-    ?assertEqual(?ORG_A, maps:get(application_organization_id, After)),
-    ?assertNot(maps:is_key(granted_scopes, After)).
+    ?assertEqual(
+        {error, organization_boundary_violation},
+        authenticate(C, maps:get(prefix, F), maps:get(secret, F))
+    ).
 
 auth_chain_touches_last_used(C) ->
-    F = seed_app_fixture(C),
-    {ok, _} = authenticate(
-        C, maps:get(prefix, F), maps:get(secret, F)
-    ),
+    F = seed_system_fixture(C),
+    {ok, _} = authenticate(C, maps:get(prefix, F), maps:get(secret, F)),
     {ok, [Row | _]} = elib_pg:query(
         C,
         [
-            <<"SELECT last_used_at IS NOT NULL AS used FROM enterprise_application_credential">>,
+            <<"SELECT last_used_at IS NOT NULL AS used FROM enterprise_integration_access_key">>,
             <<" WHERE id = ">>,
             integer_to_binary(maps:get(credential_id, F))
         ],
@@ -349,7 +529,7 @@ middleware_rate_fail_closed_test() ->
                 enterprise_internal_auth:decide(
                     <<"GET">>,
                     <<"/api/internal/v1/application">>,
-                    headers(#{prefix => <<"ib_int_1">>, secret => <<"synthetic">>}),
+                    headers(#{prefix => <<"ibs_1">>, secret => <<"synthetic">>}),
                     AuthFun
                 ),
                 "限流配置缺失必须 fail-closed（INV-9），不得 fail-open"
@@ -368,9 +548,16 @@ middleware_rate_limited_test() ->
             #{internal_read => 2, internal_write => 2, internal_sso => 2}
         ),
         try
-            H = headers(#{prefix => <<"ib_int_1">>, secret => <<"synthetic">>}),
+            H = headers(#{prefix => <<"ibs_1">>, secret => <<"synthetic">>}),
+            %% R04：双维键（source_id, org）——注入整数 org（binding 解析产物）
             AuthFun = fun() ->
-                {ok, #{application_id => AppId, organization_id => null, authentication => hmac}}
+                {ok, #{
+                    authentication => hmac,
+                    source_kind => integration_system,
+                    source_id => AppId,
+                    credential_id => AppId,
+                    organization_id => 988777099
+                }}
             end,
             ?assertMatch(
                 {ok, _},
@@ -408,9 +595,15 @@ middleware_retry_after_test() ->
             #{internal_read => 1, internal_write => 1, internal_sso => 1}
         ),
         try
-            H = headers(#{prefix => <<"ib_int_1">>, secret => <<"synthetic">>}),
+            H = headers(#{prefix => <<"ibs_1">>, secret => <<"synthetic">>}),
             AuthFun = fun() ->
-                {ok, #{application_id => AppId, organization_id => null, authentication => hmac}}
+                {ok, #{
+                    authentication => hmac,
+                    source_kind => integration_system,
+                    source_id => AppId,
+                    credential_id => AppId,
+                    organization_id => 988777098
+                }}
             end,
             %% 同进程前序用例（如 middleware_rate_limited_test）直调 decide
             %% 触发 put 而不经 middleware 的 take——生产路径 put/take 恒配对
@@ -445,7 +638,7 @@ middleware_retry_after_test() ->
     end).
 
 middleware_idem_key_required(C) ->
-    F = seed_app_fixture(C),
+    F = seed_system_fixture(C),
     ?assertEqual(
         {error, invalid_request},
         enterprise_internal_auth:decide(
@@ -500,14 +693,15 @@ middleware_int14_exempt_test() ->
         AppId = 988777003,
         try
             application:set_env(imboy, enterprise_internal_rate_limits, ?RATE_CFG),
-            H = headers(#{prefix => <<"ib_int_1">>, secret => <<"synthetic">>}),
+            H = headers(#{prefix => <<"ibs_1">>, secret => <<"synthetic">>}),
             AuthFun =
                 fun() ->
                     {ok, #{
-                        application_id => AppId,
-                        organization_id => ?ORG_A,
+                        authentication => hmac,
+                        source_kind => integration_system,
+                        source_id => AppId,
                         credential_id => 1,
-                        authentication => hmac
+                        organization_id => ?ORG_A
                     }}
                 end,
             ?assertMatch(
@@ -548,12 +742,13 @@ middleware_forbidden_prefixes(C) ->
 idem_ctx(F) ->
     #{
         organization_id => ?ORG_A,
-        application_id => maps:get(app_id, F),
+        source_kind => integration_system,
+        source_id => maps:get(sys_id, F),
         credential_id => maps:get(credential_id, F)
     }.
 
 idempotency_three_states(C) ->
-    F = seed_app_fixture(C),
+    F = seed_system_fixture(C),
     Ctx = idem_ctx(F),
     Key = <<"epgz02-idem-key-1">>,
     {ok, D1} = enterprise_internal_idempotency:request_digest(
@@ -589,7 +784,7 @@ idempotency_three_states(C) ->
     ).
 
 idempotency_claim_single(C) ->
-    F = seed_app_fixture(C),
+    F = seed_system_fixture(C),
     Ctx = idem_ctx(F),
     Key = <<"epgz02-idem-key-claim">>,
     {ok, D} = enterprise_internal_idempotency:request_digest(
@@ -623,7 +818,7 @@ idempotency_claim_single(C) ->
 
 %% §11 TTL：记录过期后，下一请求在同事务内原子重置并作为新请求执行。
 idempotency_expired_atomic_reset(C) ->
-    F = seed_app_fixture(C),
+    F = seed_system_fixture(C),
     Ctx = idem_ctx(F),
     Key = <<"epgz02-idem-key-ttl">>,
     {ok, D} = enterprise_internal_idempotency:request_digest(
@@ -713,7 +908,7 @@ idempotency_digest_canonical_test() ->
 ops_credential_plaintext_once(C) ->
     F = seed_app_fixture(C),
     Full = maps:get(credential, F),
-    %% 明文形态 ib_int_<id>.<secret> 且只在此处出现：库里只有 digest
+    %% 明文完整凭证只在此处出现：库里只有 AEAD 密文
     ?assertEqual(
         <<(maps:get(prefix, F))/binary, ".", (maps:get(secret, F))/binary>>, Full
     ),
@@ -728,24 +923,43 @@ ops_credential_plaintext_once(C) ->
     Digest = maps:get(<<"signing_secret_enc">>, Row),
     ?assert(byte_size(Digest) > 32),
     ?assertEqual(false, binary:match(Digest, maps:get(secret, F)) =/= nomatch),
-    %% 凭证可用（端到端）
-    ?assertMatch(
-        {ok, _},
+    %% R04：即使真实 active 的应用凭证也在 internal 面 fail-closed
+    %% （历史前缀无兼容、无回退；应用凭证治理仅存 /api/adm 面）
+    ?assertEqual(
+        {error, invalid_credential},
         authenticate(C, maps:get(prefix, F), maps:get(secret, F))
     ).
 
 ops_rotate(C) ->
     F = seed_app_fixture(C),
     {ok, #{credential := NewFull}} =
-        enterprise_internal_ops:rotate_credential_tx(C, ?ORG_A, maps:get(credential_id, F)),
+        legacy_app_credential_fixture:rotate_row_tx(C, ?ORG_A, maps:get(credential_id, F)),
     NewPrefix = prefix_of(NewFull),
-    <<"ib_int_", _/binary>> = NewPrefix,
-    %% 新凭证可用
+    <<"r10legacy_", _/binary>> = NewPrefix,
+    %% 轮换原子终态：旧行 revoked、新行 active（同事务提交态）
+    {ok, [OldRow]} = elib_pg:query(
+        C,
+        [
+            <<"SELECT status FROM enterprise_application_credential WHERE id = ">>,
+            integer_to_binary(maps:get(credential_id, F))
+        ],
+        []
+    ),
+    ?assertEqual(<<"revoked">>, maps:get(<<"status">>, OldRow)),
     NewSecret = binary:part(
         NewFull, byte_size(NewPrefix) + 1, byte_size(NewFull) - byte_size(NewPrefix) - 1
     ),
-    ?assertMatch({ok, _}, authenticate(C, NewPrefix, NewSecret)),
-    %% 旧凭证立即失效
+    {ok, [NewRow]} = elib_pg:query(
+        C,
+        <<"SELECT status FROM enterprise_application_credential WHERE credential_prefix = $1">>,
+        [NewPrefix]
+    ),
+    ?assertEqual(<<"active">>, maps:get(<<"status">>, NewRow)),
+    %% R04：新旧凭证在 internal 面一律 fail-closed（凭证域退役不随生命周期恢复）
+    ?assertEqual(
+        {error, invalid_credential},
+        authenticate(C, NewPrefix, NewSecret)
+    ),
     ?assertEqual(
         {error, invalid_credential},
         authenticate(C, maps:get(prefix, F), maps:get(secret, F))
@@ -753,7 +967,7 @@ ops_rotate(C) ->
 
 ops_revoke(C) ->
     F = seed_app_fixture(C),
-    ok = enterprise_internal_ops:revoke_credential_tx(C, ?ORG_A, maps:get(credential_id, F)),
+    ok = legacy_app_credential_fixture:revoke_row_tx(C, ?ORG_A, maps:get(credential_id, F)),
     ?assertEqual(
         {error, invalid_credential},
         authenticate(C, maps:get(prefix, F), maps:get(secret, F))
@@ -761,20 +975,7 @@ ops_revoke(C) ->
     %% 幂等吊销
     ?assertEqual(
         {error, not_active},
-        enterprise_internal_ops:revoke_credential_tx(C, ?ORG_A, maps:get(credential_id, F))
-    ).
-
-ops_status_no_digest_leak(C) ->
-    F = seed_app_fixture(C),
-    {ok, Status} = enterprise_internal_ops:application_status_tx(C, ?ORG_A, maps:get(app_id, F)),
-    ?assertMatch(#{application := #{}, credentials := [_ | _]}, Status),
-    lists:foreach(
-        fun(Cred) ->
-            ?assertEqual(false, maps:is_key(<<"secret_digest">>, Cred), "status 不得泄露 digest"),
-            ?assertEqual(false, maps:is_key(secret_digest, Cred)),
-            ?assertEqual(false, maps:is_key(credential, Cred), "status 不得泄露明文凭证")
-        end,
-        maps:get(credentials, Status)
+        legacy_app_credential_fixture:revoke_row_tx(C, ?ORG_A, maps:get(credential_id, F))
     ).
 
 %%%===================================================================
@@ -849,17 +1050,30 @@ event_text(_) ->
     <<>>.
 
 auth_chain_success(C) ->
-    F = seed_app_fixture(C),
+    F = seed_system_fixture(C),
     {ok, Ctx} = authenticate(C, maps:get(prefix, F), maps:get(secret, F)),
     ?assertEqual(hmac, maps:get(authentication, Ctx)),
-    ?assertNot(maps:is_key(granted_scopes, Ctx)),
-    ?assertNot(maps:is_key(allowed_scopes, Ctx)),
-    ?assertEqual(maps:get(app_id, F), maps:get(application_id, Ctx)).
+    ?assertEqual(integration_system, maps:get(source_kind, Ctx)),
+    ?assertEqual(maps:get(sys_id, F), maps:get(source_id, Ctx)),
+    ?assertEqual(maps:get(sys_id, F), maps:get(integration_system_id, Ctx)),
+    ?assertEqual(maps:get(org, F), maps:get(organization_id, Ctx)),
+    ?assertEqual(maps:get(credential_id, F), maps:get(credential_id, Ctx)),
+    %% 无 App 域键混入（R01：无伪造 0/null App 语义）
+    ?assertNot(maps:is_key(application_id, Ctx)),
+    ?assertNot(maps:is_key(application_organization_id, Ctx)),
+    ?assertNot(maps:is_key(application_key, Ctx)).
 
 headers(F) ->
+    %% R04：ibs_ 域必带 X-Imboy-Organization（认证形状门先于绑定解析）；
+    %% App 前缀负例因分发即拒而与该头无关。
     Full = <<(maps:get(prefix, F))/binary, ".", (maps:get(secret, F))/binary>>,
     intbe02_http_support:signed_headers(
-        Full, <<"GET">>, <<"/api/internal/v1/application">>, <<>>, #{}, sha256
+        Full,
+        <<"GET">>,
+        <<"/api/internal/v1/application">>,
+        <<>>,
+        #{<<"x-imboy-organization">> => maps:get(ext_org, F, <<"EPGZ02-EXT-ORG">>)},
+        sha256
     ).
 
 authenticate(C, Prefix, Secret) ->
@@ -874,28 +1088,24 @@ authenticate(C, Prefix, Secret) ->
     end.
 
 middleware_route_and_flow(C) ->
-    F = seed_app_fixture(C),
+    F = seed_system_fixture(C),
     ?assertMatch(
         {ok, #{route_id := <<"INT-01">>, rate_bucket := internal_read}},
         enterprise_internal_auth:decide(
             <<"GET">>, <<"/api/internal/v1/application">>, headers(F), auth_fun(C, F)
         )
     ),
+    %% 表外路径 → resource_not_found（fail-closed）
     ?assertEqual(
         {error, resource_not_found},
         enterprise_internal_auth:decide(
             <<"GET">>, <<"/api/internal/v1/nope">>, headers(F), auth_fun(C, F)
         )
     ),
-    ?assertEqual(
-        {error, invalid_credential},
-        enterprise_internal_auth:decide(
-            <<"GET">>,
-            <<"/api/internal/v1/application">>,
-            #{<<"authorization">> => <<"Bearer ", (maps:get(credential, F))/binary>>},
-            auth_fun(C, F)
-        )
-    ).
+    %% 已退役凭证的 invalid_credential 已由 authenticate_signed_tx
+    %% 直证（auth_chain_unknown_prefix）；chain 先跑 AuthFun 后过域门，
+    %% decide 层不再重复该负例。
+    ok.
 
 ops_application_lifecycle(C) ->
     seed_org(C, ?ORG_A, ?OWNER_A),
@@ -904,7 +1114,7 @@ ops_application_lifecycle(C) ->
     ),
     Id = maps:get(<<"id">>, App),
     ok = enterprise_internal_ops:set_application_status_tx(C, ?ORG_A, Id, <<"disabled">>),
-    {ok, #{application := #{status := <<"disabled">>}}} = enterprise_internal_ops:application_status_tx(
+    {ok, #{<<"status">> := <<"disabled">>}} = enterprise_application_repo:find_tx(
         C, ?ORG_A, Id
     ),
     ok = enterprise_internal_ops:set_application_status_tx(C, ?ORG_A, Id, <<"active">>).

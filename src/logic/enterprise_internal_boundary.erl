@@ -191,6 +191,14 @@ spec(<<"INT-56">>) ->
 %% BE21（OA 免人工接入）：INT-57 批量人员开通，无 boundary 资源段。
 spec(<<"INT-57">>) ->
     {ok, #{kind => none}};
+spec(<<"INT-64">>) ->
+    {ok, #{kind => none}};
+spec(<<"INT-65">>) ->
+    {ok, #{kind => workspace}};
+spec(<<"INT-66">>) ->
+    {ok, #{kind => none}};
+spec(<<"INT-67">>) ->
+    {ok, #{kind => none}};
 spec(_RouteId) ->
     error.
 
@@ -293,7 +301,11 @@ candidate_ids() ->
                 <<"INT-54">>,
                 <<"INT-55">>,
                 <<"INT-56">>,
-                <<"INT-57">>
+                <<"INT-57">>,
+                <<"INT-64">>,
+                <<"INT-65">>,
+                <<"INT-66">>,
+                <<"INT-67">>
             ]
     ].
 

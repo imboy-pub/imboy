@@ -15,7 +15,7 @@
 
 - **单次工件/单次码**：INT-44（oa login ticket, not_required=自幂等）、GI-31（sso login ticket, not_required=自幂等）、INT-14（oa sso exchange, single_use_code）
 - **system 腿**（domain=integration_system）：INT-51、52、53、54、55、56（BE03/BE11）
-- **双域**（application_and_integration）：GI-31、INT-02..06、09、10、15、16、20、43、45..50
+- **单域**（integration_system）：全部 62 条 INT 路由 + GI-31（R04 起统一；历史曾按双域标注 GI-31、INT-02..06、09、10、15、16、20、43、45..50，现役冻结表已全部 integration_system）
 - **org_policy 特例**：INT-51=none（绑定发起 org-less）、INT-43=bootstrap（首绑引导）；其余 binding
 - **sender_mode=application_human**：INT-09、INT-10、INT-50（INV-5：sender 字段恰为 sender_user_id）
 

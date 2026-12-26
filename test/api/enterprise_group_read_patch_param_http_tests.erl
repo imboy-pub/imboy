@@ -46,7 +46,7 @@ group_read_patch_matrix_test_() ->
     {timeout, 900, {setup, fun setup/0, fun teardown/1, fun build_cases/1}}.
 
 setup() ->
-    State0 = intbe02_http_support:setup_all(),
+    State0 = intbe02_sso_support:setup_all(),
     %% 夹具群经真实 INT-04 建（owner=EXT_H1 自动落 role=4 成员行；r2 实证
     %% harness grp_human 无 owner 角色行，勿作 INT-19 夹具）
     CreateBody = #{
@@ -55,7 +55,7 @@ setup() ->
         <<"members">> => [intbe02_http_support:fixture(ext_h1, State0)]
     },
     Headers = maps:merge(
-        intbe02_http_support:auth(maps:get(cred_a, State0)),
+        intbe02_sso_support:sys_headers(State0),
         intbe02_http_support:idem(<<"intapi-p05b-setup-group">>)
     ),
     CR = intbe02_http_support:http(
@@ -245,13 +245,11 @@ t18_patch_group(State) ->
     ),
     ?assertEqual(Gid, maps:get(<<"group_id">>, Json)),
     ?assertEqual(<<"intapi-p05b-patch-group">>, maps:get(<<"title">>, Json)),
-    %% INT-04 建群落 enterprise_group_origin 行 → origin.mine=true（App 调用方）
-    Origin = maps:get(<<"origin">>, Json),
-    ?assert(is_map(Origin), {origin_shape, Origin}),
-    ?assertEqual(true, maps:get(<<"mine">>, Origin), {origin_mine, Origin}),
-    ?assertEqual(maps:get(app_a, State), maps:get(<<"application_id">>, Origin)),
-    %% owner=EXT_H1 → H_A1 role=4 status=1 成员行
-    OwnerUid = intbe02_http_support:fixture(h_a1, State),
+    %% R06 腿迁移：ibs_ 调用方读系统建群 → origin=null（BE06：系统来源
+    %% 不建 App 归属行，与人类自建群同形不可区分）
+    ?assertEqual(null, maps:get(<<"origin">>, Json)),
+    %% owner=EXT_H1 → PRIN_A（sso 种子映射 ext_h1→prin_a）role=4 status=1 成员行
+    OwnerUid = intbe02_http_support:fixture(prin_a, State),
     [OwnerRow] =
         [M || M <- maps:get(<<"members">>, Json), maps:get(<<"user_id">>, M) =:= OwnerUid],
     ?assertEqual(4, maps:get(<<"role">>, OwnerRow), {owner_role, OwnerRow}),
@@ -276,7 +274,7 @@ t18_unknown(State) ->
 
 t18_non_numeric(State) ->
     %% middleware 白名单收敛：非法段 400（不进 handler）
-    Headers = intbe02_http_support:auth(maps:get(cred_a, State)),
+    Headers = intbe02_sso_support:sys_headers(State),
     R =
         intbe02_http_support:http(
             maps:get(port, State), <<"GET">>, <<?PATH_GROUP_PREFIX/binary, "abc">>, #{}, Headers
@@ -402,7 +400,7 @@ t19_unknown_keys(State) ->
     ok.
 
 t19_no_idem(State) ->
-    Headers = intbe02_http_support:auth(maps:get(cred_a, State)),
+    Headers = intbe02_sso_support:sys_headers(State),
     R =
         intbe02_http_support:http(
             maps:get(port, State),
@@ -491,7 +489,7 @@ post_dir(State, Body, IdemKey) ->
     send(State, <<"POST">>, ?PATH_DIRECTORY_USERS, Body, IdemKey).
 
 get_detail(State, GroupId) ->
-    Headers = intbe02_http_support:auth(maps:get(cred_a, State)),
+    Headers = intbe02_sso_support:sys_headers(State),
     intbe02_http_support:http(
         maps:get(port, State), <<"GET">>, group_path(GroupId), #{}, Headers
     ).
@@ -505,7 +503,7 @@ group_path(GroupId) ->
 
 send(State, Method, Path, Body, IdemKey) ->
     Headers = maps:merge(
-        intbe02_http_support:auth(maps:get(cred_a, State)),
+        intbe02_sso_support:sys_headers(State),
         intbe02_http_support:idem(IdemKey)
     ),
     intbe02_http_support:http(maps:get(port, State), Method, Path, Body, Headers).

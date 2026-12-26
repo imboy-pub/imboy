@@ -460,7 +460,7 @@ list_org_tx(Conn, ActorUid, OrgId, Status, Limit) ->
 
 %% Keep org -> invitation -> membership lock order, including accepted replays.
 lock_accept_org_tx(Conn, OrgId) ->
-    case organization_invitation_pg:lock_organization_for_share_tx(Conn, OrgId) of
+    case organization_invitation_pg:lock_organization_for_no_key_update_tx(Conn, OrgId) of
         {ok, _} -> ok;
         {error, not_found} -> abort(404, <<"邀请不存在或已失效"/utf8>>);
         {error, Reason} -> throw({abort_tx, {internal, Reason}})

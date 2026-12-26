@@ -19,15 +19,27 @@
 -define(PROV_PATH, <<"/api/internal/v1/directory/persons/provision">>).
 
 provision_idempotency_test_() ->
+    isolated_pg_fixture:test_with_journal(fun provision_fixture/0).
+
+provision_fixture() ->
     {timeout, 900, {setup, fun setup/0, fun teardown/1, fun build_cases/1}}.
 
 setup() ->
     State0 = intbe02_sso_support:setup_all(),
-    C = maps:get(conn, State0),
-    State0#{sys => mk_system(C)}.
+    try
+        State0#{sys => mk_system(maps:get(conn, State0))}
+    catch
+        Class:Reason:Stack ->
+            teardown(State0),
+            erlang:raise(Class, Reason, Stack)
+    end.
 
 teardown(State) ->
-    intbe02_http_support:teardown_all(State).
+    try
+        intbe02_http_support:teardown_all(State)
+    after
+        inttest_marker_db:release(State)
+    end.
 
 build_cases(State) ->
     ok = intbe02_http_support:cover(<<"INT-43">>, State),

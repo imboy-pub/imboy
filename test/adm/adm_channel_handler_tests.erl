@@ -348,6 +348,74 @@ init_subscribers_success_test_() ->
         end
     ).
 
+flush_channel_cache_observes_unavailable_test_() ->
+    pure_mock_fixture:isolated(fun() ->
+        ChannelId = 123,
+        Cases = [
+            {ok, ok, [{invalidate, channel_subs}, {invalidate, channel}]},
+            {{error, sync_unavailable}, ok, [
+                {invalidate, channel_subs},
+                {warn, channel_subs},
+                {invalidate, channel}
+            ]},
+            {ok, {error, sync_unavailable}, [
+                {invalidate, channel_subs},
+                {invalidate, channel},
+                {warn, channel}
+            ]},
+            {{error, sync_unavailable}, {error, sync_unavailable}, [
+                {invalidate, channel_subs},
+                {warn, channel_subs},
+                {invalidate, channel},
+                {warn, channel}
+            ]}
+        ],
+        lists:foreach(
+            fun({SubsResult, ChannelResult, Expect}) ->
+                record_channel_cache_observations(ChannelId, SubsResult, ChannelResult, Expect)
+            end,
+            Cases
+        )
+    end).
+
+record_channel_cache_observations(ChannelId, SubsResult, ChannelResult, Expect) ->
+    TraceKey = {?MODULE, channel_cache_trace},
+    put(TraceKey, []),
+    Record = fun(E) -> put(TraceKey, [E | get(TraceKey)]) end,
+    try
+        pure_mock_fixture:with_mocks(
+            [
+                {imboy_cache, [
+                    {invalidate, 1, fun
+                        ({channel_subs, Id}) when Id =:= ChannelId ->
+                            Record({invalidate, channel_subs}),
+                            SubsResult;
+                        ({channel, Id}) when Id =:= ChannelId ->
+                            Record({invalidate, channel}),
+                            ChannelResult
+                    end}
+                ]},
+                {elib_log, [
+                    {internal_log, 4, fun(
+                        warning,
+                        {adm_channel_cache_invalidation_unavailable, Namespace},
+                        adm_channel_handler,
+                        _Line
+                    ) ->
+                        Record({warn, Namespace}),
+                        ok
+                    end}
+                ]}
+            ],
+            fun() ->
+                ?assertEqual(ok, adm_channel_handler:flush_channel_cache(ChannelId)),
+                ?assertEqual(Expect, lists:reverse(get(TraceKey)))
+            end
+        )
+    after
+        erase(TraceKey)
+    end.
+
 init_remove_subscriber_success_test_() ->
     ?WITH_MECKS(
         channel_admin_feature_enabled_mocks() ++
@@ -369,6 +437,9 @@ init_remove_subscriber_success_test_() ->
                     {'delete', 3, fun(fake_conn, 11, 22) -> {ok, 1} end}
                 ]},
                 {channel_repo, [
+                    {'feed_owner_tx', 3, fun(fake_conn, 11, lock) ->
+                        {ok, [#{<<"journal_feed_owned">> => false}]}
+                    end},
                     {'increment_subscribers', 3, fun(fake_conn, 11, -1) -> {ok, 1} end}
                 ]},
                 {imboy_cache, [
@@ -432,6 +503,9 @@ init_remove_subscriber_accepts_legacy_path_params_test_() ->
                     {'delete', 3, fun(fake_conn, 11, 22) -> {ok, 1} end}
                 ]},
                 {channel_repo, [
+                    {'feed_owner_tx', 3, fun(fake_conn, 11, lock) ->
+                        {ok, [#{<<"journal_feed_owned">> => false}]}
+                    end},
                     {'increment_subscribers', 3, fun(fake_conn, 11, -1) -> {ok, 1} end}
                 ]},
                 {imboy_cache, [
@@ -476,6 +550,9 @@ init_remove_subscriber_noop_still_flushes_cache_test_() ->
                     {'delete', 3, fun(fake_conn, 11, 22) -> {ok, 0} end}
                 ]},
                 {channel_repo, [
+                    {'feed_owner_tx', 3, fun(fake_conn, 11, lock) ->
+                        {ok, [#{<<"journal_feed_owned">> => false}]}
+                    end},
                     {'increment_subscribers', 3, fun(_, _, _) ->
                         erlang:error(should_not_increment)
                     end}
@@ -536,6 +613,9 @@ init_remove_subscriber_tx_error_test_() ->
                     {'delete', 3, fun(fake_conn, 11, 22) -> {error, db_error} end}
                 ]},
                 {channel_repo, [
+                    {'feed_owner_tx', 3, fun(fake_conn, 11, lock) ->
+                        {ok, [#{<<"journal_feed_owned">> => false}]}
+                    end},
                     {'increment_subscribers', 3, fun(_, _, _) ->
                         erlang:error(should_not_increment)
                     end}
@@ -631,7 +711,34 @@ init_update_admin_role_success_test_() ->
                     {'abort_on_error', 1, fun(ok) -> ok end}
                 ]},
                 {elib_pg, [
-                    {'with_tx', 1, fun(Fun) -> Fun(fake_conn) end}
+                    {'with_tx', 1, fun(Fun) -> Fun(fake_conn) end},
+                    {'query', 3, fun
+                        (
+                            fake_conn,
+                            <<"SELECT id FROM public.channel WHERE id=$1 FOR UPDATE">>,
+                            [11]
+                        ) ->
+                            {ok, [#{<<"id">> => 11}]};
+                        (fake_conn, <<"SELECT g.id AS group_id,", _/binary>>, [11]) ->
+                            {ok, []}
+                    end}
+                ]},
+                {channel_admin_revision, [
+                    {'prepare_tx', 3, fun(fake_conn, 11, 22) -> 101 end}
+                ]},
+                {msg_s2c_ds, [
+                    {'send_tx', 6, fun(
+                        fake_conn,
+                        0,
+                        [22],
+                        <<"channel_admin_role_updated">>,
+                        Payload,
+                        <<"channel-admin:101">>
+                    ) ->
+                        #{<<"channel_id">> := 11, <<"role_revision">> := <<"101">>, <<"role">> := 2} =
+                            Payload,
+                        ok
+                    end}
                 ]},
                 {channel_admin_repo, [
                     {'find', 2, fun(11, 22) ->
@@ -642,6 +749,7 @@ init_update_admin_role_success_test_() ->
                             <<"role">> => 1
                         }
                     end},
+                    {'role_snapshot_tx', 3, fun(fake_conn, 11, 22) -> {ok, 2} end},
                     {'update_role_tx', 4, fun(_Conn, 11, 22, 2) -> {ok, 1} end}
                 ]},
                 {user_log_repo, [
@@ -672,6 +780,7 @@ init_update_admin_role_success_test_() ->
             ?assertEqual(200, maps:get(response_status, RespReq)),
             ?assertEqual(<<"管理员角色已更新"/utf8>>, maps:get(success_msg, RespReq)),
             ?assertEqual(1, meck:num_calls(channel_admin_repo, update_role_tx, 4)),
+            ?assertEqual(1, meck:num_calls(msg_s2c_ds, send_tx, 6)),
             ?assertEqual(1, meck:num_calls(user_log_repo, add, 1))
         end
     ).
@@ -701,7 +810,20 @@ init_update_admin_role_repo_failure_no_audit_test_() ->
                     {'abort_on_error', 1, fun(ok) -> ok end}
                 ]},
                 {elib_pg, [
-                    {'with_tx', 1, fun(Fun) -> Fun(fake_conn) end}
+                    {'with_tx', 1, fun(Fun) -> Fun(fake_conn) end},
+                    {'query', 3, fun
+                        (
+                            fake_conn,
+                            <<"SELECT id FROM public.channel WHERE id=$1 FOR UPDATE">>,
+                            [11]
+                        ) ->
+                            {ok, [#{<<"id">> => 11}]};
+                        (fake_conn, <<"SELECT g.id AS group_id,", _/binary>>, [11]) ->
+                            {ok, []}
+                    end}
+                ]},
+                {channel_admin_revision, [
+                    {'prepare_tx', 3, fun(fake_conn, 11, 22) -> 101 end}
                 ]},
                 {channel_admin_repo, [
                     {'find', 2, fun(11, 22) ->
@@ -758,7 +880,33 @@ init_remove_admin_success_test_() ->
                     {'abort_on_error', 1, fun(ok) -> ok end}
                 ]},
                 {elib_pg, [
-                    {'with_tx', 1, fun(Fun) -> Fun(fake_conn) end}
+                    {'with_tx', 1, fun(Fun) -> Fun(fake_conn) end},
+                    {'query', 3, fun
+                        (
+                            fake_conn,
+                            <<"SELECT id FROM public.channel WHERE id=$1 FOR UPDATE">>,
+                            [11]
+                        ) ->
+                            {ok, [#{<<"id">> => 11}]};
+                        (fake_conn, <<"SELECT g.id AS group_id,", _/binary>>, [11]) ->
+                            {ok, []}
+                    end}
+                ]},
+                {channel_admin_revision, [
+                    {'prepare_tx', 3, fun(fake_conn, 11, 22) -> 101 end}
+                ]},
+                {msg_s2c_ds, [
+                    {'send_tx', 6, fun(
+                        fake_conn,
+                        0,
+                        [22],
+                        <<"channel_admin_removed">>,
+                        Payload,
+                        <<"channel-admin:101">>
+                    ) ->
+                        #{<<"channel_id">> := 11, <<"role_revision">> := <<"101">>} = Payload,
+                        ok
+                    end}
                 ]},
                 {channel_admin_repo, [
                     {'find', 2, fun(11, 22) ->
@@ -799,6 +947,7 @@ init_remove_admin_success_test_() ->
             ?assertEqual(200, maps:get(response_status, RespReq)),
             ?assertEqual(<<"管理员已移除"/utf8>>, maps:get(success_msg, RespReq)),
             ?assertEqual(1, meck:num_calls(channel_admin_repo, delete_tx, 3)),
+            ?assertEqual(1, meck:num_calls(msg_s2c_ds, send_tx, 6)),
             ?assertEqual(1, meck:num_calls(user_log_repo, add, 1))
         end
     ).
@@ -1025,7 +1174,18 @@ init_delete_message_success_test_() ->
                     {'find_by_id', 1, fun(22) ->
                         #{<<"id">> => 22, <<"channel_id">> => 11}
                     end},
-                    {'delete_tx', 2, fun(_Conn, 22) -> {ok, 1} end}
+                    {'delete_tx', 2, fun(fake_conn, 22) -> {ok, [11]} end}
+                ]},
+                {channel_subscription_repo, [
+                    {'list_by_channel_tx', 2, fun(fake_conn, 11) -> {ok, []} end}
+                ]},
+                {msg_s2c_ds, [
+                    {'send_tx', 6, fun(
+                        fake_conn, 0, [], <<"channel_message_deleted">>, Payload, _Key
+                    ) ->
+                        #{<<"channel_id">> := 11, <<"message_id">> := 22} = Payload,
+                        ok
+                    end}
                 ]},
                 {user_log_repo, [
                     {'add', 1, fun(Data) ->
@@ -1055,6 +1215,7 @@ init_delete_message_success_test_() ->
             ?assertEqual(200, maps:get(response_status, RespReq)),
             ?assertEqual(<<"消息已删除"/utf8>>, maps:get(success_msg, RespReq)),
             ?assertEqual(1, meck:num_calls(channel_message_repo, delete_tx, 2)),
+            ?assertEqual(1, meck:num_calls(msg_s2c_ds, send_tx, 6)),
             ?assertEqual(1, meck:num_calls(user_log_repo, add, 1))
         end
     ).

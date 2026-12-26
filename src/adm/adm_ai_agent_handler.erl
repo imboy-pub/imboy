@@ -368,8 +368,8 @@ avatar_direct_success(Req, <<"preview">>, Data) ->
 avatar_direct_success(Req, _Op, Data) ->
     elib_response:success(Req, avatar_direct_wire_payload(Data)).
 
-avatar_direct_wire_payload(#{grant := #{required_headers := Headers} = Grant} = Data)
-    when is_list(Headers)
+avatar_direct_wire_payload(#{grant := #{required_headers := Headers} = Grant} = Data) when
+    is_list(Headers)
 ->
     Data#{grant := Grant#{required_headers := [avatar_direct_header(H) || H <- Headers]}};
 avatar_direct_wire_payload(Data) ->

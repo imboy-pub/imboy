@@ -71,17 +71,11 @@ bind_mapping_tx(Conn, Ctx, ExternalUserId, UserId) ->
     {ok, [map()]} | {error, {binary(), term()}}.
 resolve_mappings_tx(Conn, Ctx, ExternalUserIds) when is_list(ExternalUserIds) ->
     OrgId = org_id(Ctx),
-    %% BE05（FP-05-4 INT-03 行）：按域×操作分派——App (org, app) 作用域现行
-    %% 不变；ibs_ (org, integration_system_id) 本系统映射作用域。
-    Resolve =
-        case source_dims(Ctx) of
-            {application, AppId} ->
-                enterprise_external_identity_repo:resolve_tx(Conn, OrgId, AppId, ExternalUserIds);
-            {integration_system, SystemId} ->
-                enterprise_external_identity_repo:resolve_system_tx(
-                    Conn, OrgId, SystemId, ExternalUserIds
-                )
-        end,
+    %% BE05（FP-05-4 INT-03 行）：(org, integration_system_id) 本系统映射作用域。
+    {integration_system, SystemId} = source_dims(Ctx),
+    Resolve = enterprise_external_identity_repo:resolve_system_tx(
+        Conn, OrgId, SystemId, ExternalUserIds
+    ),
     case validate_resolve_batch(ExternalUserIds) of
         ok ->
             case Resolve of
@@ -114,56 +108,36 @@ revoke_mapping_tx(Conn, Ctx, ExternalUserId) ->
     case validate_external_id(ExternalUserId) of
         ok ->
             OrgId = org_id(Ctx),
-            %% BE05（FP-05-4 INT-15 行）：按域×操作分派；usage bump App 专属。
-            {Unbind, Bump} =
-                case source_dims(Ctx) of
-                    {application, AppId} ->
-                        {
-                            enterprise_external_identity_repo:unbind_tx(
-                                Conn, OrgId, AppId, ExternalUserId
-                            ),
-                            fun() ->
-                                enterprise_application_usage_repo:bump_tx(
-                                    Conn, OrgId, AppId, <<"identity.revoked">>
-                                )
-                            end
-                        };
-                    {integration_system, SystemId} ->
-                        {
-                            enterprise_external_identity_repo:unbind_system_tx(
-                                Conn, OrgId, SystemId, ExternalUserId
-                            ),
-                            fun() -> ok end
-                        }
-                end,
-            case Unbind of
+            %% BE05（FP-05-4 INT-15 行）：ibs_ 域不写 App 专属计量表（以审计事件
+            %% detail 为准）。
+            {integration_system, SystemId} = source_dims(Ctx),
+            case
+                enterprise_external_identity_repo:unbind_system_tx(
+                    Conn, OrgId, SystemId, ExternalUserId
+                )
+            of
                 ok ->
-                    case Bump() of
+                    %% INT-BE-03 冻结政策 INT-15=REQUIRED_AUDIT：撤销
+                    %% 审计与业务写同事务（resource_id 未知 → null，
+                    %% external_user_id 落 detail）。
+                    case
+                        audit_mutation(
+                            Conn,
+                            Ctx,
+                            <<"identity.mapping.revoked">>,
+                            null,
+                            #{<<"external_user_id">> => ExternalUserId}
+                        )
+                    of
                         ok ->
-                            %% INT-BE-03 冻结政策 INT-15=REQUIRED_AUDIT：撤销
-                            %% 审计与业务写同事务（resource_id 未知 → null，
-                            %% external_user_id 落 detail）。
-                            case
-                                audit_mutation(
-                                    Conn,
-                                    Ctx,
-                                    <<"identity.mapping.revoked">>,
-                                    null,
-                                    #{<<"external_user_id">> => ExternalUserId}
-                                )
-                            of
-                                ok ->
-                                    emit_mapping_changed(Conn, Ctx, null),
-                                    {ok, #{
-                                        <<"external_user_id">> => ExternalUserId,
-                                        <<"status">> => <<"removed">>,
-                                        <<"revoked">> => true
-                                    }};
-                                {error, Reason} ->
-                                    {error, {<<"internal_error">>, {audit, Reason}}}
-                            end;
+                            emit_mapping_changed(Conn, Ctx, null),
+                            {ok, #{
+                                <<"external_user_id">> => ExternalUserId,
+                                <<"status">> => <<"removed">>,
+                                <<"revoked">> => true
+                            }};
                         {error, Reason} ->
-                            {error, {<<"internal_error">>, Reason}}
+                            {error, {<<"internal_error">>, {audit, Reason}}}
                     end;
                 {error, not_found} ->
                     {error, {<<"resource_not_found">>, mapping_not_found}};
@@ -184,24 +158,13 @@ revoke_mapping_tx(Conn, Ctx, ExternalUserId) ->
 org_id(Ctx) ->
     maps:get(organization_id, Ctx).
 
-%% App 路径专用（BE05 后仅 App 分支取用；ibs_ Ctx 无此键不得硬取）。
--spec app_id(map()) -> integer().
-app_id(Ctx) ->
-    maps:get(application_id, Ctx).
-
 %% BE05（N-2 机械键替换 / FP-05-4 对照表）：认证来源作用域二元组。
-%% application（ib_int_ Ctx）→ {application, AppId}；
-%% integration_system（ibs_ Ctx）→ {integration_system, SystemId}。
+%% 认证产物恒为 integration_system（ibs_ Ctx）→ {integration_system, SystemId}。
 %% 跨来源取数在 SQL 层不可能（resolve 按 (org, source_kind, source_id)
 %% 三元作用域，FP-05-1 来源内自治、无切换操作）。
--spec source_dims(map()) -> {application, integer()} | {integration_system, integer()}.
-source_dims(Ctx) ->
-    case maps:get(source_kind, Ctx, application) of
-        integration_system ->
-            {integration_system, maps:get(source_id, Ctx)};
-        application ->
-            {application, maps:get(application_id, Ctx)}
-    end.
+-spec source_dims(map()) -> {integration_system, integer()}.
+source_dims(#{source_kind := integration_system, source_id := SystemId}) ->
+    {integration_system, SystemId}.
 
 -spec validate_external_id(binary()) -> ok | {error, term()}.
 validate_external_id(E) when
@@ -261,57 +224,37 @@ classify_target(Conn, OrgId, UserId) ->
     {ok, map()} | {error, {binary(), term()}}.
 do_bind(Conn, Ctx, ExternalUserId, UserId) ->
     OrgId = org_id(Ctx),
-    %% BE05（FP-05-4 INT-02 行）：按域×操作分派——App 列逐字不动；ibs_ 域
-    %% 同构 bind_system_tx（守卫/拒绝码同构，不借 App 行不互读）。
-    Bind =
-        case source_dims(Ctx) of
-            {application, AppId} ->
-                enterprise_external_identity_repo:bind_tx(
-                    Conn, OrgId, AppId, ExternalUserId, UserId
-                );
-            {integration_system, SystemId} ->
-                enterprise_external_identity_repo:bind_system_tx(
-                    Conn, OrgId, SystemId, ExternalUserId, UserId
-                )
-        end,
-    case Bind of
+    %% BE05（FP-05-4 INT-02 行）：ibs_ 域走同构 bind_system_tx（守卫/拒绝码
+    %% 同构，不借 App 行不互读）。
+    {integration_system, SystemId} = source_dims(Ctx),
+    case
+        enterprise_external_identity_repo:bind_system_tx(
+            Conn, OrgId, SystemId, ExternalUserId, UserId
+        )
+    of
         {ok, Row} ->
-            %% 聚合计量（只计数，不含 external_user_id/正文/PII，plan-full §5）。
-            %% BE05（FP-05-4 usage 行★备案）：ibs_ 域不写 App 专属计量表
-            %% enterprise_application_usage（ibs_ 以审计事件 detail 为准）。
-            Bump =
-                case source_dims(Ctx) of
-                    {application, AppId0} ->
-                        enterprise_application_usage_repo:bump_tx(
-                            Conn, OrgId, AppId0, <<"identity.bound">>
-                        );
-                    {integration_system, _} ->
-                        ok
-                end,
-            case Bump of
+            %% 聚合计量（只计数，不含 external_user_id/正文/PII，plan-full §5）：
+            %% ibs_ 域不写 App 专属计量表 enterprise_application_usage（以审计
+            %% 事件 detail 为准）。
+            %% INT-BE-03 冻结政策 INT-02=REQUIRED_AUDIT：绑定审计与业务
+            %% 写同事务（审计失败 → 本返回 error → 调用方整体回滚）。
+            case
+                audit_mutation(
+                    Conn,
+                    Ctx,
+                    <<"identity.mapping.bound">>,
+                    maps:get(<<"id">>, Row, null),
+                    #{<<"external_user_id">> => ExternalUserId}
+                )
+            of
                 ok ->
-                    %% INT-BE-03 冻结政策 INT-02=REQUIRED_AUDIT：绑定审计与业务
-                    %% 写同事务（审计失败 → 本返回 error → 调用方整体回滚）。
-                    case
-                        audit_mutation(
-                            Conn,
-                            Ctx,
-                            <<"identity.mapping.bound">>,
-                            maps:get(<<"id">>, Row, null),
-                            #{<<"external_user_id">> => ExternalUserId}
-                        )
-                    of
-                        ok ->
-                            emit_mapping_changed(Conn, Ctx, maps:get(<<"id">>, Row, null)),
-                            enterprise_security_monitor:int02_mapped(
-                                Conn, source_dims(Ctx), OrgId, UserId
-                            ),
-                            {ok, mapping_view(Row)};
-                        {error, Reason} ->
-                            {error, {<<"internal_error">>, {audit, Reason}}}
-                    end;
+                    emit_mapping_changed(Conn, Ctx, maps:get(<<"id">>, Row, null)),
+                    enterprise_security_monitor:int02_mapped(
+                        Conn, source_dims(Ctx), OrgId, UserId
+                    ),
+                    {ok, mapping_view(Row)};
                 {error, Reason} ->
-                    {error, {<<"internal_error">>, Reason}}
+                    {error, {<<"internal_error">>, {audit, Reason}}}
             end;
         {error, invalid_member} ->
             %% 前置甄别与触发器判定间的竞态（成员状态并发变化）：终局守卫口径
@@ -326,8 +269,8 @@ do_bind(Conn, Ctx, ExternalUserId, UserId) ->
 
 %% @doc INT-BE-03 冻结政策 REQUIRED_AUDIT 的统一审计接线（本模块私有）：
 %% 调用 enterprise_audit_event_repo:append_tx/3（append-only 真源的唯一 repo
-%% 入口）在调用方事务内落审计行；actor_role 恒为 enterprise_application
-%% （OA internal 面），detail 只放结构化摘要（application/correlation/业务键），
+%% 入口）在调用方事务内落审计行；actor_role 恒为 enterprise_integration_system
+%% （ibs_ internal 面），detail 只放结构化摘要（source/correlation/业务键），
 %% 无 secret / 无正文 / 无 Authorization。
 -spec audit_mutation(any(), map(), binary(), term(), map()) -> ok | {error, term()}.
 audit_mutation(Conn, Ctx, Action, ResourceId, ExtraDetail) ->
@@ -354,10 +297,9 @@ audit_mutation(Conn, Ctx, Action, ResourceId, ExtraDetail) ->
 %% 一律 skipped，绝不阻断映射主链。
 -spec emit_mapping_changed(any(), map(), term()) -> ok.
 emit_mapping_changed(Conn, Ctx, ResourceId) ->
-    CtxW = enterprise_webhook_logic:with_principal_tx(Conn, Ctx),
     _ = enterprise_webhook_logic:emit_event_tx(
         Conn,
-        CtxW,
+        Ctx,
         <<"user.mapping.changed">>,
         #{resource_type => <<"identity_mapping">>, resource_id => ResourceId}
     ),

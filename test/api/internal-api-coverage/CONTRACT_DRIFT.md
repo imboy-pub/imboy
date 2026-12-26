@@ -17,7 +17,7 @@
 |---|---|---|---|---|---|
 | CD-004 | OPEN(重大) | GI-31 | OpenAPI body 为结构化对象 `{iss,ext_org,ext_sub,iat,exp,nonce,aud,signature,code_challenge}`，handler 实际读平面字段 `assertion/assertion_signature/code_challenge/code_challenge_method`（9 行文本断言）——字段名整体错位 | `enterprise_sso_issue_handler.erl:26-29` vs `openapi-internal.bundle.yaml:21343+` | 测试按 handler 真值断言；OpenAPI 修订呈属主拍板 |
 | CD-005 | OPEN | GI-31 | OpenAPI `code_challenge` 43..128 vs handler 硬限恰 43 字节 | params-a.md §GI-31 | 同上 |
-| CD-006 | OPEN | GI-31 | OpenAPI `X-Imboy-Organization` required=true，但冻结表 GI-31 双域（ib_int_ 腿该头可选） | routes 表 domain=application_and_integration | 测试按双域语义 |
+| CD-006 | OBSOLETE（R04 旧域退役后失效） | GI-31 | OpenAPI `X-Imboy-Organization` required=true；GI-31 现为 integration_system 单域，旧 App 腿已删除 | routes 表 domain=integration_system | 测试按单域语义 |
 | CD-007 | OPEN | GI-31 | 六个错误码（assertion_*/audience_mismatch/organization_mismatch）不在 manifest stable 码表，且用独立信封（message=code） | params-a.md §GI-31 | 登记；README 15/16 计数（CD-001）一并核对 |
 | CD-008 | OPEN | INT-12 | manifest events_whitelist 4 值 vs 代码 8 值（+delivered/read/user.mapping.changed/cs.session.changed） | `enterprise_webhook_logic.erl:77-91`；OpenAPI 与代码一致 | manifest 落后，建议更新 manifest（属主拍板） |
 | CD-009 | OPEN | INT-09/10 | OpenAPI msg_type enum `[text,file]` vs handler 支持 `text/file/image/link_card/business_action_card`（V3-23） | `enterprise_message_*`（params-a.md） | 测试覆盖 5 值全谱 |
@@ -42,7 +42,7 @@
 | CD-018 | OPEN(行为面) | INT-52(+INT-12 同构) | `status` 枚举 HTTP 形态缺陷：`status_of/1` 仅匹配原子，JSON binary 值（含合法枚举）恒 400 | wh_logic:1840-1842,2050；openapi:21238-21242 | HTTP 复现后升格 IDEFC；测试先按真值断言 400 并标注 |
 | CD-019 | OPEN | INT-50/09/10 | OpenAPI sender_mode 枚举无 `system`，实现接受（ibs_ 域） | msg_logic:222 | 同 CD-010 |
 | CD-020 | OPEN | INT-50 | sender_user_id application 态：OpenAPI「忽略」vs 实现拒绝 | msg_logic:195-199 | 测试按实现（拒绝）断言 |
-| CD-021 | **CLOSED(P08)** | INT-43/45..50 | manifest actor 单值，未标注双域（routes domain=application_and_integration） | manifest:456-520 vs routes | manifest 修订呈属主 |
+| CD-021 | **CLOSED(P08)** | INT-43/45..50 | manifest actor 单值，未标注双域（历史 routes 曾用双域 domain 标注，现役已统一 integration_system） | manifest:456-520 vs routes | manifest 修订呈属主 |
 | CD-022 | OPEN | INT-43 | organization.owner_external_user_id 实现可选、OpenAPI 未列 | sync_logic:641-660 | OpenAPI 修订呈属主 |
 | CD-023 | OPEN | INT-34 | 分页参数「校验但忽略」未入契约 | params-c.md §INT-34 | OpenAPI 标注 |
 | CD-024 | OPEN | INT-56 | INV-5 禁字段档位：moduledoc 称 422、实装 400 | handler:6 vs handler:81 + err:70 | 文档对齐（呈属主） |
@@ -80,6 +80,6 @@
 ## P08 triage（2026-12-09，RUN IMBOY-OA-ZERO-TOUCH-V2）
 
 - **CD-001 CLOSED**：`check_enterprise_release_manifest.py` ⑭ 四源一致（17 码：`enterprise_internal_error:?STABLE_CODES` ↔ manifest ↔ ErrorEnvelope ↔ README §7 表格/计数），15/16 计数漂移消除。
-- **CD-021 CLOSED（D-15）**：manifest INT-43/45..49 actor 改为 `application | integration system (ibs_ HMAC)`、INT-50 标注 system sender 腿，与冻结表 `domain=application_and_integration` 对齐。
+- **CD-021 CLOSED（D-15）**：manifest INT-43/45..49 actor 改为 `application | integration system (ibs_ HMAC)`、INT-50 标注 system sender 腿，与冻结表 domain 标注对齐（历史双域值已随 R04 统一退役，现役冻结表全部 integration_system）。
 - 维持 OPEN（属主拍板/合同修订项，行为不改、测试按真值）：CD-002/003/004..020/022..039 中除上述两条外全部保持原状态；本 RUN 未改任何业务行为。
 - INT-57（本 RUN 新增）：无漂移——实现/冻结表/manifest/OpenAPI/Postman 五源一致（rate=internal_write，idempotency=required，domain=integration_system）。

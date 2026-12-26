@@ -16,6 +16,7 @@
     ensure_candidate_template/3,
     template_action/2,
     template_digest/2,
+    actual_template_environment/1,
     migration_head/1,
     start_garage/3,
     garage_executable/0,
@@ -35,6 +36,7 @@
     ensure_aac_fixture/1,
     write_json/2,
     write_config/5,
+    config_bytes/4,
     begin_config_receipts/2,
     cleanup_config_receipts/0,
     port_base/0
@@ -318,9 +320,11 @@ garage_executable() ->
                         false -> error({garage_binary_missing, Path});
                         P -> P
                     end;
-                _ -> error({garage_binary_must_be_absolute, Path})
+                _ ->
+                    error({garage_binary_must_be_absolute, Path})
             end;
-        _ -> error(invalid_garage_binary_override)
+        _ ->
+            error(invalid_garage_binary_override)
     end.
 
 start_garage(Ctrl, Tag, Buckets) ->
@@ -813,8 +817,18 @@ cleanup_config_receipts() -> imboy_quality_config_receipts:cleanup().
 %% 从 Base.config 派生一份私有配置：http/adm 端口按 PortIndex 唯一化，
 %% database => "<SrcLiteral>" 全部指向 Db。写入 config/sys.quality.<pid>.<Tag>.config，
 %% 返回不含扩展名的路径（-config 用）；caller 的 cleanup glob sys.quality.* 一并回收。
-write_config(Repo, Base, Tag, PortIndex, {SrcLiteral, Db}) ->
-    {ok, Bin} = file:read_file(filename:join(Repo, Base ++ ".config")),
+write_config(Repo, Base, Tag, PortIndex, Binding) ->
+    Path = filename:join(Repo, "config/sys.quality." ++ os:getpid() ++ "." ++ Tag),
+    ok = imboy_quality_config_receipts:write(
+        Path ++ ".config", config_bytes(Repo, Base, PortIndex, Binding)
+    ),
+    Path.
+
+%% 一份私有配置的字节（write_config/5 与任务外的供给方共用）：http/adm 端口按
+%% PortIndex 唯一化，database => "<SrcLiteral>" 全部指向 Db。纯函数，不落盘、
+%% 不经过回执日志——一次性自有栈的采集器据此把私有配置写进自己的运行目录。
+config_bytes(Repo, Base, PortIndex, {SrcLiteral, Db}) ->
+    {ok, Bin} = file:read_file(filename:join([Repo, Base ++ ".config"])),
     Sub = fun(B, From, To) -> binary:replace(B, From, To, [global]) end,
     PortBase = port_base(),
     Out0 = Sub(
@@ -827,14 +841,11 @@ write_config(Repo, Base, Tag, PortIndex, {SrcLiteral, Db}) ->
         <<"{http_port_adm, 9706}">>,
         list_to_binary(io_lib:format("{http_port_adm, ~p}", [PortBase - 10 + PortIndex]))
     ),
-    Out = Sub(
+    Sub(
         Out1,
         list_to_binary("database => \"" ++ SrcLiteral ++ "\""),
         list_to_binary("database => \"" ++ Db ++ "\"")
-    ),
-    Path = filename:join(Repo, "config/sys.quality." ++ os:getpid() ++ "." ++ Tag),
-    ok = imboy_quality_config_receipts:write(Path ++ ".config", Out),
-    Path.
+    ).
 
 %% 多个独立控制器并行诊断时各自 worker 0 不能同绑 19980/19970；
 %% IMBOY_QUALITY_PORT_BASE 调 http 基址，adm 基址恒为其 -10（默认 19980/19970 不变）。

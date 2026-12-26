@@ -44,7 +44,7 @@ project(
                 accepted_at => AcceptedRfc,
                 conv_seq => conversation_seq(Conn, Group, Seq, Event),
                 msg_type => Type,
-                e2ee => null,
+                e2ee => maps:get(e2ee, Body, null),
                 sender_did => Did
             },
             Stage1 =
@@ -138,6 +138,11 @@ materialize(
     Data
 ) ->
     Payload = jsone:encode(Data),
+    Metadata =
+        case maps:get(e2ee, Stage) of
+            null -> null;
+            E2EE -> jsone:encode(E2EE)
+        end,
     %% Take the archive counter and message locks before the formal inserts.
     Archive = #{
         <<"type">> => <<"c2g">>,
@@ -146,7 +151,7 @@ materialize(
         <<"to_id">> => Gid,
         <<"conv_seq">> => Seq,
         <<"msg_type">> => maps:get(msg_type, Stage),
-        <<"e2ee">> => maps:get(e2ee, Stage),
+        <<"e2ee">> => Metadata,
         <<"sender_did">> => maps:get(sender_did, Stage),
         <<"payload">> => Payload,
         <<"created_at">> => Created,

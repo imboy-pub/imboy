@@ -11,7 +11,7 @@
 -define(FEATURES_CONFIG_KEY, <<"features">>).
 -define(DELETE_VALUE, '$delete').
 
--spec preview_view(term()) -> map().
+-spec preview_view(map()) -> map().
 preview_view(SaveSections) ->
     Saved = preview_saved_view(SaveSections),
     Effective = preview_effective_view(SaveSections),
@@ -90,7 +90,7 @@ preview_adjustments_view(Saved, Effective) ->
             maps:get(<<"capabilities">>, Effective, #{})
         )
     ),
-    imboy_policy_codec:public_term(
+    imboy_policy_codec:public_map(
         maybe_put_saved_section(
             Sections1,
             features,

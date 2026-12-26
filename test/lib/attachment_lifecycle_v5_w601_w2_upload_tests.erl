@@ -14,6 +14,29 @@
 -module(attachment_lifecycle_v5_w601_w2_upload_tests).
 
 -export([specs/0]).
+-export([
+    with_ordinary_direct_grant/2,
+    with_ordinary_direct_grant/4,
+    with_ordinary_garage_registry/1,
+    garage_put_status/3,
+    garage_put_grant/1,
+    ordinary_direct_post/3,
+    put_and_confirm_ordinary_direct/5,
+    put_and_confirm_ordinary_direct/6,
+    assert_interrupted_direct_put/4,
+    with_widget_registration/3,
+    assert_interrupted_widget_put/2,
+    put_and_confirm_widget/3,
+    widget_put/1,
+    assert_widget_direct_confirmation/3,
+    assert_ordinary_direct_confirmation/4,
+    widget_confirm/3,
+    widget_direct_operation/3
+]).
+
+%% W403 的按字节参数化 widget 辅助（attachment_lifecycle_v5_w403_widget_direct_helpers）
+%% 复用以下内部函数；本套件自身调用方式不变。
+-export([set_registry_ns/1, await_widget_proof/2, json_body/1]).
 
 -include_lib("eunit/include/eunit.hrl").
 
@@ -54,9 +77,11 @@ w601_w2_upload_test_() ->
     end.
 
 upload_units() ->
-    {setup, fun ?F:setup/0, fun ?F:cleanup/1, fun(S) ->
-        [leaf_unit(S, Spec) || Spec <- specs()]
-    end}.
+    %% Each case needs its own subject so prior live grants do not consume its quota.
+    {foreach, fun ?F:setup/0, fun ?F:cleanup/1, [
+        fun(S) -> leaf_unit(S, Spec) end
+     || Spec <- specs()
+    ]}.
 
 server_ttl_not_client_param_test() ->
     {ok, Widget} = cs_actions:widget(widget_asset_upload),
@@ -138,6 +163,27 @@ leaf_name(Case, Ep, Driver, Sc) ->
 scenario(S, {?C_PIN, Ep, Driver, Sc, _, _}) -> pin_scenario(S, Ep, Driver, Sc);
 scenario(S, {?C_REC, Ep, Driver, Sc, _, _}) -> rec_scenario(S, Ep, Driver, Sc).
 
+pin_scenario(S, ordinary, garage, <<"first_content_pin">>) ->
+    with_ordinary_direct_grant(S, fun(Key, Attempt, Hash, Url, Headers) ->
+        {ok, [Row]} = elib_pg:query(
+            <<"SELECT direct_expected->>'sha256' AS sha FROM attach_pending WHERE object_key=$1">>,
+            [Key]
+        ),
+        ?assertEqual(Hash, maps:get(<<"sha">>, Row)),
+        ?assertEqual(200, garage_put_status(Url, Headers, ?BODY)),
+        assert_ordinary_direct_confirmation(S, Key, Attempt),
+        #{pin_sha256 => Hash, confirmed => true}
+    end);
+pin_scenario(S, cs_widget, garage, <<"first_content_pin">>) ->
+    with_widget_registration(S, garage, fun(_Fixture, _Cid, Key, Grant) ->
+        Hash = ?S:sha(?BODY),
+        {ok, [#{<<"sha">> := Hash}]} = elib_pg:query(
+            <<"SELECT direct_expected->>'sha256' AS sha FROM attach_pending WHERE object_key=$1">>,
+            [Key]
+        ),
+        put_and_confirm_widget(S, Key, Grant),
+        #{pin_sha256 => Hash, confirmed => true}
+    end);
 pin_scenario(S, Ep, Driver, <<"first_content_pin">>) ->
     T = reg(S, Ep, Driver),
     ?assert(?F:success(put_bytes(S, T, ?BODY))),
@@ -149,6 +195,48 @@ pin_scenario(S, Ep, Driver, <<"first_content_pin">>) ->
     ?assertEqual(?F:success(?F:confirm(T)), true),
     ?assertEqual({ok, ?BODY}, ?F:read(T)),
     #{pin_sha256 => maps:get(<<"sha256">>, Pin), confirmed => true};
+pin_scenario(S, ordinary, garage, <<"two_different_payloads_race">>) ->
+    with_ordinary_direct_grant(S, fun(Key, Attempt, _Hash, Url, Headers) ->
+        %% The first declaration is durable while its client has yet to send any bytes.
+        Competing = ordinary_direct_post(S, <<"declare">>, #{
+            object_key => Key,
+            sha256 => ?S:sha(?OTHER),
+            size_bytes => byte_size(?OTHER),
+            mime => <<"text/plain">>
+        }),
+        {ok, #{<<"code">> := 409, <<"msg">> := <<"expected_conflict">>}} =
+            json_body(maps:get(body, Competing)),
+        assert_no_capability(?F:payload(Competing)),
+        ?assertEqual({error, not_found}, read_direct_staging(Url)),
+        ?assertEqual(200, garage_put_status(Url, Headers, ?BODY)),
+        assert_ordinary_direct_confirmation(S, Key, Attempt),
+        #{winner => <<"first_declaration">>, loser_provider_puts => 0}
+    end);
+pin_scenario(S, cs_widget, garage, <<"two_different_payloads_race">>) ->
+    with_widget_registration(S, garage, fun(Fixture, Cid, Key, Grant) ->
+        Body = #{
+            mime => <<"text/plain">>,
+            size_bytes => byte_size(?OTHER),
+            object_hash => ?S:sha(?OTHER),
+            file_name => <<"w403.txt">>,
+            client_upload_id => Cid,
+            installation_id => maps:get(installation_id, S)
+        },
+        Competing = ?F:request(
+            S,
+            post,
+            ?F:widget_path(S, <<"presign">>),
+            Body,
+            maps:get(widget_headers, S),
+            <<"application/json">>
+        ),
+        assert_register_conflict(cs_widget, Competing),
+        ?assertEqual([#{<<"object_key">> => Key}], cid_rows(Fixture, ordinary, Cid)),
+        {Url, _Headers, _Bucket, _Staging} = garage_put_grant(Grant),
+        ?assertEqual({error, not_found}, read_direct_staging(Url)),
+        put_and_confirm_widget(S, Key, Grant),
+        #{winner => <<"first_declaration">>, loser_provider_puts => 0}
+    end);
 pin_scenario(S, Ep, Driver, <<"two_different_payloads_race">>) ->
     T = reg(S, Ep, Driver),
     ?S:with_put_barrier(T, fun(Barrier) ->
@@ -166,6 +254,21 @@ pin_scenario(S, Ep, Driver, <<"two_different_payloads_race">>) ->
         ?assertEqual({ok, ?BODY}, ?F:read(T))
     end),
     #{winner => <<"first_pin">>, loser_provider_puts => 0};
+pin_scenario(S, ordinary, garage, <<"same_payload_retry">>) ->
+    with_ordinary_direct_grant(S, fun(Key, Attempt, _Hash, Url, Headers) ->
+        ?assertEqual(200, garage_put_status(Url, Headers, ?BODY)),
+        ?assertEqual(200, garage_put_status(Url, Headers, ?BODY)),
+        assert_ordinary_direct_confirmation(S, Key, Attempt),
+        #{retry_idempotent => true, retry_status => 200}
+    end);
+pin_scenario(S, cs_widget, garage, <<"same_payload_retry">>) ->
+    with_widget_registration(S, garage, fun(Fixture, Cid, Key, Grant) ->
+        {Url, Headers, _Bucket, _Staging} = garage_put_grant(Grant),
+        ?assertEqual(200, garage_put_status(Url, Headers, ?BODY)),
+        put_and_confirm_widget(S, Key, Grant),
+        ?assertEqual([#{<<"object_key">> => Key}], cid_rows(Fixture, ordinary, Cid)),
+        #{retry_idempotent => true, retry_status => 200}
+    end);
 pin_scenario(S, Ep, Driver, <<"same_payload_retry">>) ->
     T = reg(S, Ep, Driver),
     ?assert(?F:success(put_bytes(S, T, ?BODY))),
@@ -174,6 +277,18 @@ pin_scenario(S, Ep, Driver, <<"same_payload_retry">>) ->
     ?assert(?F:success(?F:confirm(T))),
     ?assertEqual({ok, ?BODY}, ?F:read(T)),
     #{retry_idempotent => true, retry_status => maps:get(status, Retry)};
+pin_scenario(S, ordinary, garage, <<"pin_commit_unknown_no_put">>) ->
+    with_ordinary_direct_grant(S, fun(Key, _Attempt, Hash, Url, Headers) ->
+        assert_interrupted_direct_put(Key, Hash, Url, Headers),
+        #{pin_durable_without_object => true, failed_status => true}
+    end);
+pin_scenario(S, cs_widget, garage, <<"pin_commit_unknown_no_put">>) ->
+    with_widget_registration(S, garage, fun(Fixture, Cid, Key, Grant) ->
+        {Url, Headers, _Bucket, _Staging} = garage_put_grant(Grant),
+        assert_interrupted_direct_put(Key, ?S:sha(?BODY), Url, Headers),
+        ?assertEqual([#{<<"object_key">> => Key}], cid_rows(Fixture, ordinary, Cid)),
+        #{pin_durable_without_object => true, failed_status => true}
+    end);
 pin_scenario(S, Ep, Driver, <<"pin_commit_unknown_no_put">>) ->
     T = reg(S, Ep, Driver),
     Mod = ?S:driver_mod(Driver),
@@ -195,6 +310,20 @@ pin_scenario(S, Ep, Driver, <<"pin_commit_unknown_no_put">>) ->
         meck:unload(Mod)
     end,
     #{pin_durable_without_object => true, failed_status => true};
+pin_scenario(S, ordinary, garage, <<"pin_commit_recovered_same_hash">>) ->
+    with_ordinary_direct_grant(S, fun(Key, Attempt, Hash, Url, Headers) ->
+        assert_interrupted_direct_put(Key, Hash, Url, Headers),
+        ?assertEqual(200, garage_put_status(Url, Headers, ?BODY)),
+        assert_ordinary_direct_confirmation(S, Key, Attempt),
+        #{recovered_same_hash => true, provider_puts_after_recovery => 1}
+    end);
+pin_scenario(S, cs_widget, garage, <<"pin_commit_recovered_same_hash">>) ->
+    with_widget_registration(S, garage, fun(Fixture, Cid, Key, Grant) ->
+        assert_interrupted_widget_put(Key, Grant),
+        put_and_confirm_widget(S, Key, Grant),
+        ?assertEqual([#{<<"object_key">> => Key}], cid_rows(Fixture, ordinary, Cid)),
+        #{recovered_same_hash => true, provider_puts_after_recovery => 1}
+    end);
 pin_scenario(S, Ep, Driver, <<"pin_commit_recovered_same_hash">>) ->
     T = reg(S, Ep, Driver),
     Mod = ?S:driver_mod(Driver),
@@ -211,6 +340,24 @@ pin_scenario(S, Ep, Driver, <<"pin_commit_recovered_same_hash">>) ->
     ?assert(?F:success(?F:confirm(T))),
     ?assertEqual({ok, ?BODY}, ?F:read(T)),
     #{recovered_same_hash => true, provider_puts_after_recovery => 1};
+pin_scenario(S, cs_widget, Driver, <<"body_path_swap_rejected">>) ->
+    with_widget_registration(S, Driver, fun(_Fixture, _Cid, _Key, Grant) ->
+        {Url, Headers, Bucket, Staging} = garage_put_grant(Grant),
+        ?assertEqual(200, garage_put_status(Url, Headers, ?BODY)),
+        ?assertEqual(400, garage_put_status(Url, Headers, ?OTHER)),
+        ?assertEqual(
+            {ok, ?BODY}, attachment_storage_garage:read(<<"w403-garage">>, Bucket, Staging)
+        ),
+        #{swapped_body_status => 400, provider_puts => 1}
+    end);
+pin_scenario(S, ordinary, garage, <<"body_path_swap_rejected">>) ->
+    with_ordinary_direct_grant(S, fun(Key, Attempt, _Hash, Url, Headers) ->
+        ?assertEqual(200, garage_put_status(Url, Headers, ?BODY)),
+        ?assertEqual(400, garage_put_status(Url, Headers, ?OTHER)),
+        ?assertEqual({ok, ?BODY}, read_direct_staging(Url)),
+        assert_ordinary_direct_confirmation(S, Key, Attempt),
+        #{swapped_body_status => 400, provider_puts => 1}
+    end);
 pin_scenario(S, Ep, Driver, <<"body_path_swap_rejected">>) ->
     T = reg(S, Ep, Driver),
     %% put_calls 必须在 passthrough mock 作用域内读取：未 mock 的模块上
@@ -234,18 +381,48 @@ pin_scenario(S, Ep, Driver, <<"body_path_swap_rejected">>) ->
     after
         meck:unload(Mod)
     end;
-pin_scenario(S, ordinary, Driver, <<"multipart_uses_same_pin">>) ->
-    M = ?FW:multipart_register(
-        S#{multipart_driver => Driver, multipart_ns => ns_of(Driver)}, ?BODY
-    ),
-    ?assertNotEqual(nomatch, binary:match(multipart_url(M), <<"/api/v1/attachment/upload">>)),
-    Uploaded = ?FW:multipart_put(S, M, ?BODY),
-    ?assert(?F:success(Uploaded)),
-    {ok, Pin} = ?S:content_pin(key(M)),
-    ?assertEqual(?S:sha(?BODY), maps:get(<<"sha256">>, Pin)),
-    ?assert(?F:success(?F:confirm(M))),
-    ?assertEqual({ok, ?BODY}, ?F:read(M)),
-    #{surface => <<"multipart">>, pin_sha256 => maps:get(<<"sha256">>, Pin)};
+pin_scenario(S, ordinary, garage, <<"multipart_uses_same_pin">>) ->
+    with_ordinary_direct_grant(S, fun(Key, Attempt, Hash, Url, Headers) ->
+        Query = uri_string:compose_query([
+            {<<"object_key">>, Key}, {<<"mime_type">>, <<"text/plain">>}
+        ]),
+        Body = <<
+            "--w601\r\nContent-Disposition: form-data; name=\"file\"; filename=\"w601.txt\"\r\n"
+            "Content-Type: text/plain\r\n\r\n",
+            (?BODY)/binary,
+            "\r\n--w601--\r\n"
+        >>,
+        Retired = ?F:request(
+            S,
+            post,
+            <<"/api/v1/attachment/upload?", Query/binary>>,
+            Body,
+            maps:get(ordinary_headers, S),
+            <<"multipart/form-data; boundary=w601">>
+        ),
+        ?assertEqual(410, maps:get(status, Retired)),
+        {ok, #{
+            <<"code">> := 410,
+            <<"msg">> := <<"multipart_upload_retired">>,
+            <<"payload">> := Upgrade
+        }} = json_body(maps:get(body, Retired)),
+        #{
+            <<"retry_action">> := <<"upgrade_direct_v1">>,
+            <<"upgrade">> := <<"/api/v1/attachment/direct/register">>
+        } = Upgrade,
+        assert_no_capability(Upgrade),
+        ?assertEqual({error, not_found}, read_direct_staging(Url)),
+        {ok, [#{<<"sha">> := Hash, <<"state">> := <<"GRANTED">>}]} = elib_pg:query(
+            <<
+                "SELECT direct_expected->>'sha256' AS sha, direct_state AS state "
+                "FROM attach_pending WHERE object_key=$1"
+            >>,
+            [Key]
+        ),
+        ?assertEqual(200, garage_put_status(Url, Headers, ?BODY)),
+        assert_ordinary_direct_confirmation(S, Key, Attempt),
+        #{surface => <<"direct_v1">>, retired_multipart_status => 410, pin_sha256 => Hash}
+    end);
 pin_scenario(S, Ep, Driver, <<"new_url_cannot_bypass_gateway">>) when
     Ep =:= ordinary; Ep =:= enterprise_internal
 ->
@@ -271,6 +448,22 @@ pin_scenario(S, Ep, Driver, <<"new_url_cannot_bypass_gateway">>) when
         },
         ProviderEvidence
     );
+pin_scenario(S, cs_widget, Driver, <<"new_url_cannot_bypass_gateway">>) ->
+    with_widget_registration(S, Driver, fun(_Fixture, _Cid, Key, _Grant) ->
+        Renewed = widget_direct_operation(S, Key, <<"renew">>),
+        ?assert(?F:success(Renewed)),
+        #{<<"object_key">> := Key} = Grant = ?F:payload(Renewed),
+        {Url, Headers, Bucket, Staging} = garage_put_grant(Grant),
+        Parsed = uri_string:parse(Url),
+        Unsigned = uri_string:recompose(maps:remove(query, Parsed)),
+        Code = garage_put_status(Unsigned, [], ?BODY),
+        ?assert(lists:member(Code, [401, 403])),
+        ?assertEqual(
+            {error, not_found}, attachment_storage_garage:read(<<"w403-garage">>, Bucket, Staging)
+        ),
+        ?assertEqual(200, garage_put_status(Url, Headers, ?BODY)),
+        #{provider_unsigned_status => Code, renewed_signed_put => true}
+    end);
 pin_scenario(S, Ep, Driver, <<"new_url_cannot_bypass_gateway">>) when
     Ep =:= enterprise_seat; Ep =:= cs_widget
 ->
@@ -293,6 +486,34 @@ pin_scenario(S, Ep, Driver, <<"new_url_cannot_bypass_gateway">>) when
         #{renew => <<"descriptor_only">>, upload_token_present => true},
         provider_unsigned_denied(S, Driver, T)
     );
+pin_scenario(S, ordinary, garage, <<"frozen_internal_signature_expiry">>) ->
+    with_short_garage_put_url(fun() ->
+        with_ordinary_direct_grant(S, fun(Key, _Attempt, Hash, Url, Headers) ->
+            Status = assert_expired_garage_put(Url, Headers),
+            {ok, [#{<<"sha">> := Hash, <<"state">> := <<"GRANTED">>}]} = elib_pg:query(
+                <<
+                    "SELECT direct_expected->>'sha256' AS sha, direct_state AS state "
+                    "FROM attach_pending WHERE object_key=$1"
+                >>,
+                [Key]
+            ),
+            #{expired_status => Status, frozen_driver_expired => true}
+        end)
+    end);
+pin_scenario(S, cs_widget, garage, <<"frozen_internal_signature_expiry">>) ->
+    with_short_garage_put_url(fun() ->
+        with_widget_registration(S, garage, fun(Fixture, Cid, Key, Grant) ->
+            {Url, Headers, _Bucket, _Staging} = garage_put_grant(Grant),
+            Code = assert_expired_garage_put(Url, Headers),
+            Status = widget_direct_operation(S, Key, <<"status">>),
+            ?assert(?F:success(Status)),
+            #{<<"object_key">> := Key, <<"session_state">> := <<"registered">>} =
+                View = ?F:payload(Status),
+            assert_no_capability(View),
+            ?assertEqual([#{<<"object_key">> => Key}], cid_rows(Fixture, ordinary, Cid)),
+            #{expired_status => Code, frozen_driver_expired => true}
+        end)
+    end);
 pin_scenario(S, Ep, Driver, <<"frozen_internal_signature_expiry">>) when
     Ep =:= ordinary; Ep =:= enterprise_internal
 ->
@@ -432,6 +653,15 @@ assert_frozen_context(
             ?assertEqual(ExpectedIssued, IssuedSec)
     end.
 
+rec_scenario(S, cs_widget, Driver, <<"presign_response_lost">>) ->
+    with_widget_registration(S, Driver, fun(Fixture, Cid, Key, _Grant) ->
+        Replay = raw_register(Fixture, cs_widget, Driver, <<"w403.txt">>, Cid),
+        ?assert(?F:success(Replay)),
+        #{<<"object_key">> := Key, <<"session_state">> := State} = ?F:payload(Replay),
+        ?assertEqual(<<"registered">>, State),
+        ?assertEqual([#{<<"object_key">> => Key}], cid_rows(Fixture, ordinary, Cid)),
+        #{same_key => true, session_state => State}
+    end);
 rec_scenario(S, Ep, Driver, <<"presign_response_lost">>) ->
     T = reg(S, Ep, Driver),
     Replay = re_register(T, Ep, Driver),
@@ -444,6 +674,29 @@ rec_scenario(S, Ep, Driver, <<"presign_response_lost">>) ->
     %% 期望值制造恒真）；seat/widget 无该字段的面以服务端行取证同 key。
     assert_replay_same_session(Data, T, Ep),
     #{same_key => true, session_state => session_state_of(T)};
+rec_scenario(S, cs_widget, Driver, <<"restart_before_put">>) ->
+    with_widget_registration(S, Driver, fun(Fixture, Cid, Key, Grant) ->
+        Status = widget_direct_operation(S, Key, <<"status">>),
+        ?assert(?F:success(Status)),
+        #{
+            <<"object_key">> := Key,
+            <<"session_state">> := <<"registered">>,
+            <<"direct_state">> := <<"GRANTED">>
+        } = View = ?F:payload(Status),
+        assert_no_capability(View),
+        Renew = widget_direct_operation(S, Key, <<"renew">>),
+        ?assert(?F:success(Renew)),
+        #{
+            <<"object_key">> := Key,
+            <<"attempt_id">> := Next,
+            <<"upload">> := #{<<"method">> := <<"PUT">>, <<"url">> := Url}
+        } = ?F:payload(Renew),
+        #{<<"attempt_id">> := Previous} = Grant,
+        ?assert(ec_cnv:to_integer(Next) > ec_cnv:to_integer(Previous)),
+        ?assertMatch(#{host := <<"127.0.0.1">>}, uri_string:parse(Url)),
+        ?assertEqual([#{<<"object_key">> => Key}], cid_rows(Fixture, ordinary, Cid)),
+        #{status_capability => <<"none">>, can_resume => true}
+    end);
 rec_scenario(S, Ep, Driver, <<"restart_before_put">>) ->
     T = reg(S, Ep, Driver),
     St = ?FW:status(T),
@@ -456,6 +709,23 @@ rec_scenario(S, Ep, Driver, <<"restart_before_put">>) ->
     ?assertEqual(true, maps:get(<<"can_resume">>, Data)),
     ?assert(is_map_key(<<"session_state">>, Data)),
     #{status_capability => <<"none">>, can_resume => maps:get(<<"can_resume">>, Data)};
+rec_scenario(S, cs_widget, garage, <<"expired_capability_same_key_renew">>) ->
+    with_short_garage_put_url(fun() ->
+        with_widget_registration(S, garage, fun(Fixture, Cid, Key, Grant) ->
+            {Url, Headers, _Bucket, _Staging} = garage_put_grant(Grant),
+            _ = assert_expired_garage_put(Url, Headers),
+            Before = persisted_upload_expiry(Key),
+            #{<<"attempt_id">> := Previous} = Grant,
+            Renew = widget_direct_operation(S, Key, <<"renew">>),
+            ?assert(?F:success(Renew)),
+            #{<<"object_key">> := Key, <<"attempt_id">> := Next} = NewGrant = ?F:payload(Renew),
+            ?assert(ec_cnv:to_integer(Next) > ec_cnv:to_integer(Previous)),
+            ?assert(persisted_upload_expiry(Key) > Before),
+            ?assertEqual([#{<<"object_key">> => Key}], cid_rows(Fixture, ordinary, Cid)),
+            put_and_confirm_widget(S, Key, NewGrant),
+            #{renewed => true, same_key => true, expires_at_moved_forward => true}
+        end)
+    end);
 rec_scenario(S, Ep, Driver, <<"expired_capability_same_key_renew">>) when
     Ep =:= enterprise_seat; Ep =:= cs_widget
 ->
@@ -489,6 +759,33 @@ rec_scenario(S, Ep, Driver, <<"expired_capability_same_key_renew">>) ->
     %% F8：能力到期前移到未来（shorten_expiry 已置为过去 60s）。
     assert_expiry_moved_forward(T),
     #{renewed => true, same_key => true, expires_at_moved_forward => true};
+rec_scenario(S, cs_widget, garage, <<"absolute_deadline_reupload_required">>) ->
+    with_short_widget_session(fun() ->
+        with_widget_registration(S, garage, fun(Fixture, Cid, Key, Grant) ->
+            {Url, _Headers, _Bucket, _Staging} = garage_put_grant(Grant),
+            #{query := Query} = uri_string:parse(Url),
+            TTL = binary_to_integer(
+                proplists:get_value(<<"X-Amz-Expires">>, uri_string:dissect_query(Query))
+            ),
+            ?assert(TTL > 0 andalso TTL =< 5),
+            timer:sleep(5100),
+            {ok, [#{<<"expired">> := true}]} = elib_pg:query(
+                <<"SELECT session_deadline < now() AS expired FROM attach_pending WHERE object_key=$1">>,
+                [Key]
+            ),
+            Renew = widget_direct_operation(S, Key, <<"renew">>),
+            ?assertNot(?F:success(Renew)),
+            Code = maps:get(status, Renew),
+            ?assertEqual(410, Code),
+            {ok, #{<<"msg">> := <<"session_expired">>}} = json_body(maps:get(body, Renew)),
+            assert_no_capability(?F:payload(Renew)),
+            ?assertEqual([#{<<"object_key">> => Key}], cid_rows(Fixture, ordinary, Cid)),
+            {ok, [#{<<"n">> := 1}]} = elib_pg:query(
+                <<"SELECT count(*) AS n FROM attach_direct_attempt WHERE object_key=$1">>, [Key]
+            ),
+            #{renew_status => Code, no_new_key => true}
+        end)
+    end);
 rec_scenario(S, Ep, Driver, <<"absolute_deadline_reupload_required">>) ->
     T0 = reg(S, Ep, Driver),
     T = expire_deadline(T0),
@@ -497,6 +794,26 @@ rec_scenario(S, Ep, Driver, <<"absolute_deadline_reupload_required">>) ->
     ?assertNot(maps:is_key(<<"put_url">>, ?F:payload(Renew))),
     ?assert(key_unchanged(T)),
     #{renew_status => maps:get(status, Renew), no_new_key => true};
+rec_scenario(S, cs_widget, garage, <<"renew_races_intent">>) ->
+    with_widget_registration(S, garage, fun(_Fixture, _Cid, Key, _Grant) ->
+        ?S:with_sql_barrier([<<"SELECT fn_dv1_attempt_create(">>], fun(Barrier) ->
+            Job = ?S:start_job(fun() -> widget_direct_operation(S, Key, <<"renew">>) end),
+            Worker = ?S:await_barrier(Barrier),
+            {ok, #{state := <<"CANCELLED">>, aborted := true}} = attach_direct_logic:abort(Key, 0),
+            {ok, [#{<<"n">> := 2}]} = elib_pg:query(
+                <<"SELECT count(*) AS n FROM attach_direct_cleanup WHERE object_key=$1">>, [Key]
+            ),
+            ?S:release(Barrier, Worker),
+            Renew = ?S:finish_job(Job),
+            ?assertEqual(409, maps:get(status, Renew)),
+            {ok, #{<<"msg">> := <<"direct_attempt_rejected">>}} = json_body(maps:get(body, Renew)),
+            assert_no_capability(?F:payload(Renew)),
+            {ok, [#{<<"n">> := 1}]} = elib_pg:query(
+                <<"SELECT count(*) AS n FROM attach_direct_attempt WHERE object_key=$1">>, [Key]
+            )
+        end),
+        #{intent_won => true, renew_rejected => true}
+    end);
 rec_scenario(S, Ep, Driver, <<"renew_races_intent">>) ->
     T0 = reg(S, Ep, Driver),
     T = shorten_expiry(T0),
@@ -511,6 +828,43 @@ rec_scenario(S, Ep, Driver, <<"renew_races_intent">>) ->
         ?assertNot(?F:success(Renewed))
     end),
     #{intent_won => true, renew_rejected => true};
+rec_scenario(S, ordinary, garage, <<"confirmed_no_new_capability">>) ->
+    with_ordinary_direct_grant(S, fun(Key, Attempt, Hash, Url, Headers) ->
+        ?assertEqual(200, garage_put_status(Url, Headers, ?BODY)),
+        assert_ordinary_direct_confirmation(S, Key, Attempt),
+        Renew = ordinary_direct_post(S, <<"renew">>, #{object_key => Key, sha256 => Hash}),
+        #{<<"object_key">> := Key, <<"state">> := <<"CONFIRMED">>} = Renewed = ?F:payload(Renew),
+        ?assert(?F:success(Renew)),
+        assert_no_capability(Renewed),
+        ?assertNot(maps:is_key(<<"grant">>, Renewed)),
+        Query = uri_string:compose_query([{<<"object_key">>, Key}]),
+        Status = ?F:request(
+            S,
+            get,
+            <<"/api/v1/attachment/direct/status?", Query/binary>>,
+            <<>>,
+            maps:get(ordinary_headers, S),
+            <<"application/json">>
+        ),
+        ?assert(?F:success(Status)),
+        #{<<"session_state">> := <<"confirmed">>} = ?F:payload(Status),
+        #{terminal_renew_status => maps:get(status, Renew), status_state => <<"confirmed">>}
+    end);
+rec_scenario(S, cs_widget, garage, <<"confirmed_no_new_capability">>) ->
+    with_widget_registration(S, garage, fun(_Fixture, _Cid, Key, Grant) ->
+        put_and_confirm_widget(S, Key, Grant),
+        Renew = widget_direct_operation(S, Key, <<"renew">>),
+        assert_no_capability(?F:payload(Renew)),
+        Status = widget_direct_operation(S, Key, <<"status">>),
+        ?assert(?F:success(Status)),
+        #{
+            <<"object_key">> := Key,
+            <<"direct_state">> := <<"CONFIRMED">>,
+            <<"session_state">> := <<"confirmed">>
+        } = View = ?F:payload(Status),
+        assert_no_capability(View),
+        #{terminal_renew_status => maps:get(status, Renew), status_state => <<"confirmed">>}
+    end);
 rec_scenario(S, Ep, Driver, <<"confirmed_no_new_capability">>) ->
     T = reg(S, Ep, Driver),
     ?assert(?F:success(put_bytes(S, T, ?BODY))),
@@ -575,25 +929,32 @@ rec_scenario(S, enterprise_seat, Driver, <<"authorization_revoked">>) ->
     ?assertEqual(403, maps:get(status, R)),
     #{intruder_status => 403, disclosed => false};
 rec_scenario(S, cs_widget, Driver, <<"authorization_revoked">>) ->
-    T = reg(S, cs_widget, Driver),
-    S2 = maps:get(fixture, T),
-    Ctx = intruder_widget_ctx(S2),
-    Id = #{
-        operation => <<"status">>,
-        client_upload_id => client_id(T),
-        upload_ref => upload_ref_of(T),
-        asset_id => asset_id_of(T),
-        installation_id => maps:get(installation_id, Ctx)
-    },
-    R = ?F:request(
-        S2, post, widget_presign_path(S2), Id, maps:get(headers, Ctx), <<"application/json">>
-    ),
-    ?assertNot(?F:success(R)),
-    %% F5：令牌 contact ≠ 目标会话 contact，subject 不一致在会话归属门拒绝：
-    %% {not_session_contact, _, _} → 422（cs_widget_session_app.erl:589，
-    %% cs_http.erl:985-986）——原探针令牌绑同 contact 时生产真实放行 200。
-    ?assertEqual(422, maps:get(status, R)),
-    #{intruder_status => 422, disclosed => false};
+    with_widget_registration(S, Driver, fun(Fixture, Cid, Key, _Grant) ->
+        Owner = widget_direct_operation(S, Key, <<"status">>),
+        ?assert(?F:success(Owner)),
+        #{<<"object_key">> := Key} = ?F:payload(Owner),
+        Ctx = intruder_widget_ctx(S),
+        Body = #{
+            operation => <<"status">>,
+            object_key => Key,
+            installation_id => maps:get(installation_id, Ctx)
+        },
+        Denied = ?F:request(
+            S, post, widget_presign_path(S), Body, maps:get(headers, Ctx), <<"application/json">>
+        ),
+        ?assertNot(?F:success(Denied)),
+        ?assertEqual(422, maps:get(status, Denied)),
+        assert_no_capability(?F:payload(Denied)),
+        ?assertEqual([#{<<"object_key">> => Key}], cid_rows(Fixture, ordinary, Cid)),
+        #{intruder_status => 422, disclosed => false}
+    end);
+rec_scenario(S, cs_widget, Driver, <<"request_id_payload_conflict">>) ->
+    with_widget_registration(S, Driver, fun(Fixture, Cid, Key, _Grant) ->
+        Conflict = conflicting_register(Fixture, cs_widget, Driver),
+        assert_register_conflict(cs_widget, Conflict),
+        ?assertEqual([#{<<"object_key">> => Key}], cid_rows(Fixture, ordinary, Cid)),
+        #{conflict_status => maps:get(status, Conflict), no_new_key => true}
+    end);
 rec_scenario(S, Ep, Driver, <<"request_id_payload_conflict">>) ->
     T = reg(S, Ep, Driver),
     %% 同 cid 重放先于拟用 key 裁决（migration 00000191：UUID advisory lock
@@ -611,6 +972,32 @@ rec_scenario(S, Ep, Driver, <<"request_id_payload_conflict">>) ->
     assert_register_conflict(Ep, Conflict),
     ?assert(key_unchanged(T)),
     #{conflict_status => maps:get(status, Conflict), no_new_key => true};
+rec_scenario(S, cs_widget, Driver, <<"commit_unknown_no_capability">>) ->
+    with_widget_registration(S, Driver, fun(Fixture, OriginalCid, OriginalKey, _Grant) ->
+        Cid = elib_uuid:gen_v7(),
+        Register = fun() -> raw_register(Fixture, cs_widget, Driver, <<"w403.txt">>, Cid) end,
+        ?S:fail_next_query(<<"fn_eb_direct_reserve">>, {error, commit_unknown}, fun() ->
+            Down = Register(),
+            assert_register_failclosed(cs_widget, Down),
+            ?assertEqual([], cid_rows(Fixture, ordinary, Cid)),
+            ?assertEqual([], cid_rows(Fixture, cs_widget, Cid)),
+            ?assertEqual(
+                [#{<<"object_key">> => OriginalKey}],
+                cid_rows(Fixture, ordinary, OriginalCid)
+            )
+        end),
+        First = Register(),
+        ?assert(?F:success(First)),
+        #{<<"object_key">> := Key, <<"upload">> := #{<<"method">> := <<"PUT">>}} = ?F:payload(
+            First
+        ),
+        Replay = Register(),
+        ?assert(?F:success(Replay)),
+        #{<<"object_key">> := Key} = ?F:payload(Replay),
+        ?assertEqual([#{<<"object_key">> => Key}], cid_rows(Fixture, ordinary, Cid)),
+        ?assertEqual([#{<<"object_key">> => Key}], cid_rows(Fixture, cs_widget, Cid)),
+        #{commit_unknown_status => true, recovered_same_key => true}
+    end);
 rec_scenario(S, Ep, Driver, <<"commit_unknown_no_capability">>) ->
     T0 = reg(S, Ep, Driver),
     Fragment = register_fragment(Ep),
@@ -651,6 +1038,23 @@ rec_scenario(S, ordinary, Driver, <<"internal_idempotency_postcommit_sign">>) ->
         nomatch, binary:match(fetch(<<"put_url">>, Data, <<>>), <<"/api/v1/attachment/gateway/">>)
     ),
     #{replayed => true, postcommit_signed => <<"s3_presigned">>};
+rec_scenario(S, cs_widget, garage, <<"internal_idempotency_postcommit_sign">>) ->
+    with_widget_registration(S, garage, fun(Fixture, Cid, Key, _Grant) ->
+        Replay = raw_register(Fixture, cs_widget, garage, <<"w403.txt">>, Cid),
+        ?assert(?F:success(Replay)),
+        #{<<"object_key">> := Key, <<"session_state">> := <<"registered">>} =
+            ReplayedGrant = ?F:payload(Replay),
+        ?assertEqual([#{<<"object_key">> => Key}], cid_rows(Fixture, ordinary, Cid)),
+        ?assertEqual([#{<<"object_key">> => Key}], cid_rows(Fixture, cs_widget, Cid)),
+        assert_no_capability(ReplayedGrant),
+        #{<<"attempt_id">> := Previous} = ReplayedGrant,
+        Renew = widget_direct_operation(S, Key, <<"renew">>),
+        ?assert(?F:success(Renew)),
+        #{<<"object_key">> := Key, <<"attempt_id">> := Next} = RenewedGrant = ?F:payload(Renew),
+        ?assert(ec_cnv:to_integer(Next) > ec_cnv:to_integer(Previous)),
+        put_and_confirm_widget(S, Key, RenewedGrant),
+        #{replayed => true, postcommit_signed => true}
+    end);
 rec_scenario(S, Ep, Driver, <<"internal_idempotency_postcommit_sign">>) ->
     T = reg(S, Ep, Driver),
     Replay = re_register(T, Ep, Driver),
@@ -660,6 +1064,320 @@ rec_scenario(S, Ep, Driver, <<"internal_idempotency_postcommit_sign">>) ->
     %% seat/widget 不透明面查 durable 行），不以恒真形态放行。
     assert_replay_same_session(Data, T, Ep),
     #{replayed => true, postcommit_signed => true}.
+
+with_ordinary_direct_grant(S, Fun) ->
+    with_ordinary_direct_grant(S, ?BODY, #{}, Fun).
+
+with_ordinary_direct_grant(S, Bytes, Options, Fun) ->
+    with_ordinary_garage_registry(fun() ->
+        Registered = ordinary_direct_post(
+            S,
+            <<"register">>,
+            maps:merge(
+                #{
+                    scope => <<"private">>,
+                    filename => <<"w601.txt">>,
+                    client_upload_id => elib_uuid:gen_v7()
+                },
+                Options
+            )
+        ),
+        ?assert(?F:success(Registered)),
+        #{<<"object_key">> := Key} = ?F:payload(Registered),
+        Hash = ?S:sha(Bytes),
+        Declared = ordinary_direct_post(
+            S,
+            <<"declare">>,
+            #{
+                object_key => Key,
+                sha256 => Hash,
+                size_bytes => byte_size(Bytes),
+                mime => <<"text/plain">>
+            }
+        ),
+        ?assert(?F:success(Declared)),
+        Granted = ordinary_direct_post(S, <<"grant">>, #{object_key => Key, sha256 => Hash}),
+        ?assert(?F:success(Granted)),
+        #{<<"object_key">> := Key, <<"attempt_id">> := Attempt, <<"grant">> := Grant} =
+            ?F:payload(Granted),
+        #{<<"required_headers">> := Pairs} = Grant,
+        MimeHeaders = maps:from_list([{K, V} || [K, V] <- Pairs]),
+        {Url, Headers, _Bucket, _Staging} =
+            garage_put_grant(#{<<"upload">> => Grant#{<<"required_headers">> => MimeHeaders}}),
+        Fun(Key, Attempt, Hash, Url, Headers)
+    end).
+
+with_ordinary_garage_registry(Fun) ->
+    Registry = attachment_storage:registry(),
+    {Root, OtherRoots} = maps:take(<<"w403-garage-root">>, maps:get(roots, Registry)),
+    ok = application:set_env(
+        imboy,
+        attachment_storage_registry,
+        Registry#{
+            roots => OtherRoots#{<<"w403-garage">> => Root},
+            upload_namespaces => #{<<"private">> => <<"w403-garage">>}
+        }
+    ),
+    try
+        Fun()
+    after
+        application:set_env(imboy, attachment_storage_registry, Registry)
+    end.
+
+ordinary_direct_post(S, Action, Body) ->
+    ?F:request(
+        S,
+        post,
+        <<"/api/v1/attachment/direct/", Action/binary>>,
+        Body,
+        maps:get(ordinary_headers, S),
+        <<"application/json">>
+    ).
+
+put_and_confirm_ordinary_direct(S, Key, Attempt, Url, Headers) ->
+    put_and_confirm_ordinary_direct(S, Key, Attempt, Url, Headers, ?BODY).
+
+put_and_confirm_ordinary_direct(S, Key, Attempt, Url, Headers, Bytes) ->
+    ?assertEqual(200, garage_put_status(Url, Headers, Bytes)),
+    assert_ordinary_direct_confirmation(S, Key, Attempt, Bytes).
+
+assert_ordinary_direct_confirmation(S, Key, Attempt) ->
+    assert_ordinary_direct_confirmation(S, Key, Attempt, ?BODY).
+
+assert_ordinary_direct_confirmation(S, Key, Attempt, Bytes) ->
+    Done = ordinary_direct_post(S, <<"finalize">>, #{object_key => Key, attempt_id => Attempt}),
+    ?assert(?F:success(Done)),
+    #{<<"state">> := <<"CONFIRMED">>} = ?F:payload(Done),
+    Checked = ordinary_direct_post(S, <<"confirm">>, #{object_key => Key}),
+    ?assert(?F:success(Checked)),
+    {ok, [#{<<"target_key">> := Target}]} = elib_pg:query(
+        <<"SELECT target_key FROM attach_direct_attempt WHERE object_key=$1 AND attempt_state='WINNER'">>,
+        [Key]
+    ),
+    ?assertEqual(
+        {ok, Bytes},
+        attachment_storage_garage:read(
+            <<"w403-garage">>, maps:get(bucket, S), Target
+        )
+    ).
+
+%% Change only the initial fixture window; the real database enforces its
+%% immutable deadline and the HTTP renewal uses the regular application path.
+with_short_widget_session(Fun) ->
+    Mod = eb_pg_asset_meta,
+    ok = meck:new(Mod, [passthrough, no_link]),
+    try
+        ok = meck:expect(Mod, register_direct_session_v5, fun(Org, Ws, Desc, Cid, Reg, _) ->
+            Now = erlang:system_time(second),
+            meck:passthrough([Org, Ws, Desc, Cid, Reg, {Now + 5, Now + 2}])
+        end),
+        Fun()
+    after
+        meck:unload(Mod)
+    end.
+
+with_widget_registration(S, Driver, Fun) ->
+    Registry = attachment_storage:registry(),
+    {Root, Roots} = maps:take(<<"w403-garage-root">>, maps:get(roots, Registry)),
+    ok = application:set_env(
+        imboy, attachment_storage_registry, Registry#{roots => Roots#{<<"w403-garage">> => Root}}
+    ),
+    try
+        Cid = elib_uuid:gen_v7(),
+        Fixture = #{fixture => S, client_upload_id => Cid},
+        Registered = raw_register(Fixture, cs_widget, Driver, <<"w403.txt">>, Cid),
+        ?assert(?F:success(Registered)),
+        #{<<"object_key">> := Key, <<"upload">> := #{<<"method">> := <<"PUT">>}} =
+            Grant = ?F:payload(Registered),
+        Fun(Fixture, Cid, Key, Grant)
+    after
+        application:set_env(imboy, attachment_storage_registry, Registry)
+    end.
+
+put_and_confirm_widget(S, Key, Grant) ->
+    ?assertEqual(200, widget_put(Grant)),
+    assert_widget_direct_confirmation(S, Key, Grant).
+
+widget_put(Grant) ->
+    {Url, Headers, _Bucket, _Staging} = garage_put_grant(Grant),
+    garage_put_status(Url, Headers, ?BODY).
+
+assert_widget_direct_confirmation(S, Key, #{<<"attempt_id">> := Attempt} = Grant) ->
+    {_Url, _Headers, Bucket, _Staging} = garage_put_grant(Grant),
+    Pending = widget_confirm(S, Key, Attempt),
+    ?assertEqual(409, maps:get(status, Pending)),
+    {ok, #{<<"msg">> := <<"proof_pending">>}} = json_body(maps:get(body, Pending)),
+    {ok, [#{<<"asset_id">> := Asset}]} = elib_pg:query(
+        <<"SELECT asset_id FROM enterprise_asset_direct_link WHERE object_key=$1 AND binding_state='reserved'">>,
+        [Key]
+    ),
+    Queue =
+        case os:getenv("W601_PROOF_QUEUE") of
+            false -> error(w601_proof_worker_not_configured);
+            Directory -> Directory
+        end,
+    Job = filename:join(Queue, integer_to_list(Asset)),
+    ok = file:write_file(Job ++ ".tmp", <<>>),
+    ok = file:rename(Job ++ ".tmp", Job ++ ".request"),
+    ok = await_widget_proof(Job ++ ".exit", 80),
+    ?assert(?F:success(widget_confirm(S, Key, Attempt))),
+    {ok, [#{<<"target_key">> := Target, <<"status">> := <<"active">>}]} = elib_pg:query(
+        <<
+            "SELECT a.target_key, e.status::text AS status FROM attach_direct_attempt a "
+            "JOIN enterprise_asset e ON e.id=$2 WHERE a.object_key=$1 AND a.attempt_state='WINNER'"
+        >>,
+        [Key, Asset]
+    ),
+    ?assertEqual({ok, ?BODY}, attachment_storage_garage:read(<<"w403-garage">>, Bucket, Target)).
+
+assert_interrupted_widget_put(Key, Grant) ->
+    {Url, Headers, _Bucket, _Staging} = garage_put_grant(Grant),
+    assert_interrupted_direct_put(Key, ?S:sha(?BODY), Url, Headers).
+
+widget_confirm(S, Key, Attempt) ->
+    Body = #{
+        installation_id => maps:get(installation_id, S),
+        object_key => Key,
+        attempt_id => ec_cnv:to_integer(Attempt)
+    },
+    ?F:request(
+        S,
+        post,
+        ?F:widget_path(S, <<"confirm">>),
+        Body,
+        maps:get(widget_headers, S),
+        <<"application/json">>
+    ).
+
+await_widget_proof(_, 0) ->
+    error(widget_proof_timeout);
+await_widget_proof(Exit, Retries) ->
+    case file:read_file(Exit) of
+        {ok, <<"0\n">>} ->
+            ok;
+        {ok, _} ->
+            error(widget_proof_failed);
+        {error, enoent} ->
+            timer:sleep(100),
+            await_widget_proof(Exit, Retries - 1)
+    end.
+
+widget_direct_operation(S, Key, Operation) ->
+    Body = #{
+        installation_id => maps:get(installation_id, S), object_key => Key, operation => Operation
+    },
+    ?F:request(
+        S,
+        post,
+        ?F:widget_path(S, <<"presign">>),
+        Body,
+        maps:get(widget_headers, S),
+        <<"application/json">>
+    ).
+
+garage_put_grant(#{
+    <<"upload">> := #{
+        <<"method">> := <<"PUT">>, <<"url">> := Url, <<"required_headers">> := Required
+    }
+}) ->
+    Endpoint = list_to_binary(os:getenv("W202_GARAGE_ENDPOINT")),
+    #{scheme := Scheme, host := Host, port := Port} = uri_string:parse(Endpoint),
+    ?assertEqual(<<"127.0.0.1">>, Host),
+    #{
+        scheme := Scheme,
+        host := Host,
+        port := Port,
+        path := <<"/", BucketAndKey/binary>>,
+        query := Query
+    } = uri_string:parse(Url),
+    ?assertNotEqual(nomatch, binary:match(Query, <<"X-Amz-Signature=">>)),
+    [Bucket, Staging] = binary:split(BucketAndKey, <<"/">>),
+    Headers = [
+        {binary_to_list(K), binary_to_list(V)}
+     || {K, V} <- maps:to_list(Required), string:lowercase(K) =/= <<"content-type">>
+    ],
+    {Url, Headers, Bucket, Staging}.
+
+assert_interrupted_direct_put(Key, Hash, Url, Headers) ->
+    ok = meck:new(httpc, [passthrough, no_link]),
+    try
+        ok = meck:expect(httpc, request, fun
+            (put, _, _, _) ->
+                {error, simulated_transport_failure};
+            (Method, Request, Options, Profile) ->
+                meck:passthrough([Method, Request, Options, Profile])
+        end),
+        ?assertEqual({error, simulated_transport_failure}, garage_put(Url, Headers, ?BODY))
+    after
+        meck:unload(httpc)
+    end,
+    {ok, [#{<<"sha">> := Hash, <<"state">> := <<"GRANTED">>}]} = elib_pg:query(
+        <<
+            "SELECT direct_expected->>'sha256' AS sha, direct_state AS state "
+            "FROM attach_pending WHERE object_key=$1"
+        >>,
+        [Key]
+    ),
+    ?assertEqual({error, not_found}, read_direct_staging(Url)).
+
+%% Keep the real clock, S3 signing implementation and Garage verifier.
+%% Only the test URL lifetime is shortened to make the expiry observable.
+with_short_garage_put_url(Fun) ->
+    ok = meck:new(elib_s3_sign, [passthrough, no_link]),
+    try
+        ok = meck:expect(elib_s3_sign, presign_signed_url_at, fun
+            (<<"PUT">> = Method, Endpoint, Bucket, Key, Headers, Now, _TTL, Config) ->
+                meck:passthrough([Method, Endpoint, Bucket, Key, Headers, Now, 2, Config]);
+            (Method, Endpoint, Bucket, Key, Headers, Now, TTL, Config) ->
+                meck:passthrough([Method, Endpoint, Bucket, Key, Headers, Now, TTL, Config])
+        end),
+        Fun()
+    after
+        meck:unload(elib_s3_sign)
+    end.
+
+persisted_upload_expiry(Key) ->
+    {ok, [#{<<"expiry">> := Expiry}]} = elib_pg:query(
+        <<
+            "SELECT extract(epoch FROM upload_expires_at)::bigint AS expiry "
+            "FROM attach_pending WHERE object_key=$1"
+        >>,
+        [Key]
+    ),
+    ?assert(is_integer(Expiry)),
+    Expiry.
+
+assert_expired_garage_put(Url, Headers) ->
+    #{query := Query} = uri_string:parse(Url),
+    ?assertEqual(
+        <<"2">>, proplists:get_value(<<"X-Amz-Expires">>, uri_string:dissect_query(Query))
+    ),
+    timer:sleep(3100),
+    {ok, {{_, Status, _}, _, Response}} = garage_put(Url, Headers, ?BODY),
+    ?assertEqual(400, Status),
+    ?assertNotEqual(nomatch, binary:match(Response, <<"<Code>InvalidRequest</Code>">>)),
+    ?assertNotEqual(
+        nomatch, binary:match(Response, <<"<Message>Bad request: Date is too old</Message>">>)
+    ),
+    ?assertEqual({error, not_found}, read_direct_staging(Url)),
+    Status.
+
+read_direct_staging(Url) ->
+    #{path := <<"/", BucketAndKey/binary>>} = uri_string:parse(Url),
+    [Bucket, Staging] = binary:split(BucketAndKey, <<"/">>),
+    attachment_storage_garage:read(<<"w403-garage">>, Bucket, Staging).
+
+garage_put_status(Url, Headers, Body) ->
+    {ok, {{_, Code, _}, _, _}} = garage_put(Url, Headers, Body),
+    Code.
+
+garage_put(Url, Headers, Body) ->
+    httpc:request(
+        put,
+        {binary_to_list(Url), Headers, "text/plain", Body},
+        [{timeout, 10000}, {autoredirect, false}],
+        [{body_format, binary}]
+    ).
 
 %% ---------------------------------------------------------------- helpers
 
@@ -868,7 +1586,6 @@ json_body(Body) ->
 key(T) -> maps:get(key, T).
 client_id(T) -> maps:get(client_upload_id, T).
 upload_url(T) -> maps:get(upload_url, T).
-multipart_url(T) -> maps:get(multipart_url, T).
 upload_ref_of(T) -> maps:get(upload_ref, maps:get(confirm_body, T), undefined).
 
 fetch(K, Map, Default) -> maps:get(K, Map, Default).
@@ -1082,10 +1799,10 @@ new_intruder_uid() ->
             "INSERT INTO public.\"user\"(id,account,nickname,password,status,account_type,reg_ip,reg_cosv,created_at)"
             " VALUES($1,$2,'fixture','',1,0,'127.0.0.1','w601',now()) RETURNING id"
         >>,
-        [Uid, <<"w601-intruder-", (integer_to_binary(Uid))/binary>>]
+        [Uid, <<"fhaa_w601", (integer_to_binary(Uid))/binary, "_u19@test.imboy.local">>]
     ),
     Did = <<"w601-device-", (integer_to_binary(Uid))/binary>>,
-    ok = qr_login_logic:log_device_login(Uid, Did, <<"w601">>, <<"web">>),
+    ok = qr_login_logic:log_device_login(Uid, Did, <<"w601">>, <<"android">>),
     {Uid, Did}.
 
 %% ordinary 域：真实第二用户 bearer token（查他人 pending → 404）。
@@ -1119,7 +1836,7 @@ intruder_internal_headers() ->
             Actor
         ),
         AppId = maps:get(<<"id">>, App),
-        {ok, #{credential := Cred}} = enterprise_internal_ops:issue_credential_tx(
+        {ok, #{credential := Cred}} = legacy_app_credential_fixture:issue_tx(
             C, Org, AppId, binary:encode_hex(crypto:strong_rand_bytes(32), lowercase), undefined
         ),
         {ok, Cred}

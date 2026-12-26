@@ -83,7 +83,7 @@ pidfile(Pid, Dir, Port, Addr, Status) ->
     iolist_to_binary([Pid, "\n", Dir, "\n0\n", Port, "\n/tmp\n", Addr, "\n0\n", Status, "\n"]).
 
 existing_postmaster_pidfile_is_preserved_test() ->
-    Dir = filename:join("/tmp", "imboy-pg-pidfile-test-" ++ os:getpid()),
+    Dir = filename:join(imboy_eunit_tmp:root(), "imboy-pg-pidfile-test-" ++ os:getpid()),
     ok = file:make_dir(Dir),
     Path = filename:join(Dir, "postmaster.pid"),
     try

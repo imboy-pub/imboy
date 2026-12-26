@@ -38,9 +38,13 @@ valid(_, _) ->
 mutation(P) ->
     id(maps:get(business_identity_id, P, undefined)) andalso
         id(maps:get(workspace_id, P, undefined)) andalso
-        id(maps:get(application_id, P, undefined)) andalso
+        actor_id(P) andalso
         cs_app_support:pos_int(maps:get(at, P, undefined)) andalso
         cs_app_support:non_empty_binary(maps:get(correlation_id, P, undefined)).
+
+%% 操作者源 = ibs_ 集成系统（integration_system_id 由认证链注入，须为合法 id）。
+actor_id(P) ->
+    id(maps:get(integration_system_id, P, undefined)).
 
 optional(Key, P, Check) ->
     case maps:find(Key, P) of

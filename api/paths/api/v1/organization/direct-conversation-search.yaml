@@ -1,0 +1,73 @@
+get:
+  tags: [organization]
+  operationId: organizationDirectConversationSearch
+  summary: 检索企业单聊会话明文消息 / Search plaintext messages of one organization direct conversation
+  description: |
+    仅在调用者有权访问的企业单聊会话内检索明文消息；E2EE 密文行（e2ee 非空）不进入
+    检索。关键词最长 200 字节；limit 夹紧到 1..100，offset 为非负整数。每次请求重新
+    校验组织成员资格与可见性起点，结果按 conv_seq 倒序。
+    Searches plaintext messages of one organization direct conversation only;
+    rows carrying an E2EE envelope are excluded. Membership and the visibility
+    start are checked on every request; results are newest first.
+  parameters:
+  - name: organization_id
+    in: path
+    required: true
+    schema: { type: integer, format: int64, minimum: 1 }
+  - name: conversation_id
+    in: path
+    required: true
+    schema: { type: integer, format: int64, minimum: 1 }
+  - name: keyword
+    in: query
+    required: true
+    schema: { type: string, minLength: 1, maxLength: 200 }
+  - name: limit
+    in: query
+    required: false
+    schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+  - name: offset
+    in: query
+    required: false
+    schema: { type: integer, minimum: 0, default: 0 }
+  responses:
+    '200':
+      description: 检索结果分页 / Search result page
+      content:
+        application/json:
+          schema:
+            allOf:
+            - $ref: ../../../../components/schemas/Envelope.yaml
+            - type: object
+              required: [payload]
+              properties:
+                payload:
+                  type: object
+                  required:
+                    [organization_id, conversation_id, messages, total, limit, offset, has_more]
+                  properties:
+                    organization_id: { type: integer, format: int64, minimum: 1 }
+                    conversation_id: { type: integer, format: int64, minimum: 1 }
+                    messages:
+                      type: array
+                      items:
+                        allOf:
+                        - $ref: ../../../../components/schemas/client/ArchivedMessage.yaml
+                        - type: object
+                          properties:
+                            conversation_kind: { type: string, enum: [organization_direct] }
+                            conversation_id: { type: integer, format: int64, minimum: 1 }
+                    total: { type: integer, minimum: 0 }
+                    limit: { type: integer, minimum: 1, maximum: 100 }
+                    offset: { type: integer, minimum: 0 }
+                    has_more: { type: boolean }
+    '400':
+      description: 参数非法（含空/超长 keyword）/ Invalid parameters
+    '401':
+      description: 访问凭据无效 / Invalid access credentials
+    '403':
+      description: 组织、调用者或会话不匹配 / Organization, caller or conversation ineligible
+    '405':
+      description: Method Not Allowed
+    '503':
+      description: 会话存储暂不可用 / Conversation storage unavailable

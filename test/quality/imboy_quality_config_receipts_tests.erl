@@ -144,7 +144,7 @@ existing_json_is_not_overwritten_test() ->
 
 with_run(Fun) ->
     Root = filename:join(
-        "/tmp",
+        imboy_eunit_tmp:root(),
         "imboy-config-receipts-" ++ os:getpid() ++ "-" ++
             integer_to_list(erlang:unique_integer([positive]))
     ),

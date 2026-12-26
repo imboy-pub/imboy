@@ -46,15 +46,15 @@ if [[ -f "$bootdir/imboy.boot" ]]; then JOURNAL_SMOKE_BOOT="$bootdir/imboy.boot"
     Idle(),
 
     ok = application:set_env(imboy_journal, mode, cluster, [{persistent, true}]),
-    try imboy_app:start_journal() of
+    try imboy_journal_boot:start_journal() of
         _ -> error(invalid_cluster_accepted)
     catch error:{invalid_config, journal_cluster_members, [], undefined} -> ok
     end,
     Idle(),
 
     ok = application:set_env(imboy_journal, mode, single),
-    ok = imboy_app:start_journal(),
-    ok = imboy_app:start_journal(),
+    ok = imboy_journal_boot:start_journal(),
+    ok = imboy_journal_boot:start_journal(),
     %% journal main (7c9b4c4d) removed storage_engine from status (WAL-only):
     {ok, #{mode := single, data_dir := Dir}} =
         imboy_journal_cluster:status(),

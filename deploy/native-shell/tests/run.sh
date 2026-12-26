@@ -38,7 +38,7 @@ EOF
 setup_render() {
     setup_site; generate_secrets "$CONF_DIR"
     mkdir -p "$T/release/releases"
-    printf '%s' '17.1.3 1.0.0-alpha.83' > "$T/release/releases/start_erl.data"
+    printf '%s' '17.1.4 1.0.0-alpha.83' > "$T/release/releases/start_erl.data"
     mkdir -p "$T/release/releases/1.0.0-alpha.83"
     cp "$ROOT/../../config/sys.config.example" "$T/release/releases/1.0.0-alpha.83/sys.config"
 }
@@ -144,6 +144,10 @@ render_contract)
     grep -q 'IMBOY_WS_URL=wss://api.delivery.test/api/v1/ws' "$T/out/backend.env"
     grep -q '^HTTP_PORT=9800$' "$T/out/backend.env"
     grep -q '^IMBOY_GARAGE_PUBLIC_ENDPOINT=https://s3.delivery.test$' "$T/out/backend.env"
+    # Attachment delete worker is on by default (irreversible byte deletion); an explicit false passes through.
+    grep -q '^IMBOY_ATTACHMENT_DELETE_WORKER_ENABLED=true$' "$T/out/backend.env"
+    (IMBOY_ATTACHMENT_DELETE_WORKER_ENABLED=false; render_backend_config "$T/release" "$T/off")
+    grep -q '^IMBOY_ATTACHMENT_DELETE_WORKER_ENABLED=false$' "$T/off/backend.env"
     grep -q 'public_base_url => <<"https://files.delivery.test">>' "$T/out/sys.config"
     grep -q '{listen_ip, {127, 0, 0, 1}}' "$T/out/sys.config"
     grep -q 'ecron' "$T/out/sys.config"

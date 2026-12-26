@@ -171,12 +171,13 @@ return_member(Driver, Conn, Status, Caller) ->
     %% pooler call is waiting. It never touches Conn, which may already have
     %% been handed to another borrower when the reply is lost or delayed.
     {Watcher, Monitor} = spawn_monitor(fun() -> watch_return(Caller, Owner) end),
-    _ = try
-        pooler:return_member(Driver, Conn, Status)
-    after
-        exit(Watcher, kill),
-        erlang:demonitor(Monitor, [flush])
-    end,
+    _ =
+        try
+            pooler:return_member(Driver, Conn, Status)
+        after
+            exit(Watcher, kill),
+            erlang:demonitor(Monitor, [flush])
+        end,
     ok.
 
 watch_return(Caller, Owner) ->
@@ -239,12 +240,20 @@ discard(Conn) ->
     ConnMon = erlang:monitor(process, Conn),
     %% epgsql 4.8 cancel/close are asynchronous casts. A hung cancellation
     %% cannot retain the checked-out connection past this bounded grace.
-    _ = try epgsql:cancel(Conn) catch CancelClass:CancelReason ->
-        {error, {CancelClass, CancelReason}}
-    end,
-    _ = try epgsql:close(Conn) catch CloseClass:CloseReason ->
-        {error, {CloseClass, CloseReason}}
-    end,
+    _ =
+        try
+            epgsql:cancel(Conn)
+        catch
+            CancelClass:CancelReason ->
+                {error, {CancelClass, CancelReason}}
+        end,
+    _ =
+        try
+            epgsql:close(Conn)
+        catch
+            CloseClass:CloseReason ->
+                {error, {CloseClass, CloseReason}}
+        end,
     receive
         {'DOWN', ConnMon, process, Conn, _} -> ok
     after ?CANCEL_GRACE_MS ->

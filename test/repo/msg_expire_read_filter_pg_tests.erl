@@ -179,8 +179,20 @@ r05b_2a_c2c_offline_reads_filter_expired_test_() ->
         ?assertEqual(Expected, msg_ids(Dev)),
 
         %% 会话列表读取（双向聚合）
-        Conv = msg_c2c_ds:read_msg_for_conversation(?UID_B, 10, undefined),
-        ?assertEqual(Expected, msg_ids(Conv))
+        %% 同一对端只返回最新有效消息。依次过期，验证回退及全部过期后的空列表。
+        Latest = fun() -> msg_ids(msg_c2c_ds:read_msg_for_conversation(?UID_B, 10, undefined)) end,
+        lists:foreach(
+            fun(Id) ->
+                ?assertEqual([Id], Latest()),
+                {ok, 1} = elib_pg:execute(
+                    <<"UPDATE public.msg_c2c SET expire_at = NOW() - INTERVAL '1 second' ",
+                        "WHERE msg_id = $1 AND from_id = $2 AND to_id = $3">>,
+                    [Id, ?UID_A, ?UID_B]
+                )
+            end,
+            lists:reverse(Expected)
+        ),
+        ?assertEqual([], Latest())
     end).
 
 %%%-------------------------------------------------------------------
@@ -311,5 +323,9 @@ r05_7_null_rows_never_filtered_test_() ->
 %% 断言失败也清理自有数据，避免污染共库的后续测试。
 with_fixture(Test) ->
     ?TEST_WITH_DB_TIMEOUT(60, fun() ->
-        try Test() after cleanup_test_rows() end
+        try
+            Test()
+        after
+            cleanup_test_rows()
+        end
     end).

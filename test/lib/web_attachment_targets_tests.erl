@@ -70,6 +70,7 @@ garage_test() ->
             <<"https://s3.test/prefix/a/%2e%2e/x?sig=x">>,
             <<"https://s3.test/prefix/a/../x?sig=x">>,
             <<"https://s3.test/prefix/bucket/key?sig=x#f">>,
+            <<"https://s3.test/prefix/bucket/key?">>,
             <<"https://s3.test/prefix/bucket/key">>
         ]
     ).

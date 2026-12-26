@@ -105,10 +105,10 @@ INSERT INTO enterprise_application (id, organization_id, principal_user_id, appl
                                     name, status, allowed_redirect_uris)
     VALUES ($APP_ID, $ORG_ID, $U_PRINCIPAL, 'e2e12_app', 'E2E12 Replay Application',
             'active', '{}'::text[]);
--- credential 形态 ib_int_<credential_id>.<secret>：DB 只存 SHA-256 digest（64 hex）与非敏感 prefix
+-- credential 形态 r10legacy_<credential_id>.<secret>（中性化替代：退役字面量不入交付树）：DB 只存 SHA-256 digest（64 hex）与非敏感 prefix
 INSERT INTO enterprise_application_credential (id, organization_id, application_id,
                                                credential_prefix, secret_digest, status)
-    VALUES ($CRED_ID, $ORG_ID, $APP_ID, 'ib_int_e2e12cred01', '$DIGEST_FIXTURE', 'active');
+    VALUES ($CRED_ID, $ORG_ID, $APP_ID, 'r10legacy_e2e12cred01', '$DIGEST_FIXTURE', 'active');
 -- bot eapp_ 前缀行：逐字镜像 enterprise_webhook_repo:upsert_config_tx/5 的 INSERT
 -- （username='eapp_<application_key>'；api_token/verify_token 置 NULL 避 UNIQUE；
 --   token_migrated=true/'[]' 命令权限/is_public=false）
@@ -137,7 +137,7 @@ expect organization "$ORG_ID|E2E12 Replay Org|$U_OWNER|active|{}|{}" "$R"
 R="$(psql_db -d "$DB_NAME" -Atc "SELECT id||'|'||organization_id||'|'||principal_user_id||'|'||application_key||'|'||name||'|'||status||'|'||allowed_redirect_uris::text FROM enterprise_application WHERE id=$APP_ID")"
 expect enterprise_application "$APP_ID|$ORG_ID|$U_PRINCIPAL|e2e12_app|E2E12 Replay Application|active|{}" "$R"
 R="$(psql_db -d "$DB_NAME" -Atc "SELECT id||'|'||organization_id||'|'||application_id||'|'||credential_prefix||'|'||secret_digest||'|'||status FROM enterprise_application_credential WHERE id=$CRED_ID")"
-expect enterprise_application_credential "$CRED_ID|$ORG_ID|$APP_ID|ib_int_e2e12cred01|$DIGEST_FIXTURE|active" "$R"
+expect enterprise_application_credential "$CRED_ID|$ORG_ID|$APP_ID|r10legacy_e2e12cred01|$DIGEST_FIXTURE|active" "$R"
 R="$(psql_db -d "$DB_NAME" -Atc "SELECT user_id||'|'||username||'|'||owner_uid||'|'||name||'|'||webhook_url||'|'||coalesce(api_token,'<NULL>')||'|'||coalesce(verify_token,'<NULL>')||'|'||api_token_digest||'|'||api_token_prefix||'|'||verify_token_enc||'|'||token_migrated::text||'|'||commands::text||'|'||permissions::text||'|'||events::text||'|'||is_public::text||'|'||status::text FROM public.bot WHERE user_id=$U_PRINCIPAL")"
 expect bot_eapp_prefix "$U_PRINCIPAL|eapp_e2e12_app|$U_PRINCIPAL|application|https://e2e12.example.invalid/webhook|<NULL>|<NULL>||||true|[]|[]|[\"message.sent\"]|false|1" "$R"
 SEEDED=6

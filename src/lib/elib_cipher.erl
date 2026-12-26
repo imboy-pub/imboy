@@ -2,6 +2,7 @@
 
 -include("common.hrl").
 -include("log.hrl").
+-include_lib("public_key/include/public_key.hrl").
 
 %% @doc 加解密工具模块
 %% 提供 AES 加密和 RSA 加密/解密功能
@@ -63,13 +64,49 @@ aes_encrypt(Bin, Key, IV) ->
 aes_decrypt(Bin, Key, IV) ->
     aes_decrypt(aes_256_cbc, Bin, Key, IV).
 
+%% OTP 28/29 crypto_init/4 takes the private crypto:cipher_iv() type.
+%% Mirror that argument type here without imposing a runtime allowlist.
+-type otp_iv_cipher() ::
+    aes_128_cbc
+    | aes_192_cbc
+    | aes_256_cbc
+    | aes_cbc
+    | aes_128_ofb
+    | aes_192_ofb
+    | aes_256_ofb
+    | aes_128_cfb128
+    | aes_192_cfb128
+    | aes_256_cfb128
+    | aes_cfb128
+    | aes_128_cfb8
+    | aes_192_cfb8
+    | aes_256_cfb8
+    | aes_cfb8
+    | aes_128_ctr
+    | aes_192_ctr
+    | aes_256_ctr
+    | aes_ctr
+    | sm4_cbc
+    | sm4_ofb
+    | sm4_cfb
+    | sm4_ctr
+    | blowfish_cbc
+    | blowfish_cfb64
+    | blowfish_ofb64
+    | chacha20
+    | des_ede3_cbc
+    | des_ede3_cfb
+    | des_cbc
+    | des_cfb
+    | rc2_cbc.
+
 %% @doc AES 加密（指定加密类型）
 %% @param Type 加密类型（如 aes_256_cbc）
 %% @param Bin 要加密的二进制数据
 %% @param Key 加密密钥（二进制或列表）
 %% @param IV 初始化向量（二进制或列表）
 %% @returns Base64 编码的加密数据
--spec aes_encrypt(atom(), binary(), binary() | list(), binary()) -> binary().
+-spec aes_encrypt(otp_iv_cipher(), binary(), binary() | list(), binary()) -> binary().
 aes_encrypt(Type, Bin, Key, IV) when is_binary(Key) ->
     aes_encrypt(Type, Bin, binary_to_list(Key), IV);
 aes_encrypt(Type, Bin, Key, IV) ->
@@ -88,7 +125,7 @@ aes_encrypt(Type, Bin, Key, IV) ->
 %% @param Key 解密密钥（二进制或列表）
 %% @param IV 初始化向量（二进制或列表）
 %% @returns 解密后的原始二进制数据
--spec aes_decrypt(atom(), binary(), binary() | list(), binary()) -> binary().
+-spec aes_decrypt(otp_iv_cipher(), binary(), binary() | list(), binary()) -> binary().
 aes_decrypt(Type, Bin, Key, IV) when is_binary(Key) ->
     aes_decrypt(Type, Bin, binary_to_list(Key), IV);
 aes_decrypt(Type, Bin, Key, IV) ->
@@ -136,7 +173,7 @@ rsa_encrypt(BinData, PemBin) ->
         % 🔒 使用 RSA-OAEP-SHA256 填充（与前端一致）
         Cipher = public_key:encrypt_public(
             BinData,
-            PublicKey,
+            require_rsa_public_key(PublicKey),
             [
                 {rsa_padding, rsa_pkcs1_oaep_padding},
                 {rsa_oaep_md, sha256},
@@ -157,8 +194,11 @@ rsa_encrypt(BinData, PemBin) ->
 rsa_decrypt(CipherText) ->
     %%私钥解密
     case config_ds:env(login_rsa_priv_key) of
-        PemBin when is_binary(PemBin) ->
+        PemBin when is_binary(PemBin), is_binary(CipherText) ->
             rsa_decrypt(CipherText, PemBin);
+        PemBin when is_binary(PemBin) ->
+            %% Existing binary input boundary of rsa_decrypt/2.
+            erlang:error(badarg);
         Error ->
             Error
     end.
@@ -201,7 +241,7 @@ rsa_decrypt_oaep_compat(BinData, PrivateKey, _DecodedText) ->
     % Erlang public_key (OAEP v2.1): EM = 0x00 || maskedSeed || maskedDB (256 字节)
     RawEM = public_key:decrypt_private(
         BinData,
-        PrivateKey,
+        require_rsa_private_key(PrivateKey),
         [{rsa_padding, rsa_no_padding}]
     ),
 
@@ -241,8 +281,14 @@ decode_base64_text(CipherText) ->
     % 首先进行URL解码（如果包含%编码）
     DecodedText0 =
         case binary:match(CipherText, <<"%">>) of
-            nomatch -> CipherText;
-            _ -> uri_string:unquote(CipherText)
+            nomatch ->
+                CipherText;
+            _ ->
+                case uri_string:unquote(CipherText) of
+                    Decoded when is_binary(Decoded) -> Decoded;
+                    %% The following binary operation already rejected this shape.
+                    _ -> erlang:error(badarg)
+                end
         end,
     % 某些 form-urlencoded 请求会把 '+' 还原为空格，需转回标准 Base64
     DecodedText = binary:replace(DecodedText0, <<" ">>, <<"+">>, [global]),
@@ -267,7 +313,7 @@ rsa_decrypt_oaep_v21(BinData, PrivateKey) ->
     try
         Result = public_key:decrypt_private(
             BinData,
-            PrivateKey,
+            require_rsa_private_key(PrivateKey),
             [
                 {rsa_padding, rsa_pkcs1_oaep_padding},
                 {rsa_oaep_md, sha256},
@@ -317,12 +363,12 @@ decode_oaep_common(EM) ->
     end.
 
 %% @private MGF1 (Mask Generation Function 1)
--spec mgf1(binary(), non_neg_integer(), atom()) -> binary().
+-spec mgf1(binary(), non_neg_integer(), sha256) -> binary().
 mgf1(Seed, MaskLen, HashAlg) ->
     mgf1_loop(Seed, MaskLen, HashAlg, 0, <<>>).
 
 %% @private MGF1 循环
--spec mgf1_loop(binary(), non_neg_integer(), atom(), non_neg_integer(), binary()) -> binary().
+-spec mgf1_loop(binary(), non_neg_integer(), sha256, non_neg_integer(), binary()) -> binary().
 mgf1_loop(_Seed, MaskLen, _HashAlg, _Counter, Acc) when byte_size(Acc) >= MaskLen ->
     <<Result:MaskLen/binary, _/binary>> = Acc,
     Result;
@@ -353,7 +399,7 @@ extract_message(_, _Pos) ->
 %% Internal Function Definitions
 %% ===================================================================
 
--spec crypto_update(term(), binary(), non_neg_integer(), binary()) -> binary().
+-spec crypto_update(crypto:crypto_state(), binary(), non_neg_integer(), binary()) -> binary().
 crypto_update(StateDec, Bin, BinSize, OutBin) when BinSize > 16 ->
     Bin2 = binary:part(Bin, {0, 16}),
     OutBin2 = crypto:crypto_update(StateDec, Bin2),
@@ -369,6 +415,14 @@ crypto_update(StateDec, Bin, _BinSize, OutBin) ->
 get_rsa_key_str(PemBin) ->
     [Entry] = public_key:pem_decode(PemBin),
     public_key:pem_entry_decode(Entry).
+
+%% PEM decoding is generic. A differently typed decoded key retains the
+%% function_clause failure of the downstream public_key call.
+-spec require_rsa_public_key(term()) -> public_key:rsa_public_key().
+require_rsa_public_key(#'RSAPublicKey'{} = Key) -> Key.
+
+-spec require_rsa_private_key(term()) -> public_key:rsa_private_key().
+require_rsa_private_key(#'RSAPrivateKey'{} = Key) -> Key.
 
 %% ===================================================================
 %% 安全的 RSA 解密
@@ -600,7 +654,7 @@ encrypt_rsa_oaep(PlainText, PublicKeyPem) when is_binary(PlainText), is_binary(P
         % 使用 RSA-OAEP-SHA256 填充
         Encrypted = public_key:encrypt_public(
             PlainText,
-            PublicKey,
+            require_rsa_public_key(PublicKey),
             [
                 {rsa_padding, rsa_pkcs1_oaep_padding},
                 {rsa_oaep_md, sha256},
@@ -632,7 +686,7 @@ decrypt_rsa_oaep(CipherText, PrivateKeyPem) when is_binary(CipherText), is_binar
         % 使用 RSA-OAEP-SHA256 填充解密
         Decrypted = public_key:decrypt_private(
             Encrypted,
-            PrivateKey,
+            require_rsa_private_key(PrivateKey),
             [
                 {rsa_padding, rsa_pkcs1_oaep_padding},
                 {rsa_oaep_md, sha256},

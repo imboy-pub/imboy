@@ -5,7 +5,7 @@
 %%
 %% oracle 覆盖（手术图 §A + PLAN §10 负例 #1-#6 + PREP-09 fixture）：
 %%   ⓪ 空库全量 up 到 >= 00000299 且 dirty=false（绑定表随链落地）
-%%   ① parse 双前缀分派（纯）：ib_int_→application / ibs_→integration_system /
+%%   ① parse 前缀分派（纯）：仅 ibs_→integration_system（其余前缀拒绝）/
 %%      未知前缀与非法字符集 → invalid_credential；两域 canonical 隔离
 %%      （同 secret 同请求，不同前缀签名必然不同——prefix 是 canonical 第 3 行）
 %%   ② App 域回归钉（ADR-10）：App credential 认证 Ctx = 七历史键逐字不动
@@ -92,7 +92,8 @@ setup_conn() ->
     State = inttest_marker_db:provision(
         #{
             env_prefix => <<"BE03_INTTEST">>,
-            connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]}
+            connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]},
+            candidate_template => true
         }
     ),
     PreviousSigningKey = application:get_env(imboy, postgre_aes_key),
@@ -160,7 +161,7 @@ seed_app_fixture(C) ->
     ),
     AppId = maps:get(<<"id">>, App),
     {ok, #{credential_id := CredId, credential := Full}} =
-        enterprise_internal_ops:issue_credential_tx(C, ?ORG_A, AppId, ?APP_SECRET, undefined),
+        legacy_app_credential_fixture:issue_tx(C, ?ORG_A, AppId, ?APP_SECRET, undefined),
     [Prefix, Secret] = binary:split(Full, <<".">>),
     #{org => ?ORG_A, app_id => AppId, credential_id => CredId, prefix => Prefix, secret => Secret}.
 
@@ -244,11 +245,17 @@ signed_headers(CredentialPrefix, Secret, Method, Path, Query, Body, Extra, Times
         },
         Extra
     ),
-    {ok, Signed0} = enterprise_internal_signature:parse(Headers0, erlang:system_time(second)),
-    Hex = enterprise_internal_signature:sign(
-        Secret, Method, Path, Query, Body, Signed0#{headers => Headers0}
-    ),
-    Headers0#{<<"x-imboy-signature">> => <<"sha256=", Hex/binary>>}.
+    case enterprise_internal_signature:parse(Headers0, erlang:system_time(second)) of
+        {ok, Signed0} ->
+            Hex = enterprise_internal_signature:sign(
+                Secret, Method, Path, Query, Body, Signed0#{headers => Headers0}
+            ),
+            Headers0#{<<"x-imboy-signature">> => <<"sha256=", Hex/binary>>};
+        {error, _} ->
+            %% 已退役前缀不再进入签名解析；保留原头用于
+            %% “拒绝且零副作用”断言。
+            Headers0
+    end.
 
 auth_ibs(C, SysId0, ExternalOrg, Key) ->
     auth_ibs(C, SysId0, ExternalOrg, Key, <<"GET">>, <<"/api/internal/v1/application">>, #{}).
@@ -351,8 +358,11 @@ parse_dispatch_test() ->
                     <<"sha256=", (binary:copy(<<"0">>, 64))/binary>>
             }
         end,
-        {ok, AppSigned} = enterprise_internal_signature:parse(H(<<"ib_int_1001">>), Now),
-        ?assertEqual(application, maps:get(credential_domain, AppSigned)),
+        %% 旧前缀已彻底退役：不再进入 parse（无兼容解析入口）。
+        ?assertEqual(
+            {error, invalid_credential},
+            enterprise_internal_signature:parse(H(<<"r10legacy_1001">>), Now)
+        ),
         {ok, SysSigned} = enterprise_internal_signature:parse(H(<<"ibs_1001">>), Now),
         ?assertEqual(integration_system, maps:get(credential_domain, SysSigned)),
         %% 未知/异形前缀与非法字符集 → invalid_credential（禁 fallthrough）
@@ -362,11 +372,16 @@ parse_dispatch_test() ->
                 enterprise_internal_signature:parse(H(Bad), Now)
             )
          || Bad <-
-                [<<"ix_int_1001">>, <<"IB_INT_1001">>, <<"ibs_abc">>, <<"ib_int_">>, <<"ibs_">>]
+                [<<"ix_int_1001">>, <<"IX_INT_1001">>, <<"ibs_abc">>, <<"r10legacy_">>, <<"ibs_">>]
         ],
-        %% canonical 域隔离：prefix 是 canonical 第 3 行，同 secret 双域签名必不同
+        %% canonical 绑定 prefix（第 3 行）：同 secret 下不同 prefix 签名必不同
         Sig1 = enterprise_internal_signature:sign(
-            <<"k">>, <<"GET">>, <<"/p">>, <<>>, <<>>, AppSigned#{headers => H(<<"ib_int_1001">>)}
+            <<"k">>,
+            <<"GET">>,
+            <<"/p">>,
+            <<>>,
+            <<>>,
+            SysSigned#{prefix => <<"r10legacy_1001">>, headers => H(<<"r10legacy_1001">>)}
         ),
         Sig2 = enterprise_internal_signature:sign(
             <<"k">>, <<"GET">>, <<"/p">>, <<>>, <<>>, SysSigned#{headers => H(<<"ibs_1001">>)}
@@ -379,32 +394,11 @@ parse_dispatch_test() ->
 %%% ② App 域回归钉（ADR-10：七历史键逐字 + 追加双键）
 %%%===================================================================
 
+%% R04（IMBOY_Internal_API_ROOT）：旧前缀无兼容、无回退——即使是
+%% 真实存在且 active 的应用凭证行也在认证分发处 fail-closed（invalid_credential
+%% + 0NONCE + 不触 last_used）。取代原 App 域 Ctx 回归钉（其键集已不存在）。
 t_app_ctx_regression(C) ->
     F = seed_app_fixture(C),
-    {ok, Ctx} = auth_app(C, F),
-    ?assertEqual(hmac, maps:get(authentication, Ctx)),
-    ?assertEqual(?ORG_A, maps:get(organization_id, Ctx)),
-    ?assertEqual(?ORG_A, maps:get(application_organization_id, Ctx)),
-    ?assertEqual(maps:get(app_id, F), maps:get(application_id, Ctx)),
-    ?assertEqual(maps:get(credential_id, F), maps:get(credential_id, Ctx)),
-    ?assertEqual(application, maps:get(source_kind, Ctx)),
-    ?assertEqual(maps:get(app_id, F), maps:get(source_id, Ctx)),
-    %% 七历史键 + source 双键；无 integration 键混入
-    ?assertEqual(
-        [
-            application_id,
-            application_key,
-            application_organization_id,
-            authentication,
-            credential_id,
-            organization_id,
-            principal_user_id,
-            source_id,
-            source_kind
-        ],
-        lists:sort(maps:keys(Ctx))
-    ),
-    %% nonce 恰 1 行 + last_used 触碰（再跑一次用例内固定头组的认证）
     Headers = signed_headers(
         maps:get(prefix, F),
         maps:get(secret, F),
@@ -415,15 +409,18 @@ t_app_ctx_regression(C) ->
         #{},
         now_ts()
     ),
+    ?assertEqual(
+        {error, invalid_credential},
+        run_auth(C, <<"GET">>, <<"/api/internal/v1/application">>, Headers)
+    ),
     Nonce = maps:get(<<"x-imboy-nonce">>, Headers),
-    {ok, _} = run_auth(C, <<"GET">>, <<"/api/internal/v1/application">>, Headers),
-    ?assertEqual(1, nonce_count(C, maps:get(credential_id, F), Nonce)),
+    ?assertEqual(0, nonce_count(C, maps:get(credential_id, F), Nonce)),
     LastUsed = one(
         C,
         <<"SELECT last_used_at FROM enterprise_application_credential WHERE id = $1">>,
         [maps:get(credential_id, F)]
     ),
-    ?assertNotEqual(null, maps:get(<<"last_used_at">>, LastUsed)),
+    ?assertEqual(null, maps:get(<<"last_used_at">>, LastUsed)),
     ok.
 
 %%%===================================================================
@@ -508,9 +505,9 @@ t_unknown_prefix(C) ->
     ),
     Nonce = maps:get(<<"x-imboy-nonce">>, Headers),
     ?assertEqual(0, nonce_count_any(C, Nonce)),
-    %% App 域回归：ib_int_ 未知 id 同拒
+    %% App 域回归：旧前缀未知 id 同拒
     Headers2 = signed_headers(
-        <<"ib_int_999999999">>,
+        <<"r10legacy_999999999">>,
         ?APP_SECRET,
         <<"GET">>,
         <<"/api/internal/v1/application">>,
@@ -592,8 +589,8 @@ timestamp_window_test() ->
                 enterprise_internal_signature:parse(H(P, Ts), Now)
             )
          || {P, Ts} <- [
-                {<<"ib_int_1001">>, integer_to_binary(Now - 400)},
-                {<<"ib_int_1001">>, integer_to_binary(Now + 400)},
+                {<<"r10legacy_1001">>, integer_to_binary(Now - 400)},
+                {<<"r10legacy_1001">>, integer_to_binary(Now + 400)},
                 {<<"ibs_1001">>, integer_to_binary(Now - 400)},
                 {<<"ibs_1001">>, integer_to_binary(Now + 400)}
             ]
@@ -773,14 +770,24 @@ t_binding_negatives(C) ->
     %% SYS-B：EXT-OTHER（他系统命名空间，SYS-A 未绑）
     seed_binding(C, SysB, <<"EXT-OTHER">>, ?ORG_D, true, future),
     Path = <<"/api/internal/v1/application">>,
-    %% 五连拒：一律 organization_boundary_violation（不给 oracle，不可区分）
+    %% 无映射/pending(org 未钉)/他来源 → 同一 organization_boundary_violation。
+    %% 第二轮契约：绑定字段（enabled/revoked/authorization_expires_at）不再
+    %% 作为 Root 访问门；只有标识映射本身（system, external org -> org）参与。
     [
         ?assertEqual(
             {error, organization_boundary_violation},
             auth_ibs(C, SysA, Ext, KeyA, <<"GET">>, Path, #{})
         )
-     || Ext <- [<<"EXT-RANDOM">>, <<"EXT-PENDING">>, <<"EXT-DIS">>, <<"EXT-EXP">>, <<"EXT-OTHER">>]
+     || Ext <- [<<"EXT-RANDOM">>, <<"EXT-PENDING">>, <<"EXT-OTHER">>]
     ],
+    ?assertMatch(
+        {ok, #{organization_id := ?ORG_B}},
+        auth_ibs(C, SysA, <<"EXT-DIS">>, KeyA, <<"GET">>, Path, #{})
+    ),
+    ?assertMatch(
+        {ok, #{organization_id := ?ORG_C}},
+        auth_ibs(C, SysA, <<"EXT-EXP">>, KeyA, <<"GET">>, Path, #{})
+    ),
     %% 对照腿：SYS-B 打自己的 EXT-OTHER 通过（证明 EXT-OTHER 本身有效，
     %% SYS-A 的拒因严格限本来源作用域——负例 #9 隔离语义）
     ?assertMatch(
@@ -806,26 +813,38 @@ route_domain_gate_test() ->
     ?_test(begin
         {ok, _} = application:ensure_all_started(throttle),
         ok = application:set_env(imboy, enterprise_internal_rate_limits, ?RATE_CFG),
+        %% 隔离单套件 VM 不经过 imboy boot：三桶 scope 须本用例自装
+        %% （boot_install 幂等：already_started/configuration_mismatch 均收敛）。
+        %% 缺自装时 decide→rate_gate 走 INV-9 fail-closed（security_gate_closed）。
+        ok = enterprise_internal_rate:boot_install(),
         Method = <<"GET">>,
         Path = <<"/api/internal/v1/application">>,
         H = intbe02_http_support:signed_headers(
-            <<"ib_int_1.synthetic-secret">>, Method, Path, <<>>, #{}, sha256
+            <<"ibs_1.synthetic-secret">>, Method, Path, <<>>, #{}, sha256
         ),
-        %% App Ctx 打 App 路由（缺省域）→ 照常放行（回归钉）
+        %% 路由域门仍在：服务端认证产物 Ctx.source_kind=application 打任何已注册
+        %% 路由 → resource_not_found（fail-closed 无 oracle）。真实历史前缀请求
+        %% 已在 parse 阶段 invalid_credential，不能到达该门。
         AppCtx = #{
             authentication => hmac,
             source_kind => application,
             application_id => 1,
             organization_id => null
         },
-        ?assertMatch(
-            {ok, #{route_id := <<"INT-01">>}},
-            enterprise_internal_auth:decide(Method, Path, H, fun() -> {ok, AppCtx} end)
-        ),
-        %% integration Ctx 打 App 路由 → resource_not_found（fail-closed 无 oracle）
-        SysCtx = #{authentication => hmac, source_kind => integration_system, source_id => 7},
         ?assertEqual(
             {error, resource_not_found},
+            enterprise_internal_auth:decide(Method, Path, H, fun() -> {ok, AppCtx} end)
+        ),
+        %% ibs_ Ctx 打缺省域路由（现全表 integration_system）→ 照常放行
+        SysCtx = #{
+            authentication => hmac,
+            source_kind => integration_system,
+            source_id => 7,
+            credential_id => 7,
+            organization_id => 91
+        },
+        ?assertMatch(
+            {ok, #{route_id := <<"INT-01">>}},
             enterprise_internal_auth:decide(Method, Path, H, fun() -> {ok, SysCtx} end)
         ),
         application:unset_env(imboy, enterprise_internal_rate_limits),
@@ -853,12 +872,12 @@ t_route_domain_flip_be15c1(C) ->
     SysId = seed_system(C, <<"be15c1-sys">>),
     Key = seed_key(C, SysId, ?SYS_A_KEY_SECRET),
     seed_binding(C, SysId, <<"EXT-B15C1">>, ?ORG_A, true, future),
-    %% 注册表级：四条 route domain 键=application_and_integration（翻转直钉）
+    %% 注册表级：R04 后全表唯一凭证域——四条 route domain 键=integration_system
     lists:foreach(
         fun({Id, Method, Path}) ->
             {ok, Route} = enterprise_internal_routes:match(Method, Path),
             ?assertEqual(Id, maps:get(id, Route)),
-            ?assertEqual(application_and_integration, maps:get(domain, Route))
+            ?assertEqual(integration_system, maps:get(domain, Route))
         end,
         be15c1_flipped_routes()
     ),
@@ -910,13 +929,16 @@ t_route_domain_flip_be15c1(C) ->
 %%%===================================================================
 
 t_serialize_lock(C) ->
+    SysCtx = #{organization_id => ?ORG_A, source_kind => integration_system, source_id => 984556},
+    ?assertEqual(ok, enterprise_internal_idempotency:serialize_tx(C, SysCtx, <<"be03-key">>)),
+    %% 退役 application 域 Ctx 不再被接受（source_dims 仅 integration_system）。
     AppCtx = #{
         organization_id => ?ORG_A,
         application_id => 984555,
         source_kind => application,
         source_id => 984555
     },
-    SysCtx = #{organization_id => ?ORG_A, source_kind => integration_system, source_id => 984556},
-    ?assertEqual(ok, enterprise_internal_idempotency:serialize_tx(C, AppCtx, <<"be03-key">>)),
-    ?assertEqual(ok, enterprise_internal_idempotency:serialize_tx(C, SysCtx, <<"be03-key">>)),
+    ?assertError(
+        function_clause, enterprise_internal_idempotency:serialize_tx(C, AppCtx, <<"be03-key">>)
+    ),
     ok.

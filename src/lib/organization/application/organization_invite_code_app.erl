@@ -290,7 +290,7 @@ lookup_preview_tx(Conn, Code) ->
                 )
             of
                 {ok, #{<<"name">> := Name, <<"status">> := <<"active">>}} ->
-                    Row = locked_code_tx(Conn, OrgId, Code),
+                    Row = locked_code_preview_tx(Conn, OrgId, Code),
                     {ok, #{organization_id => OrgId, name => Name, role => code_role(Row)}};
                 {ok, #{<<"status">> := <<"pending">>}} ->
                     abort(409, <<"Organization 待审核，审核通过后才能加入"/utf8>>);
@@ -355,11 +355,30 @@ lookup_and_join_global_tx(Conn, Uid, Code) ->
 %% 内部
 %% ===================================================================
 
-%% Recheck after obtaining the org lock; retain the code lock through membership writes.
+%% Join revalidation takes member-write org lock strength before locking its
+%% invite row; preview is read-only and stays at FOR SHARE.
 locked_code_tx(Conn, OrgId, Code) ->
-    case
-        organization_member_repo:find_organization_for_share_tx(Conn, OrgId, <<"id,name,status">>)
-    of
+    locked_code_with_org_tx(
+        Conn,
+        OrgId,
+        Code,
+        organization_member_repo:find_organization_for_no_key_update_tx(
+            Conn, OrgId, <<"id,name,status">>
+        )
+    ).
+
+locked_code_preview_tx(Conn, OrgId, Code) ->
+    locked_code_with_org_tx(
+        Conn,
+        OrgId,
+        Code,
+        organization_member_repo:find_organization_for_share_tx(
+            Conn, OrgId, <<"id,name,status">>
+        )
+    ).
+
+locked_code_with_org_tx(Conn, OrgId, Code, OrgResult) ->
+    case OrgResult of
         {ok, _} -> ok;
         {error, not_found} -> abort(?ERR_WORKSPACE_INVITE_INVALID, <<"组织邀请码无效或已失效"/utf8>>);
         {error, Reason} -> throw({abort_tx, {internal, {organization_lookup, Reason}}})

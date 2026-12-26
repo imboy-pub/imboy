@@ -164,3 +164,49 @@ is_reacted_returns_true_when_user_reaction_exists_test_() ->
             ?assertEqual(true, msg_reaction_ds:is_reacted(MsgId, MsgType, UserId, Emoji))
         end
     ).
+
+reaction_writes_keep_repo_result_when_cache_sync_is_unavailable_test_() ->
+    pure_mock_fixture:isolated(fun() ->
+        MsgId = <<"test_reaction_cache_down">>,
+        MsgType = <<"c2c">>,
+        UserId = 12345,
+        Emoji = <<"+1">>,
+        CacheKey = {msg_reaction, MsgId, MsgType},
+        pure_mock_fixture:with_mocks(
+            [
+                {msg_reaction_repo, [
+                    {add, 4, fun
+                        (M, T, U, E) when M =:= MsgId, T =:= MsgType, U =:= UserId, E =:= Emoji ->
+                            ok;
+                        (_, _, _, _) ->
+                            {error, repository_unavailable}
+                    end},
+                    {remove, 4, fun(_, _, _, _) -> ok end}
+                ]},
+                {imboy_cache, [
+                    {invalidate, 1, fun(K) when K =:= CacheKey -> {error, sync_unavailable} end}
+                ]},
+                {elib_metric, [
+                    {increment, 1, fun(msg_reaction_cache_invalidate_unavailable_total) -> ok end}
+                ]}
+            ],
+            fun() ->
+                ?assertMatch(
+                    {ok, #{<<"user_id">> := UserId}},
+                    msg_reaction_ds:add_reaction(MsgId, MsgType, UserId, Emoji)
+                ),
+                ?assertEqual(ok, msg_reaction_ds:remove_reaction(MsgId, MsgType, UserId, Emoji)),
+                ?assertEqual(
+                    {error, repository_unavailable},
+                    msg_reaction_ds:add_reaction(<<"repo_down">>, MsgType, UserId, Emoji)
+                ),
+                ?assertEqual(2, meck:num_calls(imboy_cache, invalidate, [CacheKey])),
+                ?assertEqual(
+                    2,
+                    meck:num_calls(elib_metric, increment, [
+                        msg_reaction_cache_invalidate_unavailable_total
+                    ])
+                )
+            end
+        )
+    end).

@@ -2,6 +2,9 @@
 -module(attachment_lifecycle_v5_w403_driver_matrix_tests).
 -include_lib("eunit/include/eunit.hrl").
 
+%% Direct V1 见证模块复用同一 BEAM 二进制内存采样器。
+-export([sample_memory/3]).
+
 %% Focused first-stage proof. The immutable matrix below remains independent;
 %% a successful round trip never seals an unexecuted race/fault scenario.
 roundtrip_test_() ->
@@ -72,18 +75,25 @@ sealed_body_validation_units() ->
                         try
                             Prefix = binary:copy(<<"a">>, 65537),
                             Bytes = <<Prefix/binary, 1, "tail">>,
-                            T = reg(S#{leaf => Leaf}, Surface, Driver, Bytes),
-                            Mod = driver(Driver),
-                            meck:new(Mod, [passthrough, no_link]),
-                            try
-                                Result = put_bytes(T, Bytes),
-                                ?assertNot(attachment_w403_http_fixture:success(Result)),
-                                ?assertEqual(0, put_calls(Mod)),
-                                ?assertEqual(
-                                    {error, not_found}, attachment_w403_http_fixture:read(T)
-                                )
-                            after
-                                meck:unload(Mod)
+                            case Surface of
+                                cs_widget ->
+                                    attachment_lifecycle_v5_w403_widget_direct_helpers:widget_sealed_body_case(
+                                        S#{leaf => Leaf}, Bytes
+                                    );
+                                enterprise_seat ->
+                                    T = reg(S#{leaf => Leaf}, Surface, Driver, Bytes),
+                                    Mod = driver(Driver),
+                                    meck:new(Mod, [passthrough, no_link]),
+                                    try
+                                        Result = put_bytes(T, Bytes),
+                                        ?assertNot(attachment_w403_http_fixture:success(Result)),
+                                        ?assertEqual(0, put_calls(Mod)),
+                                        ?assertEqual(
+                                            {error, not_found}, attachment_w403_http_fixture:read(T)
+                                        )
+                                    after
+                                        meck:unload(Mod)
+                                    end
                             end
                         after
                             report_evidence(Leaf)
@@ -175,9 +185,22 @@ maybe_overlap(_Surface, _Leaf, _Worker, _Competing) ->
 
 %% C10 S3-only 真实往返：读回/确认/确认后换体拒写断言面原样，字节写走
 %% 上述生产链（确认后旧能力换体在会话状态门/凭证 hash 门被拒）。
+%% W403_V1_MIGRATION_AUDIT.md 等价性映射（本轮样板轮）：multipart 通道已
+%% 410 退役，ordinary/cs_widget 面业务断言改经 Direct V1 attempt 链表达
+%% （真实签名 staging PUT→受限 worker/finalize→attempt confirm→WINNER
+%% frozen 回读）；enterprise_seat 保留既有 seat 应用链（应用链 8 场景全绿）。
 roundtrip(S, Surface, Driver) ->
     Bytes = <<"w403 authenticated immutable content">>,
-    Session = reg(S, Surface, Driver, Bytes),
+    case Surface of
+        cs_widget -> attachment_lifecycle_v5_w403_direct_witness:roundtrip(cs_widget, S, Bytes);
+        ordinary -> attachment_lifecycle_v5_w403_direct_witness:roundtrip(ordinary, S, Bytes);
+        enterprise_seat -> seat_legacy_roundtrip(S, Driver, Bytes)
+    end.
+
+%% 原 roundtrip 业务断言逐条保留（put 前无投影/真上传/回读/确认/确认后
+%% 换体拒写/回读不变），仅字节链维持 seat 应用链现状。
+seat_legacy_roundtrip(S, Driver, Bytes) ->
+    Session = reg(S, enterprise_seat, Driver, Bytes),
     ?assertEqual({error, not_found}, ?F:read(Session)),
     ?assert(?F:success(put_bytes(Session, Bytes))),
     ?assertEqual({ok, Bytes}, ?F:read(Session)),
@@ -236,7 +259,18 @@ w403dm_domain(enterprise_seat) -> <<"enterprise">>;
 w403dm_domain(cs_widget) -> <<"enterprise">>;
 w403dm_domain(_) -> <<"ordinary">>.
 
-scenario(S, Surface, Driver, confirm_old_put_different_bytes) ->
+%% ordinary/cs_widget 面按 W403_V1_MIGRATION_AUDIT.md 映射逐对迁入 Direct V1
+%% 见证模块；尚未迁移的场景返回 not_migrated，继续走原链并如实保持失败
+%% （410、badkey、屏障超时都不算通过）。
+scenario(S, Surface, Driver, Scenario) when Surface =:= ordinary; Surface =:= cs_widget ->
+    case attachment_lifecycle_v5_w403_direct_witness:scenario(Surface, S, Scenario) of
+        not_migrated -> legacy_scenario(S, Surface, Driver, Scenario);
+        Witness -> Witness()
+    end;
+scenario(S, Surface, Driver, Scenario) ->
+    legacy_scenario(S, Surface, Driver, Scenario).
+
+legacy_scenario(S, Surface, Driver, confirm_old_put_different_bytes) ->
     T = reg(S, Surface, Driver, ?BODY),
     Mod = driver(Driver),
     meck:new(Mod, [passthrough, no_link]),
@@ -254,7 +288,7 @@ scenario(S, Surface, Driver, confirm_old_put_different_bytes) ->
     after
         meck:unload(Mod)
     end;
-scenario(S, Surface, Driver, stat_then_different_put) ->
+legacy_scenario(S, Surface, Driver, stat_then_different_put) ->
     T = reg(S, Surface, Driver, ?BODY),
     ?assert(?F:success(put_bytes(T, ?BODY))),
     with_read_barrier(T, fun(Barrier) ->
@@ -272,7 +306,7 @@ scenario(S, Surface, Driver, stat_then_different_put) ->
         end,
         ?assertEqual({ok, ?BODY}, ?F:read(T))
     end);
-scenario(S, Surface, Driver, inflight_same_bytes_after_confirm) ->
+legacy_scenario(S, Surface, Driver, inflight_same_bytes_after_confirm) ->
     T = reg(S, Surface, Driver, ?BODY),
     ?assert(?F:success(put_bytes(T, ?BODY))),
     with_put_barrier(T, fun(Barrier) ->
@@ -286,7 +320,7 @@ scenario(S, Surface, Driver, inflight_same_bytes_after_confirm) ->
         ?assert(?F:success(Result) orelse lists:member(maps:get(status, Result), [409, 410])),
         ?assertEqual({ok, ?BODY}, ?F:read(T))
     end);
-scenario(S, Surface, Driver, put_paused_before_dispatch_until_expiry) ->
+legacy_scenario(S, Surface, Driver, put_paused_before_dispatch_until_expiry) ->
     T = short_registration(S, Surface, Driver, ?BODY),
     with_put_barrier(T, fun(Barrier) ->
         Job = start_job(fun() -> put_bytes(T, ?BODY) end),
@@ -297,7 +331,7 @@ scenario(S, Surface, Driver, put_paused_before_dispatch_until_expiry) ->
         ?assertEqual({error, not_found}, ?F:read(T)),
         ?assertNot(?F:success(?F:confirm(T)))
     end);
-scenario(S, Surface, Driver, same_key_different_worker_payload) ->
+legacy_scenario(S, Surface, Driver, same_key_different_worker_payload) ->
     T = reg(S, Surface, Driver, ?BODY),
     with_put_barrier(T, fun(Barrier) ->
         First = start_job(fun() -> put_bytes(T, ?BODY) end),
@@ -313,13 +347,13 @@ scenario(S, Surface, Driver, same_key_different_worker_payload) ->
         ?assert(?F:success(?F:confirm(T))),
         ?assertEqual({ok, ?BODY}, ?F:read(T))
     end);
-scenario(S, Surface, Driver, provider_bypass_writer_denied) ->
+legacy_scenario(S, Surface, Driver, provider_bypass_writer_denied) ->
     T = reg(S, Surface, Driver, ?BODY),
     ?assert(?F:success(put_bytes(T, ?BODY))),
     ?assert(?F:success(?F:confirm(T))),
     bypass_denied(T),
     ?assertEqual({ok, ?BODY}, ?F:read(T));
-scenario(S, Surface, Driver, max_supported_file_gateway_budget) ->
+legacy_scenario(S, Surface, Driver, max_supported_file_gateway_budget) ->
     Size = ?F:max_bytes(Surface),
     Bytes = binary:copy(<<"a">>, Size),
     T = reg(S, Surface, Driver, Bytes),
@@ -363,7 +397,7 @@ scenario(S, Surface, Driver, max_supported_file_gateway_budget) ->
     ?assert(?F:success(?F:confirm(T)));
 %% V3-20：disk 驱动退役，disk_put_delete_lock_order 场景随驱动删除，
 %% 该叶仅保留 garage 的签名过期栅栏（garage_signed_expiry）。
-scenario(S, Surface, garage, disk_put_delete_lock_order_or_garage_expiry_fence) ->
+legacy_scenario(S, Surface, garage, disk_put_delete_lock_order_or_garage_expiry_fence) ->
     garage_signed_expiry(short_registration(S, Surface, garage, ?BODY)).
 
 %% Barriers only pause a real operation for this unique key. Authentication,
@@ -415,9 +449,14 @@ with_read_barrier(T, Fun) ->
     Gate = ets:new(w403_barrier, [public, set]),
     meck:new(Mod, [passthrough, no_link]),
     try
-        meck:expect(Mod, read_snapshot, fun(I) ->
+        %% 确认路径的字节观察点：企业应用链 confirm 的 object_integrity 经
+        %% eb_asset_store:verify_content_size_and_hash 调有界 HEAD
+        %% （attachment_storage_garage:head_bounded/1，即场景名中的 stat），
+        %% 不再走全量 GET read_snapshot（BEAM 零字节）。屏障挂在真实 HEAD
+        %% 上；暂停点语义（观察到已存字节之后、换体写入之前）与原断言不变。
+        meck:expect(Mod, head_bounded, fun(I) ->
             Result = meck:passthrough([I]),
-            case maps:get(key, I) =:= Key andalso Result =:= {ok, ?BODY} of
+            case maps:get(key, I) =:= Key andalso element(1, Result) =:= ok of
                 true -> pause_once(Parent, Barrier, Gate);
                 false -> ok
             end,

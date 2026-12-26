@@ -161,13 +161,13 @@ find_by_msg_id(MsgId) ->
 filter_users_by_keyword(Users, <<>>) ->
     Users;
 filter_users_by_keyword(Users, Keyword) ->
-    KeywordLower = cowboy_bstr:to_lower(Keyword),
+    KeywordLower = elib_str:to_lower(Keyword),
     lists:filter(
         fun(User) ->
             Nickname = maps:get(<<"nickname">>, User, <<>>),
             Account = maps:get(<<"account">>, User, <<>>),
-            NicknameLower = cowboy_bstr:to_lower(Nickname),
-            AccountLower = cowboy_bstr:to_lower(Account),
+            NicknameLower = elib_str:to_lower(Nickname),
+            AccountLower = elib_str:to_lower(Account),
             % 检查昵称或账号是否包含关键字
             binary:match(NicknameLower, KeywordLower) =/= nomatch orelse
                 binary:match(AccountLower, KeywordLower) =/= nomatch

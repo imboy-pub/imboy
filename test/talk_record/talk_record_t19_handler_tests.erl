@@ -26,6 +26,24 @@ setup_mocks() ->
     ok = meck:expect(elib_response, success, fun(Req, Data) ->
         Req#{response_status => 200, response_body => Data}
     end),
+    %% V3 下载直连的兑换分支带 msg 三参（success/3）；不 mock 会走真实现
+    %% 把 payload 预编码成 JSON 二进制，破坏下游 map 断言形状。形状对齐
+    %% reply_json(0, Msg, Payload)：{code,msg,payload} 信封（测试按信封
+    %% 解码后的 map 断言 payload）。
+    ok = meck:expect(elib_response, success, fun(Req0, Data, Msg) ->
+        %% 对齐 reply_json→cowboy_req:reply 链：set_resp_header 预设的
+        %% resp_headers 由 reply 合并进响应头（cache-control 断言依赖）。
+        Headers = maps:get(resp_headers, Req0, #{}),
+        Req0#{
+            response_status => 200,
+            response_headers => Headers,
+            response_body => #{
+                <<"code">> => 0,
+                <<"msg">> => list_to_binary(Msg),
+                <<"payload">> => Data
+            }
+        }
+    end),
     ok = meck:expect(elib_response, error_with_status, fun(Req, Status, Msg, Code) ->
         Req#{
             response_status => Status,

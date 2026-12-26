@@ -2,12 +2,16 @@ get:
   tags:
   - internal
   summary: Workspace 详情
-  description: 读取当前组织内的活跃工作空间。跨组织、不存在和已归档资源均返回 resource_not_found。
+  description: |
+    读取当前组织内的活跃工作空间（当前内部面仅 ibs_ 系统凭证；
+    凭证经来源标识映射解析组织，绑定字段不作为 Root 访问门）。跨组织、不存在和
+    已归档资源均返回 resource_not_found（不泄露存在性）。响应纯追加
+    status 与 is_default；只读链路，无懒创建写副作用。
   security:
-    - ibIntHmacCredential: []
-      ibIntHmacTimestamp: []
-      ibIntHmacNonce: []
-      ibIntHmacSignature: []
+    - ibsHmacCredential: []
+      ibsHmacTimestamp: []
+      ibsHmacNonce: []
+      ibsHmacSignature: []
   operationId: internalWorkspaceDetail
   parameters:
   - name: workspace_id
@@ -35,6 +39,8 @@ get:
             - owner_id
             - created_at
             - version
+            - status
+            - is_default
             additionalProperties: false
             properties:
               workspace_id:
@@ -48,6 +54,13 @@ get:
               created_at:
                 type: string
                 description: RFC3339 时间戳
+              status:
+                type: string
+                enum: [active]
+                description: 详情仅返回 active 工作区（T02 追加显式键）
+              is_default:
+                type: boolean
+                description: 该工作区是否为当前组织的默认工作区（organization_default_workspace 关系命中）
               version:
                 type: integer
                 format: int64
@@ -71,10 +84,10 @@ patch:
   - internal
   summary: 修改企业工作空间
   security:
-    - ibIntHmacCredential: []
-      ibIntHmacTimestamp: []
-      ibIntHmacNonce: []
-      ibIntHmacSignature: []
+    - ibsHmacCredential: []
+      ibsHmacTimestamp: []
+      ibsHmacNonce: []
+      ibsHmacSignature: []
   operationId: internalWorkspaceUpdate
   x-imboy-authentication: hmac
   x-imboy-rate-bucket: internal_write
@@ -176,10 +189,10 @@ delete:
   - internal
   summary: 归档企业工作空间
   security:
-    - ibIntHmacCredential: []
-      ibIntHmacTimestamp: []
-      ibIntHmacNonce: []
-      ibIntHmacSignature: []
+    - ibsHmacCredential: []
+      ibsHmacTimestamp: []
+      ibsHmacNonce: []
+      ibsHmacSignature: []
   operationId: internalWorkspaceArchive
   x-imboy-authentication: hmac
   x-imboy-rate-bucket: internal_write

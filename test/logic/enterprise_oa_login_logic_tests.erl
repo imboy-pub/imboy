@@ -230,20 +230,23 @@ expect_exchange_happy_path() ->
                 <<"stage">> => <<"issued">>,
                 <<"intent">> => <<"login">>,
                 <<"challenge">> => enterprise_oa_login_logic:pkce(binary:copy(<<"v">>, 43)),
-                <<"application_id">> => 997301,
-                <<"credential_id">> => 997302,
+                <<"integration_system_id">> => 997301,
+                <<"integration_key_id">> => 997302,
+                <<"organization_id">> => 997300,
                 <<"external_user_id">> => <<"employee-1">>
             }}
         end
     ),
     meck:expect(
         enterprise_oa_login_repo,
-        authority_tx,
-        fun(_C, 997301, 997302) -> {ok, #{<<"application_key">> => <<"expected">>}} end
+        authority_system_tx,
+        fun(_C, 997301, 997302, 997300) ->
+            {ok, #{<<"application_key">> => <<"expected">>}}
+        end
     ),
     meck:expect(
         enterprise_oa_login_repo,
-        person_tx,
+        person_system_tx,
         fun(_C, 997301, <<"employee-1">>) ->
             {ok, [
                 #{

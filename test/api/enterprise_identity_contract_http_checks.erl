@@ -100,7 +100,9 @@ identity_audits(C) ->
     ).
 
 req(S, M, Body, Key) ->
+    %% R05 家族迁移（IMBOY_Internal_API_ROOT）：App 凭证腿已随 R04 退役，
+    %% 身份映射面换 ibs_ 系统腿（与 wiring positive_chain INT-02/15 同腿）。
     Headers = maps:merge(
-        intbe02_http_support:auth(maps:get(cred_a, S)), intbe02_http_support:idem(Key)
+        intbe02_sso_support:sys_headers(S), intbe02_http_support:idem(Key)
     ),
     intbe02_http_support:http(maps:get(port, S), M, ?PATH, Body, Headers).

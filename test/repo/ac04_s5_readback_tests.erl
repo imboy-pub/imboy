@@ -8,7 +8,7 @@
 %%%
 %%% 本模块与 ac04_e2ee_off_archive_db_tests 分属两次独立 eunit 进程：
 %%% 前者在 VM-1 完成写入（staging→正式表）并把 msg_id 清单落盘
-%%% /tmp/q06_ac04_s5_manifest.term；本模块在 VM-2（全新 Erlang VM +
+%%% 同一临时目录的 q06_ac04_s5_manifest.term；本模块在 VM-2（全新 Erlang VM +
 %%% 全新应用 boot，缓存/进程全空，等价"重启后回读"）读回：
 %%%   - history 分页 msg_id 集合与写入侧逐一致（顺序按 conv_seq）
 %%%   - FTS 关键词命中同一集合
@@ -16,7 +16,7 @@
 %%% 若 manifest 不存在（单独跑本模块）则显式失败提示先跑写入侧。
 %%%===================================================================
 
--define(S5_MANIFEST, "/tmp/q06_ac04_s5_manifest.term").
+-define(S5_MANIFEST, filename:join(imboy_eunit_tmp:root(), "q06_ac04_s5_manifest.term")).
 
 read_manifest() ->
     {ok, Bin} = file:read_file(?S5_MANIFEST),

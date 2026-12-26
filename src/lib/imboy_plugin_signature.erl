@@ -60,8 +60,9 @@
 %% **生产环境私钥应离线生成**。Production keys MUST be generated offline.
 -spec generate_keypair() -> {ok, public_key(), private_key()}.
 generate_keypair() ->
-    {Pub, Priv} = crypto:generate_key(eddsa, ed25519),
-    {ok, Pub, Priv}.
+    case crypto:generate_key(eddsa, ed25519) of
+        {Pub, Priv} when is_binary(Pub), is_binary(Priv) -> {ok, Pub, Priv}
+    end.
 
 %% @doc 用 Ed25519 私钥签名任意数据。
 %% Sign arbitrary data with Ed25519 private key.
@@ -223,7 +224,7 @@ load_key_files(Paths) ->
     lists:filtermap(
         fun(Path0) ->
             Path = unicode:characters_to_binary(Path0),
-            case file:read_file(Path) of
+            case read_key_file(Path) of
                 {ok, Bin} when is_binary(Bin), byte_size(Bin) =:= 32 ->
                     {true, Bin};
                 {ok, Bin} ->
@@ -244,3 +245,9 @@ load_key_files(Paths) ->
         end,
         Paths
     ).
+
+%% unicode conversion may return a non-path tuple for invalid input. OTP file
+%% reads reject that shape with badarg, so keep the existing warning outcome.
+-spec read_key_file(term()) -> {ok, binary()} | {error, term()}.
+read_key_file(Path) when is_binary(Path) -> file:read_file(Path);
+read_key_file(_) -> {error, badarg}.

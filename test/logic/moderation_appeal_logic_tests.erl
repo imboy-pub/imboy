@@ -197,6 +197,27 @@ submit_blocked_when_appeal_feature_disabled_test_() ->
 
 %% ── reviewer conflict（independent reviewer）────────────────────
 
+missing_action_test_() ->
+    ?WITH_MECKS(
+        [
+            {imboy_feature, [{'enabled', 1, fun(appeal) -> true end}]},
+            {moderation_appeal_repo, [
+                {'find_by_id', 1, fun(801) -> {ok, appeal_row(<<"pending">>)} end}
+            ]},
+            {moderation_action_repo, [{'find_by_id', 1, fun(_) -> {ok, undefined} end}]}
+        ],
+        fun() ->
+            ?assertEqual(
+                {error, <<"处置记录不存在"/utf8>>},
+                moderation_appeal_logic:submit(?APPELLANT, ?ACTION_ID, <<"理由"/utf8>>)
+            ),
+            ?assertEqual(
+                {error, <<"关联处置记录不存在"/utf8>>},
+                moderation_appeal_logic:review(?ACTOR, 801, <<"accept">>, <<"通过"/utf8>>)
+            )
+        end
+    ).
+
 review_rejects_original_actor_test_() ->
     ?WITH_MECKS(
         [

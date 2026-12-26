@@ -30,7 +30,9 @@ workspace_read_matrix_test_() ->
     {timeout, 900, {setup, fun setup/0, fun teardown/1, fun build_cases/1}}.
 
 setup() ->
-    intbe02_http_support:setup_all().
+    %% T02（ENT48H-RUN1）：ibs_ 域用例需真签名 sys 腿——sso_support:setup_all
+    %% 内含 http_support 基座 + ibs_ 系统/绑定/凭证种子（P10 同款）
+    intbe02_sso_support:setup_all().
 
 teardown(State) ->
     intbe02_http_support:teardown_all(State).
@@ -58,6 +60,9 @@ build_cases(State) ->
         {<<"INT-24-PARAM-006 limit alone (deprecated alias) -> 200">>, fun() ->
             t24_limit_alias(State)
         end},
+        {<<"INT-24-PARAM-007 ibs_ sys list -> 200 + status/is_default item keys">>, fun() ->
+            t24_ibs_keys(State)
+        end},
 
         %% ---- INT-25 详情 ----
         {<<"INT-25-PARAM-001 ws_a1 detail -> 200 five-key view">>, fun() ->
@@ -74,6 +79,9 @@ build_cases(State) ->
         end},
         {<<"INT-25-PARAM-005 foreign org workspace (ws_b1) -> boundary reject">>, fun() ->
             t25_foreign(State)
+        end},
+        {<<"INT-25-PARAM-006 ibs_ sys detail -> 200 + status/is_default keys">>, fun() ->
+            t25_ibs_keys(State)
         end}
     ].
 
@@ -150,6 +158,37 @@ t24_limit_alias(State) ->
     ?assert(length(maps:get(<<"items">>, Json)) =< 1),
     ok.
 
+t24_ibs_keys(State) ->
+    %% T02（ENT48H-RUN1）：ibs_ 真签名（sys 腿 + x-imboy-organization 外部
+    %% org id → SD-01 绑定解析）域门放行 → 200；item 纯追加 status/is_default
+    %% 键存在断言（is_key 型，既有键断言不动）
+    R = intbe02_sso_support:sys_http(State, <<"GET">>, ?PATH_LIST, <<>>, #{}),
+    ?assertEqual(200, maps:get(status, R), {case_id, <<"INT-24-PARAM-007">>, r, R}),
+    Json = json(R),
+    ?assertEqual(50, maps:get(<<"limit">>, Json)),
+    Items = maps:get(<<"items">>, Json),
+    ?assert(Items =/= [], {case_id, <<"INT-24-PARAM-007">>, empty_items}),
+    lists:foreach(
+        fun(Item) ->
+            lists:foreach(
+                fun(Key) ->
+                    ?assert(maps:is_key(Key, Item), {item_field_missing, Key})
+                end,
+                [
+                    <<"workspace_id">>,
+                    <<"name">>,
+                    <<"owner_id">>,
+                    <<"version">>,
+                    <<"created_at">>,
+                    <<"status">>,
+                    <<"is_default">>
+                ]
+            )
+        end,
+        Items
+    ),
+    ok.
+
 %%%===================================================================
 %%% INT-25
 %%%===================================================================
@@ -177,14 +216,9 @@ t25_unknown(State) ->
     ok.
 
 t25_non_numeric(State) ->
-    Headers = intbe02_http_support:auth(maps:get(cred_a, State)),
     R =
-        intbe02_http_support:http(
-            maps:get(port, State),
-            <<"GET">>,
-            <<?PATH_LIST/binary, "/abc">>,
-            #{},
-            Headers
+        intbe02_sso_support:sys_http(
+            State, <<"GET">>, <<?PATH_LIST/binary, "/abc">>, <<>>, #{}
         ),
     ?assertEqual(400, maps:get(status, R), {case_id, <<"INT-25-PARAM-004">>, r, R}),
     ?assertEqual(<<"invalid_request">>, error_code(R)),
@@ -201,26 +235,40 @@ t25_foreign(State) ->
     ?assertEqual(<<"resource_not_found">>, error_code(R)),
     ok.
 
+t25_ibs_keys(State) ->
+    %% T02（ENT48H-RUN1）：ibs_ 真签名详情 → 200；纯追加 status/is_default
+    %% 键存在断言（既有键断言不动，向后兼容）
+    WsA = intbe02_http_support:fixture(ws_a1, State),
+    Path = <<?PATH_LIST/binary, "/", (integer_to_binary(WsA))/binary>>,
+    R = intbe02_sso_support:sys_http(State, <<"GET">>, Path, <<>>, #{}),
+    ?assertEqual(200, maps:get(status, R), {case_id, <<"INT-25-PARAM-006">>, r, R}),
+    Json = json(R),
+    lists:foreach(
+        fun(Key) -> ?assert(maps:is_key(Key, Json), {field_missing, Key}) end,
+        [
+            <<"workspace_id">>,
+            <<"name">>,
+            <<"owner_id">>,
+            <<"version">>,
+            <<"created_at">>,
+            <<"status">>,
+            <<"is_default">>
+        ]
+    ),
+    ?assertEqual(WsA, maps:get(<<"workspace_id">>, Json)),
+    ok.
+
 %%%===================================================================
 %%% Helpers
 %%%===================================================================
 
 get_qs(State, Qs) ->
-    Headers = intbe02_http_support:auth(maps:get(cred_a, State)),
-    intbe02_http_support:http(
-        maps:get(port, State), <<"GET">>, <<?PATH_LIST/binary, Qs/binary>>, #{}, Headers
-    ).
+    intbe02_sso_support:sys_http(State, <<"GET">>, <<?PATH_LIST/binary, Qs/binary>>, <<>>, #{}).
 
 get_detail(State, WsId) ->
-    Headers = intbe02_http_support:auth(maps:get(cred_a, State)),
     WsBin = integer_to_binary(WsId),
-    intbe02_http_support:http(
-        maps:get(port, State),
-        <<"GET">>,
-        <<?PATH_LIST/binary, "/", WsBin/binary>>,
-        #{},
-        Headers
-    ).
+    Path = <<?PATH_LIST/binary, "/", WsBin/binary>>,
+    intbe02_sso_support:sys_http(State, <<"GET">>, Path, <<>>, #{}).
 
 error_code(R) ->
     Error = maps:get(<<"error">>, jsone:decode(maps:get(body, R))),

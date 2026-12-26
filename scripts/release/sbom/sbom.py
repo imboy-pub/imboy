@@ -15,6 +15,10 @@ COVERAGE = "imboy:sbom:coverage"
 SCOPE = "source-manifests-v1"
 MANIFESTS = ("Makefile", "include/deps.mk", "erlang.mk", "rebar.lock",
              "docs-site/package.json", "docs-site/bun.lock")
+CARGO_ROOT = "test/acceptance/textguard/ac082_cipher"
+CARGO_MANIFEST, CARGO_LOCK = (f"{CARGO_ROOT}/{name}" for name in ("Cargo.toml", "Cargo.lock"))
+CARGO_MANIFESTS = (CARGO_MANIFEST, CARGO_LOCK)
+CRATES_IO_SOURCE = "registry+https://github.com/rust-lang/crates.io-index"
 LIMITATIONS = (
     "Source declaration union (runtime/build/test/local), not an active runtime graph; "
     "Git refs are not resolved build revisions. "
@@ -242,6 +246,45 @@ def coverage_inputs(root):
     return expected, erlang, hashes
 
 
+def cargo_inputs(root):
+    """Return the exact locked AC-082 test fixture package identities, when present."""
+    root = Path(root)
+    if not any((root / name).exists() for name in CARGO_MANIFESTS):
+        return None, {}
+    try:
+        import tomllib
+    except ImportError as error:
+        raise ValueError("Cargo SBOM coverage requires Python 3.11 or later") from error
+    try:
+        sources = {name: (root / name).read_bytes() for name in CARGO_MANIFESTS}
+        manifest, lock = (tomllib.loads(sources[name].decode("utf-8")) for name in CARGO_MANIFESTS)
+    except (OSError, UnicodeError, ValueError) as error:
+        raise ValueError(f"Cannot read Cargo SBOM manifests: {error}") from error
+    require(set(lock) == {"version", "package"} and lock["version"] == 4
+            and isinstance(lock["package"], list) and lock["package"], "Unsupported Cargo lock schema")
+    local = manifest.get("package", {})
+    require(isinstance(local, dict), "Invalid Cargo fixture manifest")
+    expected, local_packages = set(), []
+    for item in lock["package"]:
+        require(isinstance(item, dict) and {"name", "version"} <= set(item)
+                <= {"name", "version", "source", "checksum", "dependencies"}, "Unsupported Cargo package")
+        name, version = item["name"], item["version"]
+        require(isinstance(name, str) and re.fullmatch(NAME, name)
+                and isinstance(version, str) and re.fullmatch(VERSION, version), "Invalid Cargo package identity")
+        if "source" in item:
+            require(item["source"] == CRATES_IO_SOURCE and isinstance(item.get("checksum"), str)
+                    and re.fullmatch(r"[0-9a-f]{64}", item["checksum"]), "Unsupported Cargo source/checksum")
+        else:
+            require("checksum" not in item, "Unexpected local Cargo checksum")
+            local_packages.append((name, version))
+        purl = f"pkg:cargo/{quote(name, safe='')}@{quote(version, safe='')}"
+        require(purl not in expected, "Duplicate locked Cargo package identity")
+        expected.add(purl)
+    require(local_packages == [(local.get("name"), local.get("version"))],
+            "Cargo lock must contain exactly the declared local fixture")
+    return expected, {name: digest(content) for name, content in sources.items()}
+
+
 def basic(bom):
     require(isinstance(bom, dict) and bom.get("bomFormat") == "CycloneDX"
             and bom.get("specVersion") in ("1.5", "1.6", "1.7")
@@ -288,14 +331,17 @@ def basic(bom):
     return bom["metadata"]
 
 
-def domains(bom):
+def domains(bom, cargo=False):
     result = {"npm": set(), "erlang": set()}
+    if cargo:
+        result["cargo"] = set()
     for component in bom["components"]:
         require(not component.get("components"), "Nested components require extending coverage")
         purl = component.get("purl")
         props = properties(component)
         if purl is None:
-            require(component["type"] == "application" and component["name"] == "docs-site/bun.lock",
+            manifests = {"docs-site/bun.lock", CARGO_LOCK} if cargo else {"docs-site/bun.lock"}
+            require(component["type"] == "application" and component["name"] in manifests,
                     "Unidentified component requires extending SBOM coverage")
             continue
         require(isinstance(purl, str) and purl.startswith("pkg:"), "Invalid component purl")
@@ -307,6 +353,12 @@ def domains(bom):
             require(re.fullmatch(NPM_NAME, name) and re.fullmatch(VERSION, version)
                     and purl == f"pkg:npm/{quote(name, safe='/')}@{quote(version, safe='')}",
                     "npm purl does not match component name/version")
+        elif cargo and purl.startswith("pkg:cargo/"):
+            domain = "cargo"
+            name, version = component["name"], component.get("version", "")
+            require(not component.get("group") and re.fullmatch(NAME, name) and re.fullmatch(VERSION, version)
+                    and purl == f"pkg:cargo/{quote(name, safe='')}@{quote(version, safe='')}",
+                    "Cargo purl does not match component name/version")
         else:
             require(props.get("imboy:sbom:domain") == "erlang"
                     and purl.startswith(("pkg:hex/", "pkg:generic/")),
@@ -330,20 +382,26 @@ def domains(bom):
     return result
 
 
-def contract(expected, erlang, hashes):
-    return {"version": 1, "scope": SCOPE, "manifests": hashes,
-            "domains": {"npm": inventory(expected),
-                        "erlang": inventory({item["purl"] for item in erlang})}}
-
+def contract(expected, erlang, hashes, cargo=None, cargo_hashes=None):
+    result = {"version": 1, "scope": SCOPE, "manifests": dict(hashes),
+              "domains": {"npm": inventory(expected),
+                          "erlang": inventory({item["purl"] for item in erlang})}}
+    if cargo is not None:
+        result["manifests"].update(cargo_hashes)
+        result["domains"]["cargo"] = inventory(cargo)
+    return result
 
 def prepare(root, raw_bom):
     bom = copy.deepcopy(raw_bom)
     metadata = basic(bom)
     require(COVERAGE not in properties(metadata), "Input SBOM already has a coverage contract")
     expected, erlang, hashes = coverage_inputs(root)
-    actual = domains(bom)
-    require(actual == {"npm": expected, "erlang": set()},
+    cargo, cargo_hashes = cargo_inputs(root)
+    actual = domains(bom, cargo=cargo is not None)
+    require(actual["npm"] == expected and not actual["erlang"],
             "Trivy npm coverage differs from Bun lock (include dev dependencies; no omissions allowed)")
+    if cargo is not None:
+        require(actual["cargo"] == cargo, "Trivy Cargo coverage differs from the fixture lock")
     bom["components"].extend(erlang)
     root_component = metadata.get("component", {})
     require(isinstance(root_component, dict) and isinstance(root_component.get("bom-ref"), str)
@@ -363,7 +421,7 @@ def prepare(root, raw_bom):
     roots[0]["dependsOn"] = sorted(set(roots[0]["dependsOn"]) | {item["bom-ref"] for item in erlang})
     # No empty leaf edges are invented for Erlang: its transitive graph is unknown.
     metadata.setdefault("properties", []).extend([
-        {"name": COVERAGE, "value": json.dumps(contract(expected, erlang, hashes), sort_keys=True)},
+        {"name": COVERAGE, "value": json.dumps(contract(expected, erlang, hashes, cargo, cargo_hashes), sort_keys=True)},
         {"name": "imboy:sbom:limitations", "value": LIMITATIONS},
     ])
     metadata["lifecycles"] = [{"phase": "pre-build"}]
@@ -381,10 +439,13 @@ def validate(bom, root=None):
             and type(coverage.get("version")) is int and coverage["version"] == 1
             and coverage.get("scope") == SCOPE, "Unsupported coverage contract")
     hashes = coverage["manifests"]
-    require(isinstance(hashes, dict) and set(hashes) == set(MANIFESTS)
+    cargo = isinstance(hashes, dict) and set(hashes) == set(MANIFESTS + CARGO_MANIFESTS)
+    manifests = MANIFESTS + CARGO_MANIFESTS if cargo else MANIFESTS
+    require(isinstance(hashes, dict) and set(hashes) == set(manifests)
             and all(isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)
                     for value in hashes.values()), "Invalid manifest fingerprints")
-    require(isinstance(coverage["domains"], dict) and set(coverage["domains"]) == {"npm", "erlang"}
+    domain_names = {"npm", "erlang", "cargo"} if cargo else {"npm", "erlang"}
+    require(isinstance(coverage["domains"], dict) and set(coverage["domains"]) == domain_names
             and all(isinstance(value, dict) and type(value.get("count")) is int
                     for value in coverage["domains"].values()), "Invalid coverage domains")
     require(properties(metadata).get("imboy:sbom:limitations") == LIMITATIONS
@@ -392,10 +453,10 @@ def validate(bom, root=None):
             and isinstance(metadata.get("component"), dict)
             and bom.get("compositions") == [{"aggregate": "incomplete", "assemblies": [metadata["component"].get("bom-ref")]}],
             "Missing or inconsistent SBOM completeness declaration")
-    actual = {key: inventory(values) for key, values in domains(bom).items()}
+    actual = {key: inventory(values) for key, values in domains(bom, cargo=cargo).items()}
     require(coverage["domains"] == actual, "SBOM coverage count/digest mismatch")
     if root is not None:
-        require(coverage == contract(*coverage_inputs(root)),
+        require(coverage == contract(*coverage_inputs(root), *cargo_inputs(root)),
                 "SBOM no longer matches source manifests or expected dependency coverage")
     return coverage
 
@@ -442,9 +503,14 @@ def summary(root, current, previous=None, rebaseline_legacy=False):
                      "Legacy baseline is incomparable; explicitly re-established, without change counts.")
         lines.extend(full_inventory(current))
         return "\n".join(lines) + "\n", {}
-    validate(previous)
+    previous_coverage = validate(previous)
     old, new = identities(previous), identities(current)
     before, after = versions(previous), versions(current)
+    if "cargo" in coverage["domains"] and "cargo" not in previous_coverage["domains"]:
+        lines.extend(["Cargo 测试夹具首次纳入基线；本次不将新增覆盖计为依赖变更。",
+                      "Cargo test-fixture coverage added; excluded from change counts for this comparison.", ""])
+        new = {purl for purl in new if not purl.startswith("pkg:cargo/")}
+        after = {key: values for key, values in after.items() if key[0] != "pkg:cargo"}
     changed = [key for key in before.keys() & after.keys() if before[key] != after[key]]
     added, removed = sorted(new - old), sorted(old - new)
     counts = {"sbom_added": str(len(added)), "sbom_removed": str(len(removed)), "sbom_changed": str(len(changed))}

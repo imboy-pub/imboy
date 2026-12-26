@@ -13,21 +13,20 @@
 
 -export([
     scan_external/1,
+    verify_external/1,
+    verify_location/3,
     fetch_files/1,
     upload_file/1,
     render_export/1,
     upload_export/1,
     validate_audio/1,
-    worker_script_path/0
+    worker_script_path/0,
+    escript_executable/0
 ]).
 
 -define(MAX_RESULT_BYTES, 65536).
 -define(DEFAULT_DEADLINE_MS, 600000).
 -define(PORT_TIMEOUT_MS, 650000).
-
--ifdef(TEST).
--export([escript_executable/0]).
--endif.
 
 %% Task 字段与 content_worker.escript 对齐：
 %%   endpoint/ak/sk/bucket/region/object_key/attempt_key/mime/deadline_ms/secret
@@ -47,6 +46,32 @@ scan_external(Task) ->
         {Es, Script} ->
             run_worker(Es, Script, Task1)
     end.
+
+%% Use the same isolated reader without running MIME rules or issuing a scan receipt.
+verify_external(#{expected_sha256 := Sha, expected_size := Size} = Task) when
+    is_binary(Sha), byte_size(Sha) =:= 64, is_integer(Size), Size >= 0
+->
+    Binding = crypto:strong_rand_bytes(32),
+    case scan_external(Task#{action => verify_expected, binding => Binding}) of
+        {ok, #{integrity_binding := Binding}} -> ok;
+        {error, _} = Error -> Error;
+        _ -> {error, worker_bad_result_shape}
+    end;
+verify_external(_) ->
+    {error, invalid_integrity_expectation}.
+
+verify_location(#{garage_config := Config, container := Container, key := Key}, Sha, Size) ->
+    verify_external(#{
+        endpoint => maps:get(endpoint, Config),
+        ak => maps:get(access_key, Config),
+        sk => maps:get(secret_key, Config),
+        bucket => Container,
+        region => maps:get(region, Config, <<"garage">>),
+        object_key => Key,
+        expected_sha256 => Sha,
+        expected_size => Size,
+        deadline_ms => 60000
+    }).
 
 %% ===== V3-18 P2：汇编 IO Worker 派发（fetch/upload；正文零过 BEAM） =====
 
@@ -69,7 +94,7 @@ upload_file(UploadTask) ->
 
 %% Audio validation always runs in the OS worker, including test mode.
 validate_audio(Task) ->
-    case {os:find_executable("escript"), io_worker_script_path()} of
+    case {escript_executable(), io_worker_script_path()} of
         {false, _} -> {error, {worker_missing, escript}};
         {_, false} -> {error, {worker_missing, script}};
         {Es, Script} -> run_worker(Es, Script, prepare_task(Task#{action => validate_audio}))
@@ -134,7 +159,7 @@ do_fetch_in_process([Item | Rest]) ->
             {body_format, binary}
         ])
     of
-        {ok, {{_, 200, _}, _, Body}} ->
+        {ok, {{_, 200, _}, _, Body}} when is_binary(Body) ->
             Sha = binary:encode_hex(crypto:hash(sha256, Body), lowercase),
             case byte_size(Body) =:= WantSize andalso Sha =:= WantSha of
                 true ->
@@ -148,6 +173,8 @@ do_fetch_in_process([Item | Rest]) ->
                 false ->
                     {error, part_integrity_mismatch}
             end;
+        {ok, {{_, 200, _}, _, _}} ->
+            {error, {fetch_error, invalid_body_format}};
         {ok, {{_, S, _}, _, _}} ->
             {error, {fetch_status, S}};
         {error, R} ->
@@ -248,10 +275,15 @@ run_worker(Es, Script, Task) ->
     ok = file:write_file(TaskFile, Encoded),
     ok = file:change_mode(TaskFile, 8#600),
     try
+        ScriptArg =
+            case unicode:characters_to_list(Script) of
+                Arg when is_list(Arg) -> Arg;
+                _ -> erlang:error(badarg)
+            end,
         Port = erlang:open_port(
             {spawn_executable, Es},
             [
-                {args, [unicode:characters_to_list(Script), TaskFile]},
+                {args, [ScriptArg, TaskFile]},
                 {parallelism, false},
                 exit_status
             ]
@@ -327,6 +359,13 @@ decode_result(Bin, Task) ->
             {ok, _} when map_get(action, Task) =:= render_export ->
                 {error, worker_bad_result_shape};
             {ok, _} when map_get(action, Task) =:= upload_export ->
+                {error, worker_bad_result_shape};
+            {ok, #{integrity_binding := Binding}} when map_get(action, Task) =:= verify_expected ->
+                case maps:get(binding, Task) of
+                    Binding -> {ok, #{integrity_binding => Binding}};
+                    _ -> {error, worker_binding_mismatch}
+                end;
+            {ok, _} when map_get(action, Task) =:= verify_expected ->
                 {error, worker_bad_result_shape};
             {ok, #{sha256 := Sha, size := Size, receipt := Receipt}} ->
                 verify_receipt(Receipt, Sha, Size, Task);

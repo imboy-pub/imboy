@@ -33,7 +33,7 @@ photo_primary_key_storage_case(Action) ->
         end),
         meck:expect(elib_pg, one, fun(_, Params) ->
             ?assertEqual([<<"42">>, 100], Params),
-            {ok, #{}}
+            {ok, #{<<"?column?">> => 1}}
         end),
         meck:expect(elib_pg, query, fun(_, Params) ->
             ?assertEqual([<<"42">>, 20], Params),
@@ -362,6 +362,15 @@ is_liked_true_test_() ->
             Result = group_album_repo:is_liked(PhotoId, UserId),
             ?assertEqual(true, Result)
         end
+    ).
+
+is_liked_empty_result_test_() ->
+    ?WITH_MECKS(
+        [
+            {config_ds, [{'env', 1, fun(sql_driver) -> pgsql end}]},
+            {elib_pg, [{'one', 2, fun(_, _) -> {ok, #{}} end}]}
+        ],
+        fun() -> ?assertNot(group_album_repo:is_liked(42, 100)) end
     ).
 
 is_liked_false_test_() ->

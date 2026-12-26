@@ -37,14 +37,22 @@ avatar_scan_test_() ->
             meck:expect(attachment_avatar_alias_repo, reserve, fun(_) ->
                 {ok, Row, #{<<"state">> => <<"unpublished">>}}
             end),
-            meck:expect(attachment_avatar_alias_repo, publish, fun(_, _) ->
+            Token = <<"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee">>,
+            meck:expect(attachment_avatar_alias_repo, begin_copy, fun(
+                <<"appagent/avatar/logical">>, R, <<"public">>
+            ) when R =:= Row ->
+                {ok, Token}
+            end),
+            meck:expect(attachment_avatar_alias_repo, complete_copy, fun(
+                <<"appagent/avatar/logical">>, R, T
+            ) when R =:= Row, T =:= Token ->
                 {ok, <<"11111111-2222-4333-8444-555555555555">>}
             end),
-            meck:expect(attachment_avatar_alias_repo, public_url, fun(_) ->
-                {ok, <<"https://s3.example/_avatar/11111111-2222-4333-8444-555555555555">>}
-            end),
             Cfg = #{
-                endpoint => <<"http://localhost">>, access_key => <<"a">>, secret_key => <<"b">>
+                public_bucket => <<"public">>,
+                endpoint => <<"http://localhost">>,
+                access_key => <<"a">>,
+                secret_key => <<"b">>
             },
             meck:expect(attachment_storage, frozen_location, fun(_, _) ->
                 {ok, #{
@@ -54,16 +62,28 @@ avatar_scan_test_() ->
                     garage_config => Cfg
                 }}
             end),
-            meck:expect(attachment_storage_garage, copy_cross, fun(_, _, _, _, _) ->
-                error(unexpected_copy)
+            meck:expect(attachment_storage_garage, copy_cross, fun(
+                <<"ns">>, <<"private">>, <<"winner">>, <<"public">>, <<"appagent/avatar/logical">>
+            ) ->
+                {ok, #{etag => <<"copied">>}}
             end),
-            {Mods, Sha}
+            Prev = application:get_env(imboy, garage),
+            ok = application:set_env(imboy, garage, Cfg),
+            {Mods, Sha, Prev}
         end,
-        fun({Mods, _}) -> [meck:unload(M) || M <- Mods] end, fun({_, Sha}) ->
+        fun({Mods, _, Prev}) ->
+            case Prev of
+                undefined -> application:unset_env(imboy, garage);
+                {ok, Value} -> application:set_env(imboy, garage, Value)
+            end,
+            [meck:unload(M) || M <- Mods]
+        end,
+        fun({_, Sha, _}) ->
             [
                 ?_test(begin
                     meck:expect(attachment_worker_port, scan_external, fun(_) -> Result end),
                     meck:reset(attachment_avatar_alias_repo),
+                    meck:reset(attachment_storage_garage),
                     Actual = attach_direct_logic:publish_avatar(
                         <<"appagent/avatar/logical">>, <<"agent">>, <<>>
                     ),
@@ -71,8 +91,13 @@ avatar_scan_test_() ->
                         success -> ?assertMatch({ok, _}, Actual);
                         _ -> ?assertEqual(Expected, Actual)
                     end,
-                    ?assertEqual(Calls, meck:num_calls(attachment_avatar_alias_repo, publish, '_')),
-                    ?assertEqual(0, meck:num_calls(attachment_storage_garage, copy_cross, '_'))
+                    ?assertEqual(
+                        Calls, meck:num_calls(attachment_avatar_alias_repo, begin_copy, '_')
+                    ),
+                    ?assertEqual(
+                        Calls, meck:num_calls(attachment_avatar_alias_repo, complete_copy, '_')
+                    ),
+                    ?assertEqual(Calls, meck:num_calls(attachment_storage_garage, copy_cross, '_'))
                 end)
              || {Result, Expected, Calls} <- [
                     {{ok, #{verified => true, sha256 => Sha, size => 10}}, success, 1},

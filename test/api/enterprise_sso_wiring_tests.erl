@@ -1,6 +1,6 @@
-%%% @doc BE10-b 纯接线钉（零 DB）：GI-31 中间件 spec（domain 双域/幂等
-%%% not_required）、GI-32 公开路由在 imboy_router 编译表可达、
-%%% enterprise_sso_issue_handler 存在 issue 入口。零 app-boot。
+%%% @doc BE10-b 纯接线钉（零 DB）：GI-31 中间件 spec（R04 起单域
+%%% integration_system / 幂等 not_required）、GI-32 公开路由在 imboy_router
+%%% 编译表可达、enterprise_sso_issue_handler 存在 issue 入口。零 app-boot。
 -module(enterprise_sso_wiring_tests).
 
 -include_lib("eunit/include/eunit.hrl").
@@ -12,10 +12,10 @@ wiring_pins_test_() ->
     {"sso_wiring_pins", fun pins_run/0}.
 
 pins_run() ->
-    %% GI-31 中间件 spec：match + domain 双域 + not_required
+    %% GI-31 中间件 spec：match + 单域 integration_system + not_required
     {ok, Route} = enterprise_internal_routes:match(<<"POST">>, ?TICKET_PATH),
     ?assertEqual(<<"GI-31">>, maps:get(id, Route)),
-    ?assertEqual(application_and_integration, maps:get(domain, Route)),
+    ?assertEqual(integration_system, maps:get(domain, Route)),
     ?assertEqual(not_required, maps:get(idempotency, Route)),
     ?assertEqual(internal_sso, maps:get(rate_bucket, Route)),
     %% GI-32 公开路由：编译路由表可达且 handler 正确。

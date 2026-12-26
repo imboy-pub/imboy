@@ -15,7 +15,7 @@ exercise(Conn, Ctx) ->
     end.
 
 setup(Conn, Ctx) ->
-    App = maps:get(application_id, Ctx),
+    App = {<<"integration_system">>, maps:get(source_id, Ctx)},
     {ok, _} = enterprise_source_person_repo:sync_tx(
         Conn,
         App,
@@ -28,10 +28,10 @@ setup(Conn, Ctx) ->
         Conn,
         <<
             "INSERT INTO enterprise_directory_membership_source"
-            " (application_id,organization_id,external_user_id,department_external_ids,source_version,payload_digest,status)"
+            " (integration_system_id,organization_id,external_user_id,department_external_ids,source_version,payload_digest,status)"
             " VALUES ($1,977101,'read-unlinked','[]',1,repeat('a',64),'active')"
         >>,
-        [App]
+        [element(2, App)]
     ),
     application:set_env(
         imboy,
@@ -84,7 +84,7 @@ query_checks(Conn, Ctx) ->
     ),
     ?assertEqual(false, maps:get(<<"has_more">>, Second)),
     ?assertEqual(
-        {error, resource_not_found}, page(Conn, Ctx#{application_id => 1}, persons, Query)
+        {error, resource_not_found}, page(Conn, Ctx#{source_id => 1}, persons, Query)
     ),
     ?assertEqual(
         {error, resource_not_found},
@@ -121,13 +121,16 @@ actual_projection(Conn, Ctx) ->
 
 revocations(Conn, Ctx) ->
     Query = #{<<"external_organization_id">> => <<"fixture">>},
+    %% ibs_ 读取门 = 凭据生命周期（source.enabled 只闸写同步，不闸读）；
+    %% 吊销系统访问密钥后读取按 resource_not_found 拒绝（同 app 时代读取
+    %% 撤销责任，机制迁移到现行密钥面）。
     exec(
         Conn,
         <<
-            "UPDATE enterprise_directory_organization_source SET enabled=false"
-            " WHERE external_organization_id='fixture'"
+            "UPDATE enterprise_integration_access_key"
+            " SET status='revoked',revoked_at=clock_timestamp() WHERE id=$1"
         >>,
-        []
+        [maps:get(credential_id, Ctx)]
     ),
     ?assertEqual({error, resource_not_found}, page(Conn, Ctx, departments, Query)).
 

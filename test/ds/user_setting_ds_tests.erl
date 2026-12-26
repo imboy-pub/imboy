@@ -205,3 +205,35 @@ search_returns_ok_test_() ->
         Result = user_setting_ds:search(Account),
         ?assertEqual(ok, Result)
     end).
+
+batch_settings_test_() ->
+    ?TEST_WITH_DB(fun() ->
+        Uid = 1,
+        ?assertEqual(
+            ok,
+            user_logic:save_settings(Uid, [
+                [<<"chat_state">>, <<"online">>], [<<"show_online_status">>, false]
+            ])
+        ),
+        ?assertEqual(
+            {error, invalid_setting},
+            user_logic:save_settings(Uid, [
+                [<<"chat_state">>, <<"hide">>], [<<"unsupported">>, true]
+            ])
+        ),
+        ?assertEqual({error, invalid_setting}, user_logic:save_settings(Uid, [[<<"chat_state">>]])),
+        ?assertEqual(
+            {error, invalid_setting},
+            user_logic:save_settings(Uid, [[<<"show_online_status">>, <<"false">>]])
+        ),
+        ?assertEqual(ok, user_logic:save_settings(Uid, [[<<"font_size">>, 16]])),
+        {ok, Settings} = user_setting_ds:find_web_by_uid(Uid),
+        ?assertMatch(
+            #{
+                <<"chat_state">> := <<"online">>,
+                <<"show_online_status">> := false,
+                <<"font_size">> := 16
+            },
+            Settings
+        )
+    end).

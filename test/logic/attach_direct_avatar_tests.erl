@@ -7,8 +7,7 @@
 %     （guard application 分支：attachment.scope_ref='org:O/app:A'）；
 %   * 身份域隔离：creator_user_id=0、key 前缀 app<id>/avatar/、subject
 %     kind=application（不借 Human 凭据，T28）；
-%   * 匿名可见性（T35/I13）：publish 前公开桶无写操作；publish 才产生公开
-%     复制；put_object 失败 → publish_failed 可重试（失败无错误头像引用）；
+%   * 发布前不可见及发布后字节一致由 attach_direct_avatar_real_tests 验证；
 %   * 重复 register 幂等（T02）。
 %%%
 
@@ -141,9 +140,25 @@ finalize_in_mock(Key, No) ->
         3,
         fun(_N, _C, _T) -> {ok, #{size => 10}} end
     ),
-    R = attach_direct_logic:finalize(Key, No),
-    meck:unload(attachment_storage_garage),
-    R.
+    %% finalize 校验 candidate 字节；此 fixture 用真实 registry，但没有可达的
+    %% 存储端点。仅桩 worker 返回 ok，字节校验负向行为由 W403/W601 覆盖。
+    WPStarted =
+        try
+            ok = meck:new(attachment_worker_port, [passthrough, no_link]),
+            true
+        catch
+            error:{already_started, _} -> false
+        end,
+    ok = meck:expect(attachment_worker_port, verify_location, fun(_Loc, _Sha, _Size) -> ok end),
+    try
+        attach_direct_logic:finalize(Key, No)
+    after
+        meck:unload(attachment_storage_garage),
+        case WPStarted of
+            true -> meck:unload(attachment_worker_port);
+            false -> ok
+        end
+    end.
 
 %% ---------------------------------------------------------------- cases
 
@@ -172,8 +187,6 @@ app_subject_full_chain_confirmed() ->
     Subject = maps:get(<<"subject">>, Reg),
     ?assertEqual(<<"application">>, maps:get(<<"kind">>, Subject)),
     ok.
-
-%% C08（525c85c33）publish_avatar 改 edge/alias 合同，copy_cross 公开复制已删除；新合同由 attach_direct_avatar_real/scan_tests 覆盖（B13：alias_pg 边缘运行时套件已随边缘退役删除）。
 
 register_idempotent_same_declaration() ->
     %% T02 幂等键 = client_upload_id（undefined 无幂等，key 随机）
@@ -215,7 +228,6 @@ avatar_preview_agent_binding() ->
     after
         meck:unload([attachment_avatar_alias_repo, elib_oss])
     end.
-
 
 human_session_rejected_on_admin_face() ->
     %% review P1 修复验证：Human 用户会话绝不能经 Admin 面操作——

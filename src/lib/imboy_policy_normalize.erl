@@ -175,8 +175,10 @@ normalize_profile_input(<<"phase1_delivery">>) ->
 normalize_profile_input(_) ->
     error.
 
--spec normalize_storage_mode(term(), atom()) ->
-    archived | compliance_e2ee | secure_e2ee | disabled.
+-spec normalize_storage_mode(term(), Default) ->
+    archived | compliance_e2ee | secure_e2ee | disabled | Default
+when
+    Default :: atom().
 normalize_storage_mode(archived, _Default) ->
     archived;
 normalize_storage_mode(compliance_e2ee, _Default) ->
@@ -204,7 +206,10 @@ normalize_storage_mode("disabled", _Default) ->
 normalize_storage_mode(_, Default) ->
     Default.
 
--spec normalize_e2ee_mode(term(), atom()) -> disabled | optional | compliance | required.
+-spec normalize_e2ee_mode(term(), Default) ->
+    disabled | optional | compliance | required | Default
+when
+    Default :: atom().
 normalize_e2ee_mode(disabled, _Default) ->
     disabled;
 normalize_e2ee_mode(optional, _Default) ->
@@ -232,7 +237,8 @@ normalize_e2ee_mode("required", _Default) ->
 normalize_e2ee_mode(_, Default) ->
     Default.
 
--spec normalize_audit_mode(term(), atom()) -> none | metadata | full.
+-spec normalize_audit_mode(term(), Default) -> none | metadata | full | Default when
+    Default :: atom().
 normalize_audit_mode(none, _Default) ->
     none;
 normalize_audit_mode(metadata, _Default) ->

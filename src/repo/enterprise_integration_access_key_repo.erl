@@ -22,7 +22,8 @@
     list_by_system_tx/2,
     revoke_tx/2,
     touch_last_used_tx/2,
-    expired_tx/2
+    expired_tx/2,
+    current_locked_tx/2
 ]).
 
 -include_lib("epgsql/include/epgsql.hrl").
@@ -248,6 +249,29 @@ expired_tx(Conn, Id) ->
     of
         {ok, [#{<<"expired">> := Expired}]} -> {ok, Expired};
         _ -> {error, expiry_read_failed}
+    end.
+
+%% 事务内 FOR SHARE 行锁复核（「撤销先取锁时在途请求等待并按最新行判定」
+%% 语义）：revoked/disabled → invalid_credential；过期 → credential_expired；
+%% active 未过期 → ok；行缺失 fail-closed invalid_credential。
+-spec current_locked_tx(any(), integer()) ->
+    ok | {error, invalid_credential | credential_expired | internal_error}.
+current_locked_tx(Conn, Id) ->
+    case
+        elib_pg:query(
+            Conn,
+            <<
+                "SELECT status, COALESCE(expires_at <= clock_timestamp(), false) AS expired"
+                " FROM enterprise_integration_access_key WHERE id = $1 FOR SHARE"
+            >>,
+            [Id]
+        )
+    of
+        {ok, [#{<<"status">> := <<"active">>, <<"expired">> := false}]} -> ok;
+        {ok, [#{<<"expired">> := true}]} -> {error, credential_expired};
+        {ok, [_]} -> {error, invalid_credential};
+        {ok, []} -> {error, invalid_credential};
+        {error, _} -> {error, internal_error}
     end.
 
 %% ===================================================================

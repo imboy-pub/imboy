@@ -36,7 +36,7 @@ channel_write_matrix_test_() ->
     {timeout, 900, {setup, fun setup/0, fun teardown/1, fun build_cases/1}}.
 
 setup() ->
-    intbe02_http_support:setup_all().
+    intbe02_sso_support:setup_all().
 
 teardown(State) ->
     intbe02_http_support:teardown_all(State).
@@ -207,11 +207,7 @@ t40_unknown_ws(State) ->
     ok.
 
 t40_no_idem(State) ->
-    Headers = intbe02_http_support:auth(maps:get(cred_a, State)),
-    R =
-        intbe02_http_support:http(
-            maps:get(port, State), <<"POST">>, ?PATH_LIST, create_body(State), Headers
-        ),
+    R = intbe02_sso_support:sys_http(State, <<"POST">>, ?PATH_LIST, create_body(State), #{}),
     ?assertEqual(400, maps:get(status, R), {case_id, <<"INT-40-PARAM-007">>, r, R}),
     ?assertEqual(<<"invalid_request">>, error_code(R)),
     ok.
@@ -468,11 +464,7 @@ chn_path(ChnId) ->
     <<?PATH_LIST/binary, "/", ChnBin/binary>>.
 
 send(State, Method, Path, Body, IdemKey) ->
-    Headers = maps:merge(
-        intbe02_http_support:auth(maps:get(cred_a, State)),
-        intbe02_http_support:idem(IdemKey)
-    ),
-    intbe02_http_support:http(maps:get(port, State), Method, Path, Body, Headers).
+    intbe02_sso_support:sys_http(State, Method, Path, Body, intbe02_http_support:idem(IdemKey)).
 
 error_code(R) ->
     Error = maps:get(<<"error">>, jsone:decode(maps:get(body, R))),

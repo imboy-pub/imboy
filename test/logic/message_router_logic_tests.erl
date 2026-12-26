@@ -86,7 +86,7 @@ route_s2c_message_success_test_() ->
         end
     ).
 
-route_webrtc_message_success_test_() ->
+route_webrtc_offer_requires_session_test_() ->
     ?WITH_MECKS(
         [
             {imboy_feature, [{'enabled', 1, fun(rtc) -> true end}]},
@@ -102,7 +102,8 @@ route_webrtc_message_success_test_() ->
             OriginalMsg = <<"{\"sdp\":\"...\"}">>,
 
             Result = message_router_logic:route(MsgId, CurrentUid, Data, Type, OriginalMsg),
-            ?assertEqual(ok, Result)
+            ?assertMatch({reply, #{<<"action">> := <<"service_unavailable">>}}, Result),
+            ?assertEqual(0, meck:num_calls(webrtc_ws_logic, event, 4))
         end
     ).
 
@@ -173,9 +174,9 @@ route_c2c_revoke_ack_action_test_() ->
 
 route_c2c_edit_action_test_() ->
     ?WITH_MECK(
-        msg_c2c_logic,
+        msg_journal_c2c_mutation_ingress,
         [
-            {'c2c_edit', 3, fun(_MsgId, _CurrentUid, _Data) -> ok end}
+            {'edit', 3, fun(_MsgId, _CurrentUid, _Data) -> ok end}
         ],
         fun() ->
             MsgId = <<"msg_edit">>,
@@ -191,7 +192,10 @@ route_c2c_edit_action_test_() ->
             OriginalMsg = <<"{}">>,
 
             Result = message_router_logic:route(MsgId, CurrentUid, Data, Type, OriginalMsg),
-            ?assertEqual(ok, Result)
+            ?assertEqual(ok, Result),
+            ?assertEqual(
+                1, meck:num_calls(msg_journal_c2c_mutation_ingress, edit, [MsgId, CurrentUid, Data])
+            )
         end
     ).
 
@@ -246,9 +250,9 @@ route_c2g_revoke_action_test_() ->
 
 route_c2g_edit_action_test_() ->
     ?WITH_MECK(
-        msg_c2g_logic,
+        msg_journal_c2g_action,
         [
-            {'c2g_edit', 3, fun(_MsgId, _CurrentUid, _Data) -> ok end}
+            {'edit_action', 3, fun(_MsgId, _CurrentUid, _Data) -> ok end}
         ],
         fun() ->
             MsgId = <<"msg_edit">>,
@@ -264,7 +268,10 @@ route_c2g_edit_action_test_() ->
             OriginalMsg = <<"{}">>,
 
             Result = message_router_logic:route(MsgId, CurrentUid, Data, Type, OriginalMsg),
-            ?assertEqual(ok, Result)
+            ?assertEqual(ok, Result),
+            ?assertEqual(
+                1, meck:num_calls(msg_journal_c2g_action, edit_action, [MsgId, CurrentUid, Data])
+            )
         end
     ).
 
@@ -443,9 +450,9 @@ route_with_uppercase_type_test_() ->
 
 route_with_uppercase_action_test_() ->
     ?WITH_MECK(
-        msg_c2c_logic,
+        msg_journal_c2c_mutation_ingress,
         [
-            {'c2c_revoke', 3, fun(_MsgId, _CurrentUid, _Data) -> ok end}
+            {'revoke', 3, fun(_MsgId, _CurrentUid, _Data) -> ok end}
         ],
         fun() ->
             MsgId = <<"msg_action_upper">>,
@@ -461,7 +468,11 @@ route_with_uppercase_action_test_() ->
             OriginalMsg = <<"{}">>,
 
             Result = message_router_logic:route(MsgId, CurrentUid, Data, Type, OriginalMsg),
-            ?assertEqual(ok, Result)
+            ?assertEqual(ok, Result),
+            ?assertEqual(
+                1,
+                meck:num_calls(msg_journal_c2c_mutation_ingress, revoke, [MsgId, CurrentUid, Data])
+            )
         end
     ).
 
@@ -596,7 +607,8 @@ route_webrtc_answer_event_test_() ->
             OriginalMsg = <<"{\"sdp\":\"answer_sdp\"}">>,
 
             Result = message_router_logic:route(MsgId, CurrentUid, Data, Type, OriginalMsg),
-            ?assertEqual(ok, Result)
+            ?assertMatch({reply, #{<<"action">> := <<"service_unavailable">>}}, Result),
+            ?assertEqual(0, meck:num_calls(webrtc_ws_logic, event, 4))
         end
     ).
 
@@ -616,7 +628,8 @@ route_webrtc_ice_candidate_event_test_() ->
             OriginalMsg = <<"{\"candidate\":\"...\"}">>,
 
             Result = message_router_logic:route(MsgId, CurrentUid, Data, Type, OriginalMsg),
-            ?assertEqual(ok, Result)
+            ?assertMatch({reply, #{<<"action">> := <<"service_unavailable">>}}, Result),
+            ?assertEqual(0, meck:num_calls(webrtc_ws_logic, event, 4))
         end
     ).
 
@@ -636,7 +649,8 @@ route_webrtc_hangup_event_test_() ->
             OriginalMsg = <<"{\"reason\":\"user_hangup\"}">>,
 
             Result = message_router_logic:route(MsgId, CurrentUid, Data, Type, OriginalMsg),
-            ?assertEqual(ok, Result)
+            ?assertMatch({reply, #{<<"action">> := <<"service_unavailable">>}}, Result),
+            ?assertEqual(0, meck:num_calls(webrtc_ws_logic, event, 4))
         end
     ).
 
@@ -711,9 +725,9 @@ route_with_mixed_case_type_test_() ->
 
 route_with_mixed_case_action_test_() ->
     ?WITH_MECK(
-        msg_c2c_logic,
+        msg_journal_c2c_mutation_ingress,
         [
-            {'c2c_edit', 3, fun(_MsgId, _CurrentUid, _Data) -> ok end}
+            {'edit', 3, fun(_MsgId, _CurrentUid, _Data) -> ok end}
         ],
         fun() ->
             MsgId = <<"msg_edit_mixed">>,
@@ -730,7 +744,10 @@ route_with_mixed_case_action_test_() ->
             OriginalMsg = <<"{}">>,
 
             Result = message_router_logic:route(MsgId, CurrentUid, Data, Type, OriginalMsg),
-            ?assertEqual(ok, Result)
+            ?assertEqual(ok, Result),
+            ?assertEqual(
+                1, meck:num_calls(msg_journal_c2c_mutation_ingress, edit, [MsgId, CurrentUid, Data])
+            )
         end
     ).
 
@@ -755,7 +772,8 @@ route_with_lowercase_webrtc_type_test_() ->
             OriginalMsg = <<"{\"sdp\":\"...\"}">>,
 
             Result = message_router_logic:route(MsgId, CurrentUid, Data, Type, OriginalMsg),
-            ?assertEqual(ok, Result)
+            ?assertMatch({reply, #{<<"action">> := <<"service_unavailable">>}}, Result),
+            ?assertEqual(0, meck:num_calls(webrtc_ws_logic, event, 4))
         end
     ).
 
@@ -821,7 +839,7 @@ route_webrtc_disabled_rejects_without_dispatch_test_() ->
                 <<"webrtc_offer">>,
                 <<"{}">>
             ),
-            ?assertMatch({reply, #{<<"action">> := <<"feature_disabled">>}}, Result),
+            ?assertMatch({reply, #{<<"action">> := <<"service_unavailable">>}}, Result),
             ?assertEqual(0, meck:num_calls(webrtc_ws_logic, event, 4))
         end
     ).

@@ -35,6 +35,7 @@ mocks(MemberUids, MembershipRow) ->
             {'find_by_gid_and_uid', 3, fun(?GID, ?UID, <<"id">>) -> MembershipRow end},
             %% 过了鉴权门才会走到这里；返回 error 让流程在此收口
             {'get_group_capacity', 1, fun(?GID) -> {error, not_found} end},
+            {journal_group_epoch, 1, fun(?GID) -> unowned end},
             {'allows_public_join', 1, fun(?GID) -> false end}
         ]},
         {elib_response, [
@@ -144,12 +145,24 @@ membership_and_policy_checked_on_self_join_test_() ->
 
 %% Keep the HTTP wrapper contract; 409 is the application's response code.
 batch_mocks(MemberUids) ->
-    mocks(MemberUids, is_member()) ++ [
-        {workspace_guard, [{ensure_writable_tx, 2, fun(fake_conn, {group, ?GID}) -> ok end}]},
-        {elib_pg, [{with_tx, 1, fun(Fun) ->
-            try Fun(fake_conn) catch throw:{abort_tx, Reason} -> {error, Reason} end
-        end}]}
-    ].
+    mocks(MemberUids, is_member()) ++
+        [
+            {group_logic, [
+                {find_by_id, 2, fun(?GID, <<"scope,workspace_id">>) ->
+                    #{<<"scope">> => <<"personal">>, <<"workspace_id">> => null}
+                end}
+            ]},
+            {workspace_guard, [{ensure_writable_tx, 2, fun(fake_conn, {group, ?GID}) -> ok end}]},
+            {elib_pg, [
+                {with_tx, 1, fun(Fun) ->
+                    try
+                        Fun(fake_conn)
+                    catch
+                        throw:{abort_tx, Reason} -> {error, Reason}
+                    end
+                end}
+            ]}
+        ].
 
 mixed_existing_and_new_members_are_all_processed_test_() ->
     ?WITH_MECKS(batch_mocks([999, 1000, 1000]), fun() ->

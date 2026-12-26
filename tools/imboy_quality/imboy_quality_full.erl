@@ -21,7 +21,8 @@
     observed_leaf_manifest/3,
     compare_leaf_manifests/2,
     excluded/0,
-    long_root_hints/0,
+    long_root_hints/0, long_root_hints/1,
+    audio_window/1,
     run_group_rotating/6,
     ordered_affinity/0,
     apply_ordered_affinity/2
@@ -138,7 +139,7 @@
     %% badmatch 死亡 → spawn_link EXIT 杀死 eunit Runner → 该 case 及后续 case
     %% cancel（单跑 fresh VM 十 case 全过，evidence/group-20261031T002355Z）。
     %% 独占车道 fresh VM 消除瞬态窗口；资源面按根差异化（env.erl textguard/4）。
-    textguard_export
+    textguard_export,
     %% 2026-11-13 textguard_publisher 接入（export 同口径第五根）：src/moderation/
     %% textguard_publisher.erl 的 src 伴随根，inventory/1 下根名不带 _tests。
     %% 资源面与 textguard_export 完全一致（test/lib/textguard_publisher_tests.erl
@@ -148,7 +149,7 @@
     %% （textguard_publisher_tests:publisher_fixture）；门十八 fallback 生效后可跑但
     %% 仍受 53300 容量牵连。EXCL 登记后照常在独占车道真实执行（根集合/roots_total
     %% 不变，不缩分母），失败归 exclusive_failed_roots。
-    ,
+
     textguard_publisher
 ]).
 
@@ -160,38 +161,45 @@
 %% standalone 车道同为非 peer VM，等价复刻 legacy 执行形态。根仍入 roots_total 并在
 %% standalone 车道真实执行、结果如实归属（不缩分母）；不预标 vm_killer_in_peer——
 %% 该标记保留给 peer 侧意外致死的历史证据（run_standalone_fallback 仍兜底）。
--define(STANDALONE_ROOTS, [isolated_pg_fixture, isolated_pg_fixture_tests,
+-define(STANDALONE_ROOTS, [
+    isolated_pg_fixture,
+    isolated_pg_fixture_tests,
     %% 自举/独占 VM 合同根：套件声明必须独占非 peer VM（user_region 断言
     %% whereis(pgsql)=undefined），本车道 2026-11-30 实证落进共享 worker 即
     %% 被先前夹具的 pooler 污染（run15/16 {badmatch,<pid>} 双复现）。
     user_region_pg_tests,
+    %% T07 requires TSID node 9, incompatible with the node 1 used by INTBE04.
+    enterprise_workspace_member_receipt_pg_tests,
     %% talk_record owned 夹具族（原车道 standalone 形态：夹具自启全套）；
     %% run18 实证：普通根身份落进共享 peer worker 仍致 owned_talk_incomplete。
-    talk_record_capture_tests, talk_record_t12_tests]).
+    talk_record_capture_tests,
+    talk_record_t12_tests
+]).
 
 %% 自举夹具根（独占名单内的 standalone 形态执行：夹具 ensure_loaded/
 %% ensure_started 自启全套，不依赖 boot 协调器）：attv5 HTTP 夹具族。
 %% 2026-11-30 run15/16 双复现： exclusive fresh VM 内协调器先起 app、夹具
 %% setup_owned 再手工建池/设 env，seed 阶段 app 已停机（crypto/inets 停机级联）。
 %% 走 standalone 形态=复刻原车道执行形态（仍保留独占 env 覆盖与私有 -config）。
--define(SELF_BOOT_ROOTS, [attachment_lifecycle_v5_w403_driver_matrix_tests,
+-define(SELF_BOOT_ROOTS, [
+    attachment_lifecycle_v5_w403_driver_matrix_tests,
     attachment_lifecycle_v5_w601_w2_confirm_tests,
     attachment_lifecycle_v5_w601_w2_pending_tests,
-    attachment_lifecycle_v5_w601_w2_upload_tests]).
+    attachment_lifecycle_v5_w601_w2_upload_tests
+]).
 
 excluded() -> ?EXCL.
 
-%% 真实时钟等待的根：talk_record_gateway_http_tests:await_upload_expiry/2 等待 PG 时钟
-%% 走过上传能力过期（断言 remaining ≤ 3605s，合同 §3.6 禁止改生产 TTL 缩短）；
-%% client_audio 经 available_source/2 复用同一流程。它们在 legacy 从未真正执行，上一轮
-%% wall_ms 只有缺资源时的 2s，LPT 据此会把它们排到尾部拖长 makespan；给出保守下界让
-%% 它们最先启动、各占一个 worker。
--define(LONG_ROOT_HINTS, #{
-    talk_record_gateway_http_tests => 3700000,
-    talk_record_client_audio_http_pg_tests => 3700000
-}).
+%% client_audio:cleanup_source/1 仍按原始 PG 时钟等待上传能力到期。
+%% gateway 自 72780872a 已改为有界 drain；沿用实测值，不再预占一个小时的槽位。
+audio_window(false) -> original;
+audio_window("original") -> original;
+audio_window("short") -> {short, 20};
+audio_window(_) -> error(invalid_audio_window).
 
-long_root_hints() -> ?LONG_ROOT_HINTS.
+long_root_hints() -> long_root_hints(original).
+long_root_hints(original) -> #{talk_record_client_audio_http_pg_tests => 3700000};
+long_root_hints({short, 20}) -> #{talk_record_client_audio_http_pg_tests => 30000}.
 
 %% 跨根有序亲和：{先决根, 依赖根}。
 %% 1) ac04_s5_readback_tests 读写入根落盘的 /tmp manifest 并在同一数据库回读历史；
@@ -293,12 +301,14 @@ run_locked(Roots0, Opts, RunId, Repo, OutDir, T0, Est) ->
     %% 退出）。不按 root 打独占资源标签（opt-run2 教训：pg 标签→165 组→165
     %% 次 app 启动→大量 context setup failed）；真正独占的 Excl 根单列不入
     %% 普通分片（legacy EUNIT_TEST_SPEC 同样整体剔除）。
+    Window = audio_window(os:getenv("IMBOY_EUNIT_AUDIO_WINDOW")),
+    Hints = long_root_hints(Window),
     Roots = [
         #{
             id => M,
             test_mod => M,
             resources => [],
-            estimated_ms => max(maps:get(M, Est, 3000), maps:get(M, ?LONG_ROOT_HINTS, 0))
+            estimated_ms => max(maps:get(M, Est, 3000), maps:get(M, Hints, 0))
         }
      || M <- Roots0, not lists:member(M, ?STANDALONE_ROOTS)
     ],
@@ -309,20 +319,21 @@ run_locked(Roots0, Opts, RunId, Repo, OutDir, T0, Est) ->
     Ref = make_ref(),
     CfgFn = maps:get(worker_config_fn, Opts, fun(_) -> undefined end),
     Indexed = lists:zip(lists:seq(0, length(Groups) - 1), Groups),
-    Pids = [
-        spawn(fun() ->
-            Mods = [maps:get(test_mod, R) || R <- G],
-            {PR, Rotation} = run_group_rotating(K, Mods, Opts, Paths, CfgFn, OutDir),
-            Parent !
-                {grp, Ref, self(), length(Mods), #{
-                    per_root => PR, group_index => K, rotation => Rotation
-                }}
-        end)
+    OrdinaryStarted = erlang:monotonic_time(millisecond),
+    Pending = maps:from_list([
+        begin
+            {Pid, Monitor} = spawn_monitor(fun() ->
+                Mods = [maps:get(test_mod, R) || R <- G],
+                {PR, Rotation} = run_group_rotating(K, Mods, Opts, Paths, CfgFn, OutDir),
+                Parent ! {grp, Ref, self(), PR, Rotation}
+            end),
+            {Pid, {Monitor, K}}
+        end
      || {K, G} <- Indexed, G =/= []
-    ],
-    PerRoot0 = run_standalone_fallback(
-        collect(Ref, #{}, length(Pids)), Opts, Paths, CfgFn, OutDir
-    ),
+    ]),
+    {Ordinary, Unreported} = collect(Ref, Pending, #{}, []),
+    StandaloneStarted = erlang:monotonic_time(millisecond),
+    PerRoot0 = run_standalone_fallback(Ordinary, Opts, Paths, CfgFn, OutDir),
     %% 独占车道（EQ02/INV03）：普通分片结束、其 VM 已回收后，每个独占根各起一个
     %% fresh VM 顺序执行（TSID 并发、专属 PG 池、HIRD、attv5 等的"独立 VM 池"
     %% 合同在 fresh VM 内天然成立）；缺资源按各套件 no-skip 铁律硬失败，
@@ -339,8 +350,10 @@ run_locked(Roots0, Opts, RunId, Repo, OutDir, T0, Est) ->
         OutDir,
         PerRoot0
     ),
+    ExclusiveStarted = erlang:monotonic_time(millisecond),
     PerRoot = run_exclusive(Excl, Opts, Paths, CfgFn, OutDir, PerRoot1),
-    Wall = erlang:monotonic_time(millisecond) - T0,
+    ExclusiveFinished = erlang:monotonic_time(millisecond),
+    Wall = ExclusiveFinished - T0,
     AllRoots = Roots0 ++ Excl,
     Summary = summarize(PerRoot, AllRoots),
     ExclBad = [M || M <- Excl, maps:get(exit, maps:get(M, PerRoot, #{exit => missing}), ok) =/= ok],
@@ -362,8 +375,20 @@ run_locked(Roots0, Opts, RunId, Repo, OutDir, T0, Est) ->
     Result = Summary#{
         <<"run_id">> => list_to_binary(RunId),
         <<"wall_ms">> => Wall,
+        %% Wall-clock phases on the critical path, not a sum of concurrent worker clocks.
+        <<"lane_wall_ms">> => #{
+            <<"ordinary_workers">> => StandaloneStarted - OrdinaryStarted,
+            <<"standalone">> => ExclusiveStarted - StandaloneStarted,
+            <<"exclusive">> => ExclusiveFinished - ExclusiveStarted
+        },
+        <<"audio_window">> =>
+            case Window of
+                original -> <<"original">>;
+                {short, 20} -> <<"short_20s">>
+            end,
         <<"worker_count">> => maps:get(worker_count, Opts, 2),
-        <<"groups">> => length(Pids),
+        <<"groups">> => map_size(Pending),
+        <<"unreported_groups">> => Unreported,
         <<"roots_total">> => length(AllRoots),
         <<"ordinary_count">> => length(Roots0),
         <<"exclusive_count">> => length(Excl),
@@ -373,6 +398,7 @@ run_locked(Roots0, Opts, RunId, Repo, OutDir, T0, Est) ->
         <<"vm_killer_roots">> => [atom_to_binary(M) || M <- Killers],
         <<"standalone_fallback">> => Standalone
     },
+    ok = imboy_quality_timing:save(filename:join(OutDir, "root-times.json"), PerRoot),
     ok = file:write_file(filename:join(OutDir, "per_root.etf"), term_to_binary(PerRoot), [exclusive]),
     ok = file:write_file(
         filename:join(OutDir, "per_root.term"),
@@ -437,10 +463,18 @@ finalize_run(OutDir, Result0, Release, CleanupConfigs, Verify) ->
             error ->
                 Result0#{<<"cleanup">> => Cleanup}
         end,
-    Result = try Verify(Cleaned) catch Class:Reason ->
-        Cleaned#{<<"input_binding">> => <<"NOT_VERIFIED">>,
-            <<"binding_error">> => unicode:characters_to_binary(io_lib:format("~tp:~tp",[Class,Reason]))}
-    end,
+    Result =
+        try
+            Verify(Cleaned)
+        catch
+            Class:Reason ->
+                Cleaned#{
+                    <<"input_binding">> => <<"NOT_VERIFIED">>,
+                    <<"binding_error">> => unicode:characters_to_binary(
+                        io_lib:format("~tp:~tp", [Class, Reason])
+                    )
+                }
+        end,
     ok = write_terminal_result(OutDir, Result),
     {Result, OutDir}.
 
@@ -557,13 +591,14 @@ run_exclusive([M | Rest], Opts, Paths, CfgFn, OutDir, Acc) ->
     T0 = erlang:monotonic_time(millisecond),
     %% 自举夹具根走 standalone 非 peer VM（复刻原车道形态：夹具自启全套，
     %% 无 boot 协调器抢跑）；独占 env 覆盖与私有 -config 经 WOpts 原样带入。
-    R = case lists:member(M, ?SELF_BOOT_ROOTS) of
-        true ->
-            RS = imboy_quality_runner:run_standalone(M, WOpts, Paths, OutDir, Deadline),
-            RS#{lane => exclusive};
-        false ->
-            imboy_quality_runner:run_group_in_worker([M], WOpts, Deadline, Paths)
-    end,
+    R =
+        case lists:member(M, ?SELF_BOOT_ROOTS) of
+            true ->
+                RS = imboy_quality_runner:run_standalone(M, WOpts, Paths, OutDir, Deadline),
+                RS#{lane => exclusive};
+            false ->
+                imboy_quality_runner:run_group_in_worker([M], WOpts, Deadline, Paths)
+        end,
     Entry =
         case R of
             #{per_root := #{M := PR}} ->
@@ -721,18 +756,23 @@ alias_cleanup_result(Error) ->
         <<"error">> => unicode:characters_to_binary(io_lib:format("~0p", [Error]))
     }.
 
-collect(_Ref, Acc, 0) ->
-    Acc;
-collect(Ref, Acc, N) ->
+%% A local worker's report precedes its DOWN. Consume exactly one terminal
+%% event per group; never swallow monitors owned by other controller code.
+collect(_Ref, Pending, Acc, Missing) when map_size(Pending) =:= 0 ->
+    {Acc, lists:sort(Missing)};
+collect(Ref, Pending, Acc, Missing) ->
     receive
-        {grp, Ref, _Pid, _Len, #{per_root := PR} = R} when is_map_key(group_index, R) ->
-            Info = {worker_info, maps:get(group_index, R)},
-            collect(Ref, maps:merge(Acc#{Info => maps:without([per_root], R)}, PR), N - 1);
-        {grp, Ref, _Pid, _Len, #{per_root := PR}} ->
-            collect(Ref, maps:merge(Acc, PR), N - 1);
-        {grp, Ref, _Pid, Len, #{exit := Exit} = R} ->
-            %% 整组 VM 崩溃/超时：组级失败记录（不丢身份，整体非通过）
-            collect(Ref, Acc#{{group_failure, Exit, Len, erlang:unique_integer()} => R}, N - 1)
+        {grp, Ref, Pid, PR, Rotation} when is_map_key(Pid, Pending) ->
+            {{Monitor, K}, Rest} = maps:take(Pid, Pending),
+            erlang:demonitor(Monitor, [flush]),
+            Info = #{group_index => K, rotation => Rotation},
+            collect(Ref, Rest, maps:merge(Acc#{{worker_info, K} => Info}, PR), Missing);
+        {'DOWN', Monitor, process, Pid, _Reason} when
+            element(1, map_get(Pid, Pending)) =:= Monitor
+        ->
+            {{Monitor, K}, Rest} = maps:take(Pid, Pending),
+            %% No invented results or retries: summarize/2 marks every missing root.
+            collect(Ref, Rest, Acc, [K | Missing])
     end.
 
 summarize(PerRoot, Roots) ->

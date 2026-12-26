@@ -261,236 +261,15 @@ ymd_today() ->
     {{Y, M, D}, _} = calendar:universal_time(),
     iolist_to_binary(io_lib:format("~4..0B~2..0B~2..0B", [Y, M, D])).
 
-%% @doc avatar 业务发布：仅 application 主体的 CONFIRMED 会话可发布。
-%% 扫描并校验私有 winner 后，由受控边缘别名提供公开 URL；未绑定预览
-%% 有时限，已绑定别名受用户头像引用约束。历史公开复制 URL 保持兼容。
-%% 主体断言（review P1 修复）：Admin 面入口只允许 application 会话——
-%% Human 用户会话绝不能经 publish 公开（权限边界：Admin ≠ 读任意用户附件）。
--spec publish_avatar(binary(), binary(), binary()) ->
-    {ok, map()} | {error, term()}.
-publish_avatar(ObjectKey, AgentRef, _SecretPlaceholder) ->
-    case session_row(ObjectKey) of
-        {ok, Row = #{<<"direct_state">> := <<"CONFIRMED">>}} ->
-            case avatar_subject(Row, ObjectKey) of
-                {ok, Principal} ->
-                    case avatar_agent_matches(Principal, AgentRef) of
-                        true -> publish_avatar_(Row, ObjectKey, AgentRef);
-                        false -> {error, not_application_session}
-                    end;
-                error ->
-                    {error, not_application_session}
-            end;
-        {ok, #{<<"direct_state">> := _}} ->
-            {error, not_confirmed};
-        {error, R} ->
-            {error, R}
-    end.
+%% Avatar operations; the extracted module still verifies the application subject.
+publish_avatar(ObjectKey, AgentRef, SecretPlaceholder) ->
+    attach_direct_avatar_logic:publish_avatar(ObjectKey, AgentRef, SecretPlaceholder).
 
-%% V3（B05）：avatar 发布解边缘依赖——不再 gate 在边缘就绪探针；
-%% 已发布头像 = 公开 URL 直读（elib_oss:public_url_for_key，公开桶 Website
-%% 基址）；alias 状态机保留作簿记。未发布态（pending）按合同给 60s 直签
-%% 预览（alias/state 每次重验，attachment_client_presign）。
-publish_avatar_(_SessionRow, ObjectKey, AgentRef) ->
-    case attachment_avatar_alias_repo:reserve(ObjectKey) of
-        {ok, _, #{<<"state">> := <<"legacy_complete">>}} ->
-            {ok, #{
-                public_url => elib_oss:public_url_for_key(ObjectKey),
-                public_key => ObjectKey,
-                agent_ref => AgentRef
-            }};
-        {ok, _, #{<<"alias_id">> := Alias, <<"state">> := <<"published">>}} ->
-            avatar_alias_result(Alias, ObjectKey, AgentRef);
-        {ok, Row, #{<<"state">> := <<"unpublished">>}} ->
-            publish_avatar_alias(Row, ObjectKey, AgentRef);
-        {ok, Row, #{<<"state">> := <<"pending">>}} ->
-            %% V3：pending 不再硬失败——未发布预览 60s 直签（fail-closed）。
-            avatar_preview_result(Row, ObjectKey, AgentRef);
-        {ok, _, #{<<"state">> := <<"revoked">>}} ->
-            {error, avatar_alias_revoked};
-        {error, _} = Error ->
-            Error
-    end.
-
-publish_avatar_alias(Row, ObjectKey, AgentRef) ->
-    case attachment_storage:frozen_location(ObjectKey, Row) of
-        {ok, #{key := PhysicalKey}} ->
-            case scan_avatar(Row, ObjectKey, PhysicalKey) of
-                ok ->
-                    case attachment_avatar_alias_repo:publish(ObjectKey, Row) of
-                        {ok, Alias} -> avatar_alias_result(Alias, ObjectKey, AgentRef);
-                        {error, _} = Error -> Error
-                    end;
-                {error, _} = Error ->
-                    Error
-            end;
-        _ ->
-            {error, location_unverified}
-    end.
-
-%% V3：已发布别名 → 公开 URL 直读（不再经 Edge /_avatar 拼接）。
-avatar_alias_result(_Alias, ObjectKey, AgentRef) ->
-    {ok, #{
-        public_url => elib_oss:public_url_for_key(ObjectKey),
-        public_key => ObjectKey,
-        agent_ref => AgentRef
-    }}.
-
-%% @doc V3（B05 / B2+B3 对接）：未发布预览端点语义（Admin avatar_direct
-%% op=preview）——alias/actor **每次 mint 重验**（reserve 幂等续预览窗；
-%% winner 未确认/主体不符即拒）；published/legacy_complete → 公开 URL 直读；
-%% 未发布 → 60s 直签信封（{url, expires_at, method}）。
--spec avatar_preview(binary(), binary()) -> {ok, map()} | {error, term()}.
 avatar_preview(ObjectKey, AgentRef) ->
-    %% Preview follows the same confirmed application-principal binding as publish.
-    case session_row(ObjectKey) of
-        {ok, Row = #{<<"direct_state">> := <<"CONFIRMED">>}} ->
-            case avatar_subject(Row, ObjectKey) of
-                {ok, Principal} ->
-                    case avatar_agent_matches(Principal, AgentRef) of
-                        true -> avatar_preview_(ObjectKey, AgentRef);
-                        false -> {error, not_application_session}
-                    end;
-                error ->
-                    {error, not_application_session}
-            end;
-        {ok, #{<<"direct_state">> := _}} ->
-            {error, not_confirmed};
-        {error, R} ->
-            {error, R}
-    end.
+    attach_direct_avatar_logic:avatar_preview(ObjectKey, AgentRef).
 
-avatar_preview_(ObjectKey, AgentRef) ->
-    case attachment_avatar_alias_repo:reserve(ObjectKey) of
-        {ok, _, #{<<"state">> := <<"legacy_complete">>}} ->
-            {ok, #{
-                public_url => elib_oss:public_url_for_key(ObjectKey),
-                public_key => ObjectKey,
-                agent_ref => AgentRef
-            }};
-        {ok, _, #{<<"state">> := <<"published">>}} ->
-            {ok, #{
-                public_url => elib_oss:public_url_for_key(ObjectKey),
-                public_key => ObjectKey,
-                agent_ref => AgentRef
-            }};
-        {ok, Row, #{<<"state">> := State}} when
-            State =:= <<"unpublished">>; State =:= <<"pending">>
-        ->
-            avatar_preview_result(Row, ObjectKey, AgentRef);
-        {ok, _, #{<<"state">> := <<"revoked">>}} ->
-            {error, avatar_alias_revoked};
-        {error, _} = Error ->
-            Error
-    end.
-
-
-%% V3：未发布预览 = 60s 直签（alias/state 每次重验，fail-closed 非 garage）。
-avatar_preview_result(Row, ObjectKey, AgentRef) ->
-    case attachment_storage:frozen_location(ObjectKey, Row) of
-        {ok, #{driver := garage} = Location} ->
-            case attachment_client_presign:mint_frozen(Location, 60) of
-                {ok, #{<<"url">> := Url, <<"expires_at">> := ExpiresAt}} ->
-                    {ok, #{
-                        public_url => Url,
-                        expires_at => ExpiresAt,
-                        preview => true,
-                        public_key => ObjectKey,
-                        agent_ref => AgentRef
-                    }};
-                {error, _} ->
-                    {error, avatar_alias_pending_requires_reconciliation}
-            end;
-        _ ->
-            {error, location_unverified}
-    end.
-
-scan_avatar(Row, ObjectKey, PhysicalKey) ->
-    case
-        {
-            maps:get(<<"lifecycle_state">>, Row, undefined),
-            maps:get(<<"mime_type">>, Row, undefined),
-            maps:get(<<"file_hash256">>, Row, undefined),
-            maps:get(<<"size">>, Row, undefined),
-            attachment_storage:frozen_location(ObjectKey, Row)
-        }
-    of
-        {<<"live">>, Mime, Sha, Size, {ok, #{garage_config := Cfg, container := Bucket}}} when
-            (Mime =:= <<"image/png">> orelse Mime =:= <<"image/jpeg">> orelse
-                Mime =:= <<"image/gif">> orelse Mime =:= <<"image/webp">>),
-            is_binary(Sha),
-            byte_size(Sha) =:= 64,
-            is_integer(Size),
-            Size > 0
-        ->
-            Fence = maps:get(avatar_winner_fence, Row, undefined),
-            Nonce = crypto:strong_rand_bytes(32),
-            AttemptKey = binary:encode_hex(
-                crypto:hash(sha256, term_to_binary({ObjectKey, Fence, Nonce}))
-            ),
-            Task = #{
-                endpoint => maps:get(endpoint, Cfg),
-                ak => maps:get(access_key, Cfg),
-                sk => maps:get(secret_key, Cfg),
-                bucket => Bucket,
-                region => maps:get(region, Cfg, <<"garage">>),
-                object_key => PhysicalKey,
-                attempt_key => AttemptKey,
-                mime => Mime,
-                secret => crypto:strong_rand_bytes(32)
-            },
-            case attachment_worker_port:scan_external(Task) of
-                {ok, #{verified := true, sha256 := Sha, size := Size}} -> ok;
-                {ok, _} -> {error, avatar_proof_mismatch};
-                {error, Reason} -> {error, {avatar_scan_failed, Reason}}
-            end;
-        _ ->
-            {error, avatar_not_validatable}
-    end.
-
-%% @doc Admin 身份域（avatar_direct）会话主体断言：仅 application 主体会话
-%% 可经 Admin 面操作。declare/grant/finalize 等通用函数按 key 寻址不校验
-%% 主体——Admin 入口必须先过本断言，防止对 Human 用户会话越权推进/发布。
--spec require_application_session(binary()) ->
-    ok | {error, not_application_session | not_found | term()}.
 require_application_session(ObjectKey) ->
-    case session_row(ObjectKey) of
-        {ok, Row} ->
-            case avatar_subject(Row, ObjectKey) of
-                {ok, _} -> ok;
-                error -> {error, not_application_session}
-            end;
-        {error, R} ->
-            {error, R}
-    end.
-
-avatar_subject(Row, ObjectKey) ->
-    case maps:get(<<"upload_registration">>, Row, #{}) of
-        #{
-            <<"subject">> := #{
-                <<"kind">> := <<"application">>,
-                <<"org_id">> := <<"0">>,
-                <<"principal">> := Principal
-            }
-        } when is_binary(Principal), Principal =/= <<>> ->
-            Prefix = <<"app", Principal/binary, "/avatar/">>,
-            case ObjectKey of
-                <<Prefix:(byte_size(Prefix))/binary, _/binary>> -> {ok, Principal};
-                _ -> error
-            end;
-        _ ->
-            error
-    end.
-
-avatar_agent_matches(Principal, Principal) ->
-    true;
-avatar_agent_matches(Principal, <<>>) ->
-    re:run(
-        Principal,
-        <<"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$">>,
-        [caseless, {capture, none}]
-    ) =:= match;
-avatar_agent_matches(_, _) ->
-    false.
+    attach_direct_avatar_logic:require_application_session(ObjectKey).
 
 %% ===== declare（expected 冻结）=====
 
@@ -563,8 +342,9 @@ renew_grant(ObjectKey, Sha256Hex) ->
                             )
                         of
                             {ok, No} ->
-                                ok = open_capability_window_tx(Conn, ObjectKey),
-                                {ok, descriptor(ObjectKey, Row, No, StagingKey, Sha256Hex)};
+                                Expires = open_capability_window_tx(Conn, ObjectKey),
+                                {ok,
+                                    descriptor(ObjectKey, Row, No, StagingKey, Sha256Hex, Expires)};
                             {error, R} ->
                                 {error, R}
                         end
@@ -613,8 +393,8 @@ grant_tx(Conn, ObjectKey, Row, Sha256Hex, _AttemptNo) ->
         )
     of
         {ok, [#{<<"no">> := No}]} ->
-            ok = open_capability_window_tx(Conn, ObjectKey),
-            {ok, descriptor(ObjectKey, Row, No, StagingKey, Sha256Hex)};
+            Expires = open_capability_window_tx(Conn, ObjectKey),
+            {ok, descriptor(ObjectKey, Row, No, StagingKey, Sha256Hex, Expires)};
         {ok, []} ->
             {error, grant_not_returned};
         {error, R} ->
@@ -625,17 +405,22 @@ grant_tx(Conn, ObjectKey, Row, Sha256Hex, _AttemptNo) ->
 %% （00000237）与 pending 清扫按 upload_expires_at 判窗——不落库则 NULL
 %% 被读作「永活」，清理链永久 retained。续期刷新窗口与 URL 生命周期一致。
 open_capability_window_tx(Conn, ObjectKey) ->
-    {ok, _} =
+    case
         elib_pg:query(
             Conn,
-            %% 窗长与 presign URL TTL 同源（?GRANT_TTL_SECONDS），参数化避免字面量漂移。
             <<
-                "UPDATE attach_pending SET upload_expires_at = now()"
-                " + ($1::integer) * INTERVAL '1 second' WHERE object_key = $2"
+                "UPDATE attach_pending SET upload_expires_at = LEAST(session_deadline,"
+                " statement_timestamp() + ($1::integer) * INTERVAL '1 second') "
+                "WHERE object_key = $2 AND (session_deadline IS NULL OR session_deadline > statement_timestamp()) "
+                "RETURNING floor(extract(epoch FROM upload_expires_at))::bigint AS expiry"
             >>,
             [?GRANT_TTL_SECONDS, ObjectKey]
-        ),
-    ok.
+        )
+    of
+        {ok, [#{<<"expiry">> := Expiry}]} -> Expiry;
+        {ok, []} -> throw({abort_tx, session_expired});
+        {error, Reason} -> throw({abort_tx, Reason})
+    end.
 
 %% ===== finalize（单次 dispatch → proof → winner pin）=====
 
@@ -721,6 +506,19 @@ run_copy(Ns, Container, SourceKey, TargetKey) ->
             {unknown, copy_unknown}
     end.
 
+%% Copy metadata and a matching length alone do not attest the candidate bytes.
+%% The isolated worker reads the frozen physical target before winner publication.
+verify_candidate_content(ObjectKey, Row, Attempt, Sha, Size) ->
+    case attachment_storage:frozen_location(ObjectKey, Row) of
+        {ok, Location = #{driver := garage}} ->
+            Candidate = Location#{key => maps:get(<<"target_key">>, Attempt)},
+            attachment_worker_port:verify_location(Candidate, Sha, Size);
+        {error, _} = Error ->
+            Error;
+        _ ->
+            {error, location_unverified}
+    end.
+
 settle_outcome(ObjectKey, Row, Attempt, {copy_ok, Size}) ->
     Expected = maps:get(<<"direct_expected">>, Row, null),
     {ExpSize, ExpSha} = expected_of(Expected),
@@ -732,7 +530,18 @@ settle_outcome(ObjectKey, Row, Attempt, {copy_ok, Size}) ->
             %% Copy 实际成功但 size 与 expected 不符：candidate 不能成为 winner
             reject_copy(ObjectKey, AttemptNo, size_mismatch);
         _ ->
-            confirm_winner(ObjectKey, Row, Attempt, ExpSha, Size)
+            case verify_candidate_content(ObjectKey, Row, Attempt, ExpSha, Size) of
+                ok ->
+                    confirm_winner(ObjectKey, Row, Attempt, ExpSha, Size);
+                {error, content_digest_mismatch} ->
+                    reject_copy(ObjectKey, AttemptNo, content_digest_mismatch);
+                {error, content_size_mismatch} ->
+                    reject_copy(ObjectKey, AttemptNo, size_mismatch);
+                {error, _} ->
+                    settle_outcome(
+                        ObjectKey, Row, Attempt, {unknown, candidate_integrity_unverified}
+                    )
+            end
     end;
 settle_outcome(ObjectKey, _Row, Attempt, {rejected, Reason}) ->
     reject_copy(ObjectKey, ec_cnv:to_integer(maps:get(<<"attempt_no">>, Attempt)), Reason);
@@ -1102,28 +911,7 @@ begin_finalize(ObjectKey, AttemptNo) ->
     end.
 
 session_row(ObjectKey) ->
-    case
-        elib_pg:query(
-            <<
-                "SELECT object_key, bucket, scope, creator_user_id, session_state, direct_state,"
-                " direct_expected, upload_registration, storage_driver, storage_namespace,"
-                " storage_container, storage_locator_sha256,"
-                " extract(epoch from session_deadline)::bigint AS deadline"
-                " FROM attach_pending WHERE object_key=$1"
-            >>,
-            [ObjectKey]
-        )
-    of
-        {ok, [Row]} -> {ok, decode_reg(Row)};
-        {ok, []} -> {error, not_found};
-        {error, R} -> {error, R}
-    end.
-
-decode_reg(Row) ->
-    case maps:get(<<"upload_registration">>, Row, undefined) of
-        B when is_binary(B) -> Row#{<<"upload_registration">> => jsone:decode(B)};
-        _ -> Row
-    end.
+    attach_pending_repo:read_direct_session(ObjectKey).
 
 scope_ref_from_row(Row) ->
     case maps:get(<<"upload_registration">>, Row, #{}) of
@@ -1156,7 +944,7 @@ with_tx(Fun) ->
 
 %% grant 描述符：s3_put 传输型（协议 §3）；required_headers 之外禁止扩展
 %% x-amz-*/ACL/copy-source（T07）。checksum 为原始 32 字节摘要 Base64（I04）。
-descriptor(ObjectKey, Row, AttemptNo, StagingKey, Sha256Hex) ->
+descriptor(ObjectKey, Row, AttemptNo, StagingKey, Sha256Hex, Expires) ->
     {Container, Cfg} =
         case attachment_storage:frozen_location(ObjectKey, Row) of
             {ok, #{driver := garage, container := C, garage_config := G}} -> {C, G};
@@ -1180,8 +968,13 @@ descriptor(ObjectKey, Row, AttemptNo, StagingKey, Sha256Hex) ->
         _ ->
             throw({abort_tx, signing_credentials_unavailable})
     end,
-    Now = calendar:universal_time(),
-    Ttl = ?GRANT_TTL_SECONDS,
+    NowSec = erlang:system_time(second),
+    Now = calendar:system_time_to_universal_time(NowSec, second),
+    Ttl = min(?GRANT_TTL_SECONDS, Expires - NowSec),
+    case Ttl > 0 of
+        true -> ok;
+        false -> throw({abort_tx, session_expired})
+    end,
     Mime = mime_from_row(Row),
     Url = elib_s3_sign:presign_signed_url_at(
         <<"PUT">>,

@@ -8,10 +8,10 @@ get:
     system 族投递元数据读面（无 payload/无 secret）。归属按 (org, system) 双列过滤；cursor/page_size/status 同 App 族方言。
   operationId: integrationWebhookDeliveries
   security:
-    - ibIntHmacCredential: []
-      ibIntHmacTimestamp: []
-      ibIntHmacNonce: []
-      ibIntHmacSignature: []
+    - ibsHmacCredential: []
+      ibsHmacTimestamp: []
+      ibsHmacNonce: []
+      ibsHmacSignature: []
   parameters:
   - name: cursor
     in: query

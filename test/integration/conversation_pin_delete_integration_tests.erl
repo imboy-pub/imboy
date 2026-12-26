@@ -50,18 +50,21 @@ setup() ->
     % 创建测试群组
     {ok, Group1} = create_test_group(User1, <<"conv_test_group1">>),
     {ok, Group2} = create_test_group(User1, <<"conv_test_group2">>),
+    Wal = wal_eunit_support:install([User1, User2, User3]),
     Context = #{
         user1 => User1,
         user2 => User2,
         user3 => User3,
         group1 => Group1,
-        group2 => Group2
+        group2 => Group2,
+        wal => Wal
     },
     persistent_term:put({?MODULE, test_context}, Context),
     Context.
 
-cleanup(_Context) ->
+cleanup(Context) ->
     persistent_term:erase({?MODULE, test_context}),
+    wal_eunit_support:cleanup(maps:get(wal, Context)),
     ok.
 
 %% ===================================================================
@@ -162,7 +165,7 @@ test_delete_c2g_conversation() ->
     % 1. 发送一些群聊消息
     lists:foreach(
         fun(N) ->
-            _ = send_c2g_message(User1, Group1, <<N/integer, "群聊消息"/utf8>>)
+            _ = send_c2g_message(User1, Group1, <<(integer_to_binary(N))/binary, "群聊消息"/utf8>>)
         end,
         lists:seq(1, 3)
     ),
@@ -336,54 +339,24 @@ create_test_group(OwnerId, Name) ->
 
 send_c2c_message(From, To, Content) ->
     MsgId = integer_to_binary(elib_tsid:generate(msg_c2c)),
-    MsgData = #{
-        <<"payload">> => #{<<"body">> => Content},
-        <<"msg_type">> => <<"text">>,
-        <<"action">> => <<"send">>,
-        <<"created_at">> => elib_dt:millisecond()
-    },
-    ok = msg_c2c_logic:c2c(MsgId, From, MsgData#{<<"to">> => integer_to_binary(To)}),
+    Context = get_context(),
+    ok = wal_eunit_support:send_c2c(
+        MsgId, From, To, #{<<"text">> => Content}, maps:get(wal, Context)
+    ),
     ok = wait_for_c2c_message(MsgId),
     MsgId.
 
 send_c2g_message(From, Group, Content) ->
     MsgId = integer_to_binary(elib_tsid:generate(msg_c2g)),
-    MsgData = #{
-        <<"payload">> => #{<<"body">> => Content},
-        <<"msg_type">> => <<"text">>,
-        <<"action">> => <<"send">>,
-        <<"created_at">> => elib_dt:millisecond()
-    },
-    ok = msg_c2g_logic:c2g(MsgId, From, MsgData#{<<"to">> => integer_to_binary(Group)}),
+    Context = get_context(),
+    ok = wal_eunit_support:send_c2g(
+        MsgId, From, Group, #{<<"content">> => Content}, maps:get(wal, Context)
+    ),
     ok = wait_for_c2g_message(MsgId),
     MsgId.
 
 wait_for_c2c_message(MsgId) ->
-    %% 400×50ms≈20s：全量负载下异步管道偶发超 5s，放宽上限只避免假红，
-    %% 断言语义（消息必须最终落库）不变。
-    wait_for_c2c_message(MsgId, 400).
-
-wait_for_c2c_message(_MsgId, 0) ->
-    error(c2c_message_not_ready);
-wait_for_c2c_message(MsgId, AttemptsLeft) ->
-    case msg_c2c_repo:find_msg_by_id(MsgId) of
-        {ok, _Msg} ->
-            ok;
-        _ ->
-            timer:sleep(50),
-            wait_for_c2c_message(MsgId, AttemptsLeft - 1)
-    end.
+    wal_eunit_support:wait_c2c(MsgId).
 
 wait_for_c2g_message(MsgId) ->
-    wait_for_c2g_message(MsgId, 400).
-
-wait_for_c2g_message(_MsgId, 0) ->
-    error(c2g_message_not_ready);
-wait_for_c2g_message(MsgId, AttemptsLeft) ->
-    case msg_c2g_repo:find_msg_by_id(MsgId) of
-        {ok, _Msg} ->
-            ok;
-        _ ->
-            timer:sleep(50),
-            wait_for_c2g_message(MsgId, AttemptsLeft - 1)
-    end.
+    wal_eunit_support:wait_c2g(MsgId).

@@ -129,7 +129,7 @@ private_config_file_test() ->
     with_env(fun() ->
         Saved = os:getenv("IMBOY_MICRO_PG_CONFIG"),
         Dir = filename:join(
-            "/tmp",
+            imboy_eunit_tmp:root(),
             "mc-owned-guard-" ++
                 integer_to_list(erlang:unique_integer([positive]))
         ),

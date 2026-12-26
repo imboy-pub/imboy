@@ -138,7 +138,7 @@ event(Op, Key, Value, ExpiresAt, Rev, Seq, BootId) ->
         registry_hash => registry_hash()
     }.
 %% @doc 事件结构校验（W3 既有规则 + C01 新增字段，接收端独立执行）。
--spec validate(map()) -> ok | {error, term()}.
+-spec validate(term()) -> ok | {error, term()}.
 validate(Event) when is_map(Event) ->
     Op = maps:get(operation, Event, undefined),
     Key = maps:get(key, Event, undefined),

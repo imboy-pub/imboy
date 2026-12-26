@@ -3,7 +3,12 @@
 
 order_guard_test_() ->
     {timeout, 900,
-        {setup, fun() -> inttest_marker_db:provision(#{env_prefix => <<"C2C_GUARD">>}) end,
+        {setup,
+            fun() ->
+                inttest_marker_db:provision(#{
+                    env_prefix => <<"C2C_GUARD">>, candidate_template => true
+                })
+            end,
             fun inttest_marker_db:release/1, fun(S) ->
                 {inorder, [
                     {"reject null and nonpositive sequence on all C2C surfaces", fun() ->

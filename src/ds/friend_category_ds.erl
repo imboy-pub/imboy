@@ -59,8 +59,13 @@ find_by_uid(Uid) ->
         true ->
             [Default];
         _ ->
-            [Default | [#{<<"id">> => Id, <<"groupname">> => Name}
-                        || #{<<"id">> := Id, <<"name">> := Name} <- Rows]]
+            [
+                Default
+                | [
+                    #{<<"id">> => Id, <<"groupname">> => Name}
+                 || #{<<"id">> := Id, <<"name">> := Name} <- Rows
+                ]
+            ]
     end.
 
 %% @doc 重命名好友分类

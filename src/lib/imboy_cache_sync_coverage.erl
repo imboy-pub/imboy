@@ -292,7 +292,7 @@ sensitive_members_current() ->
                         lists:any(
                             fun({Pid, Meta}) ->
                                 node(Pid) =:= Origin andalso
-                                    maps:get(cache_boot, Meta, unknown) =:= Boot
+                                    cache_boot(Meta) =:= Boot
                             end,
                             Members
                         ))
@@ -302,6 +302,9 @@ sensitive_members_current() ->
     catch
         _:_ -> false
     end.
+
+cache_boot(Meta) when is_map(Meta) -> maps:get(cache_boot, Meta, unknown);
+cache_boot(Meta) -> error({badmap, Meta}).
 
 expected_peer_nodes() ->
     Config = application:get_env(imboy, cluster_nodes, []),

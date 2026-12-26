@@ -4,19 +4,26 @@
 -export([run/0, init/2]).
 -include_lib("eunit/include/eunit.hrl").
 
+%% eunit 入口（t=enterprise_webhook_delivery_http_checks 显式单跑；模块名非
+%% *_tests，不参与全量自动收集——其 run/0 需要独占 worker 未注册的 VM）。
+delivery_http_checks_test_() ->
+    {timeout, 600, fun run/0}.
+
 run() ->
     ?assertEqual(<<"test">>, imboy_env:current()),
     ?assertEqual(undefined, whereis(bot_webhook_delivery_worker)),
     ?assertEqual(undefined, application:get_env(imboy, bot_webhook_sender_mod)),
     Previous = application:get_env(imboy, bot_webhook_timeout_ms),
-    S = intbe02_http_support:setup_all(),
+    %% R09：本地接收器真实投递验证迁移 system 腿（INT-12/32 统一语义 +
+    %% ibs_ 凭证；独立本端签名 secret 从 enterprise_webhook_config 解出）。
+    S = intbe02_sso_support:setup_all(),
     try
         application:set_env(imboy, bot_webhook_timeout_ms, 1000),
-        lists:foreach(fun(Mode) -> scenario(S, Mode) end, [retry, dead, timeout]),
+        lists:foreach(fun(Mode) -> scenario(S, Mode) end, [retry, dead, timeout, replay]),
         io:format("ENTERPRISE_WEBHOOK_REAL_DELIVERY_RESULT=ok~n")
     after
         restore_timeout(Previous),
-        intbe02_http_support:teardown_all(S),
+        intbe02_sso_support:teardown_all(S),
         inttest_marker_db:release(S)
     end.
 
@@ -34,9 +41,16 @@ scenario(S, Mode) ->
         Secret = configure(S, Port, Mode),
         ets:insert(T, [{secret, Secret}, {mode, Mode}, {count, 0}]),
         Did = emit(S, Mode),
-        assert_pending(S, Did),
-        with_worker(fun() -> check_delivery(S, T, Did, Mode) end),
-        record(S, T, Did, Mode),
+        case Mode of
+            replay ->
+                %% R09：本地接收器验证「重放」——新 delivery_id、签名有效、
+                %% 审计入账、无重复副作用（原行仍单行）。
+                check_replay(S, T, Did, Mode);
+            _ ->
+                assert_pending(S, Did),
+                with_worker(fun() -> check_delivery(S, T, Did, Mode) end),
+                record(S, T, Did, Mode)
+        end,
         io:format("ENTERPRISE_WEBHOOK_REAL_~s=PASS~n", [string:uppercase(atom_to_list(Mode))])
     after
         cowboy:stop_listener(Listener),
@@ -48,18 +62,22 @@ configure(S, Port, Mode) ->
     Input = #{<<"url">> => Url, <<"events">> => [<<"file.confirmed">>], <<"rotate">> => true},
     assert_production_rejects(S, Input, Mode),
     Json = request(S, <<"PUT">>, <<"/api/internal/v1/webhook">>, Input, key(Mode, <<"config">>)),
-    Secret = maps:get(<<"secret">>, Json),
+    %% 统一 system 语义：secret_once 仅在首建/rotate 响应披露一次。
+    SecretOnce = maps:get(<<"secret_once">>, Json),
+    Secret = maps:get(<<"secret">>, SecretOnce),
     ?assert(is_binary(Secret) andalso byte_size(Secret) > 0),
+    ?assertEqual(true, maps:get(<<"rotated">>, Json)),
     Secret.
 
 assert_production_rejects(S, Input, Mode) ->
     Conn = maps:get(conn, S),
-    Before = enterprise_webhook_repo:find_bot_config_tx(Conn, 995014),
+    SysId = maps:get(system_id, maps:get(sso, S)),
+    Before = enterprise_webhook_config_repo:find_live_tx(Conn, 995101, SysId),
     Previous = os:getenv("IMBOYENV"),
     try
         os:putenv("IMBOYENV", "prod"),
         Headers = maps:merge(
-            intbe02_http_support:auth(maps:get(cred_a, S)),
+            intbe02_sso_support:sys_headers(S),
             intbe02_http_support:idem(key(Mode, <<"prod-deny">>))
         ),
         R = intbe02_http_support:http(
@@ -68,7 +86,7 @@ assert_production_rejects(S, Input, Mode) ->
         ?assertEqual(400, maps:get(status, R)),
         Json = jsone:decode(maps:get(body, R)),
         ?assertEqual(<<"invalid_request">>, maps:get(<<"code">>, maps:get(<<"error">>, Json))),
-        ?assertEqual(Before, enterprise_webhook_repo:find_bot_config_tx(Conn, 995014)),
+        ?assertEqual(Before, enterprise_webhook_config_repo:find_live_tx(Conn, 995101, SysId)),
         io:format("ENTERPRISE_WEBHOOK_PROD_LOOPBACK_DENIED=PASS~n")
     after
         case Previous of
@@ -87,10 +105,10 @@ emit(S, Mode) ->
 
 request(S, Method, Path, Body, Key) ->
     Headers = maps:merge(
-        intbe02_http_support:auth(maps:get(cred_a, S)), intbe02_http_support:idem(Key)
+        intbe02_sso_support:sys_headers(S), intbe02_http_support:idem(Key)
     ),
     R = intbe02_http_support:http(maps:get(port, S), Method, Path, Body, Headers),
-    ?assertEqual(200, maps:get(status, R)),
+    ?assertEqual(200, maps:get(status, R), {http_reply, Path, R}),
     jsone:decode(maps:get(body, R)).
 
 key(Mode, Suffix) ->
@@ -98,10 +116,11 @@ key(Mode, Suffix) ->
 
 assert_pending(S, Did) ->
     Row = delivery(S, Did),
+    SysBin = integer_to_binary(maps:get(system_id, maps:get(sso, S))),
     ?assertEqual(<<"pending">>, maps:get(<<"status">>, Row)),
     ?assertEqual(0, maps:get(<<"attempt_count">>, Row)),
     ?assertEqual(<<"127.0.0.1">>, maps:get(<<"pinned_ip">>, Row)),
-    ?assertEqual(<<"eapp:995014">>, maps:get(<<"bot_id">>, Row)),
+    ?assertEqual(<<"esys:", SysBin/binary>>, maps:get(<<"bot_id">>, Row)),
     ?assertEqual([], attempts(S, Did)).
 
 with_worker(Fun) ->
@@ -141,6 +160,59 @@ check_delivery(S, T, Did, timeout) ->
     ?assertEqual(<<"{recv,timeout}">>, maps:get(<<"error_trunc">>, A)),
     ?assertEqual(1, length(attempts(S, Did))),
     [_] = receptions(T, Did, 1).
+
+check_replay(S, T, Did0, Mode) ->
+    %% 1) 原投递先经 worker 成功（终态才可重放）
+    with_worker(fun() -> wait_status(S, Did0, <<"success">>, 4000) end),
+    ?assertEqual(1, ets:lookup_element(T, count, 2)),
+    %% 2) 经统一路径重放（INT-13 旧路径族，与 INT-54 同实现）
+    Replay = request(
+        S,
+        <<"POST">>,
+        <<"/api/internal/v1/webhook/deliveries/", Did0/binary, "/replay">>,
+        #{},
+        key(Mode, <<"replay">>)
+    ),
+    ?assertEqual(true, maps:get(<<"replayed">>, Replay)),
+    #{<<"delivery_id">> := Did1} = one(
+        S,
+        <<"SELECT delivery_id FROM bot_delivery WHERE ewh_replay_of=$1">>,
+        [Did0]
+    ),
+    ?assertNotEqual(Did0, Did1),
+    %% 3) 重放投递经同一 worker/签名管线投出，本地接收器验签通过
+    with_worker(fun() -> wait_status(S, Did1, <<"success">>, 6000) end),
+    ?assertEqual(2, ets:lookup_element(T, count, 2)),
+    Rows = [ets:lookup_element(T, {request, I}, 2) || I <- lists:seq(1, 2)],
+    lists:foreach(
+        fun(R) ->
+            ?assertEqual(true, maps:get(valid, R)),
+            ?assertEqual(<<"webhook.ping">>, maps:get(event, R))
+        end,
+        Rows
+    ),
+    ?assertEqual(
+        lists:sort([Did0, Did1]),
+        lists:sort([maps:get(delivery, R) || R <- Rows])
+    ),
+    %% 4) 重放审计（system source 口径）+ 原行仍单行（无重复副作用）
+    #{<<"n">> := AuditN} = one(
+        S,
+        <<
+            "SELECT count(*)::int AS n FROM enterprise_audit_event"
+            " WHERE action = 'webhook.delivery.replayed'"
+            "   AND actor_role = 'enterprise_integration_system'"
+        >>,
+        []
+    ),
+    ?assert(AuditN >= 1),
+    #{<<"n">> := OriginRows} = one(
+        S,
+        <<"SELECT count(*)::int AS n FROM bot_delivery WHERE delivery_id=$1">>,
+        [Did0]
+    ),
+    ?assertEqual(1, OriginRows),
+    ok.
 
 assert_retry_delay(S, Did) ->
     Row = one(
@@ -246,6 +318,10 @@ receiver_status(dead, _) ->
     410;
 receiver_status(timeout, _) ->
     timer:sleep(1500),
+    200;
+receiver_status(replay, _) ->
+    200;
+receiver_status(_, _) ->
     200.
 
 restore_timeout(undefined) -> application:unset_env(imboy, bot_webhook_timeout_ms);
@@ -261,5 +337,10 @@ record(S, T, Did, Mode) ->
         attempts => attempts(S, Did),
         hmac_verified => true
     },
-    Path = filename:join(os:getenv("IMBOY_GATE_RUN_DIR"), "webhook-real-delivery.jsonl"),
-    ok = file:write_file(Path, [jsone:encode(Safe), <<"\n">>], [append]).
+    case os:getenv("IMBOY_GATE_RUN_DIR") of
+        false ->
+            ok;
+        Dir ->
+            Path = filename:join(Dir, "webhook-real-delivery.jsonl"),
+            ok = file:write_file(Path, [jsone:encode(Safe), <<"\n">>], [append])
+    end.

@@ -13,7 +13,7 @@
 %   * 每页最多 ?MAX_PAGE 行由 logic 层强制（本层只接受已校验的 Limit）；
 %     多取一行（Limit+1）用于判定 has_more，调用方不得把它当数据返回。
 %   * 只返回**最小字段**（id 与状态），不含姓名/手机号/邮箱/头像等 PII。
-%   * 全部查询按 (organization_id, application_id) 复合过滤：跨 Org/跨 App
+%   * 映射查询按组织和来源复合过滤：跨组织或跨来源
 %     的键在 SQL 内即不可见（IDOR 的 DB 层兜底）。
 %%%
 
@@ -21,7 +21,11 @@
     page_mappings_tx/5,
     page_members_tx/5,
     page_members_in_workspace_tx/6,
-    max_page/0
+    page_members_system_tx/5,
+    page_members_in_workspace_system_tx/6,
+    max_page/0,
+    page_department_admins_tx/6,
+    page_department_admin_audit_tx/6
 ]).
 
 %% 每页硬上限（logic 层超出即拒，绝不静默截断）。
@@ -47,24 +51,32 @@ max_page() ->
 %% @doc 映射目录一页（keyset：external_user_id 严格递增）。
 %% 只取 active 行与最小字段（external_user_id / user_id / status）。
 %% AfterExt 为上一页最后一个 external_user_id（首页传 undefined）。
--spec page_mappings_tx(any(), integer(), integer(), undefined | binary(), pos_integer()) ->
-    {ok, [map()]} | {error, term()}.
-page_mappings_tx(Conn, OrgId, AppId, AfterExt, Limit0) when is_integer(Limit0), Limit0 > 0 ->
+-spec page_mappings_tx(
+    any(),
+    integer(),
+    integer() | {integration_system, integer()},
+    undefined | binary(),
+    pos_integer()
+) -> {ok, [map()]} | {error, term()}.
+page_mappings_tx(Conn, OrgId, Source, AfterExt, Limit0) when is_integer(Limit0), Limit0 > 0 ->
     Limit = clamp(Limit0),
+    {Kind, Id} =
+        case Source of
+            {integration_system, SystemId} -> {<<"integration_system">>, SystemId};
+            AppId when is_integer(AppId) -> {<<"application">>, AppId}
+        end,
     Base = <<
         "SELECT external_user_id, user_id, status FROM enterprise_external_identity"
-        " WHERE organization_id = $1 AND application_id = $2 AND status = 'active'"
+        " WHERE organization_id = $1 AND source_kind = $2 AND source_id = $3 AND status = 'active'"
     >>,
     {Sql, Params} =
         case AfterExt of
             undefined ->
-                {<<Base/binary, " ORDER BY external_user_id LIMIT $3">>, [OrgId, AppId, Limit]};
+                {<<Base/binary, " ORDER BY external_user_id LIMIT $4">>, [OrgId, Kind, Id, Limit]};
             Ext when is_binary(Ext) ->
-                {
-                    <<Base/binary,
-                        " AND external_user_id > $3 ORDER BY external_user_id LIMIT $4">>,
-                    [OrgId, AppId, Ext, Limit]
-                }
+                {<<Base/binary, " AND external_user_id > $4 ORDER BY external_user_id LIMIT $5">>, [
+                    OrgId, Kind, Id, Ext, Limit
+                ]}
         end,
     case elib_pg:query(Conn, Sql, Params) of
         {ok, Rows} -> {ok, Rows};
@@ -142,3 +154,104 @@ page_members_in_workspace_tx(Conn, OrgId, AppId, WsId, AfterUid, Limit0) when
         {ok, Rows} -> {ok, Rows};
         {error, Reason} -> {error, Reason}
     end.
+
+%% R05 家族（IMBOY_Internal_API_ROOT）：ibs_ 源域成员分页——映射 JOIN 换
+%% (org, integration_system_id) scope（uq_eesp_source_user 源内唯一），
+%% 其余谓词与 App 版逐字一致。cursor 族标签同 family（分页骨架不分源）。
+-spec page_members_system_tx(any(), integer(), integer(), undefined | integer(), pos_integer()) ->
+    {ok, [map()]} | {error, term()}.
+page_members_system_tx(Conn, OrgId, SysId, AfterUid, Limit0) when is_integer(Limit0), Limit0 > 0 ->
+    Limit = clamp(Limit0),
+    Base = <<
+        "SELECT om.user_id, om.role AS member_role, om.status AS member_status,"
+        " m.external_user_id"
+        " FROM organization_member om"
+        " JOIN \"user\" u ON u.id = om.user_id"
+        " LEFT JOIN enterprise_external_identity m"
+        "   ON m.organization_id = $1 AND m.integration_system_id = $2"
+        "  AND m.user_id = om.user_id AND m.status = 'active'"
+        " WHERE om.organization_id = $1 AND om.status = 'active'"
+        "   AND u.account_type = 0 AND u.status = 1"
+    >>,
+    {Sql, Params} =
+        case AfterUid of
+            undefined ->
+                {<<Base/binary, " ORDER BY om.user_id LIMIT $3">>, [OrgId, SysId, Limit]};
+            Uid when is_integer(Uid) ->
+                {<<Base/binary, " AND om.user_id > $3 ORDER BY om.user_id LIMIT $4">>, [
+                    OrgId, SysId, Uid, Limit
+                ]}
+        end,
+    case elib_pg:query(Conn, Sql, Params) of
+        {ok, Rows} -> {ok, Rows};
+        {error, Reason} -> {error, Reason}
+    end.
+
+-spec page_members_in_workspace_system_tx(
+    any(), integer(), integer(), integer(), undefined | integer(), pos_integer()
+) ->
+    {ok, [map()]} | {error, term()}.
+page_members_in_workspace_system_tx(Conn, OrgId, SysId, WsId, AfterUid, Limit0) when
+    is_integer(Limit0), Limit0 > 0
+->
+    Limit = clamp(Limit0),
+    Base = <<
+        "SELECT om.user_id, om.role AS member_role, om.status AS member_status,"
+        " m.external_user_id"
+        " FROM organization_member om"
+        " JOIN \"user\" u ON u.id = om.user_id"
+        " JOIN workspace w ON w.id = $3 AND w.organization_id = $1"
+        " JOIN workspace_member wm ON wm.workspace_id = w.id"
+        "   AND wm.user_id = om.user_id AND wm.status = 'active'"
+        " LEFT JOIN enterprise_external_identity m"
+        "   ON m.organization_id = $1 AND m.integration_system_id = $2"
+        "  AND m.user_id = om.user_id AND m.status = 'active'"
+        " WHERE om.organization_id = $1 AND om.status = 'active'"
+        "   AND u.account_type = 0 AND u.status = 1"
+    >>,
+    {Sql, Params} =
+        case AfterUid of
+            undefined ->
+                {<<Base/binary, " ORDER BY om.user_id LIMIT $4">>, [OrgId, SysId, WsId, Limit]};
+            Uid when is_integer(Uid) ->
+                {<<Base/binary, " AND om.user_id > $4 ORDER BY om.user_id LIMIT $5">>, [
+                    OrgId, SysId, WsId, Uid, Limit
+                ]}
+        end,
+    case elib_pg:query(Conn, Sql, Params) of
+        {ok, Rows} -> {ok, Rows};
+        {error, Reason} -> {error, Reason}
+    end.
+
+%% The authenticated system must own a directory mapping for this department.
+page_department_admins_tx(Conn, OrgId, SystemId, DeptId, AfterId, Limit) ->
+    Sql = <<
+        "SELECT dm.user_id AS id, dm.user_id, dm.department_id,"
+        " CASE WHEN dm.admin_source_system_id IS NULL THEN 'local' ELSE 'integration_system' END AS source,"
+        " dm.admin_source_system_id AS system_id"
+        " FROM enterprise_directory_department_source ds"
+        " JOIN organization_department d ON d.organization_id=ds.organization_id AND d.id=ds.department_id"
+        " JOIN organization_department_member dm ON dm.organization_id=d.organization_id AND dm.department_id=d.id"
+        " JOIN organization_member om ON om.organization_id=dm.organization_id AND om.user_id=dm.user_id"
+        " WHERE ds.organization_id=$1 AND ds.integration_system_id=$2 AND ds.department_id=$3"
+        " AND d.status='active' AND dm.is_admin AND om.status='active' AND dm.user_id>$4"
+        " ORDER BY dm.user_id LIMIT $5"
+    >>,
+    elib_pg:query(Conn, Sql, [OrgId, SystemId, DeptId, AfterId, clamp(Limit)]).
+
+page_department_admin_audit_tx(Conn, OrgId, SystemId, DeptId, BeforeId, Limit) ->
+    Sql = <<
+        "SELECT e.id,e.resource_id AS department_id,e.actor_user_id,e.actor_role,"
+        " NULLIF(e.detail->>'system_id','')::bigint AS system_id,"
+        " NULLIF(e.detail->>'user_id','')::bigint AS user_id,"
+        " (e.detail->>'is_admin')::boolean AS is_admin,"
+        " e.action,(extract(epoch from e.created_at)*1000)::bigint AS created_at"
+        " FROM enterprise_audit_event e"
+        " WHERE e.organization_id=$1 AND e.resource_type='department_admin' AND e.resource_id=$3"
+        " AND ($4::bigint IS NULL OR e.id<$4) AND EXISTS ("
+        " SELECT 1 FROM enterprise_directory_department_source ds"
+        " WHERE ds.organization_id=e.organization_id AND ds.department_id=e.resource_id"
+        " AND ds.integration_system_id=$2)"
+        " ORDER BY e.id DESC LIMIT $5"
+    >>,
+    elib_pg:query(Conn, Sql, [OrgId, SystemId, DeptId, BeforeId, clamp(Limit)]).

@@ -70,6 +70,7 @@ recover(Tenant, {Cursor, Abandoned, Refresh}) ->
             case Next of
                 0 ->
                     ok = group_journal_rejoin_logic:recover_channel_admissions(Tenant),
+                    ok = group_journal_rejoin_logic:recover_member_admissions(Tenant),
                     NewRefresh = refresh_workspace(Refresh),
                     Delay =
                         case NewRefresh of

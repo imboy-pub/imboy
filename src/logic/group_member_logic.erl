@@ -11,6 +11,7 @@
     join_group/4,
     % 事务内部核心逻辑
     join_group/5,
+    admit_workspace_invite_batch_tx/5,
     leave/3,
     alias/4,
     alias_wal/2,
@@ -39,6 +40,8 @@
     % 获取群组容量信息
     get_group_capacity/1,
     allows_public_join/1,
+    % F-1：群是否已 cutover（Journal 权威）及其世代探测
+    journal_group_epoch/1,
     % 查询指定群成员记录
     find_by_gid_and_uid/3,
     % 分页获取群成员列表（含用户信息）
@@ -63,6 +66,12 @@
 %% ===================================================================
 
 allows_public_join(Gid) -> group_invite_logic:allows_public_join(Gid).
+
+%% F-1：cutover 探测转发（handler → logic → ds → repo）。unowned = 未
+%% cutover（走既有 PG 直写路径）；{error,_} = fence 读不可达（调用方显式 503）。
+-spec journal_group_epoch(integer()) -> {ok, pos_integer()} | unowned | {error, term()}.
+journal_group_epoch(Gid) ->
+    group_member_ds:journal_group_epoch(Gid).
 
 %% 获取群成员列表（最多 50000）
 -spec list_member(integer()) -> {ok, [map()]} | {error, term()}.
@@ -243,7 +252,7 @@ alias_context(Group, #{current_uid := Actor, auth_did := Device} = Auth) when
     case msg_journal_ws_session:proof(Auth) of
         {ok, #{actor := Actor, device := Device} = Proof} ->
             Timeout = application:get_env(imboy_journal, default_timeout, 5000),
-            case imboy_journal:group_alias_member_context(Group, Proof, Timeout) of
+            case msg_journal_route:group_alias_member_context(Group, Proof, Timeout) of
                 {ok, {ok, unowned}, _} ->
                     {ok, #{<<"gid">> => integer_to_binary(Group), <<"journal_owned">> => false}};
                 {ok, {ok, Epoch, Version}, _} ->
@@ -288,7 +297,7 @@ alias_wal(
             Timeout = application:get_env(imboy_journal, default_timeout, 5000),
             alias_wal_result(
                 Group,
-                imboy_journal:append_group_alias(Group, Epoch, Version, Request, Proof, Timeout)
+                msg_journal_route:append_group_alias(Group, Epoch, Version, Request, Proof, Timeout)
             );
         _ ->
             {error, unavailable}
@@ -366,8 +375,8 @@ append_http_role_change(Group, Input, Proof) ->
     Timeout = msg_journal_projector:timeout_ms(),
     Reply =
         case imboy_pg_connection:role_projector_ready() of
-            true -> imboy_journal:append_group_role_change(Group, Input, Proof, Timeout);
-            false -> imboy_journal:group_role_receipt(Group, Input, Proof, Timeout)
+            true -> msg_journal_route:append_group_role_change(Group, Input, Proof, Timeout);
+            false -> msg_journal_route:group_role_receipt(Group, Input, Proof, Timeout)
         end,
     role_http_result(Reply).
 
@@ -484,7 +493,7 @@ mute_http(Group, Target, Duration, Request, #{current_uid := Actor, auth_did := 
             Input = #{target => Target, request_id => Id, until_ms => Until},
             Timeout = msg_journal_projector:timeout_ms(),
             mute_http_result(
-                imboy_journal:append_authorized_group_mute(Group, Input, Proof, Timeout),
+                msg_journal_route:append_authorized_group_mute(Group, Input, Proof, Timeout),
                 Actor,
                 Group,
                 Target,
@@ -605,7 +614,7 @@ append_mute_wal(Actor, Group, Target, Epoch, ActorVersion, TargetVersion, Until,
                 request_id => RequestId
             },
             case
-                imboy_journal:append_group_mute(
+                msg_journal_route:append_group_mute(
                     Tenant, Group, Epoch, Request, msg_journal_projector:timeout_ms()
                 )
             of
@@ -808,6 +817,50 @@ build_invite_join_mode(Uid) ->
 -spec get_group_capacity(integer()) -> map() | {error, any()}.
 get_group_capacity(Gid) ->
     group_ds:find_by_id(Gid, <<"member_max,member_count">>).
+
+%% The read-only evaluation acquires the shared admission lock sequence.
+%% Recheck the invitation before returning target details or preparing any writes.
+-spec admit_workspace_invite_batch_tx(
+    any(), pos_integer(), pos_integer(), [pos_integer()], pos_integer()
+) ->
+    ok | no_return().
+admit_workspace_invite_batch_tx(Conn, Workspace, Group, Uids, Issuer) ->
+    Opts = #{scope => app_jwt},
+    case group_member_admission_ds:evaluate_batch_tx(Conn, Workspace, Group, Uids, Opts) of
+        {ok, #{organization_id := Org, rejected := Rejected}} ->
+            require_workspace_inviter(Conn, Org, Workspace, Group, Issuer),
+            case Rejected of
+                [] ->
+                    case
+                        group_member_admission_ds:admit_batch_tx(Conn, Workspace, Group, Uids, Opts)
+                    of
+                        {ok, _, _} -> ok;
+                        {error, Reason} -> elib_pg:abort({abort_tx, Reason})
+                    end;
+                [_ | _] ->
+                    elib_pg:abort({abort_tx, {batch_member_rejected, Rejected}})
+            end;
+        {error, {group_capacity_reached, _} = Reason} ->
+            require_inviter(Conn, Group, Issuer),
+            elib_pg:abort({abort_tx, Reason});
+        {error, Reason} ->
+            elib_pg:abort({abort_tx, Reason})
+    end.
+
+require_workspace_inviter(Conn, Org, Workspace, Group, Issuer) ->
+    case enterprise_group_repo:find_group_in_org_tx(Conn, Org, Group) of
+        {ok, #{<<"workspace_id">> := Workspace}} -> require_inviter(Conn, Group, Issuer);
+        {ok, _} -> elib_pg:abort({abort_tx, invalid_group_invitation});
+        {error, not_found} -> elib_pg:abort({abort_tx, invalid_group_invitation});
+        {error, Reason} -> elib_pg:abort({abort_tx, Reason})
+    end.
+
+require_inviter(Conn, Group, Issuer) ->
+    case group_member_repo:lock_inviter_tx(Conn, Group, Issuer) of
+        {ok, [_ | _]} -> ok;
+        {ok, []} -> elib_pg:abort({abort_tx, invalid_group_invitation});
+        {error, Reason} -> elib_pg:abort({abort_tx, Reason})
+    end.
 
 %% @doc 查询指定群中指定用户的成员记录（用于鉴权检查）
 -spec find_by_gid_and_uid(integer(), integer(), binary()) -> map().

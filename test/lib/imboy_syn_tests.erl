@@ -79,6 +79,24 @@ init_keeps_existing_chat_scope_test_() ->
         end
     end).
 
+%% 非 pid 入参必须在本地被拒绝：转给 syn 会在依赖库 is_process_alive/1 上抛 badarg，
+%% 打崩整个作用域服务器（同节点全部在线注册随之丢失）。
+join_rejects_non_pid_without_touching_syn_test_() ->
+    ?TEST_WITH_APP(fun() ->
+        meck:new(syn, [passthrough, no_link]),
+        try
+            ?assertEqual(
+                {error, badpid}, imboy_syn:join(12345, <<"macos">>, undefined, <<"device_123">>)
+            ),
+            ?assertEqual(
+                {error, badpid}, imboy_syn:join(12345, <<"macos">>, not_a_pid, <<"device_123">>)
+            ),
+            ?assertNot(meck:called(syn, join, '_'))
+        after
+            meck:unload(syn)
+        end
+    end).
+
 %% 测试用户加入聊天会话
 join_chat_session_test_() ->
     ?TEST_WITH_APP(fun() ->

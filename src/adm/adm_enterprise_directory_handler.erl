@@ -39,20 +39,6 @@ dispatch(Req, create_connection, Actor) ->
         Error ->
             reply(Req, Error)
     end;
-dispatch(Req, issue_credential, Actor) ->
-    case {positive_id(cowboy_req:binding(application_id, Req)), elib_param:post(Req)} of
-        {AppId, Body} when is_integer(AppId), is_map(Body) ->
-            case
-                enterprise_admin_governance_logic:issue_credential(
-                    null, AppId, maps:get(<<"expires_at">>, Body, undefined), Actor
-                )
-            of
-                {ok, Credential} -> elib_response:success(Req, Credential);
-                Error -> reply(Req, Error)
-            end;
-        _ ->
-            elib_response:error(Req, <<"invalid_directory_connection">>, ?ERR_BAD_REQUEST)
-    end;
 dispatch(Req, configure_source, Actor) ->
     Body = elib_param:post(Req),
     case {positive_id(cowboy_req:binding(application_id, Req)), Body} of

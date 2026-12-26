@@ -66,6 +66,7 @@ files += ['test/common/eunit_runner.erl', 'test/common/meck_helper.erl', 'test/a
           'test/api/enterprise_oa_expiry_http_checks.erl',
           'test/api/enterprise_admin_governance_pg_checks.erl',
           'test/api/enterprise_app_credential_lifecycle_http_pg_tests.erl',
+          'test/api/legacy_app_credential_fixture.erl',
           'test/api/enterprise_webhook_write_http_checks.erl']
 files += ['test/lib/organization/organization_invite_race_pg_checks.erl',
           'test/lib/organization/organization_membership_journey_pg_checks.erl',

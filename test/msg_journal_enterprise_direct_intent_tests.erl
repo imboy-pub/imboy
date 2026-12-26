@@ -4,8 +4,7 @@
 direct_intent_is_tied_to_signed_request_scope_and_policy_test() ->
     Ctx = #{
         authentication => hmac,
-        source_kind => application,
-        application_id => 7,
+        source_kind => integration_system,
         source_id => 7,
         credential_id => 8,
         organization_id => 9
@@ -21,18 +20,16 @@ direct_intent_is_tied_to_signed_request_scope_and_policy_test() ->
         headers => #{<<"idempotency-key">> => <<"a">>, <<"x-imboy-organization">> => <<"org">>}
     },
     {ok, Fingerprint} = enterprise_internal_request:signed_message_fingerprint(Request),
-    Binding = #{credential_domain => application, credential_id => 8, organization_id => 9},
+    Binding = #{credential_domain => integration_system, credential_id => 8, organization_id => 9},
     Grant = #{
         source_id => 7,
-        principal_user_id => 100,
-        application_organization_id => null,
+        principal_user_id => null,
         expires_at_ms => erlang:system_time(millisecond) + 60000
     },
     Witness = #{message_fingerprint => Fingerprint, binding => Binding, grant => Grant},
     Mods = [
         enterprise_message_logic,
         enterprise_internal_boundary,
-        enterprise_application_repo,
         msg_journal_enterprise_account_revision,
         msg_journal_enterprise_identity_revision,
         msg_journal_organization_member_revision,
@@ -45,16 +42,9 @@ direct_intent_is_tied_to_signed_request_scope_and_policy_test() ->
             enforce,
             fun(conn, TestedCtx, <<"INT-09">>, undefined) when TestedCtx =:= Ctx -> ok end
         ),
-        meck:expect(
-            enterprise_application_repo,
-            find_by_id_tx,
-            fun(conn, 7) ->
-                {ok, #{<<"organization_id">> => null, <<"principal_user_id">> => 100}}
-            end
-        ),
         meck:expect(enterprise_message_logic, prepare_direct_tx, fun(
             conn,
-            #{principal_user_id := 100},
+            #{source_kind := integration_system, source_id := 7},
             #{
                 recipient_user_id := <<"to">>,
                 content := <<"body">>,
@@ -62,18 +52,16 @@ direct_intent_is_tied_to_signed_request_scope_and_policy_test() ->
             }
         ) ->
             {ok, #{
-                sender_kind => <<"application">>,
+                sender_kind => <<"system">>,
                 sender_uid => 100,
                 recipient_uid => 101,
                 msg_type => <<"text">>,
                 payload => #{}
             }}
         end),
-        meck:expect(
-            enterprise_message_logic,
-            direct_resource_scope,
-            fun(_) -> {ok, {<<"application">>, undefined, <<"to">>, inline}} end
-        ),
+        meck:expect(enterprise_message_logic, direct_resource_scope, fun(_) ->
+            {ok, {<<"system">>, undefined, <<"to">>, inline}}
+        end),
         ?assertMatch(
             {ok, #{
                 message_fingerprint := Fingerprint, receipt := #{key := _}, recipient_uid := 101
@@ -120,7 +108,7 @@ direct_intent_is_tied_to_signed_request_scope_and_policy_test() ->
         meck:expect(
             msg_journal_enterprise_identity_revision,
             verified_tx,
-            fun(conn, 9, application, 7) -> {ok, {<<"mapping">>, 3, <<"mapping">>}} end
+            fun(conn, 9, integration_system, 7) -> {ok, {<<"mapping">>, 3, <<"mapping">>}} end
         ),
         meck:expect(
             msg_journal_organization_member_revision,
@@ -130,7 +118,7 @@ direct_intent_is_tied_to_signed_request_scope_and_policy_test() ->
         meck:expect(
             enterprise_external_identity_repo,
             active_human_snapshot_tx,
-            fun(conn, 9, application, 7, <<"to">>) -> {ok, 101} end
+            fun(conn, 9, integration_system, 7, <<"to">>) -> {ok, 101} end
         ),
         ?assertMatch(
             {ok, #{
@@ -146,7 +134,7 @@ direct_intent_is_tied_to_signed_request_scope_and_policy_test() ->
         meck:expect(
             enterprise_external_identity_repo,
             active_human_snapshot_tx,
-            fun(conn, 9, application, 7, <<"to">>) -> {ok, 102} end
+            fun(conn, 9, integration_system, 7, <<"to">>) -> {ok, 102} end
         ),
         ?assertEqual(
             {error, identity_not_mapped},
@@ -277,22 +265,24 @@ enterprise_intent_wal_event_preserves_payload_and_origin_test() ->
     ).
 
 resource_grant_rebuilds_fresh_inline_payload_and_rejects_scope_change_test() ->
-    Binding = #{credential_domain => application, organization_id => 9, credential_id => 8},
+    Binding = #{credential_domain => integration_system, organization_id => 9, credential_id => 8},
     Expiry = erlang:system_time(millisecond) + 60000,
+    Scope = {<<"human">>, <<"employee">>, <<"to">>, inline},
     Resource = #{
         credential_binding => Binding,
-        resource_scope => {<<"application">>, undefined, <<"to">>, inline},
-        sender_kind => <<"application">>,
+        resource_scope => Scope,
+        sender_kind => <<"human">>,
         sender_uid => 100,
         recipient_uid => 101,
-        source_kind => application,
+        source_kind => integration_system,
         source_id => 7,
         organization_id => 9,
         origin_extra => undefined,
         expires_at_ms => Expiry
     },
     Input = #{
-        <<"sender_mode">> => <<"application">>,
+        <<"sender_mode">> => <<"human">>,
+        <<"sender_user_id">> => <<"employee">>,
         <<"recipient_user_id">> => <<"to">>,
         <<"msg_type">> => <<"text">>,
         <<"content">> => <<"new message">>
@@ -331,10 +321,10 @@ resource_grant_rebuilds_fresh_inline_payload_and_rejects_scope_change_test() ->
     ).
 
 replicated_resource_grant_roundtrip_and_tamper_test() ->
-    Binding = #{credential_domain => application, organization_id => 9, credential_id => 8},
+    Binding = #{credential_domain => integration_system, organization_id => 9, credential_id => 8},
     Expiry = erlang:system_time(millisecond) + 60000,
     Rules = [
-        {<<"enterprise-external-identities:9:application:7">>, 3,
+        {<<"enterprise-external-identities:9:integration_system:7">>, 3,
             <<"external-identity-bindings-v1">>},
         {<<"enterprise-account:101">>, 4, <<"active:0">>},
         {<<"organization-member:9:101">>, 5, <<"member">>}
@@ -354,7 +344,7 @@ replicated_resource_grant_roundtrip_and_tamper_test() ->
     },
     Resource = #{
         credential_binding => Binding,
-        resource_scope => {<<"application">>, undefined, <<"to">>, inline},
+        resource_scope => {<<"human">>, <<"employee">>, <<"to">>, inline},
         sender_uid => 100,
         recipient_uid => 101,
         source_id => 7,
@@ -369,7 +359,8 @@ replicated_resource_grant_roundtrip_and_tamper_test() ->
             path => <<"/api/internal/v1/messages/direct">>,
             query => <<>>,
             body => jsone:encode(#{
-                <<"sender_mode">> => <<"application">>,
+                <<"sender_mode">> => <<"human">>,
+                <<"sender_user_id">> => <<"employee">>,
                 <<"recipient_user_id">> => <<"to">>,
                 <<"msg_type">> => <<"text">>,
                 <<"content">> => Content
@@ -383,7 +374,9 @@ replicated_resource_grant_roundtrip_and_tamper_test() ->
             binding => Binding,
             message_fingerprint => Fingerprint,
             grant => #{source_id => 7, expires_at_ms => Expiry},
-            authority_revisions => [{<<"enterprise-credential-authority:application:8">>, 1, <<1>>}]
+            authority_revisions => [
+                {<<"enterprise-credential-authority:integration_system:8">>, 1, <<1>>}
+            ]
         }
     end,
     Env = application:get_env(imboy, journal_lease_tenant),
@@ -586,7 +579,9 @@ enterprise_send_binds_receipt_and_rejects_mismatched_lease_test() ->
     Witness = #{
         organization_id => 9,
         grant_key => <<"credential">>,
-        binding => #{credential_domain => application, organization_id => 9, credential_id => 8},
+        binding => #{
+            credential_domain => integration_system, organization_id => 9, credential_id => 8
+        },
         grant => #{source_id => 7}
     },
     Intent = #{
@@ -594,7 +589,7 @@ enterprise_send_binds_receipt_and_rejects_mismatched_lease_test() ->
         recipient_uid => 101,
         msg_type => <<"text">>,
         payload => #{<<"content">> => <<"body">>, <<"origin">> => #{}},
-        source_kind => application,
+        source_kind => integration_system,
         source_id => 7,
         organization_id => 9,
         sender_kind => <<"human">>,
@@ -659,7 +654,9 @@ enterprise_send_binds_receipt_and_rejects_mismatched_lease_test() ->
             decide,
             fun(<<"POST">>, <<"/api/internal/v1/messages/direct">>, #{}, Authenticate) ->
                 {ok, Ctx} = Authenticate(),
-                ?assertMatch(#{application_id := 7, organization_id := 9, credential_id := 8}, Ctx),
+                ?assertMatch(
+                    #{integration_system_id := 7, organization_id := 9, credential_id := 8}, Ctx
+                ),
                 {ok, Ctx}
             end
         ),
@@ -760,16 +757,18 @@ enterprise_send_binds_receipt_and_rejects_mismatched_lease_test() ->
         end
     end.
 
-%% 应用代发此前只落 WAL、不触发在线投递（端上要重进会话才出现）；
+%% 历史应用代发测试已收敛为系统来源：企业来源消息此前只落 WAL、不触发在线投递；
 %% 现在与 human 走同一条 after_enterprise_append 链。
-enterprise_application_send_notifies_recipient_test() ->
+enterprise_system_send_notifies_recipient_test() ->
     Request = #{
         method => <<"POST">>, path => <<"/api/internal/v1/messages/direct">>, headers => #{}
     },
     Witness = #{
         organization_id => 9,
         grant_key => <<"credential">>,
-        binding => #{credential_domain => application, organization_id => 9, credential_id => 8},
+        binding => #{
+            credential_domain => integration_system, organization_id => 9, credential_id => 8
+        },
         grant => #{source_id => 7}
     },
     Lease = #{
@@ -783,10 +782,10 @@ enterprise_application_send_notifies_recipient_test() ->
         recipient_uid => 101,
         msg_type => <<"text">>,
         payload => #{<<"content">> => <<"body">>, <<"origin">> => #{}},
-        source_kind => application,
+        source_kind => integration_system,
         source_id => 7,
         organization_id => 9,
-        sender_kind => <<"application">>,
+        sender_kind => <<"system">>,
         expires_at_ms => erlang:system_time(millisecond) + 60000,
         receipt => #{key => <<"receipt">>},
         resource_revisions => [{<<"resource">>, 1, <<1>>}],
@@ -864,7 +863,10 @@ enterprise_application_send_notifies_recipient_test() ->
 %% 准入占用（只由最后的 Ra 追加消费），之后 Journal 仍是唯一权威。
 cold_credential_is_admitted_from_pg_without_reserving_the_nonce_test() ->
     Request = signed_direct_request(),
-    Signed = #{credential_domain => application, headers => #{}},
+    Signed = #{
+        credential_domain => integration_system,
+        headers => #{<<"x-imboy-organization">> => <<"org">>}
+    },
     Witness = #{admitted => true},
     Env = application:get_env(imboy, journal_lease_tenant),
     ok = application:set_env(imboy, journal_lease_tenant, {dedicated, <<"admission">>}),
@@ -876,6 +878,7 @@ cold_credential_is_admitted_from_pg_without_reserving_the_nonce_test() ->
         enterprise_internal_signature_repo,
         msg_journal_enterprise_nonce,
         enterprise_application_directory_revision,
+        enterprise_binding_revision,
         journal_revision_guard,
         msg_journal_organization_lifecycle_revision,
         msg_journal_enterprise_credential,
@@ -889,12 +892,18 @@ cold_credential_is_admitted_from_pg_without_reserving_the_nonce_test() ->
         ),
         ok = meck:expect(elib_pg, with_tx, fun(Body) -> Body(conn) end),
         ok = meck:expect(enterprise_internal_signature, parse, fun(#{}, _) -> {ok, Signed} end),
+        ok = meck:expect(enterprise_internal_auth, organization_target, fun(_) ->
+            {ok, <<"org">>}
+        end),
+        ok = meck:expect(enterprise_binding_revision, verified_tx, fun(conn, 7, <<"org">>) ->
+            {ok, {<<"binding-key">>, 4, <<1, 9:64, 0:64>>}, 9, null}
+        end),
         ok = meck:expect(enterprise_internal_auth, with_unreserved_authority_tx, fun(
             conn, <<"POST">>, _Path, <<>>, <<"{}">>, #{headers := #{}}, Use
         ) ->
             Use(
                 #{
-                    source_kind => application,
+                    source_kind => integration_system,
                     source_id => 7,
                     credential_id => 8,
                     organization_id => 9
@@ -1074,16 +1083,21 @@ credential_refresh_outcomes_test() ->
 credential_reader_names_the_states_postgresql_can_decide_test() ->
     Now = erlang:system_time(millisecond),
     Request = signed_direct_request(),
-    Signed = #{credential_domain => application, headers => #{}, nonce => <<"n">>, seconds => 1},
-    Binding = #{credential_domain => application, organization_id => 9, credential_id => 8},
+    Signed = #{
+        credential_domain => integration_system,
+        headers => #{},
+        nonce => <<"n">>,
+        seconds => 1
+    },
+    Binding = #{credential_domain => integration_system, organization_id => 9, credential_id => 8},
     Grant = #{signing_secret => <<"secret">>, expires_at_ms => Now + 60000, source_id => 7},
     Lease = #{tenant => <<"reader">>, actor => 100, subject => 101, expires_at_ms => Now + 60000},
-    CredentialKey = enterprise_credential_revision:key(application, 8),
+    CredentialKey = enterprise_credential_revision:key(integration_system, 8),
     Resolved = #{
         CredentialKey => {resolved, 4, <<1>>},
-        enterprise_source_revision:key(application, 7) => {resolved, 6, <<1>>},
+        enterprise_source_revision:key(integration_system, 7) => {resolved, 6, <<1>>},
         msg_journal_organization_lifecycle_revision:key(9) => {resolved, 5, <<"active">>},
-        enterprise_application_directory_revision:key(7) => {resolved, 2, <<"mapping-v1">>}
+        enterprise_binding_revision:key(7, <<"org">>) => {resolved, 2, <<1, 9:64, 0:64>>}
     },
     Env = application:get_env(imboy, journal_lease_tenant),
     ok = application:set_env(imboy, journal_lease_tenant, {dedicated, <<"reader">>}),
@@ -1110,7 +1124,7 @@ credential_reader_names_the_states_postgresql_can_decide_test() ->
         meck:expect(msg_journal_enterprise_nonce, nonce_key, fun(_, _, _) -> <<"nonce-key">> end),
         meck:expect(msg_journal_enterprise_credential, wire_key, fun(_) -> {ok, <<"wire-key">>} end),
         meck:expect(msg_journal_enterprise_credential, open_wire, fun(_, _, _, _) ->
-            {ok, Binding, Grant, 3, 4, 6, 5, {2, null}, 0}
+            {ok, Binding, Grant, 3, 4, 6, 5, {2, 0}, 0}
         end),
         Read =
             fun() ->
@@ -1179,7 +1193,7 @@ signed_direct_request() ->
         path => <<"/api/internal/v1/messages/direct">>,
         query => <<>>,
         body => <<"{}">>,
-        headers => #{}
+        headers => #{<<"x-imboy-organization">> => <<"org">>}
     }.
 
 %% 按进程字典里的队列依次给出读结果；队列耗尽即让用例失败。
@@ -1415,7 +1429,12 @@ unsupported_attachment_does_not_enter_cold_pg_preparation_test() ->
         meck:unload(Mods)
     end.
 
-enterprise_group_provisions_only_owned_human_route_test() ->
+enterprise_group_provisions_only_owned_human_route_test_() ->
+    {timeout, 35, fun() ->
+        pure_mock_fixture:run(fun enterprise_group_provisions_only_owned_human_route/0)
+    end}.
+
+enterprise_group_provisions_only_owned_human_route() ->
     Resource = #{
         sender_kind => <<"human">>,
         sender_uid => 101,
@@ -1514,7 +1533,12 @@ enterprise_group_provisions_only_owned_human_route_test() ->
 restore_env(Key, {ok, Value}) -> application:set_env(imboy, Key, Value);
 restore_env(Key, undefined) -> application:unset_env(imboy, Key).
 
-enterprise_group_writer_binds_snapshot_and_notifies_once_test() ->
+enterprise_group_writer_binds_snapshot_and_notifies_once_test_() ->
+    {timeout, 35, fun() ->
+        pure_mock_fixture:run(fun enterprise_group_writer_binds_snapshot_and_notifies_once/0)
+    end}.
+
+enterprise_group_writer_binds_snapshot_and_notifies_once() ->
     Tenant = <<"isolated-group">>,
     Expiry = erlang:system_time(millisecond) + 60000,
     Resource = #{
@@ -1525,7 +1549,7 @@ enterprise_group_writer_binds_snapshot_and_notifies_once_test() ->
         payload => #{<<"content">> => <<"hello">>},
         expires_at_ms => Expiry,
         route => {7, #{tenant => Tenant, actor => 101, expires_at_ms => Expiry}},
-        source_kind => application,
+        source_kind => integration_system,
         source_id => 1,
         organization_id => 9,
         receipt => #{key => <<"receipt">>},
@@ -1592,12 +1616,16 @@ enterprise_group_writer_binds_snapshot_and_notifies_once_test() ->
         restore_env(journal_lease_tenant, PreviousTenant)
     end.
 
-enterprise_group_intent_requires_exact_signed_workspace_scope_test() ->
+enterprise_group_intent_requires_exact_signed_workspace_scope_test_() ->
+    {timeout, 35, fun() ->
+        pure_mock_fixture:run(fun enterprise_group_intent_requires_exact_signed_workspace_scope/0)
+    end}.
+
+enterprise_group_intent_requires_exact_signed_workspace_scope() ->
     Ctx = #{
         organization_id => 9,
-        source_kind => application,
+        source_kind => integration_system,
         source_id => 7,
-        application_id => 7,
         credential_id => 8,
         authentication => hmac
     },
@@ -1615,7 +1643,9 @@ enterprise_group_intent_requires_exact_signed_workspace_scope_test() ->
     },
     {ok, Fingerprint} = enterprise_internal_request:signed_message_fingerprint(Request),
     Witness = #{
-        binding => #{credential_domain => application, organization_id => 9, credential_id => 8},
+        binding => #{
+            credential_domain => integration_system, organization_id => 9, credential_id => 8
+        },
         message_fingerprint => Fingerprint,
         grant => #{
             source_id => 7,

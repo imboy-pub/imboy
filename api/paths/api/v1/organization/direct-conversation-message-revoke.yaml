@@ -1,0 +1,69 @@
+post:
+  tags: [organization]
+  operationId: organizationDirectConversationRevokeMessage
+  summary: 撤回企业单聊消息 / Revoke an organization direct message
+  description: |
+    由消息发送者撤回自己发送且属于该组织单聊会话的可见消息。写入组织域历史墓碑并移除
+    活动 msg_c2c 行，历史/搜索/未读/已读目标立即按同一墓碑隔离；重复请求幂等返回
+    duplicate=true；非成员、非会话参与人、非发送者、不可见或不存在一律拒绝。成功/重复/拒绝
+    记录元数据审计（无正文）。个人 C2C 消息不受影响。
+    Lets the sender revoke their own visible message in this organization direct conversation.
+    The organization-scoped tombstone hides the message from history, search, unread and read
+    targets; duplicate requests are idempotent. Denials are fail-closed. Metadata-only audit is
+    recorded; personal C2C semantics are untouched.
+    发送端收到 C2C_SERVER_ACK 只确认 Journal 已持久化。调用此接口前，以该消息已在组织单聊历史中可见为准。
+    C2C_SERVER_ACK confirms Journal durability. Call this endpoint once the message is visible in organization direct conversation history.
+  parameters:
+  - name: organization_id
+    in: path
+    required: true
+    schema: { type: integer, format: int64, minimum: 1 }
+  - name: conversation_id
+    in: path
+    required: true
+    schema: { type: integer, format: int64, minimum: 1 }
+  requestBody:
+    required: true
+    content:
+      application/json:
+        schema:
+          type: object
+          required: [msg_id]
+          properties:
+            msg_id:
+              type: string
+              minLength: 1
+              maxLength: 128
+  responses:
+    '200':
+      description: 已撤回或幂等重复 / Revoked or idempotent duplicate
+      content:
+        application/json:
+          schema:
+            allOf:
+            - $ref: ../../../../components/schemas/Envelope.yaml
+            - type: object
+              required: [payload]
+              properties:
+                payload:
+                  type: object
+                  required: [organization_id, conversation_id, msg_id, action, duplicate, revoked_at]
+                  properties:
+                    organization_id: { type: integer, format: int64, minimum: 1 }
+                    conversation_id: { type: integer, format: int64, minimum: 1 }
+                    msg_id: { type: string }
+                    action: { type: string, enum: [revoke] }
+                    duplicate: { type: boolean }
+                    revoked_at: { type: integer, format: int64, minimum: 0 }
+    '400':
+      description: 参数非法 / Invalid parameters
+    '401':
+      description: 访问凭据无效 / Invalid access credentials
+    '403':
+      description: 非成员、非参与人或非发送者 / Ineligible or not the sender
+    '404':
+      description: 消息不存在或不在该企业单聊会话 / Message not found in this conversation
+    '405':
+      description: Method Not Allowed
+    '503':
+      description: 会话存储暂不可用 / Conversation storage unavailable

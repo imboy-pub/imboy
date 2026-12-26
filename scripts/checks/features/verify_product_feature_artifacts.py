@@ -26,13 +26,19 @@ class ArtifactError(ValueError):
 # - admin_dist_chunks: Admin dist 下动态 chunk 文件 glob；feature 被裁剪时 chunk
 #   文件必须不存在（文件级物理资产，非菜单/路由守卫）。
 # - flutter_payload_markers: release APK AOT payload（libapp.so）字符串 marker；
-#   marker 选自 generated_product_feature_routes.dart 中 probe 专属 GoRoute name，
-#   裁剪时路由代码不进编译单元、字符串不得残留。注意避开 '/moment/feed' 这类
-#   被核心页面硬编码引用的路径（contact_page.dart 残留跳转，会假阴）。
+#   marker 选用 moment 流程页面的完整 package URI。页面被裁剪时其库不进入
+#   编译单元；注意不要用短前缀（如 moment_feed），它会命中核心必然编译的
+#   moment_feed_refresh_wal / package:imboy/service/moment_feed_refresh.dart
+#   而假阳。也避开 '/moment/feed' 这类被核心页面硬编码引用的路径（
+#   contact_page.dart 残留跳转，会假阴）。
 PROBE_FEATURE_ASSETS = {
     "moment": {
         "admin_dist_chunks": ["moments-*.js"],
-        "flutter_payload_markers": [b"moment_create", b"moment_detail", b"moment_feed"],
+        "flutter_payload_markers": [
+            b"package:imboy/page/moment/moment_create_page.dart",
+            b"package:imboy/page/moment/moment_detail_page.dart",
+            b"package:imboy/page/moment/moment_feed_page.dart",
+        ],
     },
 }
 

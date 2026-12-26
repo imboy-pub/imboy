@@ -30,8 +30,8 @@ BUNDLE = API_DIR / 'openapi-internal.bundle.yaml'
 METHODS = {'get', 'post', 'put', 'patch', 'delete', 'head', 'options', 'trace'}
 
 # 自校验冻结口径（计划 §15.1 修正后）
-EXPECT_PATHS = 43
-EXPECT_OPS = 58
+EXPECT_PATHS = 46
+EXPECT_OPS = 62
 
 
 def load_yaml(path):
@@ -128,12 +128,20 @@ def selfcheck(bundle):
     if schema.get('additionalProperties') is not False:
         sys.exit('selfcheck: INT-07 response must reject unknown fields')
     for name, kind in (('object_key', 'string'), ('put_url', 'string'),
-                       ('upload_capability', 'string'), ('gateway', 'boolean'),
+                       ('upload', 'object'),
                        ('client_upload_id', 'string'), ('session_state', 'string'),
                        ('session_deadline', 'integer'), ('can_resume', 'boolean'),
                        ('retry_action', 'string')):
         if schema['properties'].get(name, {}).get('type') != kind:
             sys.exit('selfcheck: INT-07 %s must be %s' % (name, kind))
+    upload = schema['properties']['upload']
+    if upload.get('required') != ['transport', 'method', 'url', 'required_headers']:
+        sys.exit('selfcheck: INT-07 S3 upload descriptor must include all fields')
+    fields = upload['properties']
+    if fields['transport'].get('enum') != ['s3_put'] or fields['method'].get('enum') != ['PUT']:
+        sys.exit('selfcheck: INT-07 upload must be S3 PUT')
+    if fields['required_headers'].get('additionalProperties') != {'type': 'string'}:
+        sys.exit('selfcheck: INT-07 upload headers must map names to strings')
     if schema['properties']['expires_at'].get('type') != 'integer':
         sys.exit('selfcheck: INT-07 expires_at not integer')
     if schema['properties']['upload_expires_at'].get('type') != 'integer':

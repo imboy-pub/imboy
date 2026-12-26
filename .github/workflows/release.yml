@@ -41,7 +41,7 @@ jobs:
       PRERELEASE: ${{ steps.contract.outputs.PRERELEASE }}
       FRONTEND_SHA: ${{ steps.contract.outputs.FRONTEND_SHA }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ inputs.release_tag || github.sha }}
       - name: Validate tag, VERSION, environment and frontend source
@@ -96,7 +96,7 @@ jobs:
 
     steps:
       - name: Checkout (pinned to tag ref)
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.release-contract.outputs.IMBOY_GIT_SHA }} # 固定检出 release-contract 已验证的不可变 commit
 
@@ -120,18 +120,18 @@ jobs:
           echo "IMAGE_NAME=${image}" >> "$GITHUB_ENV"
 
       - name: Set up QEMU for ARM64 build
-        uses: docker/setup-qemu-action@v4
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
         with:
           platforms: arm64
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
       # 认证说明（Golden Gates 计划附录 C 第 1 条）：
       # 仓库内推 GHCR 的标准做法是原生 GITHUB_TOKEN + packages:write。
       # 若组织/仓库策略要求 PAT 级 token（或需推送其它 registry），由仓库
       # 管理员（用户本人）配置到 GitHub Secrets 后在此替换——AI 会话不代办。
       - name: Login to GitHub Container Registry
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -139,7 +139,7 @@ jobs:
 
       - name: Build and push candidate image
         id: push
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           file: ./docker/backend_Dockerfile
@@ -197,7 +197,7 @@ jobs:
 
     steps:
       - name: Checkout imboy-admin-frontend (PUBLIC)
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: imboy-pub/imboy-admin-frontend
           ref: ${{ needs.release-contract.outputs.FRONTEND_SHA }}
@@ -219,14 +219,14 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Set up QEMU for ARM64 build
-        uses: docker/setup-qemu-action@v4
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
         with:
           platforms: arm64
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
       - name: Login to GitHub Container Registry
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -234,7 +234,7 @@ jobs:
 
       - name: Build and push admin candidate image
         id: push
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: imboyadmin
           file: imboyadmin/Dockerfile
@@ -286,7 +286,7 @@ jobs:
 
     steps:
       - name: Checkout (pinned to tag ref)
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.release-contract.outputs.IMBOY_GIT_SHA }}
 
@@ -301,14 +301,14 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Set up QEMU for ARM64 build
-        uses: docker/setup-qemu-action@v4
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
         with:
           platforms: arm64
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
       - name: Login to GitHub Container Registry
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -316,7 +316,7 @@ jobs:
 
       - name: Build and push PostgreSQL 18 candidate image
         id: push
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           file: ./docker/pg18_Dockerfile
@@ -357,15 +357,15 @@ jobs:
       WIDGET_IMAGE_DIGEST_REF: ${{ steps.digest.outputs.WIDGET_IMAGE_DIGEST_REF }}
       FRONTEND_VERSION: ${{ steps.identity.outputs.FRONTEND_VERSION }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.release-contract.outputs.IMBOY_GIT_SHA }}
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: imboy-pub/imboy-admin-frontend
           ref: ${{ needs.release-contract.outputs.FRONTEND_SHA }}
           path: imboyadmin
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: '1.3.14' # Same pinned toolchain as frontend CI.
       - name: Resolve Widget identity and check source pairing
@@ -386,18 +386,18 @@ jobs:
           bun run build:widget
           bun run verify:widget
       - name: Set up QEMU for ARM64 build
-        uses: docker/setup-qemu-action@v4
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
         with:
           platforms: arm64
-      - uses: docker/setup-buildx-action@v4
-      - uses: docker/login-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Build and push verified Widget assets
         id: push
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: imboyadmin
           file: imboyadmin/Dockerfile.widget
@@ -464,11 +464,11 @@ jobs:
     timeout-minutes: 60
     steps:
       - name: Checkout (harness + compose at tag)
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.build-candidate.outputs.IMBOY_GIT_SHA }}
       - name: Login to GHCR (compose pull candidate digests)
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -513,13 +513,13 @@ jobs:
 
     steps:
       - name: Login to GHCR for manifest verification
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Set up Docker Buildx for manifest verification
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Verify all four candidate indexes include AMD64 and ARM64
         env:
           BACKEND_REF: ${{ needs.build-candidate.outputs.IMAGE_DIGEST_REF }}

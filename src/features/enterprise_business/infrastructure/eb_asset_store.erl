@@ -265,20 +265,48 @@ check_download(OrgId, WorkspaceId, AssetId) ->
         {error, _} = Error -> Error
     end.
 
-%% V3（B01 §4 / BEAM=0）：对象存储侧有界 HEAD 元数据（confirm 完整性证据
-%% 之一）；正文不再全量读进 BEAM。只回 size，不暴露 key/bucket/endpoint。
+%% Confirm uses the frozen location and a byte digest from the isolated worker.
+%% The caller receives only the verified length, without storage location details.
 -spec head_content(integer(), integer(), integer()) ->
     {ok, #{size := non_neg_integer()}} | {error, term()}.
 head_content(OrgId, WorkspaceId, AssetId) ->
-    case download_location(OrgId, WorkspaceId, AssetId) of
-        {ok, #{namespace := Ns, container := Container, key := Key}} ->
-            case attachment_storage_garage:head_bounded(Ns, Container, Key) of
-                {ok, #{size := Size}} -> {ok, #{size => Size}};
-                {error, not_found} -> {error, not_found};
-                {error, R} -> {error, {object_store, R}}
+    case verified_content_location(OrgId, WorkspaceId, AssetId) of
+        {ok, Sha, ExpectedSize, Location} ->
+            verify_content_size_and_hash(Location, Sha, ExpectedSize);
+        {error, _} = Error ->
+            Error
+    end.
+
+verified_content_location(OrgId, WorkspaceId, AssetId) ->
+    eb_pg_exec:with_tenant(OrgId, WorkspaceId, fun() ->
+        case eb_pg_asset_meta:fetch_asset(OrgId, WorkspaceId, AssetId) of
+            {ok, #{status := deleted}} ->
+                {error, not_found};
+            {ok, Row = #{object_hash := Sha, size_bytes := ExpectedSize}} ->
+                case download_snapshot(Row) of
+                    {ok, #{driver := garage} = Location} -> {ok, Sha, ExpectedSize, Location};
+                    _ -> {error, location_unverified}
+                end;
+            {error, _} = Error ->
+                Error;
+            _ ->
+                {error, location_unverified}
+        end
+    end).
+
+verify_content_size_and_hash(Location, Sha, ExpectedSize) ->
+    case attachment_storage_garage:head_bounded(Location) of
+        {ok, #{size := Size}} when Size =:= ExpectedSize ->
+            case attachment_worker_port:verify_location(Location, Sha, Size) of
+                ok -> {ok, #{size => Size}};
+                {error, Reason} -> {error, {object_store, Reason}}
             end;
+        {ok, #{size := OtherSize}} ->
+            {error, {size_mismatch, ExpectedSize, OtherSize}};
+        {error, not_found} ->
+            {error, not_found};
         {error, Reason} ->
-            {error, Reason}
+            {error, {object_store, Reason}}
     end.
 
 -spec presign_download(integer(), integer(), integer()) -> {ok, binary()} | {error, term()}.

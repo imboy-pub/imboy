@@ -88,16 +88,18 @@ annotate(Seats, Presences, NowSec) when is_list(Seats), is_list(Presences) ->
         is_map_key(business_identity_id, P)
     ]),
     [
-        S#{derived_status =>
-            seat_status(
-                S,
-                maps:get(
-                    {maps:get(organization_id, S, 0), maps:get(business_identity_id, S, 0)},
-                    ByIdentity,
-                    undefined
-                ),
-                NowSec
-            )}
+        S#{
+            derived_status =>
+                seat_status(
+                    S,
+                    maps:get(
+                        {maps:get(organization_id, S, 0), maps:get(business_identity_id, S, 0)},
+                        ByIdentity,
+                        undefined
+                    ),
+                    NowSec
+                )
+        }
      || S <- Seats, is_map(S)
     ];
 annotate(_Seats, _Presences, _NowSec) ->

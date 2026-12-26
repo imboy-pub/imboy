@@ -1,138 +1,61 @@
 get:
-  tags:
-  - user
-  summary: 读取附件内容
+  tags: [user]
+  summary: 兑换附件下载票据
   operationId: attachmentContentGet
-  description: 专用 ticket 能力认证；每次读取重新检查当前 ACL，支持单个 bytes Range。响应为二进制流，private,no-store，不是业务 JSON 信封。 / Ticket capability,
-    current ACL recheck, single byte range, binary stream.
+  description: 兑换既有下载票据时重新验证当前附件访问权限。客户端使用返回的短期 URL 直接向对象存储 GET。
   parameters:
   - name: ticket
     in: query
     required: true
-    schema:
-      type: string
-      minLength: 1
-    description: ticket
-  - name: Range
-    in: header
-    required: false
-    schema:
-      type: string
-      pattern: ^bytes=([0-9]+-[0-9]*|-[0-9]+)$
-    description: Range
+    schema: {type: string, minLength: 1}
+    description: 附件下载票据
   security: []
   responses:
     '200':
-      description: 完整内容 / Full content
+      description: 附件下载描述
       headers:
-        Content-Type:
-          schema:
-            type: string
-          description: 附件 MIME 类型
-        Content-Length:
-          schema:
-            type: integer
-          description: 返回字节数
-        Content-Range:
-          schema:
-            type: string
-          description: 仅 206 返回
+        Cache-Control:
+          schema: {type: string, enum: ['private, no-store']}
       content:
-        application/octet-stream:
+        application/json:
           schema:
-            type: string
-            format: binary
-    '206':
-      description: 部分内容 / Partial content
-      headers:
-        Content-Type:
-          schema:
-            type: string
-          description: 附件 MIME 类型
-        Content-Length:
-          schema:
-            type: integer
-          description: 返回字节数
-        Content-Range:
-          schema:
-            type: string
-          description: 仅 206 返回
-      content:
-        application/octet-stream:
-          schema:
-            type: string
-            format: binary
+            allOf:
+            - $ref: '../../../../components/schemas/Envelope.yaml'
+            - type: object
+              required: [payload]
+              properties:
+                payload:
+                  type: object
+                  required: [url, expires_at, method]
+                  properties:
+                    url: {type: string, format: uri}
+                    expires_at: {type: integer, format: int64, description: 签名链接过期时间（Unix 秒）}
+                    method: {type: string, enum: [GET]}
     '403':
-      description: ticket 无效、过期或 ACL 已撤销
-    '404':
-      description: 对象不存在
-    '416':
-      description: Range 无效或越界
-    '502':
-      description: 上游读取失败
-    '504':
-      description: 上游读取超时
+      description: 票据无效、过期、当前无法访问对象或无法签发下载描述
+      headers:
+        Cache-Control:
+          schema: {type: string, enum: ['private, no-store']}
 head:
-  tags:
-  - user
-  summary: 读取附件内容头
+  tags: [user]
+  summary: 检查附件下载票据
   operationId: attachmentContentHead
-  description: 专用 ticket 能力认证；每次读取重新检查当前 ACL，支持单个 bytes Range。响应为二进制流，private,no-store，不是业务 JSON 信封。 / Ticket capability,
-    current ACL recheck, single byte range, binary stream.
+  description: 按 GET 的规则重新验证票据及当前权限，成功时返回空响应。
   parameters:
   - name: ticket
     in: query
     required: true
-    schema:
-      type: string
-      minLength: 1
-    description: ticket
-  - name: Range
-    in: header
-    required: false
-    schema:
-      type: string
-      pattern: ^bytes=([0-9]+-[0-9]*|-[0-9]+)$
-    description: Range
+    schema: {type: string, minLength: 1}
+    description: 附件下载票据
   security: []
   responses:
     '200':
-      description: 完整内容 / Full content
+      description: 票据有效
       headers:
-        Content-Type:
-          schema:
-            type: string
-          description: 附件 MIME 类型
-        Content-Length:
-          schema:
-            type: integer
-          description: 返回字节数
-        Content-Range:
-          schema:
-            type: string
-          description: 仅 206 返回
-    '206':
-      description: 部分内容 / Partial content
-      headers:
-        Content-Type:
-          schema:
-            type: string
-          description: 附件 MIME 类型
-        Content-Length:
-          schema:
-            type: integer
-          description: 返回字节数
-        Content-Range:
-          schema:
-            type: string
-          description: 仅 206 返回
+        Cache-Control:
+          schema: {type: string, enum: ['private, no-store']}
     '403':
-      description: ticket 无效、过期或 ACL 已撤销
-    '404':
-      description: 对象不存在
-    '416':
-      description: Range 无效或越界
-    '502':
-      description: 上游读取失败
-    '504':
-      description: 上游读取超时
+      description: 票据无效、过期、当前无法访问对象或无法签发下载描述
+      headers:
+        Cache-Control:
+          schema: {type: string, enum: ['private, no-store']}

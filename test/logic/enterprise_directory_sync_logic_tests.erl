@@ -9,6 +9,9 @@
 ]).
 -include_lib("eunit/include/eunit.hrl").
 
+%% ibs_ 源作用域（source_id = 1，本文件夹具语义）。
+-define(SRC, {<<"integration_system">>, 1}).
+
 validation_test() ->
     Body = body(),
     ?assertEqual(ok, enterprise_directory_sync_logic:validate(Body)),
@@ -89,7 +92,9 @@ same_connection_audit_failure_test() ->
             {ok, inserted}
         end),
         meck:expect(organization_repo, update_tx, fun(conn, 10, _, null, null) -> {ok, #{}} end),
-        meck:expect(enterprise_directory_source_repo, save_organization_tx, fun(conn, 1, _, 10, _) ->
+        meck:expect(enterprise_directory_source_repo, save_organization_tx, fun(
+            conn, ?SRC, _, 10, _
+        ) ->
             ok
         end),
         meck:expect(enterprise_audit_event_repo, append_tx, fun(conn, 10, _) ->
@@ -106,7 +111,7 @@ claim_projects_pending_membership_and_departments_test() ->
     with_sync_mocks(fun() ->
         meck:new(organization_department_pg, [non_strict, no_link]),
         try
-            meck:expect(enterprise_source_person_repo, claim_tx, fun(conn, 1, <<"person">>, 42) ->
+            meck:expect(enterprise_source_person_repo, claim_tx, fun(conn, ?SRC, <<"person">>, 42) ->
                 {ok, #{<<"user_id">> => 42}}
             end),
             Pending = #{
@@ -120,7 +125,7 @@ claim_projects_pending_membership_and_departments_test() ->
             meck:expect(
                 enterprise_directory_source_repo,
                 pending_projections_tx,
-                fun(conn, 1, <<"person">>) -> {ok, [Pending]} end
+                fun(conn, ?SRC, <<"person">>) -> {ok, [Pending]} end
             ),
             meck:expect(
                 enterprise_directory_source_repo,
@@ -130,7 +135,7 @@ claim_projects_pending_membership_and_departments_test() ->
             meck:expect(
                 enterprise_directory_source_repo,
                 department_tx,
-                fun(conn, 1, 10, <<"dept">>) -> {ok, #{<<"department_id">> => 20}} end
+                fun(conn, ?SRC, 10, <<"dept">>) -> {ok, #{<<"department_id">> => 20}} end
             ),
             meck:expect(
                 organization_department_pg,
@@ -140,12 +145,12 @@ claim_projects_pending_membership_and_departments_test() ->
             meck:expect(
                 enterprise_directory_source_repo,
                 department_members_tx,
-                fun(conn, 1, 10, 42, [20]) -> ok end
+                fun(conn, ?SRC, 10, 42, [20]) -> ok end
             ),
             meck:expect(
                 enterprise_directory_source_repo,
                 save_membership_tx,
-                fun(conn, 1, 10, <<"person">>, true, 42, #{<<"version">> := 1}) -> ok end
+                fun(conn, ?SRC, 10, <<"person">>, true, 42, #{<<"version">> := 1}) -> ok end
             ),
             meck:expect(enterprise_audit_event_repo, append_tx, fun(conn, 10, _) -> {ok, #{}} end),
             ?assertMatch(
@@ -154,6 +159,13 @@ claim_projects_pending_membership_and_departments_test() ->
             ),
             ?assertEqual(
                 1, meck:num_calls(enterprise_directory_source_repo, department_members_tx, '_')
+            ),
+            %% T03 挂点：投影成功后同事务补默认工作区成员（组织 10、用户 42，恰一次）。
+            ?assertEqual(
+                1,
+                meck:num_calls(organization_first_entry_app, ensure_default_member_tx, [
+                    conn, 10, 42
+                ])
             )
         after
             meck:unload(organization_department_pg)
@@ -162,13 +174,13 @@ claim_projects_pending_membership_and_departments_test() ->
 
 claim_projection_requires_current_target_grant_test() ->
     with_sync_mocks(fun() ->
-        meck:expect(enterprise_source_person_repo, claim_tx, fun(conn, 1, _, 42) ->
+        meck:expect(enterprise_source_person_repo, claim_tx, fun(conn, ?SRC, _, 42) ->
             {ok, #{<<"user_id">> => 42}}
         end),
         meck:expect(
             enterprise_directory_source_repo,
             pending_projections_tx,
-            fun(conn, 1, _) -> {ok, [#{<<"organization_id">> => 10}]} end
+            fun(conn, ?SRC, _) -> {ok, [#{<<"organization_id">> => 10}]} end
         ),
         meck:expect(
             enterprise_directory_source_repo,
@@ -184,13 +196,13 @@ claim_projection_requires_current_target_grant_test() ->
 
 repeated_claim_does_not_reproject_governance_removal_test() ->
     with_sync_mocks(fun() ->
-        meck:expect(enterprise_source_person_repo, claim_tx, fun(conn, 1, _, 42) ->
+        meck:expect(enterprise_source_person_repo, claim_tx, fun(conn, ?SRC, _, 42) ->
             {ok, #{<<"user_id">> => 42}}
         end),
         meck:expect(
             enterprise_directory_source_repo,
             pending_projections_tx,
-            fun(conn, 1, _) -> {ok, []} end
+            fun(conn, ?SRC, _) -> {ok, []} end
         ),
         ?assertMatch(
             {ok, _},
@@ -228,7 +240,9 @@ authorization_expiry_prevents_completion_test() ->
             {ok, inserted}
         end),
         meck:expect(organization_repo, update_tx, fun(conn, 10, _, null, null) -> {ok, #{}} end),
-        meck:expect(enterprise_directory_source_repo, save_organization_tx, fun(conn, 1, _, 10, _) ->
+        meck:expect(enterprise_directory_source_repo, save_organization_tx, fun(
+            conn, ?SRC, _, 10, _
+        ) ->
             ok
         end),
         meck:expect(enterprise_audit_event_repo, append_tx, fun(conn, 10, _) -> {ok, #{}} end),
@@ -262,7 +276,9 @@ org_departure_does_not_retire_source_test() ->
     end).
 
 assert_org_departure() ->
-    meck:expect(enterprise_directory_member_repo, ensure_unshared_tx, fun(conn, 1, 10, 42) -> ok end),
+    meck:expect(enterprise_directory_member_repo, ensure_unshared_tx, fun(conn, ?SRC, 10, 42) ->
+        ok
+    end),
     prepare_person(),
     Spec = (person())#{
         <<"membership">> => #{
@@ -281,7 +297,9 @@ assert_org_departure() ->
     meck:expect(
         organization_member_logic,
         directory_remove_tx,
-        fun(conn, #{application_id := 1}, 10, 42) -> {ok, #{}} end
+        fun(conn, #{source_kind := integration_system, source_id := 1}, 10, 42) ->
+            {ok, #{}}
+        end
     ),
     ?assertMatch(
         {ok, applied, _},
@@ -295,12 +313,12 @@ assert_org_departure() ->
         meck:num_calls(
             enterprise_directory_source_repo,
             save_offboarding_tx,
-            [conn, 1, 10, '_', actual_removed]
+            [conn, ?SRC, 10, '_', actual_removed]
         )
     ),
     ?assertEqual([{<<"active">>, 1}], [
         {Status, Version}
-     || {_, {enterprise_source_person_repo, sync_tx, [conn, 1, _, _, Status, Version]}, _} <-
+     || {_, {enterprise_source_person_repo, sync_tx, [conn, ?SRC, _, _, Status, Version]}, _} <-
             meck:history(enterprise_source_person_repo)
     ]).
 
@@ -338,7 +356,7 @@ restore_passes_previous_source_status_test() ->
         meck:expect(
             enterprise_directory_source_repo,
             membership_tx,
-            fun(conn, 1, 10, _) ->
+            fun(conn, ?SRC, 10, _) ->
                 {ok, #{
                     <<"managed">> => true,
                     <<"source_version">> => 1,
@@ -395,14 +413,16 @@ owner_and_admin_guard_test() ->
                 {ok, #{}}
             end),
             meck:expect(enterprise_directory_source_repo, lock_source_tx, fun(conn, _) ->
-                {ok, #{}}
+                {ok, #{<<"id">> => 10}}
             end),
-            meck:expect(enterprise_directory_source_repo, authorize_member_tx, fun(conn, 1, 10, 42) ->
+            meck:expect(enterprise_directory_source_repo, authorize_member_tx, fun(
+                conn, ?SRC, 10, 42
+            ) ->
                 ok
             end),
             meck:expect(
                 organization_repo,
-                find_for_update_tx,
+                find_for_no_key_update_tx,
                 fun(conn, 10) -> {ok, #{<<"owner_id">> => 42, <<"status">> => <<"active">>}} end
             ),
             lists:foreach(
@@ -436,9 +456,18 @@ machine_departure_reuses_cleanup_test() ->
             elib_pg,
             %% The Journal member revision is fenced before the removal; its
             %% guard has its own suite and is a no-op for this file's assertions.
-            msg_journal_organization_member_revision
+            msg_journal_organization_member_revision,
+            %% The post-removal direct-conversation audit runs on its own
+            %% SAVEPOINT; the stubbed connection has no clause for it and the
+            %% audit is not what this case asserts (F-B-02).
+            organization_direct_conversation_audit
         ],
         fun() ->
+            meck:expect(organization_direct_conversation_audit, record_tx, fun(
+                _, _, _, _, _, _, _, _, _
+            ) ->
+                {ok, 1}
+            end),
             meck:expect(msg_journal_organization_member_revision, prepare_change_tx, fun(
                 conn, _, _
             ) ->
@@ -447,12 +476,14 @@ machine_departure_reuses_cleanup_test() ->
             meck:expect(enterprise_directory_source_repo, authorize_tx, fun(conn, _) ->
                 {ok, #{}}
             end),
-            meck:expect(enterprise_directory_source_repo, authorize_member_tx, fun(conn, 1, 10, 42) ->
+            meck:expect(enterprise_directory_source_repo, authorize_member_tx, fun(
+                conn, ?SRC, 10, 42
+            ) ->
                 ok
             end),
             meck:expect(
                 organization_repo,
-                find_for_update_tx,
+                find_for_no_key_update_tx,
                 fun(conn, 10) -> {ok, #{<<"owner_id">> => 99, <<"status">> => <<"active">>}} end
             ),
             meck:expect(
@@ -511,11 +542,14 @@ department_connection_test() ->
         meck:expect(elib_pg, query, fun(conn, _, [10, 20, 42, null]) ->
             {ok, [#{<<"user_id">> => 42}]}
         end),
-        meck:expect(elib_pg, execute, fun(conn, _, [20, 42]) -> {ok, 1} end),
+        meck:expect(elib_pg, execute, fun(conn, Sql, [20, 42, 7]) ->
+            ?assertNotEqual(nomatch, binary:match(Sql, <<"admin_source_system_id=$3">>)),
+            {ok, 1}
+        end),
         ?assertMatch(
             {ok, _, added}, organization_department_pg:insert_member_tx(conn, 10, 20, 42, null)
         ),
-        ?assertEqual({ok, removed}, organization_department_pg:delete_member_tx(conn, 20, 42)),
+        ?assertEqual({ok, removed}, organization_department_pg:delete_member_tx(conn, 20, 42, 7)),
         ?assertEqual(0, meck:num_calls(elib_pg, query, ['_', '_']))
     end).
 
@@ -528,8 +562,8 @@ department_create_and_parent_boundary_test() ->
                 enterprise_directory_source_repo,
                 department_tx,
                 fun
-                    (conn, 1, 10, <<"dept">>) -> {error, not_found};
-                    (conn, 1, 10, <<"foreign">>) -> {error, not_found}
+                    (conn, ?SRC, 10, <<"dept">>) -> {error, not_found};
+                    (conn, ?SRC, 10, <<"foreign">>) -> {error, not_found}
                 end
             ),
             meck:expect(
@@ -542,7 +576,7 @@ department_create_and_parent_boundary_test() ->
             meck:expect(
                 enterprise_directory_source_repo,
                 save_department_tx,
-                fun(conn, 1, 10, <<"dept">>, 20, _) -> ok end
+                fun(conn, ?SRC, 10, <<"dept">>, 20, _) -> ok end
             ),
             Spec = department(),
             ?assertMatch(
@@ -573,7 +607,7 @@ department_cycle_failure_test() ->
             meck:expect(
                 enterprise_directory_source_repo,
                 department_tx,
-                fun(conn, 1, 10, _) ->
+                fun(conn, ?SRC, 10, _) ->
                     {ok, #{<<"department_id">> => 20, <<"source_version">> => 1}}
                 end
             ),
@@ -604,15 +638,15 @@ unlinked_person_and_later_binding_test() ->
         meck:expect(
             enterprise_source_person_repo,
             sync_tx,
-            fun(conn, 1, _, _, _, _) -> {ok, #{<<"user_id">> => null}} end
+            fun(conn, ?SRC, _, _, _, _) -> {ok, #{<<"user_id">> => null}} end
         ),
-        meck:expect(enterprise_directory_source_repo, membership_tx, fun(conn, 1, 10, _) ->
+        meck:expect(enterprise_directory_source_repo, membership_tx, fun(conn, ?SRC, 10, _) ->
             {error, not_found}
         end),
         meck:expect(
             enterprise_directory_source_repo,
             save_membership_tx,
-            fun(conn, 1, 10, _, false, null, _) -> ok end
+            fun(conn, ?SRC, 10, _, false, null, _) -> ok end
         ),
         ?assertMatch(
             {ok, applied, _},
@@ -624,9 +658,9 @@ unlinked_person_and_later_binding_test() ->
         meck:expect(
             enterprise_source_person_repo,
             sync_tx,
-            fun(conn, 1, _, _, _, _) -> {ok, #{<<"user_id">> => 42}} end
+            fun(conn, ?SRC, _, _, _, _) -> {ok, #{<<"user_id">> => 42}} end
         ),
-        meck:expect(enterprise_directory_source_repo, membership_tx, fun(conn, 1, 10, _) ->
+        meck:expect(enterprise_directory_source_repo, membership_tx, fun(conn, ?SRC, 10, _) ->
             {ok, #{
                 <<"managed">> => false,
                 <<"projected_user_id">> => null,
@@ -642,7 +676,7 @@ unlinked_person_and_later_binding_test() ->
         meck:expect(
             enterprise_directory_source_repo,
             save_membership_tx,
-            fun(conn, 1, 10, _, true, 42, _) -> ok end
+            fun(conn, ?SRC, 10, _, true, 42, _) -> ok end
         ),
         ?assertMatch(
             {ok, applied, _},
@@ -655,7 +689,7 @@ unlinked_person_and_later_binding_test() ->
 same_version_does_not_restore_governance_removal_test() ->
     with_sync_mocks(fun() ->
         prepare_person(),
-        meck:expect(enterprise_directory_source_repo, membership_tx, fun(conn, 1, 10, _) ->
+        meck:expect(enterprise_directory_source_repo, membership_tx, fun(conn, ?SRC, 10, _) ->
             {ok, #{
                 <<"managed">> => true,
                 <<"projected_user_id">> => 42,
@@ -694,7 +728,7 @@ retirement_is_explicit_and_other_orgs_block_it_test() ->
         meck:expect(
             enterprise_directory_source_repo,
             retire_person_tx,
-            fun(conn, 1, _) -> {error, active_source_memberships} end
+            fun(conn, ?SRC, _) -> {error, active_source_memberships} end
         ),
         ?assertThrow(
             {abort_tx, active_source_memberships},
@@ -703,7 +737,7 @@ retirement_is_explicit_and_other_orgs_block_it_test() ->
             )
         ),
         ?assertEqual(0, meck:num_calls(enterprise_source_person_repo, sync_tx, '_')),
-        meck:expect(enterprise_directory_source_repo, retire_person_tx, fun(conn, 1, _) -> ok end),
+        meck:expect(enterprise_directory_source_repo, retire_person_tx, fun(conn, ?SRC, _) -> ok end),
         ?assertMatch(
             {ok, applied, _},
             enterprise_directory_sync_logic:sync_tx(
@@ -715,7 +749,7 @@ retirement_is_explicit_and_other_orgs_block_it_test() ->
             meck:num_calls(
                 enterprise_source_person_repo,
                 sync_tx,
-                [conn, 1, '_', '_', <<"removed">>, 2]
+                [conn, ?SRC, '_', '_', <<"removed">>, 2]
             )
         )
     end).
@@ -725,19 +759,19 @@ prepare_person() ->
         {ok, inserted}
     end),
     meck:expect(organization_repo, update_tx, fun(conn, 10, _, null, null) -> {ok, #{}} end),
-    meck:expect(enterprise_directory_source_repo, save_organization_tx, fun(conn, 1, _, 10, _) ->
+    meck:expect(enterprise_directory_source_repo, save_organization_tx, fun(conn, ?SRC, _, 10, _) ->
         ok
     end),
-    meck:expect(enterprise_source_person_repo, find_tx, fun(conn, 1, _) ->
+    meck:expect(enterprise_source_person_repo, find_tx, fun(conn, ?SRC, _) ->
         {ok, #{<<"user_id">> => 42}}
     end),
-    meck:expect(enterprise_source_person_repo, sync_tx, fun(conn, 1, _, _, _, _) ->
+    meck:expect(enterprise_source_person_repo, sync_tx, fun(conn, ?SRC, _, _, _, _) ->
         {ok, #{<<"user_id">> => 42}}
     end),
     meck:expect(
         enterprise_directory_source_repo,
         membership_tx,
-        fun(conn, 1, 10, _) ->
+        fun(conn, ?SRC, 10, _) ->
             {ok, #{
                 <<"managed">> => true,
                 <<"source_version">> => 1,
@@ -745,11 +779,13 @@ prepare_person() ->
             }}
         end
     ),
-    meck:expect(enterprise_directory_source_repo, department_members_tx, fun(conn, 1, 10, 42, []) ->
+    meck:expect(enterprise_directory_source_repo, department_members_tx, fun(
+        conn, ?SRC, 10, 42, []
+    ) ->
         ok
     end),
     meck:expect(enterprise_directory_source_repo, save_membership_tx, fun(
-        conn, 1, 10, _, true, 42, _
+        conn, ?SRC, 10, _, true, 42, _
     ) ->
         ok
     end),
@@ -769,9 +805,15 @@ with_sync_mocks(Fun) ->
             organization_member_logic,
             %% The Journal directory revision is fenced before the PG commit; the
             %% fence has its own suite and is a no-op for this file's assertions.
-            enterprise_application_directory_revision
+            enterprise_application_directory_revision,
+            %% T03 首次进入挂点（C 写入 claim_login_tx / claim_and_project_tx）：
+            %% 默认工作区成员补齐有自己的 PG 套件，本文件只断言挂点被调用。
+            organization_first_entry_app
         ],
         fun() ->
+            meck:expect(organization_first_entry_app, ensure_default_member_tx, fun(conn, _, _) ->
+                ok
+            end),
             meck:expect(enterprise_application_directory_revision, prepare_tx, fun(conn, _) ->
                 ok
             end),
@@ -784,23 +826,32 @@ with_sync_mocks(Fun) ->
                 {ok, #{}}
             end),
             meck:expect(enterprise_directory_source_repo, lock_source_tx, fun(conn, _) ->
-                {ok, #{}}
+                {ok, #{<<"id">> => 10}}
             end),
             meck:expect(enterprise_directory_source_repo, save_offboarding_tx, fun(
-                conn, 1, 10, _, _
+                conn, ?SRC, 10, _, _
             ) ->
                 ok
             end),
             meck:expect(
                 enterprise_directory_source_repo,
                 organization_tx,
-                fun(conn, 1, _) ->
-                    {ok, #{<<"organization_id">> => 10, <<"source_version">> => 0}}
+                fun(conn, ?SRC, _) ->
+                    {ok, #{
+                        <<"id">> => 10,
+                        <<"organization_id">> => 10,
+                        <<"source_version">> => 0
+                    }}
                 end
             ),
             meck:expect(
                 organization_repo,
                 find_for_update_tx,
+                fun(conn, 10) -> {ok, #{<<"id">> => 10, <<"status">> => <<"active">>}} end
+            ),
+            meck:expect(
+                organization_repo,
+                find_for_no_key_update_tx,
                 fun(conn, 10) -> {ok, #{<<"id">> => 10, <<"status">> => <<"active">>}} end
             ),
             %% P06：claim 投影链由行重建 payload Spec（含/不含 role 按存储
@@ -835,7 +886,14 @@ with_mocks(Modules, Fun) ->
         lists:foreach(fun meck:unload/1, Modules)
     end.
 
-ctx() -> #{application_id => 1, credential_id => 2, authentication => hmac}.
+ctx() ->
+    #{
+        organization_id => 10,
+        source_kind => integration_system,
+        source_id => 1,
+        credential_id => 2,
+        authentication => hmac
+    }.
 body() ->
     #{
         <<"organization">> => #{

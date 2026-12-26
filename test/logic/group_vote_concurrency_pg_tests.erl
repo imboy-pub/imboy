@@ -17,14 +17,20 @@
 -define(BARRIER, {?MODULE, barrier}).
 
 group_vote_concurrency_test_() ->
-    {timeout, 900, {setup, fun setup/0, fun cleanup/1, fun(S) ->
-        {timeout, 60, ?_test(check(maps:get(conn, S), maps:get(a, S), maps:get(b, S)))}
-    end}}.
+    %% Keep pool checkout hooks and SQL driver state out of the running application.
+    isolated_pg_fixture:test(fun vote_fixture/0).
+
+vote_fixture() ->
+    {timeout, 900,
+        {setup, fun setup/0, fun cleanup/1, fun(S) ->
+            {timeout, 60, ?_test(check(maps:get(conn, S), maps:get(a, S), maps:get(b, S)))}
+        end}}.
 
 setup() ->
     S = inttest_marker_db:provision(#{
         env_prefix => <<"GROUP_VOTE_INTTEST">>,
-        connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]}
+        connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]},
+        candidate_template => true
     }),
     Server = maps:get(server, S),
     Opts = maps:merge(
@@ -36,13 +42,15 @@ setup() ->
         try
             {ok, B} = inttest_marker_db:safe_connect(Opts),
             S#{a => A, b => B}
-        catch ClassB:ReasonB:StackB ->
-            epgsql:close(A),
-            erlang:raise(ClassB, ReasonB, StackB)
+        catch
+            ClassB:ReasonB:StackB ->
+                epgsql:close(A),
+                erlang:raise(ClassB, ReasonB, StackB)
         end
-    catch Class:Reason:Stack ->
-        inttest_marker_db:release(S),
-        erlang:raise(Class, Reason, Stack)
+    catch
+        Class:Reason:Stack ->
+            inttest_marker_db:release(S),
+            erlang:raise(Class, Reason, Stack)
     end.
 
 cleanup(S) ->
@@ -70,8 +78,10 @@ check(Observer, A, B) ->
         try
             [rows(C, <<"SET statement_timeout='10s'">>, []) || C <- [A, B]],
             install_hooks(),
-            [race(Observer, A, B, Mode, Action)
-             || Action <- [cast, update, cancel], Mode <- [close_first, write_first, expiry_wait]],
+            [
+                race(Observer, A, B, Mode, Action)
+             || Action <- [cast, update, cancel], Mode <- [close_first, write_first, expiry_wait]
+            ],
             race(Observer, A, B, double_close, cast),
             ok
         after
@@ -129,44 +139,63 @@ pause_after_write(Result) ->
     case get(?BARRIER) of
         {Parent, Ref} ->
             Parent ! {Ref, holding, Result},
-            receive {Ref, release} -> ok after 10000 -> error(barrier_timeout) end;
-        undefined -> ok
+            receive
+                {Ref, release} -> ok
+            after 10000 -> error(barrier_timeout)
+            end;
+        undefined ->
+            ok
     end,
     Result.
 
 race(Observer, A, B, Mode, Action) ->
     reset_vote(Observer, Action),
     case Mode of
-        expiry_wait -> rows(Observer,
-            <<"UPDATE public.group_vote SET end_at=clock_timestamp()+interval '2 seconds' WHERE vote_id=$1">>,
-            [?VOTE]);
-        _ -> ok
+        expiry_wait ->
+            rows(
+                Observer,
+                <<"UPDATE public.group_vote SET end_at=clock_timestamp()+interval '2 seconds' WHERE vote_id=$1">>,
+                [?VOTE]
+            );
+        _ ->
+            ok
     end,
-    {FirstAction, SecondAction} = case Mode of
-        close_first -> {close, Action};
-        write_first -> {Action, close};
-        expiry_wait -> {hold, Action};
-        double_close -> {close, close}
-    end,
+    {FirstAction, SecondAction} =
+        case Mode of
+            close_first -> {close, Action};
+            write_first -> {Action, close};
+            expiry_wait -> {hold, Action};
+            double_close -> {close, close}
+        end,
     Parent = self(),
     Ref = make_ref(),
     [#{<<"pid">> := APid}] = rows(A, <<"SELECT pg_backend_pid() AS pid">>, []),
     [#{<<"pid">> := BPid}] = rows(B, <<"SELECT pg_backend_pid() AS pid">>, []),
     First = worker(A, Parent, Ref, FirstAction, true),
     try
-        receive {Ref, holding, Held} -> assert_success(FirstAction, Held)
-        after 10000 -> error(first_writer_barrier_missing) end,
+        receive
+            {Ref, holding, Held} -> assert_success(FirstAction, Held)
+        after 10000 -> error(first_writer_barrier_missing)
+        end,
         Second = worker(B, Parent, Ref, SecondAction, false),
         try
             wait_vote_lock(Observer, APid, BPid, 250),
             case Mode of
                 expiry_wait ->
-                    ?assertEqual([#{<<"before_deadline">> => true}], rows(Observer,
-                        <<"SELECT a.xact_start < v.end_at AS before_deadline FROM pg_stat_activity a "
-                            "CROSS JOIN public.group_vote v WHERE a.pid=$1 AND v.vote_id=$2">>,
-                        [BPid, ?VOTE])),
+                    ?assertEqual(
+                        [#{<<"before_deadline">> => true}],
+                        rows(
+                            Observer,
+                            <<
+                                "SELECT a.xact_start < v.end_at AS before_deadline FROM pg_stat_activity a "
+                                "CROSS JOIN public.group_vote v WHERE a.pid=$1 AND v.vote_id=$2"
+                            >>,
+                            [BPid, ?VOTE]
+                        )
+                    ),
                     wait_expired(Observer, 250);
-                _ -> ok
+                _ ->
+                    ok
             end,
             element(1, First) ! {Ref, release},
             FirstResult = result(First, Ref),
@@ -184,18 +213,30 @@ race(Observer, A, B, Mode, Action) ->
 worker(C, Parent, Ref, Action, Pause) ->
     spawn_monitor(fun() ->
         put(?CONNECTION, C),
-        case Pause of true -> put(?BARRIER, {Parent, Ref}); false -> ok end,
-        Result = try run_action(Action) catch Class:Reason:Stack ->
-            {worker_exception, Class, Reason, Stack}
+        case Pause of
+            true -> put(?BARRIER, {Parent, Ref});
+            false -> ok
         end,
+        Result =
+            try
+                run_action(Action)
+            catch
+                Class:Reason:Stack ->
+                    {worker_exception, Class, Reason, Stack}
+            end,
         Parent ! {Ref, self(), Result}
     end).
 
-run_action(close) -> group_vote_ds:update_vote_status(?VOTE, 2);
+run_action(close) ->
+    group_vote_ds:update_vote_status(?VOTE, 2);
 run_action(cast) ->
-    group_vote_ds:insert_record(#{vote_id => ?VOTE, user_id => ?VOTER, option_ids => <<"[\"opt2\"]">>});
-run_action(update) -> group_vote_ds:update_record(?RECORD, #{option_ids => <<"[\"opt2\"]">>});
-run_action(cancel) -> group_vote_ds:delete_record(?RECORD);
+    group_vote_ds:insert_record(#{
+        vote_id => ?VOTE, user_id => ?VOTER, option_ids => <<"[\"opt2\"]">>
+    });
+run_action(update) ->
+    group_vote_ds:update_record(?RECORD, #{option_ids => <<"[\"opt2\"]">>});
+run_action(cancel) ->
+    group_vote_ds:delete_record(?RECORD);
 run_action(hold) ->
     elib_pg:with_tx(fun(C) ->
         ok = group_vote_repo:lock_open_vote_tx(C, ?VOTE),
@@ -203,7 +244,10 @@ run_action(hold) ->
     end).
 
 result({Pid, _}, Ref) ->
-    receive {Ref, Pid, Value} -> Value after 12000 -> error(worker_result_timeout) end.
+    receive
+        {Ref, Pid, Value} -> Value
+    after 12000 -> error(worker_result_timeout)
+    end.
 
 stop_worker({Pid, Monitor}) ->
     receive
@@ -215,11 +259,16 @@ stop_worker({Pid, Monitor}) ->
         error(worker_exit_timeout)
     end.
 
-wait_vote_lock(_, _, _, 0) -> error(vote_lock_wait_not_observed);
+wait_vote_lock(_, _, _, 0) ->
+    error(vote_lock_wait_not_observed);
 wait_vote_lock(C, APid, BPid, Attempts) ->
-    case rows(C,
-        <<"SELECT query FROM pg_stat_activity WHERE pid=$1 AND $2=ANY(pg_blocking_pids(pid))">>,
-        [BPid, APid]) of
+    case
+        rows(
+            C,
+            <<"SELECT query FROM pg_stat_activity WHERE pid=$1 AND $2=ANY(pg_blocking_pids(pid))">>,
+            [BPid, APid]
+        )
+    of
         [#{<<"query">> := Query}] ->
             ?assertNotEqual(nomatch, binary:match(Query, <<"public.group_vote">>));
         [] ->
@@ -227,10 +276,18 @@ wait_vote_lock(C, APid, BPid, Attempts) ->
             wait_vote_lock(C, APid, BPid, Attempts - 1)
     end.
 
-wait_expired(_, 0) -> error(deadline_not_reached);
+wait_expired(_, 0) ->
+    error(deadline_not_reached);
 wait_expired(C, Attempts) ->
-    case rows(C, <<"SELECT end_at <= clock_timestamp() AS expired FROM public.group_vote WHERE vote_id=$1">>, [?VOTE]) of
-        [#{<<"expired">> := true}] -> ok;
+    case
+        rows(
+            C,
+            <<"SELECT end_at <= clock_timestamp() AS expired FROM public.group_vote WHERE vote_id=$1">>,
+            [?VOTE]
+        )
+    of
+        [#{<<"expired">> := true}] ->
+            ok;
         [#{<<"expired">> := false}] ->
             timer:sleep(20),
             wait_expired(C, Attempts - 1)
@@ -251,39 +308,78 @@ assert_results(C, Mode, Action, First, Second) ->
             ?assertEqual({ok, 1}, First),
             ?assertEqual({ok, 0}, Second)
     end,
-    Status = case Mode of expiry_wait -> 1; _ -> 2 end,
-    ?assertEqual([#{<<"status">> => Status}],
-        rows(C, <<"SELECT status FROM public.group_vote WHERE vote_id=$1">>, [?VOTE])),
-    Expected = case {Mode, Action} of
-        {write_first, cancel} -> [];
-        {write_first, _} -> [#{<<"selected">> => <<"opt2">>}];
-        {_, cast} -> [];
-        _ -> [#{<<"selected">> => <<"opt1">>}]
-    end,
-    ?assertEqual(Expected, rows(C,
-        <<"SELECT option_ids->>0 AS selected FROM public.group_vote_record WHERE vote_id=$1">>, [?VOTE])).
+    Status =
+        case Mode of
+            expiry_wait -> 1;
+            _ -> 2
+        end,
+    ?assertEqual(
+        [#{<<"status">> => Status}],
+        rows(C, <<"SELECT status FROM public.group_vote WHERE vote_id=$1">>, [?VOTE])
+    ),
+    Expected =
+        case {Mode, Action} of
+            {write_first, cancel} -> [];
+            {write_first, _} -> [#{<<"selected">> => <<"opt2">>}];
+            {_, cast} -> [];
+            _ -> [#{<<"selected">> => <<"opt1">>}]
+        end,
+    ?assertEqual(
+        Expected,
+        rows(
+            C,
+            <<"SELECT option_ids->>0 AS selected FROM public.group_vote_record WHERE vote_id=$1">>,
+            [?VOTE]
+        )
+    ).
 
 assert_success(hold, Result) -> ?assertEqual(ok, Result);
 assert_success(cast, Result) -> ?assertMatch({ok, _, _}, Result);
 assert_success(_, Result) -> ?assertEqual({ok, 1}, Result).
 
 seed(C) ->
-    rows(C, <<"INSERT INTO public.\"user\"(id,account,password,reg_ip,reg_cosv) VALUES "
-        "($1,'vote-lock-owner','synthetic','127.0.0.1','synthetic'),"
-        "($2,'vote-lock-voter','synthetic','127.0.0.1','synthetic')">>, [?OWNER, ?VOTER]),
-    rows(C, <<"INSERT INTO public.\"group\"(id,owner_uid,creator_uid,title) "
-        "VALUES($1,$2,$2,'synthetic vote lock regression')">>, [?GROUP, ?OWNER]),
-    rows(C, <<"INSERT INTO public.group_vote(id,group_id,vote_id,title,creator_id) "
-        "VALUES($1,$2,$3,'synthetic vote lock regression',$4)">>, [?VOTE_PK, ?GROUP, ?VOTE, ?OWNER]),
+    rows(
+        C,
+        <<
+            "INSERT INTO public.\"user\"(id,account,password,reg_ip,reg_cosv) VALUES "
+            "($1,'vote-lock-owner','synthetic','127.0.0.1','synthetic'),"
+            "($2,'vote-lock-voter','synthetic','127.0.0.1','synthetic')"
+        >>,
+        [?OWNER, ?VOTER]
+    ),
+    rows(
+        C,
+        <<
+            "INSERT INTO public.\"group\"(id,owner_uid,creator_uid,title) "
+            "VALUES($1,$2,$2,'synthetic vote lock regression')"
+        >>,
+        [?GROUP, ?OWNER]
+    ),
+    rows(
+        C,
+        <<
+            "INSERT INTO public.group_vote(id,group_id,vote_id,title,creator_id) "
+            "VALUES($1,$2,$3,'synthetic vote lock regression',$4)"
+        >>,
+        [?VOTE_PK, ?GROUP, ?VOTE, ?OWNER]
+    ),
     ok.
 
 reset_vote(C, Action) ->
     rows(C, <<"DELETE FROM public.group_vote_record WHERE vote_id=$1">>, [?VOTE]),
     rows(C, <<"UPDATE public.group_vote SET status=1,end_at=NULL WHERE vote_id=$1">>, [?VOTE]),
     case Action of
-        cast -> ok;
-        _ -> rows(C, <<"INSERT INTO public.group_vote_record(id,vote_id,user_id,option_ids) "
-            "VALUES($1,$2,$3,'[\"opt1\"]'::jsonb)">>, [?RECORD, ?VOTE, ?VOTER])
+        cast ->
+            ok;
+        _ ->
+            rows(
+                C,
+                <<
+                    "INSERT INTO public.group_vote_record(id,vote_id,user_id,option_ids) "
+                    "VALUES($1,$2,$3,'[\"opt1\"]'::jsonb)"
+                >>,
+                [?RECORD, ?VOTE, ?VOTER]
+            )
     end.
 
 cleanup_rows(C) ->

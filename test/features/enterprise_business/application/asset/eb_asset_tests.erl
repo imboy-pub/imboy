@@ -87,6 +87,7 @@ cases({ok, _Conn}) ->
         {timeout, 60, fun unit_upload_ref_expiry_is_enforced/0},
         {timeout, 60, fun unit_mime_size_hash_validation_is_fail_closed/0},
         {timeout, 60, fun unit_cleanup_classifies_skips/0},
+        {timeout, 60, fun stub_rejects_same_size_overwrite/0},
         {timeout, 60, fun csb02s_d6_visitor_presign_put_confirm_positive/0},
         {timeout, 60, fun csb02s_d6_visitor_scope_negatives/0},
         %% BE-S01b：访客 content proxy 的 contact 分支 + 绑定作用域门
@@ -98,16 +99,16 @@ cases({ok, _Conn}) ->
         %% V5.5 收尾（W2-02 confirmed-content-immutable EB 叶；real-Garage）：
         %% seat / visitor_session 主体各 5 场景；缺 W202_GARAGE_* 时逐用例 skip
         %%（描述符仍列出，计数可见、不空转）。
-        {timeout, 120, fun eb_garage_seat_old_capability_put_b_case/0},
-        {timeout, 120, fun eb_garage_seat_overwrite_between_stat_and_confirm_case/0},
-        {timeout, 120, fun eb_garage_seat_inflight_same_content_after_confirm_case/0},
-        {timeout, 120, fun eb_garage_seat_hash_mismatch_no_confirm_case/0},
-        {timeout, 120, fun eb_garage_seat_crash_after_pin_before_put_resume_case/0},
-        {timeout, 120, fun eb_garage_widget_old_capability_put_b_case/0},
-        {timeout, 120, fun eb_garage_widget_overwrite_between_stat_and_confirm_case/0},
-        {timeout, 120, fun eb_garage_widget_inflight_same_content_after_confirm_case/0},
-        {timeout, 120, fun eb_garage_widget_hash_mismatch_no_confirm_case/0},
-        {timeout, 120, fun eb_garage_widget_crash_after_pin_before_put_resume_case/0}
+        eb_garage_seat_old_capability_put_b_case(),
+        eb_garage_seat_overwrite_between_stat_and_confirm_case(),
+        eb_garage_seat_inflight_same_content_after_confirm_case(),
+        eb_garage_seat_hash_mismatch_no_confirm_case(),
+        eb_garage_seat_crash_after_pin_before_put_resume_case(),
+        eb_garage_widget_old_capability_put_b_case(),
+        eb_garage_widget_overwrite_between_stat_and_confirm_case(),
+        eb_garage_widget_inflight_same_content_after_confirm_case(),
+        eb_garage_widget_hash_mismatch_no_confirm_case(),
+        eb_garage_widget_crash_after_pin_before_put_resume_case()
     ];
 cases(_Skipped) ->
     %% 裸 {skip,_} 从 instantiator 返回是非法 descriptor（eunit 报
@@ -176,7 +177,7 @@ csb02s_d6_visitor_presign_put_confirm_positive() ->
             key_ref => eb_asset_it_lib:key_ref(Scope)
         }),
         %% confirm（重新鉴权仍走访客分支）。
-        {ok, Confirmed} = enterprise_business_facade:confirm_asset(Org, #{
+        {ok, Confirmed} = eb_asset_stub_confirmation:confirm(Org, #{
             workspace_id => Ws,
             upload_ref => Ref,
             actor_contact_id => Contact,
@@ -340,7 +341,7 @@ bes01b_visitor_upload(Scope, Conv, Contact, MsgId, Payload) ->
         key_ref => eb_asset_it_lib:key_ref(Scope)
     }),
     {ok, Confirmed} =
-        enterprise_business_facade:confirm_asset(Org, #{
+        eb_asset_stub_confirmation:confirm(Org, #{
             workspace_id => Ws,
             upload_ref => Ref,
             actor_contact_id => Contact,
@@ -562,6 +563,23 @@ tamper(Bin) when byte_size(Bin) > 4 ->
 %% W2-02：confirm 幂等重放 + asset_id 恢复（不要求持久化 upload_ref）
 %% ===================================================================
 
+stub_rejects_same_size_overwrite() ->
+    Scope = eb_asset_it_lib:new_scope(),
+    eb_asset_it_lib:with_scope(Scope, fun(_) ->
+        {Org, Ws} = eb_asset_it_lib:tenant(Scope),
+        Actor = maps:get(actor_user_id, Scope),
+        Id = eb_asset_it_lib:seed_pending(Scope, Actor, <<"stub-integrity">>, fresh),
+        Key = eb_pg_asset_meta:object_key(Org, Ws, Id),
+        Prefix = eb_asset_object_stub:key_prefix(Org, Ws),
+        {ok, #{bytes := <<Byte, Rest/binary>>}} = eb_asset_object_stub:get(Key, Prefix),
+        ok = eb_asset_object_stub:put(Key, <<(Byte bxor 1), Rest/binary>>, #{}),
+        Params = #{workspace_id => Ws, actor_user_id => Actor, asset_id => Id},
+        ?assertEqual(
+            {error, object_proof_required}, eb_asset_stub_confirmation:confirm(Org, Params)
+        ),
+        ?assertEqual(pending_confirm, eb_asset_it_lib:asset_status(Org, Ws, Id))
+    end).
+
 %% @doc 重放：已 active 资产的 confirm 返回与首确认相同的视图（同一
 %% asset id、status=active），不再视为 conflict；跃迁/审计只在首确认一次。
 w202_confirm_replay_idempotent_active() ->
@@ -599,13 +617,13 @@ w202_confirm_replay_idempotent_active() ->
             actor_contact_id => Contact,
             key_ref => eb_asset_it_lib:key_ref(Scope)
         },
-        {ok, First} = enterprise_business_facade:confirm_asset(Org, ConfirmParams),
+        {ok, First} = eb_asset_stub_confirmation:confirm(Org, ConfirmParams),
         ?assertEqual(AssetId, maps:get(asset_id, First)),
         ?assertEqual(active, maps:get(status, First)),
         %% 100 次重放：同一 asset 视图（幂等成功，非 conflict）
         lists:foreach(
             fun(_) ->
-                {ok, Replay} = enterprise_business_facade:confirm_asset(Org, ConfirmParams),
+                {ok, Replay} = eb_asset_stub_confirmation:confirm(Org, ConfirmParams),
                 ?assertEqual(
                     maps:get(asset_id, First), maps:get(asset_id, Replay)
                 )
@@ -648,7 +666,7 @@ w202_confirm_by_asset_id_recovery() ->
             key_ref => eb_asset_it_lib:key_ref(Scope)
         }),
         %% 不带 upload_ref：仅 workspace_id + asset_id + 主体
-        {ok, Recovered} = enterprise_business_facade:confirm_asset(Org, #{
+        {ok, Recovered} = eb_asset_stub_confirmation:confirm(Org, #{
             workspace_id => Ws,
             asset_id => AssetId,
             actor_contact_id => Contact,
@@ -656,7 +674,7 @@ w202_confirm_by_asset_id_recovery() ->
         }),
         ?assertEqual(active, maps:get(status, Recovered)),
         %% 恢复后再以原 ref 重放：同一视图（同 id 幂等）
-        {ok, Replay} = enterprise_business_facade:confirm_asset(Org, #{
+        {ok, Replay} = eb_asset_stub_confirmation:confirm(Org, #{
             workspace_id => Ws,
             upload_ref => Ref,
             actor_contact_id => Contact,
@@ -766,16 +784,96 @@ eb_garage_widget_crash_after_pin_before_put_resume() ->
 eb_garage_with_scope(Kind, Scenario) ->
     Scope = eb_asset_it_lib:new_scope(),
     Saved = garage_begin(),
+    %% finalize（e9e77aca7）与 confirm 的 head_content（9f440ed33）新增
+    %% verify_location 字节校验。本套件以真 Garage + 独立 scan_confirmed
+    %% 做字节裁决（overwrite 场景仍断言扫描拒绝、无 proof、状态不推进），
+    %% 此处补 ok 桩让 finalize 走到既有断言。容错并发 meck。
+    WPStarted =
+        try
+            ok = meck:new(attachment_worker_port, [passthrough, no_link]),
+            true
+        catch
+            error:{already_started, _} -> false
+        end,
+    ok = meck:expect(attachment_worker_port, verify_location, fun(_Loc, _Sha, _Size) -> ok end),
     try
-        eb_garage_scenario(Kind, Scenario, Scope)
+        Visitor =
+            case Kind of
+                widget -> eb_garage_seed_visitor(Scope);
+                _ -> undefined
+            end,
+        try
+            eb_garage_scenario(Kind, Scenario, Scope#{garage_visitor => Visitor})
+        after
+            eb_garage_cleanup_visitor(Visitor)
+        end
     after
         garage_end(Saved),
-        _ = eb_pg_test_fixture:cleanup(Scope)
+        _ = eb_pg_test_fixture:cleanup(Scope),
+        case WPStarted of
+            true -> meck:unload(attachment_worker_port);
+            false -> ok
+        end
     end.
 
+%% direct-v1 widget 主体需要真实 visitor_session 链（scope lock 按表核实）。
+eb_garage_seed_visitor(Scope) ->
+    {Org, Ws} = eb_asset_it_lib:tenant(Scope),
+    Contact = maps:get(contact_id, Scope),
+    Conv = maps:get(conversation_id, Scope),
+    Installation = eb_pg_test_fixture:id(),
+    Token = eb_pg_test_fixture:id(),
+    Session = eb_pg_test_fixture:id(),
+    PublicId = <<"eb-garage-visitor-", (integer_to_binary(Installation))/binary>>,
+    Digest = binary:encode_hex(crypto:strong_rand_bytes(32), lowercase),
+    ok = eb_pg_test_fixture:exec(
+        <<
+            "INSERT INTO customer_service_widget_installation"
+            " (id,organization_id,public_widget_id,display_name,consent_version,status)"
+            " VALUES ($1,$2,$3,'eb-garage-visitor','1','active')"
+        >>,
+        [Installation, Org, PublicId]
+    ),
+    ok = eb_pg_test_fixture:exec(
+        <<
+            "INSERT INTO customer_service_visit_token"
+            " (id,organization_id,contact_id,token_digest,expires_at,widget_installation_id)"
+            " VALUES ($1,$2,$3,$4,now()+interval '1 hour',$5)"
+        >>,
+        [Token, Org, Contact, Digest, Installation]
+    ),
+    ok = eb_pg_test_fixture:exec(
+        <<
+            "INSERT INTO customer_service_session"
+            " (id,organization_id,workspace_id,contact_id,conversation_id,status,visit_token_id)"
+            " VALUES ($1,$2,$3,$4,$5,'queued',$6)"
+        >>,
+        [Session, Org, Ws, Contact, Conv, Token]
+    ),
+    #{installation_id => Installation, token_id => Token, session_id => Session}.
+
+eb_garage_cleanup_visitor(undefined) ->
+    ok;
+eb_garage_cleanup_visitor(#{
+    installation_id := Installation,
+    token_id := Token,
+    session_id := Session
+}) ->
+    _ = eb_pg_test_fixture:exec(
+        <<"DELETE FROM customer_service_session WHERE id=$1">>, [Session]
+    ),
+    _ = eb_pg_test_fixture:exec(
+        <<"DELETE FROM customer_service_visit_token WHERE id=$1">>, [Token]
+    ),
+    _ = eb_pg_test_fixture:exec(
+        <<"DELETE FROM customer_service_widget_installation WHERE id=$1">>, [Installation]
+    ),
+    ok.
+
 %% -------------------------------------------------------------------
-%% 场景 1：old_capability_put_b —— confirm 后旧 capability PUT 不同字节 B
-%% 被三道门拒绝，确认对象字节仍是 hash A。
+%% 场景 1：old_capability_put_b —— confirm 后旧 capability（V3 direct
+%% presigned PUT）携带不同字节 B 被存储校验拒绝；即使旧地址仍可触达，
+%% 确认对象的字节与资产 hash 仍是 A。
 %% -------------------------------------------------------------------
 eb_garage_scenario(Kind, old_capability_put_b, Scope) ->
     PayloadA = eb_garage_payload(<<"oldcap-A">>),
@@ -784,76 +882,83 @@ eb_garage_scenario(Kind, old_capability_put_b, Scope) ->
         org := Org,
         ws := Ws,
         asset_id := AssetId,
-        ref := Ref,
-        actor_params := AP,
-        scope := Scope0,
         bucket := Bucket,
         key := Key,
-        payload := PayloadA,
         sha := ShaA
     } = Sess,
     PayloadB = eb_garage_payload(<<"oldcap-B">>),
-    ShaB = eb_asset_it_lib:sha256_hex(PayloadB),
-    %% ① 产品门：旧凭证（claims hash=A）携带 B 字节 —— PUT 前复核拒绝，
-    %%    任何存储写/收据 pin 都不发生。
-    {error, {hash_mismatch, ShaA, ShaB}} =
-        eb_asset_app:put_object(
-            Org,
-            AP#{
-                workspace_id => Ws,
-                upload_ref => Ref,
-                payload => PayloadB,
-                key_ref => eb_asset_it_lib:key_ref(Scope0)
-            }
-        ),
-    %% ②③ 收据门（EB 链 meta 入口，迁移 00000196 fn_v5_eb_content_gate）：
-    %%    B 收据写前复核拒绝（23510 → content_mismatch）；
-    %%    active 态新预准入直接拒绝（55000 → session_not_renewable）。
-    Identity = eb_garage_frozen_identity(Org, Ws, AssetId),
-    DescB = eb_garage_put_descriptor(Sess, PayloadB),
-    {error, content_mismatch} =
-        eb_pg_asset_meta:recheck_registered_put(Org, Ws, DescB, Identity),
-    {error, session_not_renewable} =
-        eb_pg_asset_meta:reserve_registered_put(Org, Ws, DescB),
-    %% ④ DB：confirm 幂等重放同一 asset id、状态仍 active；行 hash 未被改写；
-    %%    attachment 表无行。
-    {ok, Replay} = eb_garage_confirm(Sess),
+    %% ① 旧 capability 的预签名 URL 绑定 A 的 checksum header；携带 B
+    %%    字节发送时存储端拒绝（不覆盖 A 的 staging/target）。
+    {ok, PutStatus} = eb_garage_direct_put_status(Sess, PayloadB),
+    ?assert(PutStatus >= 400 andalso PutStatus < 500),
+    %% ② 确认后再用同一 attempt 重放 confirm：幂等回同一 active asset。
+    {ok, Replay} = eb_garage_confirm_with_proof(Sess),
     ?assertEqual(AssetId, maps:get(asset_id, Replay)),
     ?assertEqual(active, maps:get(status, Replay)),
     ?assertEqual(ShaA, eb_asset_it_lib:asset_hash(Org, Ws, AssetId)),
-    ?assertEqual(0, eb_garage_attachment_count(Key)),
-    %% ⑤ 字节裁决（elib_oss:object_sha256 GET 全量）：确认对象字节仍是 A。
-    {ok, ShaNow, _} = elib_oss:object_sha256(Bucket, Key),
-    ?assertEqual(ShaA, ShaNow);
+    ?assertEqual(1, eb_garage_attachment_count(Key)),
+    %% ③ 已确认读取面仍只服务 A（signed GET 返回精确 A 字节且无签名拒）。
+    ok = eb_garage_assert_content(Sess, PayloadA, ShaA),
+    %% ④ staging 对象字节未被 B 覆盖（仍为 A 或此前不存在）。
+    case eb_garage_attempt_source_key(Sess) of
+        {ok, SourceKey} ->
+            case elib_oss:object_sha256(Bucket, SourceKey) of
+                {ok, ShaNow, _} -> ?assertEqual(ShaA, ShaNow);
+                {error, not_found} -> ok
+            end;
+        {error, _} ->
+            ok
+    end,
+    %% ⑤ 确认字节裁决（target 物理 winner）：仍是 A。
+    {ok, SessionRow} = eb_asset_store:direct_session_row(Key),
+    PhysicalKey = maps:get(<<"storage_physical_key">>, SessionRow),
+    {ok, ShaTarget, _} = elib_oss:object_sha256(Bucket, PhysicalKey),
+    ?assertEqual(ShaA, ShaTarget);
 %% -------------------------------------------------------------------
-%% 场景 2：overwrite_between_stat_and_confirm —— stat 与 confirm 之间对象
-%% 字节被覆盖 ⇒ confirm 读全量字节识破并拒绝；状态不推进、无行。
+%% 场景 2：overwrite_between_stat_and_confirm —— stat 与 confirm 之间
+%% staging 对象字节被覆盖 ⇒ finalize 后独立内容 Worker 扫描真实字节
+%% 拒绝签发 proof；资产无法 bind 为 active，状态不推进。
 %% -------------------------------------------------------------------
 eb_garage_scenario(Kind, overwrite_between_stat_and_confirm, Scope) ->
-    PayloadA = eb_garage_payload(<<"ovw-A">>),
-    Sess = eb_garage_open_session(Scope, Kind, PayloadA),
+    Unique = integer_to_binary(eb_pg_test_fixture:id()),
+    PayloadA = <<"ovw-A-", Unique/binary>>,
+    PayloadB = <<"ovw-B-", Unique/binary>>,
+    ?assertEqual(byte_size(PayloadA), byte_size(PayloadB)),
+    Sess = eb_garage_open_and_put_session(Scope, Kind, PayloadA),
     #{
         org := Org,
         ws := Ws,
         asset_id := AssetId,
         bucket := Bucket,
-        key := Key,
-        sha := ShaA
+        key := Key
     } = Sess,
-    PayloadB = eb_garage_payload(<<"ovw-B">>),
-    ShaB = eb_asset_it_lib:sha256_hex(PayloadB),
-    %% stat：对象在场（HEAD 只证元数据——02 §4「HEAD 本身不充分」的靶子）。
-    {ok, #{size := _}} = elib_oss:head_object(Bucket, Key),
-    %% stat 与 confirm 之间对象字节被带外覆盖。
-    ok = elib_oss:put_object(Bucket, Key, PayloadB, <<"text/plain">>),
-    %% confirm 真实读流识破：拒绝确认（EB 面 = integrity_check_failed）。
-    {error, {integrity_check_failed, ShaA, ShaB}} = eb_garage_confirm(Sess),
-    %% DB：状态不推进、无 confirm 行；attachment 表无行。
+    {ok, SourceKey} = eb_garage_attempt_source_key(Sess),
+    %% stat：staging 对象在场（HEAD 只证元数据）。
+    {ok, #{size := _}} = elib_oss:head_object(Bucket, SourceKey),
+    %% stat 与 confirm 之间带外覆盖 staging 字节（同 size，绕过 HEAD/size 门）。
+    ok = elib_oss:put_object(Bucket, SourceKey, PayloadB, <<"text/plain">>),
+    {ok, ShaNow0, _} = elib_oss:object_sha256(Bucket, SourceKey),
+    ?assertEqual(eb_asset_it_lib:sha256_hex(PayloadB), ShaNow0),
+    %% 复用外层 verify_location 桩，真实扫描仍须拒绝被覆盖的字节。
+    %% confirm 首调用触发 finalize（copy+pin），因缺独立 worker proof 停在
+    %% proof_pending；真实内容 Worker 扫描 target 发现字节 != 声明 hash A。
+    {error, proof_pending} = eb_garage_direct_confirm(Sess),
+    ?assertMatch(
+        {error, _},
+        eb_asset_direct:scan_confirmed(
+            Key, <<"text/plain">>, crypto:strong_rand_bytes(32), 30000
+        )
+    ),
+    %% 无 proof 记录；bind 不能完成、资产保持 pending_confirm；再次 confirm
+    %% 仍 proof_pending（不会推进 active）。
+    ?assertEqual({error, proof_pending}, eb_asset_store:direct_proof(Org, Ws, AssetId)),
+    ?assertEqual({error, proof_pending}, eb_garage_direct_confirm(Sess)),
     ?assertEqual(pending_confirm, eb_asset_it_lib:asset_status(Org, Ws, AssetId)),
-    ?assertEqual(0, eb_garage_attachment_count(Key)),
-    %% 字节裁决：拒绝后对象就是被换上的 B——confirm 的判定与真实字节一致。
-    {ok, ShaNow, _} = elib_oss:object_sha256(Bucket, Key),
-    ?assertEqual(ShaB, ShaNow);
+    %% 字节裁决：扫描到的真实字节就是被换上的 B。
+    {ok, SessionRow} = eb_asset_store:direct_session_row(Key),
+    PhysicalKey = maps:get(<<"storage_physical_key">>, SessionRow),
+    {ok, ShaNow, _} = elib_oss:object_sha256(Bucket, PhysicalKey),
+    ?assertEqual(eb_asset_it_lib:sha256_hex(PayloadB), ShaNow);
 %% -------------------------------------------------------------------
 %% 场景 3：inflight_same_content_after_confirm —— confirm 后同内容在途
 %% 重写不改变已确认字节，confirm 幂等回读同一 asset id。
@@ -867,114 +972,83 @@ eb_garage_scenario(Kind, inflight_same_content_after_confirm, Scope) ->
         asset_id := AssetId,
         bucket := Bucket,
         key := Key,
-        payload := PayloadA,
         sha := ShaA
     } = Sess,
+    {ok, SourceKey} = eb_garage_attempt_source_key(Sess),
     %% 确认后同字节在途重写（幂等内容，不构成新版本）。
-    ok = elib_oss:put_object(Bucket, Key, PayloadA, <<"text/plain">>),
-    {ok, Replay} = eb_garage_confirm(Sess),
+    ok = elib_oss:put_object(Bucket, SourceKey, PayloadA, <<"text/plain">>),
+    {ok, Replay} = eb_garage_confirm_with_proof(Sess),
     ?assertEqual(AssetId, maps:get(asset_id, Replay)),
     ?assertEqual(active, maps:get(status, Replay)),
-    %% DB：行 hash 与状态不变；attachment 表无行。
+    %% DB：行 hash 与状态不变；恰有一条 live winner attachment。
     ?assertEqual(ShaA, eb_asset_it_lib:asset_hash(Org, Ws, AssetId)),
     ?assertEqual(active, eb_asset_it_lib:asset_status(Org, Ws, AssetId)),
-    ?assertEqual(0, eb_garage_attachment_count(Key)),
-    %% 字节裁决：仍是 A。
-    {ok, ShaNow, _} = elib_oss:object_sha256(Bucket, Key),
-    ?assertEqual(ShaA, ShaNow);
+    ?assertEqual(1, eb_garage_attachment_count(Key)),
+    ok = eb_garage_assert_content(Sess, PayloadA, ShaA);
 %% -------------------------------------------------------------------
 %% 场景 4：hash_mismatch_no_confirm —— 声明(A)与内容(B) hash 不匹配 ⇒
-%% PUT 准入即拒（不落存储、不提交 pin），confirm 稳定失败、无行。
-%% （EB 链语义差异：mismatch 在准入门 fail-closed，见文件头差异 §3。）
+%% 存储端 checksum 准入即拒（不落对象），confirm 稳定失败、无 active。
 %% -------------------------------------------------------------------
 eb_garage_scenario(Kind, hash_mismatch_no_confirm, Scope) ->
     PayloadA = eb_garage_payload(<<"hm-A">>),
-    Sess = eb_garage_open_session_unput(Scope, Kind, PayloadA),
+    Sess = eb_garage_direct_open_unput(Scope, Kind, PayloadA),
     #{
         org := Org,
         ws := Ws,
         asset_id := AssetId,
-        ref := Ref,
-        actor_params := AP,
-        scope := Scope0,
         bucket := Bucket,
-        key := Key,
-        sha := ShaA
+        key := Key
     } = Sess,
     PayloadB = eb_garage_payload(<<"hm-B">>),
-    ShaB = eb_asset_it_lib:sha256_hex(PayloadB),
-    %% ① 声明与内容不符：put_verify 服务端重算 hash —— 准入即拒。
-    {error, {hash_mismatch, ShaA, ShaB}} =
-        eb_asset_app:put_object(
-            Org,
-            AP#{
-                workspace_id => Ws,
-                upload_ref => Ref,
-                payload => PayloadB,
-                key_ref => eb_asset_it_lib:key_ref(Scope0)
-            }
-        ),
-    %% ② DB：无收据 pin（拒绝发生在 pin 之前；epgsql 的 NULL 即 null 原子）。
-    ?assertEqual(null, eb_garage_pin(Org, Ws, AssetId)),
-    %% ③ confirm：对象从未准入 ⇒ 字节校验读不到对象，稳定失败、不推进。
-    {error, {object_unreadable, {object_store, not_found}}} =
-        eb_garage_confirm(Sess),
+    %% ① 声明(A)与内容(B)不匹配：预签名 URL 绑定 A 的 checksum header，
+    %%    存储端在写入时拒绝（4xx）。
+    {ok, PutStatus} = eb_garage_direct_put_status(Sess, PayloadB),
+    ?assert(PutStatus >= 400 andalso PutStatus < 500),
+    %% ② DB：无对象、无 attachment/winner。
+    ?assertEqual(0, eb_garage_attachment_count(Key)),
+    %% ③ confirm：对象从未落盘 ⇒ 复制源缺失，attempt 被拒、资产不推进。
+    ?assertMatch({error, _}, eb_garage_direct_confirm(Sess)),
     ?assertEqual(pending_confirm, eb_asset_it_lib:asset_status(Org, Ws, AssetId)),
     ?assertEqual(0, eb_garage_attachment_count(Key)),
-    %% ④ 字节裁决：Garage 里从未有该对象。
-    {error, not_found} = elib_oss:object_sha256(Bucket, Key);
+    %% ④ 字节裁决：staging 对象从未存在；target 亦不存在。
+    {ok, SourceKey} = eb_garage_attempt_source_key(Sess),
+    {error, not_found} = elib_oss:object_sha256(Bucket, SourceKey);
 %% -------------------------------------------------------------------
-%% 场景 5：crash_after_pin_before_put_resume —— pin 已 COMMIT 但对象 PUT
-%% 未发生 ⇒ confirm 稳定失败且无行推进；同 pin 幂等重放 + 真实 PUT 后
-%% confirm 成功且 asset id 幂等。
+%% 场景 5：crash_after_pin_before_put_resume —— 会话已登记且 capability
+%% 已签发（attempt/pin 已提交）但对象 PUT 未发生 ⇒ confirm 稳定失败；
+%% 续期获取新 attempt + 真 PUT 后 confirm 成功且 asset id 幂等。
 %% -------------------------------------------------------------------
 eb_garage_scenario(Kind, crash_after_pin_before_put_resume, Scope) ->
     PayloadA = eb_garage_payload(<<"crash-A">>),
-    Sess = eb_garage_open_session_unput(Scope, Kind, PayloadA),
+    Sess0 = eb_garage_direct_open_unput(Scope, Kind, PayloadA),
     #{
         org := Org,
         ws := Ws,
         asset_id := AssetId,
         bucket := Bucket,
         key := Key,
-        payload := PayloadA,
-        sha := ShaA,
-        scope := Scope0,
-        actor_params := AP
-    } = Sess,
-    %% 崩溃窗口：pin 已提交（fn_v5_pin_eb_content 预准入收据落库）、PUT 未发生。
-    DescA = eb_garage_put_descriptor(Sess, PayloadA),
-    {ok, _} = eb_pg_asset_meta:reserve_registered_put(Org, Ws, DescA),
-    PinBin = eb_garage_pin(Org, Ws, AssetId),
-    ?assert(is_binary(PinBin)),
-    ?assert(nomatch =/= binary:match(PinBin, ShaA)),
-    %% confirm：对象缺失 ⇒ 稳定失败（EB 面 = object_unreadable{not_found}）；
-    %% 状态不推进、attachment 无行。
-    {error, {object_unreadable, {object_store, not_found}}} =
-        eb_garage_confirm(Sess),
+        sha := ShaA
+    } = Sess0,
+    %% 崩溃窗口：会话登记/attempt + capability 已落库，PUT 未发生。
+    ?assertEqual(pending_confirm, eb_asset_it_lib:asset_status(Org, Ws, AssetId)),
+    {ok, SourceKey0} = eb_garage_attempt_source_key(Sess0),
+    {error, not_found} = elib_oss:object_sha256(Bucket, SourceKey0),
+    %% confirm：对象缺失 ⇒ 稳定失败（attempt 被拒）；状态不推进、attachment 无行。
+    ?assertMatch({error, _}, eb_garage_direct_confirm(Sess0)),
     ?assertEqual(pending_confirm, eb_asset_it_lib:asset_status(Org, Ws, AssetId)),
     ?assertEqual(0, eb_garage_attachment_count(Key)),
-    %% 恢复：同收据 pin 幂等重放（fn_v5_pin_eb_content 同收据放行）+ 真 PUT
-    %%（fn_v5_recheck_eb_content 写前复核 + attachment_storage_garage 落盘）。
-    {ok, _} =
-        eb_asset_app:put_object(
-            Org,
-            AP#{
-                workspace_id => Ws,
-                upload_ref => maps:get(ref, Sess),
-                payload => PayloadA,
-                key_ref => eb_asset_it_lib:key_ref(Scope0)
-            }
-        ),
-    {ok, Confirmed} = eb_garage_confirm(Sess),
+    %% 恢复：续期签发新 attempt/capability，真实 PUT 后 confirm 带 proof 成功。
+    {ok, Sess1} = eb_garage_direct_renew(Sess0),
+    ?assertNotEqual(maps:get(attempt_id, Sess0), maps:get(attempt_id, Sess1)),
+    ok = eb_garage_direct_put_ok(Sess1, PayloadA),
+    {ok, Confirmed} = eb_garage_confirm_with_proof(Sess1),
     ?assertEqual(AssetId, maps:get(asset_id, Confirmed)),
     ?assertEqual(active, maps:get(status, Confirmed)),
-    %% attachment/asset id 幂等：重放 confirm 返回同一主行 id。
-    {ok, Replay} = eb_garage_confirm(Sess),
+    %% asset id 幂等：重放 confirm 返回同一主行 id。
+    {ok, Replay} = eb_garage_confirm_with_proof(Sess1),
     ?assertEqual(AssetId, maps:get(asset_id, Replay)),
-    %% 字节裁决：确认对象字节 = A。
-    {ok, ShaNow, _} = elib_oss:object_sha256(Bucket, Key),
-    ?assertEqual(ShaA, ShaNow).
+    ?assertEqual(1, eb_garage_attachment_count(Key)),
+    ok = eb_garage_assert_content(Sess1, PayloadA, ShaA).
 
 %% ===================================================================
 %% Garage 注入 helper（套件本地；不改 eb_pg_test_fixture，口径同
@@ -1088,9 +1162,8 @@ garage_conn() ->
 %% 会话 / 收据 fixture（走产品入口；seat=member、widget=contact/visitor_session）
 %% ===================================================================
 
-%% 主体种类 → 请求参数 + fn_v5_register_eb 登记快照 subject（与
-%% eb_asset_app:registration_subject/3 逐字段同形；widget 的 session_id
-%% 必须在 presign 参数携带，否则登记快照编码 undefined 会炸）。
+%% 主体种类 → 请求参数 + 登记快照 subject。widget 走 direct-v1 时，
+%% direct_subject/3 需要完整访客身份（session/token/installation）。
 eb_garage_actor_params(seat, Scope) ->
     {Org, _Ws} = eb_asset_it_lib:tenant(Scope),
     Actor = maps:get(actor_user_id, Scope),
@@ -1104,24 +1177,35 @@ eb_garage_actor_params(seat, Scope) ->
 eb_garage_actor_params(widget, Scope) ->
     {Org, _Ws} = eb_asset_it_lib:tenant(Scope),
     Contact = maps:get(contact_id, Scope),
-    VsId =
-        <<"vs-w55-", (integer_to_binary(eb_pg_test_fixture:id()))/binary>>,
-    Params = #{actor_contact_id => Contact, visitor_session_id => VsId},
+    #{
+        installation_id := InstallationId,
+        token_id := TokenId,
+        session_id := SessionId
+    } = maps:get(garage_visitor, Scope),
+    VsId = integer_to_binary(SessionId),
+    Params = #{
+        actor_contact_id => Contact,
+        visitor_session_id => VsId,
+        visitor_token_id => TokenId,
+        visitor_installation_id => InstallationId
+    },
     Subject = #{
         <<"kind">> => <<"visitor_session">>,
         <<"principal">> => integer_to_binary(Contact),
         <<"org_id">> => integer_to_binary(Org),
-        <<"session_id">> => VsId
+        <<"session_id">> => VsId,
+        <<"token_id">> => TokenId,
+        <<"installation_id">> => InstallationId
     },
     {Params, Subject}.
 
-%% presign（带 client_upload_id ⇒ fn_v5_register_eb 登记；未 PUT）。
-%% 返回会话上下文 map，供各场景续作。
-eb_garage_open_session_unput(Scope, Kind, Payload) ->
+%% V3 direct-v1 presign（operation=register）→ 已登记并签发 capability；未 PUT。
+eb_garage_direct_open_unput(Scope, Kind, Payload) ->
     {Org, Ws} = eb_asset_it_lib:tenant(Scope),
     Conv = maps:get(conversation_id, Scope),
-    {AP, Subject} = eb_garage_actor_params(Kind, Scope),
+    {AP, _Subject} = eb_garage_actor_params(Kind, Scope),
     Cid = elib_uuid:gen_v7(),
+    Hash = eb_asset_it_lib:sha256_hex(Payload),
     {ok, Presign} =
         enterprise_business_facade:request_presign(
             Org,
@@ -1130,18 +1214,17 @@ eb_garage_open_session_unput(Scope, Kind, Payload) ->
                 conversation_id => Conv,
                 mime => <<"text/plain">>,
                 size_bytes => byte_size(Payload),
-                object_hash => eb_asset_it_lib:sha256_hex(Payload),
+                object_hash => Hash,
                 client_upload_id => Cid,
                 upload_ttl_seconds => 900,
+                operation => <<"register">>,
                 key_ref => eb_asset_it_lib:key_ref(Scope)
             }
         ),
-    %% V5 会话已登记（fn_v5_register_eb 返回 registered 视图）。
-    ?assertEqual(<<"registered">>, maps:get(session_state, Presign)),
-    Ref = maps:get(upload_ref, Presign),
-    AssetId = maps:get(asset_id, Presign),
-    Bucket = elib_oss:get_bucket(<<"private">>),
-    Key = eb_asset_it_lib:object_key(Org, Ws, AssetId),
+    ?assertEqual(<<"GRANTED">>, maps:get(session_state, Presign)),
+    ?assertEqual(<<"GRANTED">>, maps:get(direct_state, Presign)),
+    Key = maps:get(object_key, Presign),
+    AssetId = eb_garage_asset_id_from_key(Key),
     #{
         kind => Kind,
         scope => Scope,
@@ -1149,115 +1232,180 @@ eb_garage_open_session_unput(Scope, Kind, Payload) ->
         ws => Ws,
         conv => Conv,
         actor_params => AP,
-        subject => Subject,
         cid => Cid,
         asset_id => AssetId,
-        ref => Ref,
-        bucket => Bucket,
+        bucket => elib_oss:get_bucket(<<"private">>),
         key => Key,
+        attempt_id => maps:get(attempt_id, Presign),
+        upload => maps:get(upload, Presign),
         payload => Payload,
-        sha => eb_asset_it_lib:sha256_hex(Payload)
+        sha => Hash
     }.
 
-%% presign + 真 Garage PUT（A 字节落盘）；状态停在 pending_confirm。
-eb_garage_open_session(Scope, Kind, Payload) ->
-    Sess = eb_garage_open_session_unput(Scope, Kind, Payload),
+eb_garage_asset_id_from_key(Key) ->
+    binary_to_integer(lists:last(binary:split(Key, <<"/">>, [global]))).
+
+eb_garage_attempt_source_key(Sess) ->
+    #{key := Key, attempt_id := Attempt} = Sess,
+    case
+        elib_pg:one(
+            <<
+                "SELECT source_key FROM attach_direct_attempt"
+                " WHERE object_key=$1 AND attempt_no=$2"
+            >>,
+            [Key, Attempt]
+        )
+    of
+        {ok, #{<<"source_key">> := SourceKey}} -> {ok, SourceKey};
+        Other -> {error, Other}
+    end.
+
+eb_garage_direct_headers(Upload) ->
+    Required = maps:get(required_headers, Upload),
+    [{binary_to_list(K), binary_to_list(V)} || {K, V} <- maps:to_list(Required)].
+
+eb_garage_direct_put_status(Sess, Payload) ->
+    Upload = maps:get(upload, Sess),
+    Url = maps:get(url, Upload),
+    Headers = eb_garage_direct_headers(Upload),
+    case
+        httpc:request(
+            put,
+            {binary_to_list(Url), Headers, "text/plain", Payload},
+            [{timeout, 30000}, {autoredirect, false}],
+            [{body_format, binary}]
+        )
+    of
+        {ok, {{_, Status, _}, _, _}} -> {ok, Status};
+        {error, Reason} -> {error, Reason};
+        Other -> {error, Other}
+    end.
+
+eb_garage_direct_put_ok(Sess, Payload) ->
+    case eb_garage_direct_put_status(Sess, Payload) of
+        {ok, Status} when Status >= 200, Status < 300 -> ok;
+        Other -> erlang:error({direct_put_failed, Other})
+    end.
+
+%% direct-v1 presign + 真 Garage PUT（A 字节落 staging）；状态停在 pending_confirm。
+eb_garage_open_and_put_session(Scope, Kind, Payload) ->
+    Sess = eb_garage_direct_open_unput(Scope, Kind, Payload),
+    ok = eb_garage_direct_put_ok(Sess, Payload),
+    Bucket = maps:get(bucket, Sess),
+    {ok, SourceKey} = eb_garage_attempt_source_key(Sess),
+    {ok, ShaA, _} = elib_oss:object_sha256(Bucket, SourceKey),
+    ?assertEqual(maps:get(sha, Sess), ShaA),
+    Sess.
+
+%% direct-v1 confirm（带 attempt 的 finalize/bind；首次返回 proof_pending）。
+eb_garage_direct_confirm(Sess) ->
     #{
         org := Org,
         ws := Ws,
-        ref := Ref,
+        conv := Conv,
         actor_params := AP,
-        scope := Scope0,
-        bucket := Bucket,
         key := Key,
-        sha := ShaA
+        attempt_id := Attempt,
+        scope := Scope
     } = Sess,
-    {ok, _} =
-        eb_asset_app:put_object(
-            Org,
-            AP#{
-                workspace_id => Ws,
-                upload_ref => Ref,
-                payload => Payload,
-                key_ref => eb_asset_it_lib:key_ref(Scope0)
-            }
-        ),
-    %% 真 Garage 往返自证：字节确实落盘且 hash 一致。
-    {ok, ShaA, _} = elib_oss:object_sha256(Bucket, Key),
-    Sess.
-
-%% presign + PUT + confirm（首确认成功，status=active）。
-eb_garage_open_confirmed_session(Scope, Kind, Payload) ->
-    Sess = eb_garage_open_session(Scope, Kind, Payload),
-    {ok, Confirmed} = eb_garage_confirm(Sess),
-    ?assertEqual(active, maps:get(status, Confirmed)),
-    ?assertEqual(maps:get(asset_id, Sess), maps:get(asset_id, Confirmed)),
-    Sess.
-
-%% confirm（upload_ref 重鉴权入口；claims 自凭证、授权重走 scope 门）。
-eb_garage_confirm(Sess) ->
-    #{org := Org, ws := Ws, actor_params := AP, ref := Ref, scope := Scope} =
-        Sess,
     enterprise_business_facade:confirm_asset(
         Org,
         AP#{
             workspace_id => Ws,
-            upload_ref => Ref,
+            conversation_id => Conv,
+            object_key => Key,
+            attempt_id => Attempt,
             key_ref => eb_asset_it_lib:key_ref(Scope)
         }
     ).
 
-%% fn_v5_pin/recheck_eb_content 的 PUT 描述符（与 eb_asset_app:asset_put_private
-%% 组装的 Descriptor 同形；registered_put_receipt 自 payload 现算收据）。
-eb_garage_put_descriptor(Sess, Payload) ->
-    #{org := _Org, subject := Subject, asset_id := AssetId, conv := Conv} =
-        Sess,
-    Now = erlang:system_time(second),
-    #{
-        id => AssetId,
-        object_hash => eb_asset_it_lib:sha256_hex(Payload),
-        mime => <<"text/plain">>,
-        size_bytes => byte_size(Payload),
-        payload => Payload,
-        upload_subject => Subject,
-        signature_context => #{
-            issued_at => calendar:system_time_to_universal_time(Now, second),
-            expires_at =>
-                calendar:system_time_to_universal_time(Now + 600, second)
-        },
-        conversation_id => Conv
-    }.
+%% confirm + 测试持有的独立 worker proof（与 eb_direct_test_support 同口径）。
+eb_garage_confirm_with_proof(Sess) ->
+    case eb_garage_direct_confirm(Sess) of
+        {error, proof_pending} ->
+            #{
+                org := Org,
+                ws := Ws,
+                conv := Conv,
+                key := Key,
+                sha := Sha
+            } = Sess,
+            ok = eb_direct_test_support:record_scan_proof(Org, Ws, Conv, Key, Sha),
+            eb_garage_direct_confirm(Sess);
+        Result ->
+            Result
+    end.
 
-%% 行冻结位置 → fn_v5_recheck_eb_content 的 identity JSON（键值与迁移
-%% 00000196 fn_v5_eb_content_gate 的 v_identity 同形）。
-eb_garage_frozen_identity(Org, Ws, AssetId) ->
-    {ok, Row} = eb_asset_store:fetch_asset(Org, Ws, AssetId),
+%% presign + PUT + confirm（首确认成功，status=active）。
+eb_garage_open_confirmed_session(Scope, Kind, Payload) ->
+    Sess = eb_garage_open_and_put_session(Scope, Kind, Payload),
+    {ok, Confirmed} = eb_garage_confirm_with_proof(Sess),
+    ?assertEqual(active, maps:get(status, Confirmed)),
+    ?assertEqual(maps:get(asset_id, Sess), maps:get(asset_id, Confirmed)),
+    Sess.
+
+%% 续期（renew a new attempt for the same direct session）。
+eb_garage_direct_renew(Sess) ->
     #{
-        driver => maps:get(storage_driver, Row),
-        namespace => maps:get(storage_namespace, Row),
-        container => maps:get(storage_container, Row),
-        key => maps:get(object_key, Row),
-        locator_digest => maps:get(storage_locator_sha256, Row)
-    }.
+        org := Org,
+        ws := Ws,
+        conv := Conv,
+        actor_params := AP,
+        key := Key,
+        scope := Scope
+    } = Sess,
+    case
+        enterprise_business_facade:request_session_renew(
+            Org,
+            AP#{
+                workspace_id => Ws,
+                conversation_id => Conv,
+                object_key => Key,
+                key_ref => eb_asset_it_lib:key_ref(Scope)
+            }
+        )
+    of
+        {ok, Renewed} when is_map(Renewed) ->
+            case
+                {
+                    maps:get(upload, Renewed, undefined),
+                    maps:get(attempt_id, Renewed, undefined)
+                }
+            of
+                {Upload, Attempt} when is_map(Upload), is_integer(Attempt) ->
+                    {ok, Sess#{attempt_id => Attempt, upload => Upload}};
+                _ ->
+                    {error, {invalid_renew_view, Renewed}}
+            end;
+        Other ->
+            Other
+    end.
+
+%% 已确认对象经 content_stream 签名 GET 仍返回精确 A 字节（无签名 403）。
+eb_garage_assert_content(Sess, Payload, ShaA) ->
+    #{
+        org := Org,
+        ws := Ws,
+        asset_id := AssetId,
+        actor_params := AP
+    } = Sess,
+    {ok, Stream} =
+        enterprise_business_facade:content_stream(
+            Org, AP#{workspace_id => Ws, asset_id => AssetId}
+        ),
+    Url = maps:get(redirect_url, Stream),
+    ok = eb_direct_test_support:assert_owned_direct_download(Url, Payload, ShaA),
+    ?assertEqual(ShaA, maps:get(object_hash, Stream)),
+    ok.
 
 %% ===================================================================
 %% 只读探针
 %% ===================================================================
 
-%% attachment 表行数（EB 链恒 0：confirmed 行在 enterprise_asset）。
+%% attachment 表行数：direct-v1 confirmed 行恰 1 条（path=逻辑对象 key）。
 eb_garage_attachment_count(Key) ->
     eb_pg_test_fixture:scalar(
         <<"SELECT COUNT(*)::int AS n FROM attachment WHERE path=$1">>, [Key]
-    ).
-
-%% enterprise_asset 的 upload_content 收据（NULL → null 原子；已 pin → jsonb 文本）。
-eb_garage_pin(Org, Ws, AssetId) ->
-    eb_pg_test_fixture:scalar(
-        <<
-            "SELECT upload_content FROM enterprise_asset"
-            " WHERE organization_id=$1 AND workspace_id=$2 AND id=$3"
-        >>,
-        [Org, Ws, AssetId]
     ).
 
 %% 场景载荷（marker + 合成 id，跨轮唯一）。

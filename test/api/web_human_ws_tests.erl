@@ -144,30 +144,33 @@ origin_and_multiple_credential_sources_reject_test() ->
 web_upgrade_reports_authority_outage_as_retryable_test() ->
     with_mocks(fun() ->
         Previous = application:get_env(imboy, journal_lease_tenant),
-        meck:new(msg_journal_lease_repo, [non_strict, no_link]),
         meck:new(msg_journal_ws_session, [passthrough, no_link]),
+        meck:new(msg_journal_lease_repo, [no_link]),
         try
             application:set_env(imboy, journal_lease_tenant, {dedicated, <<"test-tenant">>}),
+            meck:expect(msg_journal_lease_repo, read_web_session, fun(
+                123, <<"trusted-device">>, 2, 456, Deadline
+            ) when is_integer(Deadline) ->
+                {error, unavailable}
+            end),
             Req = request(valid_protocol()),
             Env = #{handler_opts => opts()},
+            %% auth_ds do_authorization 的 web_reconnect 分支（f2e20b715 起）
+            %% 直接调 msg_journal_ws_session:reconnect_http/1——stub 必须挂在
+            %% 同一入口；挂在 reconnect/1 上会被 passthrough 绕过，真身
+            %% reconnect_lease 随即读 imboy_cache（本套件独立 VM 无 depcache
+            %% ETS 表 → badarg）。撤权 {error, revoked} 映射 403
+            %% device_revoked（与 503 retryable 形成对照），这是现行
+            %% web_reconnect 三值合同 {ok,_}|{error,revoked}|{error,unavailable}。
             Check = fun(Result, Status) ->
-                meck:expect(
-                    msg_journal_lease_repo,
-                    read_web_session,
-                    fun(123, <<"trusted-device">>, 2, 456, Deadline) when
-                        is_integer(Deadline)
-                    ->
-                        Result
-                    end
-                ),
+                meck:expect(msg_journal_ws_session, reconnect_http, 1, Result),
                 ?assertMatch(
                     {stop, #{status := Status}},
                     auth_middleware_api_v1:execute(Req, Env)
                 )
             end,
-            meck:expect(msg_journal_ws_session, reconnect, 1, {error, unavailable}),
             Check({error, unavailable}, 503),
-            meck:expect(msg_journal_ws_session, reconnect, fun(
+            meck:expect(msg_journal_ws_session, reconnect_http, fun(
                 #{
                     current_uid := 123,
                     current_did := <<"trusted-device">>,
@@ -183,11 +186,11 @@ web_upgrade_reports_authority_outage_as_retryable_test() ->
                 {ok, _, #{handler_opts := #{journal_restricted := true}}},
                 auth_middleware_api_v1:execute(Req, Env)
             ),
-            Check({error, denied}, 401),
-            ?assertEqual(2, meck:num_calls(msg_journal_ws_session, reconnect, '_'))
+            Check({error, revoked}, 403),
+            ?assertEqual(3, meck:num_calls(msg_journal_ws_session, reconnect_http, '_'))
         after
-            meck:unload(msg_journal_ws_session),
             meck:unload(msg_journal_lease_repo),
+            meck:unload(msg_journal_ws_session),
             case Previous of
                 {ok, Value} -> application:set_env(imboy, journal_lease_tenant, Value);
                 undefined -> application:unset_env(imboy, journal_lease_tenant)

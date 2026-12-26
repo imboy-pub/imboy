@@ -8,17 +8,20 @@
 %%%    （item 五键 organization_id/business_identity_id/enabled/max_concurrent/
 %%%    version）；limit=1 别名 → 200；page_size 0/101/与 limit 同传/垃圾
 %%%    cursor → 400；**未知 query 键即 400**（handler :28 keys 差集——本族
-%%%    独有方言）；**读也计数**：请求后 usage 行 seat.read 递增（DB 断言）；
+%%%    独有方言）；**读不计量应用**：ibs_ 系统腿无应用归属 → application
+%%%    usage 不递增（R01 §2「缺省即无应用归属，不报错、不计量」）；
 %%%  * INT-34（幂等 not_required）：995701 详情 → 200 单 seat 对象
 %%%    （enabled/max_concurrent 种子值断言）；未知身份 → 404；**org B 身份
 %%%    995702 → 404**（org 域外 no-oracle）；非数字段 → 400；query 参数
 %%%    被校验但被忽略（page_size=101 仍 400——"validated-then-ignored" 实证）。
 %%%
+%%% R08（IMBOY_Internal_API_ROOT）：R04 应用凭证域退役后全链走 ibs_ 系统腿
+%%% ——setup 换 intbe02_sso_support:setup_all/0，请求头换 sys_http/sys_headers。
 %%% 载体：基架已种 CS 业务身份 995701（Org_A）/995702（Org_B）；setup 经
 %%% SQL 种一 enabled 坐席行（customer_service_seat，整型列字面量拼接）。
 %%% CS feature：include/generated/imboy_product_features.hrl 宏 true（beam
 %%% 在编实证），路由/逻辑双门全通。
-%%% 执行：`IMBOYENV=test INTBE02_INTTEST_PG_USER=.. INTBE02_INTTEST_PG_PASSWORD=..
+%%% 执行：`IMBOYENV=test EUNIT_CONFIG=config/sys.intapi-test.config
 %%% make eunit t=enterprise_cs_seat_read_param_http_tests`。
 -module(enterprise_cs_seat_read_param_http_tests).
 
@@ -36,7 +39,7 @@ cs_seat_read_matrix_test_() ->
     {timeout, 900, {setup, fun setup/0, fun teardown/1, fun build_cases/1}}.
 
 setup() ->
-    State0 = intbe02_http_support:setup_all(),
+    State0 = intbe02_sso_support:setup_all(),
     %% 种 enabled 坐席（整型列字面量拼接，参数化整型撞 42P18）
     Conn = maps:get(conn, State0),
     OrgBin = integer_to_binary(intbe02_http_support:fixture(org_a, State0)),
@@ -59,7 +62,7 @@ setup() ->
     State0#{usage_before => usage_reads(State0)}.
 
 teardown(State) ->
-    intbe02_http_support:teardown_all(State).
+    intbe02_sso_support:teardown_all(State).
 
 build_cases(State) ->
     ok = intbe02_http_support:cover(<<"INT-33">>, State),
@@ -87,8 +90,8 @@ build_cases(State) ->
         {<<"INT-33-PARAM-007 unknown query key -> 400 invalid_request">>, fun() ->
             t33_unknown_qs(State)
         end},
-        {<<"INT-33-PARAM-008 read counts usage seat.read">>, fun() ->
-            t33_usage_bump(State)
+        {<<"INT-33-PARAM-008 ibs_ read does not meter application usage">>, fun() ->
+            t33_usage_no_bump(State)
         end},
 
         %% ---- INT-34 坐席详情 ----
@@ -185,13 +188,13 @@ t33_unknown_qs(State) ->
     ?assertEqual(<<"invalid_request">>, error_code(R)),
     ok.
 
-t33_usage_bump(State) ->
-    %% 读也计数：本例请求后 usage seat.read 总数较 setup 快照 +1
+t33_usage_no_bump(State) ->
+    %% R08：ibs_ 系统腿无应用归属 → application usage 不递增（不计量）
     Before = maps:get(usage_before, State),
     R = get_qs(State, <<"?limit=1">>),
     ?assertEqual(200, maps:get(status, R), {case_id, <<"INT-33-PARAM-008">>, r, R}),
     After = usage_reads(State),
-    ?assert(After > Before, {usage_should_bump, Before, After}),
+    ?assertEqual(Before, After, {usage_should_not_bump, Before, After}),
     ok.
 
 %%%===================================================================
@@ -231,14 +234,9 @@ t34_foreign(State) ->
     ok.
 
 t34_non_numeric(State) ->
-    Headers = intbe02_http_support:auth(maps:get(cred_a, State)),
     R =
-        intbe02_http_support:http(
-            maps:get(port, State),
-            <<"GET">>,
-            <<?PATH_LIST/binary, "/abc">>,
-            #{},
-            Headers
+        intbe02_sso_support:sys_http(
+            State, <<"GET">>, <<?PATH_LIST/binary, "/abc">>, <<>>, #{}
         ),
     ?assertEqual(400, maps:get(status, R), {case_id, <<"INT-34-PARAM-004">>, r, R}),
     ?assertEqual(<<"invalid_request">>, error_code(R)),
@@ -274,20 +272,14 @@ usage_reads(State) ->
     lists:sum([maps:get(<<"counter">>, Row) || Row <- Rows]).
 
 get_qs(State, Qs) ->
-    Headers = intbe02_http_support:auth(maps:get(cred_a, State)),
-    intbe02_http_support:http(
-        maps:get(port, State), <<"GET">>, <<?PATH_LIST/binary, Qs/binary>>, #{}, Headers
+    intbe02_sso_support:sys_http(
+        State, <<"GET">>, <<?PATH_LIST/binary, Qs/binary>>, <<>>, #{}
     ).
 
 get_detail(State, IdentityId) ->
-    Headers = intbe02_http_support:auth(maps:get(cred_a, State)),
     IdBin = integer_to_binary(IdentityId),
-    intbe02_http_support:http(
-        maps:get(port, State),
-        <<"GET">>,
-        <<?PATH_LIST/binary, "/", IdBin/binary>>,
-        #{},
-        Headers
+    intbe02_sso_support:sys_http(
+        State, <<"GET">>, <<?PATH_LIST/binary, "/", IdBin/binary>>, <<>>, #{}
     ).
 
 error_code(R) ->

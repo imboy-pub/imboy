@@ -62,7 +62,7 @@ init_with_missing_uid_test_() ->
 %% ===================================================================
 
 offline_ra_authority_failure_returns_503_test_() ->
-    fun() -> pure_mock_fixture:run(fun offline_storage_failures_return_503/0) end.
+    pure_mock_fixture:isolated(fun offline_storage_failures_return_503/0).
 
 offline_storage_failures_return_503() ->
     pure_mock_fixture:with_mocks(

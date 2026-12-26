@@ -180,6 +180,7 @@ delivery_sql() ->
         Parent/binary,
         " AND ",
         Active/binary,
+        " AND EXISTS (SELECT 1 FROM public.\"group\" dg WHERE dg.id=$1 AND dg.status=1)",
         " AND (NOT EXISTS(SELECT 1 FROM public.channel WHERE discussion_group_id=$1) "
         "OR ((",
         Predicate/binary,

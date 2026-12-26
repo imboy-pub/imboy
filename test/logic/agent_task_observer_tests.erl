@@ -332,6 +332,19 @@ approve_first_wins_dedup_test_() ->
             ?assertEqual({error, already_decided}, agent_task_observer:approve(T, 11)),
             ?assertEqual({error, already_decided}, agent_task_observer:reject(T, 12)),
             ?assertEqual({approved, 10}, agent_task_observer:lookup(T)),
+            ?assert(
+                meck:called(msg_c2g_logic, c2g, [
+                    '_',
+                    10,
+                    meck:is(fun
+                        (#{<<"to">> := <<"5">>, <<"payload">> := #{<<"agent_task">> := Card}}) ->
+                            maps:get(<<"agent_uid">>, Card) =:= 100 andalso
+                                maps:get(<<"task_id">>, Card) =:= T;
+                        (_) ->
+                            false
+                    end)
+                ])
+            ),
             %% c2g：卡片1 + 通过定稿1 = 2（后到审批不再投递）
             ?assertEqual(2, meck:num_calls(msg_c2g_logic, c2g, '_'))
         after

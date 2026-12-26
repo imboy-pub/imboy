@@ -98,17 +98,20 @@ Docker 镜像分两类，**都由脚本自动处理**，你不需要执行 `dock
 
 | 镜像 | 来源 | 说明 |
 |---|---|---|
-| `imboy/pg18:3.7.0-1` | 从 Docker Hub 拉取 | PostgreSQL 18 + PostGIS / TimescaleDB / pg_jieba 等扩展 |
+| `imboy/pg18:3.7.0-2` | 从 Docker Hub 拉取 | PostgreSQL 18.7 + PostGIS / TimescaleDB 2.32.3 / pgvector 1.0.0 / pg_jieba |
 | `dxflrs/garage`、`nginx` | 从 Docker Hub 拉取 | 对象存储与网关 |
 | `imboy-backend:local`、`imboy-admin:local` | **本机构建** | 首次启动自动编译；后端不依赖宿主机 Erlang |
 | `livekit/livekit-server` | 从 Docker Hub 拉取 | 仅 `--with-livekit` 时才拉 |
+
+> 已有 PostgreSQL 数据卷：换镜像不会自动升级库内 TimescaleDB 或 pgvector。先备份并在副本上验证
+> 扩展升级，再切换；参见 [PG18 镜像说明](../../../../docker/README.md)。
 
 两种例外情况：
 
 **① 拉不到 `imboy/pg18`（网络受限 / 触发限流）** —— 本机自己构建同名镜像：
 
 ```bash
-docker build -f docker/pg18_Dockerfile -t imboy/pg18:3.7.0-1 .
+docker build -f docker/pg18_Dockerfile -t imboy/pg18:3.7.0-2 .
 ```
 
 **② 你已经有验证过的镜像** —— 在 `.env` 里指名，然后跳过构建：
@@ -243,7 +246,7 @@ bash scripts/dev_setup.sh
 | 浏览器返回 **421 Misdirected Request** | 访问用的 Host 不在网关允许列表里 | 用 `admin.localhost:8080` 这类配置中的域名访问；换域名要同步改 `.env` 的 `*_DOMAIN` 与公开 URL |
 | `password authentication failed for user "imboy_user"` | 数据卷里已存在旧密码，改 `.env` **不会**改卷内账号密码 | 把 `.env` 的 `IMBOY_PG_PASSWORD` 改回原密码；确实要换密码需进容器 `ALTER USER`，不要直接删卷 |
 | `Conflict. The container name "/imboy_pg18" is already in use` | 同一台机器上已有另一份本地栈在跑 | `docker ps` 找到它，到对应目录执行 `bash scripts/dev_setup.sh --stop`；不要为了启动新的去删正在用的数据卷 |
-| 拉 `imboy/pg18` 失败 / `toomanyrequests` | 网络受限或触发 Docker Hub 限流 | 重试；配置镜像加速器；或本地构建：`docker build -f docker/pg18_Dockerfile -t imboy/pg18:3.7.0-1 .` |
+| 拉 `imboy/pg18` 失败 / `toomanyrequests` | 网络受限或触发 Docker Hub 限流 | 重试；配置镜像加速器；或本地构建：`docker build -f docker/pg18_Dockerfile -t imboy/pg18:3.7.0-2 .` |
 | `no matching manifest for linux/arm64` | 该镜像没有你的 CPU 架构 | 换官方多架构镜像，或改用 amd64 机器 / 开启仿真 |
 | 构建或启动中途被 Killed / 卡在 `waiting for health` | Docker 可用内存不足（PG 上限 4 GB） | Docker Desktop → Settings → Resources 把内存调到 ≥ 8 GB 后重试 |
 | 首次构建很慢、长时间无输出 | 正在下载前端源码并编译后端 | 属正常；想跳过编译用 `--no-build`（需已有镜像） |

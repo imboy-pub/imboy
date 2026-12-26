@@ -120,8 +120,8 @@ issue_code_tx(_Conn, _Uid, _Params) ->
     %% 未认证（无 Human JWT 上下文）：401 真实状态码（合同 §3.5）
     {error, {?ERR_UNAUTHORIZED, <<"未登录，请先登录"/utf8>>}}.
 
-%% @doc INT-14 池化交换入口（handler 用）。Ctx 为 A2 认证链产物
-%% （#{organization_id, application_id, ...}，atom 键）。
+%% @doc INT-14 池化交换入口（handler 用）。Ctx 为 ibs_ 认证链产物
+%% （#{organization_id, source_kind, source_id, credential_id, ...}，atom 键）。
 -spec exchange(map(), map()) ->
     {ok, map()} | {error, binary()}.
 exchange(Ctx, Params) ->
@@ -151,7 +151,7 @@ exchange_authorized_tx(Conn, Ctx, Params) ->
             case exchange_tx(Conn, Ctx, Params) of
                 {ok, Payload} ->
                     %% code/identity 等锁可以跨凭证截止时间，成功前再次复核。
-                    case credential_current_tx(Conn, maps:get(credential_id, Ctx)) of
+                    case credential_current_recheck_tx(Conn, Ctx) of
                         ok ->
                             {ok, Payload};
                         Error ->
@@ -164,32 +164,25 @@ exchange_authorized_tx(Conn, Ctx, Params) ->
             Error
     end.
 
-lock_authority_tx(
-    Conn,
-    #{
-        organization_id := OrgId, application_id := AppId, credential_id := CredId
-    } = Ctx
-) ->
-    case
-        enterprise_application_credential_repo:authority_for_share_tx(
-            Conn, maps:get(application_organization_id, Ctx, OrgId), AppId, CredId
-        )
-    of
-        {ok, #{<<"credential_status">> := Status}} when Status =/= <<"active">> ->
-            {error, <<"invalid_credential">>};
-        {ok, Row} ->
-            case credential_current_tx(Conn, CredId) of
-                ok ->
-                    case authority_status(Row) of
-                        ok ->
-                            ok;
-                        StatusError ->
-                            StatusError
-                    end;
-                Error ->
-                    Error
-            end;
-        {error, not_found} ->
+%% 成功前凭证时效复核：ibs_ 腿查 access key 行（CredId 即 access key id）。
+credential_current_recheck_tx(Conn, #{source_kind := integration_system} = Ctx) ->
+    case enterprise_integration_access_key_repo:expired_tx(Conn, maps:get(credential_id, Ctx)) of
+        {ok, false} -> ok;
+        {ok, true} -> {error, <<"credential_expired">>};
+        {error, _} -> {error, <<"internal_error">>}
+    end.
+
+%% R05 家族（IMBOY_Internal_API_ROOT）：ibs_ 授权事实 = binding 可用 + 系统
+%% active（integration_authority_tx，org 仅寻址——INT-14 定位修订）+
+%% access key 时效复核。签名/nonce 已由认证中间件核验。
+lock_authority_tx(Conn, #{source_kind := integration_system} = Ctx) when is_map(Ctx) ->
+    SysId = maps:get(source_id, Ctx),
+    OrgId = maps:get(organization_id, Ctx),
+    CredId = maps:get(credential_id, Ctx),
+    case enterprise_internal_access_repo:integration_authority_tx(Conn, SysId, OrgId) of
+        ok ->
+            enterprise_integration_access_key_repo:current_locked_tx(Conn, CredId);
+        {error, organization_boundary_violation} ->
             {error, <<"invalid_credential">>};
         {error, _} ->
             {error, <<"internal_error">>}
@@ -197,39 +190,19 @@ lock_authority_tx(
 lock_authority_tx(_, _) ->
     {error, <<"internal_error">>}.
 
-authority_status(#{<<"application_status">> := Status}) when Status =/= <<"active">> ->
-    {error, <<"application_disabled">>};
-authority_status(_) ->
-    %% organization_status 不再是拒绝条件（定位修订：org 是业务对象，
-    %% 非授权边界）；authority_for_share_tx 的 org JOIN 仅作寻址。
-    ok.
-
-credential_current_tx(Conn, CredId) ->
-    case enterprise_application_credential_repo:expired_tx(Conn, CredId) of
-        {ok, false} -> ok;
-        {ok, true} -> {error, <<"credential_expired">>};
-        {error, _} -> {error, <<"internal_error">>}
-    end.
-
 %% @doc INT-14 事务内交换（测试直连用；任何错误时调用方须回滚）。
 -spec exchange_tx(any(), map(), map()) -> {ok, map()} | {error, binary()}.
 exchange_tx(Conn, Ctx, Params) ->
     OrgId = maps:get(organization_id, Ctx, undefined),
-    AppId = maps:get(application_id, Ctx, undefined),
-    case
-        ((is_integer(OrgId) andalso OrgId > 0) orelse OrgId =:= null) andalso
-            is_integer(AppId) andalso AppId > 0
-    of
-        false ->
-            %% 认证产物缺失属程序错误（中间件未注入 ctx）：fail-closed
-            ?ERROR_LOG([enterprise_oa_sso_exchange_ctx_invalid, #{}]),
-            {error, <<"internal_error">>};
+    %% ibs_ 域 exchange 不按调用方过滤——票据行 application 即权威
+    %% （code 一次性 + redirect/nonce 绑定不变）。
+    case is_integer(OrgId) andalso OrgId > 0 of
         true ->
             %% INT-BE-03 冻结政策 INT-14=REQUIRED_AUDIT：交换成功审计与 code
             %% CAS 消费同事务（审计失败 → internal_error → 调用方回滚 → code
             %% 停留 issued）；重放已消费 code 走统一 404 拒绝、无业务变更 →
             %% 无审计行，幂等由 CAS 保证（政策冻结条款）。
-            case exchange_authenticated(Conn, AppId, Params) of
+            case exchange_authenticated(Conn, Params) of
                 {ok, Payload} ->
                     case audit_exchange(Conn, Ctx, Payload) of
                         ok -> {ok, Payload};
@@ -237,13 +210,17 @@ exchange_tx(Conn, Ctx, Params) ->
                     end;
                 {error, _} = Err ->
                     Err
-            end
+            end;
+        false ->
+            %% 认证产物缺失属程序错误（中间件未注入 ctx）：fail-closed
+            ?ERROR_LOG([enterprise_oa_sso_exchange_ctx_invalid, #{}]),
+            {error, <<"internal_error">>}
     end.
 
 %% @doc INT-BE-03 冻结政策 REQUIRED_AUDIT 审计接线（本模块私有）：调用
 %% enterprise_audit_event_repo:append_tx/3（append-only 真源的唯一 repo 入口）
-%% 在调用方事务内落审计行；actor_role 恒为 enterprise_application；
-%% detail 只放结构化摘要（application/correlation/user_id），无 code 原文、
+%% 在调用方事务内落审计行；actor_role 恒为 enterprise_integration_system；
+%% detail 只放结构化摘要（source/correlation/user_id），无 code 原文、
 %% 无 nonce 原文、无 digest、无 Authorization。
 -spec audit_exchange(any(), map(), map()) -> ok | {error, term()}.
 audit_exchange(Conn, Ctx, Payload) ->
@@ -425,26 +402,26 @@ applications_by_key_tx(Conn, ApplicationKey) ->
 %%% INT-14 交换主流程
 %%%===================================================================
 
--spec exchange_authenticated(any(), integer(), map()) ->
+-spec exchange_authenticated(any(), map()) ->
     {ok, map()} | {error, binary()}.
-exchange_authenticated(Conn, AppId, Params) ->
+exchange_authenticated(Conn, Params) ->
     case validate_exchange_params(Params) of
         {error, invalid_request} ->
             {error, <<"invalid_request">>};
         {ok, Code, RedirectUri, Nonce} ->
             CodeDigest = enterprise_oa_sso_code_repo:digest_hex(Code),
-            exchange_with_digest(Conn, AppId, CodeDigest, RedirectUri, Nonce)
+            exchange_with_digest(Conn, CodeDigest, RedirectUri, Nonce)
     end.
 
--spec exchange_with_digest(any(), integer(), binary(), binary(), binary()) ->
+-spec exchange_with_digest(any(), binary(), binary(), binary()) ->
     {ok, map()} | {error, binary()}.
-exchange_with_digest(Conn, AppId, CodeDigest, RedirectUri, Nonce) ->
+exchange_with_digest(Conn, CodeDigest, RedirectUri, Nonce) ->
     case enterprise_oa_sso_code_repo:find_by_digest_tx(Conn, CodeDigest) of
         {error, not_found} ->
             %% 统一不透明拒绝（NEG-01）：未知 code 无存在性 oracle
             {error, <<"resource_not_found">>};
         {ok, Row} ->
-            exchange_with_row(Conn, AppId, Row, RedirectUri, Nonce);
+            exchange_with_row(Conn, Row, RedirectUri, Nonce);
         {error, Reason} ->
             ?ERROR_LOG([
                 enterprise_oa_sso_exchange_db_error, #{reason => Reason}
@@ -456,14 +433,14 @@ exchange_with_digest(Conn, AppId, CodeDigest, RedirectUri, Nonce) ->
 %% app/user/redirect_uri/nonce；org 不参与——任一绑定失败一律
 %% resource_not_found，不区分具体原因）。user 绑定经 CAS 后的
 %% consume_and_resolve 流程隐式成立（code 行 user_id 即绑定值）。
--spec exchange_with_row(any(), integer(), map(), binary(), binary()) ->
+-spec exchange_with_row(any(), map(), binary(), binary()) ->
     {ok, map()} | {error, binary()}.
-exchange_with_row(Conn, AppId, Row, RedirectUri, Nonce) ->
+exchange_with_row(Conn, Row, RedirectUri, Nonce) ->
     NonceDigest = enterprise_oa_sso_code_repo:digest_hex(Nonce),
+    %% 票据行 application 即权威（不按调用方过滤）。
     BindingOk =
         maps:get(<<"expired">>, Row, false) =:= false andalso
             maps:get(<<"consumed_at">>, Row) =:= null andalso
-            maps:get(<<"application_id">>, Row) =:= AppId andalso
             maps:get(<<"redirect_uri">>, Row) =:= RedirectUri andalso
             constant_time_eq(NonceDigest, maps:get(<<"nonce_digest">>, Row)),
     case BindingOk of

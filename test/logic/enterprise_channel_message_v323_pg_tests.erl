@@ -56,6 +56,12 @@ enterprise_channel_message_v323_pg_test_() ->
 -define(EXT_A2, <<"ext-v23a2">>).
 -define(EXT_B1, <<"ext-v23b1">>).
 
+-define(GM_A1, 993501).
+-define(SYS_A, 993601).
+-define(KEY_A, 993602).
+-define(SYS_B, 993603).
+-define(KEY_B, 993604).
+
 %%%===================================================================
 %%% 入口（t= 单跑：IMBOYENV=local make eunit-local t=enterprise_channel_message_v323_pg_tests）
 %%%===================================================================
@@ -101,7 +107,7 @@ v323_cases() ->
 meck_init() ->
     catch meck:unload(enterprise_asset_repo),
     ok = meck:new(enterprise_asset_repo, [no_link, passthrough]),
-    ok = meck:expect(enterprise_asset_repo, find_confirmed_tx, fun(_C, _Org, _App, Key) ->
+    ok = meck:expect(enterprise_asset_repo, find_confirmed_system_tx, fun(_C, _Org, _Sys, Key) ->
         {ok, #{
             <<"id">> => 993999001,
             <<"object_key">> => Key,
@@ -129,7 +135,8 @@ setup_conn() ->
     {ok, _} = application:ensure_all_started(throttle),
     State = inttest_marker_db:provision(#{
         env_prefix => <<"V323_INTTEST">>,
-        connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]}
+        connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]},
+        candidate_template => true
     }),
     C = maps:get(conn, State),
     ok = exec(C, <<"BEGIN">>),
@@ -142,10 +149,7 @@ setup_conn() ->
             erlang:raise(Class, {fixture_seed_failed, Reason}, Stack)
     end,
     ok = exec(C, <<"COMMIT">>),
-    AppA = one(C, <<"SELECT id FROM enterprise_application WHERE application_key = $1">>, [
-        <<"v323-oa-a">>
-    ]),
-    State#{conn => C, app_a => maps:get(<<"id">>, AppA)}.
+    State#{conn => C}.
 
 close_conn(State) ->
     catch meck:unload(enterprise_asset_repo),
@@ -197,26 +201,50 @@ seed_matrix(C) ->
     seed_workspace(C, ?WS_A1, ?ORG_A, ?OWNER_A),
     seed_workspace(C, ?WS_B1, ?ORG_B, ?OWNER_B),
     seed_group(C, ?GRP_A1, ?WS_A1, ?OWNER_A),
+    ok = seed_group_recipient(C, ?GRP_A1, ?H_A1),
     seed_group(C, ?GRP_PERSONAL, null, ?OWNER_A),
     seed_channel(C, ?CH_A1, ?WS_A1, ?OWNER_A),
     seed_channel(C, ?CH_B1, ?WS_B1, ?OWNER_B),
     seed_subscription(C, ?CH_A1, ?H_A1),
-    {ok, _AppA} = enterprise_application_repo:create_tx(
-        C, ?ORG_A, <<"v323-oa-a">>, <<"v323 org A oa"/utf8>>, ?PRIN_A
-    ),
-    {ok, AppB} = enterprise_application_repo:create_tx(
-        C, ?ORG_B, <<"v323-oa-b">>, <<"v323 org B oa"/utf8>>, ?H_B1
-    ),
-    ok = seed_mapping(C, ?ORG_A, app_id(C, <<"v323-oa-a">>), ?EXT_A1, ?H_A1),
-    ok = seed_mapping(C, ?ORG_A, app_id(C, <<"v323-oa-a">>), ?EXT_A2, ?H_A2),
-    ok = seed_mapping(C, ?ORG_B, maps:get(<<"id">>, AppB), ?EXT_B1, ?H_B1),
+    ok = seed_system(C, ?SYS_A, ?KEY_A, ?ORG_A, <<"v323-sys-a">>),
+    ok = seed_system(C, ?SYS_B, ?KEY_B, ?ORG_B, <<"v323-sys-b">>),
+    ok = seed_mapping(C, ?ORG_A, ?SYS_A, ?EXT_A1, ?H_A1),
+    ok = seed_mapping(C, ?ORG_A, ?SYS_A, ?EXT_A2, ?H_A2),
+    ok = seed_mapping(C, ?ORG_B, ?SYS_B, ?EXT_B1, ?H_B1),
+    ok = enterprise_announcement_target_grant_repo:replace_tx(C, ?SYS_A, ?ORG_A, [
+        {channel, ?CH_A1}, {group, ?GRP_A1}
+    ]),
     ok.
 
-app_id(C, Key) ->
-    maps:get(
-        <<"id">>,
-        one(C, <<"SELECT id FROM enterprise_application WHERE application_key = $1">>, [Key])
-    ).
+seed_system(C, SysId, KeyId, OrgId, Name) ->
+    ok = exec(C, [
+        <<"INSERT INTO enterprise_integration_system (id,name,display_name,status) VALUES (">>,
+        integer_to_binary(SysId),
+        <<",'">>,
+        Name,
+        <<"','">>,
+        Name,
+        <<"','active')">>
+    ]),
+    ok = exec(C, [
+        <<"INSERT INTO enterprise_integration_org_binding (system_id, external_organization_id, organization_id, enabled) VALUES (">>,
+        integer_to_binary(SysId),
+        <<",'">>,
+        Name,
+        <<"-ext',">>,
+        integer_to_binary(OrgId),
+        <<",true)">>
+    ]),
+    ok = exec(C, [
+        <<"INSERT INTO enterprise_integration_access_key (id, integration_system_id, credential_prefix, status, signing_secret_enc) VALUES (">>,
+        integer_to_binary(KeyId),
+        <<",">>,
+        integer_to_binary(SysId),
+        <<",'ibs_">>,
+        integer_to_binary(KeyId),
+        <<"','active','synthetic-secret-enc')">>
+    ]),
+    ok.
 
 seed_user(C, Uid) ->
     exec(C, [
@@ -300,6 +328,25 @@ seed_channel(C, ChannelId, WsId, CreatorUid) ->
         ", 1, 0, 1, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
     ]).
 
+seed_group_recipient(C, GroupId, Uid) ->
+    ok = exec(C, [
+        <<"INSERT INTO workspace_member (workspace_id,user_id,role,status,joined_at,created_at,updated_at) VALUES (">>,
+        integer_to_binary(?WS_A1),
+        <<", ">>,
+        integer_to_binary(Uid),
+        <<", 'member', 'active', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)">>
+    ]),
+    ok = exec(C, [
+        <<"INSERT INTO group_member (id,group_id,user_id,role,is_join,status,created_at,updated_at) VALUES (">>,
+        integer_to_binary(?GM_A1),
+        <<", ">>,
+        integer_to_binary(GroupId),
+        <<", ">>,
+        integer_to_binary(Uid),
+        <<", 1, true, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)">>
+    ]),
+    ok.
+
 seed_subscription(C, ChannelId, Uid) ->
     exec(C, [
         <<"INSERT INTO channel_subscription (id, channel_id, user_id, status, subscribed_at) VALUES (">>,
@@ -311,8 +358,8 @@ seed_subscription(C, ChannelId, Uid) ->
         <<", 1, CURRENT_TIMESTAMP)">>
     ]).
 
-seed_mapping(C, OrgId, AppId, Ext, Uid) ->
-    case enterprise_external_identity_repo:bind_tx(C, OrgId, AppId, Ext, Uid) of
+seed_mapping(C, OrgId, SysId, Ext, Uid) ->
+    case enterprise_external_identity_repo:bind_system_tx(C, OrgId, SysId, Ext, Uid) of
         {ok, _} -> ok;
         {error, identity_already_mapped} -> ok;
         {error, Reason} -> erlang:error({seed_mapping_failed, Reason})
@@ -322,16 +369,27 @@ seed_mapping(C, OrgId, AppId, Ext, Uid) ->
 %%% Ctx / 输入
 %%%===================================================================
 
-ctx_a(C) ->
-    enterprise_hmac_test_support:context_tx(C, ?ORG_A, app_id(C, <<"v323-oa-a">>)).
+ctx_a(_C) ->
+    sys_ctx(?ORG_A, ?SYS_A, ?KEY_A).
 
-ctx_b(C) ->
-    enterprise_hmac_test_support:context_tx(C, ?ORG_B, app_id(C, <<"v323-oa-b">>)).
+ctx_b(_C) ->
+    sys_ctx(?ORG_B, ?SYS_B, ?KEY_B).
+
+sys_ctx(OrgId, SysId, KeyId) ->
+    #{
+        authentication => hmac,
+        source_kind => integration_system,
+        source_id => SysId,
+        credential_id => KeyId,
+        organization_id => OrgId,
+        principal_user_id => null,
+        correlation_id => <<"v323-corr-sys">>
+    }.
 
 channel_input(MsgType, Extra) ->
     maps:merge(
         #{
-            sender_mode => <<"application">>,
+            sender_mode => <<"system">>,
             msg_type => MsgType
         },
         Extra
@@ -348,7 +406,7 @@ ch_text_app(C, _State) ->
     ),
     RowId0 = maps:get(<<"webhook_resource_id">>, Result),
     ?assert(is_integer(RowId0)),
-    ?assertEqual(<<"application">>, maps:get(<<"sender_kind">>, Result)),
+    ?assertEqual(<<"system">>, maps:get(<<"sender_kind">>, Result)),
     Row = one(
         C,
         <<"SELECT msg_type, payload::text AS payload FROM enterprise_channel_message WHERE msg_id = $1">>,
@@ -357,9 +415,7 @@ ch_text_app(C, _State) ->
     ?assertEqual(<<"text">>, maps:get(<<"msg_type">>, Row)),
     Payload = jsone:decode(maps:get(<<"payload">>, Row)),
     Origin = maps:get(<<"origin">>, Payload),
-    ?assertEqual(
-        <<"enterprise_application">>, maps:get(<<"origin">>, Origin, maps:get(<<"kind">>, Origin))
-    ),
+    ?assertEqual(<<"integration_system">>, maps:get(<<"kind">>, Origin)),
     ?assertEqual(1, channel_count(C, ?CH_A1)).
 
 ch_text_human(C, _State) ->
@@ -398,7 +454,7 @@ ch_image(C, _State) ->
     ?assertEqual(1920, maps:get(<<"width">>, Image)),
     ?assertEqual(1080, maps:get(<<"height">>, Image)),
     ?assertEqual(2048, maps:get(<<"size">>, Image)),
-    ?assertMatch(#{<<"origin">> := #{<<"kind">> := <<"enterprise_application">>}}, Payload).
+    ?assertMatch(#{<<"origin">> := #{<<"kind">> := <<"integration_system">>}}, Payload).
 
 ch_link_card(C, _State) ->
     Ctx = ctx_a(C),
@@ -458,7 +514,7 @@ channel_count(C, ChannelId) ->
 
 direct_new_types(C, _State) ->
     Ctx = ctx_a(C),
-    Base = #{sender_mode => <<"application">>, recipient_user_id => ?EXT_A2},
+    Base = #{sender_mode => <<"system">>, recipient_user_id => ?EXT_A2},
     {ok, R1} = enterprise_message_logic:direct_tx(
         C, Ctx, Base#{msg_type => <<"image">>, object_key => <<"org/app/a.png">>}
     ),
@@ -490,7 +546,7 @@ group_new_types(C, _State) ->
         Ctx,
         ?GRP_A1,
         #{
-            sender_mode => <<"application">>,
+            sender_mode => <<"system">>,
             msg_type => <<"image">>,
             object_key => <<"org/app/g.png">>
         }
@@ -500,7 +556,7 @@ group_new_types(C, _State) ->
         Ctx,
         ?GRP_A1,
         #{
-            sender_mode => <<"application">>,
+            sender_mode => <<"system">>,
             msg_type => <<"link_card">>,
             title => <<"g"/utf8>>,
             url => <<"https://example.com/g">>
@@ -536,7 +592,7 @@ neg_personal_group(C, _State) ->
             C,
             Ctx,
             ?GRP_PERSONAL,
-            #{sender_mode => <<"application">>, msg_type => <<"text">>, content => <<"x"/utf8>>}
+            #{sender_mode => <<"system">>, msg_type => <<"text">>, content => <<"x"/utf8>>}
         )
     ).
 
@@ -550,7 +606,7 @@ neg_webrtc(C, _State) ->
             C,
             Ctx,
             #{
-                sender_mode => <<"application">>,
+                sender_mode => <<"system">>,
                 recipient_user_id => ?EXT_A2,
                 msg_type => <<"webrtcAudio">>
             }
@@ -572,7 +628,7 @@ neg_e2ee(C, _State) ->
             C,
             Ctx,
             #{
-                sender_mode => <<"application">>,
+                sender_mode => <<"system">>,
                 recipient_user_id => ?EXT_A2,
                 msg_type => <<"e2ee">>,
                 payload => #{<<"ciphertext">> => <<"xx">>}
@@ -616,7 +672,7 @@ neg_link_card_url(C, _State) ->
             C,
             Ctx,
             #{
-                sender_mode => <<"application">>,
+                sender_mode => <<"system">>,
                 recipient_user_id => ?EXT_A2,
                 msg_type => <<"link_card">>,
                 title => <<"t"/utf8>>
@@ -629,7 +685,7 @@ neg_link_card_url(C, _State) ->
             C,
             Ctx,
             #{
-                sender_mode => <<"application">>,
+                sender_mode => <<"system">>,
                 recipient_user_id => ?EXT_A2,
                 msg_type => <<"link_card">>,
                 title => <<"t"/utf8>>,
@@ -647,7 +703,7 @@ neg_action_params(C, _State) ->
             C,
             Ctx,
             #{
-                sender_mode => <<"application">>,
+                sender_mode => <<"system">>,
                 recipient_user_id => ?EXT_A2,
                 msg_type => <<"business_action_card">>,
                 title => <<"t"/utf8>>,
@@ -660,7 +716,7 @@ neg_action_params(C, _State) ->
 %% image 引用未 confirm/跨 org 附件 → resource_not_found（不泄露存在性）。
 neg_image_unconfirmed(C, _State) ->
     Ctx = ctx_a(C),
-    ok = meck:expect(enterprise_asset_repo, find_confirmed_tx, fun(_C, _Org, _App, _K) ->
+    ok = meck:expect(enterprise_asset_repo, find_confirmed_system_tx, fun(_C, _Org, _Sys, _K) ->
         {error, not_found}
     end),
     ?assertMatch(
@@ -669,7 +725,7 @@ neg_image_unconfirmed(C, _State) ->
             C,
             Ctx,
             #{
-                sender_mode => <<"application">>,
+                sender_mode => <<"system">>,
                 recipient_user_id => ?EXT_A2,
                 msg_type => <<"image">>,
                 object_key => <<"missing.png">>
@@ -688,7 +744,7 @@ neg_image_multi(C, _State) ->
             C,
             Ctx,
             #{
-                sender_mode => <<"application">>,
+                sender_mode => <<"system">>,
                 recipient_user_id => ?EXT_A2,
                 msg_type => <<"imageMulti">>
             }
@@ -710,30 +766,31 @@ origin_channel(C, _State) ->
     Origin = one(
         C,
         <<
-            "SELECT conversation_kind, application_id, sender_kind FROM enterprise_message_origin"
-            " WHERE msg_id = $1"
+            "SELECT conversation_kind, application_id, integration_system_id, sender_kind"
+            " FROM enterprise_message_origin WHERE msg_id = $1"
         >>,
         [maps:get(<<"msg_id">>, Result)]
     ),
     ?assertEqual(<<"channel">>, maps:get(<<"conversation_kind">>, Origin)),
-    ?assertEqual(<<"application">>, maps:get(<<"sender_kind">>, Origin)),
-    ?assertEqual(maps:get(application_id, Ctx), maps:get(<<"application_id">>, Origin)),
+    ?assertEqual(<<"system">>, maps:get(<<"sender_kind">>, Origin)),
+    ?assertEqual(null, maps:get(<<"application_id">>, Origin)),
+    ?assertEqual(?SYS_A, maps:get(<<"integration_system_id">>, Origin)),
     %% 非法 kind 仍被 CHECK 拒（23514）——direct|group 保留，channel 只增不改。
     Rejected =
         try
             exec(C, [
                 <<
                     "INSERT INTO enterprise_message_origin (id, conversation_kind,"
-                    " organization_id, application_id, sender_kind, msg_row_id, msg_id,"
+                    " organization_id, integration_system_id, sender_kind, msg_row_id, msg_id,"
                     " origin_kind)"
                     " VALUES (993900001, 'bogus', "
                 >>,
                 integer_to_binary(?ORG_A),
                 <<", ">>,
-                integer_to_binary(maps:get(application_id, Ctx)),
-                <<", 'application', ">>,
+                integer_to_binary(?SYS_A),
+                <<", 'system', ">>,
                 integer_to_binary(RowId),
-                <<", 'bogus-msg', 'enterprise_application')">>
+                <<", 'bogus-msg', 'integration_system')">>
             ]),
             no_constraint_violation
         catch
@@ -752,13 +809,14 @@ audit_channel(C, _State) ->
     Audit = one(
         C,
         <<
-            "SELECT resource_type, action, actor_role, detail::text AS detail"
+            "SELECT resource_type, action, actor_user_id, detail::text AS detail"
             " FROM enterprise_audit_event WHERE resource_id = $1"
         >>,
         [RowId]
     ),
     ?assertEqual(<<"msg_channel">>, maps:get(<<"resource_type">>, Audit)),
     ?assertEqual(<<"message.enterprise.accepted">>, maps:get(<<"action">>, Audit)),
-    ?assertEqual(<<"enterprise_application">>, maps:get(<<"actor_role">>, Audit)),
+    ?assertEqual(null, maps:get(<<"actor_user_id">>, Audit)),
     Detail = jsone:decode(maps:get(<<"detail">>, Audit)),
-    ?assertEqual(maps:get(application_id, Ctx), maps:get(<<"origin_application_id">>, Detail)).
+    ?assertEqual(?SYS_A, maps:get(<<"integration_system_id">>, Detail)),
+    ?assertEqual(<<"system">>, maps:get(<<"sender_kind">>, Detail)).

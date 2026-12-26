@@ -14,7 +14,9 @@ run() ->
     undefined = whereis(pgsql),
     {ok, _} = application:ensure_all_started(pooler),
     ok = application:set_env(imboy, sql_driver, pgsql),
-    Fixture = inttest_marker_db:provision(#{env_prefix => <<"OLM_WEB_ACTOR_INTTEST">>}),
+    Fixture = inttest_marker_db:provision(#{
+        env_prefix => <<"OLM_WEB_ACTOR_INTTEST">>, candidate_template => true
+    }),
     try
         #{conn := Conn, db := DbName, server := Server} = Fixture,
         {ok, _} = pooler:new_pool(#{

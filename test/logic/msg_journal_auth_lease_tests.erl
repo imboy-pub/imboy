@@ -262,6 +262,98 @@ webrtc_call_binding() ->
         )
     end).
 
+%% F-7 修复验证: features=[]（config 表无 features 行）不再落入
+%% #{rtc => false} catch-all，而是走 setting([], features, #{}) →
+%% application env 缺省策略（与 encryption_modes/1 同源）。
+webrtc_empty_features_test_() ->
+    {timeout, 30, fun() -> pure_mock_fixture:run(fun webrtc_empty_features/0) end}.
+
+webrtc_empty_features() ->
+    Versions = #{actor => 1, device => 2, session => 3, subject => 4, forward => 5, reverse => 6},
+    State = #{
+        current_uid => 17,
+        auth_did => <<"did">>,
+        journal_session_id => binary:copy(<<"a">>, 64),
+        token_type => <<"tk">>,
+        session_epoch => 2,
+        token_expire_at => erlang:system_time(second) + 60
+    },
+    Purpose = {webrtc, 18, <<"call-empty-features">>},
+    application:set_env(imboy, features, #{<<"rtc">> => true}),
+    Mocks = [
+        {msg_journal_lease_repo, [
+            {read_rtc, 5, fun(17, <<"did">>, 2, 18, _) ->
+                {ok, #{
+                    now_ms => erlang:system_time(millisecond),
+                    profile => [],
+                    capabilities => [],
+                    features => []
+                }}
+            end}
+        ]},
+        {imboy_journal, [
+            {ensure_lease_versions, 3, fun(c2c_send, #{actor := 17, subject := 18}, _) ->
+                {ok, {ok, Versions}, leader}
+            end},
+            {check_c2c_lease, 2, fun(#{versions := V}, _) when V =:= Versions -> {ok, ok, leader}
+            end}
+        ]},
+        {imboy_policy, [{lease_rtc_enabled, 3, fun(_, _, #{<<"rtc">> := Enabled}) -> Enabled end}]}
+    ],
+    pure_mock_fixture:with_mocks(Mocks, fun() ->
+        application:set_env(imboy, jwt_key, crypto:strong_rand_bytes(32)),
+        application:set_env(imboy, journal_lease_tenant, {dedicated, <<"T">>}),
+        {ok, Lease} = msg_journal_auth_lease:issue(State, Purpose, 30, 5000),
+        ?assertMatch({ok, #{subject := 18}}, msg_journal_auth_lease:verify(Lease, State, Purpose)),
+        %% features=[] + app env features=#{rtc=>true} → 缺省 rtc=true → 通过
+        ?assertMatch({ok, _}, msg_journal_auth_lease:verify(Lease, State, Purpose))
+    end),
+    %% 清理 app env 避免影响后续测试
+    application:unset_env(imboy, features).
+
+webrtc_features_missing_row_test_() ->
+    {timeout, 30, fun() -> pure_mock_fixture:run(fun webrtc_features_missing_row/0) end}.
+
+webrtc_features_missing_row() ->
+    Versions = #{actor => 1, device => 2, session => 3, subject => 4, forward => 5, reverse => 6},
+    State = #{
+        current_uid => 17,
+        auth_did => <<"did">>,
+        journal_session_id => binary:copy(<<"a">>, 64),
+        token_type => <<"tk">>,
+        session_epoch => 2,
+        token_expire_at => erlang:system_time(second) + 60
+    },
+    Purpose = {webrtc, 18, <<"call-missing-row">>},
+    Mocks = [
+        {msg_journal_lease_repo, [
+            {read_rtc, 5, fun(17, <<"did">>, 2, 18, _) ->
+                {ok, #{
+                    now_ms => erlang:system_time(millisecond),
+                    profile => [],
+                    capabilities => [],
+                    features => []
+                }}
+            end}
+        ]},
+        {imboy_journal, [
+            {ensure_lease_versions, 3, fun(c2c_send, #{actor := 17, subject := 18}, _) ->
+                {ok, {ok, Versions}, leader}
+            end},
+            {check_c2c_lease, 2, fun(#{versions := V}, _) when V =:= Versions -> {ok, ok, leader}
+            end}
+        ]},
+        {imboy_policy, [{lease_rtc_enabled, 3, fun(_, _, _) -> true end}]}
+    ],
+    pure_mock_fixture:with_mocks(Mocks, fun() ->
+        application:set_env(imboy, jwt_key, crypto:strong_rand_bytes(32)),
+        application:set_env(imboy, journal_lease_tenant, {dedicated, <<"T">>}),
+        application:unset_env(imboy, features),
+        {ok, Lease} = msg_journal_auth_lease:issue(State, Purpose, 30, 5000),
+        ?assertMatch({ok, #{subject := 18}}, msg_journal_auth_lease:verify(Lease, State, Purpose))
+    end),
+    application:unset_env(imboy, features).
+
 web_c2c_receive_lease_test_() ->
     {timeout, 30, fun() -> pure_mock_fixture:run(fun web_c2c_receive_lease/0) end}.
 
@@ -336,4 +428,97 @@ web_c2c_receive_lease() ->
             meck:seq([Facts(17, <<"web-did">>, 2, 456, 0), {error, denied}])
         ),
         ?assertEqual({error, denied}, msg_journal_auth_lease:issue(State, Purpose, 3600, 5000))
+    end).
+
+%% PG30 W-1（IMBOY-PG30-RELEASE-REKEY-20261215）回归：停库冷重连降级签发。
+%% Ra fence 全 active（= 该会话曾通过 PG 校验签发过）→ 凭当前版本受限重签；
+%% 任一 fence revoked/缺失（含全新会话）→ lease_fence_mismatch → denied；
+%% wal-owner/transport 异常 → lease_storage_unavailable。撤权永不复活。
+issue_restricted_offline_test_() ->
+    {timeout, 30, fun() -> pure_mock_fixture:run(fun issue_restricted_offline_case/0) end}.
+
+issue_restricted_offline_case() ->
+    Versions = #{actor => 3, device => 5, session => 7},
+    State = #{
+        current_uid => 17,
+        auth_did => <<"did">>,
+        journal_session_id => binary:copy(<<"a">>, 64),
+        token_type => <<"tk">>,
+        session_epoch => 2,
+        token_expire_at => erlang:system_time(second) + 60,
+        surface => native
+    },
+    application:set_env(imboy, jwt_key, crypto:strong_rand_bytes(32)),
+    application:set_env(imboy, journal_lease_tenant, {dedicated, <<"T">>}),
+    Mocks = [
+        {imboy_journal, [
+            {current_lease_versions, 3,
+                meck:seq([
+                    {ok, {ok, Versions}, leader},
+                    {ok, {error, lease_fence_mismatch}, leader},
+                    {ok, {error, unavailable}, leader},
+                    {error, timeout}
+                ])},
+            {check_session_lease, 2, fun(#{versions := V}, _) when V =:= Versions ->
+                {ok, ok, leader}
+            end}
+        ]}
+    ],
+    pure_mock_fixture:with_mocks(Mocks, fun() ->
+        {ok, {Claims, _Signature}} = msg_journal_auth_lease:issue_restricted_offline(
+            State, 2040, 5000
+        ),
+        #{versions := Versions} = maps:get(proof, Claims),
+        ?assertEqual(undefined, maps:get(policy, Claims)),
+        ?assertEqual(
+            {error, denied},
+            msg_journal_auth_lease:issue_restricted_offline(State, 2040, 5000)
+        ),
+        ?assertEqual(
+            {error, lease_storage_unavailable},
+            msg_journal_auth_lease:issue_restricted_offline(State, 2040, 5000)
+        ),
+        ?assertEqual(
+            {error, lease_storage_unavailable},
+            msg_journal_auth_lease:issue_restricted_offline(State, 2040, 5000)
+        )
+    end).
+
+%% web_human 会话冷重连：purpose 取 web_c2c_receive（否则 identity/2 以
+%% invalid_session 拒绝，web_reconnect 在停库冷节点上恒 503）。
+issue_restricted_offline_web_human_test_() ->
+    {timeout, 30, fun() -> pure_mock_fixture:run(fun issue_restricted_offline_web_human_case/0) end}.
+
+issue_restricted_offline_web_human_case() ->
+    Versions = #{actor => 3, device => 5, session => 7},
+    WebState = #{
+        current_uid => 17,
+        auth_did => <<"did">>,
+        current_did => <<"did">>,
+        device_session_id => 42,
+        journal_session_id => binary:copy(<<"b">>, 64),
+        token_type => <<"tk">>,
+        session_epoch => 2,
+        token_expire_at => erlang:system_time(second) + 60,
+        surface => web_human,
+        jwt_purpose => web_human,
+        web_auth => ws
+    },
+    application:set_env(imboy, jwt_key, crypto:strong_rand_bytes(32)),
+    application:set_env(imboy, journal_lease_tenant, {dedicated, <<"T">>}),
+    Mocks = [
+        {imboy_journal, [
+            {current_lease_versions, 3, {ok, {ok, Versions}, leader}},
+            {check_session_lease, 2, fun(#{versions := V}, _) when V =:= Versions ->
+                {ok, ok, leader}
+            end}
+        ]}
+    ],
+    pure_mock_fixture:with_mocks(Mocks, fun() ->
+        {ok, {Claims, _Signature}} = msg_journal_auth_lease:issue_restricted_offline(
+            WebState, 2040, 5000
+        ),
+        ?assertEqual({web_c2c_receive, 42}, maps:get(binding, Claims)),
+        ?assertEqual(undefined, maps:get(policy, Claims)),
+        ?assertMatch(#{versions := Versions}, maps:get(proof, Claims))
     end).

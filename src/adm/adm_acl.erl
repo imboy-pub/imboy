@@ -125,8 +125,21 @@ role_permissions(RoleId) ->
 %% @doc 失效指定管理员的权限缓存
 -spec flush_cache(integer()) -> ok.
 flush_cache(AdmUserId) ->
-    imboy_cache:invalidate({adm_user_permission, AdmUserId}),
-    ok.
+    case imboy_cache:invalidate({adm_user_permission, AdmUserId}) of
+        ok ->
+            ok;
+        {error, sync_unavailable} ->
+            %% Diagnostic only: keep this exported helper's existing return contract.
+            log_cache_sync_unavailable()
+    end.
+
+-spec log_cache_sync_unavailable() -> ok.
+log_cache_sync_unavailable() ->
+    try ?WARN_LOG([adm_acl_cache_invalidation_unavailable]) of
+        _ -> ok
+    catch
+        _:_ -> ok
+    end.
 
 %% ===================================================================
 %% role_id 归一化

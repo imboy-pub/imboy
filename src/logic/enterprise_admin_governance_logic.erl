@@ -33,14 +33,10 @@
     list_identities/2,
     bind_identity/5,
     unbind_identity/4,
-    list_credentials/2,
     delivery_stats/2,
     list_deliveries/5,
     list_audit/4,
-    set_status/5,
-    issue_credential/4,
-    rotate_credential/4,
-    revoke_credential/4
+    set_status/5
 ]).
 
 %% 审计资源类型：Admin 治理面统一按 application 维度留痕。
@@ -101,11 +97,6 @@ application_detail(OrgId, AppId) ->
         {ok, _} = Ok -> Ok;
         {error, Reason} -> {error, Reason}
     end.
-
-%% @doc A-05 credential **元数据**列表（无 secret / 无 digest）。
--spec list_credentials(integer(), integer()) -> {ok, [map()]}.
-list_credentials(OrgId, AppId) ->
-    {ok, [credential_meta(R) || R <- enterprise_internal_ops:list_credentials(OrgId, AppId)]}.
 
 %% @doc A-12 投递健康度（聚合数字；**无 payload**）。
 -spec delivery_stats(integer(), integer()) -> {ok, map()} | {error, term()}.
@@ -169,33 +160,8 @@ set_status(OrgId, AppId, Version, Status, Actor) ->
         {<<"application_status_changed">>, app_diff(App), app_diff(After), ok}
     end).
 
-issue_credential(OrgId, AppId, ExpiresAt, Actor) ->
-    audited(OrgId, AppId, Actor, fun(C, _App) ->
-        Issued = must(enterprise_internal_ops:issue_credential_tx(C, OrgId, AppId, ExpiresAt)),
-        credential_result(C, OrgId, AppId, Issued, <<"credential_issued">>, #{})
-    end).
-
-rotate_credential(OrgId, AppId, CredId, Actor) ->
-    audited(OrgId, AppId, Actor, fun(C, _App) ->
-        Old = credential_in(C, OrgId, AppId, CredId),
-        Issued = must(enterprise_internal_ops:rotate_credential_tx(C, OrgId, CredId)),
-        credential_result(
-            C,
-            OrgId,
-            AppId,
-            Issued,
-            <<"credential_rotated">>,
-            #{credential_prefix => prefix_of(Old)}
-        )
-    end).
-
-revoke_credential(OrgId, AppId, CredId, Actor) ->
-    audited(OrgId, AppId, Actor, fun(C, _App) ->
-        Old = credential_in(C, OrgId, AppId, CredId),
-        _ = must(enterprise_internal_ops:revoke_credential_tx(C, OrgId, CredId)),
-        {<<"credential_revoked">>, #{credential_prefix => prefix_of(Old)},
-            #{credential_status => <<"revoked">>}, ok}
-    end).
+%% R10（IMBOY_Internal_API_ROOT）：A-05..A-08 application 凭证生命周期入口
+%% 已删除（凭证域退役；历史凭证只读保留，由迁移 00000393 统一 revoked）。
 
 %% ===================================================================
 %% OA 按需免登治理（A-15 应用创建 / A-16..A-18 身份映射）
@@ -418,19 +384,6 @@ must(ok) -> ok;
 must({ok, Value}) -> Value;
 must({error, Reason}) -> throw({rollback, Reason}).
 
-credential_in(C, OrgId, AppId, CredId) ->
-    Row = must(enterprise_application_credential_repo:find_tx(C, OrgId, CredId)),
-    case maps:get(<<"application_id">>, Row) of
-        AppId -> credential_meta(Row);
-        _ -> throw({rollback, not_found})
-    end.
-
-credential_result(C, OrgId, AppId, Issued, Action, Before) ->
-    Meta = credential_in(C, OrgId, AppId, maps:get(credential_id, Issued)),
-    After = #{credential_status => <<"active">>, credential_prefix => prefix_of(Meta)},
-    Reply = {ok, #{<<"credential">> => Meta, <<"secret">> => maps:get(credential, Issued)}},
-    {Action, Before, After, Reply}.
-
 %% ===================================================================
 %% 审计
 %% ===================================================================
@@ -497,18 +450,6 @@ application_summary(Row) ->
         <<"version">> => maps:get(<<"version">>, Row, 1),
         <<"created_at">> => maps:get(<<"created_at">>, Row, null),
         <<"updated_at">> => maps:get(<<"updated_at">>, Row, null)
-    }.
-
--spec credential_meta(map()) -> map().
-credential_meta(Row) ->
-    #{
-        <<"id">> => id_bin(maps:get(<<"id">>, Row, 0)),
-        <<"credential_prefix">> => maps:get(<<"credential_prefix">>, Row, <<>>),
-        <<"status">> => maps:get(<<"status">>, Row, <<>>),
-        <<"created_at">> => maps:get(<<"created_at">>, Row, null),
-        <<"expires_at">> => maps:get(<<"expires_at">>, Row, null),
-        <<"last_used_at">> => maps:get(<<"last_used_at">>, Row, null),
-        <<"revoked_at">> => maps:get(<<"revoked_at">>, Row, null)
     }.
 
 -spec delivery_row(map()) -> map().
@@ -580,10 +521,6 @@ app_diff(Row) ->
         status => maps:get(<<"status">>, Row),
         version => maps:get(<<"version">>, Row)
     }.
-
--spec prefix_of(map()) -> binary().
-prefix_of(Meta) ->
-    maps:get(<<"credential_prefix">>, Meta, <<>>).
 
 %% ===================================================================
 %% 内部：值归一化 / 事务

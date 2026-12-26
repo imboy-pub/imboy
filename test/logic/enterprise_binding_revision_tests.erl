@@ -1,16 +1,15 @@
 -module(enterprise_binding_revision_tests).
 -include_lib("eunit/include/eunit.hrl").
 
-organization_and_expiry_are_bound_to_scoped_key_test() ->
+organization_mapping_is_bound_to_scoped_key_and_expiry_is_not_a_gate_test() ->
     Alias = <<"org-alias">>,
     Key = enterprise_binding_revision:key(7, Alias),
     ?assertNotEqual(Key, enterprise_binding_revision:key(8, Alias)),
     ?assertNotEqual(Key, enterprise_binding_revision:key(7, <<"other">>)),
-    Expiry = erlang:system_time(millisecond) + 60000,
     meck:new([elib_pg, journal_revision_guard], [non_strict]),
     try
         meck:expect(elib_pg, query, fun(conn, _, [7, AliasArg]) when AliasArg =:= Alias ->
-            {ok, [#{<<"organization_id">> => 20, <<"expiry_ms">> => Expiry}]}
+            {ok, [#{<<"organization_id">> => 20}]}
         end),
         meck:expect(
             journal_revision_guard,
@@ -21,27 +20,19 @@ organization_and_expiry_are_bound_to_scoped_key_test() ->
             end
         ),
         ?assertEqual(
-            {ok, {Key, 9, <<1, 20:64, Expiry:64>>}, 20, Expiry},
+            {ok, {Key, 9, <<1, 20:64, 0:64>>}, 20, null},
             enterprise_binding_revision:verified_tx(conn, 7, Alias)
         ),
         meck:expect(elib_pg, query, fun(conn, _, [7, _]) -> {ok, []} end),
         ?assertEqual(
             {error, security_gate_closed}, enterprise_binding_revision:verified_tx(conn, 7, Alias)
         ),
+        %% 第二轮契约：authorization_expires_at 不再参与 Root 访问门；
+        %% 同一组织映射无论 expiry 取何值都生成同一 revision 值。
         meck:expect(elib_pg, query, fun(conn, _, [7, _]) ->
-            {ok, [#{<<"organization_id">> => 20, <<"expiry_ms">> => 1}]}
-        end),
-        ?assertEqual(
-            {error, security_gate_closed}, enterprise_binding_revision:verified_tx(conn, 7, Alias)
-        ),
-        meck:expect(elib_pg, query, fun(conn, _, [7, _]) ->
-            {ok, [#{<<"organization_id">> => 20, <<"expiry_ms">> => 0}]}
-        end),
-        ?assertEqual(
-            {error, security_gate_closed}, enterprise_binding_revision:verified_tx(conn, 7, Alias)
-        ),
-        meck:expect(elib_pg, query, fun(conn, _, [7, _]) ->
-            {ok, [#{<<"organization_id">> => 20, <<"expiry_ms">> => null}]}
+            {ok, [
+                #{<<"organization_id">> => 20, <<"authorization_expires_at">> => <<"2000-01-01">>}
+            ]}
         end),
         ?assertEqual(
             {ok, {Key, 9, <<1, 20:64, 0:64>>}, 20, null},
@@ -50,6 +41,15 @@ organization_and_expiry_are_bound_to_scoped_key_test() ->
     after
         meck:unload([elib_pg, journal_revision_guard])
     end.
+
+binding_revision_key_is_utf8_safe_test() ->
+    lists:foreach(
+        fun(Alias) ->
+            Key = enterprise_binding_revision:key(7, Alias),
+            ?assert(is_binary(unicode:characters_to_binary(Key)))
+        end,
+        [<<"FINAL-UPGRADE-EXT">>, <<"org-alias">>, <<"合成-外部组织"/utf8>>]
+    ).
 
 binding_prepare_requires_exact_ready_nonce_epoch_test() ->
     Modules = [

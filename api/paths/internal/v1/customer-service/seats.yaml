@@ -3,10 +3,10 @@ get:
   - internal
   summary: 企业客服坐席列表
   security:
-    - ibIntHmacCredential: []
-      ibIntHmacTimestamp: []
-      ibIntHmacNonce: []
-      ibIntHmacSignature: []
+    - ibsHmacCredential: []
+      ibsHmacTimestamp: []
+      ibsHmacNonce: []
+      ibsHmacSignature: []
   operationId: internalCustomerServiceSeatList
   x-imboy-authentication: hmac
   x-imboy-rate-bucket: internal_read
@@ -83,10 +83,10 @@ post:
   - internal
   summary: 创建企业客服坐席
   security:
-    - ibIntHmacCredential: []
-      ibIntHmacTimestamp: []
-      ibIntHmacNonce: []
-      ibIntHmacSignature: []
+    - ibsHmacCredential: []
+      ibsHmacTimestamp: []
+      ibsHmacNonce: []
+      ibsHmacSignature: []
   operationId: internalCustomerServiceSeatCreate
   x-imboy-authentication: hmac
   x-imboy-rate-bucket: internal_write

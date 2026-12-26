@@ -21,7 +21,13 @@
     worker_config/3,
     cleanup_configs/1,
     attv5_db_name/2,
-    planned_db_names/2
+    planned_db_names/2,
+    %% 独占车道的资源合同对任务外的供给方开放（一次性自有栈的采集器复用同一张表）。
+    pg_env/1,
+    attv5/9,
+    isolated/7,
+    hird/5,
+    textguard/4
 ]).
 
 -define(HIRD_ROOTS, [
@@ -274,8 +280,13 @@ prepare_started(Ctrl, Workers, Repo, Base, Args, ResourceRoot, Handle) ->
         ),
         #{
             env => [
+                %% Only explicitly opted-in fresh, head-schema fixtures consume this.
+                {"IMBOY_EUNIT_MARKER_TEMPLATE",
+                    binary_to_list(ExpectedSystemId) ++ ":" ++ maps:get(digest, Tpl)},
+                {"T07_INTTEST_PG_USER", maps:get(user, PgEnv)},
                 {"I03_TEST_ROOT", Scratch},
-                {"I03_TEST_FIXTURE", filename:join(Repo, "test/fixtures/geo_regions/consumer_path.json")}
+                {"I03_TEST_FIXTURE",
+                    filename:join(Repo, "test/fixtures/geo_regions/consumer_path.json")}
                 | maps:get(env, Talk) ++ talk_garage_env(Scratch, Garage, Aac, Pid)
             ],
             report => #{
@@ -432,6 +443,23 @@ aac_report({error, Reason}) -> #{<<"error">> => fmt(Reason)}.
 %% attv5/W403（5 根）与 ATTACHMENT_REVIEW（2 根）：每根专属 attv5_chain_* 克隆 + 清单 JSON
 %% + 私有 -config（app 启动即以清单库为 pgsql 池，套件 assert_database 才成立）+ W202 Garage。
 attv5(Repo, Base, Ctrl, Garage, Clone, SrcLiteral, Pid, Args) ->
+    attv5(
+        Repo,
+        Base,
+        Ctrl,
+        Garage,
+        Clone,
+        SrcLiteral,
+        Pid,
+        Args,
+        fun(Tag, K, Binding) ->
+            imboy_quality_resources:write_config(Repo, Base, Tag, K, Binding)
+        end
+    ).
+
+%% Write(Tag, PortIndex, {SrcLiteral, Db}) 落盘一份私有配置并返回 -config 路径：车道经
+%% 回执日志写进仓库 config/；任务外的供给方（一次性自有栈的采集器）写进自己的运行目录。
+attv5(Repo, _Base, Ctrl, Garage, Clone, SrcLiteral, Pid, Args, Write) ->
     Dir = filename:join([Ctrl, "runtime", "attv5", Pid]),
     GarageEnv =
         case Garage of
@@ -460,7 +488,7 @@ attv5(Repo, Base, Ctrl, Garage, Clone, SrcLiteral, Pid, Args) ->
             Db = Clone(attv5_db_name(Short, Pid)),
             Manifest = filename:join(Dir, Tag ++ ".json"),
             ok = write_json_exclusive(Manifest, #{database => list_to_binary(Db)}),
-            Config = imboy_quality_resources:write_config(Repo, Base, Tag, K, {SrcLiteral, Db}),
+            Config = Write(Tag, K, {SrcLiteral, Db}),
             ConfigFile = Config ++ ".config",
             Env =
                 [
@@ -484,11 +512,25 @@ attv5(Repo, Base, Ctrl, Garage, Clone, SrcLiteral, Pid, Args) ->
     }.
 
 isolated(Repo, Base, Clone, SrcLiteral, Pid, PgEnv) ->
+    isolated(
+        Repo,
+        Base,
+        Clone,
+        SrcLiteral,
+        Pid,
+        PgEnv,
+        fun(Tag, K, Binding) ->
+            imboy_quality_resources:write_config(Repo, Base, Tag, K, Binding)
+        end
+    ).
+
+%% Write 的合同见 attv5/9。
+isolated(_Repo, _Base, Clone, SrcLiteral, Pid, PgEnv, Write) ->
     Prepared = [
         begin
             Tag = atom_to_list(R),
             Db = Clone(iso_db_name(R, Pid)),
-            {R, Db, K, imboy_quality_resources:write_config(Repo, Base, Tag, K, {SrcLiteral, Db})}
+            {R, Db, K, Write(Tag, K, {SrcLiteral, Db})}
         end
      || {K, R} <- lists:zip(lists:seq(40, 40 + length(?ISOLATED_ROOTS) - 1), ?ISOLATED_ROOTS)
     ],

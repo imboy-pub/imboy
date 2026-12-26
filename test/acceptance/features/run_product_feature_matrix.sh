@@ -124,6 +124,9 @@ esac
 
 python3 "$ROOT/scripts/checks/features/generate_product_features.py" --manifest "$MANIFEST"
 
+# 每档独立干净构建：清除上一档的 ebin/test beam、feature-test-ebin、beam-cache
+# 与同版本 release，避免跨档残留污染 relx 装配与物理裁剪断言。
+make -C "$ROOT" profile-clean
 make -C "$ROOT" eunit t=feature_route_http_tests
 make -C "$ROOT" rel
 (cd "$WORKSPACE/imboyapp" && \

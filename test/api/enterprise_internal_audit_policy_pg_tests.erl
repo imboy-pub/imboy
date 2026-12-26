@@ -8,8 +8,8 @@
 %
 % 覆盖（冻结表 enterprise_internal_audit_policy）：
 %   ① 政策覆盖完整性：policies() 精确覆盖路由表全部非 GET operation
-%      （REQUIRED 30 + DEVIATION 9 = 39，无遗漏无表外；BE10/BE11 欠账
-%      GI-31 + INT-52/54/55/56 已按现状登记 deviation——审计腿待补后升格）；
+%      （REQUIRED 36 + DEVIATION 6 = 42，无遗漏无表外；BE10/BE11 欠账
+%      GI-31 + INT-56 等 6 条登记 deviation——INT-52/54/55 已随 R09 升格 required）；
 %   ② REQUIRED_AUDIT 逐条：真 HTTP mutation 成功 → 对应 action 审计计数
 %      +1，且审计行含七字段口径（organization_id / resource_type +
 %      resource_id / action / actor_role+actor_user_id /
@@ -57,10 +57,11 @@ policy_coverage() ->
         length(lists:usort(Required ++ Deviation)),
         overlapping_verdicts
     ),
-    ?assertEqual(58, length(enterprise_internal_routes:routes())),
-    ?assertEqual(40, length(NonGet)),
-    ?assertEqual(31, length(Required)),
-    ?assertEqual(9, length(Deviation)),
+    ?assertEqual(62, length(enterprise_internal_routes:routes())),
+    ?assertEqual(42, length(NonGet)),
+    %% R09：INT-52/54/55 升格 required_audit（33→36 / 9→6）。
+    ?assertEqual(36, length(Required)),
+    ?assertEqual(6, length(Deviation)),
     lists:foreach(
         fun(Policy) ->
             Id = maps:get(id, Policy),
@@ -94,9 +95,6 @@ policy_coverage() ->
             <<"INT-16">>,
             <<"INT-17">>,
             <<"GI-31">>,
-            <<"INT-52">>,
-            <<"INT-54">>,
-            <<"INT-55">>,
             <<"INT-56">>
         ]),
         lists:sort(Deviation)
@@ -142,7 +140,7 @@ policy_of(Id) ->
 
 audit_policy_http_test_() ->
     {timeout, 900,
-        {setup, fun intbe02_http_support:setup_all/0, fun teardown_marker/1, fun(S) ->
+        {setup, fun intbe02_sso_support:setup_all/0, fun teardown_marker/1, fun(S) ->
             {timeout, 900, fun() -> run_audit(S) end}
         end}}.
 
@@ -157,13 +155,28 @@ run_audit(S) ->
     Channel = intbe02_http_support:fixture(chn_a1, S),
     ChannelPath =
         <<"/api/internal/v1/channels/", (integer_to_binary(Channel))/binary, "/messages">>,
+    %% R05b：ibs_ 腿原生 sender_mode=system（application 模式需 App principal，
+    %% 系统域 fail-closed 400）——先播种频道 target grant（system 发送边界）。
+    {ok, _} = elib_pg:query(
+        maps:get(conn, S),
+        <<
+            "INSERT INTO enterprise_announcement_target_grant"
+            " (system_id, organization_id, target_type, target_id)"
+            " VALUES ($1, $2, 'channel', $3) ON CONFLICT DO NOTHING"
+        >>,
+        [
+            maps:get(system_id, maps:get(sso, S)),
+            intbe02_http_support:fixture(org_a, S),
+            Channel
+        ]
+    ),
     with_dns(fun() ->
         enterprise_internal_audit_http_checks:request(
             S,
             <<"POST">>,
             ChannelPath,
             #{
-                <<"sender_mode">> => <<"application">>,
+                <<"sender_mode">> => <<"system">>,
                 <<"msg_type">> => <<"text">>,
                 <<"content">> => <<"synthetic audit channel message">>
             },
@@ -179,6 +192,8 @@ run_audit(S) ->
     %% BE21 INT-57 同属 required_audit：必须演练（审计拒绝→回滚、放行→+1、
     %% replay 零写），否则 assert_complete 恒缺 INT-57。
     ok = enterprise_internal_audit_http_checks:directory_provision(S),
+    ok = enterprise_integration_binding_http_pg_tests:workspace_membership_wiring(S),
+    #{status := 200} = enterprise_internal_audit_http_checks:announcement_delivery(S),
     enterprise_internal_audit_http_checks:assert_complete(),
     [].
 
@@ -189,8 +204,8 @@ run_audit(S) ->
 positive_with_audit(S) ->
     Port = maps:get(port, S),
     C = maps:get(conn, S),
-    A = intbe02_http_support:auth(maps:get(cred_a, S)),
-    SSO = intbe02_http_support:auth(maps:get(cred_sso, S)),
+    A = intbe02_sso_support:sys_headers(S),
+    SSO = intbe02_sso_support:sys_headers(S),
     H1 = intbe02_http_support:fixture(ext_h1, x),
     H2 = intbe02_http_support:fixture(ext_h2, x),
     H3 = intbe02_http_support:fixture(ext_h3, x),
@@ -227,9 +242,7 @@ positive_with_audit(S) ->
         <<"organization_id">> => intbe02_http_support:fixture(org_a, x),
         <<"resource_type">> => <<"group">>,
         <<"resource_id">> => Gid,
-        <<"actor_role">> => <<"enterprise_application">>,
-        <<"actor_user_id">> => 995014,
-        <<"origin_application_id">> => integer_to_binary(app_id(S, <<"intbe02-oa-a">>))
+        <<"actor_role">> => <<"enterprise_integration_system">>
     }),
 
     %% ---- INT-05 加成员 ----
@@ -327,7 +340,7 @@ positive_with_audit(S) ->
         <<"organization_id">> => intbe02_http_support:fixture(org_a, x),
         <<"resource_type">> => <<"attachment">>,
         <<"resource_id">> => resource_id_of_action(C, <<"file.confirmed">>),
-        <<"actor_role">> => <<"enterprise_application">>
+        <<"actor_role">> => <<"enterprise_integration_system">>
     }),
 
     %% ---- INT-22 governance（REQUIRED；DEVIATION 不含本条）----
@@ -446,6 +459,49 @@ positive_with_audit(S) ->
     end),
     assert_audit_increment(C, <<"webhook.test_delivered">>, 0, 1),
 
+    %% ---- INT-52/54/55（R09 升格 REQUIRED；system 腿与 12/13/32 同 action）----
+    with_dns(fun() ->
+        http_ok(
+            C,
+            Port,
+            <<"PUT">>,
+            <<"/api/internal/v1/integration/webhook">>,
+            #{
+                <<"url">> => <<"https://oa.customer.example.com/intbe03/hook">>,
+                <<"events">> => [<<"message.enterprise.accepted">>, <<"file.confirmed">>]
+            },
+            A,
+            <<"intbe03-idem-52">>
+        )
+    end),
+    assert_audit_increment(C, <<"webhook.configured">>, 1, 2),
+
+    with_dns(fun() ->
+        http_ok(
+            C,
+            Port,
+            <<"POST">>,
+            <<"/api/internal/v1/integration/webhook/deliveries/intbe03-dlv-0002/replay">>,
+            #{},
+            A,
+            <<"intbe03-idem-54">>
+        )
+    end),
+    assert_audit_increment(C, <<"webhook.delivery.replayed">>, 1, 2),
+
+    with_dns(fun() ->
+        http_ok(
+            C,
+            Port,
+            <<"POST">>,
+            <<"/api/internal/v1/integration/webhook/test-delivery">>,
+            #{},
+            A,
+            <<"intbe03-idem-55">>
+        )
+    end),
+    assert_audit_increment(C, <<"webhook.test_delivered">>, 1, 2),
+
     %% ---- INT-14 SSO exchange（REQUIRED；幂等豁免但审计 REQUIRED）----
     {ok, #{<<"code">> := SsoCode}} =
         enterprise_oa_sso_logic:issue_code_tx(C, 995017, #{
@@ -460,8 +516,7 @@ positive_with_audit(S) ->
         <<"action">> => <<"oa.sso.exchanged">>,
         <<"organization_id">> => intbe02_http_support:fixture(org_a, x),
         <<"resource_type">> => <<"enterprise_oa_sso">>,
-        <<"actor_role">> => <<"enterprise_application">>,
-        <<"actor_user_id">> => 995017
+        <<"actor_role">> => <<"enterprise_integration_system">>
     }),
 
     %% ---- INT-15 撤销映射（REQUIRED）----
@@ -502,7 +557,8 @@ positive_with_audit(S) ->
         A
     ),
     TotalBefore = total_audit(C),
-    ?assertEqual(16, TotalBefore),
+    %% R09：+3 条（INT-52/54/55 审计腿）= 19。
+    ?assertEqual(19, TotalBefore),
 
     %% ---- INT-21 归档（REQUIRED；最后执行）----
     http_ok(C, Port, <<"DELETE">>, GrpPath, #{}, A, <<"intbe03-idem-21">>),
@@ -521,9 +577,9 @@ positive_with_audit(S) ->
         <<"file.governance.op">> => 1,
         <<"message.enterprise.accepted">> => 2,
         <<"friend_request.created">> => 1,
-        <<"webhook.configured">> => 1,
-        <<"webhook.delivery.replayed">> => 1,
-        <<"webhook.test_delivered">> => 1,
+        <<"webhook.configured">> => 2,
+        <<"webhook.delivery.replayed">> => 2,
+        <<"webhook.test_delivered">> => 2,
         <<"oa.sso.exchanged">> => 1,
         <<"identity.mapping.revoked">> => 1
     },
@@ -544,7 +600,7 @@ positive_with_audit(S) ->
 atomicity(S, Ctx) ->
     Port = maps:get(port, S),
     C = maps:get(conn, S),
-    A = intbe02_http_support:auth(maps:get(cred_a, S)),
+    A = intbe02_sso_support:sys_headers(S),
     Body = #{
         <<"workspace_id">> => intbe02_http_support:fixture(ws_a1, x),
         <<"title">> => <<"audit-atomic-probe"/utf8>>,
@@ -599,7 +655,7 @@ atomicity(S, Ctx) ->
 replay_no_dup(S, Ctx) ->
     Port = maps:get(port, S),
     C = maps:get(conn, S),
-    A = intbe02_http_support:auth(maps:get(cred_a, S)),
+    A = intbe02_sso_support:sys_headers(S),
     #{body04 := Body04, body14 := Body14, sso_headers := SSO} = Ctx,
 
     %% (a) INT-04 同 key 同 body 精确重放：200 + Idempotent-Replayed 头 +
@@ -635,30 +691,45 @@ replay_no_dup(S, Ctx) ->
 %%% harness helpers
 %%%===================================================================
 
-%% INT-13 正例需要本 App 归属、终态（success）的 bot_delivery 行（与
+%% INT-13 正例需要本源归属、终态（success）的 bot_delivery 行（与
 %% conformance 同款两步：插 pending → UPDATE 迁终态；DB 守卫要求生而
-%% pending）。
+%% pending）。R05 家族迁移：App 归属随 R04 腿退役——种子换 ibs_
+%% 系统归属（esys:<sysid>），与 wiring seed_delivery_row 同款。
 seed_delivery_row(C, S) ->
-    AppA = integer_to_binary(maps:get(app_a, S)),
-    ok = intbe02_http_support:sql_exec(C, [
-        <<"INSERT INTO bot (user_id, name, username, owner_uid, webhook_url, events,">>,
-        <<" is_public, status, created_at, updated_at) VALUES (995014, 'intbe03 bot',">>,
-        <<" 'intbe03-bot-995014', 995001, 'https://oa.customer.example.com/intbe03/hook',">>,
-        <<" '[]'::jsonb, false, 1, NOW(), NOW())">>
-    ]),
-    ok = intbe02_http_support:sql_exec(C, [
-        <<"INSERT INTO bot_delivery (delivery_id, bot_id, event_type, payload,">>,
-        <<" correlation_id, idempotency_key, webhook_url, webhook_host, pinned_ip,">>,
-        <<" status, ewh_owner_organization_id, ewh_owner_application_id,">>,
-        <<" created_at, updated_at) VALUES ('intbe03-dlv-0001', 'eapp:995014',">>,
-        <<" 'file.confirmed', '{}', 'intbe03-corr-0001', 'intbe03-dlv-idem-0001',">>,
-        <<" 'https://oa.customer.example.com/intbe03/hook',">>,
-        <<" 'oa.customer.example.com', '93.184.216.34', 'pending', 995101, ">>,
-        AppA,
-        <<", NOW() - INTERVAL '2 days', NOW() - INTERVAL '2 days')">>
-    ]),
+    SysBin = integer_to_binary(maps:get(system_id, maps:get(sso, S))),
+    lists:foreach(
+        fun({Id, Corr, Idem}) ->
+            ok = intbe02_http_support:sql_exec(C, [
+                <<"INSERT INTO bot_delivery (delivery_id, bot_id, event_type, payload,">>,
+                <<" correlation_id, idempotency_key, webhook_url, webhook_host, pinned_ip,">>,
+                <<" status, ewh_owner_organization_id, ewh_owner_integration_system_id,">>,
+                <<" created_at, updated_at) VALUES ('">>,
+                Id,
+                <<"', 'esys:">>,
+                SysBin,
+                <<"',">>,
+                <<" 'file.confirmed', '{}', '">>,
+                Corr,
+                <<"', '">>,
+                Idem,
+                <<"',">>,
+                <<" 'https://oa.customer.example.com/intbe03/hook',">>,
+                <<" 'oa.customer.example.com', '93.184.216.34', 'pending', 995101, ">>,
+                SysBin,
+                <<", NOW() - INTERVAL '2 days', NOW() - INTERVAL '2 days')">>
+            ])
+        end,
+        [
+            {<<"intbe03-dlv-0001">>, <<"intbe03-corr-0001">>, <<"intbe03-dlv-idem-0001">>},
+            {<<"intbe03-dlv-0002">>, <<"intbe03-corr-0002">>, <<"intbe03-dlv-idem-0002">>}
+        ]
+    ),
     ok = intbe02_http_support:sql_exec(
-        C, <<"UPDATE bot_delivery SET status = 'success' WHERE delivery_id = 'intbe03-dlv-0001'">>
+        C,
+        <<
+            "UPDATE bot_delivery SET status = 'success'"
+            " WHERE delivery_id IN ('intbe03-dlv-0001','intbe03-dlv-0002')"
+        >>
     ),
     ok.
 
@@ -689,15 +760,6 @@ assert_err(Resp, Code) ->
     ?assertNotEqual(nomatch, binary:match(maps:get(body, Resp), Code)).
 
 with_dns(Fun) -> intbe02_http_support:with_public_dns(Fun).
-
-app_id(S, Key) ->
-    maps:get(
-        Key,
-        #{
-            <<"intbe02-oa-a">> => maps:get(app_a, S),
-            <<"intbe02-oa-sso">> => maps:get(app_sso, S)
-        }
-    ).
 
 %% ---- 审计断言（marker 库直连 SQL；append-only 表只读查询）----
 
@@ -741,7 +803,8 @@ assert_audit_row(C, Expected) ->
         C,
         <<
             "SELECT organization_id, resource_type, resource_id, action, actor_user_id,"
-            " actor_role, detail->>'origin_application_id' AS origin_application_id,"
+            " actor_role, detail->>'source_kind' AS source_kind,"
+            " detail->>'source_id' AS source_id,"
             " detail->>'correlation_id' AS correlation_id"
             " FROM enterprise_audit_event WHERE action = $1"
         >>,
@@ -758,9 +821,13 @@ assert_audit_row(C, Expected) ->
             maps:get(<<"correlation_id">>, Row) =/= <<>>,
         {audit_correlation_missing, Action}
     ),
+    %% R05 重锚（IMBOY_Internal_API_ROOT）：internal 面唯一来源 =
+    %% integration_system（R01 契约 §3）；应用来源行不再产生。
     ?assert(
-        is_binary(maps:get(<<"origin_application_id">>, Row, undefined)),
-        {audit_application_missing, Action}
+        maps:get(<<"source_kind">>, Row, undefined) =:= <<"integration_system">> andalso
+            is_binary(maps:get(<<"source_id">>, Row, undefined)) andalso
+            maps:get(<<"source_id">>, Row) =/= <<>>,
+        {audit_source_missing, Action}
     ).
 
 resource_id_of_action(C, Action) ->

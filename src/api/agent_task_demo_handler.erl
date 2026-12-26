@@ -48,7 +48,13 @@ demo_enabled(Req0, State) ->
             elib_response:error(Req0, <<"group_id 必须提供"/utf8>>, ?ERR_BAD_REQUEST);
         GroupId ->
             MemberUids = group_ds:member_uids(GroupId),
-            ok = agent_task_demo:run_demo(AgentUid, GroupId, MemberUids),
+            ok =
+                case State of
+                    #{journal_http_auth := Auth} ->
+                        agent_task_demo:run_demo(AgentUid, GroupId, MemberUids, Auth);
+                    _ ->
+                        agent_task_demo:run_demo(AgentUid, GroupId, MemberUids)
+                end,
             elib_response:success(Req0, #{
                 <<"agent_uid">> => AgentUid,
                 <<"group_id">> => GroupId,

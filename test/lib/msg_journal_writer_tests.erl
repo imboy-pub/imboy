@@ -192,7 +192,7 @@ retained_retry_against_real_wal_test_() ->
         Name =
             "imboy-c2c-wal-" ++ os:getpid() ++ "-" ++
                 integer_to_list(erlang:unique_integer([positive])),
-        Dir = filename:join("/tmp", Name),
+        Dir = filename:join(imboy_eunit_tmp:root(), Name),
         ok = file:make_dir(Dir),
         try
             {ok, Peer, _Node} = peer:start_link(Opts),
@@ -224,7 +224,12 @@ exercise_wal_retry(Dir) ->
     {ok, Event} = msg_journal_c2c_event:encode(Context),
     ?assertEqual(Event#{event_type => <<"message.c2c.accepted">>, partition_seq => 1}, Stored),
     {ok, {ok, checkpointed, 1}, _} = imboy_journal:checkpoint(<<"pg_projector">>, Partition, 1),
-    {error, outcome_unknown} = msg_journal_writer:append_context(Retry),
+    %% 2026-12-10 起（pin c1f0d9b，machine replay window）：C2C 保留窗锚定在
+    %% Ra admission 墙钟（accepted + 60m），与客户端时间戳无关；checkpoint 只
+    %% 修剪「保留窗已关闭」的前缀。本用例刚 append 的事件必然仍在保留窗内，
+    %% checkpoint 后重试因此仍能由保留事件证实 duplicate（而 reclaim 后的
+    %% outcome_unknown 路径由上方 mock 用例覆盖）。
+    {ok, duplicate, Partition, 1} = msg_journal_writer:append_context(Retry),
     {ok, duplicate, Partition, 1} = msg_journal_writer:append_context(Context),
     ok.
 

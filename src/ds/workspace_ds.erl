@@ -702,13 +702,24 @@ member_removed(#{user_id := Uid} = Result) ->
     lists:foreach(fun(#{group_id := Gid}) -> group_ds:leave(Uid, Gid) end, Groups),
     lists:foreach(
         fun(#{channel_id := Cid}) ->
-            imboy_cache:invalidate({channel_subs, Cid}),
-            imboy_cache:invalidate({channel, Cid})
+            ok = observe_removed_channel_cache({channel_subs, Cid}),
+            observe_removed_channel_cache({channel, Cid})
         end,
         maps:get(affected_channels, Result, [])
     ),
     imboy_domain_event:publish([{member_removed, Gid, Uid} || #{group_id := Gid} <- Groups]),
     ok.
+
+%% The departure already committed. Observe each unavailable cache sync
+%% without changing the remaining invalidations or the domain event.
+-spec observe_removed_channel_cache({channel_subs | channel, term()}) -> ok.
+observe_removed_channel_cache({Namespace, _} = Key) ->
+    case imboy_cache:invalidate(Key) of
+        ok ->
+            ok;
+        {error, sync_unavailable} ->
+            ?WARN_LOG({workspace_removed_channel_cache_invalidation_unavailable, Namespace})
+    end.
 
 disable_groups_tx(Conn, Uid, Groups) ->
     lists:foreach(

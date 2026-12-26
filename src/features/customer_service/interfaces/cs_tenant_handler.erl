@@ -636,20 +636,18 @@ authorize_link(Req0, _Body, _State, _OrgId) ->
 
 execute_link(Req0, Body, OrgId, AuthContext) ->
     Raw = visit_raw(Req0),
-    InstallationId =
-        case maps:get(<<"installation_id">>, Body, undefined) of
-            undefined ->
-                undefined;
-            Bin when is_binary(Bin) ->
-                try
-                    binary_to_integer(Bin)
-                catch
-                    _:_ -> undefined
-                end;
-            _ ->
-                undefined
-        end,
-    run_link(Req0, OrgId, AuthContext, Raw, InstallationId).
+    case link_installation(Body) of
+        {ok, Id} -> run_link(Req0, OrgId, AuthContext, Raw, Id);
+        error -> cs_http:reply_error(Req0, invalid_tsid)
+    end.
+
+%% cs_http:read_body/1 normalizes known JSON keys to atoms.
+link_installation(#{installation_id := Id}) when is_integer(Id) ->
+    cs_http:tsid(integer_to_binary(Id));
+link_installation(#{installation_id := Id}) ->
+    cs_http:tsid(Id);
+link_installation(_) ->
+    {ok, undefined}.
 
 run_link(Req0, OrgId, AuthContext, Raw, InstallationId) ->
     Params = #{
@@ -676,21 +674,34 @@ org_binding(Req) ->
     end.
 
 identity_fields(Body) ->
-    Forbidden = [
-        contact_id,
-        user_id,
-        organization_id,
-        actor_user_id,
-        created_by_user_id,
-        workspace_id
-    ],
-    Allowed = [<<"installation_id">>],
-    [
-        K
-     || K <- maps:keys(Body),
-        lists:member(K, [atom_to_binary(F, utf8) || F <- Forbidden]) orelse
-            not lists:member(K, Allowed)
-    ].
+    maps:keys(maps:remove(installation_id, Body)).
+
+-ifdef(TEST).
+-include_lib("eunit/include/eunit.hrl").
+
+link_installation_test() ->
+    ?assertEqual({ok, undefined}, link_installation(#{})),
+    lists:foreach(
+        fun(Id) ->
+            Body = #{installation_id => Id},
+            ?assertEqual([], identity_fields(Body)),
+            ?assertEqual({ok, 996971}, link_installation(Body))
+        end,
+        [996971, <<"996971">>]
+    ),
+    lists:foreach(
+        fun(Id) ->
+            ?assertEqual(error, link_installation(#{installation_id => Id}))
+        end,
+        [0, -1, 1 bsl 64, null, <<"invalid">>]
+    ),
+    lists:foreach(
+        fun(Key) ->
+            ?assertEqual([Key], identity_fields(#{installation_id => 1, Key => 2}))
+        end,
+        [user_id, contact_id, organization_id, workspace_id, <<"unknown">>]
+    ).
+-endif.
 
 visit_raw(Req) ->
     case cowboy_req:header(cs_auth:visit_header(), Req) of

@@ -110,24 +110,28 @@ v2_negotiate_full_header() ->
 %% ===================================================================
 
 v2_heartbeat_ping_pong_roundtrip() ->
-    ?WITH_MECKS(log_mocks(), fun() ->
-        State = #{
-            protocol => protobuf,
-            framing => v2,
-            did => <<"did_hb">>,
-            current_uid => 1
-        },
-        Seq = 1234,
-        PingFrame = imboy_frame:heartbeat_ping(Seq),
-        {reply, {binary, PongBin}, State2, hibernate} =
-            websocket_handler:websocket_handle({binary, PingFrame}, State),
-        ?assertEqual(State, State2),
-        %% 解开 pong 帧并验证 type + seq 回显
-        {ok, Frame} = imboy_codec:unwrap_v2_frame(PongBin),
-        ?assertEqual(?FRAME_TYPE_HEARTBEAT_PONG, imboy_frame:type(Frame)),
-        <<GotSeq:16/big-unsigned>> = imboy_frame:payload(Frame),
-        ?assertEqual(Seq, GotSeq)
-    end).
+    ?WITH_MECKS(
+        log_mocks() ++
+            [{msg_journal_ws_session, [{renew_heartbeat, 1, fun(S) -> {active, S} end}]}],
+        fun() ->
+            State = #{
+                protocol => protobuf,
+                framing => v2,
+                did => <<"did_hb">>,
+                current_uid => 1
+            },
+            Seq = 1234,
+            PingFrame = imboy_frame:heartbeat_ping(Seq),
+            {reply, {binary, PongBin}, State2, hibernate} =
+                websocket_handler:websocket_handle({binary, PingFrame}, State),
+            ?assertEqual(State, State2),
+            %% 解开 pong 帧并验证 type + seq 回显
+            {ok, Frame} = imboy_codec:unwrap_v2_frame(PongBin),
+            ?assertEqual(?FRAME_TYPE_HEARTBEAT_PONG, imboy_frame:type(Frame)),
+            <<GotSeq:16/big-unsigned>> = imboy_frame:payload(Frame),
+            ?assertEqual(Seq, GotSeq)
+        end
+    ).
 
 %% ===================================================================
 %% 3. v2 MSG_C2C + JSON payload → message_router_logic:route/5

@@ -30,7 +30,10 @@ setup() ->
 
 cleanup({Running, OldAuto}) ->
     lists:foreach(fun remove_probe/1, ?SCOPES),
-    case Running of true -> ok; false -> application:stop(throttle) end,
+    case Running of
+        true -> ok;
+        false -> application:stop(throttle)
+    end,
     case OldAuto of
         {ok, V} -> application:set_env(throttle, auto_setup, V);
         undefined -> application:unset_env(throttle, auto_setup)
@@ -44,19 +47,37 @@ remove_probe(Scope) ->
     ets:match_delete(throttle_counter_table, {{Scope, '_', '_'}, '_'}).
 
 concurrent_setup_is_unique() ->
-    Parent = self(), Ref = make_ref(),
-    [spawn(fun() -> Parent ! {Ref, throttle:setup(throttle_lifecycle_probe, 10, per_minute)} end)
-     || _ <- lists:seq(1, 64)],
-    Results = [receive {Ref, R} -> R after 5000 -> timeout end || _ <- lists:seq(1, 64)],
+    Parent = self(),
+    Ref = make_ref(),
+    [
+        spawn(fun() -> Parent ! {Ref, throttle:setup(throttle_lifecycle_probe, 10, per_minute)} end)
+     || _ <- lists:seq(1, 64)
+    ],
+    Results = [
+        receive
+            {Ref, R} -> R
+        after 5000 -> timeout
+        end
+     || _ <- lists:seq(1, 64)
+    ],
     ?assertEqual(lists:duplicate(64, ok), Results),
     ?assertEqual(1, length(probe_children(throttle_lifecycle_probe))).
 
 concurrent_admission_honours_limit() ->
     ok = throttle:setup(throttle_lifecycle_probe, 10, per_minute),
-    Parent = self(), Ref = make_ref(),
-    [spawn(fun() -> Parent ! {Ref, throttle:check(throttle_lifecycle_probe, shared_key)} end)
-     || _ <- lists:seq(1, 128)],
-    Results = [receive {Ref, R} -> R after 5000 -> timeout end || _ <- lists:seq(1, 128)],
+    Parent = self(),
+    Ref = make_ref(),
+    [
+        spawn(fun() -> Parent ! {Ref, throttle:check(throttle_lifecycle_probe, shared_key)} end)
+     || _ <- lists:seq(1, 128)
+    ],
+    Results = [
+        receive
+            {Ref, R} -> R
+        after 5000 -> timeout
+        end
+     || _ <- lists:seq(1, 128)
+    ],
     ?assertEqual(10, length([R || R = {ok, _, _} <- Results])),
     ?assertEqual(118, length([R || R = {limit_exceeded, _, _} <- Results])).
 
@@ -72,8 +93,10 @@ explicit_configuration_preserves_usage() ->
     {ok, _, _} = throttle:check(throttle_lifecycle_probe, key),
     {ok, _, _} = throttle:check(throttle_lifecycle_probe, key),
     {ok, _, _, Deadline} = throttle:configuration(throttle_lifecycle_probe),
-    ?assertEqual({error, {configuration_mismatch, throttle_lifecycle_probe}},
-                 throttle:setup(throttle_lifecycle_probe, 4, per_second)),
+    ?assertEqual(
+        {error, {configuration_mismatch, throttle_lifecycle_probe}},
+        throttle:setup(throttle_lifecycle_probe, 4, per_second)
+    ),
     ok = throttle:configure(throttle_lifecycle_probe, 4, per_second),
     ?assertEqual({ok, 4, 1000, Deadline}, throttle:configuration(throttle_lifecycle_probe)),
     ?assertMatch({ok, 1, _}, throttle:check(throttle_lifecycle_probe, key)),
@@ -86,7 +109,10 @@ scope_worker_restart_preserves_usage() ->
     [{_, Pid, _, _}] = probe_children(throttle_lifecycle_probe),
     Mon = monitor(process, Pid),
     exit(Pid, kill),
-    receive {'DOWN', Mon, process, Pid, _} -> ok after 1000 -> error(no_down) end,
+    receive
+        {'DOWN', Mon, process, Pid, _} -> ok
+    after 1000 -> error(no_down)
+    end,
     await_restarted(Pid, 100),
     ?assertMatch({limit_exceeded, _, _}, throttle:check(throttle_lifecycle_probe, key)).
 
@@ -103,8 +129,10 @@ stopped_worker_is_unavailable_without_reset() ->
 dependency_restart_requires_explicit_bootstrap() ->
     ThrottlePath = filename:dirname(code:which(throttle)),
     AdapterPath = filename:dirname(code:which(imboy_rate_limit)),
-    {ok, Peer, _} = peer:start_link(#{connection => standard_io,
-        args => ["+S", "2", "-pa", ThrottlePath, "-pa", AdapterPath]}),
+    {ok, Peer, _} = peer:start_link(#{
+        connection => standard_io,
+        args => ["+S", "2", "-pa", ThrottlePath, "-pa", AdapterPath]
+    }),
     try
         ok = peer:call(Peer, application, set_env, [throttle, auto_setup, false]),
         {ok, _} = peer:call(Peer, application, ensure_all_started, [throttle]),
@@ -112,8 +140,15 @@ dependency_restart_requires_explicit_bootstrap() ->
         ?assertMatch({ok, _, _}, peer:call(Peer, throttle, check, [throttle_lifecycle_probe, key])),
         ok = peer:call(Peer, application, stop, [throttle]),
         {ok, _} = peer:call(Peer, application, ensure_all_started, [throttle]),
-        ?assertEqual({error, unavailable}, peer:call(Peer, imboy_rate_limit, check,
-            [throttle_lifecycle_probe, key])),
+        ?assertEqual(
+            {error, unavailable},
+            peer:call(
+                Peer,
+                imboy_rate_limit,
+                check,
+                [throttle_lifecycle_probe, key]
+            )
+        ),
         ?assertEqual([], peer:call(Peer, supervisor, which_children, [throttle_sup]))
     after
         peer:stop(Peer)
@@ -154,9 +189,20 @@ missing_scope_never_auto_registers() ->
     ?assertEqual(rate_not_set, throttle:configuration(throttle_lifecycle_probe)).
 
 invalid_and_duplicate_configuration_rejected() ->
-    ?assertEqual({error, {duplicate_scope, throttle_lifecycle_probe}},
-        throttle:validate_rates([{throttle_lifecycle_probe, 1, per_second},
-                                 {throttle_lifecycle_probe, 2, per_minute}])),
+    ?assertEqual(
+        ok,
+        throttle:validate_rates([
+            {throttle_lifecycle_probe, 1, per_second},
+            {throttle_lifecycle_probe, 2, per_minute}
+        ])
+    ),
+    ?assertEqual(
+        {error, {duplicate_scope, throttle_lifecycle_probe}},
+        throttle:validate_rates([
+            {throttle_lifecycle_probe, 1, per_second},
+            {throttle_lifecycle_probe, 2, per_second}
+        ])
+    ),
     ?assertMatch({error, _}, throttle:setup(throttle_lifecycle_probe, 0, per_second)),
     ?assertMatch({error, _}, throttle:setup(throttle_lifecycle_probe, 1, 0)),
     ?assertEqual([], probe_children(throttle_lifecycle_probe)).
@@ -170,9 +216,12 @@ retry_after_uses_nonnegative_seconds() ->
 probe_children(Scope) ->
     [C || C = {{throttle, S}, _, _, _} <- supervisor:which_children(throttle_sup), S =:= Scope].
 
-await_restarted(_OldPid, 0) -> error(worker_not_restarted);
+await_restarted(_OldPid, 0) ->
+    error(worker_not_restarted);
 await_restarted(OldPid, Tries) ->
     case probe_children(throttle_lifecycle_probe) of
         [{_, Pid, _, _}] when is_pid(Pid), Pid =/= OldPid -> ok;
-        _ -> receive after 10 -> await_restarted(OldPid, Tries - 1) end
+        _ -> receive
+            after 10 -> await_restarted(OldPid, Tries - 1)
+            end
     end.

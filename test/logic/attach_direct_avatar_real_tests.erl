@@ -71,12 +71,6 @@ avatar_real() ->
                 Error -> Error
             end
         end),
-        meck:expect(attachment_avatar_alias_repo, publish, fun(_, _) ->
-            {ok, <<"11111111-2222-4333-8444-555555555555">>}
-        end),
-        meck:expect(attachment_avatar_alias_repo, public_url, fun(_) ->
-            {ok, <<"http://localhost/_avatar/11111111-2222-4333-8444-555555555555">>}
-        end),
         Row = #{
             <<"id">> => 42,
             <<"status">> => 1,
@@ -85,6 +79,18 @@ avatar_real() ->
             <<"file_hash256">> => Sha,
             <<"size">> => byte_size(Body)
         },
+        PublicBucket = maps:get(public_bucket, Cfg),
+        Token = <<"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee">>,
+        meck:expect(attachment_avatar_alias_repo, begin_copy, fun(K, R, B) when
+            K =:= Target, R =:= Row, B =:= PublicBucket
+        ->
+            {ok, Token}
+        end),
+        meck:expect(attachment_avatar_alias_repo, complete_copy, fun(K, R, T) when
+            K =:= Target, R =:= Row, T =:= Token
+        ->
+            {ok, <<"11111111-2222-4333-8444-555555555555">>}
+        end),
         meck:expect(attachment_repo, find_by_path_for_update_tx, fun(_, _) -> {ok, Row} end),
         meck:expect(attachment_storage, resolve, fun(_) ->
             {ok, #{driver => <<"garage">>, endpoint => maps:get(endpoint, Cfg)}}
@@ -108,7 +114,7 @@ avatar_real() ->
         ?assertEqual(404, get_status(PublicCfg, Target)),
         meck:expect(attachment_repo, find_by_path_for_update_tx, fun(_, _) -> {ok, Row} end),
         ?assertMatch({ok, _}, attach_direct_logic:publish_avatar(Target, <<"agent">>, <<>>)),
-        ?assertEqual(404, get_status(PublicCfg, Target))
+        ?assertEqual({200, Body}, get(PublicCfg, Target))
     after
         [meck:unload(M) || M <- Mods],
         case Prev of

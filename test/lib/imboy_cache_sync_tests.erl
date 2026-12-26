@@ -522,6 +522,19 @@ legacy_messages_still_work_test_() ->
         end
     end).
 
+malformed_legacy_set_does_not_change_cache_or_restart_receiver_test_() ->
+    ?TEST_WITH_CACHE_SYNC(fun() ->
+        Key = {cache_v2_legacy_probe, malformed_set},
+        Sync = whereis(imboy_cache_sync),
+        Sync ! {cache_sync, {set, Key, <<"invalid">>, not_a_ttl, []}},
+        Sync ! {cache_sync, {set, Key, <<"invalid">>, 60, not_a_tag_list}},
+        pong = gen_server:call(Sync, ping_ok, 5000),
+        ?assertEqual(undefined, imboy_cache:get(Key)),
+        Sync ! {cache_sync, {set, Key, <<"valid">>, 60, []}},
+        pong = gen_server:call(Sync, ping_ok, 5000),
+        ?assertEqual({ok, <<"valid">>}, imboy_cache:get(Key))
+    end).
+
 legacy_flush_of_fenced_key_advances_generation_test_() ->
     ?TEST_WITH_CACHE_SYNC(fun() ->
         Old = application:get_env(imboy, cache_fenced_namespaces, undefined),

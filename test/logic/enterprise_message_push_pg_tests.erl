@@ -51,6 +51,8 @@
 -define(EXT_SEND, <<"ext997-send">>).
 -define(EXT_R1, <<"ext997-r1">>).
 -define(EXT_R2, <<"ext997-r2">>).
+-define(SYS_A, 997601).
+-define(KEY_A, 997602).
 
 %% 推送 token 夹具（每个 device 一个 token）
 -define(D_R1A, <<"did997-r1a">>).
@@ -90,7 +92,8 @@ setup_conn() ->
     {ok, _} = application:ensure_all_started(throttle),
     State = inttest_marker_db:provision(#{
         env_prefix => <<"FULL07_INTTEST">>,
-        connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]}
+        connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]},
+        candidate_template => true
     }),
     C = maps:get(conn, State),
     %% 池化入口 shim：整个套件期间都生效（每条用例的 with_tx 收尾不 unload 它）
@@ -105,8 +108,7 @@ setup_conn() ->
             inttest_marker_db:release(State),
             erlang:raise(Class, {fixture_seed_failed, Reason}, Stack)
     end,
-    {AppA, _AppARead} = app_ids(C),
-    State#{app_a => AppA}.
+    State.
 
 close_conn(State) ->
     %% 全套件级桩必须在此清干净：本套件 meck 了 imboy_syn / elib_async /
@@ -231,9 +233,9 @@ send_direct_human(C, State, Content) ->
     Result.
 
 %% application 模式 direct：principal -> H_R1
-send_direct_app(C, State, Content) ->
+send_direct_system(C, State, Content) ->
     Input = #{
-        sender_mode => <<"application">>,
+        sender_mode => <<"system">>,
         recipient_user_id => ?EXT_R1,
         msg_type => <<"text">>,
         content => Content
@@ -251,9 +253,9 @@ send_group_human(C, State, Content) ->
     {ok, Result} = enterprise_message_logic:group_tx(C, ctx_a(State), ?GRP, Input),
     Result.
 
-send_group_app(C, State, Content) ->
+send_group_system(C, State, Content) ->
     Input = #{
-        sender_mode => <<"application">>,
+        sender_mode => <<"system">>,
         msg_type => <<"text">>,
         content => Content
     },
@@ -336,12 +338,10 @@ seed_matrix(C) ->
     seed_group_member(C, ?GM_BASE + 1, ?GRP, ?H_R1, 1),
     seed_group_member(C, ?GM_BASE + 2, ?GRP, ?PRIN, 1),
     seed_group_member(C, ?GM_BASE + 3, ?GRP, ?OWNER, 4),
-    {ok, AppA} = enterprise_application_repo:create_tx(
-        C, ?ORG_A, <<"full07-oa-a">>, <<"full07 org A oa"/utf8>>, ?PRIN
-    ),
-    ok = seed_mapping(C, ?ORG_A, maps:get(<<"id">>, AppA), ?EXT_SEND, ?H_SEND),
-    ok = seed_mapping(C, ?ORG_A, maps:get(<<"id">>, AppA), ?EXT_R1, ?H_R1),
-    ok = seed_mapping(C, ?ORG_A, maps:get(<<"id">>, AppA), ?EXT_R2, ?H_R2),
+    ok = seed_system(C),
+    ok = seed_mapping(C, ?ORG_A, ?SYS_A, ?EXT_SEND, ?H_SEND),
+    ok = seed_mapping(C, ?ORG_A, ?SYS_A, ?EXT_R1, ?H_R1),
+    ok = seed_mapping(C, ?ORG_A, ?SYS_A, ?EXT_R2, ?H_R2),
     %% push token：R1 三台设备全活跃；R2 两台，其中一台已停用；principal 一台
     register_token(C, ?H_R1, ?D_R1A, ?T_R1A),
     register_token(C, ?H_R1, ?D_R1B, ?T_R1B),
@@ -454,20 +454,44 @@ seed_group_member(C, GmId, Gid, Uid, Role) ->
         <<", true, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)">>
     ]).
 
-seed_mapping(C, OrgId, AppId, Ext, Uid) ->
-    case enterprise_external_identity_repo:bind_tx(C, OrgId, AppId, Ext, Uid) of
+seed_system(C) ->
+    ok = exec(C, [
+        <<"INSERT INTO enterprise_integration_system (id,name,display_name,status) VALUES (">>,
+        integer_to_binary(?SYS_A),
+        <<",'full07-sys','full07-sys','active')">>
+    ]),
+    ok = exec(C, [
+        <<"INSERT INTO enterprise_integration_org_binding (system_id, external_organization_id, organization_id, enabled) VALUES (">>,
+        integer_to_binary(?SYS_A),
+        <<", 'full07-ext-org', ">>,
+        integer_to_binary(?ORG_A),
+        <<", true)">>
+    ]),
+    ok = exec(C, [
+        <<"INSERT INTO enterprise_integration_access_key (id, integration_system_id, credential_prefix, status, signing_secret_enc) VALUES (">>,
+        integer_to_binary(?KEY_A),
+        <<", ">>,
+        integer_to_binary(?SYS_A),
+        <<", 'ibs_997602', 'active', 'synthetic-secret-enc')">>
+    ]),
+    ok.
+
+seed_mapping(C, OrgId, SysId, Ext, Uid) ->
+    case enterprise_external_identity_repo:bind_system_tx(C, OrgId, SysId, Ext, Uid) of
         {ok, _} -> ok;
         {error, Reason} -> erlang:error({seed_mapping_failed, Ext, Reason})
     end.
 
-app_ids(C) ->
-    A = one(
-        C, <<"SELECT id FROM enterprise_application WHERE application_key = 'full07-oa-a'">>, []
-    ),
-    {maps:get(<<"id">>, A), null}.
-
-ctx_a(State) ->
-    enterprise_hmac_test_support:context_tx(maps:get(conn, State), ?ORG_A, maps:get(app_a, State)).
+ctx_a(_State) ->
+    #{
+        authentication => hmac,
+        source_kind => integration_system,
+        source_id => ?SYS_A,
+        credential_id => ?KEY_A,
+        organization_id => ?ORG_A,
+        principal_user_id => null,
+        correlation_id => <<"full07-corr-sys">>
+    }.
 
 %% 离线/在线控制：count_user 桩按 uid 给答案（在 OnlineUids 里 = 1，其余 = 0；
 %% 0 才是「完全离线」——与生产判定 `imboy_syn:count_user(Uid) =:= 0` 同口径）。
@@ -544,18 +568,22 @@ direct_deactivated_token_zero_push(C, State) ->
     ?assertEqual(nomatch, binary:match(term_to_binary(Sends), [?T_R2B])),
     ok.
 
-direct_application_mode_sender_is_principal(C, State) ->
+direct_system_mode_shadow_sender_pushes(C, State) ->
     prepare_case(),
     set_online([?H_SEND]),
     drain(),
-    Result = send_direct_app(C, State, <<"app-mode-997">>),
-    %% from_id = principal（应用主体），推送照常触发
+    Result = send_direct_system(C, State, <<"sys-mode-997">>),
+    %% from_id = 影子服务账号（esys_<sysid>），推送照常触发
     Row = one(
         C, <<"SELECT from_id, e2ee FROM msg_c2c WHERE msg_id = $1">>, [
             maps:get(<<"msg_id">>, Result)
         ]
     ),
-    ?assertEqual(?PRIN, maps:get(<<"from_id">>, Row)),
+    ShadowUid = maps:get(
+        <<"id">>,
+        one(C, <<"SELECT id FROM \"user\" WHERE account = 'esys_997601'">>, [])
+    ),
+    ?assertEqual(ShadowUid, maps:get(<<"from_id">>, Row)),
     ?assertEqual(null, maps:get(<<"e2ee">>, Row)),
     fire(C, <<"msg_c2c">>, Result),
     ?assertEqual(3, length(take_sends())),
@@ -590,27 +618,31 @@ group_offline_members_exactly_once_sender_excluded(C, State) ->
     ),
     ok.
 
-group_application_mode_principal_never_self_receives(C, State) ->
+group_system_mode_shadow_sender_pushes_members(C, State) ->
     prepare_case(),
-    %% principal 作为 from_id（application 模式），本身是群成员且离线 —— 仍不自收
+    %% 系统来源群发：目标须在系统公告 grant 内；发送者（影子账号）不在群成员里，不自收
+    ok = enterprise_announcement_target_grant_repo:replace_tx(C, ?SYS_A, ?ORG_A, [{group, ?GRP}]),
     set_online([?OWNER]),
     drain(),
-    Result = send_group_app(C, State, <<"group-app-997">>),
+    Result = send_group_system(C, State, <<"group-sys-997">>),
     Row = one(
         C, <<"SELECT from_id, e2ee FROM msg_c2g WHERE msg_id = $1">>, [
             maps:get(<<"msg_id">>, Result)
         ]
     ),
-    ?assertEqual(?PRIN, maps:get(<<"from_id">>, Row)),
+    ShadowUid = maps:get(
+        <<"id">>,
+        one(C, <<"SELECT id FROM \"user\" WHERE account = 'esys_997601'">>, [])
+    ),
+    ?assertEqual(ShadowUid, maps:get(<<"from_id">>, Row)),
     ?assertEqual(null, maps:get(<<"e2ee">>, Row)),
     fire(C, <<"msg_c2g">>, Result),
     Sends = take_sends(),
-    %% principal(=sender) 零推送；只有 R1 的三台设备
+    %% 离线群成员：H_R1 三设备 + PRIN 一台（H_SEND 无 token）
     ?assertEqual(
-        lists:sort([?T_R1A, ?T_R1B, ?T_R1C]),
+        lists:sort([?T_R1A, ?T_R1B, ?T_R1C, ?T_PRIN]),
         lists:sort([T || {T, _, _} <- Sends])
     ),
-    ?assertEqual(nomatch, binary:match(term_to_binary(Sends), [?T_PRIN])),
     ok.
 
 group_all_online_zero_push(C, State) ->
@@ -819,15 +851,15 @@ enterprise_message_push_pg_suite() ->
                     plain(fun() -> direct_online_recipient_zero_push(C, State) end)},
                 {"direct_deactivated_token_zero_push",
                     plain(fun() -> direct_deactivated_token_zero_push(C, State) end)},
-                {"direct_application_mode_sender_is_principal",
-                    plain(fun() -> direct_application_mode_sender_is_principal(C, State) end)},
+                {"direct_system_mode_shadow_sender_pushes",
+                    plain(fun() -> direct_system_mode_shadow_sender_pushes(C, State) end)},
                 {"group_offline_members_exactly_once_sender_excluded",
                     plain(fun() ->
                         group_offline_members_exactly_once_sender_excluded(C, State)
                     end)},
-                {"group_application_mode_principal_never_self_receives",
+                {"group_system_mode_shadow_sender_pushes_members",
                     plain(fun() ->
-                        group_application_mode_principal_never_self_receives(C, State)
+                        group_system_mode_shadow_sender_pushes_members(C, State)
                     end)},
                 {"group_all_online_zero_push",
                     plain(fun() -> group_all_online_zero_push(C, State) end)},

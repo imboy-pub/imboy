@@ -43,6 +43,7 @@
     %% 同一 store 的其余资源写读（canonical 事务 / EB-05+ 复用；同样租户贯穿）
     insert_contact/3,
     ensure_contact_in/5,
+    bind_contact_human_tx/4,
     fetch_contact/3,
     insert_contact_identity/3,
     fetch_contact_identity/3,
@@ -713,6 +714,9 @@ list_assignments(OrgId, WorkspaceId) ->
 %% contact / contact_identity
 %% ===================================================================
 
+bind_contact_human_tx(Conn, OrgId, ContactId, UserId) ->
+    eb_pg_contact_human:bind_tx(Conn, OrgId, ContactId, UserId).
+
 %% 复用既有 ON CONFLICT DO NOTHING，冲突不会使调用方事务进入 aborted 状态。
 ensure_contact_in(Conn, OrgId, WorkspaceId, Contact, Identity) ->
     Params = [
@@ -1268,16 +1272,29 @@ truthy(<<"t">>) -> true;
 truthy(<<"true">>) -> true;
 truthy(_Other) -> false.
 
-%% V3（B01 §4 / BEAM=0）：WINNER attempt proof receipt 复核（基础设施域）——
-%% attachment_repo:verify_direct_winner_tx 校验 winner pin + proof_sha256==
-%% file_hash256 + frozen 映射一致；ObjectKey 为企业资产的存储引用。
-%% application 层经本 callback 取证，不直连持久化（铁律 5）。
+%% V3（B01 §4 / BEAM=0）+ RC01-DEF-001（v2.1 RELEASE-01）：EB 面 confirm 完整性
+%% 第二证据=同一企业会话的 durable 内容 pin 收据（`sql(asset_upload_receipt_ok)`）。
+%% 收据由 PUT 准入 `fn_v5_pin_eb_content`（服务端重算 sha256/size/mime 落
+%% `enterprise_asset.upload_content`）+ provider PUT 前 `fn_v5_recheck_eb_content`
+%% 复核背书。旧路由 dv1 winner 链（`attachment_repo:verify_direct_winner_tx`）在
+%% EB 键上结构性不存在（`fn_v5_eb_content_gate` 禁止 EB 键入 attach_pending/
+%% attachment）→ EB confirm 不可达；direct-v1 EB 面自带 winner+scan-proof 链
+%% 不受影响。收据缺失/不一致仍 fail-closed not_confirmed。铁律 5：不直连持久化。
 -spec winner_proof_ok(integer(), integer(), binary()) -> ok | {error, term()}.
-winner_proof_ok(_OrgId, _WorkspaceId, ObjectKey) when
-    is_binary(ObjectKey), byte_size(ObjectKey) > 0
+winner_proof_ok(OrgId, WorkspaceId, ObjectKey) when
+    is_integer(OrgId),
+    is_integer(WorkspaceId),
+    is_binary(ObjectKey),
+    byte_size(ObjectKey) > 0
 ->
-    elib_pg:with_conn(fun(Conn) ->
-        attachment_repo:verify_direct_winner_tx(Conn, ObjectKey)
-    end);
+    case
+        elib_pg:query(eb_pg_store_sql:sql(asset_upload_receipt_ok), [
+            OrgId, WorkspaceId, ObjectKey
+        ])
+    of
+        {ok, [#{<<"verified">> := true}]} -> ok;
+        {ok, _} -> {error, not_confirmed};
+        {error, Reason} -> {error, Reason}
+    end;
 winner_proof_ok(_OrgId, _WorkspaceId, _ObjectKey) ->
     {error, object_proof_required}.

@@ -48,6 +48,8 @@ reject_test_() ->
             duplicate_table,
             missing_migration,
             duplicate_migration,
+            missing_staging_alter,
+            duplicate_staging_alter,
             missing_scope,
             duplicate_scope,
             invalid_utf8
@@ -87,10 +89,7 @@ with_fixture(Fun) ->
 %% Linux has /tmp (real dir); macOS aliases it to /private/tmp (symlink).
 %% Resolve to the real path so the fixture root is a plain directory.
 tmp_root() ->
-    case file:read_link_all("/tmp") of
-        {ok, Target} -> filename:absname(Target, "/");
-        {error, einval} -> "/tmp"
-    end.
+    imboy_eunit_tmp:real_root().
 
 fixture(Root) ->
     Out = filename:join(Root, "out"),
@@ -98,7 +97,7 @@ fixture(Root) ->
     Groups = [
         {"00000001_foundation.up.sql", ["\"user\"", "user_friend", "user_denylist"]},
         {"00000003_channel.up.sql", [
-            "channel", "channel_admin", "channel_message", "channel_subscription"
+            "channel", "channel_admin", "channel_message", "channel_subscription", "channel_order"
         ]},
         {"00000004_social.up.sql", ["moment_post", "moment_post_acl", "moment_timeline"]}
     ],
@@ -113,10 +112,17 @@ fixture(Root) ->
     Whole = [
         begin
             Sql = unicode:characters_to_binary(["-- 迁移 ", integer_to_list(N), "\nSELECT '雪';\n"]),
-            write(Root, migration(N), Sql),
-            Sql
+            case N of
+                229 ->
+                    Staging = staging_alter(),
+                    write(Root, migration(N), [Sql, Staging, "\n", Sql]),
+                    Staging;
+                _ ->
+                    write(Root, migration(N), Sql),
+                    Sql
+            end
         end
-     || N <- [22, 34, 39, 59, 63, 72, 197, 230, 233]
+     || N <- [22, 34, 39, 59, 63, 72, 165, 197, 229, 230, 233]
     ],
     Scope = [
         <<"ALTER TABLE channel ADD COLUMN IF NOT EXISTS scope text;">>,
@@ -156,6 +162,10 @@ mutate(Root, missing_migration) ->
     file:delete(path(Root, migration(22)));
 mutate(Root, duplicate_migration) ->
     write(Root, "00000022_duplicate.up.sql", <<"SELECT 1;">>);
+mutate(Root, missing_staging_alter) ->
+    write(Root, migration(229), <<"SELECT 1;">>);
+mutate(Root, duplicate_staging_alter) ->
+    append(Root, migration(229), staging_alter());
 mutate(Root, missing_scope) ->
     write(Root, "00000077_resource_scope.up.sql", <<>>);
 mutate(Root, duplicate_scope) ->
@@ -166,6 +176,13 @@ mutate(Root, duplicate_scope) ->
     );
 mutate(Root, invalid_utf8) ->
     append(Root, migration(22), <<255>>).
+
+staging_alter() ->
+    <<
+        "ALTER TABLE IF EXISTS public.msg_store_staging\n"
+        "    ADD COLUMN IF NOT EXISTS accepted_at timestamp with time zone,\n"
+        "    ADD COLUMN IF NOT EXISTS expire_at timestamp with time zone;"
+    >>.
 
 append(Root, Name, B) -> file:write_file(path(Root, Name), ["\n", B], [append]).
 write(Root, Name, B) ->

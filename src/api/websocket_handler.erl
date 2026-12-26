@@ -9,6 +9,10 @@
 -export([websocket_info/2]).
 -export([terminate/3]).
 
+-ifdef(TEST).
+-export([split_ci_client_ack/1]).
+-endif.
+
 -include("log.hrl").
 -include("chat.hrl").
 -include("imboy_frame.hrl").
@@ -215,16 +219,25 @@ register_online_socket(State) ->
     CurrentUid = auth_ds:current_uid(State),
     DID = maps:get(did, State, <<>>),
     DType = maps:get(dtype, State, <<>>),
-    user_logic:online(CurrentUid, DType, self(), DID),
-    Next =
-        case State of
-            #{journal_restricted := true} ->
-                schedule_offline_pull_retry(State);
-            _ ->
-                maybe_send_upgrade_notice(maps:get(vsn, State, undefined), DType, DID, self()),
-                State
-        end,
-    {ok, Next, hibernate}.
+    case user_logic:online(CurrentUid, DType, self(), DID) of
+        ok ->
+            Next =
+                case State of
+                    #{journal_restricted := true} ->
+                        schedule_offline_pull_retry(State);
+                    _ ->
+                        maybe_send_upgrade_notice(
+                            maps:get(vsn, State, undefined), DType, DID, self()
+                        ),
+                        State
+                end,
+            {ok, Next, hibernate};
+        {error, Reason} ->
+            %% 在线注册失败的会话收不到实时推送：按既有 1013 合同关闭，
+            %% 客户端走指数退避重连（同 ws_capacity_full / session_check_unavailable）。
+            ok = ?WARN_LOG({ws_online_register_failed, CurrentUid, Reason}),
+            {reply, {close, 1013, <<"online_registry_unavailable">>}, State}
+    end.
 
 %% @doc 处理WebSocket消息
 %% 处理客户端发送的WebSocket消息
@@ -335,7 +348,7 @@ web_restricted_c2c_ack(Payload, State) ->
         {ok, Tail} ->
             case binary:split(Tail, <<",">>, [global]) of
                 [Type, _, _] ->
-                    case cowboy_bstr:to_lower(Type) of
+                    case elib_str:to_lower(Type) of
                         <<"c2c">> -> handle_client_ack(Tail, State);
                         _ -> restricted_reply(State)
                     end;
@@ -492,7 +505,7 @@ ws_throttle_scope(#{
 ->
     {device_ack_per_user, Id};
 ws_throttle_scope(#{<<"type">> := Type} = Data) when is_binary(Type) ->
-    case cowboy_bstr:to_lower(Type) of
+    case elib_str:to_lower(Type) of
         <<"webrtc_", _/binary>> ->
             case has_webrtc_signaling_field(Data) of
                 true -> {webrtc_per_user, <<>>};
@@ -656,7 +669,7 @@ v2_throttled_business(Type, Payload, State) ->
 %% 返回的 Tail 始终取自原文，后续解析/回显不受归一化影响。
 -spec split_ci_client_ack(binary()) -> {ok, binary()} | error.
 split_ci_client_ack(Msg) when is_binary(Msg), byte_size(Msg) > 11 ->
-    case cowboy_bstr:to_lower(binary:part(Msg, 0, 11)) =:= <<"client_ack,">> of
+    case elib_str:to_lower(binary:part(Msg, 0, 11)) =:= <<"client_ack,">> of
         true -> {ok, binary:part(Msg, 11, byte_size(Msg) - 11)};
         false -> error
     end;
@@ -900,7 +913,7 @@ handle_json_message(Msg, State) ->
     end.
 
 route_validated(Id, Uid, Data, Type, Raw, State) ->
-    case cowboy_bstr:to_lower(Type) of
+    case elib_str:to_lower(Type) of
         <<"webrtc_", _/binary>> = RtcType ->
             %% Use the original timestamp so an exact retransmit keeps its identity.
             webrtc_ws_logic:journal_event(Id, RtcType, jsone:decode(Raw), State);
@@ -909,7 +922,7 @@ route_validated(Id, Uid, Data, Type, Raw, State) ->
     end.
 
 route_journal_or_standard(Id, Uid, Data, Type, Raw, #{journal_restricted := true} = State) ->
-    Direction = cowboy_bstr:to_lower(Type),
+    Direction = elib_str:to_lower(Type),
     Action = maps:get(<<"action">>, Data, <<>>),
     %% Read-only sync must distinguish a storage outage from an empty page.
     Sync =
@@ -1310,7 +1323,7 @@ validate_ack_params(Type, MsgId, DID, State) ->
     %% 通话的 ringing/answer/bye 共用 MsgId，因此只回 CONFIRM，不写通用 ACK 去重缓存。
     %% T02：type 匹配大小写不敏感（wire 规范为大写，宽容 "c2c" 等变体）。
     ValidTypes = [<<"c2c">>, <<"c2g">>, <<"s2c">>, <<"c2s">>, <<"webrtc">>],
-    case lists:member(cowboy_bstr:to_lower(Type), ValidTypes) of
+    case lists:member(elib_str:to_lower(Type), ValidTypes) of
         false ->
             {error, <<"invalid_type">>};
         true ->
@@ -1629,7 +1642,7 @@ to_id_binary(_) -> <<>>.
 
 %% Persistence must succeed before stopping delivery retries or confirming ACK.
 complete_client_ack(Type, MsgId, CurrentUid, DID, State) ->
-    Result = persist_client_ack(cowboy_bstr:to_lower(Type), MsgId, CurrentUid, DID, State),
+    Result = persist_client_ack(elib_str:to_lower(Type), MsgId, CurrentUid, DID, State),
     {ReplyType, Extra} =
         case Result of
             ok ->
@@ -1709,7 +1722,7 @@ process_ack_type_norm(Type, MsgId, _CurrentUid, _DID) ->
 %% T02：与 process_ack_type 同口径按小写归一比较。
 -spec maybe_cancel_delivery(binary(), integer(), binary(), binary()) -> ok.
 maybe_cancel_delivery(Type, CurrentUid, DID, MsgId) ->
-    case cowboy_bstr:to_lower(Type) of
+    case elib_str:to_lower(Type) of
         <<"webrtc">> ->
             ok;
         _ ->

@@ -167,7 +167,16 @@ audit_atomic(S) ->
         {ok, App} = enterprise_application_repo:create_tx(C, Org, M, M),
         AppId = maps:get(<<"id">>, App),
         P = payload(S, <<"human">>),
-        Ctx = #{organization_id => Org, application_id => AppId},
+        SysId = elib_tsid:generate(enterprise_integration_system),
+        {ok, _} = elib_pg:execute(
+            C,
+            <<
+                "INSERT INTO enterprise_integration_system (id,name,display_name,status)"
+                " VALUES ($1,$2,$3,'active')"
+            >>,
+            [SysId, msg(S, 6), msg(S, 6)]
+        ),
+        Ctx = #{organization_id => Org, source_kind => integration_system, source_id => SysId},
         Digest = binary:copy(<<"a">>, 64),
         {ok, inserted} = enterprise_internal_idempotency:begin_tx(C, Ctx, <<"msg_c2c">>, M, Digest),
         {ok, Row} = direct(C, S, M, P),

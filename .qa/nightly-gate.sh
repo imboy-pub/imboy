@@ -81,7 +81,7 @@ import sys
 from pathlib import Path
 raw = Path(sys.argv[1]).read_text()
 complete = re.search(r"All [1-9][0-9]* tests passed\.", raw)
-bad = re.search(r"\*failed\*|\*timed out\*|One or more tests were cancelled|Failed:\s*[1-9]|Skipped:\s*[1-9]|SIG(?:TERM|INT) received - shutting down|ABORTED_BY_RESOURCE_GUARD=1|NOT_A_COMPLETE_FULL_RESULT|make(?:\[\d+\])?: \*\*\*|tests? aborted", raw, re.I)
+bad = re.search(r"\*failed\*|\*timed out\*|One or more tests were cancelled|There were no tests to run|Failed:\s*[1-9]|Skipped:\s*[1-9]|SIG(?:TERM|INT) received - shutting down|ABORTED_BY_RESOURCE_GUARD=1|NOT_A_COMPLETE_FULL_RESULT|make(?:\[\d+\])?: \*\*\*|tests? aborted", raw, re.I)
 if not complete or bad:
     sys.exit("full EUnit missing success summary or contains failure/skip/cancel")
 PY_CHECK

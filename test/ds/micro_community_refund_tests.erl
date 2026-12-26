@@ -104,7 +104,12 @@ fixture(From, To, Cas, Delete, Test) ->
             ]},
             {micro_community_access_repo, [{lock_channel_tx, 2, fun(tx_conn, 10) -> null end}]},
             {channel_subscription_repo, [{delete, 3, fun(tx_conn, 10, 7) -> Delete end}]},
-            {channel_repo, [{increment_subscribers, 3, fun(tx_conn, 10, -1) -> {ok, 1} end}]},
+            {channel_repo, [
+                {feed_owner_tx, 3, fun(tx_conn, 10, lock) ->
+                    {ok, [#{<<"journal_feed_owned">> => false}]}
+                end},
+                {increment_subscribers, 3, fun(tx_conn, 10, -1) -> {ok, 1} end}
+            ]},
             {micro_community_access_ds, [{revoke_channel_tx, 3, fun(tx_conn, 10, 7) -> ok end}]}
         ],
         fun() ->

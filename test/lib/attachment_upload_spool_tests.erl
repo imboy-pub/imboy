@@ -304,7 +304,7 @@ read_all(Source, Offset, Acc) ->
     end.
 with_directory(Fun) ->
     Dir = filename:join(
-        tmp_root(),
+        imboy_eunit_tmp:real_root(),
         "imboy-spool-test-" ++
             binary_to_list(binary:encode_hex(crypto:strong_rand_bytes(12), lowercase))
     ),
@@ -313,11 +313,4 @@ with_directory(Fun) ->
         Fun(Dir)
     after
         file:del_dir_r(Dir)
-    end.
-
-%% macOS 将 /tmp 软链到 /private/tmp；no_symlinks 逐段校验会拒绝 /tmp 路径。
-tmp_root() ->
-    case file:read_link_all("/tmp") of
-        {ok, Real} -> filename:join("/", unicode:characters_to_list(Real));
-        {error, _} -> "/tmp"
     end.

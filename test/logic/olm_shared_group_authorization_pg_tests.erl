@@ -205,8 +205,8 @@ assert_shared_group_claim(Arity, Reply, Allowed) ->
     end.
 
 assert_shared_group_query() ->
-    Sql = meck:capture(first, elib_pg, query, ['_', '_'], 1),
-    ?assertEqual([100, 200], meck:capture(first, elib_pg, query, ['_', '_'], 2)),
+    Sql = meck:capture(first, elib_pg, query, ['_', '_'], 1, self()),
+    ?assertEqual([100, 200], meck:capture(first, elib_pg, query, ['_', '_'], 2, self())),
     ?assertEqual(
         <<
             "SELECT 1 FROM group_member a "

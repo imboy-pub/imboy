@@ -1568,8 +1568,8 @@ claim_pending(Limit, LeaseSeconds) ->
     elib_pg:with_tx(fun(Conn) ->
         Sql = <<
             "SELECT id, type, msg_id, payload, from_id, to_id, to_id_list, created_at, server_ts, retry_count, "
-            "msg_type, action, e2ee, sender_did, conv_seq, accepted_at, expire_at, "
-            "reply_to_msg_id, reply_to_from_id, reply_snippet, c2g_materialized "
+            "msg_type, action, e2ee, sender_did, conv_seq, accepted_at, expire_at, reply_to_msg_id, "
+            "reply_to_from_id, reply_snippet, c2g_materialized, conversation_kind, conversation_id "
             "FROM ",
             Tb/binary,
             " WHERE processed_at IS NULL ",

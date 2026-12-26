@@ -605,3 +605,10 @@ page_custom_column_test_() ->
         {_Sql, Params} = elib_pg_sql:page(Table, Column, WhereMap, OrderBy, Limit, Offset),
         ?assertEqual([5, 10], Params)
     end).
+
+parse_result_returning_id_shape_test() ->
+    ?assertEqual({ok, 42, #{}}, elib_pg_sql:parse_result({ok, 1, [#{<<"id">> => 42}]})),
+    ?assertEqual(
+        {error, invalid_returning_id},
+        elib_pg_sql:parse_result({ok, 1, [#{<<"id">> => undefined}]})
+    ).

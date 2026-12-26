@@ -14,7 +14,7 @@
 %%%     改指 min-active，也不再 clear。
 -module(organization_default_workspace_app).
 
--export([get/1, set/3, clear/2]).
+-export([get/1, set/3, clear/2, single_active_workspace/1]).
 -export([ensure_first_workspace_tx/3, replace_on_archive_tx/4]).
 
 -include("log.hrl").
@@ -40,6 +40,26 @@ get(OrgId) ->
                 {ok, WsId} -> {ok, WsId};
                 {error, not_found} -> {error, not_set};
                 {error, Reason} -> {error, Reason}
+            end
+    end.
+
+%% @doc 单 active 工作区判定（T02 / ENT48H-RUN1，Flutter T28 消费合同）。
+%% true 仅当「该 Org 恰有一个 active workspace 且默认关系行指向它」；
+%% 未设默认 / 0 个 / 多个 active / 默认工作区 archived（或历史脏数据指向
+%% 非 active 行）一律 false。恒为纯只读：不写库、不懒建（禁止 GET 懒写）。
+%% fail-closed：OrgId 非法或 DB 异常按 false（=「未知或非单工作区」，
+%% 客户端对 false/缺键保留完整导航，安全退路）。
+-spec single_active_workspace(integer()) -> boolean().
+single_active_workspace(OrgId) ->
+    case organization_default_workspace:valid_id(OrgId) of
+        {error, {invalid_id, _}} ->
+            false;
+        ok ->
+            case organization_default_workspace_pg:single_active_workspace(OrgId) of
+                {ok, Bool} when is_boolean(Bool) -> Bool;
+                _ ->
+                    _ = ?ERROR_LOG([organization_default_workspace_single_active_failed, OrgId]),
+                    false
             end
     end.
 

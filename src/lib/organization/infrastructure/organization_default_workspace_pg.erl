@@ -16,7 +16,9 @@
     delete_tx/2,
     ensure_first_workspace_tx/3,
     set_replacement_on_archive_tx/4,
-    remaining_active_ids_tx/3
+    remaining_active_ids_tx/3,
+    single_active_workspace/1,
+    single_active_workspace_tx/2
 ]).
 
 %%--------------------------------------------------------------------
@@ -69,6 +71,31 @@ remaining_active_ids_tx(Conn, OrgId, ExcludeWsId) ->
     case elib_pg:query(Conn, Sql, [OrgId, ExcludeWsId]) of
         {ok, Rows} ->
             {ok, [elib_cnv:safe_to_integer(maps:get(<<"id">>, R)) || R <- Rows]};
+        {error, Reason} ->
+            {error, Reason}
+    end.
+
+%% @doc single_active_workspace 判定读取（T02 / ENT48H-RUN1）。
+%% 一次参数化查询取「本 Org active workspace 行集 + 每行默认关系指向」，
+%% 判决收敛在 domain 纯函数 `organization_default_workspace:single_active_decision/1`
+%% （恰一 active 且默认关系行指向它 → true；其余 false）。
+%% 自带连接入口（应用层 JWT GET 读路径，与 find/1 同款池路径）；
+%% 事务内/直连入口见 single_active_workspace_tx/2。
+-spec single_active_workspace(integer()) -> {ok, boolean()} | {error, term()}.
+single_active_workspace(OrgId) ->
+    case elib_pg:query(single_active_sql(), [OrgId]) of
+        {ok, Rows} ->
+            {ok, organization_default_workspace:single_active_decision(Rows)};
+        {error, Reason} ->
+            {error, Reason}
+    end.
+
+%% @doc single_active_workspace 判定读取（事务内/给定连接）。
+-spec single_active_workspace_tx(any(), integer()) -> {ok, boolean()} | {error, term()}.
+single_active_workspace_tx(Conn, OrgId) ->
+    case elib_pg:query(Conn, single_active_sql(), [OrgId]) of
+        {ok, Rows} ->
+            {ok, organization_default_workspace:single_active_decision(Rows)};
         {error, Reason} ->
             {error, Reason}
     end.
@@ -187,6 +214,14 @@ upsert_ok_tx(Conn, OrgId, WsId) ->
 -spec select_sql() -> binary().
 select_sql() ->
     <<"SELECT workspace_id FROM ", (table())/binary, " WHERE organization_id = $1">>.
+
+%% single_active_workspace 判定行集（org 作用域；标量子查询取默认关系指向，
+%% 未设默认为 NULL——判决在 domain 纯函数，本层不吞行集差异）。
+-spec single_active_sql() -> binary().
+single_active_sql() ->
+    <<"SELECT w.id, (SELECT d.workspace_id FROM ", (table())/binary,
+        " d WHERE d.organization_id = $1) AS default_ws FROM ", (workspace_table())/binary,
+        " w WHERE w.organization_id = $1 AND w.status = 'active'">>.
 
 -spec table() -> binary().
 table() ->

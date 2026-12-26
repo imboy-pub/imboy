@@ -9,7 +9,7 @@ PGPASSWORD="${POSTGRES_PASSWORD:-}"
 PGDATA="${PGDATA:-/var/lib/postgresql/18/docker}"
 POSTGRES_DB="${POSTGRES_DB:-$PGUSER}"
 # 如果环境变量未设置，使用官方标准版本号
-POSTGIS_VERSION="${POSTGIS_VERSION:-3.7.0+dfsg-1.pgdg13+2}"
+POSTGIS_VERSION="${POSTGIS_VERSION:-3.7.0+dfsg-3.pgdg13+1}"
 
 export PGUSER PGPASSWORD PGDATA
 

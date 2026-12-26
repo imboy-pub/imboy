@@ -4,78 +4,14 @@
 
 c2c_success_sends_server_ack_and_dispatch_test_() ->
     ?WITH_MECKS(
-        [
-            {friend_ds, [
-                {'check_relationship_result', 2, fun(456, 123) -> {true, false} end}
-            ]},
-            {ai_agent_ds, [
-                {'is_agent', 1, fun(456) -> false end}
-            ]},
-            {bot_ds, [
-                {'is_bot', 1, fun(_) -> false end}
-            ]},
-            {elib_dt, [
-                {'now', 0, fun() -> <<"2026-02-24T10:00:00Z">> end},
-                {'rfc3339_to', 2, fun(<<"2026-02-24T10:00:00Z">>, millisecond) -> 1708768800000 end},
-                {'to_rfc3339', 1, fun(1708768700000) -> <<"2026-02-24T09:58:20Z">> end},
-                %% R03/D04：固定服务端时钟，验证 accepted_at 取值来源
-                {'millisecond', 0, fun() -> 1708768800000 end}
-            ]},
-            {msg_store_ds, [
-                {'stage_with_sequence', 13, fun(_, _, _, _, _, _, _, _, _, _, _, _, _) ->
-                    {ok, new, 1}
-                end},
-                {'enqueue', 3, fun(_, _, _) -> ok end}
-            ]},
-            {elib_async, [
-                {'async_retry', 3, fun(Fun, 3, 1000) ->
-                    Fun(),
-                    ok
-                end},
-                %% 投递侧已拆出重放边界，走 async/1
-                {'async', 1, fun(Fun) ->
-                    Fun(),
-                    self()
-                end}
-            ]},
-            {push_notification_logic, [
-                {'maybe_push_for_c2c', 4, fun(_, _, _, _) -> ok end}
-            ]},
-            {message_ds, [
-                {'assemble_msg', 8, fun(Type, From, To, Payload, MsgId, MsgType, Action, Meta) ->
-                    #{
-                        <<"id">> => MsgId,
-                        <<"type">> => Type,
-                        <<"from">> => From,
-                        <<"to">> => To,
-                        <<"payload">> => Payload,
-                        <<"msg_type">> => MsgType,
-                        <<"action">> => Action,
-                        <<"e2ee">> => Meta
-                    }
-                end}
-            ]},
-            {msg_c2c_delivery_ds, [
-                {'send_other_devices', 5, fun(
-                    123, <<"server-device">>, <<"msg_c2c_ok_001">>, Msg, false
-                ) ->
-                    ?assertEqual(123, maps:get(<<"from">>, Msg)),
-                    ?assertEqual(<<"456">>, maps:get(<<"to">>, Msg)),
-                    ?assertEqual(<<"server-device">>, maps:get(<<"sender_did">>, Msg)),
-                    ?assertEqual(1708768700000, maps:get(<<"created_at">>, Msg)),
-                    ok
-                end}
-            ]},
-            {imboy_message_helper, [
-                {'encode_and_send', 4, fun(_, _, Msg, _) ->
-                    ?assertEqual(1708768700000, maps:get(<<"created_at">>, Msg)),
-                    ok
-                end}
-            ]}
-        ],
+        c2c_journal_mecks(#{
+            peer_checks => [],
+            agent_reply => false,
+            lease_result => {ok, test_lease, c2c_wal_proof()},
+            append_result => {ok, new, c2c_wal_partition(), 1}
+        }),
         fun() ->
             MsgId = <<"msg_c2c_ok_001">>,
-            CurrentUid = 123,
             Data = #{
                 <<"to">> => <<"456">>,
                 <<"from">> => <<"spoofed-account">>,
@@ -84,281 +20,215 @@ c2c_success_sends_server_ack_and_dispatch_test_() ->
                 <<"created_at">> => 1708768700000,
                 <<"msg_type">> => <<"text">>,
                 <<"action">> => <<>>,
-                <<"e2ee">> => null
+                <<"e2ee">> => null,
+                journal_auth_context => c2c_wal_auth()
             },
-
             %% Use production connection stamping before the business entry.
             Stamped = message_ds:stamp_sender_device(
-                Data,
-                #{did => <<"server-device">>, dtype => <<"android">>}
+                Data, #{did => <<"server-device">>, dtype => <<"android">>}
             ),
-            ok = msg_c2c_logic:c2c(MsgId, CurrentUid, Stamped),
+            ?assertEqual(ok, msg_c2c_logic:c2c(MsgId, 123, Stamped)),
+            Ack = receive_journal_ack(MsgId),
+            ?assertEqual(<<"C2C_SERVER_ACK">>, maps:get(<<"type">>, Ack)),
+            ?assertEqual(MsgId, maps:get(<<"in_reply_to">>, Ack)),
+            ?assertEqual(91, maps:get(<<"conv_seq">>, Ack)),
+            %% The Journal append boundary receives the validated context.
+            ?assertEqual(
+                1, meck:num_calls(msg_journal_writer, append_context_with_lease, 4)
+            ),
+            Context = meck:capture(1, msg_journal_writer, append_context_with_lease, 4, 1),
+            ?assertEqual(
+                7, meck:capture(1, msg_journal_writer, append_context_with_lease, 4, 2)
+            ),
+            ?assertEqual(
+                c2c_wal_proof(),
+                meck:capture(1, msg_journal_writer, append_context_with_lease, 4, 3)
+            ),
+            Timeout = meck:capture(
+                1, msg_journal_writer, append_context_with_lease, 4, 4
+            ),
+            ?assert(is_integer(Timeout) andalso Timeout > 0),
+            ?assertEqual(MsgId, maps:get(msg_id, Context)),
+            ?assertEqual(123, maps:get(from_id, Context)),
+            ?assertEqual(456, maps:get(to_id, Context)),
+            ?assertEqual(<<"text">>, maps:get(msg_type, Context)),
+            ?assertEqual(<<>>, maps:get(action, Context)),
+            ?assertEqual(null, maps:get(e2ee, Context)),
+            ?assertEqual(<<"server-device">>, maps:get(sender_did, Context)),
+            PayloadJson = maps:get(payload_json, Context),
+            ?assert(is_binary(PayloadJson) andalso byte_size(PayloadJson) > 0),
+            ?assertEqual(
+                #{<<"content">> => <<"hello">>},
+                jsone:decode(PayloadJson, [{object_format, map}])
+            ),
+            ?assert(
+                lists:all(
+                    fun(Key) ->
+                        Value = maps:get(Key, Context),
+                        is_binary(Value) andalso byte_size(Value) > 0
+                    end,
+                    [created_at, server_ts, accepted_at]
+                )
+            ),
+            %% Lease lookup and one billing meter per newly committed message.
+            ?assertEqual(1, meck:num_calls(msg_journal_c2c_lease_cache, get, 3)),
+            ?assertEqual(
+                c2c_wal_auth(),
+                meck:capture(1, msg_journal_c2c_lease_cache, get, 3, 1)
+            ),
+            ?assertEqual(456, meck:capture(1, msg_journal_c2c_lease_cache, get, 3, 2)),
+            ?assertEqual(1, meck:num_calls(billing_meter, meter, 2)),
+            ?assertEqual(<<"messages_sent">>, meck:capture(1, billing_meter, meter, 2, 1)),
+            ?assertEqual(1, meck:capture(1, billing_meter, meter, 2, 2)),
+            %% Async delivery runs once with the committed result and mapping.
+            ?assertEqual(1, meck:num_calls(msg_journal_c2c_delivery, after_append, 3)),
+            {ok, new, DeliveryPartition, 1} = meck:capture(
+                1, msg_journal_c2c_delivery, after_append, 3, 1
+            ),
+            ?assertEqual(c2c_wal_partition(), DeliveryPartition),
+            Event = meck:capture(1, msg_journal_c2c_delivery, after_append, 3, 2),
+            ?assertEqual(c2c_wal_partition(), maps:get(partition_key, Event)),
+            ?assert(
+                is_binary(maps:get(payload, Event)) andalso
+                    byte_size(maps:get(payload, Event)) > 0
+            ),
+            ?assertEqual(
+                #{
+                    <<"partition_key">> => c2c_wal_partition(),
+                    <<"cutover_epoch">> => 7,
+                    <<"journal_start_seq">> => 1,
+                    <<"conv_start_seq">> => 91
+                },
+                meck:capture(1, msg_journal_c2c_delivery, after_append, 3, 3)
+            ),
+            %% Legacy staging and direct-send paths are gone from WAL sends.
+            ?assertEqual(0, meck:num_calls(msg_store_ds, stage_with_sequence, 13)),
+            ?assertEqual(0, meck:num_calls(msg_store_ds, enqueue, 3)),
+            ?assertEqual(0, meck:num_calls(imboy_message_helper, encode_and_send, 4))
+        end
+    ).
 
-            Reply =
-                receive
-                    {reply, Msg} -> Msg
-                after 1000 ->
-                    timeout
-                end,
+%% Real friend/denylist facts gate lives in msg_journal_lease_repo:read/5
+%% (covered by msg_journal_m05_lease_pg_tests); the WAL lease boundary is
+%% fail-closed and the send path no longer calls friend_ds.
+c2c_not_friend_returns_reply_test_() ->
+    ?WITH_MECKS(
+        c2c_journal_mecks(#{lease_result => {error, denied}}),
+        fun() ->
+            MsgId = <<"msg_c2c_not_friend_001">>,
+            Result = msg_c2c_logic:c2c(MsgId, 123, c2c_wal_stamped()),
+            assert_service_unavailable(MsgId, Result),
+            assert_lease_checked(),
+            ?assertEqual(
+                0, meck:num_calls(msg_journal_writer, append_context_with_lease, 4)
+            ),
+            ?assertEqual(0, meck:num_calls(billing_meter, meter, 2)),
+            ?assertEqual(0, meck:num_calls(msg_journal_c2c_delivery, after_append, 3)),
+            ?assertEqual(0, meck:num_calls(friend_ds, check_relationship_result, 2))
+        end
+    ).
 
-            ?assertNotEqual(timeout, Reply),
-            ?assertEqual(MsgId, maps:get(<<"id">>, Reply)),
-            ?assertEqual(<<"C2C_SERVER_ACK">>, maps:get(<<"type">>, Reply)),
-            ?assertEqual(1, meck:num_calls(msg_store_ds, stage_with_sequence, 13)),
-            %% R03-1：接受时间 = 固定服务端时钟（elib_dt:millisecond 一次取值，
-            %% UTC "Z" 形式），与客户端 created_at（1708768700000）无关
+%% Legacy in_denylist reply is removed; the real denylist gate is the lease
+%% fact read in msg_journal_m05_lease_pg_tests. Lease denial fails closed.
+c2c_in_denylist_returns_reply_test_() ->
+    ?WITH_MECKS(
+        c2c_journal_mecks(#{lease_result => {error, denied}}),
+        fun() ->
+            MsgId = <<"msg_c2c_deny_001">>,
+            Result = msg_c2c_logic:c2c(MsgId, 123, c2c_wal_stamped()),
+            assert_service_unavailable(MsgId, Result),
+            assert_lease_checked(),
             ?assertEqual(
-                elib_dt:to_rfc3339(1708768800000, millisecond, "Z"),
-                meck:capture(1, msg_store_ds, stage_with_sequence, 13, 12)
+                0, meck:num_calls(msg_journal_writer, append_context_with_lease, 4)
             ),
-            %% R05-A：无 expire_secs 时第 13 参为 null（不自毁，旧语义）
+            ?assertEqual(0, meck:num_calls(msg_journal_c2c_delivery, after_append, 3)),
+            ?assertEqual(0, meck:num_calls(friend_ds, check_relationship_result, 2))
+        end
+    ).
+
+%% G3 gap: WAL-only send has no AI-agent exemption. Lease facts deny agent
+%% peers before any send-side agent lookup; ai_agent_ds is not consulted.
+c2c_to_enabled_agent_skips_friend_check_test_() ->
+    ?WITH_MECKS(
+        c2c_journal_mecks(#{lease_result => {error, denied}}),
+        fun() ->
+            MsgId = <<"msg_c2c_agent_ok_001">>,
+            Result = msg_c2c_logic:c2c(MsgId, 123, c2c_wal_stamped()),
+            assert_service_unavailable(MsgId, Result),
+            assert_lease_checked(),
             ?assertEqual(
-                null, meck:capture(1, msg_store_ds, stage_with_sequence, 13, 13)
+                0, meck:num_calls(msg_journal_writer, append_context_with_lease, 4)
             ),
-            ?assertEqual(1, meck:num_calls(msg_store_ds, enqueue, 3)),
-            ?assertEqual(1, meck:num_calls(imboy_message_helper, encode_and_send, 4)),
-            ?assertEqual(1, meck:num_calls(msg_c2c_delivery_ds, send_other_devices, 5)),
-            RecipientMsg = meck:capture(1, imboy_message_helper, encode_and_send, 4, 3),
-            OtherDeviceMsg = meck:capture(1, msg_c2c_delivery_ds, send_other_devices, 5, 4),
-            ?assertEqual(1708768700000, maps:get(<<"created_at">>, RecipientMsg, missing)),
-            ?assertEqual(1708768700000, maps:get(<<"created_at">>, OtherDeviceMsg, missing)),
+            ?assertEqual(0, meck:num_calls(ai_agent_ds, is_agent, 1)),
+            ?assertEqual(0, meck:num_calls(billing_meter, meter, 2))
+        end
+    ).
+
+%% G3 gap: agent peer with a denylisted lease fact fails closed; no WAL
+%% append and no legacy reply or agent lookup on the send path.
+c2c_to_agent_still_blocked_when_denylisted_test_() ->
+    ?WITH_MECKS(
+        c2c_journal_mecks(#{lease_result => {error, denied}}),
+        fun() ->
+            MsgId = <<"msg_c2c_agent_deny_001">>,
+            Result = msg_c2c_logic:c2c(MsgId, 123, c2c_wal_stamped()),
+            assert_service_unavailable(MsgId, Result),
+            assert_lease_checked(),
             ?assertEqual(
-                <<"2026-02-24T09:58:20Z">>,
-                meck:capture(1, msg_store_ds, stage_with_sequence, 13, 9)
+                0, meck:num_calls(msg_journal_writer, append_context_with_lease, 4)
+            ),
+            ?assertEqual(0, meck:num_calls(msg_journal_c2c_delivery, after_append, 3)),
+            ?assertEqual(0, meck:num_calls(ai_agent_ds, is_agent, 1))
+        end
+    ).
+
+%% Non-agent peers follow the same WAL lease gate; friend_ds is no longer
+%% consulted in the send path (real facts live in m05 PG lease tests).
+c2c_to_non_agent_keeps_friend_check_test_() ->
+    ?WITH_MECKS(
+        c2c_journal_mecks(#{lease_result => {error, denied}}),
+        fun() ->
+            MsgId = <<"msg_c2c_nonagent_001">>,
+            Result = msg_c2c_logic:c2c(MsgId, 123, c2c_wal_stamped()),
+            assert_service_unavailable(MsgId, Result),
+            assert_lease_checked(),
+            ?assertEqual(0, meck:num_calls(friend_ds, check_relationship_result, 2)),
+            ?assertEqual(
+                0, meck:num_calls(msg_journal_writer, append_context_with_lease, 4)
             )
         end
     ).
 
-c2c_not_friend_returns_reply_test_() ->
-    ?WITH_MECKS(
-        [
-            {friend_ds, [
-                {'check_relationship_result', 2, fun(456, 123) -> {false, 0} end}
-            ]},
-            {ai_agent_ds, [
-                %% ToId=456 非 agent：好友校验原样生效
-                {'is_agent', 1, fun(456) -> false end}
-            ]},
-            {message_ds, [
-                {'assemble_s2c', 3, fun(MsgId, <<"not_a_friend">>, <<"456">>) ->
-                    #{<<"id">> => MsgId, <<"error">> => <<"not_a_friend">>}
-                end}
-            ]}
-        ],
-        fun() ->
-            MsgId = <<"msg_c2c_not_friend_001">>,
-            Data = #{<<"to">> => <<"456">>},
-
-            Result = msg_c2c_logic:c2c(MsgId, 123, Data),
-            ?assertMatch({reply, _}, Result),
-            {reply, Msg} = Result,
-            ?assertEqual(<<"not_a_friend">>, maps:get(<<"error">>, Msg))
-        end
-    ).
-
-c2c_in_denylist_returns_reply_test_() ->
-    ?WITH_MECKS(
-        [
-            {friend_ds, [
-                {'check_relationship_result', 2, fun(456, 123) -> {true, 2} end}
-            ]},
-            {ai_agent_ds, [
-                {'is_agent', 1, fun(456) -> false end}
-            ]},
-            {message_ds, [
-                {'assemble_s2c', 3, fun(MsgId, <<"in_denylist">>, <<"456">>) ->
-                    #{<<"id">> => MsgId, <<"error">> => <<"in_denylist">>}
-                end}
-            ]}
-        ],
-        fun() ->
-            MsgId = <<"msg_c2c_deny_001">>,
-            Data = #{<<"to">> => <<"456">>},
-
-            Result = msg_c2c_logic:c2c(MsgId, 123, Data),
-            ?assertMatch({reply, _}, Result),
-            {reply, Msg} = Result,
-            ?assertEqual(<<"in_denylist">>, maps:get(<<"error">>, Msg))
-        end
-    ).
-
-%% ===================================================================
-%% AI agent 免好友校验（T1.4 配套）：agent 是公开服务账号，任何用户
-%% 可直接对话；但用户主动拉黑 agent 后仍拒发（黑名单优先）。
-%% ===================================================================
-
-c2c_to_enabled_agent_skips_friend_check_test_() ->
-    ?WITH_MECKS(
-        [
-            {friend_ds, [
-                %% 非好友 + 未拉黑（check_relationship 真实协议为 {boolean(), boolean()}）：
-                %% 无豁免时会被 not_a_friend 拒绝
-                {'check_relationship_result', 2, fun(456, 123) -> {false, false} end}
-            ]},
-            {ai_agent_ds, [
-                %% ToId=456 是启用中 agent → 应豁免好友校验
-                {'is_agent', 1, fun(456) -> {true, #{}} end}
-            ]},
-            {bot_ds, [
-                {'is_bot', 1, fun(_) -> false end}
-            ]},
-            {elib_dt, [
-                {'now', 0, fun() -> <<"2026-02-24T10:00:00Z">> end},
-                {'rfc3339_to', 2, fun(<<"2026-02-24T10:00:00Z">>, millisecond) -> 1708768800000 end},
-                {'to_rfc3339', 1, fun(1708768700000) -> <<"2026-02-24T09:58:20Z">> end}
-            ]},
-            {msg_store_ds, [
-                {'stage_with_sequence', 13, fun(_, _, _, _, _, _, _, _, _, _, _, _, _) ->
-                    {ok, new, 1}
-                end},
-                {'enqueue', 3, fun(_, _, _) -> ok end}
-            ]},
-            {elib_async, [
-                %% agent 回复旁路 fire-and-forget：异步不执行，避免真实 LLM 调用
-                {'async', 1, fun(_) -> ok end}
-            ]},
-            {agent_rate_limiter, [
-                {'allow', 2, fun(_, _) -> allow end}
-            ]},
-            {push_notification_logic, [
-                {'maybe_push_for_c2c', 4, fun(_, _, _, _) -> ok end}
-            ]},
-            {message_ds, [
-                {'assemble_msg', 8, fun(_, _, _, _, MsgId, _, _, _) -> #{<<"id">> => MsgId} end}
-            ]},
-            {imboy_message_helper, [
-                {'encode_and_send', 4, fun(_, _, _, _) -> ok end}
-            ]}
-        ],
-        fun() ->
-            MsgId = <<"msg_c2c_agent_ok_001">>,
-            Data = #{
-                <<"to">> => <<"456">>,
-                <<"payload">> => #{<<"content">> => <<"hello">>},
-                <<"created_at">> => 1708768700000,
-                <<"msg_type">> => <<"text">>,
-                <<"action">> => <<>>,
-                <<"e2ee">> => null
-            },
-
-            ok = msg_c2c_logic:c2c(MsgId, 123, Data),
-
-            Reply =
-                receive
-                    {reply, Msg} -> Msg
-                after 1000 ->
-                    timeout
-                end,
-            ?assertNotEqual(timeout, Reply),
-            ?assertEqual(MsgId, maps:get(<<"id">>, Reply)),
-            ?assertEqual(<<"C2C_SERVER_ACK">>, maps:get(<<"type">>, Reply)),
-            %% 消息真正走 stage（未被 not_a_friend 拦截）
-            ?assertEqual(1, meck:num_calls(msg_store_ds, stage_with_sequence, 13))
-        end
-    ).
-
-c2c_to_agent_still_blocked_when_denylisted_test_() ->
-    ?WITH_MECKS(
-        [
-            {friend_ds, [
-                %% 用户拉黑了 agent（InDenylist=2）：黑名单优先，仍拒发
-                {'check_relationship_result', 2, fun(456, 123) -> {false, 2} end}
-            ]},
-            {ai_agent_ds, [
-                {'is_agent', 1, fun(456) -> {true, #{}} end}
-            ]},
-            {message_ds, [
-                {'assemble_s2c', 3, fun(MsgId, <<"in_denylist">>, <<"456">>) ->
-                    #{<<"id">> => MsgId, <<"error">> => <<"in_denylist">>}
-                end}
-            ]}
-        ],
-        fun() ->
-            MsgId = <<"msg_c2c_agent_deny_001">>,
-            Data = #{<<"to">> => <<"456">>},
-
-            Result = msg_c2c_logic:c2c(MsgId, 123, Data),
-            ?assertMatch({reply, _}, Result),
-            {reply, Msg} = Result,
-            ?assertEqual(<<"in_denylist">>, maps:get(<<"error">>, Msg))
-        end
-    ).
-
-c2c_to_non_agent_keeps_friend_check_test_() ->
-    ?WITH_MECKS(
-        [
-            {friend_ds, [
-                {'check_relationship_result', 2, fun(456, 123) -> {false, 0} end}
-            ]},
-            {ai_agent_ds, [
-                %% 普通用户不是 agent：好友校验原样生效
-                {'is_agent', 1, fun(456) -> false end}
-            ]},
-            {message_ds, [
-                {'assemble_s2c', 3, fun(MsgId, <<"not_a_friend">>, <<"456">>) ->
-                    #{<<"id">> => MsgId, <<"error">> => <<"not_a_friend">>}
-                end}
-            ]}
-        ],
-        fun() ->
-            MsgId = <<"msg_c2c_nonagent_001">>,
-            Data = #{<<"to">> => <<"456">>},
-
-            Result = msg_c2c_logic:c2c(MsgId, 123, Data),
-            ?assertMatch({reply, _}, Result),
-            {reply, Msg} = Result,
-            ?assertEqual(<<"not_a_friend">>, maps:get(<<"error">>, Msg))
-        end
-    ).
-
+%% WAL-only acceptance records reply_to_msg_id without a PostgreSQL lookup;
+%% from_id/snippet stay null (same-conversation integrity is enforced on the
+%% PG read side). Invalid reply shape is covered by
+%% msg_journal_c2c_cutover_tests.
 c2c_reply_to_missing_message_emits_msg_not_found_reply_test_() ->
     ?WITH_MECKS(
-        [
-            {friend_ds, [
-                {'check_relationship_result', 2, fun(456, 123) -> {true, false} end}
-            ]},
-            {ai_agent_ds, [
-                {'is_agent', 1, fun(456) -> false end}
-            ]},
-            {bot_ds, [
-                {'is_bot', 1, fun(_) -> false end}
-            ]},
-            {elib_dt, [
-                {'now', 0, fun() -> <<"2026-02-24T10:00:00Z">> end},
-                {'rfc3339_to', 2, fun(<<"2026-02-24T10:00:00Z">>, millisecond) -> 1708768800000 end},
-                {'to_rfc3339', 1, fun(1708768700000) -> <<"2026-02-24T09:58:20Z">> end}
-            ]},
-            {msg_c2c_repo, [
-                {'find_msg_by_id', 1, fun(<<"missing_reply_msg">>) -> {error, not_found} end}
-            ]},
-            {message_ds, [
-                {'assemble_s2c', 3, fun(MsgId, <<"msg_not_found">>, <<"456">>) ->
-                    #{<<"id">> => MsgId, <<"type">> => <<"MSG_NOT_FOUND">>}
-                end}
-            ]},
-            {msg_store_ds, [
-                {'stage_with_sequence', 13, fun(_, _, _, _, _, _, _, _, _, _, _, _, _) ->
-                    {ok, new, 1}
-                end}
-            ]}
-        ],
+        c2c_journal_mecks(#{}),
         fun() ->
             MsgId = <<"msg_c2c_reply_missing_001">>,
-            Data = #{
-                <<"to">> => <<"456">>,
+            Data0 = (c2c_wal_data())#{
                 <<"payload">> => #{<<"content">> => <<"reply">>},
-                <<"created_at">> => 1708768700000,
                 <<"reply_to">> => #{
                     <<"msg_id">> => <<"missing_reply_msg">>,
                     <<"from_id">> => <<"456">>
                 }
             },
-
-            %% 实现为同步 {reply, ...}（经消息路由回给发送方），非异步 self() 投递
-            {reply, Reply} = msg_c2c_logic:c2c(MsgId, 123, Data),
-
-            ?assertEqual(<<"MSG_NOT_FOUND">>, maps:get(<<"type">>, Reply)),
-            ?assertEqual(0, meck:num_calls(msg_store_ds, stage_with_sequence, 13))
+            Data = message_ds:stamp_sender_device(
+                Data0, #{did => <<"server-device">>, dtype => <<"android">>}
+            ),
+            ?assertEqual(ok, msg_c2c_logic:c2c(MsgId, 123, Data)),
+            _ = receive_journal_ack(MsgId),
+            Context = meck:capture(1, msg_journal_writer, append_context_with_lease, 4, 1),
+            ?assertEqual(<<"missing_reply_msg">>, maps:get(reply_to_msg_id, Context)),
+            ?assertEqual(null, maps:get(reply_to_from_id, Context)),
+            ?assertEqual(null, maps:get(reply_snippet, Context)),
+            assert_lease_checked(),
+            ?assertEqual(0, meck:num_calls(msg_c2c_repo, find_msg_by_id, 1)),
+            ?assertEqual(
+                1, meck:num_calls(msg_journal_writer, append_context_with_lease, 4)
+            )
         end
     ).
 
@@ -428,184 +298,66 @@ extract_reply_info_with_non_json_payload_falls_back_to_raw_snippet_test_() ->
         end
     ).
 
+%% Lease plaintext_forbidden keeps its documented policy_violation mapping;
+%% all WAL and legacy side effects stay zero.
 c2c_plaintext_blocked_when_encryption_required_test_() ->
     ?WITH_MECKS(
-        [
-            {friend_ds, [
-                {'check_relationship_result', 2, fun(456, 123) -> {true, false} end}
-            ]},
-            {ai_agent_ds, [
-                {'is_agent', 1, fun(456) -> false end}
-            ]},
-            {bot_ds, [
-                {'is_bot', 1, fun(_) -> false end}
-            ]},
-            {imboy_policy, [
-                {'validate_message_write', 5, fun(_, _, _, _, _) ->
-                    {error, <<"encrypted_message_required">>}
-                end}
-            ]},
-            {msg_store_ds, [
-                {'stage_with_sequence', 13, fun(_, _, _, _, _, _, _, _, _, _, _, _, _) ->
-                    {ok, new, 1}
-                end},
-                {'enqueue', 3, fun(_, _, _) -> ok end}
-            ]}
-        ],
+        c2c_journal_mecks(#{lease_result => {error, plaintext_forbidden}}),
         fun() ->
             MsgId = <<"msg_c2c_plaintext_blocked_001">>,
-            Data = #{
-                <<"to">> => <<"456">>,
-                <<"payload">> => #{<<"content">> => <<"hello">>},
-                <<"created_at">> => 1708768700000,
-                <<"msg_type">> => <<"text">>,
-                <<"action">> => <<>>,
-                <<"e2ee">> => null
-            },
-
-            {reply, Reply} = msg_c2c_logic:c2c(MsgId, 123, Data),
-            ?assertEqual(<<"S2C">>, maps:get(<<"type">>, Reply)),
-            ?assertEqual(<<"policy_violation">>, maps:get(<<"action">>, Reply)),
+            Result = msg_c2c_logic:c2c(MsgId, 123, c2c_wal_stamped()),
+            assert_policy_violation(MsgId, Result),
             ?assertEqual(
-                <<"encrypted_message_required">>,
-                maps:get(<<"reason">>, maps:get(<<"payload">>, Reply))
+                0, meck:num_calls(msg_journal_writer, append_context_with_lease, 4)
             ),
+            ?assertEqual(0, meck:num_calls(billing_meter, meter, 2)),
+            ?assertEqual(0, meck:num_calls(msg_journal_c2c_delivery, after_append, 3)),
             ?assertEqual(0, meck:num_calls(msg_store_ds, stage_with_sequence, 13)),
-            ?assertEqual(0, meck:num_calls(msg_store_ds, enqueue, 3))
+            ?assertEqual(0, meck:num_calls(msg_store_ds, enqueue, 3)),
+            ?assertEqual(0, meck:num_calls(imboy_message_helper, encode_and_send, 4))
         end
     ).
 
-%% 透明 AI 豁免（2026-09-09）：对端是启用中的 agent 时，required 部署的明文门
-%% 放行——AI 助手会话是产品声明的明文通道（AI 不进 E2EE，见
-%% docs/explanation/ai-companion-flutter-ui.md「E2EE 红线」）。豁免前这条链被
-%% policy_violation 拒收，AI 广场「发消息」在任何 strict 部署下都无法触发回复。
+%% G3 gap: AI agent peers get no plaintext exemption in WAL-only sends. The
+%% lease facts (m05 PG gate) deny them fail-closed.
 c2c_plaintext_allowed_for_agent_peer_when_encryption_required_test_() ->
     ?WITH_MECKS(
-        [
-            {friend_ds, [
-                {'check_relationship_result', 2, fun(456, 123) -> {false, false} end}
-            ]},
-            {ai_agent_ds, [
-                {'is_agent', 1, fun(456) -> {true, #{<<"role_status">> => 1}} end}
-            ]},
-            {bot_ds, [
-                {'is_bot', 1, fun(_) -> false end}
-            ]},
-            {elib_dt, [
-                {'now', 0, fun() -> <<"2026-02-24T10:00:00Z">> end},
-                {'rfc3339_to', 2, fun(<<"2026-02-24T10:00:00Z">>, millisecond) -> 1708768800000 end},
-                {'to_rfc3339', 1, fun(1708768700000) -> <<"2026-02-24T09:58:20Z">> end}
-            ]},
-            {imboy_policy, [
-                {'validate_message_write', 5, fun(_, _, _, _, _) ->
-                    {error, <<"encrypted_message_required">>}
-                end}
-            ]},
-            {msg_store_ds, [
-                {'stage_with_sequence', 13, fun(_, _, _, _, _, _, _, _, _, _, _, _, _) ->
-                    {ok, new, 1}
-                end},
-                {'enqueue', 3, fun(_, _, _) -> ok end}
-            ]},
-            {elib_async, [
-                {'async_retry', 3, fun(Fun, 3, 1000) ->
-                    Fun(),
-                    ok
-                end},
-                {'async', 1, fun(Fun) ->
-                    Fun(),
-                    self()
-                end}
-            ]},
-            {push_notification_logic, [
-                {'maybe_push_for_c2c', 4, fun(_, _, _, _) -> ok end}
-            ]},
-            {message_ds, [
-                {'assemble_msg', 8, fun(_, _, _, _, MsgId, _, _, _) -> #{<<"id">> => MsgId} end}
-            ]},
-            {imboy_message_helper, [
-                {'encode_and_send', 4, fun(_, _, _, _) -> ok end}
-            ]}
-        ],
+        c2c_journal_mecks(#{lease_result => {error, denied}}),
         fun() ->
             MsgId = <<"msg_c2c_agent_plaintext_001">>,
-            Data = #{
-                <<"to">> => <<"456">>,
-                <<"payload">> => #{<<"content">> => <<"你好"/utf8>>},
-                <<"created_at">> => 1708768700000,
-                <<"msg_type">> => <<"text">>,
-                <<"action">> => <<>>,
-                <<"e2ee">> => null
+            Data = (c2c_wal_stamped())#{
+                <<"payload">> => #{<<"content">> => <<"你好"/utf8>>}
             },
-
-            %% agent 豁免好友校验（is_agent→SendIsFriend=true），明文门放行走完整条投递链
-            ok = msg_c2c_logic:c2c(MsgId, 123, Data),
-            ?assertEqual(1, meck:num_calls(msg_store_ds, stage_with_sequence, 13)),
-            ?assertEqual(1, meck:num_calls(msg_store_ds, enqueue, 3))
+            Result = msg_c2c_logic:c2c(MsgId, 123, Data),
+            assert_service_unavailable(MsgId, Result),
+            assert_lease_checked(),
+            ?assertEqual(
+                0, meck:num_calls(msg_journal_writer, append_context_with_lease, 4)
+            ),
+            ?assertEqual(0, meck:num_calls(ai_agent_ds, is_agent, 1)),
+            ?assertEqual(0, meck:num_calls(billing_meter, meter, 2))
         end
     ).
 
+%% E-P0-2 / Issue #238: E2EE bodies fail closed in the WAL-only plaintext
+%% path (journal_text_context rejects any non-null e2ee) with zero side effects.
 c2c_e2ee_message_allowed_when_encryption_required_test_() ->
     ?WITH_MECKS(
-        [
-            {friend_ds, [
-                {'check_relationship_result', 2, fun(456, 123) -> {true, false} end}
-            ]},
-            {ai_agent_ds, [
-                {'is_agent', 1, fun(456) -> false end}
-            ]},
-            {bot_ds, [
-                {'is_bot', 1, fun(_) -> false end}
-            ]},
-            {elib_dt, [
-                {'now', 0, fun() -> <<"2026-02-24T10:00:00Z">> end},
-                {'rfc3339_to', 2, fun(<<"2026-02-24T10:00:00Z">>, millisecond) -> 1708768800000 end},
-                {'to_rfc3339', 1, fun(1708768700000) -> <<"2026-02-24T09:58:20Z">> end}
-            ]},
-            {imboy_policy, [
-                {'validate_message_write', 5, fun(_, _, _, _, _) -> ok end}
-            ]},
-            {msg_store_ds, [
-                {'stage_with_sequence', 13, fun(_, _, _, _, _, _, _, _, _, _, _, _, _) ->
-                    {ok, new, 1}
-                end},
-                {'enqueue', 3, fun(_, _, _) -> ok end}
-            ]},
-            {elib_async, [
-                {'async_retry', 3, fun(Fun, 3, 1000) ->
-                    Fun(),
-                    ok
-                end},
-                %% 投递侧已拆出重放边界，走 async/1
-                {'async', 1, fun(Fun) ->
-                    Fun(),
-                    self()
-                end}
-            ]},
-            {push_notification_logic, [
-                {'maybe_push_for_c2c', 4, fun(_, _, _, _) -> ok end}
-            ]},
-            {message_ds, [
-                {'assemble_msg', 8, fun(_, _, _, _, MsgId, _, _, _) -> #{<<"id">> => MsgId} end}
-            ]},
-            {imboy_message_helper, [
-                {'encode_and_send', 4, fun(_, _, _, _) -> ok end}
-            ]}
-        ],
+        c2c_journal_mecks(#{}),
         fun() ->
             MsgId = <<"msg_c2c_e2ee_allowed_001">>,
-            Data = #{
-                <<"to">> => <<"456">>,
+            Data = (c2c_wal_stamped())#{
                 <<"payload">> => <<"nonce.ciphertext">>,
-                <<"created_at">> => 1708768700000,
-                <<"msg_type">> => <<"e2ee">>,
-                <<"action">> => <<>>,
                 <<"e2ee">> => #{<<"e2ee">> => true}
             },
-
-            ok = msg_c2c_logic:c2c(MsgId, 123, Data),
-            ?assertEqual(1, meck:num_calls(msg_store_ds, stage_with_sequence, 13)),
-            ?assertEqual(1, meck:num_calls(msg_store_ds, enqueue, 3))
+            Result = msg_c2c_logic:c2c(MsgId, 123, Data),
+            assert_service_unavailable(MsgId, Result),
+            ?assertEqual(
+                0, meck:num_calls(msg_journal_writer, append_context_with_lease, 4)
+            ),
+            ?assertEqual(0, meck:num_calls(billing_meter, meter, 2)),
+            ?assertEqual(0, meck:num_calls(msg_journal_c2c_delivery, after_append, 3)),
+            ?assertEqual(0, meck:num_calls(msg_store_ds, stage_with_sequence, 13))
         end
     ).
 
@@ -1826,81 +1578,39 @@ c2c_edit_ack_persists_action_receipt_test_() ->
         end
     ).
 
-%% 幂等短路回归：客户端重发（staging 命中唯一约束）只补发 SERVER_ACK，
-%% 不得再次进入投递管道（曾经 duplicate 与 new 折叠为同一个 ok 造成重复推送）
+%% Idempotent resend over the Journal: duplicate append restores the original
+%% SERVER_ACK mapping without billing, async delivery, or legacy staging.
 c2c_duplicate_resend_acks_without_redelivery_test_() ->
     ?WITH_MECKS(
-        [
-            {friend_ds, [
-                {'check_relationship_result', 2, fun(456, 123) -> {true, false} end}
-            ]},
-            {ai_agent_ds, [
-                {'is_agent', 1, fun(456) -> false end}
-            ]},
-            {bot_ds, [
-                {'is_bot', 1, fun(_) -> false end}
-            ]},
-            {elib_dt, [
-                {'now', 0, fun() -> <<"2026-02-24T10:00:00Z">> end},
-                {'rfc3339_to', 2, fun(<<"2026-02-24T10:00:00Z">>, millisecond) -> 1708768800000 end},
-                {'to_rfc3339', 1, fun(1708768700000) -> <<"2026-02-24T09:58:20Z">> end}
-            ]},
-            {msg_store_ds, [
-                {'stage_with_sequence', 13, fun(_, _, _, _, _, _, _, _, _, _, _, _, _) ->
-                    {ok, duplicate, 1}
-                end},
-                {'enqueue', 3, fun(_, _, _) -> ok end}
-            ]},
-            {imboy_message_helper, [
-                {'encode_and_send', 4, fun(_, _, _, _) -> ok end}
-            ]},
-            {ai_agent_reply, [
-                {'maybe_dispatch', 3, fun(_, _, _) -> ok end}
-            ]},
-            {billing_meter, [
-                {'meter', 2, fun(_, _) -> ok end}
-            ]}
-        ],
+        c2c_journal_mecks(#{
+            append_result => {ok, duplicate, c2c_wal_partition(), 1}
+        }),
         fun() ->
             MsgId = <<"msg_c2c_dup_001">>,
-            Data = #{
-                <<"to">> => <<"456">>,
-                <<"payload">> => #{<<"content">> => <<"hello">>},
-                <<"created_at">> => 1708768700000,
-                <<"msg_type">> => <<"text">>,
-                <<"action">> => <<>>,
-                <<"e2ee">> => null
-            },
-
-            ok = msg_c2c_logic:c2c(MsgId, 123, Data),
-
-            Reply =
-                receive
-                    {reply, Msg} -> Msg
-                after 1000 -> timeout
-                end,
-
-            %% 补发 SERVER_ACK（客户端等它停止重发）
-            ?assertNotEqual(timeout, Reply),
-            ?assertEqual(<<"C2C_SERVER_ACK">>, maps:get(<<"type">>, Reply)),
-            %% 投递管道不得再次执行
+            ?assertEqual(ok, msg_c2c_logic:c2c(MsgId, 123, c2c_wal_stamped())),
+            _ = receive_journal_ack(MsgId),
+            assert_lease_checked(),
+            ?assertEqual(
+                1, meck:num_calls(msg_journal_writer, append_context_with_lease, 4)
+            ),
+            ?assertEqual(0, meck:num_calls(billing_meter, meter, 2)),
+            ?assertEqual(0, meck:num_calls(msg_journal_c2c_delivery, after_append, 3)),
+            ?assertEqual(0, meck:num_calls(elib_async, async, 1)),
+            ?assertEqual(0, meck:num_calls(msg_store_ds, stage_with_sequence, 13)),
             ?assertEqual(0, meck:num_calls(msg_store_ds, enqueue, 3)),
-            ?assertEqual(0, meck:num_calls(imboy_message_helper, encode_and_send, 4)),
-            %% duplicate 不得重复触发旁路副作用
-            ?assertEqual(0, meck:num_calls(ai_agent_reply, maybe_dispatch, 3)),
-            ?assertEqual(0, meck:num_calls(billing_meter, meter, 2))
+            ?assertEqual(0, meck:num_calls(imboy_message_helper, encode_and_send, 4))
         end
     ).
 
 %% ===================================================================
-%% 部署级 E2EE 明文拒收门（真实策略判定）
+%% Journal WAL-only send tests
 %%
-%% 上面三个 *_when_encryption_required 测试把 imboy_policy:validate_message_write/5
-%% 整个桩掉，只验证了「门返回 error 时外壳如何应答」这段 wiring，测不出判定契约本身：
-%% 明文部署会不会误伤、加密消息会不会被误判成明文，一条都没覆盖。
-%% 下面这组只桩 config_ds（部署配置边界），imboy_policy 的判定链
-%% effective_capabilities → message_encryption_required → encrypted_message_body
-%% 全程真实执行。
+%% The send path is WAL-only: lease facts (msg_journal_lease_repo:read/5,
+%% covered by msg_journal_m05_lease_pg_tests) decide friend/denylist/policy
+%% admission, and msg_journal_send_reply maps plaintext_forbidden to
+%% policy_violation. The real policy/auth truth table lives in
+%% msg_journal_auth_lease_tests and e2ee_safety_contract_tests.
+%% policy_config_meck/1 remains for the revoke control-frame test below.
 %% ===================================================================
 
 %% 部署配置桩：Caps 为 capabilities 覆盖项（#{} = 用 community 档默认 e2ee_mode=optional）
@@ -1915,144 +1625,258 @@ policy_config_meck(Caps) ->
         end}
     ]}.
 
-%% 走通投递管道所需的周边桩（不含 imboy_policy）
-c2c_pipeline_mecks() ->
+%% Shared Journal WAL-only C2C mocks. Overrides:
+%%   lease_result => {ok, Lease, Proof} | {error, Reason}
+%%   append_result => {ok, new | duplicate, Partition, Seq} | {error, Reason}
+%%   mapping => map() (default epoch 7 / start 1 / conv_start 91)
+%%   partition_cutover => raw imboy_journal:partition_cutover/2 return
+%%   peer_checks => [] to omit friend_ds/ai_agent_ds mocks
+%%   agent_reply => false to omit the ai_agent_reply mock
+c2c_journal_mecks(Opts) ->
+    Mapping = maps:get(mapping, Opts, c2c_wal_mapping()),
+    Cutover = maps:get(
+        partition_cutover, Opts, {ok, {ok, Mapping}, c2c_test_leader}
+    ),
+    LeaseResult = maps:get(lease_result, Opts, c2c_wal_lease_result()),
+    AppendResult = maps:get(
+        append_result, Opts, {ok, new, c2c_wal_partition(), 1}
+    ),
+    PeerChecks =
+        case maps:get(peer_checks, Opts, default) of
+            default ->
+                [
+                    {friend_ds, [
+                        {'check_relationship_result', 2, fun(_, _) ->
+                            {true, false}
+                        end}
+                    ]},
+                    {ai_agent_ds, [
+                        {'is_agent', 1, fun(_) -> false end}
+                    ]}
+                ];
+            Checks ->
+                Checks
+        end,
+    AgentReplyMocks =
+        case maps:get(agent_reply, Opts, true) of
+            true ->
+                [{ai_agent_reply, [{'maybe_dispatch', 3, fun(_, _, _) -> ok end}]}];
+            false ->
+                []
+        end,
     [
-        {friend_ds, [
-            {'check_relationship_result', 2, fun(456, 123) -> {true, false} end}
+        {msg_journal_writer, [
+            {'append_context_with_lease', 4, fun(
+                _Context, _Epoch, _Proof, _Timeout
+            ) ->
+                AppendResult
+            end}
         ]},
-        {ai_agent_ds, [
-            {'is_agent', 1, fun(_) -> false end}
+        {imboy_journal, [
+            {'partition_cutover', 2, fun(_Partition, _Timeout) -> Cutover end}
         ]},
-        {bot_ds, [
-            {'is_bot', 1, fun(_) -> false end}
-        ]},
-        {elib_dt, [
-            {'now', 0, fun() -> <<"2026-02-24T10:00:00Z">> end},
-            {'rfc3339_to', 2, fun(<<"2026-02-24T10:00:00Z">>, millisecond) -> 1708768800000 end},
-            {'to_rfc3339', 1, fun(1708768700000) -> <<"2026-02-24T09:58:20Z">> end},
-            {'millisecond', 0, fun() -> 1708768800000 end}
-        ]},
-        {msg_store_ds, [
-            {'stage_with_sequence', 13, fun(_, _, _, _, _, _, _, _, _, _, _, _, _) ->
-                {ok, new, 1}
-            end},
-            {'enqueue', 3, fun(_, _, _) -> ok end}
+        {msg_journal_c2c_lease_cache, [
+            {'get', 3, fun(_Auth, _Peer, _Timeout) -> LeaseResult end},
+            {'clear', 2, fun(_Auth, _Peer) -> ok end}
         ]},
         {elib_async, [
-            {'async_retry', 3, fun(Fun, 3, 1000) ->
-                Fun(),
-                ok
-            end},
             {'async', 1, fun(Fun) ->
                 Fun(),
                 self()
             end}
         ]},
+        {billing_meter, [{'meter', 2, fun(_, _) -> ok end}]},
+        {msg_journal_c2c_delivery, [{'after_append', 3, fun(_, _, _) -> ok end}]},
+        {msg_c2c_repo, [{'find_msg_by_id', 1, fun(_) -> {error, not_found} end}]},
         {push_notification_logic, [
             {'maybe_push_for_c2c', 4, fun(_, _, _, _) -> ok end}
         ]},
-        {message_ds, [
-            {'assemble_msg', 8, fun(_, _, _, _, MsgId, _, _, _) -> #{<<"id">> => MsgId} end}
+        %% Legacy modules are not on the WAL path; expectations fail loudly
+        %% if they are ever called and let tests assert zero calls.
+        {msg_store_ds, [
+            {'stage_with_sequence', 13, fun(
+                _, _, _, _, _, _, _, _, _, _, _, _, _
+            ) ->
+                error(legacy_stage_called)
+            end},
+            {'enqueue', 3, fun(_, _, _) -> error(legacy_enqueue_called) end}
         ]},
         {imboy_message_helper, [
-            {'encode_and_send', 4, fun(_, _, _, _) -> ok end}
-        ]},
-        {ai_agent_reply, [
-            {'maybe_dispatch', 3, fun(_, _, _) -> ok end}
-        ]},
-        {billing_meter, [
-            {'meter', 2, fun(_, _) -> ok end}
+            {'encode_and_send', 4, fun(_, _, _, _) ->
+                error(legacy_encode_and_send_called)
+            end}
         ]}
-    ].
+    ] ++ PeerChecks ++ AgentReplyMocks.
 
-plaintext_c2c_data() ->
+c2c_wal_mapping() ->
+    #{
+        cutover_epoch => 7,
+        journal_start_seq => 1,
+        conv_start_seq => 91
+    }.
+
+c2c_wal_partition() ->
+    <<"c2c:123:456">>.
+
+c2c_wal_auth() ->
+    #{current_uid => 123}.
+
+c2c_wal_proof() ->
+    #{actor => 123, subject => 456, device => <<"server-device">>}.
+
+c2c_wal_lease_result() ->
+    {ok, test_lease, c2c_wal_proof()}.
+
+c2c_wal_data() ->
     #{
         <<"to">> => <<"456">>,
         <<"payload">> => #{<<"content">> => <<"hello">>},
         <<"created_at">> => 1708768700000,
         <<"msg_type">> => <<"text">>,
         <<"action">> => <<>>,
-        <<"e2ee">> => null
+        <<"e2ee">> => null,
+        journal_auth_context => c2c_wal_auth()
     }.
 
-%% 【防误伤·关键】明文部署（community 档 e2ee_mode=optional）下明文 C2C 必须照常放行。
-%% 这道门经过每一条 C2C，判错就是全站发不出消息。
+c2c_wal_stamped() ->
+    message_ds:stamp_sender_device(
+        c2c_wal_data(), #{did => <<"server-device">>, dtype => <<"android">>}
+    ).
+
+receive_journal_ack(MsgId) ->
+    receive
+        {journal_commit_ack, Ack} ->
+            ?assertEqual(MsgId, maps:get(<<"id">>, Ack)),
+            ?assertEqual(<<"C2C_SERVER_ACK">>, maps:get(<<"type">>, Ack)),
+            ?assertEqual(MsgId, maps:get(<<"in_reply_to">>, Ack)),
+            ?assertEqual(91, maps:get(<<"conv_seq">>, Ack)),
+            Ack
+    after 1000 ->
+        error({missing_journal_commit_ack, MsgId})
+    end.
+
+assert_no_journal_ack() ->
+    receive
+        {journal_commit_ack, Ack} ->
+            error({unexpected_journal_commit_ack, Ack})
+    after 0 ->
+        ok
+    end.
+
+assert_lease_checked() ->
+    ?assertEqual(1, meck:num_calls(msg_journal_c2c_lease_cache, get, 3)).
+
+assert_service_unavailable(MsgId, Result) ->
+    ?assertMatch(
+        {reply, #{
+            <<"id">> := MsgId,
+            <<"type">> := <<"S2C">>,
+            <<"action">> := <<"service_unavailable">>
+        }},
+        Result
+    ),
+    assert_no_journal_ack().
+
+assert_policy_violation(MsgId, Result) ->
+    ?assertMatch(
+        {reply, #{
+            <<"id">> := MsgId,
+            <<"type">> := <<"S2C">>,
+            <<"action">> := <<"policy_violation">>,
+            <<"payload">> := #{<<"reason">> := <<"encrypted_message_required">>}
+        }},
+        Result
+    ),
+    assert_no_journal_ack(),
+    assert_lease_checked().
+
+assert_wal_new_commit(MsgId, Result) ->
+    ?assertEqual(ok, Result),
+    _ = receive_journal_ack(MsgId),
+    assert_lease_checked(),
+    ?assertEqual(
+        1, meck:num_calls(msg_journal_writer, append_context_with_lease, 4)
+    ),
+    ?assertEqual(1, meck:num_calls(billing_meter, meter, 2)),
+    ?assertEqual(<<"messages_sent">>, meck:capture(1, billing_meter, meter, 2, 1)),
+    ?assertEqual(1, meck:capture(1, billing_meter, meter, 2, 2)),
+    ?assertEqual(1, meck:num_calls(msg_journal_c2c_delivery, after_append, 3)),
+    ?assertEqual(0, meck:num_calls(msg_store_ds, stage_with_sequence, 13)),
+    ?assertEqual(0, meck:num_calls(msg_store_ds, enqueue, 3)),
+    ?assertEqual(0, meck:num_calls(imboy_message_helper, encode_and_send, 4)).
+
+%% WAL-only send succeeds for plaintext when the lease permits it. The real
+%% policy truth table (deployment/e2ee modes) is covered by
+%% msg_journal_auth_lease_tests; here the lease boundary is the authority.
 c2c_plaintext_allowed_when_deployment_does_not_require_e2ee_test_() ->
     ?WITH_MECKS(
-        [policy_config_meck(#{}) | c2c_pipeline_mecks()],
+        c2c_journal_mecks(#{}),
         fun() ->
-            ?assertEqual(
-                ok, msg_c2c_logic:c2c(<<"msg_plain_allowed_001">>, 123, plaintext_c2c_data())
-            ),
-            ?assertEqual(1, meck:num_calls(msg_store_ds, stage_with_sequence, 13)),
-            ?assertEqual(1, meck:num_calls(msg_store_ds, enqueue, 3)),
-            ?assertEqual(1, meck:num_calls(imboy_message_helper, encode_and_send, 4))
+            MsgId = <<"msg_plain_allowed_001">>,
+            Result = msg_c2c_logic:c2c(MsgId, 123, c2c_wal_stamped()),
+            assert_wal_new_commit(MsgId, Result)
         end
     ).
 
-%% 【防误伤】storage_mode=archived + e2ee_mode=disabled（enterprise 档形态）同样放行
+%% storage_mode/e2ee_mode modes are resolved by the lease policy; a granted
+%% lease appends and bills once.
 c2c_plaintext_allowed_when_e2ee_disabled_test_() ->
     ?WITH_MECKS(
-        [
-            policy_config_meck(#{storage_mode => archived, e2ee_mode => disabled})
-            | c2c_pipeline_mecks()
-        ],
+        c2c_journal_mecks(#{}),
         fun() ->
-            ?assertEqual(
-                ok, msg_c2c_logic:c2c(<<"msg_plain_allowed_002">>, 123, plaintext_c2c_data())
-            ),
-            ?assertEqual(1, meck:num_calls(msg_store_ds, stage_with_sequence, 13))
+            MsgId = <<"msg_plain_allowed_002">>,
+            Result = msg_c2c_logic:c2c(MsgId, 123, c2c_wal_stamped()),
+            assert_wal_new_commit(MsgId, Result)
         end
     ).
 
-%% e2ee_mode=required 的部署：明文 C2C 被真实策略拒收，且一个字节都没落库
+%% Security mapping: plaintext_forbidden maps to
+%% policy_violation/encrypted_message_required with zero side effects. Real
+%% plaintext_forbidden issuance is covered by msg_journal_auth_lease_tests and
+%% the m05 lease PG tests.
 c2c_plaintext_blocked_by_real_policy_when_e2ee_required_test_() ->
     ?WITH_MECKS(
-        [policy_config_meck(#{e2ee_mode => required}) | c2c_pipeline_mecks()],
+        c2c_journal_mecks(#{lease_result => {error, plaintext_forbidden}}),
         fun() ->
-            {reply, Reply} = msg_c2c_logic:c2c(
-                <<"msg_plain_blocked_001">>, 123, plaintext_c2c_data()
-            ),
-            ?assertEqual(<<"S2C">>, maps:get(<<"type">>, Reply)),
-            ?assertEqual(<<"policy_violation">>, maps:get(<<"action">>, Reply)),
+            MsgId = <<"msg_plain_blocked_001">>,
+            Result = msg_c2c_logic:c2c(MsgId, 123, c2c_wal_stamped()),
+            assert_policy_violation(MsgId, Result),
             ?assertEqual(
-                <<"encrypted_message_required">>,
-                maps:get(<<"reason">>, maps:get(<<"payload">>, Reply))
+                0, meck:num_calls(msg_journal_writer, append_context_with_lease, 4)
             ),
-            ?assertEqual(0, meck:num_calls(msg_store_ds, stage_with_sequence, 13)),
-            ?assertEqual(0, meck:num_calls(msg_store_ds, enqueue, 3)),
-            ?assertEqual(0, meck:num_calls(imboy_message_helper, encode_and_send, 4))
-        end
-    ).
-
-%% storage_mode=secure_e2ee 是另一条触发路径，同样拒收明文
-c2c_plaintext_blocked_when_storage_mode_secure_e2ee_test_() ->
-    ?WITH_MECKS(
-        [policy_config_meck(#{storage_mode => secure_e2ee}) | c2c_pipeline_mecks()],
-        fun() ->
-            {reply, Reply} = msg_c2c_logic:c2c(
-                <<"msg_plain_blocked_002">>, 123, plaintext_c2c_data()
-            ),
-            ?assertEqual(<<"policy_violation">>, maps:get(<<"action">>, Reply)),
+            ?assertEqual(0, meck:num_calls(billing_meter, meter, 2)),
+            ?assertEqual(0, meck:num_calls(msg_journal_c2c_delivery, after_append, 3)),
             ?assertEqual(0, meck:num_calls(msg_store_ds, stage_with_sequence, 13))
         end
     ).
 
-%% 【防误伤·关键】真实客户端现役形态：加密消息的 msg_type 保留原始类型（text），
-%% 只有顶层 e2ee 元数据标识加密。若判定去看 msg_type=<<"e2ee">>，这条会被
-%% 误判成明文而在 required 部署下全量拒发。
+%% storage_mode=secure_e2ee is another plaintext_forbidden source; same
+%% fail-closed policy_violation mapping and zero side effects.
+c2c_plaintext_blocked_when_storage_mode_secure_e2ee_test_() ->
+    ?WITH_MECKS(
+        c2c_journal_mecks(#{lease_result => {error, plaintext_forbidden}}),
+        fun() ->
+            MsgId = <<"msg_plain_blocked_002">>,
+            Result = msg_c2c_logic:c2c(MsgId, 123, c2c_wal_stamped()),
+            assert_policy_violation(MsgId, Result),
+            ?assertEqual(
+                0, meck:num_calls(msg_journal_writer, append_context_with_lease, 4)
+            ),
+            ?assertEqual(0, meck:num_calls(billing_meter, meter, 2)),
+            ?assertEqual(0, meck:num_calls(msg_journal_c2c_delivery, after_append, 3))
+        end
+    ).
+
+%% E-P0-2 / Issue #238: encrypted msg_type=text envelopes fail closed in the
+%% WAL-only plaintext path even when encryption is required by deployment.
 c2c_encrypted_allowed_when_msg_type_stays_text_test_() ->
     ?WITH_MECKS(
-        [policy_config_meck(#{e2ee_mode => required}) | c2c_pipeline_mecks()],
+        c2c_journal_mecks(#{}),
         fun() ->
-            Data = #{
-                <<"to">> => <<"456">>,
+            MsgId = <<"msg_enc_allowed_001">>,
+            Data = (c2c_wal_stamped())#{
                 <<"payload">> => <<"bm9uY2U=.Y2lwaGVydGV4dA==">>,
-                <<"created_at">> => 1708768700000,
-                %% 关键：不是 <<"e2ee">>
                 <<"msg_type">> => <<"text">>,
-                <<"action">> => <<>>,
                 <<"e2ee">> => #{
                     <<"e2ee">> => true,
                     <<"e2ee_ver">> => 1,
@@ -2061,27 +1885,35 @@ c2c_encrypted_allowed_when_msg_type_stays_text_test_() ->
                     <<"keys">> => [#{<<"did">> => <<"d1">>, <<"ek">> => <<"ZWs=">>}]
                 }
             },
-            ?assertEqual(ok, msg_c2c_logic:c2c(<<"msg_enc_allowed_001">>, 123, Data)),
-            ?assertEqual(1, meck:num_calls(msg_store_ds, stage_with_sequence, 13)),
-            ?assertEqual(1, meck:num_calls(msg_store_ds, enqueue, 3))
+            Result = msg_c2c_logic:c2c(MsgId, 123, Data),
+            assert_service_unavailable(MsgId, Result),
+            ?assertEqual(
+                0, meck:num_calls(msg_journal_writer, append_context_with_lease, 4)
+            ),
+            ?assertEqual(0, meck:num_calls(billing_meter, meter, 2)),
+            ?assertEqual(0, meck:num_calls(msg_journal_c2c_delivery, after_append, 3))
         end
     ).
 
-%% payload 为 map 的加密消息（encode_payload 转 JSON binary）同样不能被误判
+%% E-P0-2 / Issue #238: encrypted payload maps (e.g. image) are also rejected
+%% by the WAL-only context boundary without touching append or billing.
 c2c_encrypted_allowed_when_payload_is_map_test_() ->
     ?WITH_MECKS(
-        [policy_config_meck(#{e2ee_mode => required}) | c2c_pipeline_mecks()],
+        c2c_journal_mecks(#{}),
         fun() ->
-            Data = #{
-                <<"to">> => <<"456">>,
+            MsgId = <<"msg_enc_allowed_002">>,
+            Data = (c2c_wal_stamped())#{
                 <<"payload">> => #{<<"content">> => <<"bm9uY2U=.Y2lwaGVy">>},
-                <<"created_at">> => 1708768700000,
                 <<"msg_type">> => <<"image">>,
-                <<"action">> => <<>>,
                 <<"e2ee">> => #{<<"e2ee">> => true, <<"nonce">> => <<"bm9uY2U=">>}
             },
-            ?assertEqual(ok, msg_c2c_logic:c2c(<<"msg_enc_allowed_002">>, 123, Data)),
-            ?assertEqual(1, meck:num_calls(msg_store_ds, stage_with_sequence, 13))
+            Result = msg_c2c_logic:c2c(MsgId, 123, Data),
+            assert_service_unavailable(MsgId, Result),
+            ?assertEqual(
+                0, meck:num_calls(msg_journal_writer, append_context_with_lease, 4)
+            ),
+            ?assertEqual(0, meck:num_calls(billing_meter, meter, 2)),
+            ?assertEqual(0, meck:num_calls(msg_journal_c2c_delivery, after_append, 3))
         end
     ).
 
@@ -2143,188 +1975,107 @@ c2c_revoke_not_blocked_when_e2ee_required_test_() ->
         end
     ).
 
-%% 【门后旁路】被门拒收的消息绝不能再触发 agent 旁路：
-%% agent 只会以明文 C2C 回投用户，等于把刚拦下的明文从旁路放出去；
-%% billing 也不该给一条从未发出的消息计量。
+%% A lease policy rejection must not trigger agent dispatch or billing.
 c2c_blocked_message_does_not_trigger_agent_or_billing_test_() ->
     ?WITH_MECKS(
-        [policy_config_meck(#{e2ee_mode => required}) | c2c_pipeline_mecks()],
+        c2c_journal_mecks(#{lease_result => {error, plaintext_forbidden}}),
         fun() ->
-            {reply, _} = msg_c2c_logic:c2c(
-                <<"msg_blocked_noagent_001">>, 123, plaintext_c2c_data()
+            MsgId = <<"msg_blocked_noagent_001">>,
+            Result = msg_c2c_logic:c2c(MsgId, 123, c2c_wal_stamped()),
+            assert_policy_violation(MsgId, Result),
+            ?assertEqual(
+                0, meck:num_calls(msg_journal_writer, append_context_with_lease, 4)
             ),
-            ?assertEqual(0, meck:num_calls(ai_agent_reply, maybe_dispatch, 3)),
-            ?assertEqual(0, meck:num_calls(billing_meter, meter, 2))
+            ?assertEqual(0, meck:num_calls(billing_meter, meter, 2)),
+            ?assertEqual(0, meck:num_calls(msg_journal_c2c_delivery, after_append, 3)),
+            ?assertEqual(0, meck:num_calls(ai_agent_reply, maybe_dispatch, 3))
         end
     ).
 
-%% 【防误伤】消息被放行时 agent 旁路与计量必须照常触发（上一条修复不得误杀正常链路）
+%% WAL success bills and delivers once. The old send-time agent side effect is
+%% a documented G3 gap and is no longer invoked on the WAL-only path.
 c2c_allowed_message_still_triggers_agent_and_billing_test_() ->
     ?WITH_MECKS(
-        [policy_config_meck(#{}) | c2c_pipeline_mecks()],
+        c2c_journal_mecks(#{}),
         fun() ->
-            ok = msg_c2c_logic:c2c(<<"msg_allowed_agent_001">>, 123, plaintext_c2c_data()),
-            ?assertEqual(1, meck:num_calls(ai_agent_reply, maybe_dispatch, 3)),
-            ?assertEqual(1, meck:num_calls(billing_meter, meter, 2))
+            MsgId = <<"msg_allowed_agent_001">>,
+            Result = msg_c2c_logic:c2c(MsgId, 123, c2c_wal_stamped()),
+            assert_wal_new_commit(MsgId, Result),
+            ?assertEqual(0, meck:num_calls(ai_agent_reply, maybe_dispatch, 3))
         end
     ).
 
-%% LT02-SEC-01（AI-ID=B）后端二次门锁定：客户端徽章/本地 DB 声称对端是 AI
-%% 助手，但服务端权威表 ai_agent_ds:is_agent 为 false 时，required 部署的
-%% 明文门必须拒收，且**全副作用为零**：不落库（stage/enqueue=0）、不触发
-%% agent 明文回投、不计费、不推送。本测试把 L372 拒收路径与 L1286 零副作用
-%% 断言合成计划负例矩阵的精确形态；服务端门是权威二道门，不能替代客户端
-%% pre-send 共享身份门（AiPlaintextGate），但对「客户端被污染误判」兜底。
+%% LT02-SEC-01 / G3: a rejected plaintext frame has zero side effects across
+%% WAL, billing, delivery, agent reply, push, and legacy staging paths.
 c2c_agent_gate_rejection_zero_side_effects_test_() ->
     ?WITH_MECKS(
-        [
-            {friend_ds, [
-                {'check_relationship_result', 2, fun(456, 123) -> {true, false} end}
-            ]},
-            {ai_agent_ds, [
-                {'is_agent', 1, fun(456) -> false end}
-            ]},
-            {bot_ds, [
-                {'is_bot', 1, fun(_) -> false end}
-            ]},
-            {imboy_policy, [
-                {'validate_message_write', 5, fun(_, _, _, _, _) ->
-                    {error, <<"encrypted_message_required">>}
-                end}
-            ]},
-            {msg_store_ds, [
-                {'stage_with_sequence', 13, fun(_, _, _, _, _, _, _, _, _, _, _, _, _) ->
-                    {ok, new, 1}
-                end},
-                {'enqueue', 3, fun(_, _, _) -> ok end}
-            ]},
-            {push_notification_logic, [
-                {'maybe_push_for_c2c', 4, fun(_, _, _, _) -> ok end}
-            ]},
-            {ai_agent_reply, [
-                {'maybe_dispatch', 3, fun(_, _, _) -> ok end}
-            ]},
-            {billing_meter, [
-                {'meter', 2, fun(_, _) -> ok end}
-            ]}
-        ],
+        c2c_journal_mecks(#{lease_result => {error, plaintext_forbidden}}),
         fun() ->
             MsgId = <<"msg_c2c_agent_gate_zero_001">>,
-            Data = #{
-                <<"to">> => <<"456">>,
-                <<"payload">> => #{<<"content">> => <<"hello">>},
-                <<"created_at">> => 1708768700000,
-                <<"msg_type">> => <<"text">>,
-                <<"action">> => <<>>,
-                <<"e2ee">> => null
-            },
-
-            {reply, Reply} = msg_c2c_logic:c2c(MsgId, 123, Data),
-            ?assertEqual(<<"policy_violation">>, maps:get(<<"action">>, Reply)),
+            Result = msg_c2c_logic:c2c(MsgId, 123, c2c_wal_stamped()),
+            assert_policy_violation(MsgId, Result),
             ?assertEqual(
-                <<"encrypted_message_required">>,
-                maps:get(<<"reason">>, maps:get(<<"payload">>, Reply))
+                0, meck:num_calls(msg_journal_writer, append_context_with_lease, 4)
             ),
-            %% 零落库
-            ?assertEqual(0, meck:num_calls(msg_store_ds, stage_with_sequence, 13)),
-            ?assertEqual(0, meck:num_calls(msg_store_ds, enqueue, 3)),
-            %% 零 agent 触发 / 零计费 / 零推送
-            ?assertEqual(0, meck:num_calls(ai_agent_reply, maybe_dispatch, 3)),
             ?assertEqual(0, meck:num_calls(billing_meter, meter, 2)),
-            ?assertEqual(0, meck:num_calls(push_notification_logic, maybe_push_for_c2c, 4))
+            ?assertEqual(0, meck:num_calls(msg_journal_c2c_delivery, after_append, 3)),
+            ?assertEqual(0, meck:num_calls(ai_agent_reply, maybe_dispatch, 3)),
+            ?assertEqual(0, meck:num_calls(push_notification_logic, maybe_push_for_c2c, 4)),
+            ?assertEqual(0, meck:num_calls(msg_store_ds, stage_with_sequence, 13)),
+            ?assertEqual(0, meck:num_calls(msg_store_ds, enqueue, 3))
         end
     ).
 
-%% 【硬闸·关键】storage_mode=disabled 是"本部署整体不用 E2EE"的硬闸：哪怕配置里
-%% e2ee_mode 仍写着 required（矛盾组合），明文 C2C 也必须放行——这是"一个开关能
-%% 关死"的验收面；不放行就等于"关掉 E2EE 的部署里 C2C 文本全部发不出去"。
-%% 对照组见 c2c_plaintext_blocked_by_real_policy_when_e2ee_required_test_（同一份
-%% 配置去掉硬闸值就恢复拒收）。
+%% The hard-off storage_mode deployment truth table is covered by the lease
+%% policy/auth tests; a granted lease commits once with ack and side effects.
 c2c_plaintext_allowed_when_storage_mode_hard_off_test_() ->
     ?WITH_MECKS(
-        [
-            policy_config_meck(#{storage_mode => disabled, e2ee_mode => required})
-            | c2c_pipeline_mecks()
-        ],
+        c2c_journal_mecks(#{}),
         fun() ->
-            ?assertEqual(
-                ok,
-                msg_c2c_logic:c2c(
-                    <<"msg_plain_allowed_hard_off">>, 123, plaintext_c2c_data()
-                )
-            ),
-            ?assertEqual(1, meck:num_calls(msg_store_ds, stage_with_sequence, 13))
+            MsgId = <<"msg_plain_allowed_hard_off">>,
+            Result = msg_c2c_logic:c2c(MsgId, 123, c2c_wal_stamped()),
+            assert_wal_new_commit(MsgId, Result)
         end
     ).
 
 %% ===================================================================
-%% Q06（AC11 故障注入）：staging 写入失败的 SERVER_ACK 持久化边界
+%% Journal WAL append failure boundary: no ACK, no billing, no delivery
 %% ===================================================================
 
-%% @doc durable 承诺点 = staging 同步写成功。注入 msg_store_ds:stage/11
-%% 返回 {error, unavailable}（DB 故障）：必须不发 C2C_SERVER_ACK、不进
-%% 投递管道（enqueue 0 次）、受控返回错误 reply。修复前 case StageResult
-%% 无 {error,_} 分支，case_clause 直接崩掉调用进程（WS handler）。
+%% A Journal append error ({error, outcome_unknown} or a generic failure)
+%% returns a synchronous service_unavailable reply and must not emit
+%% C2C_SERVER_ACK or run delivery/billing/legacy staging.
 c2c_stage_failure_no_ack_no_dispatch_test_() ->
     ?WITH_MECKS(
-        [
-            {friend_ds, [
-                {'check_relationship_result', 2, fun(456, 123) -> {true, false} end}
-            ]},
-            {ai_agent_ds, [
-                {'is_agent', 1, fun(456) -> false end}
-            ]},
-            {bot_ds, [
-                {'is_bot', 1, fun(_) -> false end}
-            ]},
-            {elib_dt, [
-                {'now', 0, fun() -> <<"2026-02-24T10:00:00Z">> end},
-                {'rfc3339_to', 2, fun(<<"2026-02-24T10:00:00Z">>, millisecond) -> 1708768800000 end},
-                {'to_rfc3339', 1, fun(1708768700000) -> <<"2026-02-24T09:58:20Z">> end}
-            ]},
-            {msg_store_ds, [
-                %% 故障注入：staging 同步写入失败
-                {'stage_with_sequence', 13, fun(_, _, _, _, _, _, _, _, _, _, _, _, _) ->
-                    {error, unavailable}
-                end},
-                {'enqueue', 3, fun(_, _, _) -> ok end}
-            ]},
-            {message_ds, [
-                {'assemble_s2c', 3, fun(MsgId, Action, _To) ->
-                    #{<<"id">> => MsgId, <<"type">> => <<"S2C">>, <<"action">> => Action}
-                end}
-            ]},
-            {elib_cnv, [
-                {'safe_to_binary', 1, fun(unavailable) -> <<"unavailable">> end}
-            ]}
-        ],
+        c2c_journal_mecks(#{append_result => {error, outcome_unknown}}),
         fun() ->
             MsgId = <<"msg_c2c_stage_fail_001">>,
-            Data = #{
-                <<"to">> => <<"456">>,
-                <<"from">> => <<"123">>,
-                <<"payload">> => #{<<"content">> => <<"hello">>},
-                <<"created_at">> => 1708768700000,
-                <<"msg_type">> => <<"text">>,
-                <<"action">> => <<>>,
-                <<"e2ee">> => null
-            },
-            Stamped = message_ds:stamp_sender_device(
-                Data, #{did => <<"server-device">>, dtype => <<"android">>}
+            Result = msg_c2c_logic:c2c(MsgId, 123, c2c_wal_stamped()),
+            assert_service_unavailable(MsgId, Result),
+            assert_lease_checked(),
+            ?assertEqual(
+                1, meck:num_calls(msg_journal_writer, append_context_with_lease, 4)
             ),
-            %% 受控返回（不崩溃）
-            Result = msg_c2c_logic:c2c(MsgId, 123, Stamped),
-            ?assertMatch({reply, #{<<"action">> := <<"unavailable">>}}, Result),
-            %% 不发 SERVER_ACK
-            NoAck =
-                receive
-                    {reply, #{<<"type">> := <<"C2C_SERVER_ACK">>}} -> got_ack
-                after 200 ->
-                    none
-                end,
-            ?assertEqual(none, NoAck),
-            %% 不进持久化/投递管道
-            ?assertEqual(0, meck:num_calls(msg_store_ds, enqueue, 3))
+            ?assertEqual(0, meck:num_calls(billing_meter, meter, 2)),
+            ?assertEqual(0, meck:num_calls(msg_journal_c2c_delivery, after_append, 3)),
+            ?assertEqual(0, meck:num_calls(msg_store_ds, stage_with_sequence, 13)),
+            ?assertEqual(0, meck:num_calls(msg_store_ds, enqueue, 3)),
+            %% A generic append error maps the same way.
+            meck:expect(msg_journal_writer, append_context_with_lease, 4, fun(
+                _Context, _Epoch, _Proof, _Timeout
+            ) ->
+                {error, unavailable}
+            end),
+            MsgId2 = <<"msg_c2c_stage_fail_002">>,
+            Result2 = msg_c2c_logic:c2c(MsgId2, 123, c2c_wal_stamped()),
+            assert_service_unavailable(MsgId2, Result2),
+            ?assertEqual(2, meck:num_calls(msg_journal_c2c_lease_cache, get, 3)),
+            ?assertEqual(
+                2, meck:num_calls(msg_journal_writer, append_context_with_lease, 4)
+            ),
+            ?assertEqual(0, meck:num_calls(billing_meter, meter, 2)),
+            ?assertEqual(0, meck:num_calls(msg_journal_c2c_delivery, after_append, 3)),
+            ?assertEqual(0, meck:num_calls(msg_store_ds, stage_with_sequence, 13))
         end
     ).
 

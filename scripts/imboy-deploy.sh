@@ -7,7 +7,8 @@
 #
 # Component:
 #   all       全量部署（需 -l）：api（内含 migrate）→ admin → cs → web
-#   api       部署 Erlang 后端（首次边界迁移可能进入维护窗口）
+#   api       部署 Erlang 后端（蓝绿或按需转离线流程；未验证的历史固定名仍拒绝，
+#             已通过身份检查的重签与边界迁移可能进入维护窗口）
 #   admin     仅部署 React 管理后台（本地构建 + 上传）
 #   cs        部署托管客服 Widget 网关（构建/暂存 → 复用 api 蓝绿 → 原子激活 → smoke）
 #   web       仅部署 Flutter Web 独立站点（本地构建，需 -l）
@@ -43,8 +44,8 @@ API_PHASE_NAME="本地配置预检"
 usage() {
   echo "用法: bash scripts/imboy-deploy.sh <all|api|admin|cs|web|migrate|rollback> [-v|--verbose] [-l|--local] [--env-file PATH]"
   echo "      bash scripts/imboy-deploy.sh all -l                    # 全量：api + admin + cs + web（后端恰一次）"
-  echo "      bash scripts/imboy-deploy.sh all --offline -l          # 全量，后端走离线升级时序（Journal 固定节点名）"
-  echo "      注：api/all 探测到 Journal 落盘成员时会自动固定该节点名并改用离线升级时序"
+  echo "      bash scripts/imboy-deploy.sh all --offline -l          # 全量，后端按发布提交绑定节点身份，走离线维护"
+  echo "      注：生产后端只接受已提交发布内容，node()=prod_<Git SHA 前9位>@127.0.0.1；既有 Journal 按离线时序校验。"
   echo "      bash scripts/imboy-deploy.sh migrate --offline [-v] [-l] [--env-file PATH]"
   echo "      bash scripts/imboy-deploy.sh api --offline [-v] [-l] [--env-file PATH] [--c2g-backfill]"
   echo "      bash scripts/imboy-deploy.sh cs --skip-backend          # 仅发布 CS 面（后端不动）"
@@ -127,6 +128,9 @@ if [[ ! -f "$ENV_FILE" || ! -r "$ENV_FILE" ]]; then
   exit 1
 fi
 ENV_FILE="$(cd "$(dirname "$ENV_FILE")" && pwd -P)/$(basename "$ENV_FILE")"
+# 环境中的旧显式配置也只是断言；不让配置文件静默掩盖冲突。
+INHERITED_DEPLOY_NODE_NAME=${DEPLOY_NODE_NAME:-}
+INHERITED_DEPLOY_NODE_HOST=${IMBOY_DEPLOY_NODE_HOST:-}
 # shellcheck source=/dev/null
 source "$ENV_FILE"
 
@@ -138,14 +142,24 @@ if [[ "$COMPONENT" == web ]]; then
   exit $?
 fi
 
+# 发布 Backend 时版本由同一个完整 Git 提交提供；独立操作仍需指定目标版本。
+BACKEND_RELEASE=0
+if [[ "$COMPONENT" == api || "$COMPONENT" == all || ( "$COMPONENT" == cs && "$CS_SKIP_BACKEND" -eq 0 ) ]]; then
+  BACKEND_RELEASE=1
+fi
+
 # 必填项校验
 for var in SERVER_HOST SERVER_PORT SERVER_USER \
-           DEPLOY_VSN DEPLOY_PROJECT_DIR DEPLOY_BRANCH \
+           DEPLOY_PROJECT_DIR DEPLOY_BRANCH \
            DEPLOY_BLUE_PORT DEPLOY_GREEN_PORT DEPLOY_COOKIE NGINX_CONF PRODADM_CONF \
            ADMIN_BUILD_DIR ADMIN_REMOTE_DIR \
            DB_CONTAINER DB_NAME DB_USER; do
   [[ -n "${!var:-}" ]] || { echo "❌ .env.deploy 缺少必填项: $var"; exit 1; }
 done
+if [[ "$BACKEND_RELEASE" -eq 0 && -z "${DEPLOY_VSN:-}" ]]; then
+  echo "❌ .env.deploy 缺少必填项: DEPLOY_VSN"
+  exit 1
+fi
 
 # ---------- 颜色日志 ----------
 log()  { echo -e "\033[36m[$(date '+%H:%M:%S')] $*\033[0m"; }
@@ -185,13 +199,16 @@ require_clean_source() {
   printf '%s: source=%s\n' "$label" "$repo" >&2
   printf '%s: 脏明细（untracked 也算脏，前 10 行）:\n' "$label" >&2
   printf '%s\n' "$dirty" | head -n 10 >&2 || true
-  if [[ "${IMBOY_DEPLOY_ALLOW_DIRTY:-0}" == "1" ]]; then
+  if [[ "$mode" != release && "${IMBOY_DEPLOY_ALLOW_DIRTY:-0}" == "1" ]]; then
     if [[ "$mode" == worktree ]]; then
       warn "$label 存在未提交或未跟踪改动（明细见上）；IMBOY_DEPLOY_ALLOW_DIRTY=1 显式放行，按当前工作树发布（source_head 仅记录 Git HEAD 基线）" >&2
     else
       warn "$label 存在未提交或未跟踪改动（明细见上）；IMBOY_DEPLOY_ALLOW_DIRTY=1 显式放行，本次远端 Git 发布不会包含这些本地改动" >&2
     fi
     return 0
+  fi
+  if [[ "$mode" == release ]]; then
+    fail "$label 存在未提交或未跟踪改动；生产 release 必须绑定完整 Git 提交，不支持 IMBOY_DEPLOY_ALLOW_DIRTY=1。请使用干净发布检出，不修改当前工作区。"
   fi
   if [[ "$mode" == worktree ]]; then
     fail "$label 存在未提交或未跟踪改动（明细见上）；发布内容与 source_head 将不一致——先 commit（或 stash）再发布，或 export IMBOY_DEPLOY_ALLOW_DIRTY=1 显式放行"
@@ -201,63 +218,6 @@ require_clean_source() {
 
 valid_fqdn() {
   [[ "$1" =~ ^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)+$ ]]
-}
-
-sync_local_release_version() {
-  local repo_root version_file version_tmp configured_relx relx_file relx_tmp tmp changed
-  local -a relx_files relx_tmps
-  repo_root="$(cd "$SCRIPT_DIR/.." && pwd -P)"
-  version_file="$repo_root/VERSION"
-  version_tmp="$version_file.tmp.$$"
-  configured_relx="${DEPLOY_RELX_CONFIG:-relxpro.config}"
-
-  [[ "$configured_relx" =~ ^[a-zA-Z0-9._-]+$ ]] \
-    || fail "DEPLOY_RELX_CONFIG 必须是仓库根目录下的安全文件名"
-  relx_files=("$repo_root/relx.config")
-  if [[ "$configured_relx" != "relx.config" ]]; then
-    relx_files+=("$repo_root/$configured_relx")
-  fi
-
-  [[ -f "$version_file" ]] || fail "本地发布缺少 VERSION"
-  for relx_file in "${relx_files[@]}"; do
-    [[ -f "$relx_file" ]] || fail "本地发布缺少 ${relx_file#"$repo_root"/}"
-  done
-  printf '%s\n' "$DEPLOY_VSN" >"$version_tmp"
-
-  for relx_file in "${relx_files[@]}"; do
-    relx_tmp="$relx_file.tmp.$$"
-    relx_tmps+=("$relx_tmp")
-    if awk -v vsn="$DEPLOY_VSN" '
-      BEGIN { matches = 0 }
-      /^\{release, \{imboy, "[^"]+"\}, \[$/ {
-        print "{release, {imboy, \"" vsn "\"}, ["
-        matches++
-        next
-      }
-      { print }
-      END { if (matches != 1) exit 1 }
-    ' "$relx_file" >"$relx_tmp"; then
-      continue
-    fi
-    for tmp in "$version_tmp" "${relx_tmps[@]}"; do rm -f -- "$tmp"; done
-    fail "${relx_file#"$repo_root"/} 未找到唯一 imboy release 版本定义"
-  done
-
-  changed=0
-  cmp -s "$version_tmp" "$version_file" || changed=1
-  for relx_file in "${relx_files[@]}"; do
-    cmp -s "$relx_file.tmp.$$" "$relx_file" || changed=1
-  done
-  if [[ "$changed" -eq 0 ]]; then
-    for tmp in "$version_tmp" "${relx_tmps[@]}"; do rm -f -- "$tmp"; done
-    return 0
-  fi
-
-  mv -f -- "$version_tmp" "$version_file"
-  for relx_file in "${relx_files[@]}"; do
-    mv -f -- "$relx_file.tmp.$$" "$relx_file"
-  done
-  ok "本地 VERSION、relx.config 与 $configured_relx 已同步为 $DEPLOY_VSN"
 }
 
 # 所有 component 都在建立 SSH 前共享同一组 allowlist，避免 admin/rollback
@@ -329,8 +289,21 @@ fi
   || fail "ADMIN_REMOTE_DIR 必须位于 /www/wwwroot/<站点>"
 [[ "$DEPLOY_COOKIE" =~ ^[a-zA-Z0-9_-]+$ ]] \
   || fail "DEPLOY_COOKIE 非法，拒绝建立 SSH"
+if [[ "$BACKEND_RELEASE" -eq 1 ]]; then
+  BACKEND_REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd -P)"
+  BACKEND_SOURCE_HEAD="$(git_source_head "$BACKEND_REPO_ROOT" "Backend 源码")"
+  require_clean_source "$BACKEND_REPO_ROOT" "Backend 源码" release
+  committed_vsn="$(git -C "$BACKEND_REPO_ROOT" show "$BACKEND_SOURCE_HEAD:VERSION")" \
+    || fail "完整发布提交不存在 VERSION，拒绝建立 SSH"
+  [[ "$committed_vsn" =~ ^[a-zA-Z0-9._-]+$ ]] \
+    || fail "已提交 VERSION 非法，拒绝建立 SSH"
+  DEPLOY_VSN="${DEPLOY_VSN-$committed_vsn}"
+fi
 [[ "$DEPLOY_VSN" =~ ^[a-zA-Z0-9._-]+$ ]] \
   || fail "DEPLOY_VSN 非法，拒绝建立 SSH"
+if [[ "$BACKEND_RELEASE" -eq 1 && "$committed_vsn" != "$DEPLOY_VSN" ]]; then
+  fail "DEPLOY_VSN ($DEPLOY_VSN) 与已提交 VERSION ($committed_vsn) 不一致；不自动修改源码或 relx 配置"
+fi
 if [[ -n "${DEPLOY_NODE_NAME:-}" && ! "$DEPLOY_NODE_NAME" =~ ^[a-zA-Z0-9_-]+$ ]]; then
   fail "DEPLOY_NODE_NAME 非法，拒绝建立 SSH"
 fi
@@ -363,6 +336,7 @@ if [[ "$COMPONENT" == all ]]; then
     || fail "all 包含 web 组件（本地 Flutter 构建），必须使用 -l/--local"
   web_validate "$LOCAL_MODE" \
     || fail "all 包含 web 组件：Web 配置/源码校验失败（检查 WEB_BUILD_DIR、WEB_DOMAIN 与 Flutter 工具链）"
+  WEB_PREFLIGHT_HEAD="$(web_source_head)" || fail "all 包含 web 组件：Web 源码身份或工作树状态校验失败"
 fi
 
 if [[ "$COMPONENT" == api || "$COMPONENT" == all ]]; then
@@ -399,9 +373,6 @@ fi
 if [[ "$LOCAL_MODE" -eq 1 && "$OFFLINE_MIGRATE" -eq 0 ]] && ! command -v rsync >/dev/null 2>&1; then
   fail "本地源码上传需要 rsync"
 fi
-if [[ "$LOCAL_MODE" -eq 1 && "$OFFLINE_UPGRADE" -eq 0 && ("$COMPONENT" == api || "$COMPONENT" == all) ]]; then
-  sync_local_release_version
-fi
 
 if [[ "$COMPONENT" == all || "$COMPONENT" == admin || ("$COMPONENT" == api && "$OFFLINE_UPGRADE" -eq 0) ]]; then
   ADMIN_BUILD_PATH="$(cd "$SCRIPT_DIR/$ADMIN_BUILD_DIR" 2>/dev/null && pwd -P)" \
@@ -416,14 +387,20 @@ if [[ "$COMPONENT" == all || "$COMPONENT" == admin || ("$COMPONENT" == api && "$
   fi
 fi
 
-if [[ "$COMPONENT" == api || "$COMPONENT" == all || "$COMPONENT" == cs ]]; then
-  BACKEND_REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd -P)"
-  BACKEND_SOURCE_HEAD="$(git_source_head "$BACKEND_REPO_ROOT" "Backend 源码")"
-  if [[ "$LOCAL_MODE" -eq 1 && "$OFFLINE_UPGRADE" -eq 0 ]]; then
-    require_clean_source "$BACKEND_REPO_ROOT" "Backend 源码" worktree
-  else
-    require_clean_source "$BACKEND_REPO_ROOT" "Backend 源码" git
-  fi
+RELEASE_LEGACY_NAME_MIGRATION=0
+if [[ "$BACKEND_RELEASE" -eq 1 ]]; then
+  [[ "${IMBOY_DEPLOY_OFFLINE_WORKTREE:-0}" == 0 ]] \
+    || fail "生产 release 禁止 IMBOY_DEPLOY_OFFLINE_WORKTREE：只接受已提交的 Git 快照"
+  RELEASE_NODE_NAME="prod_${BACKEND_SOURCE_HEAD:0:9}"
+  for asserted in "$INHERITED_DEPLOY_NODE_NAME" "${DEPLOY_NODE_NAME:-}"; do
+    [[ -z "$asserted" || "$asserted" == "$RELEASE_NODE_NAME" ]] \
+      || fail "DEPLOY_NODE_NAME 只能断言提交派生名 $RELEASE_NODE_NAME，实际为 $asserted；拒绝建立 SSH"
+  done
+  for asserted in "$INHERITED_DEPLOY_NODE_HOST" "${IMBOY_DEPLOY_NODE_HOST:-}"; do
+    [[ -z "$asserted" || "$asserted" == 127.0.0.1 ]] \
+      || fail "生产 Git release 节点 host 必须是 127.0.0.1，拒绝建立 SSH"
+  done
+  DEPLOY_NODE_NAME="$RELEASE_NODE_NAME"
 fi
 
 if [[ "$COMPONENT" == api || "$COMPONENT" == all || "$COMPONENT" == admin ]]; then
@@ -458,21 +435,19 @@ ssh_exec() { ssh "${SSH_OPTS[@]}" "$SERVER_USER@$SERVER_HOST" "$1"; }
 ssh_cap()  { ssh "${SSH_OPTS[@]}" "$SERVER_USER@$SERVER_HOST" "$1" | tr -d '\r'; }
 
 # =============================================================================
-# deploy_api — 蓝绿部署 Erlang 后端（首次边界迁移可能进入维护窗口）
+# deploy_api — 部署 Erlang 后端（蓝绿或按需转离线流程）
+# 转离线不代表已通过旧槽身份检查；未验证的历史固定名仍拒绝。
 # =============================================================================
 deploy_api() {
-  log "▶ 部署 Erlang 后端 (蓝绿) ..."
+  if [[ "$OFFLINE_UPGRADE" -eq 1 ]]; then
+    log "▶ 部署 Erlang 后端 (离线维护升级/按需重签) ..."
+  else
+    log "▶ 部署 Erlang 后端 (蓝绿) ..."
+  fi
 
   # 私有实现负责完整的「expand → 启动 → 切流 → 停旧节点 → migrate」时序。
   # 不在本层拆开 migrate，否则两个入口可能在旧 WebSocket 尚存活时误跑完整迁移。
-  if [[ "$OFFLINE_UPGRADE" -eq 1 ]]; then
-    NODE_ID="${DEPLOY_NODE_NAME:-upgrade_${BACKEND_SOURCE_HEAD:0:12}}"
-  elif [[ "$LOCAL_MODE" -eq 1 ]]; then
-    # 普通本地发布必须同步当前源码；同一分钟可能有多次发布。
-    NODE_ID="${DEPLOY_NODE_NAME:-$(date '+%m%d%H%M%S')_$$_${RANDOM}_${RANDOM}}"
-  else
-    NODE_ID="${DEPLOY_NODE_NAME:-$(date '+%m%d%H%M')}"
-  fi
+  local NODE_ID="$RELEASE_NODE_NAME"
 
   # 将客户配置映射为私有蓝绿实现的 IMBOY_DEPLOY_* 环境变量。
   # 蓝绿子进程失败必须显式 return 1：条件上下文调用（cs 组件）会抑制本函数
@@ -492,6 +467,10 @@ deploy_api() {
     "IMBOY_DEPLOY_COOKIE=$DEPLOY_COOKIE"
     "IMBOY_DEPLOY_BRANCH=$DEPLOY_BRANCH"
     "IMBOY_DEPLOY_SOURCE_HEAD=$BACKEND_SOURCE_HEAD"
+    "IMBOY_LOCAL_SRC_DIR=$BACKEND_REPO_ROOT"
+    "IMBOY_DEPLOY_NODE_HOST=127.0.0.1"
+    "IMBOY_DEPLOY_LEGACY_NAME_MIGRATION=$RELEASE_LEGACY_NAME_MIGRATION"
+    "IMBOY_DEPLOY_JOURNAL_MEMBER_NODE=${JOURNAL_MEMBER_NODE:-}"
     "IMBOY_DEPLOY_STOP_OLD=${DEPLOY_STOP_OLD:-true}"
     "IMBOY_DEPLOY_DB_CONTAINER=$DB_CONTAINER"
     "IMBOY_DEPLOY_DB_NAME=$DB_NAME"
@@ -780,6 +759,7 @@ rollback() {
   IMBOY_DEPLOY_GREEN_PORT="$DEPLOY_GREEN_PORT" \
   IMBOY_DEPLOY_COOKIE="$DEPLOY_COOKIE" \
   IMBOY_DEPLOY_BRANCH="$DEPLOY_BRANCH" \
+  IMBOY_DEPLOY_JOURNAL_DATA_DIR="${DEPLOY_JOURNAL_DATA_DIR:-}" \
   IMBOY_DEPLOY_INTERNAL=1 \
     bash "$SCRIPT_DIR/lib/blue_green_deploy.sh" ${DEPLOY_ARGS[@]+"${DEPLOY_ARGS[@]}"} --rollback "$SERVER_HOST" "$DEPLOY_VSN" rollback
 }
@@ -812,30 +792,49 @@ case "$COMPONENT" in
     PROBE_JOURNAL_MEMBER=1 check_prod_config "$SERVER_USER@$SERVER_HOST" "$SERVER_PORT"
     ;;
   cs)
-    check_prod_config "$SERVER_USER@$SERVER_HOST" "$SERVER_PORT"
+    PROBE_JOURNAL_MEMBER="$BACKEND_RELEASE" check_prod_config "$SERVER_USER@$SERVER_HOST" "$SERVER_PORT"
     ;;
 esac
 
-# Journal 落盘后节点名是这台服务器的持久身份（Ra 成员配置绑定 node()）。
-# 发布配置里的 DEPLOY_NODE_NAME（或自动生成的临时名字）与落盘成员不一致时，
-# 以落盘成员为准并自动改用离线升级时序（停旧节点 → 迁移 → 同名启动），
-# 让 `all -l` / `api` 不再因为节点名漂移在停机前被拒。
-if [[ ( "$COMPONENT" == api || "$COMPONENT" == all ) && -n "${JOURNAL_MEMBER_NODE:-}" ]]; then
-  journal_member_name="${JOURNAL_MEMBER_NODE%@*}"
-  journal_member_host="${JOURNAL_MEMBER_NODE#*@}"
-  journal_node_host="${IMBOY_DEPLOY_NODE_HOST:-127.0.0.1}"
-  [[ "$journal_member_host" == "$journal_node_host" ]] \
-    || fail "Journal 落盘成员 $JOURNAL_MEMBER_NODE 与部署节点主机 $journal_node_host 不一致，拒绝自动切换节点名"
-  if [[ -n "${DEPLOY_NODE_NAME:-}" && "$DEPLOY_NODE_NAME" != "$journal_member_name" ]]; then
-    log "Journal 数据目录落盘成员为 $JOURNAL_MEMBER_NODE：忽略配置节点名 $DEPLOY_NODE_NAME，改用固定节点名 $journal_member_name"
-  elif [[ -z "${DEPLOY_NODE_NAME:-}" ]]; then
-    log "Journal 数据目录落盘成员为 $JOURNAL_MEMBER_NODE：使用固定节点名 $journal_member_name"
+# T3：以完整发布提交绑定节点身份。落盘成员和维护事务只决定是否离线，
+# 永远不能改写候选名，也不允许从不匹配的遗留事务猜测恢复身份。
+if [[ "$BACKEND_RELEASE" -eq 1 ]]; then
+  deploy_txn_marker="$DEPLOY_PROJECT_DIR/.imboy-deploy-node-name"
+  txn_state="$(ssh_cap "
+    if [ -e '$deploy_txn_marker' ] || [ -L '$deploy_txn_marker' ]; then
+      [ -f '$deploy_txn_marker' ] && [ ! -L '$deploy_txn_marker' ] && test -s '$deploy_txn_marker' || exit 2
+      cat '$deploy_txn_marker'
+    fi
+  ")" || fail "无法确认既有发布事务节点名标记 $deploy_txn_marker；拒绝继续"
+  [[ -z "$txn_state" || "$txn_state" == "$BACKEND_SOURCE_HEAD $RELEASE_NODE_NAME" ]] \
+    || fail "既有发布事务节点身份与提交派生名不一致；先按维护流程核查 $deploy_txn_marker，不覆盖、不换轨"
+
+  if [[ -n "${JOURNAL_MEMBER_NODE:-}" ]]; then
+    [[ "$JOURNAL_MEMBER_NODE" =~ ^[a-zA-Z0-9_-]+@127\.0\.0\.1$ ]] \
+      || fail "Journal 落盘成员不属于本机 127.0.0.1，拒绝启停节点"
+    journal_member_name="${JOURNAL_MEMBER_NODE%@*}"
+    [[ ${#journal_member_name} -eq ${#RELEASE_NODE_NAME} ]] \
+      || fail "Journal 落盘成员 $journal_member_name 与提交派生名 $RELEASE_NODE_NAME 不等长：原地重签要求等长名，拒绝启停节点；先按 Journal 运维流程迁移数据目录"
+    if [[ ! "$journal_member_name" =~ ^prod_[0-9a-f]{9}$ ]]; then
+      [[ "$OFFLINE_UPGRADE" -eq 1 ]] \
+        || fail "等长历史 Journal 节点 $journal_member_name 迁移必须显式使用 api --offline，并验证活动 release 与落盘成员；拒绝自动停机"
+      RELEASE_LEGACY_NAME_MIGRATION=1
+    fi
+    if [[ "$journal_member_name" == "$RELEASE_NODE_NAME" ]]; then
+      log "提交派生节点与 Journal 落盘成员同名：仅允许现有全 SHA 相符的幂等调用或既有事务续跑"
+    else
+      log "Journal 落盘成员 $journal_member_name → 提交派生节点 $RELEASE_NODE_NAME（待核验旧槽身份后方可离线重签）"
+    fi
   fi
-  DEPLOY_NODE_NAME="$journal_member_name"
-  if [[ "$OFFLINE_UPGRADE" -eq 0 ]]; then
-    OFFLINE_UPGRADE=1
-    DEPLOY_ARGS+=(--offline)
-    log "Journal 落盘成员与候选节点同名：自动改用离线升级时序（停旧节点→迁移→同名启动）"
+
+  if [[ "${TXN_INCOMPLETE_RETRY:-0}" == 1 && -z "$txn_state" && "$OFFLINE_UPGRADE" -eq 0 ]]; then
+    fail "Journal 存在未完成的重签事务；请核查目标属于同一原始提交，并显式重试 api --offline"
+  fi
+  if [[ -n "${JOURNAL_MEMBER_NODE:-}" || -n "$txn_state" || "${TXN_INCOMPLETE_RETRY:-0}" == 1 ]]; then
+    if [[ "$OFFLINE_UPGRADE" -eq 0 ]]; then
+      OFFLINE_UPGRADE=1
+      DEPLOY_ARGS+=(--offline)
+    fi
   fi
 fi
 
@@ -846,7 +845,7 @@ case "$COMPONENT" in
     # all -l（合同 A06）：Backend 恰一次，总顺序 api → admin → cs artifact/gateway → web。
     # 等价于分别 api + admin + cs --skip-backend + web 四样；migrate 仍含在 api 内。
     deploy_cs skip-backend
-    web_deploy "$LOCAL_MODE"
+    web_deploy "$LOCAL_MODE" "$WEB_PREFLIGHT_HEAD"
     deploy_readiness
     echo
     ok "════ 全量部署完成 / Full deploy complete ════"

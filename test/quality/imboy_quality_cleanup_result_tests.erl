@@ -132,7 +132,7 @@ garage_stop_precedes_log_copy_and_delete_test() ->
     end.
 
 existing_config_is_preserved_test() ->
-    Root = filename:join("/tmp", "imboy-config-test-" ++ os:getpid()),
+    Root = filename:join(imboy_eunit_tmp:root(), "imboy-config-test-" ++ os:getpid()),
     Config = filename:join([Root, "config", "sys.quality.123.other.config"]),
     ok = filelib:ensure_dir(Config),
     ok = file:write_file(Config, <<"foreign">>, [exclusive]),
@@ -148,7 +148,7 @@ existing_config_is_preserved_test() ->
     end.
 
 existing_evidence_is_not_overwritten_test() ->
-    Root = filename:join("/tmp", "imboy-copy-test-" ++ os:getpid()),
+    Root = filename:join(imboy_eunit_tmp:root(), "imboy-copy-test-" ++ os:getpid()),
     ok = file:make_dir(Root),
     Source = filename:join(Root, "source"),
     Target = filename:join(Root, "target"),
@@ -168,7 +168,7 @@ existing_evidence_is_not_overwritten_test() ->
     end.
 
 owned_runtime_dirs_cleanup_and_preserve_unowned_test() ->
-    Root = filename:join("/tmp", "imboy-owned-cleanup-" ++ os:getpid()),
+    Root = filename:join(imboy_eunit_tmp:root(), "imboy-owned-cleanup-" ++ os:getpid()),
     ok = file:make_dir(Root),
     try
         Entries = imboy_quality_env_cleanup:reserve_dirs(Root, "123456"),

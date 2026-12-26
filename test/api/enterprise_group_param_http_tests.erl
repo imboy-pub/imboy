@@ -8,8 +8,9 @@
 %%%    → 400 invalid_request；未知键白名单静默丢；跨 Org workspace →
 %%%    边界拒绝；缺幂等键 400/重放存证/异 body 409；
 %%%  * INT-05（digest 用具体群路径）：valid add → 200 + member 行；缺键/
-%%%    空数组 → 400；未映射 → 422；已映射但非 ws 成员 → 400
-%%%    not_workspace_members；未知群 404（统一不泄露存在性）；同 key 换群
+%%%    空数组 → 400；未映射 → 422；已映射但非 ws 成员 → 200 并同事务
+%%%    自动补齐 workspace_member（T05；回执 backfilled_workspace_members=1）；
+%%%    未知群 404（统一不泄露存在性）；同 key 换群
 %%%    路径 → 409 idempotency_conflict；
 %%%  * INT-06：remove 非 owner → 200 removed；owner invariant 拒（stable 码
 %%%    以 r1 实证钉死）；重复移除 → 200 already_absent（幂等同结果）；
@@ -36,28 +37,36 @@ group_param_matrix_test_() ->
     {timeout, 900, {setup, fun setup/0, fun teardown/1, fun build_cases/1}}.
 
 setup() ->
-    State0 = intbe02_http_support:setup_all(),
-    %% 已映射但非 ws 成员锚：新 ext↔ALICE 绑到 AppA（bind_tx 自带 classify，
-    %% 要求 org 成员——ALICE=org 成员、非 ws 成员、AppA 未映射，恰为负例锚；
-    %% FR_A 非 org 成员会被 bind_tx invalid_member 拒）
-    {ok, _} =
-        enterprise_external_identity_repo:bind_tx(
-            maps:get(conn, State0),
+    State0 = intbe02_sso_support:setup_all(),
+    %% R06 腿迁移（IMBOY_Internal_API_ROOT）：App 域凭证腿已删，全套件换
+    %% ibs_ 系统腿（sso 种子系统）。
+    %% 已映射但非 ws 成员锚：新 ext↔ALICE 映射到 sso 系统（直插模式同
+    %% sso_seed；ALICE=org 成员、非 ws 成员——负例锚语义保持）
+    ok = intbe02_http_support:sql_exec(
+        maps:get(conn, State0),
+        <<
+            "INSERT INTO enterprise_external_identity"
+            " (id,organization_id,integration_system_id,external_user_id,user_id,status)"
+            " VALUES($1,$2,$3,$4,$5,'active')"
+        >>,
+        [
+            elib_tsid:generate(enterprise_external_identity),
             intbe02_http_support:fixture(org_a, State0),
-            maps:get(app_a, State0),
+            maps:get(system_id, maps:get(sso, State0)),
             ?NON_WS_EXT,
             intbe02_http_support:fixture(alice, State0)
-        ),
-    %% INT-05/06 夹具群：经真实 INT-04 建群（owner=EXT_H1 自动落 role=4 成员行
-    %% ——harness 既有 grp_human 无 owner 角色行，任意 remove 撞
-    %% last_owner_not_removable，r2 实证），仅 EXT_H1 一人
+        ]
+    ),
+    %% INT-05/06 夹具群：经真实 INT-04 建群（owner=EXT_H1→PRIN_A 自动落
+    %% role=4 成员行——harness 既有 grp_human 无 owner 角色行，任意 remove
+    %% 撞 last_owner_not_removable，r2 实证），仅 EXT_H1 一人
     CreateBody = #{
         <<"workspace_id">> => intbe02_http_support:fixture(ws_a1, State0),
         <<"title">> => <<"intapi-p04f-owner-group">>,
         <<"members">> => [intbe02_http_support:fixture(ext_h1, State0)]
     },
     Headers = maps:merge(
-        intbe02_http_support:auth(maps:get(cred_a, State0)),
+        intbe02_sso_support:sys_headers(State0),
         intbe02_http_support:idem(<<"intapi-p04f-setup-group">>)
     ),
     CR = intbe02_http_support:http(
@@ -134,9 +143,10 @@ build_cases(State) ->
         {<<"INT-05-PARAM-004 unmapped id -> 422 identity_not_mapped">>, fun() ->
             t05_unmapped(State)
         end},
-        {<<"INT-05-PARAM-005 mapped but non-ws-member -> 400 (not_workspace_members)">>, fun() ->
-            t05_non_ws_member(State)
-        end},
+        {<<"INT-05-PARAM-005 mapped but non-ws-member -> 200 auto-backfill ws member (T05)">>,
+            fun() ->
+                t05_non_ws_member(State)
+            end},
         {<<"INT-05-PARAM-006 unknown group -> 404 resource_not_found">>, fun() ->
             t05_unknown_group(State)
         end},
@@ -275,7 +285,7 @@ t04_foreign_ws(State) ->
     ok.
 
 t04_no_idem(State) ->
-    Headers = intbe02_http_support:auth(maps:get(cred_a, State)),
+    Headers = intbe02_sso_support:sys_headers(State),
     R = intbe02_http_support:http(
         maps:get(port, State), <<"POST">>, ?PATH_CREATE, base_create(), Headers
     ),
@@ -358,7 +368,9 @@ t05_unmapped(State) ->
     ok.
 
 t05_non_ws_member(State) ->
-    %% ?NON_WS_EXT 已映射（setup 补绑 ALICE/AppA）但 ALICE 非 ws_a1 成员 → 400
+    %% T05（合同 v1.4）：?NON_WS_EXT 已映射（setup 补绑 ALICE/AppA：组织 active
+    %% 成员、非 ws_a1 成员）——INT-05 加人同事务补齐 workspace_member，200 且
+    %% 回执 backfilled_workspace_members=1（不再 400 not_workspace_members）。
     Grp = group_id(State),
     R = put(
         State,
@@ -366,8 +378,14 @@ t05_non_ws_member(State) ->
         #{<<"external_user_ids">> => [?NON_WS_EXT]},
         <<"intapi-t05-k5">>
     ),
-    ?assertEqual(400, maps:get(status, R), {case_id, <<"INT-05-PARAM-005">>, r, R}),
-    ?assertEqual(<<"invalid_request">>, error_code(R)),
+    ?assertEqual(200, maps:get(status, R), {case_id, <<"INT-05-PARAM-005">>, r, R}),
+    Json = jsone:decode(maps:get(body, R)),
+    ?assertEqual(1, maps:get(<<"added">>, Json), {case_id, <<"INT-05-PARAM-005">>, json, Json}),
+    ?assertEqual(
+        1,
+        maps:get(<<"backfilled_workspace_members">>, Json),
+        {case_id, <<"INT-05-PARAM-005">>, json, Json}
+    ),
     ok.
 
 t05_unknown_group(State) ->
@@ -506,7 +524,7 @@ members_path(GroupId) ->
 
 send(State, Method, Path, Body, IdemKey) ->
     Headers = maps:merge(
-        intbe02_http_support:auth(maps:get(cred_a, State)),
+        intbe02_sso_support:sys_headers(State),
         intbe02_http_support:idem(IdemKey)
     ),
     intbe02_http_support:http(maps:get(port, State), Method, Path, Body, Headers).

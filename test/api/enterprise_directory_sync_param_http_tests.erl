@@ -29,25 +29,26 @@ directory_sync_matrix_test_() ->
     {timeout, 900, {setup, fun setup/0, fun teardown/1, fun build_cases/1}}.
 
 setup() ->
-    State0 = intbe02_http_support:setup_all(),
-    %% 真值（r1 实证）：App 域 sync 需预配 enabled source 行（无行=403
-    %% directory_source_not_configured fail-closed）→ setup 种 bound+enabled
-    %% 行（organization_id=OrgA，owner=H_A1，授权窗 30 天）
+    State0 = intbe02_sso_support:setup_all(),
+    %% R07 腿迁移（IMBOY_Internal_API_ROOT）：App 凭证腿已删，全套件换 sso
+    %% 系统腿。真值不变：sync 需预配 enabled source 行（无行=403
+    %% directory_source_not_configured fail-closed）→ setup 种 ibs_ 源行
+    %%（integration_system_id=SSO_SYS，org pin=OrgA，uq_edos_source_org
+    %% 本源首行）
     Conn = maps:get(conn, State0),
-    AppA = maps:get(app_a, State0),
     OrgA = intbe02_http_support:fixture(org_a, State0),
-    H1 = intbe02_http_support:fixture(h_a1, State0),
+    SysId = maps:get(system_id, maps:get(sso, State0)),
     {ok, _} =
         elib_pg:query(
             Conn,
             <<
                 "INSERT INTO enterprise_directory_organization_source"
-                " (application_id, external_organization_id, organization_id,"
-                "  confirmed_owner_user_id, enabled, authorization_expires_at)"
-                " VALUES ($1, 'ext-org-1', $2, $3, true, NOW() + INTERVAL '30 days')"
+                " (integration_system_id, external_organization_id,"
+                "  organization_id, enabled)"
+                " VALUES ($1, 'intapi-sso-ext-org', $2, true)"
                 " ON CONFLICT DO NOTHING"
             >>,
-            [AppA, OrgA, H1]
+            [SysId, OrgA]
         ),
     State0.
 
@@ -115,16 +116,16 @@ t43_valid(State) ->
     Json = json(R),
     ?assertEqual(true, maps:get(<<"synced">>, Json)),
     ?assert(maps:is_key(<<"organization_id">>, Json), {org_id_missing, Json}),
-    AppA = maps:get(app_a, State),
+    SysId = maps:get(system_id, maps:get(sso, State)),
     {ok, [Row]} =
         elib_pg:query(
             maps:get(conn, State),
             <<
                 "SELECT enabled FROM enterprise_directory_organization_source"
-                " WHERE application_id = $1"
-                "   AND external_organization_id = 'ext-org-1'"
+                " WHERE integration_system_id = $1"
+                "   AND external_organization_id = 'intapi-sso-ext-org'"
             >>,
-            [AppA]
+            [SysId]
         ),
     ?assert(maps:is_key(<<"enabled">>, Row)),
     {ok, [_]} =
@@ -242,7 +243,7 @@ t43_ghost_parent(State) ->
     ok.
 
 t43_no_idem(State) ->
-    Headers = intbe02_http_support:auth(maps:get(cred_a, State)),
+    Headers = intbe02_sso_support:sys_headers(State),
     R =
         intbe02_http_support:http(
             maps:get(port, State), <<"POST">>, ?PATH, payload(1), Headers
@@ -295,7 +296,7 @@ t43_stale(State) ->
 
 org_map(Version) ->
     #{
-        <<"external_id">> => <<"ext-org-1">>,
+        <<"external_id">> => <<"intapi-sso-ext-org">>,
         <<"name">> => <<"Intapi Org">>,
         <<"version">> => Version
     }.
@@ -332,7 +333,7 @@ payload(Version) ->
 
 sync(State, Body, IdemKey) ->
     Headers = maps:merge(
-        intbe02_http_support:auth(maps:get(cred_a, State)),
+        intbe02_sso_support:sys_headers(State),
         intbe02_http_support:idem(IdemKey)
     ),
     intbe02_http_support:http(

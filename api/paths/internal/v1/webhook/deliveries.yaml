@@ -24,10 +24,10 @@ get:
     （versioned 迁移错误，DEC-INT23-COMPAT；不存在「带着 page 用游标」的
     过渡形态）。
   security:
-    - ibIntHmacCredential: []
-      ibIntHmacTimestamp: []
-      ibIntHmacNonce: []
-      ibIntHmacSignature: []
+    - ibsHmacCredential: []
+      ibsHmacTimestamp: []
+      ibsHmacNonce: []
+      ibsHmacSignature: []
   operationId: internalWebhookDeliveries
   parameters:
     - name: cursor

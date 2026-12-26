@@ -1,8 +1,8 @@
 -module(msg_journal_channel_revoke_http_tests).
 -include_lib("eunit/include/eunit.hrl").
 
-authenticated_personal_revoke_routes_to_wal_test() ->
-    pure_mock_fixture:run(fun() ->
+authenticated_personal_revoke_routes_to_wal_test_() ->
+    pure_mock_fixture:isolated(fun() ->
         Req = #{bindings => #{channel_id => <<"11">>, message_id => <<"51">>}},
         Auth = #{current_uid => 17},
         State = #{action => revoke_message, current_uid => 17, journal_http_auth => Auth},
@@ -44,7 +44,10 @@ authenticated_personal_revoke_routes_to_wal_test() ->
         )
     end).
 
-channel_wal_failure_does_not_downgrade_auth_test() ->
+channel_wal_failure_does_not_downgrade_auth_test_() ->
+    pure_mock_fixture:isolated(fun channel_wal_failure_does_not_downgrade_auth/0).
+
+channel_wal_failure_does_not_downgrade_auth() ->
     Req = #{
         method => <<"POST">>,
         path => <<"/api/v1/channel/11/message/51/revoke">>,

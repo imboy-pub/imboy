@@ -1,0 +1,111 @@
+parameters:
+  - name: announcement_id
+    in: path
+    required: true
+    description: 集成系统在当前组织使用的稳定公告业务标识。
+    schema: {type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$'}
+post:
+  tags: [internal]
+  operationId: internalAnnouncementDeliver
+  summary: 按目标受理系统公告
+  description: |
+    仅接受当前组织的有效集成系统签名。向业务请求中明确提供且已独立授权的目标投递。
+    每个目标独立提交；同组织、系统、业务 ID、目标组合重复同体保留原结果，
+    不同正文返回该目标的 conflict。失败结果可按同组合、同正文单独重试。
+    重要公告选择组织目标时为当前有效 Human 组织成员排入离线触达队列。群和频道目标各自交付；频道离线兜底须在授权范围内明确加入组织目标。
+    请求受理和设备收到、已读是不同状态。单目标事务提交结果不明时返回 unknown；
+    可用相同业务 ID 重试查证。群/频道的 PostgreSQL 写入权威关闭时拒绝该目标。
+  x-imboy-authentication: hmac
+  x-imboy-rate-bucket: internal_write
+  x-imboy-idempotency: required
+  security: &hmac
+    - ibsHmacCredential: []
+      ibsHmacTimestamp: []
+      ibsHmacNonce: []
+      ibsHmacSignature: []
+  parameters:
+    - &organization
+      name: X-IMBoy-Organization
+      in: header
+      required: true
+      schema: {type: string}
+    - name: Idempotency-Key
+      in: header
+      required: true
+      description: 请求关联键。逐目标重放与冲突按公告业务 ID、组织、系统和目标判定。
+      schema: {type: string, minLength: 1, maxLength: 128}
+  requestBody:
+    required: true
+    content:
+      application/json:
+        schema:
+          type: object
+          additionalProperties: false
+          required: [title, body, url, targets]
+          properties:
+            title: {type: string, minLength: 1, maxLength: 200}
+            body: {type: string, minLength: 1, maxLength: 2000}
+            url: {type: string, format: uri, maxLength: 2048}
+            important: {type: boolean, default: false}
+            targets:
+              type: array
+              minItems: 1
+              maxItems: 50
+              uniqueItems: true
+              items:
+                type: object
+                additionalProperties: false
+                required: [type, id]
+                properties:
+                  type: {type: string, enum: [organization, group, channel]}
+                  id: &id {type: integer, format: int64, minimum: 1}
+  responses:
+    '200': &delivery
+      description: 逐目标结果。部分失败仍返回本批次的结果列表。
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [announcement_id, targets]
+            properties:
+              announcement_id: {type: string}
+              targets:
+                type: array
+                items:
+                  type: object
+                  required: [target_type, target_id, state]
+                  properties:
+                    target_type: {type: string, enum: [organization, group, channel]}
+                    target_id: *id
+                    state: {type: string, enum: [succeeded, failed, conflict, unknown]}
+                    message_id: {type: [integer, 'null'], format: int64, minimum: 1}
+                    finished_at: {type: [string, 'null'], format: date-time}
+                    failure_code: {type: [string, 'null']}
+                    retryable: {type: boolean}
+    '400': &invalid {$ref: '../../../components/responses/internal/invalid_request.yaml'}
+    '401': &unauthorized {$ref: '../../../components/responses/internal/unauthorized.yaml'}
+    '403': &forbidden {$ref: '../../../components/responses/internal/forbidden.yaml'}
+    '429': &limited {$ref: '../../../components/responses/internal/rate_limited.yaml'}
+    '500': &failure {$ref: '../../../components/responses/internal/internal_error.yaml'}
+    '503': &unavailable {$ref: '../../../components/responses/internal/security_gate_closed.yaml'}
+
+get:
+  tags: [internal]
+  operationId: internalAnnouncementDeliveryStatus
+  summary: 查询当前系统的公告逐目标结果
+  description: 仅返回当前组织和当前集成系统的已记录受理结果。
+  x-imboy-authentication: hmac
+  x-imboy-rate-bucket: internal_read
+  x-imboy-idempotency: not_required
+  security: *hmac
+  parameters:
+    - *organization
+  responses:
+    '200': *delivery
+    '400': *invalid
+    '401': *unauthorized
+    '403': *forbidden
+    '404': {$ref: '../../../components/responses/internal/resource_not_found.yaml'}
+    '429': *limited
+    '500': *failure
+    '503': *unavailable

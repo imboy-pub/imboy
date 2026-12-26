@@ -12,7 +12,7 @@ The codec only authenticates the stored material and its binding.
 -define(MAX_VALUE_SIZE, 256).
 -define(KEY_PURPOSE, <<"imboy:enterprise-credential:journal-aead:v1">>).
 
--type domain() :: application | integration_system.
+-type domain() :: integration_system.
 -type binding() :: #{
     credential_domain := domain(),
     credential_id := pos_integer(),
@@ -21,7 +21,6 @@ The codec only authenticates the stored material and its binding.
 -type grant() :: #{
     source_id := pos_integer(),
     principal_user_id := pos_integer() | null,
-    application_organization_id => pos_integer(),
     signing_secret := binary(),
     expires_at_ms := pos_integer()
 }.
@@ -149,12 +148,12 @@ seal_wire(
                 credential_id => Credential,
                 organization_id => Organization
             },
-            Grant = maps:merge(maps:with([application_organization_id], Ctx), #{
+            Grant = #{
                 source_id => Source,
                 principal_user_id => Principal,
                 signing_secret => Secret,
                 expires_at_ms => Expires
-            }),
+            },
             Selection = maps:get(organization_selection_revision, Ctx, 0),
             case valid_selection(Domain, Locator, Grant, Selection) of
                 true ->
@@ -166,7 +165,7 @@ seal_wire(
                     case seal_bound(Scope, Domain, Expires, Grant, Now) of
                         {ok, Cipher} ->
                             Header =
-                                <<7, Credential:64, Organization:64, Epoch:64, Revision:64,
+                                <<8, Credential:64, Organization:64, Epoch:64, Revision:64,
                                     SourceRevision:64, OrgRevision:64, BindingRevision:64,
                                     BindingExpiry:64, Selection:64>>,
                             wire_envelope(Header, base64:decode(Cipher));
@@ -187,18 +186,11 @@ wire_org_revision(Domain, #{organization_binding := {Revision, Expiry}}, Expires
 wire_org_revision(_, _, _) ->
     {error, invalid_grant}.
 
-valid_selection(
-    application,
-    {wire_v1, application, _, absent},
-    #{application_organization_id := null},
-    Selection
-) ->
-    is_integer(Selection) andalso Selection > 0 andalso Selection =< ?MAX_INT;
 valid_selection(_, _, _, Selection) ->
     Selection =:= 0.
 
 validate_org_revision(Domain, Revision, Expiry, Expires) when
-    (Domain =:= application orelse Domain =:= integration_system),
+    Domain =:= integration_system,
     is_integer(Revision),
     Revision > 0,
     Revision =< ?MAX_INT,
@@ -224,7 +216,7 @@ wire_envelope(_, _) ->
 open_wire(
     Signed,
     Expires,
-    <<7, Credential:64, Organization:64, Epoch:64, Revision:64, SourceRevision:64, OrgRevision:64,
+    <<8, Credential:64, Organization:64, Epoch:64, Revision:64, SourceRevision:64, OrgRevision:64,
         BindingRevision:64, BindingExpiry:64, Selection:64, Cipher/binary>> = Value,
     Now
 ) when
@@ -288,7 +280,6 @@ wire_locator(#{credential_domain := Domain, prefix := Prefix, headers := Headers
 wire_locator(_) ->
     {error, invalid_grant}.
 
-prefix_digits(application, <<"ib_int_", Digits/binary>>) -> digits(Digits);
 prefix_digits(integration_system, <<"ibs_", Digits/binary>>) -> digits(Digits);
 prefix_digits(_, _) -> false.
 
@@ -303,7 +294,7 @@ scope({Locator, Binding}) ->
         Error -> Error
     end;
 scope(#{credential_domain := Domain, credential_id := Credential, organization_id := Organization}) when
-    (Domain =:= application orelse Domain =:= integration_system),
+    Domain =:= integration_system,
     is_integer(Credential),
     Credential > 0,
     Credential =< ?MAX_INT,
@@ -381,7 +372,8 @@ deadline(_, _) ->
     {error, invalid_grant}.
 
 encode(
-    Domain, #{source_id := Source, principal_user_id := Principal, signing_secret := Secret} = Grant
+    integration_system,
+    #{source_id := Source, principal_user_id := Principal, signing_secret := Secret} = Grant
 ) when
     is_integer(Source),
     Source > 0,
@@ -390,21 +382,8 @@ encode(
     byte_size(Secret) >= 32,
     byte_size(Secret) =< 96
 ->
-    case {Domain, Principal, maps:get(application_organization_id, Grant, undefined)} of
-        {application, null, null} ->
-            {ok, <<1, Source:64, 0:64, 0:64, Secret/binary>>};
-        {application, null, Home} when is_integer(Home), Home > 0, Home =< ?MAX_INT ->
-            {ok, <<1, Source:64, 0:64, Home:64, Secret/binary>>};
-        {application, User, Home} when
-            is_integer(User),
-            User > 0,
-            User =< ?MAX_INT,
-            is_integer(Home),
-            Home > 0,
-            Home =< ?MAX_INT
-        ->
-            {ok, <<1, Source:64, User:64, Home:64, Secret/binary>>};
-        {integration_system, null, undefined} ->
+    case {Principal, maps:is_key(application_organization_id, Grant)} of
+        {null, false} ->
             {ok, <<1, Source:64, 0:64, 0:64, Secret/binary>>};
         _ ->
             {error, invalid_grant}
@@ -412,26 +391,15 @@ encode(
 encode(_, _) ->
     {error, invalid_grant}.
 
-decode(Domain, Expires, <<1, Source:64, Principal:64, Home:64, Secret/binary>>) ->
+decode(integration_system, Expires, <<1, Source:64, 0:64, 0:64, Secret/binary>>) ->
     Grant = #{
         source_id => Source,
-        principal_user_id =>
-            case Principal of
-                0 -> null;
-                _ -> Principal
-            end,
+        principal_user_id => null,
         signing_secret => Secret,
         expires_at_ms => Expires
     },
-    Decoded =
-        case Domain of
-            application when Home =:= 0 -> Grant#{application_organization_id => null};
-            application -> Grant#{application_organization_id => Home};
-            integration_system when Home =:= 0 -> Grant;
-            _ -> #{}
-        end,
-    case encode(Domain, Decoded) of
-        {ok, _} -> {ok, Decoded};
+    case encode(integration_system, Grant) of
+        {ok, _} -> {ok, Grant};
         Error -> Error
     end;
 decode(_, _, _) ->

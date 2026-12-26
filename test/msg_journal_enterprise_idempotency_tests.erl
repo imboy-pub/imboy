@@ -3,11 +3,10 @@
 
 scope_is_shared_across_message_routes_test() ->
     with_ttl(86400, fun() ->
-        App = #{organization_id => 31, source_kind => application, application_id => 42},
-        Integration = #{organization_id => 31, source_kind => integration_system, source_id => 42},
-        Direct = prepare(App, <<"/api/internal/v1/messages/direct">>, #{<<"body">> => <<"hello">>}),
-        Group = prepare(App, <<"/api/internal/v1/groups/7/messages">>, #{<<"body">> => <<"hello">>}),
-        Channel = prepare(App, <<"/api/internal/v1/channels/7/messages">>, #{
+        Ctx = #{organization_id => 31, source_kind => integration_system, source_id => 42},
+        Direct = prepare(Ctx, <<"/api/internal/v1/messages/direct">>, #{<<"body">> => <<"hello">>}),
+        Group = prepare(Ctx, <<"/api/internal/v1/groups/7/messages">>, #{<<"body">> => <<"hello">>}),
+        Channel = prepare(Ctx, <<"/api/internal/v1/channels/7/messages">>, #{
             <<"body">> => <<"hello">>
         }),
         #{key := Key, digest := Digest, ttl_ms := 86400000} = Direct,
@@ -17,26 +16,31 @@ scope_is_shared_across_message_routes_test() ->
         ?assertNotEqual(Digest, maps:get(digest, Channel)),
         ?assertNotEqual(maps:get(digest, Group), maps:get(digest, Channel)),
         ?assertNotEqual(
-            Key, maps:get(key, prepare(Integration, <<"/api/internal/v1/messages/direct">>, #{}))
-        ),
-        ?assertNotEqual(
             Key,
             maps:get(
                 key,
-                prepare(App#{organization_id := 32}, <<"/api/internal/v1/messages/direct">>, #{})
+                prepare(
+                    Ctx#{organization_id := 32},
+                    <<"/api/internal/v1/messages/direct">>,
+                    #{}
+                )
             )
         ),
         ?assertNotEqual(
             Key,
             maps:get(
                 key,
-                prepare(App#{application_id := 43}, <<"/api/internal/v1/messages/direct">>, #{})
+                prepare(
+                    Ctx#{source_id := 43},
+                    <<"/api/internal/v1/messages/direct">>,
+                    #{}
+                )
             )
         ),
         ?assertMatch(
             #{key := Key, digest := Digest},
             prepare(
-                App#{credential_id => 81},
+                Ctx#{credential_id => 81},
                 <<"/api/internal/v1/messages/direct">>,
                 #{<<"body">> => <<"hello">>}
             )
@@ -45,7 +49,7 @@ scope_is_shared_across_message_routes_test() ->
 
 same_request_replays_exact_committed_response_test() ->
     with_ttl(3, fun() ->
-        Ctx = #{organization_id => 31, application_id => 42},
+        Ctx = #{organization_id => 31, source_kind => integration_system, source_id => 42},
         Path = <<"/api/internal/v1/messages/direct">>,
         Request = prepare(Ctx, Path, <<"{\"y\":2,\"x\":1}">>),
         CanonicalTwin = prepare(Ctx, Path, <<"{\"x\":1,\"y\":2}">>),
@@ -97,16 +101,21 @@ same_request_replays_exact_committed_response_test() ->
 
 request_identity_uses_existing_canonical_contract_test() ->
     with_ttl(86400, fun() ->
-        Ctx = #{organization_id => 31, application_id => 42},
+        Ctx = #{organization_id => 31, source_kind => integration_system, source_id => 42},
         Path = <<"/api/internal/v1/messages/direct">>,
         ?assertEqual(
             {error, invalid_request},
             msg_journal_enterprise_idempotency:prepare(Ctx, <<"\n">>, <<"POST">>, Path, #{})
         ),
+        %% 退役 application 域：无 credential 域（source_id）的 Ctx 一律 invalid_request。
         ?assertEqual(
             {error, invalid_request},
             msg_journal_enterprise_idempotency:prepare(
-                Ctx#{source_kind => integration_system}, <<"k">>, <<"POST">>, Path, #{}
+                #{organization_id => 31, source_kind => application, application_id => 42},
+                <<"k">>,
+                <<"POST">>,
+                Path,
+                #{}
             )
         ),
         ?assertEqual(
@@ -124,13 +133,13 @@ request_identity_uses_existing_canonical_contract_test() ->
 
 pg_receipt_preserves_scope_expiry_and_original_bytes_test() ->
     with_ttl(86400, fun() ->
-        App = #{organization_id => 31, source_kind => application, application_id => 42},
-        Direct = prepare(App, <<"/api/internal/v1/messages/direct">>, #{}),
+        Ctx = #{organization_id => 31, source_kind => integration_system, source_id => 42},
+        Direct = prepare(Ctx, <<"/api/internal/v1/messages/direct">>, #{}),
         Digest = maps:get(digest, Direct),
         Body = <<"{ \"msg_id\": \"original\", \"accepted\": true }">>,
         Base = #{
             <<"organization_id">> => 31,
-            <<"source_kind">> => <<"application">>,
+            <<"source_kind">> => <<"integration_system">>,
             <<"source_id">> => 42,
             <<"idempotency_key">> => <<"key-1">>,
             <<"request_digest">> => binary:encode_hex(Digest, lowercase),
@@ -162,12 +171,13 @@ pg_receipt_preserves_scope_expiry_and_original_bytes_test() ->
         ?assertEqual(
             {error, invalid_receipt}, msg_journal_enterprise_idempotency:prepare_pg_occupancy(Base)
         ),
-        Integration = #{organization_id => 31, source_kind => integration_system, source_id => 42},
-        #{key := IntegrationKey} = prepare(
-            Integration, <<"/api/internal/v1/messages/direct">>, #{}
-        ),
-        ?assertMatch(
-            {ok, #{key := IntegrationKey}},
+        ?assertEqual(
+            {ok, #{
+                key => maps:get(key, Direct),
+                digest => Digest,
+                expires_at_ms => 56999,
+                response => #{resource_id => 123, response_code => 200, response_body => Body}
+            }},
             msg_journal_enterprise_idempotency:prepare_pg_receipt(
                 Base#{<<"source_kind">> := <<"integration_system">>}
             )
@@ -222,14 +232,19 @@ sealed_existing_route_replays_with_read_only_pg_lookup_test() ->
         meck:expect(
             msg_journal_enterprise_external_receipt,
             admit_tx,
-            fun(conn, 11, #{organization_id := 3, source_kind := application, source_id := 7}, _) ->
+            fun(
+                conn,
+                11,
+                #{organization_id := 3, source_kind := integration_system, source_id := 7},
+                _
+            ) ->
                 {ok, existing, 4010}
             end
         ),
         meck:expect(
             enterprise_internal_idempotency_repo,
             find_tx,
-            [conn, 3, application, 7, Key],
+            [conn, 3, integration_system, 7, Key],
             meck:seq([{ok, Reply}, {ok, Reply#{<<"expires_at_ms">> := 4011}}, {error, not_found}])
         ),
         ?assertMatch(
@@ -257,7 +272,16 @@ sealed_external_new_grant_records_only_allowed_resource_test() ->
         meck:expect(
             enterprise_internal_idempotency_repo,
             record_tx,
-            fun(conn, 3, application, 7, KeyArg, <<"enterprise_friend_request">>, DigestArg, _) when
+            fun(
+                conn,
+                3,
+                integration_system,
+                7,
+                KeyArg,
+                <<"enterprise_friend_request">>,
+                DigestArg,
+                _
+            ) when
                 KeyArg =:= Key, DigestArg =:= Digest
             ->
                 {ok, inserted, #{}}
@@ -293,12 +317,14 @@ with_sealed_idempotency(Test) ->
             fun(conn) -> {ok, #{epoch => 11, total => 1, sealed_digest => <<1:256>>}} end
         ),
         meck:expect(enterprise_internal_idempotency_repo, serialize_tx, fun(
-            conn, application, 7, _
+            conn, integration_system, 7, _
         ) ->
             ok
         end),
         Test(
-            #{organization_id => 3, application_id => 7}, <<"scope-key">>, binary:copy(<<"a">>, 64)
+            #{organization_id => 3, source_kind => integration_system, source_id => 7},
+            <<"scope-key">>,
+            binary:copy(<<"a">>, 64)
         )
     after
         meck:unload(Modules)

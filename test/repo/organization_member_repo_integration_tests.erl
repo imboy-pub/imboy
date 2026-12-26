@@ -231,10 +231,20 @@ try_drop_db(Server, DbName) ->
     end.
 
 with_rollback(Conn, Fun) ->
+    %% Repo writes register post-commit revision actions through elib_pg; in
+    %% production they run inside elib_pg:with_tx. The test keeps a raw
+    %% BEGIN/ROLLBACK transaction, so expose the same transaction context and
+    %% never run the registered actions when the test rolls back.
+    PreviousContext = get(elib_pg_commit_actions),
+    put(elib_pg_commit_actions, {Conn, #{}}),
     ok = squery(Conn, <<"BEGIN">>),
     try
         Fun(Conn)
     after
+        case PreviousContext of
+            undefined -> erase(elib_pg_commit_actions);
+            Value -> put(elib_pg_commit_actions, Value)
+        end,
         %% parse 段错误会把连接置为粘性 sync_required（epgsql_cmd_parse.erl
         %% L76-78；epgsql_sock.erl L375-380），不显式 sync 则此处 ROLLBACK
         %% 必得 {sql_error, sync_required} 并掩盖测试体原始错误（rv7 全量

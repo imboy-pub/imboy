@@ -61,17 +61,17 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup Erlang/OTP toolchain
-        uses: erlef/setup-beam@v1
+        uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1
         id: beam
         with:
           otp-version: ${{ matrix.otp }}
           rebar3-version: '3.27'
 
       - name: Cache dependencies and build artifacts
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             deps
@@ -112,17 +112,17 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup Erlang/OTP toolchain
-        uses: erlef/setup-beam@v1
+        uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1
         id: beam
         with:
           otp-version: "28"
           rebar3-version: '3.27'
 
       - name: Cache dependencies and build artifacts
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             deps
@@ -156,7 +156,10 @@ jobs:
         # 零改动即连；夜间一次性 scratch，跑完随 runner 销毁。
         run: |
           set -euo pipefail
-          docker run -d --name imboy_pg_eunit             -e POSTGRES_USER=imboy_user             -e POSTGRES_PASSWORD=abc54321             -e POSTGRES_DB=imboy_v1             -p 4323:5432 imboy-pg18:ci
+          docker run -d --name imboy_pg_eunit \
+            --label "imboy.test.owner=nightly-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
+            -e POSTGRES_USER=imboy_user -e POSTGRES_PASSWORD=abc54321 -e POSTGRES_DB=imboy_v1 \
+            -p 127.0.0.1:4323:5432 imboy-pg18:ci
           for i in $(seq 1 60); do
             # The temporary init server only listens on Unix sockets.
             if docker exec imboy_pg_eunit pg_isready -h 127.0.0.1 -U imboy_user -d imboy_v1 >/dev/null 2>&1; then
@@ -196,8 +199,35 @@ jobs:
           # 原 `make eunit` 裸口径缺 -config 注入，依赖 app 启动的用例级联失败。
           # 不带 EUNIT_MODS = erlang.mk 默认全量 test/*_tests（本地 4 批分跑仅是
           # 宿主 8min SIGTERM 限制的适配，CI 单跑无此限制，见 W1-A01）。
+          set -euo pipefail
+          owner="$(docker inspect -f '{{index .Config.Labels "imboy.test.owner"}}' imboy_pg_eunit)"
+          [[ "$owner" == "nightly-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" ]]
+          [[ "$(docker port imboy_pg_eunit 5432/tcp)" == "127.0.0.1:4323" ]]
           docker pull dxflrs/garage:v2.3.0
-          bash test/scripts/imboy/enterprise_asset_garage_gate.sh -- \
+          proof_password="$(openssl rand -hex 32)"
+          echo "::add-mask::$proof_password"
+          # The production proof escript rejects the application login. Provision the
+          # restricted login only on this job's migrated, loopback-only scratch PG.
+          printf "%s\n" "CREATE ROLE imboy_eb_proof_worker LOGIN NOINHERIT PASSWORD '$proof_password';" \
+            'GRANT eb_direct_proof_worker TO imboy_eb_proof_worker;' |
+            docker exec -i imboy_pg_eunit psql -X -U imboy_user -d imboy_v1 -v ON_ERROR_STOP=1 -q
+          # 候选模板克隆：在上方迁移到 head 的本栈 scratch PG 上构建/复用模板，
+          # 仅在拿到合法 "<system_identifier>:<digest12>" 时导出绑定（空串会被
+          # inttest_marker_db 判为 invalid_candidate_template_binding）；失败回退 fresh。
+          # 注意：必须放在 EB_PROOF_PG_* 续行之前，否则续行会被注释吞掉、凭据无法传给子进程。
+          make_bin=make
+          make --version 2>/dev/null | grep -q 'GNU Make 4' || make_bin=gmake
+          template_binding="$(bash scripts/ci/ensure_marker_template.sh config/sys "${RUNNER_TEMP:-/tmp}/marker-template.log" "$make_bin")"
+          if [[ "$template_binding" =~ ^[0-9]+:[0-9a-f]{12}$ ]]; then
+            export IMBOY_EUNIT_MARKER_TEMPLATE="$template_binding"
+            echo "candidate template binding: $template_binding"
+          else
+            unset IMBOY_EUNIT_MARKER_TEMPLATE
+            echo "candidate template unavailable; opted-in fixtures provision fresh"
+          fi
+          EB_PROOF_PG_HOST=127.0.0.1 EB_PROOF_PG_PORT=4323 EB_PROOF_PG_DB=imboy_v1 \
+          EB_PROOF_PG_USER=imboy_eb_proof_worker EB_PROOF_PG_PASSWORD="$proof_password" EB_PROOF_PG_SSL=false \
+          bash test/scripts/imboy/enterprise_asset_garage_gate.sh --with-eb-proof -- \
             bash .qa/nightly-gate.sh full-eunit eunit-full.log \
               -- env IMBOYENV=local make eunit-local EUNIT_CONFIG=config/sys EUNIT_USE_RELAY=0
 
@@ -214,7 +244,7 @@ jobs:
 
       - name: Upload EUnit logs
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: eunit-full-log
           path: |
@@ -245,17 +275,17 @@ jobs:
     timeout-minutes: 45
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup Erlang/OTP toolchain
-        uses: erlef/setup-beam@v1
+        uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1
         id: beam
         with:
           otp-version: "28"
           rebar3-version: '3.27'
 
       - name: Cache dependencies and build artifacts
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             deps
@@ -322,7 +352,7 @@ jobs:
 
       - name: Upload REST CT reports
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: rest-ct-reports
           path: |
@@ -352,17 +382,17 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup Erlang/OTP toolchain
-        uses: erlef/setup-beam@v1
+        uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1
         id: beam
         with:
           otp-version: "28"
           rebar3-version: '3.27'
 
       - name: Cache dependencies, build artifacts and PLT
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             deps
@@ -390,7 +420,7 @@ jobs:
 
       - name: Upload Dialyzer logs
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: dialyze-log
           path: |
@@ -420,17 +450,17 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup Erlang/OTP toolchain
-        uses: erlef/setup-beam@v1
+        uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1
         id: beam
         with:
           otp-version: "28"
           rebar3-version: '3.27'
 
       - name: Cache dependencies and build artifacts
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             deps
@@ -440,7 +470,7 @@ jobs:
           key: ubuntu-24.04-${{ runner.arch }}-otp${{ steps.beam.outputs.otp-version }}-beam-${{ hashFiles('Makefile', 'erlang.mk', 'include/*.mk') }}
 
       - name: Cache Gradualizer escript
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: tools/gradualizer
           key: ubuntu-24.04-${{ runner.arch }}-otp${{ steps.beam.outputs.otp-version }}-gradualizer-23533d7eb7541d8a146a507e837fdfff6499a202
@@ -467,7 +497,7 @@ jobs:
 
       - name: Upload Gradualizer logs
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: gradualizer-logs
           path: .gradualizer/logs
@@ -499,23 +529,23 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup Erlang/OTP toolchain
-        uses: erlef/setup-beam@v1
+        uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1
         id: beam
         with:
           otp-version: "28"
           rebar3-version: '3.27'
 
       - name: Setup JDK 17 (eqWAlizer 为 Scala jar)
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
           java-version: "17"
 
       - name: Cache dependencies and build artifacts
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             deps
@@ -525,7 +555,7 @@ jobs:
           key: ubuntu-24.04-${{ runner.arch }}-otp${{ steps.beam.outputs.otp-version }}-beam-${{ hashFiles('Makefile', 'erlang.mk', 'include/*.mk') }}
 
       - name: Cache ELP binary and eqwalizer_support
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: .elp
           key: ubuntu-24.04-${{ runner.arch }}-elp-2026-06-10-${{ hashFiles('.elp.toml', 'Makefile') }}
@@ -563,7 +593,7 @@ jobs:
 
       - name: Upload eqWAlizer logs
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: eqwalizer-lib-logs
           path: .elp/logs
@@ -587,10 +617,10 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup Erlang/OTP
-        uses: erlef/setup-beam@v1
+        uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1
         id: beam
         with:
           otp-version: '28'
@@ -626,7 +656,7 @@ jobs:
 
       - name: Upload elvis logs
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: elvis-log
           path: |
@@ -665,17 +695,17 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup Erlang/OTP toolchain
-        uses: erlef/setup-beam@v1
+        uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1
         id: beam
         with:
           otp-version: "28"
           rebar3-version: '3.27'
 
       - name: Cache dependencies and build artifacts
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             deps

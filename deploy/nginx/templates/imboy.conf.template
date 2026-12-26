@@ -194,6 +194,10 @@ server {
         add_header Vary Origin always;
         if ($storage_cors_denied) { return 403; }
         if ($request_method = OPTIONS) { return 204; }
+        # 防止宿主 nginx 全局 proxy_cache 继承把 HEAD 转为 GET 回填缓存，
+        # 破坏 SigV4 预签名 URL 的 method 绑定（403 Invalid signature）。
+        proxy_cache off;
+        proxy_cache_convert_head off;
         proxy_pass http://${S3_UPSTREAM}/;
         proxy_http_version 1.1;
         proxy_set_header Host              $host;

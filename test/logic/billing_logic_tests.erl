@@ -57,7 +57,7 @@ decode_jsonb_test() ->
 %% 毫秒时间戳 → timestamptz SQL 片段
 ts_ms_to_sql_test() ->
     ?assertEqual(
-        <<"to_timestamp(1771481621000::bigint/1000)">>,
+        <<"to_timestamp(1771481621000::bigint/1000.0)">>,
         billing_logic:ts_ms_to_sql(1771481621000)
     ).
 

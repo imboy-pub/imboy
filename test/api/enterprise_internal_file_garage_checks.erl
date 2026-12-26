@@ -2,6 +2,14 @@
 -export([run/0]).
 -include_lib("eunit/include/eunit.hrl").
 
+internal_file_garage_test_() ->
+    case missing_garage_env() of
+        none ->
+            {timeout, 900, fun run/0};
+        Name ->
+            fun() -> error({missing_garage_env, Name}) end
+    end.
+
 run() ->
     {ok, _} = application:ensure_all_started(inets),
     %% V3-14 S3-only 直传：真 Garage env 必须先于 setup_all 声明——
@@ -16,36 +24,35 @@ run() ->
         access_key => env("IMBOY_TEST_ACCESS"),
         secret_key => env("IMBOY_TEST_SECRET")
     }),
-    S = intbe02_http_support:setup_all(),
+    %% R05b：应用域凭证腿已被 R04 删除——setup 换 sso_support（=http setup_all
+    %% + ibs_ 系统种子），主腿走 sys_headers/1。
+    S = intbe02_sso_support:setup_all(),
     try
         journey(S),
         io:format("INTERNAL_FILE_REAL_GARAGE_RESULT=ok~n")
     after
-        intbe02_http_support:teardown_all(S),
-        application:unset_env(imboy, garage),
-        inttest_marker_db:release(S)
+        intbe02_sso_support:teardown_all(S)
     end.
 
 journey(S) ->
     C = maps:get(conn, S),
-    Auth = intbe02_http_support:auth(maps:get(cred_a, S)),
-    App = maps:get(app_a, S),
+    Auth = intbe02_sso_support:sys_headers(S),
+    SysId = maps:get(system_id, maps:get(sso, S)),
     Before = count(
         C,
         <<"SELECT count(*)::int AS n FROM enterprise_audit_event WHERE action='file.confirmed'">>,
         []
     ),
     Bytes = <<"synthetic real Internal file bytes">>,
-    {Presign, Key} = presign_and_missing(S, C, Auth, Before),
+    {Presign, Key} = presign_and_missing(S, C, Auth, SysId, Before),
     Body = #{<<"object_key">> => Key},
     real_upload(Presign, Key, Bytes),
     check_foreign(S, C, Auth, Key, Bytes, Before),
     Confirmed = confirm(S, C, Auth, Body, Key, Bytes),
-    check_row(C, App, Key, Confirmed, Bytes),
+    check_row(C, SysId, Key, Confirmed, Bytes),
     replay(S, C, Auth, Body, Key, Confirmed, Before).
 
-presign_and_missing(S, C, Auth, Before) ->
-    App = maps:get(app_a, S),
+presign_and_missing(S, C, Auth, SysId, Before) ->
     Presign = ok_json(
         post(
             S,
@@ -60,7 +67,7 @@ presign_and_missing(S, C, Auth, Before) ->
         )
     ),
     Key = maps:get(<<"object_key">>, Presign),
-    ?assert(enterprise_asset_repo:owned_key(Key, 995101, App)),
+    ?assert(enterprise_asset_repo:owned_key(Key, integration_system, 995101, SysId)),
     Body = #{<<"object_key">> => Key},
     Missing = post(S, <<"/api/internal/v1/files/confirm">>, Body, Auth, <<"real-file-missing">>),
     error_json(Missing, <<"invalid_request">>),
@@ -93,22 +100,61 @@ real_upload(Presign, Key, Bytes) ->
     ?assertEqual(<<"text/plain">>, Type),
     io:format("INTERNAL_FILE_PRESIGN_REAL_PUT_HEAD=PASS~n").
 
-%% 跨 Org 凭证（一次性；fixture 主链不常备 ORG_B 凭证）：995102 域
-%% 对 995101 域 Key 的 confirm 必须 resource_not_found（同体不可见）。
-foreign_org_credential(C) ->
-    {ok, AppB} = enterprise_application_repo:create_tx(
-        C, 995102, <<"real-file-foreign-org-app">>, <<"synthetic foreign org oa">>, null
+%% R05b：跨 Org 系统凭证（绑定 995102 的第二个 ibs_ 系统；一次性段 99595x，
+%% 与 sso_support 995901/995902 不冲突）：995102 域对 995101 域 Key 的
+%% confirm 必须 resource_not_found（同体不可见）。返回带本系统外部组织头的
+%% sys_headers 形状（post/merge 直接消费）。
+foreign_system_headers(C) ->
+    SysId = 995951,
+    KeyId = 995952,
+    Prefix = <<"ibs_995952">>,
+    Secret = <<"intapi_foreign_secret_0123456789abcdefgh">>,
+    ExtOrg = <<"intapi-file-foreign-ext-org">>,
+    ok = insert(
+        C,
+        <<
+            "INSERT INTO enterprise_integration_system"
+            " (id,name,display_name,status) VALUES ($1,'intapi-file-foreign-sys',"
+            "'intapi-file-foreign-sys','active') ON CONFLICT (name) DO NOTHING"
+        >>,
+        [SysId]
     ),
-    intbe02_http_support:issue_credential(
-        C, 995102, maps:get(<<"id">>, AppB), <<"real_file_foreign_secret_0123456789abcdef">>
-    ).
+    ok = insert(
+        C,
+        <<
+            "INSERT INTO enterprise_integration_org_binding"
+            " (system_id, external_organization_id, organization_id, enabled)"
+            " VALUES ($1,$2,995102,true)"
+        >>,
+        [SysId, ExtOrg]
+    ),
+    {ok, PageKey} = application:get_env(imboy, postgre_aes_key),
+    {ok, SecretEnc} = elib_cipher:aes_gcm_encrypt(Secret, crypto:hash(sha256, PageKey)),
+    ok = insert(
+        C,
+        <<
+            "INSERT INTO enterprise_integration_access_key"
+            " (id, integration_system_id, credential_prefix, status, signing_secret_enc)"
+            " VALUES ($1,$2,$3,'active',$4)"
+        >>,
+        [KeyId, SysId, Prefix, SecretEnc]
+    ),
+    #{
+        <<"x-imboy-organization">> => ExtOrg,
+        signed_credential => <<Prefix/binary, ".", Secret/binary>>
+    }.
+
+insert(C, Sql, Params) ->
+    case elib_pg:query(C, Sql, Params) of
+        {ok, _} -> ok;
+        {error, Reason} -> erlang:error({internal_file_foreign_seed_sql_error, Reason})
+    end.
 
 foreign_object(C, Bytes) ->
-    {ok, ForeignApp} = enterprise_application_repo:create_tx(
-        C, 995102, <<"real-file-foreign-app">>, <<"synthetic foreign storage app">>, null
-    ),
+    %% R05b：他域 key 用 ibs_ 系统槽位形（与 foreign_system_headers 的
+    %% 995951 系统种子同 (org, sys) 对，v3-14 同体不可见负例保持原语义）。
     Foreign = enterprise_asset_repo:build_object_key(
-        995102, maps:get(<<"id">>, ForeignApp), <<"foreign.txt">>
+        integration_system, 995102, 995951, <<"foreign.txt">>
     ),
     Bucket = elib_oss:get_bucket(<<"enterprise">>),
     {ok, inserted} = enterprise_asset_repo:pending_add_tx(C, Foreign, Bucket, <<"enterprise">>),
@@ -129,7 +175,7 @@ foreign_object(C, Bytes) ->
 check_foreign(S, C, Auth, Key, Bytes, Before) ->
     Body = #{<<"object_key">> => Key},
     {Bucket, Foreign} = foreign_object(C, Bytes),
-    ForeignCred = foreign_org_credential(C),
+    ForeignHeaders = foreign_system_headers(C),
     %% V3-14 同体不可见：他域 key 对本主体一律 resource_not_found
     %% （不泄露存在性/归属；旧实现的 invalid_request 属信息泄露面）。
     error_json(
@@ -158,7 +204,7 @@ check_foreign(S, C, Auth, Key, Bytes, Before) ->
             S,
             <<"/api/internal/v1/files/confirm">>,
             Body,
-            intbe02_http_support:auth(ForeignCred),
+            ForeignHeaders,
             <<"real-file-scope">>
         ),
         <<"resource_not_found">>
@@ -177,7 +223,7 @@ confirm(S, C, Auth, Body, Key, Bytes) ->
     ?assertEqual(1, attachment_count(C, Key)),
     Confirmed.
 
-check_row(C, App, Key, Confirmed, Bytes) ->
+check_row(C, SysId, Key, Confirmed, Bytes) ->
     Row = intbe02_http_support:one(
         C,
         <<"SELECT id,size,mime_type,scope,scope_ref,info,cipher IS NULL AS clear FROM attachment WHERE path=$1">>,
@@ -186,14 +232,21 @@ check_row(C, App, Key, Confirmed, Bytes) ->
     ?assertEqual(maps:get(<<"file_id">>, Confirmed), maps:get(<<"id">>, Row)),
     ?assertEqual(byte_size(Bytes), maps:get(<<"size">>, Row)),
     ?assertEqual(<<"enterprise">>, maps:get(<<"scope">>, Row)),
-    ?assertEqual(enterprise_asset_repo:scope_ref(995101, App), maps:get(<<"scope_ref">>, Row)),
+    %% R05b：系统槽位行 scope_ref=org:<org>/sys:<sys>，origin 元数据无
+    %% origin_application_id（不伪造 null App 归属）。
+    ?assertEqual(
+        enterprise_asset_repo:scope_ref(integration_system, 995101, SysId),
+        maps:get(<<"scope_ref">>, Row)
+    ),
     ?assertEqual(true, maps:get(<<"clear">>, Row)),
     Info =
         case maps:get(<<"info">>, Row) of
             V when is_map(V) -> V;
             V -> jsone:decode(V)
         end,
-    ?assertEqual(App, maps:get(<<"origin_application_id">>, Info)),
+    ?assertEqual(<<"enterprise_integration_system">>, maps:get(<<"origin_kind">>, Info)),
+    ?assertEqual(SysId, maps:get(<<"origin_integration_system_id">>, Info)),
+    ?assertNot(maps:is_key(<<"origin_application_id">>, Info)),
     io:format("INTERNAL_FILE_CONFIRMED_ACTUAL_SIZE_OWNERSHIP=PASS~n").
 
 replay(S, C, Auth, Body, Key, Confirmed, Before) ->
@@ -243,3 +296,21 @@ pending_count(C, Key) ->
     ).
 count(C, Sql, Params) -> maps:get(<<"n">>, intbe02_http_support:one(C, Sql, Params)).
 env(Name) -> list_to_binary(os:getenv(Name)).
+
+missing_garage_env() ->
+    missing_garage_env(["IMBOY_TEST_ENDPOINT", "IMBOY_TEST_ACCESS", "IMBOY_TEST_SECRET"]).
+
+missing_garage_env([]) ->
+    none;
+missing_garage_env([Name | Rest]) ->
+    case present_env(Name) of
+        true -> missing_garage_env(Rest);
+        false -> Name
+    end.
+
+present_env(Name) ->
+    case os:getenv(Name) of
+        false -> false;
+        "" -> false;
+        _ -> true
+    end.

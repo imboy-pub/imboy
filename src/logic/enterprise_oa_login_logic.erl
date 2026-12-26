@@ -6,35 +6,58 @@ issue(Ctx, P) ->
     case validate_issue(P) of
         ok ->
             transaction(fun(C) ->
-                App = maps:get(application_id, Ctx),
-                Cred = maps:get(credential_id, Ctx),
-                _ = must(authority(C, Ctx)),
-                Ticket = random_token(),
-                _ = must(
-                    enterprise_oa_login_repo:issue_tx(
-                        C,
-                        digest(Ticket),
-                        App,
-                        Cred,
-                        maps:get(<<"external_user_id">>, P),
-                        {maps:get(<<"intent">>, P), maps:get(<<"code_challenge">>, P)}
-                    )
-                ),
-                audit(C, App, <<"oa.login_ticket_issued">>, #{}),
-                _ = must(authority(C, Ctx)),
-                {ok, #{<<"ticket">> => Ticket, <<"expires_in">> => 60}}
+                case source(Ctx) of
+                    {integration_system, SysId} ->
+                        %% IMBOY_Internal_API_ROOT R05b/R07：INT-44 系统臂——
+                        %% binding 决议 org 在签发时冻结进票据行；审计按
+                        %% audit_source 双键（BE12）。
+                        KeyId = maps:get(credential_id, Ctx),
+                        Org = maps:get(organization_id, Ctx),
+                        _ = must(authority(C, Ctx)),
+                        Ticket = random_token(),
+                        _ = must(
+                            enterprise_oa_login_repo:issue_system_tx(
+                                C,
+                                digest(Ticket),
+                                SysId,
+                                KeyId,
+                                Org,
+                                {
+                                    maps:get(<<"external_user_id">>, P),
+                                    maps:get(<<"intent">>, P),
+                                    maps:get(<<"code_challenge">>, P)
+                                }
+                            )
+                        ),
+                        _ = must(
+                            enterprise_audit_event_repo:append_tx(C, Org, #{
+                                resource_type => <<"enterprise_integration_system">>,
+                                resource_id => SysId,
+                                action => <<"oa.login_ticket_issued">>,
+                                actor_role => <<"enterprise_integration_system">>,
+                                detail =>
+                                    (enterprise_internal_auth:audit_detail(Ctx))#{
+                                        <<"correlation_id">> =>
+                                            maps:get(correlation_id, Ctx, null)
+                                    }
+                            })
+                        ),
+                        _ = must(authority(C, Ctx)),
+                        {ok, #{<<"ticket">> => Ticket, <<"expires_in">> => 60}}
+                end
             end);
         Error ->
             Error
     end.
 
+%% 认证源唯一读点：ibs_ 认证链产物 #{source_kind, source_id}。
+source(#{source_kind := integration_system} = Ctx) ->
+    {integration_system, maps:get(source_id, Ctx)}.
+
 exchange(P) ->
     transaction(fun(C) ->
         {Row, Digest, Did} = verified_ticket(C, P, <<"issued">>, <<"ticket">>),
-        App = maps:get(<<"application_id">>, Row),
-        Person = must(
-            enterprise_oa_login_repo:person_tx(C, App, maps:get(<<"external_user_id">>, Row))
-        ),
+        Person = must(person_for(C, Row, maps:get(<<"external_user_id">>, Row))),
         case {maps:get(<<"intent">>, Row), Person} of
             {<<"login">>, [
                 #{
@@ -115,13 +138,7 @@ registration_ticket_tx(C, P) ->
     require(maps:get(<<"intent">>, Row) =:= <<"login">>),
     %% Serialize absent identities too; both claim paths take the same App lock.
     _ = lock_source(C, Row),
-    Existing = must(
-        enterprise_oa_login_repo:person_tx(
-            C,
-            maps:get(<<"application_id">>, Row),
-            maps:get(<<"external_user_id">>, Row)
-        )
-    ),
+    Existing = must(person_for(C, Row, maps:get(<<"external_user_id">>, Row))),
     case Existing of
         [] ->
             ok;
@@ -147,27 +164,56 @@ claim(C, Row, Uid) ->
             Uid
         )
     ),
-    audit(C, maps:get(<<"application_id">>, Row), <<"oa.identity_linked">>, #{<<"user_id">> => Uid}),
+    audit_source(C, Row, <<"oa.identity_linked">>, #{<<"user_id">> => Uid}),
     maps:get(<<"projection_pending">>, Person).
 
 lock_source(C, Row) ->
     must(
         authority(C, context(Row))
     ).
-context(Row) ->
-    #{
-        application_id => maps:get(<<"application_id">>, Row),
-        credential_id => maps:get(<<"credential_id">>, Row),
-        authentication => hmac
-    }.
 
-authority(C, #{application_id := App, credential_id := Cred}) ->
-    enterprise_oa_login_repo:authority_tx(C, App, Cred).
+%% IMBOY_Internal_API_ROOT R05b/R07：ticket 行源感知 person 解析。
+person_for(C, #{<<"integration_system_id">> := SysId}, External) ->
+    enterprise_oa_login_repo:person_system_tx(C, SysId, External).
+
+%% 审计源：按票据行的系统签发源落 enterprise_integration_system（BE12 audit_source）。
+audit_source(C, #{<<"integration_system_id">> := SysId} = Row, Action, Detail) ->
+    _ = must(
+        enterprise_audit_event_repo:append_tx(
+            C, maps:get(<<"organization_id">>, Row), #{
+                resource_type => <<"enterprise_integration_system">>,
+                resource_id => SysId,
+                action => Action,
+                actor_role => <<"enterprise_integration_system">>,
+                detail => Detail#{<<"integration_system_id">> => SysId}
+            }
+        )
+    ),
+    ok.
+context(#{<<"integration_system_id">> := SysId} = Row) ->
+    %% 票据行携带签发源（生成列 source_kind 旁的原始列）；凭 (system, key, org) 重校。
+    #{
+        source_kind => integration_system,
+        source_id => SysId,
+        credential_id => maps:get(<<"integration_key_id">>, Row),
+        organization_id => maps:get(<<"organization_id">>, Row),
+        authentication => hmac
+    };
+context(_LegacyRow) ->
+    %% 退役应用凭证签发的历史票据行：无系统签发源，一律按无效凭证拒绝。
+    #{source_kind => retired}.
+
+authority(C, #{source_kind := integration_system, source_id := SysId} = Ctx) ->
+    enterprise_oa_login_repo:authority_system_tx(
+        C, SysId, maps:get(credential_id, Ctx), maps:get(organization_id, Ctx)
+    );
+authority(_, #{source_kind := retired}) ->
+    {error, invalid_credential}.
 
 pending(C, Row, Digest, Did) ->
     Token = random_token(),
     _ = must(enterprise_oa_login_repo:pending_tx(C, Digest, digest(Token), Did)),
-    audit(C, maps:get(<<"application_id">>, Row), <<"oa.login_pending">>, #{}),
+    audit_source(C, Row, <<"oa.login_pending">>, #{}),
     _ = lock_source(C, Row),
     {ok, #{
         <<"pending_token">> => Token, <<"requires_account_choice">> => true, <<"expires_in">> => 300
@@ -190,7 +236,7 @@ verified_ticket(C, P, Stage, Field) ->
     ),
     require(
         maps:get(<<"application_key">>, P, undefined) =:=
-            maps:get(<<"application_key">>, Authority)
+            maps:get(<<"application_key">>, Authority, undefined)
     ),
     {Row, Digest, Did}.
 
@@ -198,7 +244,7 @@ complete(C, Row, Digest, Uid, Did, P) ->
     User = must(enterprise_oa_login_repo:human_tx(C, Uid)),
     #{<<"id">> := DeviceRowId} = session_device_leg(C, Uid, Did, P),
     #{<<"epoch">> := Epoch} = must(enterprise_oa_login_repo:epoch_tx(C, Uid)),
-    audit(C, maps:get(<<"application_id">>, Row), <<"oa.login_completed">>, #{<<"user_id">> => Uid}),
+    audit_source(C, Row, <<"oa.login_completed">>, #{<<"user_id">> => Uid}),
     _ = must(
         authority(C, context(Row))
     ),
@@ -257,18 +303,6 @@ require_device(C, Uid, Did) ->
         {ok, [_]} -> Result;
         _ -> fail(invalid_session)
     end.
-
-audit(C, App, Action, Detail) ->
-    _ = must(
-        enterprise_audit_event_repo:append_tx(C, null, #{
-            resource_type => <<"enterprise_application">>,
-            resource_id => App,
-            action => Action,
-            actor_role => <<"application">>,
-            detail => Detail#{<<"application_id">> => App}
-        })
-    ),
-    ok.
 
 validate_issue(P) when is_map(P) ->
     Ext = maps:get(<<"external_user_id">>, P, <<>>),

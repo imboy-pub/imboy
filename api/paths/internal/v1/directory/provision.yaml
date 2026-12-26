@@ -15,10 +15,10 @@ post:
     Idempotency-Key 重试按空集全量重执行；≤100 人/批。不写 Owner、不确认
     Owner 认领（owner 恒 pending_claim）。
   security:
-    - ibIntHmacCredential: []
-      ibIntHmacTimestamp: []
-      ibIntHmacNonce: []
-      ibIntHmacSignature: []
+    - ibsHmacCredential: []
+      ibsHmacTimestamp: []
+      ibsHmacNonce: []
+      ibsHmacSignature: []
   operationId: internalDirectoryPersonsProvision
   x-imboy-authentication: hmac
   x-imboy-rate-bucket: internal_write

@@ -99,3 +99,26 @@ register_conflict_contract_test_() ->
             end}
      || Reason <- [legacy_session_conflict, terminal_session_conflict, declaration_conflict]
     ].
+
+abort_preserves_json_values_test_() ->
+    ?WITH_MECKS(
+        [
+            {cowboy_req, [
+                {method, 1, fun(_) -> <<"POST">> end},
+                {bindings, 1, fun(_) -> #{action => <<"abort">>} end},
+                {read_body, 1, fun(_) ->
+                    {ok, jsone:encode(#{<<"object_key">> => <<"local/x">>}), req_left}
+                end}
+            ]},
+            {auth_ds, [{current_uid, 1, fun(_) -> ?UID end}]},
+            {attach_direct_logic, [
+                {status, 2, fun(_, _) -> {ok, #{state => <<"RESERVED">>}} end},
+                {abort, 2, fun(_, _) -> {ok, #{aborted => true, extra => [false, null]}} end}
+            ]},
+            {elib_response, [{success, 2, fun(R, Data) -> R#{data => Data} end}]}
+        ],
+        fun() ->
+            {ok, Req, _} = attach_direct_handler:init(mock_req(), #{}),
+            ?assertEqual(#{aborted => true, extra => [false, null]}, maps:get(data, Req))
+        end
+    ).

@@ -25,7 +25,8 @@ setup_conn() ->
     {ok, _} = application:ensure_all_started(throttle),
     State = inttest_marker_db:provision(#{
         env_prefix => <<"FULL07RC_INTTEST">>,
-        connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]}
+        connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]},
+        candidate_template => true
     }),
     C = maps:get(conn, State),
     Extra =
@@ -86,7 +87,12 @@ seed_matrix(C) ->
     {ok, App} = enterprise_application_repo:create_tx(
         C, ?ORG_A, <<"full07rc-oa-a">>, <<"full07rc org A oa"/utf8>>, ?PRIN
     ),
-    #{app_a => maps:get(<<"id">>, App)}.
+    ok = exec(C, [
+        <<"INSERT INTO enterprise_integration_system (id,name,display_name,status) VALUES (">>,
+        integer_to_binary(?APP_A),
+        <<",'full07rc-sys','full07rc-sys','active')">>
+    ]),
+    #{app_a => maps:get(<<"id">>, App), sys_a => ?APP_A}.
 
 seed_user(C, Uid, AccountType, Status) ->
     exec(C, [
@@ -197,7 +203,11 @@ idempotency_concurrent(State) ->
     {ok, Digest} = enterprise_internal_idempotency:request_digest(
         <<"POST">>, <<"/api/internal/v1/messages/direct">>, #{<<"k">> => <<"v">>}
     ),
-    Ctx = #{organization_id => ?ORG_A, application_id => app_a(State)},
+    Ctx = #{
+        organization_id => ?ORG_A,
+        source_kind => integration_system,
+        source_id => maps:get(sys_a, State)
+    },
     N = 6,
     Refs = [
         in_own_tx(State, fun(Cc) ->
@@ -227,9 +237,12 @@ idempotency_concurrent(State) ->
         [
             <<"SELECT count(*) AS n FROM ">>,
             IdemTable,
-            <<" WHERE organization_id = $1 AND application_id = $2 AND idempotency_key = $3">>
+            <<
+                " WHERE organization_id = $1 AND source_kind = 'integration_system'"
+                " AND source_id = $2 AND idempotency_key = $3"
+            >>
         ],
-        [?ORG_A, app_a(State), Key]
+        [?ORG_A, maps:get(sys_a, State), Key]
     ),
     ?assertEqual(1, maps:get(<<"n">>, Row)),
     ok.

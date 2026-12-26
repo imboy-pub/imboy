@@ -19,7 +19,7 @@
 -spec c2s(binary(), integer(), map()) -> ok | {reply, map()}.
 c2s(MsgId, CurrentUid, Data) ->
     To = maps:get(<<"to">>, Data),
-    case cowboy_bstr:to_lower(To) of
+    case elib_str:to_lower(To) of
         <<"sync">> ->
             %% 客户端增量同步：基于 conv_seq 游标拉取缺失消息
             Payload = maps:get(<<"payload">>, Data, #{}),

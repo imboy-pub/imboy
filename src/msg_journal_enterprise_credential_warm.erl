@@ -238,25 +238,6 @@ warm_verified(
 warm_verified(_, _, _, _, _, _) ->
     {error, security_gate_closed}.
 
-bind_organization(Conn, #{source_kind := application} = Ctx, #{headers := Headers}) ->
-    Target = maps:get(<<"x-imboy-organization">>, Headers, undefined),
-    case enterprise_application_directory_revision:verified_target_tx(Conn, Ctx, Target) of
-        {ok, Revision, Expires, SelectionRevision} ->
-            WireExpiry =
-                case Expires of
-                    null -> 0;
-                    _ -> Expires
-                end,
-            {
-                Ctx#{
-                    organization_binding => {Revision, WireExpiry},
-                    organization_selection_revision => SelectionRevision
-                },
-                Expires
-            };
-        _ ->
-            throw(security_gate_closed)
-    end;
 bind_organization(
     Conn,
     #{source_kind := integration_system, source_id := Source, organization_id := Org} = Ctx,
@@ -265,8 +246,10 @@ bind_organization(
     case enterprise_internal_auth:organization_target(Signed) of
         {ok, Alias} ->
             case enterprise_binding_revision:verified_tx(Conn, Source, Alias) of
-                {ok, {_, Revision, <<1, Org:64, Expiry:64>>}, Org, Expires} ->
-                    {Ctx#{organization_binding => {Revision, Expiry}}, Expires};
+                {ok, {_, Revision, <<1, Org:64, Expiry:64>>}, Org, null} ->
+                    %% Second-round contract: bindings carry no absolute
+                    %% authorization expiry, so verified_tx returns null.
+                    {Ctx#{organization_binding => {Revision, Expiry}}, null};
                 _ ->
                     throw(security_gate_closed)
             end;
@@ -313,10 +296,10 @@ publish(
         }
     of
         {{ok, Key}, {ok, Value}} ->
-            case imboy_journal:expiring_grant(Tenant, {read, Key}, remaining(Deadline)) of
+            case msg_journal_route:expiring_grant(Tenant, {read, Key}, remaining(Deadline)) of
                 {ok, Prior, _} ->
                     case
-                        imboy_journal:expiring_grant(
+                        msg_journal_route:expiring_grant(
                             Tenant, {put, Key, Prior, Expires, Value}, remaining(Deadline)
                         )
                     of
@@ -334,16 +317,13 @@ grant_expiry(Now, {CredentialExpires, BindingExpires}) ->
     Ttl = application:get_env(imboy, journal_lease_ttl_seconds, 2040),
     case is_integer(Ttl) andalso Ttl > 0 andalso Ttl =< 36000 of
         true ->
-            min(
-                Now + Ttl * 1000,
-                min(credential_expiry(CredentialExpires), binding_expiry(BindingExpires))
-            );
+            _ = BindingExpires,
+            %% Organization bindings no longer carry an authorization expiry
+            %% (instance-level Root); only credential expiry bounds a grant.
+            min(Now + Ttl * 1000, credential_expiry(CredentialExpires));
         false ->
             throw(security_gate_closed)
     end.
-
-binding_expiry(null) -> 16#7fffffffffffffff;
-binding_expiry(Expires) -> Expires.
 
 credential_expiry(null) ->
     16#7fffffffffffffff;

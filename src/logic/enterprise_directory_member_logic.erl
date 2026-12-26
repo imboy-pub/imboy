@@ -15,8 +15,6 @@ recheck_read_scope(C, #{source_kind := integration_system} = Ctx, Query) ->
             C, Ctx, maps:get(<<"external_organization_id">>, Query)
         )
     ),
-    ok;
-recheck_read_scope(_, _, _) ->
     ok.
 
 write(Ctx, update, Key, Digest, Id, Body) ->
@@ -133,11 +131,9 @@ lock_target(C, Ctx, ExtOrg, External) ->
             fail(resource_conflict)
     end.
 
+%% ibs_-only：ctx source_kind 恒为 integration_system；系统源锁已持有
+%% non-key update 锁，无需再锁 org 行。
 lock_org_for_app(_, #{source_kind := integration_system}, _) ->
-    %% The system source lock already owns the non-key update lock.
-    ok;
-lock_org_for_app(C, _, Org) ->
-    _ = must(organization_repo:find_for_update_tx(C, Org)),
     ok.
 
 change(C, Ctx, Row, Key, Body) ->
@@ -279,7 +275,8 @@ can_manage_member(C, Ctx, Row) ->
     end.
 
 audit(C, Ctx, User, From, To) ->
-    enterprise_audit_event_repo:append_tx(C, maps:get(organization_id, Ctx), #{
+    OrgId = maps:get(organization_id, Ctx),
+    Result = enterprise_audit_event_repo:append_tx(C, OrgId, #{
         resource_type => <<"organization_member">>,
         resource_id => User,
         action => <<"directory.member_status_changed">>,
@@ -292,22 +289,38 @@ audit(C, Ctx, User, From, To) ->
             },
             enterprise_internal_auth:audit_detail(Ctx)
         )
-    }).
+    }),
+    case Result of
+        {ok, _} ->
+            _ = organization_direct_conversation_audit:record_tx(
+                C,
+                OrgId,
+                null,
+                <<"permission.member_status_changed">>,
+                maps:get(actor_user_id, Ctx, null),
+                User,
+                ok,
+                null,
+                #{
+                    <<"target_user_id">> => User,
+                    <<"from_status">> => From,
+                    <<"to_status">> => To,
+                    <<"source_kind">> => source_kind_bin(Ctx),
+                    <<"source_id">> => maps:get(source_id, Ctx, null)
+                }
+            ),
+            Result;
+        _ ->
+            Result
+    end.
 
-%% V3-24 G-3：成员停启用（active<->suspended）改变映射可用性 → 与审计同
-%% 事务 emit user.mapping.changed（resource_type=enterprise_member）。旁路
-%% 语义不变：guard 拒/未订阅/无 principal 一律 skipped，不阻断主链。
+source_kind_bin(#{source_kind := Kind}) when is_atom(Kind) ->
+    atom_to_binary(Kind, utf8).
+
+%% V3-24 G-3 挂点：成员停启用（active<->suspended）的 user.mapping.changed
+%% （resource_type=enterprise_member）不在 System Webhook 订阅面内——ibs_ 域
+%% 成员状态变更不发事件（System Webhook routing is owned by BE11）。
 emit_member_changed(_, #{source_kind := integration_system}, _) ->
-    %% System Webhook routing is owned by BE11.
-    ok;
-emit_member_changed(C, Ctx, User) ->
-    CtxW = enterprise_webhook_logic:with_principal_tx(C, Ctx),
-    _ = enterprise_webhook_logic:emit_event_tx(
-        C,
-        CtxW,
-        <<"user.mapping.changed">>,
-        #{resource_type => <<"enterprise_member">>, resource_id => User}
-    ),
     ok.
 
 validate(Mode, Input) when is_map(Input) ->

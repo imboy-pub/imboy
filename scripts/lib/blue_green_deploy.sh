@@ -30,7 +30,14 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # 内部实现，仅由 scripts/imboy-deploy.sh 调用。
 # Operator entry point: bash ./scripts/imboy-deploy.sh <api|all|migrate|rollback>
 #
+# 用法 / Usage:
+#   IMBOY_DEPLOY_INTERNAL=1 bash scripts/lib/blue_green_deploy.sh [选项] <SERVER_HOST> <VSN> <NODE_NAME>
+# 选项：-v/--verbose 透传远端输出；-l/--local 本地 git archive 源码；
+#       --offline 离线维护时序；--rollback 回滚；--no-migrate 保留旧节点；--c2g-backfill C2G 回填。
+# 不接受人工直接执行：缺少 IMBOY_DEPLOY_INTERNAL=1 时脚本直接拒绝。
+#
 # 内部环境变量 / Internal environment variables:
+#   IMBOY_DEPLOY_INTERNAL     内部调用门禁，必须为 1（由统一入口设置）
 #   IMBOY_DEPLOY_USER        SSH 用户       SSH user            (default: root)
 #   IMBOY_DEPLOY_PORT        SSH 端口       SSH port            (default: 32)
 #   IMBOY_DEPLOY_PROJECT_DIR 远端项目目录   Remote project dir  (default: /www/wwwroot/imboy-api)
@@ -39,24 +46,39 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 #   IMBOY_DEPLOY_CS_NGINX_CONF CS vhost path (optional when not installed)
 #   IMBOY_DEPLOY_BLUE_PORT   蓝端口         Blue port           (default: 9800)
 #   IMBOY_DEPLOY_GREEN_PORT  绿端口         Green port          (default: 9801)
+#   IMBOY_DEPLOY_LEGACY_PORT 旧单节点 upstream 端口（首次割接用，可空）
+#   IMBOY_DEPLOY_LEGACY_RELEASE_DIR 旧单节点 release 目录（首次割接恢复点，可空）
+#   IMBOY_DEPLOY_LEGACY_NAME_MIGRATION 1=已批准的等长历史节点名迁移（仅 --offline；default: 0）
 #   IMBOY_DEPLOY_NODE_HOST   节点 host      Node host           (default: 127.0.0.1)
-#   IMBOY_DEPLOY_COOKIE      节点 cookie    Node cookie         (default: 见 config/vm.args)
+#   IMBOY_DEPLOY_COOKIE      节点 cookie    Node cookie         (default: imboy_local_dev_only)
 #   IMBOY_DEPLOY_BRANCH      部署分支       Deploy branch       (default: main)
 #   IMBOY_DEPLOY_SOURCE_HEAD 本地已确认的 40 位 Git HEAD
+#   IMBOY_LOCAL_SRC_DIR      -l 模式本地源码仓库根目录（default: 脚本所在仓库）
+#   IMBOY_DEPLOY_OFFLINE_WORKTREE 生产发布禁止置 1（未提交工作树不得作为 release 来源）
 #   IMBOY_DEPLOY_STOP_OLD    完整迁移必须为 true；--no-migrate 时强制为 false
 #   IMBOY_DEPLOY_DB_CONTAINER PostgreSQL 容器名  PostgreSQL container
 #   IMBOY_DEPLOY_DB_NAME      PostgreSQL 数据库名 Database name
 #   IMBOY_DEPLOY_DB_USER      PostgreSQL 用户名  Database user
 #   IMBOY_DEPLOY_EXPAND_MIGRATIONS 切流前执行的可加性迁移文件（空格分隔）
-#   IMBOY_DEPLOY_SALES_RELEASE 销售版门禁（default: true）
+#   IMBOY_DEPLOY_START_AUTO_MIGRATE true=现有槽在线候选启动时执行批准的可加迁移；
+#                                  现有槽默认 false，离线迁移与首次 bootstrap 不受此开关控制
+#   IMBOY_DEPLOY_SALES_RELEASE 销售版门禁 true/false（default: true）
 #   IMBOY_DEPLOY_E2EE_MODE     节点 E2EE 模式（销售版 default: required；其他: disabled）
 #   IMBOY_DEPLOY_PLUGIN_TRUSTED_PUBLIC_KEY_FILE 本地 32 字节 Ed25519 公钥
 #   IMBOY_DEPLOY_PROD_ENV_FILE  环境层配置文件（default: /usr/local/imboy-prod.env；
 #                               启动节点前 source，含 IMBOY_ATTACHMENT_REGISTRY 等）
+#   IMBOY_DEPLOY_JOURNAL_DATA_DIR Journal（WAL）数据目录绝对路径（空=以服务器 sys.pro.config 为准）
+#   IMBOY_DEPLOY_JOURNAL_MEMBER_NODE 预检只读探得的 Journal 落盘成员完整名（历史固定名只作诊断，非改名开关）
+#   IMBOY_DEPLOY_HEALTH_TIMEOUT_SECS 新节点启动/健康探测预算秒数，范围 10..1800（default: 40）
 #   IMBOY_DEPLOY_TSID_DC_ID 数据中心 ID（default: 1）
 #   IMBOY_DEPLOY_TSID_DC_BITS DC 位宽，全集群一致（default: 3）
-#   IMBOY_DEPLOY_TSID_BLUE_NODE_ID / GREEN_NODE_ID 明确且不同的两色节点 ID
-#   IMBOY_DEPLOY_LEGACY_STOP_ACK 首次 legacy 割接的停写确认
+#   IMBOY_DEPLOY_TSID_BLUE_NODE_ID 蓝槽 TSID node_id（与绿槽必须不同）
+#   IMBOY_DEPLOY_TSID_GREEN_NODE_ID 绿槽 TSID node_id
+#   IMBOY_DEPLOY_LEGACY_STOP_ACK 首次 legacy 割接的停写确认（I-CONFIRM-OLD-WRITER-STOPPED）
+#   IMBOY_DEPLOY_POST_STOP_HOOK  停旧后可选测量钩子：远端执行 "<hook> <journal_dir> <node> post_stop"
+#   IMBOY_DEPLOY_PRE_REKEY_HOOK  重签前可选测量钩子（stage=pre_rekey）
+#   IMBOY_DEPLOY_POST_REKEY_HOOK 重签后可选测量钩子（stage=post_rekey）
+#   IMBOY_DEPLOY_POST_HEALTH_HOOK 候选健康后可选测量钩子（stage=post_health）
 # =============================================================================
 
 # ---------- 静默控制 / Verbosity control ----------
@@ -100,7 +122,7 @@ if [ -f "$SCRIPT_DIR/../VERSION" ]; then
   FILE_VSN="$(head -n1 "$SCRIPT_DIR/../VERSION" | tr -d '[:space:]')"
   if [ -n "$FILE_VSN" ] && [ "$FILE_VSN" != "$VSN" ]; then
     echo "✗ VERSION 文件 ($FILE_VSN) 与目标版本 ($VSN) 不一致 / VERSION file and target VSN mismatch" >&2
-    echo "  将 .env.deploy 的 DEPLOY_VSN 改为 $FILE_VSN，或提交 VERSION 变更（relx 版本行已由脚本自动对齐）" >&2
+    echo "  将 DEPLOY_VSN 改为 $FILE_VSN，或在同一 Git 提交中对齐 VERSION 与 relx.config；脚本不会改写配置。" >&2
     exit 1
   fi
 fi
@@ -121,6 +143,9 @@ NODE_HOST="${IMBOY_DEPLOY_NODE_HOST:-127.0.0.1}"
 COOKIE="${IMBOY_DEPLOY_COOKIE:-imboy_local_dev_only}"
 BRANCH="${IMBOY_DEPLOY_BRANCH:-main}"
 SOURCE_HEAD="${IMBOY_DEPLOY_SOURCE_HEAD:-}"
+LEGACY_NAME_MIGRATION="${IMBOY_DEPLOY_LEGACY_NAME_MIGRATION:-0}"
+# 发布入口预检只读探得的 Journal 落盘成员完整名；不能为历史固定名授权接管。
+JOURNAL_MEMBER_NODE_EXPECTED="${IMBOY_DEPLOY_JOURNAL_MEMBER_NODE:-}"
 # --local 模式下远端迁移 staging 目录（空 = 非 -l 模式，迁移读 release 内 priv/migrations）
 MIGRATE_STAGING=""
 STOP_OLD="${IMBOY_DEPLOY_STOP_OLD:-true}"
@@ -138,6 +163,10 @@ PROD_ENV_FILE="${IMBOY_DEPLOY_PROD_ENV_FILE:-/usr/local/imboy-prod.env}"
 # .env.deploy 的 DEPLOY_JOURNAL_DATA_DIR：候选 release 的 {imboy_journal, data_dir}
 # （空 = 以服务器 sys.pro.config 真源为准）。
 JOURNAL_DATA_DIR="${IMBOY_DEPLOY_JOURNAL_DATA_DIR:-}"
+# A3 S5/B-07: 可配置且有上限的新节点健康等待（默认 40s，范围 10..1800s）。
+HEALTH_TIMEOUT_SECS="${IMBOY_DEPLOY_HEALTH_TIMEOUT_SECS:-40}"
+# A3 S5 测量钩子（可选；仅在显式设置环境变量时由远端执行）。
+# 钩子参数固定为：<journal_dir> <new_node> <stage>。
 TSID_DC_ID="${IMBOY_DEPLOY_TSID_DC_ID:-1}"
 TSID_DC_BITS="${IMBOY_DEPLOY_TSID_DC_BITS:-3}"
 TSID_BLUE_NODE_ID="${IMBOY_DEPLOY_TSID_BLUE_NODE_ID:-}"
@@ -166,6 +195,11 @@ UPGRADE_FROM_PORT=""
 UPGRADE_STOPPED_ACTIVE=0
 LOCAL_SNAPSHOT=""
 CANDIDATE_STARTED=0
+CANDIDATE_TIMEOUT_MODE=""
+CANDIDATE_BOUND_DIR=""
+CANDIDATE_BOUND_PORT=""
+CANDIDATE_BOUND_SHA=""
+CANDIDATE_LAUNCH_ID=""
 BOUNDARY_BOOTSTRAP=0
 BOUNDARY_CUTOVER_PENDING=0
 BOUNDARY_SCHEMA_REQUIRED=0
@@ -238,6 +272,19 @@ case "$E2EE_MODE" in disabled|optional|required|compliance) ;; *) echo "IMBOY_DE
 if [ "$ROLLBACK" -eq 0 ]; then
   [[ "$SOURCE_HEAD" =~ ^[0-9a-f]{40}$ ]] \
     || { echo "IMBOY_DEPLOY_SOURCE_HEAD 必须是 40 位 Git SHA" >&2; exit 1; }
+  [[ "$NODE_NAME" == "prod_${SOURCE_HEAD:0:9}" && "$NODE_HOST" == 127.0.0.1 ]] \
+    || { echo "节点身份必须由原始发布提交派生：prod_${SOURCE_HEAD:0:9}@127.0.0.1" >&2; exit 1; }
+  [[ "${IMBOY_DEPLOY_OFFLINE_WORKTREE:-0}" == 0 ]] \
+    || { echo "禁止未提交的 release 工作区来源" >&2; exit 1; }
+  case "$LEGACY_NAME_MIGRATION" in 0|1) ;; *) echo "无效历史节点迁移状态" >&2; exit 1 ;; esac
+  if [ -n "$JOURNAL_MEMBER_NODE_EXPECTED" ] \
+     && [[ ! "$JOURNAL_MEMBER_NODE_EXPECTED" =~ ^[a-zA-Z0-9_-]+@127\.0\.0\.1$ ]]; then
+    echo "IMBOY_DEPLOY_JOURNAL_MEMBER_NODE 节点名非法" >&2; exit 1
+  fi
+  if [ "$LOCAL_MODE" -eq 1 ]; then
+    [ "$(git -C "$LOCAL_SRC_DIR" rev-parse --verify 'HEAD^{commit}')" = "$SOURCE_HEAD" ] \
+      || { echo "发布源码检出的完整提交不匹配，拒绝建立 SSH" >&2; exit 1; }
+  fi
 fi
 if [ "$SALES_RELEASE" = "true" ] && [ "$E2EE_MODE" != "required" ] && [ "$E2EE_MODE" != "compliance" ]; then
   echo "销售版 IMBOY_DEPLOY_E2EE_MODE 必须为 required/compliance" >&2
@@ -273,6 +320,10 @@ if [[ -n "$JOURNAL_DATA_DIR" && ( ! "$JOURNAL_DATA_DIR" =~ ^/[A-Za-z0-9._/@+-]+$
   echo "IMBOY_DEPLOY_JOURNAL_DATA_DIR 必须是无 .. 的安全绝对路径 / unsafe journal data dir" >&2
   exit 1
 fi
+if [[ ! "$HEALTH_TIMEOUT_SECS" =~ ^[0-9]+$ ]] || [ "$HEALTH_TIMEOUT_SECS" -lt 10 ] || [ "$HEALTH_TIMEOUT_SECS" -gt 1800 ]; then
+  echo "IMBOY_DEPLOY_HEALTH_TIMEOUT_SECS 必须是 10..1800 的整数（秒）/ must be 10..1800 seconds" >&2
+  exit 1
+fi
 # 远端 POSIX sh 片段，拼在每个 ./bin/imboy daemon 之前：存在则 source 并
 # export（与 start_imboy_prod 同语义）。部署期显式变量（端口/E2EE/TSID/公钥）
 # 必须写在本片段之后，以命令前缀赋值压过文件内同名项。
@@ -289,7 +340,7 @@ fail() {
   local message="$*"
   trap - ERR
   if declare -F cleanup_new_node_before_cutover >/dev/null 2>&1; then
-    cleanup_new_node_before_cutover || true
+    cleanup_new_node_before_cutover || { echo "候选归属或停止未确认，拒绝自动拉起旧节点" >&2; exit 1; }
   fi
   if declare -F recover_old_node_before_cutover >/dev/null 2>&1; then
     recover_old_node_before_cutover || true
@@ -499,44 +550,54 @@ persist_tsid_identity() {
 }
 
 find_running_release_for_port() {
-  local port=$1
-  ssh_capture "
-    command -v lsof >/dev/null 2>&1 || exit 2
-    PID=\$(lsof -ti:$port -sTCP:LISTEN | head -1) || exit 3
-    [ -n \"\$PID\" ] || exit 4
-    tr '\\0' '\\n' < \"/proc/\$PID/cmdline\" 2>/dev/null \
-      | awk 'p { print; exit } /^-root\$/ { p=1 }'
-  "
+  local port=$1 dir
+  # B-38: a port and a node name alone do not establish ownership. Match the
+  # unique listener's BEAM root and the PID returned by that release's RPC.
+  dir="$(ssh_capture "
+    PID=\$(lsof -ti:$port -sTCP:LISTEN) || exit 3
+    case \"\$PID\" in ''|*[!0-9]*) exit 4 ;; esac
+    [ \"\$(cat /proc/\$PID/comm)\" = beam.smp ] || exit 5
+    ROOT=\$(tr '\\0' '\\n' < \"/proc/\$PID/cmdline\" | awk 'p { print; exit } /^-root\$/ { p=1 }')
+    [ \"\$ROOT\" = '$PROJECT_DIR/_rel/imboy' ] \
+      || printf '%s\\n' \"\$ROOT\" | grep -Eq '^/usr/local/imboy-[a-zA-Z0-9._-]+-[a-zA-Z0-9_-]+$' || exit 6
+    [ \"\$(readlink -f -- \"\$ROOT\")\" = \"\$ROOT\" ] || exit 7
+    RPC_PID=\$(timeout 10s \"\$ROOT/bin/imboy\" pid) || exit 8
+    [ \"\$RPC_PID\" = \"\$PID\" ] || exit 8
+    printf '%s\\n' \"\$ROOT\"
+  ")" || return 1
+  safe_release_dir "$dir" || return 1
+  printf '%s\n' "$dir"
 }
 
 stop_release_processes() {
   local dir=$1
   safe_release_dir "$dir" || return 2
+  # Match kernel comm rather than pgrep -x: BusyBox may compare argv[0]
+  # (an absolute executable path) and incorrectly report a live VM as absent.
   ssh_exec "
-    command -v pgrep >/dev/null 2>&1 || exit 2
-    for round in TERM KILL; do
-      for H in \$(pgrep -x heart || true); do
-        if tr '\\0' '\\n' < \"/proc/\$H/environ\" 2>/dev/null \
-             | grep -Fq \"HEART_COMMAND=\\\"$dir\"; then
-          kill -\$round \$H 2>/dev/null || true
-        fi
+    : imboy-release-stop
+    [ -r /proc/self/comm ] || exit 2
+    for round in TERM KILL CHECK; do
+      for kind in heart beam.smp; do
+        for comm in /proc/[0-9]*/comm; do
+          IFS= read -r name < \"\$comm\" 2>/dev/null || continue
+          [ \"\$name\" = \"\$kind\" ] || continue
+          proc=\${comm%/*}
+          pid=\${proc##*/}
+          if [ \"\$name\" = heart ]; then
+            [ -r \"\$proc/environ\" ] || exit 2
+            tr '\\0' '\\n' < \"\$proc/environ\" \
+              | awk -v cmd='HEART_COMMAND=\"$dir/bin/imboy\"' 'index(\$0,cmd)==1 {ok=1} END {exit !ok}' || continue
+          else
+            [ -r \"\$proc/cmdline\" ] || exit 2
+            root=\$(tr '\\0' '\\n' < \"\$proc/cmdline\" | awk 'p { print; exit } /^-root\$/ { p=1 }')
+            [ \"\$root\" = '$dir' ] || continue
+          fi
+          [ \"\$round\" != CHECK ] || exit 1
+          kill -\"\$round\" \"\$pid\" 2>/dev/null || true
+        done
       done
-      for P in \$(pgrep -x beam.smp || true); do
-        ROOT=\$(tr '\\0' '\\n' < \"/proc/\$P/cmdline\" 2>/dev/null \
-          | awk 'p { print; exit } /^-root\$/ { p=1 }')
-        [ \"\$ROOT\" = '$dir' ] && kill -\$round \$P 2>/dev/null || true
-      done
-      [ \"\$round\" = TERM ] && sleep 2
-    done
-    sleep 1
-    for H in \$(pgrep -x heart || true); do
-      tr '\\0' '\\n' < \"/proc/\$H/environ\" 2>/dev/null \
-        | grep -Fq \"HEART_COMMAND=\\\"$dir\" && exit 1
-    done
-    for P in \$(pgrep -x beam.smp || true); do
-      ROOT=\$(tr '\\0' '\\n' < \"/proc/\$P/cmdline\" 2>/dev/null \
-        | awk 'p { print; exit } /^-root\$/ { p=1 }')
-      [ \"\$ROOT\" = '$dir' ] && exit 1
+      case \$round in TERM) sleep 2 ;; KILL) sleep 1 ;; esac
     done
     exit 0
   "
@@ -545,47 +606,31 @@ stop_release_processes() {
 cleanup_new_node_before_cutover() {
   [ "$CANDIDATE_STARTED" -eq 1 ] || return 0
   [ "$TRAFFIC_SWITCHED" -eq 0 ] || return 0
+  [ "$CANDIDATE_BOUND_DIR" = "$RELEASE_DIR" ] \
+    && [[ "$CANDIDATE_BOUND_SHA" =~ ^[0-9a-f]{64}$ ]] \
+    && [ "$(candidate_release_binding "$CANDIDATE_BOUND_DIR" "$CANDIDATE_LAUNCH_ID")" = "$CANDIDATE_BOUND_SHA" ] || return 1
   CANDIDATE_STARTED=0
-  log "回收切流前失败的新节点: $RELEASE_DIR"
-  stop_release_processes "$RELEASE_DIR"
+  log "回收切流前失败的新节点: $CANDIDATE_BOUND_DIR"
+  stop_release_processes "$CANDIDATE_BOUND_DIR" || return 1
+  ssh_exec "listeners=\$(ss -tlnH 'sport = :$CANDIDATE_BOUND_PORT') && test -z \"\$listeners\""
 }
 
 cleanup_inactive_target() {
-  local dir dirs
-  # 显式捕获失败；进程替换中的 ERR trap 会在子 shell 误启动恢复，主流程却继续。
-  # 枚举本部署体系全部 release 目录（不只当前目标槽）：历史失败部署留下的
-  # heart/beam 残留（跨端口）一并停掉，保证重复部署不被残留进程卡住。
-  # 活动槽（ACTIVE_DIR）豁免；目标端口最后独立校验，未知占用者仍拒绝发布。
-  # 枚举同时统计各目录活进程数（N）：无进程目录跳过停止流程，省去每目录
-  # ~3.7s 的固定 TERM/sleep/KILL 成本，历史目录多时显著缩短部署前置时间。
-  dirs="$(ssh_capture "
-    for DIR in /usr/local/imboy-*; do
-      [ -d \"\$DIR/releases\" ] || continue
-      ls \"\$DIR\"/releases/*/sys.config >/dev/null 2>&1 || continue
-      N=0
-      for H in \$(pgrep -x heart 2>/dev/null || true); do
-        tr '\\0' '\\n' < \"/proc/\$H/environ\" 2>/dev/null \\
-          | grep -qF \"HEART_COMMAND=\\\"\$DIR\" && N=\$((N + 1))
-      done
-      for P in \$(pgrep -x beam.smp 2>/dev/null || true); do
-        R=\$(tr '\\0' '\\n' < \"/proc/\$P/cmdline\" 2>/dev/null \\
-          | awk 'p { print; exit } /^-root\\\$/ { p=1 }')
-        [ \"\$R\" = \"\$DIR\" ] && N=\$((N + 1))
-      done
-      printf '%s %s\\n' \"\$N\" \"\$DIR\"
-    done
-    exit 0
+  # B-38: never sweep other deployments by global path or port. Only this
+  # candidate's exact root may be reclaimed, never the active or fallback slot.
+  local dir
+  dir="$(ssh_capture "
+    : imboy-enumerate-candidate
+    if [ -d '$RELEASE_DIR' ]; then
+      [ ! -L '$RELEASE_DIR' ] || exit 2
+      printf '%s\\n' '$RELEASE_DIR'
+    fi
   ")" || fail "无法枚举 release 残留，拒绝继续发布"
-  while IFS= read -r n dir; do
-    [ -n "$dir" ] || continue
-    [ "$dir" != "${ACTIVE_DIR:-}" ] || continue
-    safe_release_dir "$dir" || fail "残留 release 目录不安全: $dir"
-    [ "$n" -eq 0 ] && continue
-    log "清理残留进程: $dir (procs=$n)"
-    stop_release_processes "$dir" \
-      || fail "残留进程无法安全停止: $dir"
-  done <<<"$dirs"
-  ssh_exec "! ss -tlnH \"sport = :$APP_PORT\" 2>/dev/null | grep -q ." \
+  if [ -n "$dir" ] && [ "$dir" != "${ACTIVE_DIR:-}" ]; then
+    [ "$dir" = "$RELEASE_DIR" ] && stop_release_processes "$dir" \
+      || fail "无法确认候选残留归属，拒绝清理: $dir"
+  fi
+  ssh_exec "listeners=\$(ss -tlnH \"sport = :$APP_PORT\") && test -z \"\$listeners\"" \
     || fail "目标端口 $APP_PORT 仍被未知进程占用，拒绝误杀"
 }
 
@@ -600,10 +645,23 @@ cleanup_inactive_target() {
 #     - HTTP 200  ⇒ 进程真的能服务（且 PG 可达，见 C-49 的 503 语义）
 #     - version 匹配 ⇒ 端口后面站着的确实是这次要发的那个版本
 # 缺任何一条都判失败，宁可部署中止也不要把流量切到错误的进程上。
+# A3 S5 测量钩子入口：仅当对应环境变量非空时在远端执行；固定参数
+# <journal_dir> <new_node> <stage>。默认不设置即完全无行为变化。
+run_deploy_hook() {
+  local env_name=$1 stage=$2 hook jdir
+  hook="${!env_name:-}"
+  [ -n "$hook" ] || return 0
+  jdir="$(printf '%s\n' "${BOOT_GUARD_OUT:-}" | sed -n 's/^journal_data_dir=//p' | head -n 1)"
+  [ -n "$jdir" ] || fail "测量 hook $env_name 缺少 journal_data_dir，拒绝继续"
+  log "执行测量 hook ($stage): $env_name"
+  ssh_exec "$hook '$jdir' '${NODE_NAME}@${NODE_HOST}' '$stage'" \
+    || fail "测量 hook 失败 ($stage): $env_name"
+}
+
 wait_for_health() {
-  local port=$1 expect_vsn=$2
+  local port=$1 expect_vsn=$2 max_iters=$(( (HEALTH_TIMEOUT_SECS + 1) / 2 ))
   ssh_exec "
-    for i in \$(seq 1 20); do
+    for i in \$(seq 1 $max_iters); do
       BODY=\$(curl -fsS --max-time 3 \"http://127.0.0.1:$port/healthz\" 2>/dev/null || true)
       case \"\$BODY\" in
         *'\"status\":\"ok\"'*)
@@ -675,32 +733,215 @@ probe_nginx_color() {
   esac
 }
 
+# Bind the last verified serving root to its actual configuration. Never use
+# release directory mtime: an unrelated failed build can be newer than it.
+slot_binding_script() {
+  cat <<'REMOTE'
+    fingerprint() {
+      [ ! -L "$1" ] && [ -x "$1/bin/imboy" ] || return 2
+      root=$1
+      set -- "$root/bin/imboy" "$root"/releases/*/sys.config "$root"/releases/*/vm.args
+      [ "$#" -eq 3 ] && [ -f "$2" ] && [ -f "$3" ] || return 2
+      [ ! -f "$root/etc/source-head" ] || set -- "$@" "$root/etc/source-head"
+      [ ! -f "$root/etc/release-relx-inputs.sha256" ] || set -- "$@" "$root/etc/release-relx-inputs.sha256"
+      sha256sum -- "$@"
+    }
+    read_release_identity() {
+      root="$1"
+      [ "$(readlink -f -- "$root")" = "$root" ] || return 2
+      head_file="$root/etc/source-head"
+      [ -f "$head_file" ] && [ "$(readlink -f -- "$head_file")" = "$head_file" ] \
+        && [ "$(wc -c < "$head_file")" -eq 41 ] || return 2
+      head=$(cat -- "$head_file") || return 2
+      printf '%s\n' "$head" | grep -Eq '^[0-9a-f]{40}$' || return 2
+      set -- "$root"/releases/*/vm.args
+      [ "$#" -eq 1 ] && [ -f "$1" ] && [ "$(readlink -f -- "$1")" = "$1" ] || return 2
+      [ "$(grep -Ec '^[[:space:]]*-(sname|name)([[:space:]]|$)' "$1")" -eq 1 ] || return 2
+      node=$(sed -n 's/^-name \([a-zA-Z0-9_-][a-zA-Z0-9_-]*@127[.]0[.]0[.]1\)$/\1/p' "$1")
+      [ -n "$node" ] || return 2
+      printf '%s %s\n' "$head" "$node"
+    }
+    release_token() {
+      printf '%s\n' "$2" | grep -Eq '^[0-9a-f]{40}$' || return 2
+      [ "$(readlink -f -- "$1")" = "$1" ] || return 2
+      binding=$(read_release_identity "$1") || return 2
+      node="prod_$(printf '%.9s' "$2")@127.0.0.1"
+      [ "$binding" = "$2 $node" ] || return 2
+      hashes=$(fingerprint "$1") || return 2
+      printf '%s' "$hashes" | sha256sum | awk '{print $1}'
+    }
+REMOTE
+}
+
+read_installed_release_identity() {
+  local dir=$1 identity
+  safe_release_dir "$dir" || return 2
+  identity="$(ssh_capture "
+    : imboy-read-release-identity
+    set -eu
+    $(slot_binding_script)
+    read_release_identity '$dir'
+  ")" || return 2
+  [[ "$identity" =~ ^[0-9a-f]{40}\ [a-zA-Z0-9_-]+@127\.0\.0\.1$ ]] || return 2
+  printf '%s\n' "$identity"
+}
+
+managed_release_identity() {
+  local dir=$1 expected=${2:-} identity head
+  identity="$(read_installed_release_identity "$dir")" || return 2
+  head=${identity%% *}
+  [ "${identity#* }" = "prod_${head:0:9}@127.0.0.1" ] || return 2
+  [ -z "$expected" ] || [ "$head" = "$expected" ] || return 2
+  printf '%s\n' "$identity"
+}
+
+check_release_name_collision() {
+  ssh_exec "
+    : imboy-release-name-collision
+    set -eu
+    $(slot_binding_script)
+    for dir in /usr/local/imboy-*-'$NODE_NAME' /usr/local/imboy-*-'$NODE_NAME'-*; do
+      if [ ! -e \"\$dir\" ] && [ ! -L \"\$dir\" ]; then continue; fi
+      identity=\$(read_release_identity \"\$dir\") || exit 2
+      [ \"\$identity\" = '$SOURCE_HEAD ${NODE_NAME}@127.0.0.1' ] || exit 2
+    done
+  " || fail "节点名 $NODE_NAME 对应的安装包归属无法证明，或存在不同完整 Git 提交的前缀碰撞；拒绝启停及覆盖"
+}
+
+require_running_release_identity() {
+  local port=$1 dir=$2 expected=${3:-} identity ready actual
+  [ "$(find_running_release_for_port "$port")" = "$dir" ] || return 1
+  identity="$(managed_release_identity "$dir" "$expected")" || return 1
+  ready="$(ssh_capture "curl -fsS --max-time 3 http://127.0.0.1:$port/readyz")" || return 1
+  [[ "$ready" == *'"status":"ok"'* ]] || return 1
+  actual="$(printf '%s\n' "$ready" | sed -n 's/.*"node":"\([^"]*\)".*/\1/p')"
+  [ "$actual" = "${identity#* }" ]
+}
+
+# 历史固定名与自身完整源码提交不符时，仅诊断可观察的一致性：
+# Git 祖先关系核对的是声明，进程/RPC/healthz/落盘成员核对的是现状。
+# 即使一致，也不能证明旧安装制品来源或可恢复、可回退，绝不授权启停。
+diagnose_historical_fixed_active_node() {
+  local origin_prefix origin_sha rpc_node bound_dir
+  HISTORICAL_VERIFY_FAIL_REASON=""
+  if [ "$STOPPED_ACTIVE_SLOT" -eq 1 ]; then
+    HISTORICAL_VERIFY_FAIL_REASON="active_slot_stopped"; return 1
+  fi
+  if [ "$OFFLINE_UPGRADE" -ne 1 ]; then
+    HISTORICAL_VERIFY_FAIL_REASON="offline_required"; return 1
+  fi
+  if [[ ! "$ACTIVE_NODE_FULL" =~ ^prod_[0-9a-f]{9}@127\.0\.0\.1$ ]]; then
+    HISTORICAL_VERIFY_FAIL_REASON="active_node_shape_invalid"; return 1
+  fi
+  if [ "${#ACTIVE_NODE_SHORT}" -ne "${#NODE_NAME}" ]; then
+    HISTORICAL_VERIFY_FAIL_REASON="node_name_length_mismatch"; return 1
+  fi
+  if [ "$NODE_NAME" = "$ACTIVE_NODE_SHORT" ]; then
+    HISTORICAL_VERIFY_FAIL_REASON="candidate_node_name_unchanged"; return 1
+  fi
+  if ! git -C "$LOCAL_SRC_DIR" cat-file -e "$ACTIVE_SOURCE_HEAD^{commit}" 2>/dev/null; then
+    HISTORICAL_VERIFY_FAIL_REASON="active_source_commit_missing"; return 1
+  fi
+  origin_prefix=${ACTIVE_NODE_SHORT#prod_}
+  origin_sha="$(git -C "$LOCAL_SRC_DIR" rev-parse --verify --quiet "$origin_prefix^{commit}" 2>/dev/null || true)"
+  if [[ ! "$origin_sha" =~ ^[0-9a-f]{40}$ ]] || [ "${origin_sha:0:9}" != "$origin_prefix" ]; then
+    HISTORICAL_VERIFY_FAIL_REASON="node_prefix_not_commit"; return 1
+  fi
+  if ! git -C "$LOCAL_SRC_DIR" merge-base --is-ancestor "$origin_sha" "$ACTIVE_SOURCE_HEAD" 2>/dev/null; then
+    HISTORICAL_VERIFY_FAIL_REASON="node_origin_not_ancestor_of_active_source"; return 1
+  fi
+  if ! git -C "$LOCAL_SRC_DIR" merge-base --is-ancestor "$ACTIVE_SOURCE_HEAD" "$SOURCE_HEAD" 2>/dev/null; then
+    HISTORICAL_VERIFY_FAIL_REASON="active_source_not_ancestor_of_candidate"; return 1
+  fi
+  bound_dir="$(find_running_release_for_port "$OLD_PORT" 2>/dev/null || true)"
+  if [ -z "$bound_dir" ] || [ "$bound_dir" != "$ACTIVE_DIR" ]; then
+    HISTORICAL_VERIFY_FAIL_REASON="port_release_binding_mismatch"; return 1
+  fi
+  rpc_node="$(ssh_capture "
+    : imboy-active-rpc-node
+    timeout 10s '$ACTIVE_DIR/bin/imboy' eval 'node().' 2>/dev/null
+  " 2>/dev/null || true)"
+  rpc_node="${rpc_node//\'/}"
+  rpc_node="${rpc_node//[[:space:]]/}"
+  if [ "$rpc_node" != "$ACTIVE_NODE_FULL" ]; then
+    HISTORICAL_VERIFY_FAIL_REASON="rpc_node_name_mismatch"; return 1
+  fi
+  if ! ssh_exec "curl -fsS --max-time 4 'http://127.0.0.1:$OLD_PORT/healthz' 2>/dev/null | grep -q '\"status\":\"ok\"'"; then
+    HISTORICAL_VERIFY_FAIL_REASON="active_healthz_not_ok"; return 1
+  fi
+  if [ -z "$JOURNAL_MEMBER_NODE_EXPECTED" ] || [ "$JOURNAL_MEMBER_NODE_EXPECTED" != "$ACTIVE_NODE_FULL" ]; then
+    HISTORICAL_VERIFY_FAIL_REASON="journal_member_not_active_node"; return 1
+  fi
+  return 0
+}
+
+pin_release_for_port() {
+  local port=$1 dir=$2
+  [ "$(find_running_release_for_port "$port")" = "$dir" ] || return 1
+  ssh_exec "
+    : imboy-pin-release
+    set -eu
+    $(slot_binding_script)
+    umask 077
+    MARK='$PROJECT_DIR/.imboy-slot-$port'
+    TMP=\$(mktemp \"\$MARK.XXXXXX\")
+    trap 'rm -f -- \"\$TMP\"' EXIT
+    printf '%s\\n' '$dir' >\"\$TMP\"
+    fingerprint '$dir' >>\"\$TMP\"
+    grep -qsE '\\{http_port,[[:space:]]*$port\\}' '$dir'/releases/*/sys.config || exit 2
+    [ ! -d \"\$MARK\" ] && [ ! -L \"\$MARK\" ] || exit 2
+    mv -f -- \"\$TMP\" \"\$MARK\"
+  "
+}
+
 find_release_for_port() {
-  local port=$1
+  local port=$1 explicit_legacy=${2:-}
   ssh_capture "
-    for DIR in \$(ls -dt /usr/local/imboy-* 2>/dev/null); do
+    : imboy-find-release
+    set -eu
+    $(slot_binding_script)
+    MARK='$PROJECT_DIR/.imboy-slot-$port'
+    PIN=''; MATCH=''
+    if [ -e \"\$MARK\" ] || [ -L \"\$MARK\" ]; then
+      [ -f \"\$MARK\" ] && [ ! -L \"\$MARK\" ] || exit 2
+      IFS= read -r PIN <\"\$MARK\" && [ -n \"\$PIN\" ] || exit 2
+    fi
+    for DIR in /usr/local/imboy-* '$PROJECT_DIR/_rel/imboy'; do
+      [ \"\$DIR\" != '$PROJECT_DIR/_rel/imboy' ] || [ \"\$PIN\" = \"\$DIR\" ] || continue
+      [ -z \"\$PIN\" ] || [ \"\$PIN\" = \"\$DIR\" ] || continue
       [ -x \"\$DIR/bin/imboy\" ] || continue
+      [ ! -L \"\$DIR\" ] || exit 2
       if grep -qsE '\\{http_port,[[:space:]]*$port\\}' \"\$DIR\"/releases/*/sys.config; then
-        printf '%s\\n' \"\$DIR\"
-        exit 0
+        [ -z \"\$MATCH\" ] || { echo 'B38: ambiguous release for port $port' >&2; exit 2; }
+        MATCH=\$DIR
       fi
     done
-    exit 1
-  " || return 1
+    if [ -n \"\$PIN\" ]; then
+      [ \"\$MATCH\" = \"\$PIN\" ] || exit 2
+      SUMS=\$(fingerprint \"\$MATCH\") || exit 2
+      [ \"\$SUMS\" = \"\$(tail -n +2 \"\$MARK\")\" ] || exit 2
+    elif [ -n \"\$MATCH\" ] && [ \"\$MATCH\" != '$explicit_legacy' ]; then
+      echo 'B38: stopped release for port $port is not bound to a verified serving release' >&2
+      exit 2
+    fi
+    printf '%s\\n' \"\$MATCH\"
+  "
 }
 
 find_stopped_release_for_port() {
-  local port=$1 dir
-  if dir="$(find_release_for_port "$port")" && [ -n "$dir" ]; then
-    printf '%s\n' "$dir"
-    return 0
+  local port=$1 dir explicit_legacy=""
+  if [ "$port" = "$LEGACY_PORT" ] && [ -n "$LEGACY_RELEASE_DIR" ]; then
+    safe_release_dir "$LEGACY_RELEASE_DIR" || return 2
+    explicit_legacy="$LEGACY_RELEASE_DIR"
   fi
-  if [ "$port" = "$LEGACY_PORT" ] && [ -n "$LEGACY_RELEASE_DIR" ] \
-     && ssh_exec "[ -x '$LEGACY_RELEASE_DIR/bin/imboy' ]"; then
-    printf '%s\n' "$LEGACY_RELEASE_DIR"
-    return 0
+  dir="$(find_release_for_port "$port" "$explicit_legacy")" || return 2
+  [ -n "$dir" ] || dir="$explicit_legacy"
+  [ -n "$dir" ] || return 1
+  safe_release_dir "$dir" || return 2
+  if [ "$dir" = "$explicit_legacy" ]; then
+    ssh_exec "test -x '$dir/bin/imboy' && test \"\$(readlink -f -- '$dir')\" = '$dir'" || return 2
   fi
-  return 1
+  printf '%s\n' "$dir"
 }
 
 # 保留端口探测供"旧节点是否还活着"这类不关心版本的判断使用。
@@ -728,6 +969,77 @@ wait_for_port_closed() {
   "
 }
 
+# T3 动态节点名合同：Journal 落盘成员身份的原地重签步骤（仅离线窗口、旧节点已停）。
+# 依赖 BOOT_GUARD_OUT 的判定行（journal_data_dir= / JOURNAL_STORE=BOUND node= 或
+# REKEY_REQUIRED persisted=）。候选名与落盘成员一致时 verify 后 no-op；不一致时按
+# 等长名前提执行 preflight→plan→apply→verify（全程完整 name@host）；检测到未完成
+# 事务先 resume（同一候选续跑），任一步失败即返回非零（fail-closed），数据目录保留可 resume。
+rekey_journal_identity() {
+  local BOUND JDIR TOOL BOUND_NAME CAND TXN_STATUS
+  BOUND="$(printf '%s\n' "${BOOT_GUARD_OUT:-}" \
+    | sed -nE 's/^JOURNAL_STORE=(BOUND node=|REKEY_REQUIRED persisted=)([^ ]+).*/\2/p' | head -n 1)"
+  if [ -z "$BOUND" ]; then
+    log "Journal 未绑定落盘成员（新目录首次安装），跳过重签"
+    return 0
+  fi
+  JDIR="$(printf '%s\n' "$BOOT_GUARD_OUT" | sed -n 's/^journal_data_dir=//p' | head -n 1)"
+  [ -n "$JDIR" ] || { echo "REKEY_ERROR: 无法确定 Journal 数据目录" >&2; return 1; }
+  CAND="${NODE_NAME}@${NODE_HOST}"
+  TOOL="$PROJECT_DIR/scripts/release/journal_node_rekey.escript"
+  # 工具随源码上服（rsync 同一快照）；实际执行的是远端 $PROJECT_DIR 副本，必须在远端验在位。
+  ssh_exec "test -f '$TOOL'" \
+    || { echo "REKEY_ERROR: 重签工具缺失（远端 $TOOL）；请确认发布快照携带 scripts/release/journal_node_rekey.escript" >&2; return 1; }
+  BOUND_NAME="${BOUND%@*}"
+  # 长度兼容性由工具 preflight 判定（变长 + RASN .dat 已在停旧节点前由启动前守卫
+  # 拒绝；变长且无 RASN 文件时工具支持原子改写，不再在停旧节点后重复拒绝——原先
+  # 的无条件等长检查与校验器/工具不一致，会让无 RASN 目录白停服务）。入口在
+  # imboy-deploy.sh 决策块对显式变长名已在任何启停之前拒绝。
+  # 工具侧事务状态：NONE/COMPLETE 走正常路径；INCOMPLETE/CORRUPT 是同一候选的中断续跑
+  # （发布锁与维护标记保证唯一写者），先 resume 收敛再继续；resume 后以 verify 严格核对
+  # 目标身份，核对不过（如遗留事务目标名不同）即拒绝并给处置提示。
+  TXN_STATUS="$(ssh_capture "escript '$TOOL' status '$JDIR' 2>/dev/null | sed -n 's/^REKEY_TXN=//p' | head -n 1" || true)"
+  case "$TXN_STATUS" in
+    INCOMPLETE|CORRUPT)
+      log "检测到未完成的重签事务（$TXN_STATUS），同一候选续跑：先 resume 再校验"
+      ssh_exec "escript '$TOOL' resume '$JDIR'" \
+        || { echo "REKEY_ERROR: resume 未通过（$TXN_STATUS）。数据目录保留事务状态，请人工核查 $JDIR/rekey-txn/ 后重试；遗留事务目标名不同时按部署手册「重签中断」处置" >&2; return 1; }
+      ;;
+    NONE|COMPLETE) ;;
+    "")
+      echo "REKEY_ERROR: 无法读取重签工具事务状态（status 无输出），拒绝继续" >&2
+      return 1
+      ;;
+    *)
+      echo "REKEY_ERROR: 重签工具事务状态异常（REKEY_TXN=$TXN_STATUS），拒绝继续" >&2
+      return 1
+      ;;
+  esac
+  if [ "$BOUND_NAME" = "$NODE_NAME" ]; then
+    log "Journal 落盘成员与候选节点同名（$NODE_NAME），无需重签"
+    ssh_exec "escript '$TOOL' verify '$JDIR' '$CAND'" \
+      || { echo "REKEY_ERROR: 同名目录 verify 未通过，拒绝以该身份启动候选" >&2; return 1; }
+    return 0
+  fi
+  log "Journal 原地重签: $BOUND → $CAND（目录 $JDIR）"
+  if ! ssh_exec "escript '$TOOL' preflight '$JDIR' '$CAND'"; then
+    echo "REKEY_ERROR: preflight 未通过（停旧节点后的早拒：变长+RASN/混合身份/活体占用等，见上方 REFUSED 行）" >&2
+    return 1
+  fi
+  if ! ssh_exec "escript '$TOOL' plan '$JDIR' '$CAND'"; then
+    echo "REKEY_ERROR: plan 未通过（见上方 REFUSED/ERROR 行）" >&2
+    return 1
+  fi
+  if ! ssh_exec "escript '$TOOL' apply '$JDIR' '$CAND'"; then
+    echo "REKEY_ERROR: apply 失败。数据目录保留事务状态；用同一候选重试 api --offline 即自动 resume（或手工: escript '$TOOL' resume '$JDIR'）" >&2
+    return 1
+  fi
+  if ! ssh_exec "escript '$TOOL' verify '$JDIR' '$CAND'"; then
+    echo "REKEY_ERROR: verify 未通过。恢复命令: escript '$TOOL' resume '$JDIR'" >&2
+    return 1
+  fi
+  ok "Journal 身份已原地重签为 $CAND（业务数据零改动）"
+}
+
 stop_old_node() {
   [ "$OLD_NODE_STOPPED" -eq 0 ] || return 0
   [ -n "$OLD_PORT" ] || return 0
@@ -736,10 +1048,12 @@ stop_old_node() {
   [ -n "$OLD_DIR" ] || fail "无法定位旧节点 release 目录，拒绝在旧连接仍存活时迁移"
   safe_release_dir "$OLD_DIR" \
     || fail "旧节点 release 目录不符合安全模板，拒绝拼入远端命令: $OLD_DIR"
+  [ "$OLD_DIR" = "$ACTIVE_DIR" ] || fail "活动 release 已变化，拒绝停止其他实例"
   capture_running_tsid_identity "$OLD_DIR" \
     || fail "无法确认旧运行实例 TSID 身份，拒绝停写或猜测恢复配置"
   persist_tsid_identity "$OLD_DIR" "$OLD_TSID_DC_ID" "$OLD_TSID_NODE_ID" "$OLD_TSID_DC_BITS" \
     || fail "无法固化旧实例已验证的 TSID 节点配置，拒绝停写"
+  pin_release_for_port "$OLD_PORT" "$OLD_DIR" || fail "无法绑定原 release 身份，拒绝停机"
   # 从这里开始的任意失败都必须尝试恢复原节点，包括 stop 部分成功的情况。
   OLD_NODE_STOPPED=1
   if ! ssh_exec "command -v timeout >/dev/null 2>&1 && timeout 20s '$OLD_DIR/bin/imboy' stop"; then
@@ -750,6 +1064,368 @@ stop_old_node() {
   wait_for_port_closed "$OLD_PORT" \
     || fail "旧节点端口在 20s 后仍开放，拒绝执行完整迁移"
   ok "旧节点已停止，既有 WebSocket 已断开并将重连到新节点"
+}
+
+# =============================================================================
+# B-31 ①离线升级一致性备份：「旧节点已停、候选未启动」的窗口内，对 Journal 数据
+# 目录做整目录 + 清单备份（落盘机器版本、文件数、各文件大小与 sha256）。备份先于
+# 身份重签：恢复点同时保住升级前的落盘身份（换名发布回滚时旧 release 依赖原身份，
+# 机器版本状态也随目录一起回退）。磁盘不足或备份失败 ⇒ 不启动候选：本窗口维护标记
+# 尚未写入，fail() 的自动恢复链会拉回旧节点（目录未被任何步骤改动，恢复安全）。
+# 机器版本口径：scripts/release/journal_machine_version.escript（与启动守卫
+# validate_boot_config.escript 的落盘扫描同一口径的独立只读探针）。
+# =============================================================================
+backup_journal_before_upgrade() {
+  local JDIR
+  JDIR="$(printf '%s\n' "${BOOT_GUARD_OUT:-}" | sed -n 's/^journal_data_dir=//p' | head -n 1)"
+  [ -n "$JDIR" ] || { echo "BACKUP_ERROR: 无法确定 Journal 数据目录，拒绝继续" >&2; return 1; }
+  ssh_exec "test -f '$PROJECT_DIR/scripts/release/journal_machine_version.escript'" \
+    || { echo "BACKUP_ERROR: 机器版本探针缺失（远端 $PROJECT_DIR/scripts/release/），拒绝继续" >&2; return 1; }
+  ssh_exec "test -f '$PROJECT_DIR/scripts/release/journal_backup_manifest.escript'" \
+    || { echo "BACKUP_ERROR: 备份清单工具缺失（远端 $PROJECT_DIR/scripts/release/journal_backup_manifest.escript），拒绝继续" >&2; return 1; }
+  log "Journal 升级前一致性备份: $JDIR ..."
+  local B31_OUT
+  B31_OUT="$(ssh_capture "
+    set -eu
+    : imboy-journal-preupgrade-backup
+    JDIR='$JDIR'
+    PROBE='$PROJECT_DIR/scripts/release/journal_machine_version.escript'
+    MANIFEST_TOOL='$PROJECT_DIR/scripts/release/journal_backup_manifest.escript'
+    REL_ROOT='$RELEASE_DIR'
+    STAMP=\$(date -u +%Y%m%dT%H%M%SZ)
+    # 只备份已落盘成员的目录：全新安装（无成员）没有机器版本状态可回滚。
+    MEMBER=\$(find \"\$JDIR/ra\" -mindepth 1 -maxdepth 1 -type d ! -name wal -print -quit 2>/dev/null || true)
+    if [ -z \"\$MEMBER\" ]; then
+      echo 'journal_backup=skip reason=fresh_store'
+      exit 0
+    fi
+    command -v escript >/dev/null 2>&1 || { echo 'journal_backup=manifest_tool_missing reason=no_escript'; exit 7; }
+    [ -f \"\$MANIFEST_TOOL\" ] || { echo 'journal_backup=manifest_tool_missing'; exit 7; }
+    TOTAL_KB=\$(du -sk \"\$JDIR\" | cut -f1)
+    # GNU coreutils 用 --output=avail；BusyBox/macOS 回退 POSIX df -kP（Avail 第 4 列）。
+    AVAIL_KB=\$(df -k --output=avail \"\$(dirname \"\$JDIR\")\" 2>/dev/null | tail -1 | tr -d '[:space:]' || true)
+    case \"\${AVAIL_KB:-}\" in
+      ''|*[!0-9]*) AVAIL_KB=\$(df -kP \"\$(dirname \"\$JDIR\")\" 2>/dev/null | awk 'NR == 2 {print \$4}' | tr -d '[:space:]' || true) ;;
+    esac
+    case \"\${TOTAL_KB:-}\" in
+      ''|*[!0-9]*) echo 'journal_backup=disk_probe_failed'; exit 3 ;;
+    esac
+    case \"\${AVAIL_KB:-}\" in
+      ''|*[!0-9]*) echo 'journal_backup=insufficient_disk need_kb=unknown avail_kb=unknown'; exit 3 ;;
+    esac
+    NEED_KB=\$((TOTAL_KB + TOTAL_KB / 10 + 1024))
+    if [ \"\$AVAIL_KB\" -lt \"\$NEED_KB\" ]; then
+      echo \"journal_backup=insufficient_disk need_kb=\$NEED_KB avail_kb=\$AVAIL_KB\"
+      exit 3
+    fi
+    BK=\"\${JDIR}.preupgrade-\$STAMP\"
+    if [ -e \"\$BK\" ]; then echo \"journal_backup=target_exists \$BK\"; exit 4; fi
+    TMP=\"\${JDIR}.preupgrade-tmp.\$\$\"
+    cleanup_tmp() { [ -z \"\${TMP:-}\" ] || rm -rf -- \"\$TMP\"; }
+    trap cleanup_tmp EXIT
+    rm -rf -- \"\$TMP\"
+    mkdir -p -- \"\$TMP\"
+    if ! cp -a -- \"\$JDIR/.\" \"\$TMP/\"; then
+      rm -rf -- \"\$TMP\"
+      echo 'journal_backup=copy_failed'
+      exit 5
+    fi
+    # 一致性核验：副本与源目录的文件数一致；清单逐文件 size/sha256 与 total_bytes
+    # 由 journal_backup_manifest.escript 生成（Erlang 整数累加，不依赖 find -printf，
+    # >4GiB 不溢出）。
+    SRC_COUNT=\$(find \"\$JDIR\" -type f | wc -l | tr -d '[:space:]')
+    DST_COUNT=\$(find \"\$TMP\" -type f | wc -l | tr -d '[:space:]')
+    if [ \"\$SRC_COUNT\" -ne \"\$DST_COUNT\" ]; then
+      rm -rf -- \"\$TMP\"
+      echo \"journal_backup=count_mismatch src=\$SRC_COUNT dst=\$DST_COUNT\"
+      exit 6
+    fi
+    MV_STORE=\$(escript \"\$PROBE\" store \"\$JDIR\" 2>/dev/null | sed -n 's/^JOURNAL_ON_DISK_VERSION=//p' | head -n 1)
+    MV_RELEASE=\$(escript \"\$PROBE\" release \"\$REL_ROOT\" 2>/dev/null | sed -n 's/^RELEASE_MACHINE_VERSION=//p' | head -n 1)
+    case \"\${MV_STORE:-}\" in ''|*[!0-9]*) echo \"journal_backup=machine_version_unknown store=\${MV_STORE:-unknown}\"; exit 7 ;; esac
+    case \"\${MV_RELEASE:-}\" in ''|*[!0-9]*) echo \"journal_backup=machine_version_unknown release=\${MV_RELEASE:-unknown}\"; exit 7 ;; esac
+    WRITE_OUT=\$(escript \"\$MANIFEST_TOOL\" write \"\$TMP\" \"\$JDIR\" \"\$REL_ROOT\" \"\$STAMP\" \"\$MV_STORE\" \"\$MV_RELEASE\" \"\$DST_COUNT\" 2>/dev/null || true)
+    case \"\$WRITE_OUT\" in
+      BACKUP_MANIFEST_WRITE=ok\\ *) : ;;
+      *)
+        rm -rf -- \"\$TMP\"
+        echo \"journal_backup=manifest_failed \${WRITE_OUT:-no_output}\"
+        exit 7
+        ;;
+    esac
+    FILE_COUNT=\$(printf '%s\\n' \"\$WRITE_OUT\" | sed -n 's/.* file_count=\\([0-9]*\\).*/\\1/p' | head -n 1)
+    TOTAL_BYTES=\$(printf '%s\\n' \"\$WRITE_OUT\" | sed -n 's/.* total_bytes=\\([0-9]*\\).*/\\1/p' | head -n 1)
+    case \"\${FILE_COUNT:-}\" in ''|*[!0-9]*) echo 'journal_backup=manifest_failed file_count_unparsed'; exit 7 ;; esac
+    case \"\${TOTAL_BYTES:-}\" in ''|*[!0-9]*) echo 'journal_backup=manifest_failed total_bytes_unparsed'; exit 7 ;; esac
+    if [ \"\$FILE_COUNT\" -ne \"\$DST_COUNT\" ]; then
+      rm -rf -- \"\$TMP\"
+      echo \"journal_backup=count_mismatch src=\$SRC_COUNT dst=\$FILE_COUNT\"
+      exit 6
+    fi
+    # 原子落名：恢复点以完整目录出现在 <JDIR>.preupgrade-<ts>。
+    mv -T -- \"\$TMP\" \"\$BK\"
+    echo \"journal_backup=\$BK machine_version=\$MV_STORE file_count=\$FILE_COUNT total_bytes=\$TOTAL_BYTES manifest=preupgrade-manifest.json\"
+  " 2>/dev/null || true)" || B31_OUT=""
+  printf '%s\n' "${B31_OUT:-}" | grep -q '^journal_backup=' \
+    || { echo "BACKUP_ERROR: 备份未产出判定行（远端脚本失败），拒绝继续升级：
+${B31_OUT:-（无输出）}" >&2; return 1; }
+  local kind
+  kind="$(printf '%s\n' "$B31_OUT" | sed -n 's/^journal_backup=//p' | head -n 1 | cut -d' ' -f1)"
+  case "$kind" in
+    skip)
+      log "Journal 数据目录为全新安装（无落盘成员），跳过升级前备份"
+      ;;
+    insufficient_disk|disk_probe_failed)
+      fail "Journal 升级前备份磁盘不足或容量探测失败（$(printf '%s\n' "$B31_OUT" | grep '^journal_backup=' | head -1)），候选未启动。
+  处置：清理磁盘（备份需要约目录大小 +10%% + 1MiB 的余量）后以同一候选重试 api --offline。"
+      ;;
+    target_exists|copy_failed|count_mismatch|manifest_failed|manifest_tool_missing|machine_version_unknown)
+      fail "Journal 升级前备份失败（$(printf '%s\n' "$B31_OUT" | grep '^journal_backup=' | head -1)），候选未启动。
+  处置：清理同名残留（<journal_dir>.preupgrade-* / .preupgrade-tmp.*）或核查磁盘/权限/清单工具后以同一候选重试 api --offline。"
+      ;;
+    /*)
+      JOURNAL_UPGRADE_BACKUP_DIR="$kind"
+      ok "Journal 升级前备份完成: $(printf '%s\n' "$B31_OUT" | grep '^journal_backup=')"
+      ;;
+    *)
+      fail "Journal 升级前备份输出异常（$(printf '%s\n' "$B31_OUT" | grep '^journal_backup=' | head -1)），候选未启动。
+  处置：保留现场，人工核查 Journal 数据目录与备份目录后重试。"
+      ;;
+  esac
+  return 0
+}
+
+# =============================================================================
+# 是否需要「升级前整库备份」的判定（P0-03）：
+#   旧行为无条件对既有落盘成员目录做整库 cp -a 备份，导致同版本普通升级/换名
+#   发布也复制整个 Journal 目录，违反产品合同（A/B 类禁止创建整套备份或复制
+#   整个数据目录）。机器版本只升不降 ⇒ 只有 candidate machine version >
+#   on-disk machine version（C 类升级）才需要升级前整库备份；同版本（A/B）跳过，
+#   直接进入身份重签（只改身份元数据）。
+#   输入取自启动守卫（boot_guard_run）的判定行：
+#     JOURNAL_STORE=NEW|BOUND ... 与 journal_machine_version=release=<r> on_disk=<d>
+#   不可判定（判定行缺失 / unknown / none 且已有成员 / release<on_disk）⇒ 返回非零：
+#   调用方必须在停旧节点之前 fail-closed（正常路径已由启动守卫先拒绝）。
+# =============================================================================
+JOURNAL_BACKUP_NEEDED=0
+JOURNAL_BACKUP_REASON=""
+journal_upgrade_backup_decision() {
+  local store mv release on_disk
+  JOURNAL_BACKUP_NEEDED=0
+  JOURNAL_BACKUP_REASON=""
+  store="$(printf '%s\n' "${BOOT_GUARD_OUT:-}" | sed -n 's/^JOURNAL_STORE=//p' | head -n 1)"
+  if [ -z "$store" ]; then
+    echo "journal_upgrade_backup=undecidable reason=missing_journal_store_verdict"
+    return 1
+  fi
+  case "$store" in
+    NEW*)
+      JOURNAL_BACKUP_NEEDED=0
+      JOURNAL_BACKUP_REASON=fresh_store
+      echo "journal_upgrade_backup=skip reason=fresh_store"
+      echo "journal_backup=skip reason=fresh_store"
+      return 0
+      ;;
+  esac
+  mv="$(printf '%s\n' "${BOOT_GUARD_OUT:-}" \
+    | sed -n 's/^journal_machine_version=release=\([^ ]*\) on_disk=\([^ ]*\)$/\1 \2/p' | head -n 1)"
+  if [ -z "$mv" ]; then
+    echo "journal_upgrade_backup=undecidable reason=missing_machine_version_verdict"
+    return 1
+  fi
+  release="${mv%% *}"
+  on_disk="${mv#* }"
+  case "$release" in
+    ''|*[!0-9]*)
+      echo "journal_upgrade_backup=undecidable reason=release_machine_version_unknown release=$release on_disk=$on_disk"
+      return 1
+      ;;
+  esac
+  case "$on_disk" in
+    ''|*[!0-9]*)
+      echo "journal_upgrade_backup=undecidable reason=on_disk_machine_version_unknown release=$release on_disk=$on_disk"
+      return 1
+      ;;
+  esac
+  if [ "$release" -gt "$on_disk" ]; then
+    JOURNAL_BACKUP_NEEDED=1
+    JOURNAL_BACKUP_REASON=machine_version_upgrade
+    echo "journal_upgrade_backup=needed reason=machine_version_upgrade release=$release on_disk=$on_disk"
+  elif [ "$release" -eq "$on_disk" ]; then
+    JOURNAL_BACKUP_NEEDED=0
+    JOURNAL_BACKUP_REASON=same_version
+    echo "journal_upgrade_backup=skip reason=same_version release=$release on_disk=$on_disk"
+    echo "journal_backup=skip reason=same_version"
+  else
+    echo "journal_upgrade_backup=undecidable reason=on_disk_machine_version_ahead release=$release on_disk=$on_disk"
+    return 1
+  fi
+  return 0
+}
+
+# =============================================================================
+# S6：升级后基线（post-upgrade baseline）与写入守卫
+#   升级前备份是升级前的快照；v60 候选升级成功后如已接受新业务写入（WAL/segment
+#   前进、文件变化/新增等），恢复升级前备份会静默丢失这些写入。离线 C 类升级在
+#   候选健康就绪、切流之前记录升级后基线（sidecar 文件，位于 Journal 目录与备份目录
+#   之外，不修改 Journal 数据目录本身）：
+#     <journal_dir>.postupgrade-baseline-<stamp>.json
+#   与备份 <journal_dir>.preupgrade-<stamp> 通过同一时间戳关联；baseline 内容为
+#   Journal 数据目录的文件级指纹（文件集合 + size + sha256，由
+#   journal_backup_manifest.escript fingerprint 生成），可检出任何业务写入/文件变化。
+#   rollback 恢复备份前用 verify-baseline 校验当前 store 与基线一致（无升级后写入）
+#   才允许自动恢复；基线缺失/损坏/不可判定或指纹变化一律默认拒绝（fail-closed），
+#   不停止当前槽、不换入、不产生 .postupgrade-*。
+# =============================================================================
+JOURNAL_UPGRADE_BACKUP_DIR=""
+
+journal_baseline_path_for_backup() {
+  local jdir=$1 bk=$2 stamp
+  case "$bk" in
+    "$jdir".preupgrade-*)
+      stamp="${bk#"$jdir".preupgrade-}"
+      case "$stamp" in
+        ''|*/*|*..*) return 1 ;;
+      esac
+      printf '%s\n' "${jdir}.postupgrade-baseline-${stamp}.json"
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+record_journal_postupgrade_baseline() {
+  local JDIR BK BASELINE STAMP OUT RA_EBIN
+  [ "$JOURNAL_BACKUP_NEEDED" -eq 1 ] || { log "Journal 升级后基线跳过（无升级前备份：A/B 同版本或全新 store）"; return 0; }
+  JDIR="$(printf '%s\n' "${BOOT_GUARD_OUT:-}" | sed -n 's/^journal_data_dir=//p' | head -n 1)"
+  [ -n "$JDIR" ] || { echo "BASELINE_ERROR: 无法确定 Journal 数据目录" >&2; return 1; }
+  BK="${JOURNAL_UPGRADE_BACKUP_DIR:-}"
+  [ -n "$BK" ] || { echo "BASELINE_ERROR: 未记录升级前备份路径，无法写升级后基线" >&2; return 1; }
+  BASELINE="$(journal_baseline_path_for_backup "$JDIR" "$BK")" \
+    || { echo "BASELINE_ERROR: 备份目录名不符合 <journal_dir>.preupgrade-<stamp>：$BK" >&2; return 1; }
+  STAMP="${BK#"$JDIR".preupgrade-}"
+  ssh_exec "test -f '$PROJECT_DIR/scripts/release/journal_backup_manifest.escript'" \
+    || { echo "BASELINE_ERROR: 指纹工具缺失（远端 $PROJECT_DIR/scripts/release/journal_backup_manifest.escript）" >&2; return 1; }
+  RA_EBIN="$(ssh_capture "ls -d '$RELEASE_DIR'/lib/ra-*/ebin 2>/dev/null | sort -V | tail -1" || true)"
+  log "记录 Journal 升级后基线: $BASELINE ..."
+  OUT="$(ssh_capture "
+    set -eu
+    : imboy-journal-postupgrade-baseline
+    JDIR='$JDIR'
+    BASELINE='$BASELINE'
+    BK='$BK'
+    STAMP='$STAMP'
+    RA_EBIN='$RA_EBIN'
+    TOOL='$PROJECT_DIR/scripts/release/journal_backup_manifest.escript'
+    [ -d \"\$BK\" ] || { echo 'POSTUPGRADE_BASELINE_WRITE=FAIL reason=backup_missing'; exit 1; }
+    [ -f \"\$TOOL\" ] || { echo 'POSTUPGRADE_BASELINE_WRITE=FAIL reason=tool_missing'; exit 1; }
+    OUT=\$(escript \"\$TOOL\" fingerprint \"\$JDIR\" \"\$BASELINE\" \"\$BK\" \"\$STAMP\" \"\$RA_EBIN\" 2>/dev/null || true)
+    printf '%s\\n' \"\$OUT\"
+    case \"\$OUT\" in
+      POSTUPGRADE_BASELINE_WRITE=ok\\ *) exit 0 ;;
+      *) exit 1 ;;
+    esac
+  " 2>/dev/null || true)" || OUT=""
+  printf '%s\n' "${OUT:-}" | grep -q '^POSTUPGRADE_BASELINE_WRITE=ok ' \
+    || { echo "BASELINE_ERROR: 升级后基线写入失败（${OUT:-无输出}），拒绝切流" >&2; return 1; }
+  ok "Journal 升级后基线已记录: $(printf '%s\n' "$OUT" | grep '^POSTUPGRADE_BASELINE_WRITE=ok ' | head -n 1)"
+  return 0
+}
+
+# 【恢复点守卫】拉起非候选 release 目录前的只读两点核对（2026-12-16 观察：
+# 恢复链曾把 vm.args=新名 的陈旧构建对着旧名 Journal 拉起且 healthz ok）：
+#   (i) 未完成重签事务：优先用校验器 --node-name <该目录 vm.args 完整名> 对该目录
+#       自己的 sys.config 一并判定（txn 与身份一次完成）；escript 不可用时退化为
+#       纯 shell 结构判定（rekey-txn/ 存在且含任何非 complete 清单、*.backup 或
+#       lock ⇒ 拒；rekey-txn 目录不可读 ⇒ 拒；Journal 目录不存在 = 从未落盘 ⇒ 放行）。
+#   (ii) 身份一致：该目录 vm.args 的 -name 必须与 Journal 落盘成员一致
+#       （校验器判定行 JOURNAL_STORE=BOUND；mismatch ⇒ 不得作为恢复点）。
+# 任一不成立 ⇒ 不执行 daemon，输出处置提示，返回非零。
+stopped_release_resumable() {
+  local dir=$1 rel_vsn name verdict shell_out
+  rel_vsn="$(ssh_capture "
+    find '$dir/releases' -maxdepth 1 -mindepth 1 -type d 2>/dev/null | sort -V | tail -n 1
+  " 2>/dev/null || true)"
+  [ -n "$rel_vsn" ] \
+    || { echo "恢复点守卫：无法定位 $dir/releases 的版本目录，拒绝拉起" >&2; return 1; }
+  name="$(ssh_capture "sed -n 's/^-name \(.*\)\$/\1/p' '$rel_vsn/vm.args' 2>/dev/null | head -n 1" 2>/dev/null || true)"
+  case "$name" in
+    *@*) : ;;
+    *) echo "恢复点守卫：无法读取 $dir 的 vm.args -name（得 '$name'），拒绝拉起" >&2; return 1 ;;
+  esac
+  verdict="$(ssh_capture "
+    : imboy-recovery-point-guard
+    command -v escript >/dev/null 2>&1 || exit 9
+    escript '$PROJECT_DIR/scripts/release/validate_boot_config.escript' --node-name '$name' \
+      --release-lib-dir '$dir/lib' '$rel_vsn/sys.config' 2>&1 \
+      | grep -E '^(CONFIG_KEYS_|BOOT_CONFIG=|journal_data_dir=|JOURNAL_STORE=|journal_machine_version=)' || true
+  " 2>/dev/null || true)"
+  if printf '%s\n' "$verdict" | grep -q '^BOOT_CONFIG='; then
+    if printf '%s\n' "$verdict" | grep -q '^BOOT_CONFIG=FAIL journal_rekey_txn_incomplete'; then
+      echo "恢复点守卫：$dir 存在未完成的重签事务，拒绝拉起。处置：先用目标候选 resume 后重试（同命令重试会自动 resume）：" >&2
+      printf '%s\n' "$verdict" >&2
+      return 1
+    fi
+    if printf '%s\n' "$verdict" | grep -q 'journal_member_node_mismatch'; then
+      echo "恢复点守卫：$dir 的 vm.args 节点名（$name）与 Journal 落盘成员不一致，不得作为恢复点。处置：先三点核对（vm.args/node()/落盘成员），按部署手册「重签中断」处理：" >&2
+      printf '%s\n' "$verdict" >&2
+      return 1
+    fi
+    printf '%s\n' "$verdict" | grep -q '^BOOT_CONFIG=PASS' \
+      || { echo "恢复点守卫：$dir 未通过启动级校验，拒绝盲拉：" >&2; printf '%s\n' "$verdict" >&2; return 1; }
+  else
+    # 纯 shell 退化分支（远端变量转义下发为本文件既有惯用形态，行为正确）。
+    # shellcheck disable=SC2140
+    shell_out="$(ssh_capture "
+      set -eu
+      JDIR=\$(sed -n 's/.*{data_dir,[[:space:]]*\"\([^\"]*\)\".*/\1/p' '$rel_vsn/sys.config' 2>/dev/null | head -n 1)
+      [ -n "\$JDIR" ] || { echo data_dir_unreadable; exit 0; }
+      if [ -d "\$JDIR" ]; then
+        if [ -d "\$JDIR/rekey-txn" ]; then
+          [ -r "\$JDIR/rekey-txn" ] || { echo txn_dir_unreadable; exit 0; }
+          ls "\$JDIR"/rekey-txn/*.backup >/dev/null 2>&1 && { echo backup_present; exit 0; }
+          [ -e "\$JDIR/rekey-txn/lock" ] && { echo lock_present; exit 0; }
+          for M in "\$JDIR"/rekey-txn/*.json; do
+            [ -e "\$M" ] || break
+            ST=\$(sed -n 's/.*\"state\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p' "\$M" 2>/dev/null | head -n 1)
+            [ "\$ST" = complete ] || { echo manifest_not_complete; exit 0; }
+          done
+        fi
+        if [ -f '$PROJECT_DIR/scripts/release/journal_node_rekey.escript' ]; then
+          PLAN_OLD=\$(escript '$PROJECT_DIR/scripts/release/journal_node_rekey.escript' plan "\$JDIR" 'probe@${IMBOY_DEPLOY_NODE_HOST:-127.0.0.1}' 2>/dev/null | sed -n 's/^  old_node: //p' | head -n 1 || true)
+          if [ -n "\$PLAN_OLD" ]; then
+            if [ "\$PLAN_OLD" = '$name' ]; then
+              echo identity_ok
+            else
+              echo "identity_mismatch \$PLAN_OLD"
+            fi
+            exit 0
+          fi
+        fi
+        echo identity_unverified
+      fi
+      exit 0
+    " 2>/dev/null || true)"
+    case "$shell_out" in
+      identity_ok)
+        log "恢复点守卫：$dir 的 sys.config 未通过当前配置键校验（旧 release 自己的配置，仅告警不阻止恢复）；纯 shell 结构判定无未完成事务；工具 plan 核对 vm.args 名（$name）与落盘成员一致" ;;
+      identity_unverified)
+        log "恢复点守卫：$dir 已退化为纯 shell 结构判定：无未完成事务；重签工具/plan 不可用，vm.args 名（$name）未与落盘成员核对（警告）" ;;
+      "")
+        if printf '%s\n' "${verdict:-}" | grep -q '^CONFIG_KEYS_'; then
+          log "恢复点守卫：$dir 的 sys.config 未通过当前配置键校验（仅告警）；Journal 数据目录尚不存在，无待核对身份"
+        else
+          log "恢复点守卫：escript/校验器不可用，纯 shell 结构判定 $dir 无未完成事务；Journal 数据目录尚不存在，无待核对身份"
+        fi ;;
+      data_dir_unreadable) echo "恢复点守卫：$dir 的 sys.config 读不出 Journal data_dir，无法证明无未完成事务，拒绝拉起" >&2; return 1 ;;
+      identity_mismatch*)
+        echo "恢复点守卫：$dir 的 vm.args 节点名（$name）与 Journal 落盘成员（${shell_out#identity_mismatch }）不一致，不得作为恢复点。处置：先三点核对（vm.args/node()/落盘成员），按部署手册「重签中断」处理：" >&2
+        return 1 ;;
+      *) echo "恢复点守卫：$dir 存在未完成重签事务（$shell_out），拒绝拉起。处置：先用目标候选 resume 后重试" >&2; return 1 ;;
+    esac
+  fi
+  return 0
 }
 
 recover_old_node_before_cutover() {
@@ -767,12 +1443,11 @@ recover_old_node_before_cutover() {
   FAIL_RECOVERY_ATTEMPTED=1
   validate_tsid_identity "$OLD_TSID_DC_ID" "$OLD_TSID_NODE_ID" "$OLD_TSID_DC_BITS" \
     || { echo "缺少可信旧 TSID 身份，拒绝自动恢复" >&2; return 1; }
+  stopped_release_resumable "$OLD_DIR" \
+    || { echo "恢复点守卫拒绝拉起 $OLD_DIR；先按上方提示处置（resume/三点核对）再重试" >&2; return 1; }
 
   log "自动恢复 Nginx 当前指向的原节点 (port=$OLD_PORT)..."
   ssh_exec "
-    if [ -x '$RELEASE_DIR/bin/imboy' ]; then
-      command -v timeout >/dev/null 2>&1 && timeout 10s '$RELEASE_DIR/bin/imboy' stop >/dev/null 2>&1 || true
-    fi
     cd '$OLD_DIR'
     $PROD_ENV_LOAD
     if [ -f '$OLD_DIR/etc/plugin_trusted_ed25519.pub' ] \
@@ -781,7 +1456,7 @@ recover_old_node_before_cutover() {
     fi
     IMBOY_TSID_DC_ID='$OLD_TSID_DC_ID' IMBOY_TSID_NODE_ID='$OLD_TSID_NODE_ID' IMBOY_TSID_DC_BITS='$OLD_TSID_DC_BITS' IMBOYENV=pro IMBOY_AUTO_MIGRATE=false HTTP_PORT='$OLD_PORT' IMBOY_HTTP_PORT='$OLD_PORT' ./bin/imboy daemon || true
   " || true
-  if wait_for_health_status "$OLD_PORT"; then
+  if wait_for_health_status "$OLD_PORT" && [ "$(find_running_release_for_port "$OLD_PORT")" = "$OLD_DIR" ]; then
     OLD_NODE_STOPPED=0
     ok "原节点已恢复且 /healthz 正常，Nginx 未切流"
     return 0
@@ -989,6 +1664,23 @@ run_expand_migrations() {
 phase "部署互斥"
 acquire_deploy_lock
 phase "状态检查与旧槽清理"
+if [ "$ROLLBACK" -eq 0 ]; then
+  CANDIDATE_TIMEOUT_MODE="$(ssh_capture '
+    : imboy-candidate-timeout-preflight
+    if timeout --version 2>/dev/null | grep -Fq "GNU coreutils"; then
+      timeout --foreground -k 1 2 /bin/true && printf "%s\n" gnu
+    elif timeout --help 2>&1 | grep -Fq BusyBox; then
+      timeout -k 1 2 /bin/true && printf "%s\n" busybox
+    else
+      exit 2
+    fi
+  ')" || fail "远端未通过有界候选启动预检（需要 GNU 或 BusyBox timeout -k），不启动或停止节点"
+  case "$CANDIDATE_TIMEOUT_MODE" in
+    gnu|busybox) ;;
+    *) fail "远端未给出可信启动超时实现，未启动或停止节点" ;;
+  esac
+fi
+
 UPGRADE_MARKER="$PROJECT_DIR/.imboy-offline-upgrade"
 UPGRADE_KEY="$RELEASE_DIR $SOURCE_HEAD $DB_CONTAINER $DB_NAME $DB_USER $PROD_ENV_FILE $BLUE_PORT $GREEN_PORT $NGINX_CONF"
 if ! upgrade_state="$(ssh_capture ": imboy-offline-state; exec 8>'$UPGRADE_MARKER.lock'; flock -n 8 || exit 1
@@ -1013,10 +1705,92 @@ offline_upgrade_db() {
     '$DB_CONTAINER' '$DB_NAME' '$DB_USER' 0 '$BLUE_PORT' '$GREEN_PORT' '$LEGACY_PORT'"
 }
 
+candidate_release_binding() {
+  local dir=$1 attempt=${2:-}
+  safe_release_dir "$dir" || return 2
+  if [ -n "$attempt" ]; then
+    [[ "$attempt" =~ ^[0-9]+-[0-9]+-[0-9]+$ ]] || return 2
+  fi
+  ssh_capture "
+    : imboy-candidate-binding
+    set -eu
+    $(slot_binding_script)
+    binding=\$(release_token '$dir' '$SOURCE_HEAD')
+    if [ -n '$attempt' ]; then
+      marker='$dir/log/deploy-attempt-$attempt'
+      [ -f \"\$marker\" ] && [ ! -L \"\$marker\" ] \\
+        && [ \"\$(cat -- \"\$marker\")\" = \"\$binding\" ] || exit 2
+    fi
+    printf '%s\n' \"\$binding\"
+  "
+}
+
+# 使用与 daemon 相同的远端环境验证实际 relx 输入；拒绝旧环境指向其他槽的
+# vm.args / sys.config 或通过 ERL_* 改写名称、配置。条件检查不回传运行环境内容。
+release_effective_inputs_check() {
+  local dir=$1
+  cat <<REMOTE
+    set -- '$dir'/releases/*/vm.args
+    [ "\$#" -eq 1 ] || exit 2
+    args="\$1"
+    cfg="\${args%/*}/sys.config"
+    [ -f "\$args" ] && [ "\$(readlink -f -- "\$args")" = "\$args" ] || exit 2
+    [ -f "\$cfg" ] && [ "\$(readlink -f -- "\$cfg")" = "\$cfg" ] || exit 2
+    [ -z "\${VMARGS_PATH:-}" ] || [ "\$VMARGS_PATH" = "\$args" ] || exit 2
+    [ -z "\${RELX_CONFIG_PATH:-}" ] || [ "\$RELX_CONFIG_PATH" = "\$cfg" ] || exit 2
+    if printf '%s\n' "\${ERL_AFLAGS:-} \${ERL_FLAGS:-} \${ERL_ZFLAGS:-}" \
+        | grep -Eq '(^|[[:space:]])-(s?name|args_file|config)([[:space:]]|$)'; then exit 2; fi
+REMOTE
+}
+
+require_release_runtime_inputs() {
+  local dir=$1
+  safe_release_dir "$dir" || return 2
+  ssh_exec "
+    : imboy-release-effective-runtime
+    set -eu
+    { $PROD_ENV_LOAD; } >/dev/null 2>&1
+    $(release_effective_inputs_check "$dir")
+  "
+}
+
 start_candidate() {
-  local port=$1 identity_env=$2
+  local port=$1 identity_env=$2 timeout_args="" rc
+  case "$CANDIDATE_TIMEOUT_MODE" in
+    gnu) timeout_args=--foreground ;;
+    busybox) ;; # BusyBox timeout signals only the exec'd launcher PID.
+    *) fail "候选启动超时预检未通过" ;;
+  esac
+  CANDIDATE_BOUND_SHA="$(candidate_release_binding "$RELEASE_DIR")" || fail "无法证明安装候选归属，拒绝启动"
+  [[ "$CANDIDATE_BOUND_SHA" =~ ^[0-9a-f]{64}$ ]] || fail "候选安装指纹不可判定，拒绝启动"
+  CANDIDATE_BOUND_DIR="$RELEASE_DIR"
+  CANDIDATE_BOUND_PORT="$port"
+  CANDIDATE_LAUNCH_ID="$$-$RANDOM-$RANDOM"
   CANDIDATE_STARTED=1
-  ssh_exec "cd '$RELEASE_DIR' && $PROD_ENV_LOAD && IMBOYENV=pro IMBOY_AUTO_MIGRATE='$START_AUTO_MIGRATE' HTTP_PORT='$port' IMBOY_HTTP_PORT='$port' IMBOY_E2EE_MODE='$E2EE_MODE' IMBOY_PLUGIN_TRUSTED_PUBLIC_KEY_FILES='$PLUGIN_TRUSTED_PUBLIC_KEY_REMOTE' $identity_env ./bin/imboy daemon"
+  if ssh_exec "
+    : imboy-bounded-launch
+    set -eu
+    $(slot_binding_script)
+    test \"\$(release_token '$RELEASE_DIR' '$SOURCE_HEAD')\" = '$CANDIDATE_BOUND_SHA'
+    listeners=\$(ss -tlnH 'sport = :$port')
+    test -z \"\$listeners\"
+    cd '$RELEASE_DIR'
+    test ! -L log
+    mkdir -p log
+    umask 077
+    launch_log=\$(mktemp 'log/deploy-launch.XXXXXX')
+    printf '候选启动日志: %s/%s\n' '$RELEASE_DIR' \"\$launch_log\"
+    { $PROD_ENV_LOAD; } >/dev/null 2>&1
+    $(release_effective_inputs_check "$RELEASE_DIR")
+    export VMARGS_PATH=\"\$args\" RELX_CONFIG_PATH=\"\$cfg\"
+    ( set -C; printf '%s\n' '$CANDIDATE_BOUND_SHA' > 'log/deploy-attempt-$CANDIDATE_LAUNCH_ID' )
+    IMBOYENV=pro IMBOY_AUTO_MIGRATE='$START_AUTO_MIGRATE' HTTP_PORT='$port' IMBOY_HTTP_PORT='$port' IMBOY_E2EE_MODE='$E2EE_MODE' IMBOY_PLUGIN_TRUSTED_PUBLIC_KEY_FILES='$PLUGIN_TRUSTED_PUBLIC_KEY_REMOTE' $identity_env timeout $timeout_args -k 5 $HEALTH_TIMEOUT_SECS ./bin/imboy daemon </dev/null >\"\$launch_log\" 2>&1
+  "; then
+    return 0
+  else
+    rc=$?
+    fail "候选 daemon 启动失败或超时 (rc=$rc，启动预算 ${HEALTH_TIMEOUT_SECS}s + 5s 回收宽限)；启动日志：$RELEASE_DIR/log/deploy-launch.*"
+  fi
 }
 
 # 首次把含 Journal C2G 接管的版本上线到存量实例：C2G 没有懒激活，存量群在回填之前
@@ -1049,10 +1823,9 @@ journal_store_hint() {
       cat <<EOF
   原因：Journal 数据目录的落盘成员属于节点 ${persisted:-?}，候选节点名是 ${candidate:-?}；换了名字
   就打不开既有存储，启动必崩。
-  处置：在 .env.deploy 设 DEPLOY_NODE_NAME=${persisted%%@*}（与落盘成员同名）后重试。Journal 落盘
-  之后节点名就是这台服务器的身份，必须跨发布保持不变；与旧节点同名时两者不能并存，同名发布须走
-  api --offline（停旧节点后以同名启动，一次短暂重启）。不要删除或改名数据目录来绕过：
-  里面有未归档的 WAL 与群接管归属。
+  处置：保持该发布提交派生名不变。核查旧 release 的完整提交、实际节点及落盘成员；
+  只有同宽且归属一致时才使用 api --offline 维护重签。同一提交重试不得伪造另一个节点名。
+  不要删除或改名数据目录：里面有未归档的 WAL 与群接管归属。
 EOF
       ;;
     journal_member_retention_mismatch)
@@ -1060,6 +1833,51 @@ EOF
   原因：候选的 Journal 保留策略与落盘成员不一致，库同样以 ra_member_config_mismatch 拒启。
   处置：把判定行列出的键（required_consumers / max_pending_payload_bytes / snapshot_interval）
   恢复成数据目录落盘时的取值后重试；要改保留策略须先按 Journal 运维流程迁移数据目录。
+EOF
+      ;;
+    journal_rekey_txn_incomplete)
+      cat <<EOF
+  原因：Journal 数据目录里有未完成的重签事务（rekey-txn 残留：锁/备份/未完成清单）。
+  处置：用同一候选重试 api --offline，发布链会自动 resume 后重跑守卫；若遗留事务的目标
+  节点名不是本候选，先人工核查 <journal_dir>/rekey-txn/（判定标准见重签工具文档），
+  用 escript scripts/release/journal_node_rekey.escript resume <journal_dir> 收敛或按
+  部署手册「重签中断」处置。未完成事务下启动路径一律拒绝。
+EOF
+      ;;
+    journal_rekey_length_mismatch_with_rasn_files)
+      cat <<EOF
+  原因：候选节点名与落盘成员长度不同，且数据目录存在 RASN .dat 文件——原地重签需要
+  重写文件体，无安全实现，已在停旧节点之前拒绝（目录零修改）。
+  处置：生产节点名固定由发布提交派生，不允许设置替代名。按 Journal 运维流程迁移
+  数据目录之前不要启停或手工改动落盘文件。
+EOF
+      ;;
+    journal_machine_version_release_unknown|journal_machine_version_release_invalid)
+      cat <<EOF
+  原因：候选 release 的 Journal 机器版本无法确定（$reason：机器版本 beam 缺失/加载失败/版本非整数）。
+  处置：按发布流程重建/重装候选 release，确认 lib/imboy_journal-*/ebin/imboy_journal_wal_machine.beam
+  存在且 version() 返回整数；禁止用 --release-machine-version 伪报版本绕过守卫。
+EOF
+      ;;
+    journal_machine_version_override_mismatch|journal_machine_version_override_unverified)
+      cat <<EOF
+  原因：--release-machine-version 声明值与实际加载到的候选 release beam 版本不一致或无法核对（$reason）。
+  处置：移除错误的版本覆盖输入，使用候选 release 自带 beam 的真实版本；禁止通过降级/伪报版本号绕过守卫。
+EOF
+      ;;
+    journal_machine_version_on_disk_unknown|journal_machine_version_on_disk_none|journal_storage_format_*)
+      cat <<EOF
+  原因：Journal 落盘机器版本/持久化格式无法确定（$reason）——已有落盘成员但读不出机器版本、
+  无任何版本信号，或 .imboy_journal_storage_format 标记缺失/非法/不可读；无法证明与候选兼容。
+  处置：保留现场，不要删除或改名数据目录；按部署手册「Journal 数据目录与节点名 / 机器版本只升不降」
+  核查数据目录可读性与格式标记后，按 Journal 运维流程处置。
+EOF
+      ;;
+    journal_machine_version_ahead_of_release)
+      cat <<EOF
+  原因：落盘 Journal 有效机器版本高于候选 release 机器版本（$reason），低版本 release 打开高版本存储
+  会状态冻结。升级必须使用机器版本 >= 落盘的候选 release；回滚必须走升级前备份恢复
+  （rollback 会校验 <journal_dir>.preupgrade-* 清单并还原），禁止删除/改名数据目录绕过。
 EOF
       ;;
     journal_member_*|journal_store_*|journal_identity_*|journal_node_name_invalid)
@@ -1080,7 +1898,8 @@ journal_store_gate() {
     REL_VSN_DIR=\$(find '$RELEASE_DIR/releases' -maxdepth 1 -mindepth 1 -type d | sort -V | tail -1)
     command -v escript >/dev/null 2>&1 || { echo GUARD_NO_ESCRIPT; exit 1; }
     escript '$PROJECT_DIR/scripts/release/validate_boot_config.escript' --node-name '${NODE_NAME}@${NODE_HOST}' \
-      \"\$REL_VSN_DIR/sys.config\" 2>&1 | grep -E '^(CONFIG_KEYS_|BOOT_CONFIG=|JOURNAL_STORE=)' || true
+      --release-lib-dir '$RELEASE_DIR/lib' \
+      \"\$REL_VSN_DIR/sys.config\" 2>&1 | grep -E '^(CONFIG_KEYS_|BOOT_CONFIG=|JOURNAL_STORE=|journal_machine_version=)' || true
   ")" || return 1
   [ -n "$JOURNAL_STORE_OUT" ] || return 1
   printf '%s\n' "$JOURNAL_STORE_OUT" | grep -q '^BOOT_CONFIG=PASS'
@@ -1147,6 +1966,194 @@ release_health_contract() {
   printf '%s\n' "$version"
 }
 
+# =============================================================================
+# B-31 ②rollback 降版恢复：目标 release 的 Journal 机器版本低于当前落盘有效版本
+# 时（升级后的回滚 = 机器版本降版，v58/v59 读不懂 v60 生效后的快照与升级条目，
+# 直接拉起必然状态冻结），先恢复该 Journal 目录的升级前一致性备份再启动旧
+# release；无可用备份时明确拒绝（journal_machine_downgrade_without_backup）。
+# 返回 0 = 目标槽已恢复可用，主回滚流程继续（身份门/契约门/切流照走）；
+# 返回 1 = 不适用（版本可并存/不可判定/缺件），由调用方按原语义 fail。
+# 落盘有效版本判定口径与启动守卫同一（scripts/release/journal_machine_version.escript，
+# 与 validate_boot_config.escript 落盘扫描同口径），且独立于落盘身份——身份此时
+# 可能已重签为候选名，按身份走的启动守卫会先报节点差异，机器版本判定必须先行。
+# =============================================================================
+b31_rollback_restore() {
+  local RB_DIR MV_REL MV_STORE JDIR BK VERIFY_OUT BASELINE BASELINE_CHECK BASELINE_POST BASELINE_REASON RA_EBIN
+  RB_DIR="$(find_stopped_release_for_port "$RB_PORT")" || { echo "B38: 回滚目标不唯一、绑定不符或不可确认" >&2; return 1; }
+  [ -n "$RB_DIR" ] || { echo "B31_ROLLBACK: 目标槽端口无已停 release 目录，无法做 Journal 降版恢复" >&2; return 1; }
+  safe_release_dir "$RB_DIR" || { echo "B31_ROLLBACK: 目标 release 目录不符合安全模板: $RB_DIR" >&2; return 1; }
+  managed_release_identity "$RB_DIR" >/dev/null || { echo "回滚目标 artifact 的原始提交与节点名不匹配" >&2; return 1; }
+  ssh_exec "test -f '$PROJECT_DIR/scripts/release/journal_machine_version.escript'" \
+    || { echo "B31_ROLLBACK: 机器版本探针缺失（远端 $PROJECT_DIR/scripts/release/）" >&2; return 1; }
+  MV_REL="$(ssh_capture "escript '$PROJECT_DIR/scripts/release/journal_machine_version.escript' release '$RB_DIR' 2>/dev/null | sed -n 's/^RELEASE_MACHINE_VERSION=//p' | head -n 1" || true)"
+  JDIR="$(ssh_capture "sed -n 's/.*{data_dir,[[:space:]]*\"\([^\"]*\)\".*/\1/p' '$RB_DIR'/releases/*/sys.config 2>/dev/null | head -n 1" || true)"
+  [ -z "${JOURNAL_DATA_DIR:-}" ] || [ -z "$JDIR" ] || [ "$JDIR" = "$JOURNAL_DATA_DIR" ] \
+    || { echo "B38: 回滚目标 Journal 目录与显式配置不一致" >&2; return 1; }
+  [ -n "$JDIR" ] || JDIR="${JOURNAL_DATA_DIR:-}"
+  [ -n "$JDIR" ] || { echo "B31_ROLLBACK: 无法确定 Journal 数据目录（目标 release sys.config 与 env 均未给出）" >&2; return 1; }
+  MV_STORE="$(ssh_capture "escript '$PROJECT_DIR/scripts/release/journal_machine_version.escript' store '$JDIR' 2>/dev/null | sed -n 's/^JOURNAL_ON_DISK_VERSION=//p' | head -n 1" || true)"
+  log "B31 降版判定: 目标 release 机器版本=${MV_REL:-unknown} 落盘有效版本=${MV_STORE:-unknown}（$JDIR）"
+  case "${MV_STORE:-unknown}" in
+    ''|*[!0-9]*)
+      echo "B31_ROLLBACK: 落盘有效版本不可判定（${MV_STORE:-unknown}，无升级条目/快照信号或读取失败），拒绝降版恢复；禁止猜测" >&2
+      return 1 ;;
+  esac
+  case "${MV_REL:-unknown}" in
+    ''|*[!0-9]*)
+      echo "B31_ROLLBACK: 目标 release 机器版本不可判定（${MV_REL:-unknown}，beam 缺失/加载失败/版本非整数），拒绝降版恢复；禁止猜测" >&2
+      return 1 ;;
+  esac
+  if [ "$MV_STORE" -eq "$MV_REL" ]; then
+    echo "B31_ROLLBACK: 目标 release 机器版本 $MV_REL 等于落盘版本 $MV_STORE：同版本回滚不执行降版备份恢复（走反向重签/既有蓝绿）" >&2
+    return 1
+  fi
+  if [ "$MV_STORE" -lt "$MV_REL" ]; then
+    echo "B31_ROLLBACK: 目标 release 机器版本 $MV_REL 高于落盘版本 $MV_STORE：无需降版恢复" >&2
+    return 1
+  fi
+  # 最新升级前备份：<JDIR>.preupgrade-<ts>（清单 preupgrade-manifest.json 在目录内）。
+  BK="$(ssh_capture "ls -dt '${JDIR}'.preupgrade-* 2>/dev/null | grep -v 'preupgrade-tmp\.' | head -n 1" || true)"
+  BK="${BK%$'\r'}"
+  [ -n "$BK" ] \
+    || fail "B-31 回滚被拒：落盘 Journal 有效机器版本（$MV_STORE）高于目标 release（$MV_REL），journal_machine_downgrade_without_backup。
+  v58/v59 无法读取 v60 生效后的快照与升级条目，直接拉起旧 release 必然状态冻结（写入只进日志、调用超时）。
+  恢复必须使用升级前一致性备份（<journal_dir>.preupgrade-*，本次升级链未生成；禁止以删目录/换目录绕过——
+  其中有未归档 WAL 与群接管归属）。数据丢失风险须人工评估后按 Journal 运维流程处置。"
+  # S2：恢复前校验备份清单（fail-closed）——在任何停槽/换入之前执行，校验失败不中断现网。
+  ssh_exec "test -d '$BK' && test ! -L '$BK'" \
+    || fail "B-31 回滚被拒：升级前备份目录不存在、不可读或为符号链接（$BK），拒绝恢复。
+  处置：保留现场，人工核查 <journal_dir>.preupgrade-* 目录与权限；禁止恢复未校验目录。"
+  # S6：升级后写入守卫（停止当前槽/换入之前）。仅当升级后基线存在且当前 store 与
+  # 基线逐文件一致（无新业务写入/存储未前进）才允许自动恢复升级前备份；基线缺失/
+  # 损坏/不可判定或指纹变化一律默认拒绝（fail-closed），不停止当前槽、不换入、
+  # 不产生 .postupgrade-*。
+  ssh_exec "test -f '$PROJECT_DIR/scripts/release/journal_backup_manifest.escript'" \
+    || fail "B-31 回滚被拒：journal_postupgrade_baseline_unverified——升级后基线/清单校验工具缺失（远端 $PROJECT_DIR/scripts/release/journal_backup_manifest.escript），拒绝自动恢复。
+  恢复升级前备份可能静默丢失升级后已接受的写入；处置：保留现场，先备份/导出当前高版本 store，
+  按 Journal 运维流程人工处置。"
+  BASELINE="$(journal_baseline_path_for_backup "$JDIR" "$BK")" \
+    || fail "B-31 回滚被拒：journal_postupgrade_baseline_missing——备份目录名无法关联升级后基线（$BK）；无法证明升级后无业务写入，拒绝自动恢复。
+  恢复升级前备份可能静默丢失升级后已接受的写入；处置：保留现场，先备份/导出当前高版本 store，
+  按 Journal 运维流程人工处置。"
+  RA_EBIN="$(ssh_capture "ls -d '$RB_DIR'/lib/ra-*/ebin 2>/dev/null | sort -V | tail -1" || true)"
+  BASELINE_CHECK="$(ssh_capture "escript '$PROJECT_DIR/scripts/release/journal_backup_manifest.escript' verify-baseline '$JDIR' '$BASELINE' '$RA_EBIN' 2>&1" || true)"
+  case "$BASELINE_CHECK" in
+    POSTUPGRADE_BASELINE=UNCHANGED*)
+      ok "B-31 升级后基线一致（无新增业务写入）: $(printf '%s\n' "$BASELINE_CHECK" | grep '^POSTUPGRADE_BASELINE=UNCHANGED ' | head -n 1)"
+      ;;
+    POSTUPGRADE_BASELINE=CHANGED*)
+      fail "B-31 回滚被拒：journal_postupgrade_writes_present——升级后 Journal 存储已前进/存在新的业务写入（$(printf '%s\n' "$BASELINE_CHECK" | grep '^POSTUPGRADE_BASELINE=CHANGED ' | head -n 1)）。
+  恢复升级前备份会静默丢失升级后已接受的写入（msg/event/payload），默认拒绝自动恢复。
+  恢复路径：保留现场与当前高版本 store；先为当前 v60 存储做一致性备份/导出，若确需回退必须由运维
+  显式确认数据丢失或使用兼容当前 v60 存储格式的恢复/导出包，按 Journal 运维流程人工处置；
+  不自动删除任何数据/备份。"
+      ;;
+    POSTUPGRADE_BASELINE=INVALID*)
+      if printf '%s\n' "$BASELINE_CHECK" | grep -q 'reason=baseline_missing'; then
+        BASELINE_REASON=journal_postupgrade_baseline_missing
+      else
+        BASELINE_REASON=journal_postupgrade_baseline_invalid
+      fi
+      fail "B-31 回滚被拒：$BASELINE_REASON——升级后基线缺失/损坏/不可判定（$(printf '%s\n' "$BASELINE_CHECK" | grep '^POSTUPGRADE_BASELINE=INVALID ' | head -n 1)）。
+  无法证明升级后未接受新业务写入；恢复升级前备份可能静默丢失升级后写入（msg/event/payload），默认拒绝自动恢复。
+  恢复路径：保留现场与当前高版本 store；先为当前 v60 存储做一致性备份/导出，若确需回退必须由运维
+  显式确认数据丢失或使用兼容当前 v60 存储格式的恢复/导出包，按 Journal 运维流程人工处置；
+  不自动删除任何数据/备份。"
+      ;;
+    *)
+      fail "B-31 回滚被拒：journal_postupgrade_baseline_unverified——升级后基线校验未产出判定行（${BASELINE_CHECK:-无输出}）。
+  无法证明升级后未接受新业务写入，默认拒绝自动恢复；处置：保留现场，先备份/导出当前高版本 store，
+  按 Journal 运维流程人工处置。"
+      ;;
+  esac
+  VERIFY_OUT="$(ssh_capture "escript '$PROJECT_DIR/scripts/release/journal_backup_manifest.escript' verify '$BK' '$JDIR' 2>&1" || true)"
+  printf '%s\n' "${VERIFY_OUT:-}" | grep -q '^BACKUP_MANIFEST=OK ' \
+    || fail "B-31 回滚被拒：升级前备份清单校验未通过（${VERIFY_OUT:-无输出}），拒绝恢复。
+  判定：备份目录 $BK 须含可解析且完整的 preupgrade-manifest.json（file_count/total_bytes 与 entries
+  一致，且逐文件 size/sha256 与备份目录实际内容一致）；缺失/损坏/内容变更一律拒绝（fail-closed）。
+  处置：保留现场，人工核查备份目录与磁盘；不要手工修改清单或恢复未通过校验的目录。"
+  ok "B-31 备份清单校验通过: $(printf '%s\n' "${VERIFY_OUT:-}" | grep '^BACKUP_MANIFEST=OK ' | head -n 1)"
+  log "B31 降版恢复: 停当前槽节点 → 还原备份 $BK → 拉起 $RB_DIR"
+  # 当前槽（候选）必须先停：Journal 目录被其占用且它是 writer；恢复点守卫与 TSID
+  # 身份沿用恢复链同一判定，任何一步不过即拒绝，绝不半恢复。
+  [ -n "$CUR_PORT" ] || { echo "B38: 缺少当前槽端口，拒绝恢复" >&2; return 1; }
+  local CUR_DIR=""
+  CUR_DIR="$(find_running_release_for_port "$CUR_PORT" 2>/dev/null || true)"
+  [ -n "$CUR_DIR" ] && safe_release_dir "$CUR_DIR" && [ "$CUR_DIR" != "$RB_DIR" ] \
+    || { echo "B38: 当前槽监听进程归属不明确或与目标相同，拒绝停止" >&2; return 1; }
+  ssh_exec "listeners=\$(ss -tlnH \"sport = :$RB_PORT\") && test -z \"\$listeners\"" \
+    || { echo "B38: 目标端口仍被占用，拒绝降版恢复" >&2; return 1; }
+  [ "$(find_stopped_release_for_port "$RB_PORT")" = "$RB_DIR" ] || { echo "B38: 停机前目标槽归属已变化" >&2; return 1; }
+  [ "$(find_running_release_for_port "$CUR_PORT")" = "$CUR_DIR" ] || return 1
+  require_release_runtime_inputs "$RB_DIR" \
+    || { echo "B31 回滚运行配置未绑定旧制品自身的 vm.args / sys.config" >&2; return 1; }
+  log "B31 降版恢复: 停止当前槽 release $CUR_DIR (port=$CUR_PORT)"
+  ssh_exec "command -v timeout >/dev/null 2>&1 && timeout 20s '$CUR_DIR/bin/imboy' stop" || true
+  stop_release_processes "$CUR_DIR" \
+    || { echo "B31_ROLLBACK: 当前槽 release 仍有残留进程，拒绝半恢复状态" >&2; return 1; }
+  wait_for_port_closed "$CUR_PORT" \
+    || { echo "B31_ROLLBACK: 当前槽端口 $CUR_PORT 未关闭，拒绝半恢复状态" >&2; return 1; }
+  # S6 二次校验（关闭「预校验→停槽」之间的 TOCTOU 窗口）：当前槽已停止、store 静止后
+  # 再核对一次基线；若期间仍有新业务写入落地则拒绝换入（当前高版本 store 保留，不恢复）。
+  BASELINE_POST="$(ssh_capture "escript '$PROJECT_DIR/scripts/release/journal_backup_manifest.escript' verify-baseline '$JDIR' '$BASELINE' '$RA_EBIN' 2>&1" || true)"
+  case "$BASELINE_POST" in
+    POSTUPGRADE_BASELINE=UNCHANGED*)
+      log "B31 停当前槽后基线复核一致：升级后无新业务写入"
+      ;;
+    POSTUPGRADE_BASELINE=CHANGED*)
+      fail "B-31 回滚被拒：journal_postupgrade_writes_present——停止当前槽后发现升级后 Journal 存储再次前进/存在新业务写入（$(printf '%s\n' "$BASELINE_POST" | grep '^POSTUPGRADE_BASELINE=CHANGED ' | head -n 1)）。
+  已拒绝换入升级前备份（未执行恢复、未产生 .postupgrade-*）；当前 store 保留，请人工核查后按 Journal 运维流程处置。"
+      ;;
+    *)
+      fail "B-31 回滚被拒：journal_postupgrade_baseline_unverified——停止当前槽后升级后基线复核失败（${BASELINE_POST:-无输出}）；拒绝换入，当前 store 保留待人工处置。"
+      ;;
+  esac
+  # 顺序说明：恢复点守卫必须在备份换入之后跑——换名升级后的落盘身份是候选名，
+  # 目标 release（旧名）在换入前过不了身份门；备份还原正是把身份一并回退的操作。
+  # 原子换入：v60 现场改名保留（.postupgrade-<ts>，供人工核查），备份顶替数据目录。
+  RESTORE_OUT="$(ssh_capture "
+    set -eu
+    STAMP=\$(date -u +%Y%m%dT%H%M%SZ)
+    POST='${JDIR}'.postupgrade-\$STAMP
+    [ -e \"\$POST\" ] && { echo journal_restore=target_exists; exit 4; }
+    mv -T -- '${JDIR}' \"\$POST\"
+    mv -T -- '$BK' '${JDIR}'
+    # 备份清单只属于 .preupgrade-* 目录；还原后不得留在现网数据目录内（否则下次备份
+    # 扫描会把 preupgrade-manifest.json 当 store 成员/排除导致 count_mismatch）。
+    rm -f -- '${JDIR}/preupgrade-manifest.json'
+    echo \"journal_restore=ok backup='$BK' kept=\$POST\"
+  " 2>/dev/null || true)"
+  printf '%s\n' "${RESTORE_OUT:-}" | grep -q '^journal_restore=ok' \
+    || fail "B-31 降版恢复失败：备份换入未完成（${RESTORE_OUT:-无输出}），保留现场待人工处置"
+  ok "B-31 备份已还原: $(printf '%s\n' "$RESTORE_OUT" | grep '^journal_restore=')"
+  # 换入后再过恢复点守卫（此时落盘身份已回到目标 release 的节点名）与 TSID 身份。
+  stopped_release_resumable "$RB_DIR" \
+    || { echo "B31_ROLLBACK: 恢复点守卫拒绝拉起 $RB_DIR（见上方判定）" >&2; return 1; }
+  read_stopped_tsid_identity "$RB_DIR" \
+    || { echo "B31_ROLLBACK: 目标 release 无可信 TSID 身份标记，拒绝启动" >&2; return 1; }
+  validate_tsid_identity "$OLD_TSID_DC_ID" "$OLD_TSID_NODE_ID" "$OLD_TSID_DC_BITS" \
+    || { echo "B31_ROLLBACK: TSID 身份校验失败，拒绝启动" >&2; return 1; }
+  log "B31 启动旧 release (port=$RB_PORT)..."
+  ssh_exec "
+    cd '$RB_DIR'
+    { $PROD_ENV_LOAD; } >/dev/null 2>&1
+    $(release_effective_inputs_check "$RB_DIR")
+    export VMARGS_PATH=\"\$args\" RELX_CONFIG_PATH=\"\$cfg\"
+    if [ -f '$RB_DIR/etc/plugin_trusted_ed25519.pub' ] \
+       && find '$RB_DIR/etc/plugin_trusted_ed25519.pub' -prune -size 32c | grep -q .; then
+      export IMBOY_PLUGIN_TRUSTED_PUBLIC_KEY_FILES='$RB_DIR/etc/plugin_trusted_ed25519.pub'
+    fi
+    IMBOY_TSID_DC_ID='$OLD_TSID_DC_ID' IMBOY_TSID_NODE_ID='$OLD_TSID_NODE_ID' IMBOY_TSID_DC_BITS='$OLD_TSID_DC_BITS' IMBOYENV=pro IMBOY_AUTO_MIGRATE=false HTTP_PORT='$RB_PORT' IMBOY_HTTP_PORT='$RB_PORT' ./bin/imboy daemon
+  " || true
+  if ! wait_for_health_status "$RB_PORT"; then
+    echo "B31_ROLLBACK: 旧 release 恢复启动后 40s 内健康检查未通过，保留 .postupgrade-* 现场与备份日志待人工处置" >&2
+    return 1
+  fi
+  require_running_release_identity "$RB_PORT" "$RB_DIR" || { echo "B38: 恢复进程归属或原始节点身份不符" >&2; return 1; }
+  ok "B-31 降版恢复完成：旧 release 已就绪 (port=$RB_PORT)，主回滚流程继续"
+  return 0
+}
+
 if [ "$ROLLBACK" -eq 1 ]; then
   log "回滚模式 / Rollback mode"
   if ! CUR="$(probe_nginx_color)"; then
@@ -1158,14 +2165,63 @@ if [ "$ROLLBACK" -eq 1 ]; then
     *)     fail "Nginx upstream 状态未知，无法回滚 / Unknown upstream" ;;
   esac
 
-  # 切之前必须确认目标色真的能服务 —— 切到一个死节点上比不回滚更糟。
-  # 允许回切旧应用版本，群控制事件兼容性由下方独立核对。
-  ssh_exec "curl -fsS --max-time 3 \"http://127.0.0.1:$RB_PORT/healthz\" | grep -q '\"status\":\"ok\"'" \
-    || fail "目标色 $RB_COLOR (port=$RB_PORT) 不健康或未运行，拒绝回滚 / rollback target not healthy。
-  目标槽未运行时，先核验其安装包支持当前 Journal 与 S2C 归档契约，再按维护流程处理。"
-
+  # 当前槽契约在停任何节点前读取（B-31 降版恢复会先停当前槽才能还原备份；原流程
+  # 在其后才读当前槽 healthz 会读不到——契约比较本身要求停槽前拿到当前值）。
   CURRENT_GROUP_CONTROL=$(release_health_contract "$CUR_PORT" x-imboy-journal-group-control) \
     || fail "无法确认当前槽的 Journal 群控制契约，拒绝回滚"
+
+  # 切之前必须确认目标色真的能服务 —— 切到一个死节点上比不回滚更糟。
+  # 允许回切旧应用版本，群控制事件兼容性由下方独立核对。
+  # B-31 ②：目标槽不健康时先走降版恢复（目标 release 机器版本低于落盘有效版本
+  # 且存在升级前备份 ⇒ 先恢复备份再拉起旧 release）；不适配或不适用时保持原
+  # fail 语义，绝不盲拉旧 release 对着高版本存储启动。
+  if ! ssh_exec "curl -fsS --max-time 3 \"http://127.0.0.1:$RB_PORT/healthz\" | grep -q '\"status\":\"ok\"'"; then
+    b31_rollback_restore \
+      || fail "目标色 $RB_COLOR (port=$RB_PORT) 不健康或未运行，拒绝回滚 / rollback target not healthy。
+  目标槽未运行时，先核验其安装包支持当前 Journal 与 S2C 归档契约，再按维护流程处理。
+  T3 注意：同机器版本但落盘已绑定新 release 时，不能直接启动旧节点或切回。
+  确认原始完整提交及旧制品归属；原提交携带本命名策略时，使用该干净提交的 api --offline -l
+  走经验证的反向重签。旧提交若不支持本策略，保留现网并按运维流程核查，不代为猜测节点名。"
+  fi
+
+  # T3-D4 回滚身份门：目标槽健康运行本身就是「其节点名与 Journal 落盘成员一致」的
+  # 实证（重签工具会拒绝在目录被占用时执行），这里再做一次显式核对，防止上方健康
+  # 检查被本机回环代理等假象绕过。只读判定，失败即拒绝回滚。
+  # 注意：回滚分支在 BOOT_GUARD_OUT 赋值（离线升级路径）之前执行，且默认 SILENT=1
+  # 时 ssh_exec 丢弃输出——必须用 ssh_capture；数据目录从目标 release sys.config
+  # 的 {imboy_journal, data_dir} 解析（旧 release 的 healthz 可能无 node 字段，
+  # 退回读目标 release 的 vm.args -name）。
+  RB_DIR_RB="$(find_running_release_for_port "$RB_PORT" 2>/dev/null || true)"
+  safe_release_dir "$RB_DIR_RB" || fail "回滚目标监听进程归属不明"
+  RB_PIN="$(ssh_capture "if [ -e '$PROJECT_DIR/.imboy-slot-$RB_PORT' ] || [ -L '$PROJECT_DIR/.imboy-slot-$RB_PORT' ]; then echo pinned; fi")" \
+    || fail "无法读取回滚槽身份绑定"
+  if [ -n "$RB_PIN" ]; then
+    [ "$(find_release_for_port "$RB_PORT")" = "$RB_DIR_RB" ] || fail "回滚目标与已绑定 release 不符"
+  fi
+  RB_HEALTH_NODE="$(ssh_capture "curl -fsS --max-time 3 \"http://127.0.0.1:$RB_PORT/healthz\" 2>/dev/null | sed -n 's/.*\"node\":\"\([^\"]*\)\".*/\1/p' | head -n 1" 2>/dev/null || true)"
+  if [ -z "$RB_HEALTH_NODE" ] && [ -n "$RB_DIR_RB" ]; then
+    RB_HEALTH_NODE="$(ssh_capture "sed -n 's/^-name \(.*\)\$/\1/p' '$RB_DIR_RB'/releases/*/vm.args 2>/dev/null | head -n 1" 2>/dev/null || true)"
+  fi
+  JDIR_RB="$(printf '%s\n' "${BOOT_GUARD_OUT:-}" | sed -n 's/^journal_data_dir=//p' | head -n 1)"
+  if [ -z "$JDIR_RB" ] && [ -n "$RB_DIR_RB" ]; then
+    JDIR_RB="$(ssh_capture "sed -n 's/.*{data_dir,[[:space:]]*\"\([^\"]*\)\".*/\1/p' '$RB_DIR_RB'/releases/*/sys.config 2>/dev/null | head -n 1" 2>/dev/null || true)"
+  fi
+  [ -n "$JDIR_RB" ] || JDIR_RB="${JOURNAL_DATA_DIR:-}"
+  if [ -n "$RB_HEALTH_NODE" ] && [ -n "$JDIR_RB" ] \
+     && ssh_exec "test -f '$PROJECT_DIR/scripts/release/journal_node_rekey.escript'"; then
+    # plan 只读报告：probe 哨兵必须是合法完整名（工具 valid_node_name 要求 name@host），
+    # precheck 被拒（exit 3）时报告里的 old_node 行仍然可用；old_node 是完整 name@host。
+    BOUND_RB="$(ssh_capture "escript '$PROJECT_DIR/scripts/release/journal_node_rekey.escript' plan '$JDIR_RB' 'probe@${IMBOY_DEPLOY_NODE_HOST:-127.0.0.1}' 2>/dev/null | sed -n 's/^  old_node: //p' | head -n 1" 2>/dev/null || true)"
+    RB_NODE_FULL="$RB_HEALTH_NODE"
+    case "$RB_NODE_FULL" in
+      *@*) : ;;
+      *) RB_NODE_FULL="${RB_NODE_FULL}@${IMBOY_DEPLOY_NODE_HOST:-127.0.0.1}" ;;
+    esac
+    if [ -n "$BOUND_RB" ] && [ "$RB_NODE_FULL" != "$BOUND_RB" ]; then
+      fail "回滚目标槽运行节点 $RB_NODE_FULL 与 Journal 落盘成员 $BOUND_RB 不一致，拒绝回滚（先按 T3 反向重签恢复目标身份）"
+    fi
+  fi
+
   TARGET_GROUP_CONTROL=$(release_health_contract "$RB_PORT" x-imboy-journal-group-control) \
     || fail "无法确认目标槽的 Journal 群控制契约，拒绝回滚"
   # Ra can negotiate v39 before Nginx switches. The active Backend marker
@@ -1179,6 +2235,8 @@ if [ "$ROLLBACK" -eq 1 ]; then
     fail "回滚槽无法安全消费 WAL S2C 待归档记录，拒绝回滚"
   fi
 
+  require_running_release_identity "$RB_PORT" "$RB_DIR_RB" \
+    || fail "切流前回滚目标的实际节点与其原始 Git 提交不相符"
   ssh_exec "
     : imboy-nginx-rollback
     set -eu
@@ -1243,6 +2301,7 @@ esac
 if [ "$OFFLINE_UPGRADE" -eq 1 ] && [ "$UPGRADE_PENDING" -eq 0 ]; then
   UPGRADE_FROM_PORT=$OLD_PORT
 fi
+check_release_name_collision
 
 # Legacy stop approval applies before any expand/boundary branch can stop a writer.
 if [ "$CURRENT_COLOR" = legacy ]; then
@@ -1250,21 +2309,14 @@ if [ "$CURRENT_COLOR" = legacy ]; then
     || fail "legacy 首次割接要求在 .env.deploy 配置 DEPLOY_LEGACY_STOP_ACK"
 fi
 
+STOPPED_ACTIVE_SLOT=0
 if ! ssh_exec "ss -tlnH \"sport = :$OLD_PORT\" 2>/dev/null | grep -q ."; then
   if OLD_DIR="$(find_stopped_release_for_port "$OLD_PORT")"; then
     safe_release_dir "$OLD_DIR" || fail "历史 release 目录不安全: $OLD_DIR"
-    read_stopped_tsid_identity "$OLD_DIR" \
-      || fail "停机旧 release 无可信 TSID 身份标记，拒绝猜测恢复；须人工核对原运行身份"
-    OLD_NODE_STOPPED=1
-    if [ "$OFFLINE_UPGRADE" -eq 1 ] || [ "$CURRENT_COLOR" = legacy ]; then
-      log "检测到活动槽已停机，保留 $OLD_DIR 作为恢复点"
-    else
-      log "检测到活动槽停机，先恢复 Nginx 当前指向的 $CURRENT_COLOR 节点"
-      recover_old_node_before_cutover \
-        || fail "现有 $CURRENT_COLOR 节点恢复失败，拒绝继续发布"
-      FAIL_RECOVERY_ATTEMPTED=0
-    fi
+    # 只记录物理停机，身份核验通过前不能置 OLD_NODE_STOPPED：fail() 也可能触发自动恢复。
+    STOPPED_ACTIVE_SLOT=1
   else
+    [ "$?" -eq 1 ] || fail "B38: 原活动 release 未绑定、不唯一或绑定不符，拒绝误判为首次安装"
     [ "$OFFLINE_UPGRADE" -eq 0 ] || fail "无法定位原活动 release，拒绝对既有数据库猜测切流目标"
     [ "$CURRENT_COLOR" != legacy ] \
       || fail "Nginx 指向的 legacy 端口 $OLD_PORT 未监听，且无法定位可信旧 release 恢复点"
@@ -1275,7 +2327,7 @@ fi
 
 ACTIVE_DIR=""
 if [ "$CURRENT_COLOR" != none ]; then
-  if [ "$OLD_NODE_STOPPED" -eq 1 ] && [ -n "$OLD_DIR" ]; then
+  if [ "$STOPPED_ACTIVE_SLOT" -eq 1 ]; then
     ACTIVE_DIR="$OLD_DIR"
   else
     ACTIVE_DIR="$(find_running_release_for_port "$OLD_PORT")" \
@@ -1283,6 +2335,52 @@ if [ "$CURRENT_COLOR" != none ]; then
   fi
   safe_release_dir "$ACTIVE_DIR" \
     || fail "活动 release 目录不符合安全模板: $ACTIVE_DIR"
+  ACTIVE_IDENTITY="$(read_installed_release_identity "$ACTIVE_DIR")" \
+    || fail "活动 release 缺少唯一的完整来源提交或 vm.args 节点身份"
+  ACTIVE_SOURCE_HEAD=${ACTIVE_IDENTITY%% *}
+  ACTIVE_NODE_FULL=${ACTIVE_IDENTITY#* }
+  ACTIVE_EXPECTED_NODE="prod_${ACTIVE_SOURCE_HEAD:0:9}@127.0.0.1"
+  if [ "$ACTIVE_NODE_FULL" != "$ACTIVE_EXPECTED_NODE" ]; then
+    ACTIVE_NODE_SHORT=${ACTIVE_NODE_FULL%@*}
+    HISTORICAL_VERIFY_FAIL_REASON=""
+    ACTIVE_IDENTITY_DIAGNOSTIC=""
+    ACTIVE_IDENTITY_HINT=""
+    if [[ "$ACTIVE_NODE_SHORT" =~ ^prod_[0-9a-f]{9}$ ]]; then
+      ACTIVE_IDENTITY_DIAGNOSTIC="historical_fixed_name_unverified"
+      if diagnose_historical_fixed_active_node; then
+        HISTORICAL_VERIFY_FAIL_REASON="artifact_and_recovery_evidence_required"
+      fi
+      ACTIVE_IDENTITY_HINT="
+当前不能自动接管历史固定节点：需要独立核验旧原生发布制品、运行安装绑定，以及可恢复备份和回退证据。
+请先在隔离副本核对；--offline 不会放行此身份冲突，请勿改写运行中 release 的信息、节点配置或槽位标记。"
+    elif [ "$LEGACY_NAME_MIGRATION" -ne 1 ] || [ "$OFFLINE_UPGRADE" -ne 1 ] \
+      || [ "${#ACTIVE_NODE_SHORT}" -ne "${#NODE_NAME}" ]; then
+      ACTIVE_IDENTITY_DIAGNOSTIC="legacy_name_requirements_not_met"
+    fi
+    if [ -n "$ACTIVE_IDENTITY_DIAGNOSTIC" ]; then
+      fail "活动 release 节点名与其完整提交不相符，且不满足显式等长历史迁移；拒绝启停（identity_diagnostic=$ACTIVE_IDENTITY_DIAGNOSTIC active_source_head=$ACTIVE_SOURCE_HEAD active_node_observed=$ACTIVE_NODE_FULL active_node_expected=$ACTIVE_EXPECTED_NODE candidate_node=${NODE_NAME}@${NODE_HOST}${HISTORICAL_VERIFY_FAIL_REASON:+ verify_reason=$HISTORICAL_VERIFY_FAIL_REASON}）$ACTIVE_IDENTITY_HINT"
+    fi
+  fi
+  if [ "$ACTIVE_NODE_FULL" = "${NODE_NAME}@${NODE_HOST}" ] && [ "$ACTIVE_SOURCE_HEAD" != "$SOURCE_HEAD" ]; then
+    fail "不同完整 Git 提交派生到同一节点名 $NODE_NAME；拒绝按同名续跑或停止活动节点"
+  fi
+  if [ "$STOPPED_ACTIVE_SLOT" -eq 1 ]; then
+    read_stopped_tsid_identity "$OLD_DIR" \
+      || fail "停机旧 release 无可信 TSID 身份标记，拒绝猜测恢复；须人工核对原运行身份"
+    OLD_NODE_STOPPED=1
+    if [ "$OFFLINE_UPGRADE" -eq 1 ] || [ "$CURRENT_COLOR" = legacy ]; then
+      log "检测到活动槽已停机，保留 $OLD_DIR 作为恢复点"
+    else
+      log "检测到活动槽停机，先恢复 Nginx 当前指向的 $CURRENT_COLOR 节点"
+      recover_old_node_before_cutover \
+        || fail "现有 $CURRENT_COLOR 节点恢复失败，拒绝继续发布"
+      FAIL_RECOVERY_ATTEMPTED=0
+      # 恢复后再确认该端口仍由同一 release 的同一身份提供服务。
+      [ "$(find_running_release_for_port "$OLD_PORT")" = "$ACTIVE_DIR" ] \
+        && [ "$(read_installed_release_identity "$ACTIVE_DIR")" = "$ACTIVE_IDENTITY" ] \
+        || fail "原槽恢复后 release 身份已变化，拒绝继续"
+    fi
+  fi
   if [ "$OLD_NODE_STOPPED" -eq 0 ]; then
     capture_running_tsid_identity "$ACTIVE_DIR" \
       || fail "无法读取活动实例 TSID 身份，拒绝启动并行 writer"
@@ -1299,10 +2397,22 @@ fi
 # 目录名（imboy-<vsn>-<node>）与候选相同但源码头已变时，给候选目录加源码头短 sha
 # 后缀，避免覆盖活动目录（仍可作恢复点）也不绕过同版本幂等拒绝规则。若源码头与
 # 活动 release 相同，候选直接复用活动目录以命中等价幂等成功路径。
+# 活动槽 release 的 vm.args 节点名是否等于候选完整名（只读）。
+# 同源码且同节点名 ⇒ 可复用活动目录（幂等续跑）；换名发布绝不能复用活动目录，
+# 否则候选 vm.args/重签流程会被「重复部署直接成功」的幂等路径吞掉。
+active_release_node_is() {
+  local dir=$1 want=$2 vmnode
+  vmnode="$(ssh_capture "
+    REL_VSN_DIR=\$(find '$dir/releases' -maxdepth 1 -mindepth 1 -type d | sort -V | tail -1)
+    sed -n 's/^-name \\(.*\\)$/\\1/p' \"\$REL_VSN_DIR/vm.args\" 2>/dev/null | head -n 1
+  " 2>/dev/null || true)"
+  [ "$vmnode" = "$want" ]
+}
+
 if [ "$OFFLINE_UPGRADE" -eq 1 ] && [ -n "$ACTIVE_DIR" ]; then
-  ACTIVE_SOURCE_HEAD="$(ssh_capture "cat '$ACTIVE_DIR/etc/source-head' 2>/dev/null" || true)"
   if [ -n "$ACTIVE_SOURCE_HEAD" ]; then
-    if [ "$ACTIVE_SOURCE_HEAD" = "$SOURCE_HEAD" ]; then
+    if [ "$ACTIVE_SOURCE_HEAD" = "$SOURCE_HEAD" ] \
+       && active_release_node_is "$ACTIVE_DIR" "${NODE_NAME}@${NODE_HOST}"; then
       RELEASE_DIR="$ACTIVE_DIR"
     elif [ "$RELEASE_DIR" = "$ACTIVE_DIR" ] || ssh_exec "[ -d '$RELEASE_DIR' ]"; then
       RELEASE_DIR="${RELEASE_DIR}-${SOURCE_HEAD:0:9}"
@@ -1350,7 +2460,7 @@ if [ -n "$OLD_TSID_DC_ID" ] && [ "$CURRENT_COLOR" != legacy ]; then
   [ "$OLD_TSID_DC_ID" -ne "$TSID_DC_ID" ] || [ "$OLD_TSID_NODE_ID" -ne "$TSID_NODE_ID" ] \
     || fail "候选 TSID 身份与活动实例相同，拒绝并行 writer"
 fi
-# 显式 opt-in：让新节点 boot migration（imboy_app:maybe_migrate/0 在 sup 树之前）
+# 显式 opt-in：让新节点 boot migration（imboy_migrate:maybe_migrate/0 在 sup 树之前）
 # 原子应用未登记迁移并写台账。仅用于明确批准的 additive 迁移，
 # 不涉及 TSID 游标/fence/bootstrap；切流后的 db migrate 按台账继续。
 if [ "${IMBOY_DEPLOY_START_AUTO_MIGRATE:-false}" = true ]; then
@@ -1367,7 +2477,7 @@ if ssh_exec "[ -d '$RELEASE_DIR' ]"; then
   if [ "$ACTIVE_DIR" = "$RELEASE_DIR" ]; then
     if [ "$LOCAL_MODE" -eq 1 ] && [ "$OFFLINE_UPGRADE" -eq 0 ]; then
       # -l 发布工作树；HEAD 相同不代表源码相同，更不能据此复用活动产物。
-      fail "本地发布节点名与活动 release 冲突：请清空 DEPLOY_NODE_NAME 或设为新值，不复用活动产物"
+      fail "该发布提交的节点已在活动槽；既有 Journal 请用 api --offline 走同提交幂等校验，不设替代节点名"
     fi
     ssh_exec "test \"\$(cat '$RELEASE_DIR/etc/source-head' 2>/dev/null)\" = '$SOURCE_HEAD'" \
       || fail "同版本活动 release 的 source HEAD 与本次候选不一致，拒绝幂等误判"
@@ -1381,30 +2491,29 @@ if ssh_exec "[ -d '$RELEASE_DIR' ]"; then
 ${JOURNAL_STORE_OUT:-（远端校验未产出判定行）}$(journal_store_hint "${JOURNAL_STORE_OUT:-}")$([ "$OLD_NODE_STOPPED" -eq 1 ] && printf '\n  旧节点已停：先用原 release 自己的节点名把它启动起来恢复服务，见部署手册「回滚时旧节点未运行」。' || true)"
         if [ "$OLD_NODE_STOPPED" -eq 1 ]; then
           START_AUTO_MIGRATE=false
+          require_release_runtime_inputs "$RELEASE_DIR" || fail "运行环境未绑定本次待恢复候选的配置"
           start_candidate "$OLD_PORT" "IMBOY_TSID_DC_ID='$OLD_TSID_DC_ID' IMBOY_TSID_NODE_ID='$OLD_TSID_NODE_ID' IMBOY_TSID_DC_BITS='$OLD_TSID_DC_BITS'"
         fi
         wait_for_health "$OLD_PORT" "$VSN" \
-          && [ "$(find_running_release_for_port "$OLD_PORT")" = "$RELEASE_DIR" ] \
-          || fail "已切流候选健康或进程归属核验失败"
+          && require_running_release_identity "$OLD_PORT" "$RELEASE_DIR" "$SOURCE_HEAD" \
+          || fail "已切流候选健康、实际节点或进程归属核验失败"
         check_candidate_pg30_pretraffic
+        pin_release_for_port "$OLD_PORT" "$RELEASE_DIR" || fail "续跑时无法绑定候选归属，拒绝切流"
         switch_nginx "$UPGRADE_FROM_PORT" "$OLD_PORT" || fail "续跑时 Nginx 切流失败"
         TRAFFIC_SWITCHED=1
         ssh_exec "rm -- '$UPGRADE_MARKER'" || fail "维护升级状态未能清除"
       fi
     fi
     wait_for_health "$OLD_PORT" "$VSN" \
-      || fail "同版本 release 正在活动端口运行但健康或版本不符，拒绝覆盖"
+      && require_running_release_identity "$OLD_PORT" "$RELEASE_DIR" "$SOURCE_HEAD" \
+      || fail "活动 release 的版本、实际节点或进程不符，拒绝覆盖"
     ok "目标 release 已在活动端口健康运行，重复部署直接成功 (port=$OLD_PORT, vsn=$VSN)"
     exit 0
   fi
 
   log "清理同版本上次失败的非活动 release: $RELEASE_DIR"
-  ssh_exec "
-    if [ -x '$RELEASE_DIR/bin/imboy' ]; then
-      command -v timeout >/dev/null 2>&1 || exit 2
-      timeout 10s '$RELEASE_DIR/bin/imboy' stop >/dev/null 2>&1 || true
-    fi
-  "
+  # Never run a failed candidate's name-based stop: vm.args may name the live node.
+  ssh_exec "test ! -L '$RELEASE_DIR'" || fail "候选目录为符号链接，拒绝清理"
   stop_release_processes "$RELEASE_DIR" \
     || fail "上次失败 release 仍有残留进程，拒绝删除其运行目录"
   ssh_exec "rm -rf -- '$RELEASE_DIR'"
@@ -1413,12 +2522,13 @@ fi
 if [ "$OFFLINE_UPGRADE" -eq 1 ]; then
   ssh_exec "set -e; listeners=\$(ss -tlnH 'sport = :$APP_PORT'); test -z \"\$listeners\"; nginx -t" \
     || fail "目标槽端口不可用或 Nginx 配置无效"
-  if [ "$LOCAL_MODE" -eq 1 ]; then
-    LOCAL_SNAPSHOT=$(mktemp -d)
-    git -C "$LOCAL_SRC_DIR" archive "$SOURCE_HEAD" | tar -xf - -C "$LOCAL_SNAPSHOT" \
-      || fail "无法导出本次升级的 Git 候选"
-    LOCAL_SRC_DIR=$LOCAL_SNAPSHOT
-  fi
+fi
+if [ "$LOCAL_MODE" -eq 1 ]; then
+  LOCAL_SNAPSHOT=$(mktemp -d)
+  # 正常本地包和离线包都消费同一不可变提交；不能把当前 rsync 工作区冒充该提交。
+  git -C "$LOCAL_SRC_DIR" archive "$SOURCE_HEAD" | tar -xf - -C "$LOCAL_SNAPSHOT" \
+    || fail "无法导出完整 Git 发布候选 $SOURCE_HEAD"
+  LOCAL_SRC_DIR=$LOCAL_SNAPSHOT
 fi
 
 # =============================================================================
@@ -1428,15 +2538,23 @@ fi
 # =============================================================================
 phase "源码与迁移同步"
 if [ "$LOCAL_MODE" -eq 1 ]; then
+  [ -f "$LOCAL_SRC_DIR/relx.config" ] && [ ! -L "$LOCAL_SRC_DIR/relx.config" ] \
+    || fail "Git 发布快照缺固定的 relx.config"
+  SOURCE_RELX_SHA="$(if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum -- "$LOCAL_SRC_DIR/relx.config"
+  else
+    shasum -a 256 -- "$LOCAL_SRC_DIR/relx.config"
+  fi | awk '{print $1}')" || fail "无法指纹化 Git 发布快照的 relx.config"
   log "[--local] 同步本地源码到远端 $PROJECT_DIR ... / Syncing local source to remote..."
-  local_sync_options=()
-  if [ "$OFFLINE_UPGRADE" -eq 1 ]; then local_sync_options+=(--exclude='/relxpro.config'); fi
+  # relxpro.config 是远端部署配置，不能被 Git 发布快照或 rsync --delete 覆盖。
+  local_sync_options=(--exclude='/relxpro.config')
   # 内容比较避免本地生成器 touch 造成重复上传；改变的源码使用远端当前时间，
   # 避免旧时间戳（恢复文件/切换分支）让 make 漏编。
   rsync -az --checksum --no-times --delete \
     ${local_sync_options[@]+"${local_sync_options[@]}"} \
     --exclude='.git' \
     --exclude='/.imboy-deploy.lock' \
+    --exclude='/.imboy-slot-*' \
     --exclude='/.imboy-offline-upgrade*' \
     --exclude='/ebin/' \
     --exclude='/test/' \
@@ -1482,11 +2600,16 @@ else
     git reset --hard origin/'$BRANCH'
   "
   ok "代码已拉取 / Code pulled"
-  REMOTE_HEAD="$(ssh_capture "cd '$PROJECT_DIR' && git rev-parse HEAD")" \
-    || fail "无法读取远端 Git HEAD"
+  REMOTE_HEAD="$(ssh_capture "cd '$PROJECT_DIR' && git rev-parse --verify HEAD^{commit}")" \
+    || fail "无法读取远端 Git 发布提交"
   [ "$REMOTE_HEAD" = "$SOURCE_HEAD" ] \
     || fail "远端 $BRANCH HEAD ($REMOTE_HEAD) 与本地候选 ($SOURCE_HEAD) 不一致：请先完成受控 push 或使用 -l"
+  ssh_exec "cd '$PROJECT_DIR' && test -z \"\$(git status --porcelain --untracked-files=normal)\"" \
+    || fail "远端 Git 发布源码含非提交内容，拒绝按已记录的提交构建"
+  SOURCE_RELX_SHA="$(ssh_capture "cd '$PROJECT_DIR' && set -o pipefail && git show '$SOURCE_HEAD:relx.config' | sha256sum | awk '{print \$1}'")" \
+    || fail "无法指纹化远端 Git 发布提交的 relx.config"
 fi
+[[ "$SOURCE_RELX_SHA" =~ ^[0-9a-f]{64}$ ]] || fail "完整 Git 发布提交的 relx.config 指纹不合法"
 
 # 远端 VERSION 是 erlang.mk 生成 ebin/imboy.app vsn 的唯一来源，
 # /healthz 自报该 vsn。远端落后（如本地 bump 未 push）时产物名对得上但
@@ -1502,6 +2625,16 @@ BUILD_OUTPUT_DIR="$(ssh_capture "mkdir -p '$PROJECT_DIR/_rel' && mktemp -d '$PRO
 [[ "$BUILD_OUTPUT_DIR" == "$PROJECT_DIR/_rel/deploy."* \
    && "${BUILD_OUTPUT_DIR#"$PROJECT_DIR/_rel/deploy."}" =~ ^[a-zA-Z0-9]+$ ]] \
   || fail "隔离构建目录不符合安全模板"
+# The optional host relxpro.config is a distinct input, never a rewrite of the Git input.
+RELX_PROVENANCE="$(ssh_capture "
+  : imboy-prod-relx-config-guard
+  cd '$PROJECT_DIR' && bash scripts/lib/prepare_release_build.sh --verify-relx '$VSN' '$SOURCE_RELX_SHA' '$BUILD_OUTPUT_DIR/relx.checked.config'
+")" || fail "发布 VERSION、Git relx.config 或生产 relxpro.config 与提交/版本不一致，或含不支持的动态 relx.config.script；拒绝编译及启停，不自动修改配置"
+[[ "$RELX_PROVENANCE" =~ ^(relx|relxpro)\.config\ [0-9a-f]{64}$ ]] \
+  || fail "无法确认实际 relx 构建输入指纹"
+RELX_EFFECTIVE_PATH=${RELX_PROVENANCE%% *}
+RELX_EFFECTIVE_SHA=${RELX_PROVENANCE#* }
+ok "发布配置已核验：Git relx.config=$SOURCE_RELX_SHA；实际 $RELX_EFFECTIVE_PATH=$RELX_EFFECTIVE_SHA"
 log "编译 release（独立输出: $BUILD_OUTPUT_DIR）... / Building release..."
 ssh_exec "
   set -e
@@ -1522,13 +2655,6 @@ ssh_exec "
   }
   IMBOY_SALES_RELEASE=$SALES_RELEASE \
     escript '$PROJECT_DIR/scripts/release/validate_sales_release_config.escript' config/sys.pro.config
-  # relx 只认 config 里的 release 版本行（RELX_REL_VSN 实测不生效，版本双源），
-  # 构建前把版本行强制对齐到 .env.deploy 指定的 VSN，避免产物名与解包名漂移。
-  # git reset --hard 每次会还原此改动，幂等重写无害。
-  sed -i 's/^{release, {imboy, \"[^\"]*\"}/{release, {imboy, \"$VSN\"}/' relx.config
-  if [ -f relxpro.config ]; then
-    sed -i 's/^{release, {imboy, \"[^\"]*\"}/{release, {imboy, \"$VSN\"}/' relxpro.config
-  fi
   # 依赖检出先与 include/deps.mk 的 pin 对齐：erlang.mk 只在 deps/<name> 缺失时才拉取，
   # 持久构建树里的旧检出会让 pin 升级被静默忽略（2026-12-15：旧 Journal 库配新后端，
   # 候选健康但切流前检查 undef）。无漂移时零开销。
@@ -1538,7 +2664,14 @@ ssh_exec "
   IMBOYENV=pro \
     RELX_DEV_MODE=false \
     RELX_INCLUDE_ERTS=true \
-    make rel RELX_TAR=0 RELX_OUTPUT_DIR='$BUILD_OUTPUT_DIR'
+    make rel RELX_TAR=0 RELX_OUTPUT_DIR='$BUILD_OUTPUT_DIR' \
+      RELX_CONFIG='$BUILD_OUTPUT_DIR/relx.checked.config' \
+      RELX_CONFIG_SCRIPT='$BUILD_OUTPUT_DIR/relx.disabled.script'
+  # 检查实际构建输入和源配置未在构建过程中漂移，才允许安装并停原节点。
+  [ \"\$(sha256sum -- '$BUILD_OUTPUT_DIR/relx.checked.config' | awk '{print \$1}')\" = '$RELX_EFFECTIVE_SHA' ]
+  [ \"\$(sha256sum -- relx.config | awk '{print \$1}')\" = '$SOURCE_RELX_SHA' ]
+  [ \"\$(sha256sum -- '$RELX_EFFECTIVE_PATH' | awk '{print \$1}')\" = '$RELX_EFFECTIVE_SHA' ]
+  [ ! -e '$BUILD_OUTPUT_DIR/relx.disabled.script' ] && [ ! -L '$BUILD_OUTPUT_DIR/relx.disabled.script' ]
   # 构建后复核：release 里的依赖必须全部处于 pin（中途拉到别的版本即中止）。
   bash '$PROJECT_DIR/scripts/lib/sync_pinned_deps.sh' --check
   # 用服务器实际 sys.pro.config（含生产凭证）覆盖编译产物里的占位符 sys.config
@@ -1581,6 +2714,7 @@ ssh_exec "
   grep -q '{auto_migrate,[ ]*false}' \"\$REL_VSN_DIR/sys.config\"
   install -d -m 0755 '$RELEASE_DIR/etc'
   printf '%s\n' '$SOURCE_HEAD' > '$RELEASE_DIR/etc/source-head'
+  printf '%s\n' '$SOURCE_RELX_SHA source:relx.config' '$RELX_EFFECTIVE_SHA effective:$RELX_EFFECTIVE_PATH' > '$RELEASE_DIR/etc/release-relx-inputs.sha256'
   cat > \"\$REL_VSN_DIR/vm.args\" <<'VMARGS'
 -name ${NODE_NAME}@${NODE_HOST}
 -setcookie ${COOKIE}
@@ -1622,6 +2756,10 @@ ssh_exec "
     exit 1
   fi
 " || fail "非 community 档位缺少插件可信公钥，拒绝启动新节点；请配置 DEPLOY_PLUGIN_TRUSTED_PUBLIC_KEY_FILE"
+managed_release_identity "$RELEASE_DIR" "$SOURCE_HEAD" >/dev/null \
+  || fail "候选 release 来源或实际 vm.args 节点名不匹配；拒绝启停"
+require_release_runtime_inputs "$RELEASE_DIR" \
+  || fail "运行环境 VMARGS_PATH / RELX_CONFIG_PATH / Erlang 参数未绑定候选自身配置；拒绝启停"
 # 启动前校验候选最终 sys.config（overlay + 端口/迁移 sed 之后、任何节点启停之前）。
 # 2026-12-14 alpha.86 停机事故：服务器 sys.pro.config 缺 {imboy_journal, ...}，候选以
 # journal_data_dir_must_be_absolute 拒启；离线升级此时旧节点已停、迁移已跑，不回退。
@@ -1635,7 +2773,18 @@ if [ "$UPGRADE_PENDING" -eq 1 ]; then
   UPGRADE_HINT="
   维护升级标记仍保留（$UPGRADE_MARKER）：修复后以同一候选续跑 api --offline。"
 fi
-BOOT_GUARD_OUT="$(ssh_capture "
+# 离线升级时序允许「候选≠落盘成员」的过渡判定（--rekey-pending：PASS + REKEY_REQUIRED，
+# 换名在停旧节点之后由 rekey_journal_identity 原地重签）；蓝绿并存模式不得带——不能重签，
+# 严格模式下候选≠落盘成员照旧在停机之前被拒。任何未完成重签事务（rekey-txn 残留）在
+# 两种模式下都先被守卫拒绝（journal_rekey_txn_incomplete），启动路径绝不带病运行。
+REKEY_FLAG=""
+if [ "$OFFLINE_UPGRADE" -eq 1 ]; then
+  REKEY_FLAG="--rekey-pending"
+fi
+# 远端启动前守卫（对候选最终 sys.config 与 Journal 落盘身份）；可重入：首次失败若是
+# 本事务遗留的未完成重签事务，发布链 resume 后重跑一次（部署互斥锁保证本事务唯一写者）。
+boot_guard_run() {
+  ssh_capture "
   set -eu
   REL_VSN_DIR=\$(find '$RELEASE_DIR/releases' -maxdepth 1 -mindepth 1 -type d | sort -V | tail -1)
   command -v escript >/dev/null 2>&1 || { echo GUARD_NO_ESCRIPT; exit 1; }
@@ -1648,10 +2797,11 @@ BOOT_GUARD_OUT="$(ssh_capture "
     trap 'rm -f \"\$JTMP\"' EXIT
     JOUT=\$(escript '$PROJECT_DIR/scripts/release/validate_boot_config.escript' \
       --journal-data-dir '$JOURNAL_DATA_DIR' --node-name '${NODE_NAME}@${NODE_HOST}' \
-      --write \"\$JTMP\" \"\$REL_SYS\" 2>&1 \
-      | grep -E '^(CONFIG_KEYS_|BOOT_CONFIG=|journal_data_dir=|JOURNAL_STORE=)' || true)
+      --release-lib-dir '$RELEASE_DIR/lib' \
+      $REKEY_FLAG --write \"\$JTMP\" \"\$REL_SYS\" 2>&1 \
+      | grep -E '^(CONFIG_KEYS_|BOOT_CONFIG=|journal_data_dir=|JOURNAL_STORE=|journal_machine_version=)' || true)
     if [ -z \"\$JOUT\" ]; then echo GUARD_APPLY_NO_VERDICT; exit 1; fi
-    if ! printf '%s\n' \"\$JOUT\" | grep -qx 'CONFIG_KEYS_OK' \\
+    if ! printf '%s\n' \"\$JOUT\" | grep -qx 'CONFIG_KEYS_OK' \
        || ! printf '%s\n' \"\$JOUT\" | grep -q '^BOOT_CONFIG=PASS'; then
       printf '%s\n' \"\$JOUT\"
       exit 1
@@ -1665,8 +2815,9 @@ BOOT_GUARD_OUT="$(ssh_capture "
     fi
   fi
   GUARD_OUT=\$(escript '$PROJECT_DIR/scripts/release/validate_boot_config.escript' \
-    --node-name '${NODE_NAME}@${NODE_HOST}' \"\$REL_SYS\" 2>&1 \
-    | grep -E '^(CONFIG_KEYS_|BOOT_CONFIG=|journal_data_dir=|JOURNAL_STORE=)' || true)
+    --node-name '${NODE_NAME}@${NODE_HOST}' --release-lib-dir '$RELEASE_DIR/lib' \
+    $REKEY_FLAG \"\$REL_SYS\" 2>&1 \
+    | grep -E '^(CONFIG_KEYS_|BOOT_CONFIG=|journal_data_dir=|JOURNAL_STORE=|journal_machine_version=)' || true)
   JOURNAL_DIR=\$(printf '%s\n' \"\$GUARD_OUT\" | sed -n 's/^journal_data_dir=//p')
   if ! printf '%s\n' \"\$GUARD_OUT\" | grep -q '^BOOT_CONFIG=PASS' || [ -z \"\$JOURNAL_DIR\" ]; then
     printf '%s\n' \"\$GUARD_OUT\"
@@ -1681,8 +2832,46 @@ BOOT_GUARD_OUT="$(ssh_capture "
   install -d -m 0700 -- \"\$JOURNAL_DIR\" 2>&1 || { echo \"journal_data_dir_create_failed \$JOURNAL_DIR\"; exit 1; }
   test -w \"\$JOURNAL_DIR\" || { echo \"journal_data_dir_unwritable \$JOURNAL_DIR\"; exit 1; }
   printf 'journal_data_dir=%s\n' \"\$JOURNAL_DIR\"
-  printf '%s\n' \"\$GUARD_OUT\" | grep -E '^JOURNAL_STORE=' || true
-")" || {
+  printf '%s\n' \"\$GUARD_OUT\" | grep -E '^(JOURNAL_STORE=|journal_machine_version=)' || true
+  "
+}
+BOOT_GUARD_OK=0
+if BOOT_GUARD_OUT="$(boot_guard_run)"; then
+  BOOT_GUARD_OK=1
+elif [ "$OFFLINE_UPGRADE" -eq 1 ] \
+     && printf '%s\n' "${BOOT_GUARD_OUT:-}" | grep -q '^BOOT_CONFIG=FAIL journal_rekey_txn_incomplete'; then
+  # 同一候选的中断续跑：resume 收敛遗留事务后重跑一次守卫；仍失败则按下方通用失败处置。
+  # resume 之前先核对事务清单的目标名：外来候选的遗留事务绝不代为恢复（resume 会改写
+  # 目录身份，恢复错目标后只能 reverse-rekey 返工）；清单不可读或目标名不是本候选 →
+  # 拒绝并给处置提示。清单格式见重签工具文档（顶层字符串键 "new" = 完整 name@host）。
+  JDIR_TXN="$(printf '%s\n' "${BOOT_GUARD_OUT:-}" | sed -n 's/^journal_data_dir=//p' | head -n 1)"
+  # 清单由工具按固定契约写：顶层字符串键 "new"（完整 name@host，值域无引号字符），
+  # sed 提取安全；取最新一份清单。
+  TXN_TARGET="$(ssh_capture "
+    NEWEST=\$(ls -t '$JDIR_TXN'/rekey-txn/*.json 2>/dev/null | head -n 1 || true)
+    [ -n \"\$NEWEST\" ] && sed -n 's/.*\"new\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p' \"\$NEWEST\" | head -n 1
+    exit 0
+  " 2>/dev/null || true)"
+  if [ -n "$JDIR_TXN" ] && [ -z "$TXN_TARGET" ]; then
+    # 无清单（如仅剩 lock 的跨版本残留）：resume 无清单可循，交由工具 resume 判定。
+    :
+  elif [ "$TXN_TARGET" != "${NODE_NAME}@${NODE_HOST}" ]; then
+    fail "遗留重签事务的目标节点名是 ${TXN_TARGET:-<不可读>}，不是本候选 ${NODE_NAME}@${NODE_HOST}：拒绝代为恢复。
+  处置：用目标候选完成该次发布，或按部署手册「重签中断」人工核查 $JDIR_TXN/rekey-txn/ 后处置
+  （reverse-rekey 返工或按工具文档清理）；禁止在身份未确定时启动任何候选。"
+  fi
+  log "恢复处理器：JDIR=$JDIR_TXN 目标=${TXN_TARGET:-<无清单>}，开始 status/resume 判定"
+  TXN_STATE="$(ssh_capture "escript '$PROJECT_DIR/scripts/release/journal_node_rekey.escript' status '$JDIR_TXN' 2>/dev/null | sed -n 's/^REKEY_TXN=//p' | head -n 1" 2>/dev/null || true)"
+  log "恢复处理器：status=$TXN_STATE"
+  if [ -n "$JDIR_TXN" ] && printf '%s\n' "$TXN_STATE" | grep -qE '^(INCOMPLETE|CORRUPT)$' \
+     && ssh_exec "escript '$PROJECT_DIR/scripts/release/journal_node_rekey.escript' resume '$JDIR_TXN'"; then
+    log "遗留重签事务已 resume，重跑启动前守卫"
+    if BOOT_GUARD_OUT="$(boot_guard_run)"; then
+      BOOT_GUARD_OK=1
+    fi
+  fi
+fi
+if [ "$BOOT_GUARD_OK" -ne 1 ]; then
   JOURNAL_STORE_HINT="$(journal_store_hint "${BOOT_GUARD_OUT:-}")"
   if [ -n "$JOURNAL_STORE_HINT" ]; then
     fail "候选 sys.config 未通过启动前校验，未启停任何节点：
@@ -1692,11 +2881,26 @@ ${BOOT_GUARD_OUT:-（远端校验未产出判定行，用 -v 查看详情）}$JO
 ${BOOT_GUARD_OUT:-（远端校验未产出判定行，用 -v 查看详情）}
   修复：按上方 BOOT_CONFIG=FAIL 的原因补齐配置真源 $PROJECT_DIR/config/sys.pro.config
   （块形状见 config/sys.config.example 的 {imboy_journal, [...]} 段），或在 .env.deploy 设
-  DEPLOY_JOURNAL_DATA_DIR=/var/lib/imboy/journal 由发布写入候选 release，然后重试。蓝绿模式下旧节点仍在线。$UPGRADE_HINT"
-}
+  DEPLOY_JOURNAL_DATA_DIR=/var/lib/imboy/journal 由发布写入候选 release，然后重试。蓝绿模式下旧节点仍在线。
+  journal_rekey_txn_incomplete 的处置：同一候选重试 api --offline（自动 resume）；确认遗留事务
+  目标名不是本候选时，先按部署手册「重签中断」人工核查 <journal_dir>/rekey-txn/ 再处置。$UPGRADE_HINT"
+fi
 JOURNAL_DIR_SOURCE="$(printf '%s\n' "$BOOT_GUARD_OUT" | sed -n 's/^journal_dir_source=//p')"
 ok "启动前配置校验通过，Journal 数据目录就绪: $(printf '%s\n' "$BOOT_GUARD_OUT" | sed -n 's/^journal_data_dir=//p')${JOURNAL_DIR_SOURCE:+（来源 $JOURNAL_DIR_SOURCE）}"
 ok "Journal 落盘存储身份校验通过（候选节点 ${NODE_NAME}@${NODE_HOST}）: $(printf '%s\n' "$BOOT_GUARD_OUT" | sed -n 's/^JOURNAL_STORE=//p')"
+PERSISTED_NODE="$(printf '%s\n' "$BOOT_GUARD_OUT" \
+  | sed -nE 's/^JOURNAL_STORE=(BOUND node=|REKEY_REQUIRED persisted=)([^ ]+).*/\2/p')"
+if [ -n "$PERSISTED_NODE" ]; then
+  [[ "$PERSISTED_NODE" =~ ^[a-zA-Z0-9_-]+@127\.0\.0\.1$ ]] \
+    || fail "Journal 落盘节点不是唯一的本机节点；拒绝启停"
+  persisted_short="${PERSISTED_NODE%@*}"
+  [ "${#persisted_short}" -eq "${#NODE_NAME}" ] \
+    || fail "Journal 落盘节点与提交派生名不等长；拒绝启停"
+  if [ -n "${ACTIVE_NODE_FULL:-}" ] && [ "$UPGRADE_PENDING" -eq 0 ]; then
+    [ "$PERSISTED_NODE" = "$ACTIVE_NODE_FULL" ] \
+      || fail "已验证旧 release 的节点身份与 Journal 落盘成员不一致；拒绝启停"
+  fi
+fi
 ok "release 已安装，vm.args 已写入 / Release installed, vm.args written"
 ssh_exec "rm -rf -- '$BUILD_OUTPUT_DIR'" || log "警告：本次构建目录清理失败: $BUILD_OUTPUT_DIR"
 
@@ -1709,9 +2913,52 @@ ssh_exec "rm -rf -- '$BUILD_OUTPUT_DIR'" || log "警告：本次构建目录清�
 phase "迁移预检与新节点启动"
 if [ "$OFFLINE_UPGRADE" -eq 1 ]; then
   START_AUTO_MIGRATE=false
+  # P0-03：停旧节点之前判定是否需要升级前整库备份。仅 C 类升级
+  # （candidate MV > on-disk MV）需要；A/B 同版本换名/普通升级跳过整库备份。
+  # 不可判定（unknown/none 且已有成员）必须在停旧节点前拒绝（正常已由启动守卫拒绝）。
+  if ! journal_upgrade_backup_decision; then
+    fail "无法在停旧节点之前判定是否需要 Journal 升级前备份（journal_upgrade_backup=undecidable）：
+$(printf '%s\n' "${BOOT_GUARD_OUT:-}" | grep -E '^(BOOT_CONFIG=|JOURNAL_STORE=|journal_machine_version=)' || true)
+  处置：按启动守卫判定行核对 release/on_disk 机器版本；unknown/none 且已有落盘成员一律拒绝，
+  禁止停旧节点或绕过守卫。修复 release/数据目录可读性后以同一候选重试 api --offline。"
+  fi
   offline_upgrade_db probe || fail "候选数据库预检未通过"
   if [ "$OLD_NODE_STOPPED" -eq 0 ]; then UPGRADE_STOPPED_ACTIVE=1; fi
   stop_old_node
+  run_deploy_hook IMBOY_DEPLOY_POST_STOP_HOOK post_stop
+  # B-31 ①：仅 C 类升级（candidate machine version > on-disk）做升级前一致性备份；
+  # 同版本（A/B）跳过整库备份（不 cp -a 整个 Journal 目录、不产生 .preupgrade-*），
+  # 直接进入身份重签（只改身份元数据）。备份先于重签：恢复点同时保住升级前身份与
+  # 机器版本状态。磁盘不足或备份失败即中止，候选不启动；维护标记尚未写入时 fail()
+  # 自动恢复链可拉回旧节点。
+  if [ "$JOURNAL_BACKUP_NEEDED" -eq 1 ]; then
+    backup_journal_before_upgrade || fail "Journal 升级前一致性备份失败，候选未启动；数据目录未做任何变更。按上方提示处置后以同一候选重试 api --offline"
+  else
+    log "Journal 升级前整库备份跳过（$JOURNAL_BACKUP_REASON）；同版本发布不复制整库数据目录，仅做身份重签"
+  fi
+  run_deploy_hook IMBOY_DEPLOY_PRE_REKEY_HOOK pre_rekey
+  # T3 动态节点名合同：Journal 落盘成员与候选节点名不一致时，在离线窗口内对
+  # 数据目录做原地身份重签（等长名、事务化、可 resume）。失败即中止发布，
+  # 不允许以旧身份或半完成状态启动候选。
+  rekey_journal_identity || fail "Journal 原地重签失败，未启动新节点；数据目录保留原状，可按上方提示 resume 后重试"
+  run_deploy_hook IMBOY_DEPLOY_POST_REKEY_HOOK post_rekey
+  # 重签后、启动前的严格复核：目标完整名 + 不带 --rekey-pending——落盘成员必须是候选名
+  # 本身，且任何未完成重签事务都会在此拒绝（凡未完成事务，启动路径必须拒绝）。
+  STRICT_OUT="$(ssh_capture "
+    : imboy-post-rekey-strict-gate
+    set -eu
+    REL_VSN_DIR=\$(find '$RELEASE_DIR/releases' -maxdepth 1 -mindepth 1 -type d | sort -V | tail -1)
+    command -v escript >/dev/null 2>&1 || exit 1
+    escript '$PROJECT_DIR/scripts/release/validate_boot_config.escript' \
+      --node-name '${NODE_NAME}@${NODE_HOST}' --release-lib-dir '$RELEASE_DIR/lib' \
+      \"\$REL_VSN_DIR/sys.config\" 2>&1 \
+      | grep -E '^(CONFIG_KEYS_|BOOT_CONFIG=|journal_data_dir=|JOURNAL_STORE=|journal_machine_version=)' || true
+  ")" || STRICT_OUT=""
+  printf '%s\n' "${STRICT_OUT:-}" | grep -q '^BOOT_CONFIG=PASS' \
+    || fail "重签后严格校验未通过（目标 ${NODE_NAME}@${NODE_HOST}），候选未启动：
+${STRICT_OUT:-（守卫未产出判定行）}$(journal_store_hint "${STRICT_OUT:-}")$UPGRADE_HINT
+  落盘成员不是候选名本身或存在未完成重签事务时都会在此拒绝；处置见部署手册「重签中断」。"
+  ok "重签后严格校验通过（候选 ${NODE_NAME}@${NODE_HOST}）: $(printf '%s\n' "${STRICT_OUT:-}" | sed -n 's/^JOURNAL_STORE=//p')"
   offline_upgrade_db migrate || fail "离线迁移失败，未启动新节点"
 elif [ "$CURRENT_COLOR" = "none" ]; then
   log "首次安装由 application boot 执行完整迁移，跳过针对既有 schema 的 expand"
@@ -1739,15 +2986,23 @@ start_candidate "$APP_PORT" "$TSID_NODE_ENV"
 # 直接写出来能省掉一轮排查。
 wait_for_health "$APP_PORT" "$VSN" || {
   dump_new_node_boot_logs
-  fail "新节点 40s 内未就绪或版本不符 / Node not ready or version mismatch within 40s (port=$APP_PORT, expect=$VSN)。
+  fail "新节点 ${HEALTH_TIMEOUT_SECS}s 内未就绪或版本不符 / Node not ready or version mismatch within ${HEALTH_TIMEOUT_SECS}s (port=$APP_PORT, expect=$VSN)。
   常见原因：新版本启动即崩（见上方日志摘录，如 strict 校验缺配置拒启）；
   或目标色端口上有上一次部署的残留进程（排查：ssh -p $SERVER_PORT $SERVER_HOST \"ss -tlnp 'sport = :$APP_PORT'\" 并确认进程的 -root 目录）。
   完整日志：$RELEASE_DIR/log/"
 }
 ok "新节点已就绪且版本匹配 (port=$APP_PORT, vsn=$VSN) / New node ready, version verified"
-if [ "$OFFLINE_UPGRADE" -eq 1 ]; then
-  [ "$(find_running_release_for_port "$APP_PORT")" = "$RELEASE_DIR" ] \
-    || fail "候选端口监听进程与安装包不匹配"
+run_deploy_hook IMBOY_DEPLOY_POST_HEALTH_HOOK post_health
+require_running_release_identity "$APP_PORT" "$RELEASE_DIR" "$SOURCE_HEAD" \
+  || fail "候选实际 node()/监听进程与原始发布提交不匹配，拒绝切流"
+# S6：离线 C 类升级在候选已就绪、切流之前记录升级后基线（文件指纹 sidecar）。
+# 之后任何业务写入都会使 rollback 的 verify-baseline 失败并拒绝自动恢复，避免
+# 恢复升级前备份静默丢失升级后已接受的写入。
+if [ "$OFFLINE_UPGRADE" -eq 1 ] && [ "$JOURNAL_BACKUP_NEEDED" -eq 1 ]; then
+  record_journal_postupgrade_baseline \
+    || fail "记录 Journal 升级后基线失败，拒绝切流；候选已就绪但未切流，维护状态保留。
+  处置：核查远端 $PROJECT_DIR/scripts/release/journal_backup_manifest.escript 与 Journal 数据目录
+  可读性后，以同一候选重试 api --offline 续跑；禁止删除备份或数据目录绕过。"
 fi
 
 if [ "$BOUNDARY_SCHEMA_REQUIRED" -eq 1 ] && [ -n "$OLD_PORT" ]; then
@@ -1761,6 +3016,7 @@ fi
 # =============================================================================
 check_candidate_pg30_pretraffic
 
+pin_release_for_port "$APP_PORT" "$RELEASE_DIR" || fail "无法绑定候选 release 身份，拒绝切流"
 phase "切流与旧节点停止"
 if [ -n "$OLD_PORT" ]; then
   log "切换 Nginx: $OLD_PORT → $APP_PORT..."
@@ -1844,6 +3100,13 @@ fi
 # =============================================================================
 # 完成 / Done
 # =============================================================================
+# 本次发布事务的节点名标记（.imboy-deploy-node-name，自动名续跑复用）随成功清除；
+# 失败/中断时保留，保证同一命令重试拿到同一个名字。清除失败不影响发布结果。
+if ssh_exec "rm -f '$PROJECT_DIR/.imboy-deploy-node-name'"; then
+  log "发布事务节点名标记已清除（$PROJECT_DIR/.imboy-deploy-node-name）"
+else
+  log "警告：节点名事务标记清理失败（不影响本次部署，可手工删除）"
+fi
 echo
 ok "蓝绿部署完成 / Blue-green deploy complete"
 printf -- "----------------------------------------------\n"

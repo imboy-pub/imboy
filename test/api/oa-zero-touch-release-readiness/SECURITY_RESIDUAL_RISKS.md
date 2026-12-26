@@ -45,7 +45,7 @@ INT-57 C 态（已有 IMBoy 账号、但 OA 尚未绑定）返回：
 
 - 路由：`INT-57` 仅 `domain => integration_system`、`org_policy => binding`、`rate_bucket => internal_write`、`idempotency => required`（`src/api/enterprise_internal_routes.erl` L622-634）。
 - 鉴权：`authorize_tx → enterprise_internal_access_repo:organization_tx/2`，要求 system active、key active、binding enabled/未过期、org active（`?INTEGRATION_SYSTEM_ORGANIZATION_SQL` L14-23）。
-- 结论：**只有持有 `ibs_` Access Key + HMAC Secret、且被该组织 Owner 确认绑定**的集成系统可以调用；App（`ib_int_`）域不可达。
+- 结论：**只有持有 `ibs_` Access Key + HMAC Secret、且被该组织 Owner 确认绑定**的集成系统可以调用；旧应用凭证域不可达。
 
 ### 残余风险
 

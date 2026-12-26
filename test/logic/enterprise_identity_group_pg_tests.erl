@@ -60,6 +60,11 @@
 -define(EXT_B1, <<"ext-b1">>).
 -define(EXT_B2, <<"ext-b2">>).
 
+-define(SYS_A, 989301).
+-define(KEY_A, 989302).
+-define(SYS_B, 989303).
+-define(KEY_B, 989304).
+
 %%%===================================================================
 %%% Fixture
 %%%===================================================================
@@ -73,7 +78,8 @@ setup_conn() ->
     {ok, _} = application:ensure_all_started(throttle),
     State = inttest_marker_db:provision(#{
         env_prefix => <<"EPGZ03_INTTEST">>,
-        connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]}
+        connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]},
+        candidate_template => true
     }),
     C = maps:get(conn, State),
     %% 基线夹具整体一次提交（业务用例 BEGIN/ROLLBACK 只读它）。
@@ -87,14 +93,20 @@ setup_conn() ->
             inttest_marker_db:release(State),
             erlang:raise(Class, {fixture_seed_failed, Reason}, Stack)
     end,
-    {AppA, AppB} = app_ids(C),
-    State#{
-        conn => C,
-        app_a => AppA,
-        app_b => AppB
-    }.
+    %% T05：admit_batch_tx 内经 workspace_guard:ensure_writable_tx 走
+    %% autocommit 归属解析（elib_pg:one → query_ro seam）；本套件直连
+    %% marker 连接、eunit VM 无 app PG 池（BE06 d01 同款）——套件级 mock
+    %% resolver 恒等返回 {workspace, WsId} → {ok, WsId}（守卫的归档判定与
+    %% 行锁仍走真实 FOR UPDATE）。
+    ok = meck:new(workspace_resolver, [passthrough, no_link]),
+    ok = meck:expect(workspace_resolver, resolve_workspace, fun
+        ({workspace, WsId}) -> {ok, WsId};
+        (Target) -> meck:passthrough([Target])
+    end),
+    State#{conn => C}.
 
 close_conn(State) ->
+    catch meck:unload(workspace_resolver),
     inttest_marker_db:release(State),
     ok.
 
@@ -168,19 +180,43 @@ seed_matrix(C) ->
     seed_ws_member(C, ?WS_A1, ?H_A5, <<"member">>),
     seed_ws_member(C, ?WS_A2, ?H_A3, <<"member">>),
     seed_ws_member(C, ?WS_B1, ?H_B1, <<"member">>),
-    {ok, AppA} = enterprise_internal_ops:create_application_tx(
-        C, ?ORG_A, <<"epgz03-oa-a">>, <<"epgz03 org A oa"/utf8>>
-    ),
-    {ok, AppB} = enterprise_internal_ops:create_application_tx(
-        C, ?ORG_B, <<"epgz03-oa-b">>, <<"epgz03 org B oa"/utf8>>
-    ),
-    AppAId = maps:get(<<"id">>, AppA),
-    AppBId = maps:get(<<"id">>, AppB),
-    ok = seed_mapping(C, ?ORG_A, AppAId, ?EXT_A1, ?H_A1),
-    ok = seed_mapping(C, ?ORG_A, AppAId, ?EXT_A2, ?H_A2),
-    ok = seed_mapping(C, ?ORG_A, AppAId, ?EXT_A3, ?H_A3),
-    ok = seed_mapping(C, ?ORG_B, AppBId, ?EXT_B1, ?H_B1),
-    ok = seed_mapping(C, ?ORG_B, AppBId, ?EXT_B2, ?H_B2),
+    ok = seed_system(C, ?SYS_A, ?KEY_A, ?ORG_A, <<"epgz03-sys-a">>),
+    ok = seed_system(C, ?SYS_B, ?KEY_B, ?ORG_B, <<"epgz03-sys-b">>),
+    ok = seed_mapping(C, ?ORG_A, ?SYS_A, ?EXT_A1, ?H_A1),
+    ok = seed_mapping(C, ?ORG_A, ?SYS_A, ?EXT_A2, ?H_A2),
+    ok = seed_mapping(C, ?ORG_A, ?SYS_A, ?EXT_A3, ?H_A3),
+    ok = seed_mapping(C, ?ORG_B, ?SYS_B, ?EXT_B1, ?H_B1),
+    ok = seed_mapping(C, ?ORG_B, ?SYS_B, ?EXT_B2, ?H_B2),
+    ok.
+
+seed_system(C, SysId, KeyId, OrgId, Name) ->
+    ok = exec(C, [
+        <<"INSERT INTO enterprise_integration_system (id,name,display_name,status) VALUES (">>,
+        integer_to_binary(SysId),
+        <<",'">>,
+        Name,
+        <<"','">>,
+        Name,
+        <<"','active')">>
+    ]),
+    ok = exec(C, [
+        <<"INSERT INTO enterprise_integration_org_binding (system_id, external_organization_id, organization_id, enabled) VALUES (">>,
+        integer_to_binary(SysId),
+        <<",'">>,
+        Name,
+        <<"-ext',">>,
+        integer_to_binary(OrgId),
+        <<",true)">>
+    ]),
+    ok = exec(C, [
+        <<"INSERT INTO enterprise_integration_access_key (id, integration_system_id, credential_prefix, status, signing_secret_enc) VALUES (">>,
+        integer_to_binary(KeyId),
+        <<",">>,
+        integer_to_binary(SysId),
+        <<",'ibs_">>,
+        integer_to_binary(KeyId),
+        <<"','active','synthetic-secret-enc')">>
+    ]),
     ok.
 
 seed_user(C, Uid, AccountType, Status) ->
@@ -246,16 +282,11 @@ seed_ws_member(C, WsId, Uid, Role) ->
         <<"', 'active', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)">>
     ]).
 
-seed_mapping(C, OrgId, AppId, Ext, Uid) ->
-    case enterprise_external_identity_repo:bind_tx(C, OrgId, AppId, Ext, Uid) of
+seed_mapping(C, OrgId, SysId, Ext, Uid) ->
+    case enterprise_external_identity_repo:bind_system_tx(C, OrgId, SysId, Ext, Uid) of
         {ok, _} -> ok;
         {error, Reason} -> erlang:error({seed_mapping_failed, Ext, Reason})
     end.
-
-app_ids(C) ->
-    A = one(C, <<"SELECT id FROM enterprise_application WHERE organization_id = $1">>, [?ORG_A]),
-    B = one(C, <<"SELECT id FROM enterprise_application WHERE organization_id = $1">>, [?ORG_B]),
-    {maps:get(<<"id">>, A), maps:get(<<"id">>, B)}.
 
 %%%===================================================================
 %%% Suite
@@ -272,6 +303,16 @@ v5_gate_pinned(Prefix) when is_binary(Prefix) ->
         "" -> false;
         _ -> true
     end.
+
+sys_ctx(OrgId, SysId, KeyId) ->
+    #{
+        authentication => hmac,
+        organization_id => OrgId,
+        source_kind => integration_system,
+        source_id => SysId,
+        credential_id => KeyId,
+        principal_user_id => null
+    }.
 
 enterprise_identity_group_pg_test_() ->
     %% 受控让位（仓库先例：attachment_lifecycle_v5_pg_tests 的
@@ -295,8 +336,8 @@ enterprise_identity_group_pg_suite() ->
     {timeout, 900,
         {setup, fun setup_conn/0, fun close_conn/1, fun(State) ->
             C = maps:get(conn, State),
-            CtxA = #{organization_id => ?ORG_A, application_id => maps:get(app_a, State)},
-            CtxB = #{organization_id => ?ORG_B, application_id => maps:get(app_b, State)},
+            CtxA = sys_ctx(?ORG_A, ?SYS_A, ?KEY_A),
+            CtxB = sys_ctx(?ORG_B, ?SYS_B, ?KEY_B),
             [
                 %% ① INT-02 绑定
                 {"bind_success", with_tx(C, fun(C1) -> bind_success(C1, CtxA) end)},
@@ -423,8 +464,8 @@ bind_rebind_upsert(C, CtxA) ->
         one(
             C,
             <<"SELECT user_id, status FROM enterprise_external_identity",
-                " WHERE external_user_id = $1 AND application_id = $2">>,
-            [?EXT_A1, maps:get(application_id, CtxA)]
+                " WHERE external_user_id = $1 AND integration_system_id = $2">>,
+            [?EXT_A1, maps:get(source_id, CtxA)]
         ),
     ?assertEqual(?H_A1, maps:get(<<"user_id">>, Row)),
     ?assertEqual(<<"active">>, maps:get(<<"status">>, Row)),
@@ -689,15 +730,23 @@ group_create_unmapped(C, CtxA) ->
     ok.
 
 group_create_non_ws_member(C, CtxA) ->
-    %% H_A3 映射存在但只在 WS_A2，不是 WS_A1 成员 → invalid_request
-    ?assertMatch(
-        {error, {<<"invalid_request">>, {not_workspace_members, [?EXT_A3]}}},
+    %% T05（合同 v1.4，AC-G1-1）：H_A3 是本 org active 成员、只在 WS_A2 ——
+    %% 不再拒 not_workspace_members：建群同事务自动补齐 WS_A1 的
+    %% workspace_member(role=member,status=active) 并创建成功。
+    {ok, #{<<"group_id">> := Gid}} =
         enterprise_group_logic:create_group_tx(C, CtxA, #{
             workspace_id => ?WS_A1,
             title => <<"t">>,
             members => [?EXT_A1, ?EXT_A3]
-        })
+        }),
+    ?assert(is_integer(Gid) andalso Gid > 0),
+    Backfilled = one(
+        C,
+        <<"SELECT role, status FROM workspace_member WHERE workspace_id = $1 AND user_id = $2">>,
+        [?WS_A1, ?H_A3]
     ),
+    ?assertEqual(<<"member">>, maps:get(<<"role">>, Backfilled)),
+    ?assertEqual(<<"active">>, maps:get(<<"status">>, Backfilled)),
     ok.
 
 group_create_cross_org_ws(C, CtxA) ->
@@ -845,11 +894,24 @@ group_add_unmapped(C, CtxA) ->
     ok.
 
 group_add_non_ws_member(C, CtxA) ->
+    %% T05（合同 v1.4）：INT-05 加人同事务补齐工作区成员，回执带
+    %% backfilled_workspace_members（自动补齐成功而非拒绝）。
     {ok, #{<<"group_id">> := Gid}} = create_a1_only(C, CtxA),
     ?assertMatch(
-        {error, {<<"invalid_request">>, {not_workspace_members, [?EXT_A3]}}},
+        {ok, #{
+            <<"added">> := 1,
+            <<"already_member">> := 0,
+            <<"backfilled_workspace_members">> := 1
+        }},
         enterprise_group_logic:add_members_tx(C, CtxA, Gid, [?EXT_A3])
     ),
+    Backfilled = one(
+        C,
+        <<"SELECT role, status FROM workspace_member WHERE workspace_id = $1 AND user_id = $2">>,
+        [?WS_A1, ?H_A3]
+    ),
+    ?assertEqual(<<"member">>, maps:get(<<"role">>, Backfilled)),
+    ?assertEqual(<<"active">>, maps:get(<<"status">>, Backfilled)),
     ok.
 
 group_add_cross_org(C, CtxA, CtxB) ->

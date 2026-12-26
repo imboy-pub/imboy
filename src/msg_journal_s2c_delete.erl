@@ -124,7 +124,7 @@ c2c_partition(A, B) ->
     ]).
 
 partition_epoch(Partition, Timeout) ->
-    case imboy_journal:partition_cutover(Partition, Timeout) of
+    case msg_journal_route:partition_cutover(Partition, Timeout) of
         {ok, {ok, #{cutover_epoch := Epoch}}, _} when is_integer(Epoch), Epoch > 0 ->
             {ok, Epoch};
         _ ->
@@ -146,7 +146,7 @@ session_proof(Auth) ->
 
 append(Action, MsgId, _Uid, Scope, Target, Epoch, Proof) ->
     Timeout = journal_timeout(),
-    case imboy_journal:append_s2c_delete(Action, Scope, Target, Epoch, Proof, Timeout) of
+    case msg_journal_route:append_s2c_delete(Action, Scope, Target, Epoch, Proof, Timeout) of
         {ok, {ok, Outcome, EventId, Partition, Seq}, _Leader} when
             Outcome =:= committed; Outcome =:= duplicate
         ->
@@ -166,7 +166,7 @@ notify(Action, EventId, Timeout) ->
     ok.
 
 fan_out(Action, EventId, Timeout, Requester) ->
-    case imboy_journal:get_event(EventId, Timeout) of
+    case msg_journal_route:get_event(EventId, Timeout) of
         {ok, {ok, #{partition_seq := Seq} = Event}, _} ->
             case decode_event(Seq, Event) of
                 {ok, #{action := Action, actor := Actor, recipients := Recipients} = Body} ->
@@ -323,9 +323,9 @@ authorize_delivery(_, _, _, _) ->
     {error, unavailable}.
 
 delivery_authority(#{action := <<"C2C_DEL_EVERYONE">>}, Proof, Timeout) ->
-    imboy_journal:check_session_lease(Proof, Timeout);
+    msg_journal_route:check_session_lease(Proof, Timeout);
 delivery_authority(#{scope := Group, source_epoch := Epoch, source_index := Index}, Proof, Timeout) ->
-    imboy_journal:check_s2c_group_recipient(Group, Epoch, Index, Proof, Timeout).
+    msg_journal_route:check_s2c_group_recipient(Group, Epoch, Index, Proof, Timeout).
 
 %% ===================================================================
 %% Replies

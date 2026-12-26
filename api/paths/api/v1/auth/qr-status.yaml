@@ -13,7 +13,8 @@ get:
     ## 中文
     Web 端轮询此端点获取扫码状态。优先建议改用 SSE
     `/v1/passport/qr_login/subscribe` 实时订阅，本端点作为兜底。
-    状态机：waiting → scanned → confirmed | cancelled | (timeout 后 404)
+    状态依次为 waiting、scanned 和 confirmed，会话也可取消。不存在或已过期时返回业务码 404。
+    确认后的令牌只可领取一次。重复领取返回业务码 5203。
     ## English
     Polled by the web client to obtain QR scan status. Prefer the SSE
     endpoint `/v1/passport/qr_login/subscribe` for realtime updates;
@@ -28,7 +29,7 @@ get:
       description: 由 /qr_login/create 返回的 session_token / Session token from create.
   responses:
     '200':
-      description: 当前会话状态；status=confirmed 时附带 login token
+      description: 当前会话状态或业务错误信封。首次领取 confirmed 会话时附带访问令牌。
       content:
         application/json:
           schema:
@@ -38,13 +39,20 @@ get:
                 properties:
                   payload:
                     type: object
-                    description: 来源 qr_login_handler#status → qr_login_logic:get_status
+                    description: 业务码为 0 时包含会话状态。首次领取时还包含访问令牌和用户 ID。
                     properties:
-                      status: { type: string, enum: [pending, scanned, confirmed, cancelled, expired] }
+                      status: { type: string, enum: [waiting, scanned, confirmed, cancelled] }
                       token: { type: string, description: 仅 status=confirmed 时存在，JWT access token }
-                      refresh_token: { type: string, description: 仅 status=confirmed 时存在 }
+                      uid: { type: integer, format: int64, description: 首次领取时返回的用户 ID }
+                      uid_str: { type: string, description: 同一用户 ID 的十进制字符串 }
     '4XX':
-      description: session_token 缺失或会话已过期 / 不存在
+      description: 请求未通过 Web 会话校验
+      content:
+        application/json:
+          schema:
+            $ref: '../../../../components/schemas/Envelope.yaml'
+    '503':
+      description: 会话查询或领取暂不可用
       content:
         application/json:
           schema:

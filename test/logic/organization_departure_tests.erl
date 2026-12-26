@@ -40,26 +40,13 @@ mocks(Mode) ->
                 end
             end},
             {execute, 3, fun(conn, _, _) -> {ok, 1} end},
-            {query, 3, fun(conn, Sql, [2, 10]) ->
-                case iolist_to_binary(Sql) of
-                    <<"SELECT id FROM talk_record", _/binary>> ->
-                        put(responsibility_checks, 1),
-                        case Mode of
-                            talk_record_owner -> {ok, [#{<<"id">> => 90001}]};
-                            responsibility_error -> {error, responsibility_unavailable};
-                            _ -> {ok, []}
-                        end;
-                    <<"UPDATE talk_record", _/binary>> ->
-                        put(custody_projections, 1),
-                        case Mode of
-                            projection_error -> {error, custody_projection_unavailable};
-                            _ -> {ok, []}
-                        end
-                end
-            end}
+            {query, 3, fun(conn, Sql, Args) -> departure_query(Mode, Sql, Args) end}
+        ]},
+        {msg_journal_organization_member_revision, [
+            {prepare_change_tx, 3, fun(conn, 10, 2) -> ok end}
         ]},
         {organization_member_repo, [
-            {find_organization_for_share_tx, 3, fun(conn, 10, _) ->
+            {find_organization_for_no_key_update_tx, 3, fun(conn, 10, _) ->
                 Status =
                     case Mode of
                         archived -> <<"archived">>;
@@ -80,6 +67,9 @@ mocks(Mode) ->
             end}
         ]},
         {workspace_member_repo, [
+            {lock_channel_membership_scope_tx, 2, fun(conn, WsId) when WsId =:= 20; WsId =:= 21 ->
+                {ok, false}
+            end},
             {lock_organization_memberships_tx, 3, fun(conn, 10, 2) ->
                 Owner =
                     case Mode of
@@ -132,6 +122,50 @@ mocks(Mode) ->
             end}
         ]}
     ].
+
+departure_query(
+    _,
+    <<"SELECT c.id FROM public.channel c JOIN public.channel_subscription ", _/binary>>,
+    [Workspace, 2]
+) when Workspace =:= 20; Workspace =:= 21 ->
+    {ok, []};
+departure_query(_, Sql, [Id, 10, _, _, _, _, _, _, _]) ->
+    ?assertEqual(enterprise_audit_event_repo:insert_sql(), Sql),
+    {ok, [#{<<"id">> => Id}]};
+departure_query(_, <<"SAVEPOINT orgdm_audit">>, []) ->
+    {ok, []};
+departure_query(_, <<"RELEASE SAVEPOINT orgdm_audit">>, []) ->
+    {ok, []};
+%% Existing member tenure, no pending departure and no cutover groups.
+departure_query(
+    Mode, <<"SELECT COALESCE(joined_at,created_at)::text AS joined_at,", _/binary>>, [10, 2]
+) ->
+    {ok, #{<<"status">> := Status}} = member(Mode),
+    {ok, [#{<<"joined_at">> => <<"2026-01-01T00:00:00+00:00">>, <<"status">> => Status}]};
+departure_query(
+    _,
+    <<"SELECT operation_token,targets::text AS targets,completed ", _/binary>>,
+    [10, 2, <<"2026-01-01T00:00:00+00:00">>]
+) ->
+    {ok, []};
+departure_query(_, <<"SELECT gm.group_id,c.cutover_epoch,", _/binary>>, [10, 2]) ->
+    {ok, []};
+departure_query(Mode, Sql, [2, 10]) ->
+    case iolist_to_binary(Sql) of
+        <<"SELECT id FROM talk_record", _/binary>> ->
+            put(responsibility_checks, 1),
+            case Mode of
+                talk_record_owner -> {ok, [#{<<"id">> => 90001}]};
+                responsibility_error -> {error, responsibility_unavailable};
+                _ -> {ok, []}
+            end;
+        <<"UPDATE talk_record", _/binary>> ->
+            put(custody_projections, 1),
+            case Mode of
+                projection_error -> {error, custody_projection_unavailable};
+                _ -> {ok, []}
+            end
+    end.
 
 member(non_member) ->
     {error, not_found};

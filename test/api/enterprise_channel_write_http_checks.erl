@@ -174,9 +174,10 @@ assert_audits(S, W) ->
     C = maps:get(conn, S),
     #{<<"n">> := 4} = intbe02_http_support:one(
         C,
-        %% BE12 §D.2 值域扩展：application 腿 actor_role 落库为
-        %% enterprise_application（audit_source 真源）。
-        <<"SELECT count(*) AS n FROM enterprise_audit_event WHERE resource_type='channel' AND resource_id=$1 AND actor_user_id IS NULL AND actor_role='enterprise_application' AND detail ? 'application_id' AND detail ? 'correlation_id'">>,
+        %% BE12 §D.2 值域扩展：R05 家族迁移后本面走 ibs_ 腿，actor_role
+        %% 落库为 enterprise_integration_system（audit_source 真源，source
+        %% 双键 detail）。
+        <<"SELECT count(*) AS n FROM enterprise_audit_event WHERE resource_type='channel' AND resource_id=$1 AND actor_user_id IS NULL AND actor_role='enterprise_integration_system' AND detail ? 'source_kind' AND detail ? 'correlation_id'">>,
         [W]
     ),
     #{<<"n">> := 1} = intbe02_http_support:one(
@@ -196,25 +197,29 @@ assert_audits(S, W) ->
     ).
 
 revoked_replay(S, Path, Body) ->
+    %% R05 家族迁移：App 停用事实随 R04 腿退役——ibs_ 腿等价授权事实=
+    %% 系统停用（auth 中间件先拒 403 integration_system_disabled，
+    %% 已落库幂等记录不被动用）。
     C = maps:get(conn, S),
-    App = maps:get(app_a, S),
+    SysId = maps:get(system_id, maps:get(sso, S)),
     ok = intbe02_http_support:sql_exec(
-        C, <<"UPDATE enterprise_application SET status='disabled' WHERE id=$1">>, [App]
+        C, <<"UPDATE enterprise_integration_system SET status='disabled' WHERE id=$1">>, [SysId]
     ),
     try
-        err(req(S, <<"DELETE">>, Path, Body, <<"ch-42">>), <<"application_disabled">>)
+        err(req(S, <<"DELETE">>, Path, Body, <<"ch-42">>), <<"integration_system_disabled">>)
     after
         ok = intbe02_http_support:sql_exec(
-            C, <<"UPDATE enterprise_application SET status='active' WHERE id=$1">>, [App]
+            C, <<"UPDATE enterprise_integration_system SET status='active' WHERE id=$1">>, [SysId]
         )
     end.
 
 path(W) -> <<?BASE/binary, "/", (integer_to_binary(W))/binary>>.
 audited_req(S, M, P, B, K) ->
     enterprise_internal_audit_http_checks:request(S, M, P, B, K).
-req(S, M, P, B, K) -> request(S, cred_a, M, P, B, K).
-request(S, Credential, M, P, B, K) ->
-    A = intbe02_http_support:auth(maps:get(Credential, S)),
+%% R05 家族迁移（IMBOY_Internal_API_ROOT）：App 凭证腿已随 R04 退役，
+%% 本套件 mutation 面原地换 ibs_ 系统腿（sys_headers 单点替代）。
+req(S, M, P, B, K) ->
+    A = intbe02_sso_support:sys_headers(S),
     H =
         case K of
             undefined -> A;
@@ -399,9 +404,14 @@ concurrent_create(S, Body) ->
     ).
 
 foreign_request(S, Method, Path, Body, Key) ->
+    %% R05 家族迁移：ibs_ 腿 foreign org=伪造未绑定外部 org id 头
+    %% （binding 决议空集 → organization_boundary_violation fail-closed）。
     Headers = maps:merge(
-        intbe02_http_support:auth(maps:get(cred_a, S)),
-        #{<<"idempotency-key">> => Key, <<"x-imboy-organization">> => <<"995102">>}
+        intbe02_sso_support:sys_headers(S),
+        #{
+            <<"idempotency-key">> => Key,
+            <<"x-imboy-organization">> => <<"intapi-sso-foreign-org">>
+        }
     ),
     intbe02_http_support:http(maps:get(port, S), Method, Path, Body, Headers).
 

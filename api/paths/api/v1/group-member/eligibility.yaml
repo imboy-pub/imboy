@@ -1,0 +1,71 @@
+post:
+  tags: [user]
+  summary: 批量查询企业群选人资格
+  description: |
+    JWT 只读资格查询。提供 group_id 时沿用既有企业群邀请权限；
+    省略时沿用工作区建群权限。评估不写入工作区或群成员关系。
+    最终写入时重新检查资格。群容量是批次条件，不作为单人拒绝原因。
+  operationId: groupMemberEligibility
+  requestBody:
+    required: true
+    content:
+      application/json:
+        schema:
+          type: object
+          required: [workspace_id, user_ids]
+          properties:
+            workspace_id: &requestTsid
+              oneOf:
+                - { type: integer, format: int64, minimum: 1 }
+                - { type: string, pattern: '^[0-9]{1,19}$' }
+              description: 正值且在有符号 64 位整数范围内的 TSID。
+            group_id: *requestTsid
+            user_ids:
+              type: array
+              minItems: 1
+              maxItems: 200
+              items: *requestTsid
+  responses:
+    '200':
+      description: 按请求首次出现顺序返回逐人结果。
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '../../../../components/schemas/Envelope.yaml'
+              - type: object
+                required: [payload]
+                properties:
+                  payload:
+                    type: object
+                    required: [items]
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          type: object
+                          required: [user_id, eligible, will_join_workspace, already_group_member, reason]
+                          properties:
+                            user_id: { type: integer, format: int64, minimum: 1 }
+                            eligible: { type: boolean }
+                            will_join_workspace: { type: boolean }
+                            already_group_member: { type: boolean }
+                            reason:
+                              type: [string, 'null']
+                              enum:
+                                - member_not_active_org_member
+                                - member_cross_organization
+                                - member_guest_denied
+                                - member_removed_not_revivable
+                                - member_not_human
+                                - null
+    '400':
+      description: 请求参数无效。
+    '401':
+      description: 用户登录失效。
+    '403':
+      description: 无建群或该群邀请权限。
+    '409':
+      description: 工作区状态阻止操作。
+    '500':
+      description: 资格查询失败。

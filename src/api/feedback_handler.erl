@@ -37,10 +37,8 @@ init(Req0, State0) ->
                 add(Req0, State);
             remove ->
                 remove(Req0, State);
-            % change ->
-            %     change(Req0, State);
-            % reply ->
-            %     reply(Req0, State);
+            Op when Op =:= change; Op =:= reply ->
+                write_feedback(Req0, State, Op);
             page_reply ->
                 page_reply(Req0, State);
             false ->
@@ -225,5 +223,20 @@ normalize_reply(Reply) ->
     Reply.
 
 %% ===================================================================
-%% EUnit tests.
+%% 修改与回复反馈。
 %% ===================================================================
+
+write_feedback(Req, #{current_uid := Uid}, Op) ->
+    Params = elib_param:post(Req),
+    case feedback_logic:write(Op, Uid, Params) of
+        ok ->
+            elib_response:success(Req);
+        {error, invalid} ->
+            elib_response:error_with_status(Req, 400, <<"反馈参数无效"/utf8>>, ?ERR_INVALID_PARAM);
+        {error, forbidden} ->
+            elib_response:error_with_status(Req, 403, <<"反馈不可操作"/utf8>>, ?ERR_FORBIDDEN);
+        {error, duplicate} ->
+            elib_response:error_with_status(Req, 409, <<"反馈内容重复"/utf8>>, 409);
+        {error, _} ->
+            elib_response:error_with_status(Req, 500, <<"反馈保存失败"/utf8>>, ?ERR_SERVER_ERROR)
+    end.

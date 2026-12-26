@@ -1,0 +1,29 @@
+get:
+  tags: [organization]
+  operationId: organizationAnnouncementDetail
+  summary: 读取单条组织公告
+  description: 每次读取校验当前 Human 组织成员身份，仅返回该组织的全员公告。
+  security: [{bearerAuth: []}]
+  parameters:
+    - name: organization_id
+      in: path
+      required: true
+      schema: {type: integer, format: int64, minimum: 1}
+    - name: message_id
+      in: path
+      required: true
+      schema: {type: string, pattern: '^[1-9][0-9]{0,18}$'}
+  responses:
+    '200':
+      description: 公告详情。
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: ../../../../components/schemas/Envelope.yaml
+              - type: object
+                properties:
+                  payload: {$ref: ../../../../components/schemas/client/OrganizationAnnouncement.yaml}
+    '400': {description: 请求不合法。}
+    '401': {description: 未认证。}
+    '404': {description: 公告或读取资格不存在。}

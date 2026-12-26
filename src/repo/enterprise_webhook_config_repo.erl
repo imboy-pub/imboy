@@ -181,7 +181,7 @@ insert_tx(Conn, Row) when is_map(Row) ->
 
 %% @doc 端点更新（INT-52 upsert 的更新腿）：url/events/status + 版本推进。
 -spec update_endpoint_tx(any(), integer(), binary(), binary(), integer(), integer()) ->
-    {ok, integer()} | {error, term()}.
+    {ok, bumped} | {error, term()}.
 update_endpoint_tx(Conn, Id, Url, EventsJson, Status, ExpectedVersion) ->
     Tb = tablename(),
     Sql =
@@ -189,7 +189,8 @@ update_endpoint_tx(Conn, Id, Url, EventsJson, Status, ExpectedVersion) ->
             "UPDATE ",
             Tb/binary,
             " SET url = $2, events = $3::jsonb, status = $4,"
-            " configuration_version = configuration_version + 1, updated_at = now()"
+            " configuration_version = configuration_version + 1,"
+            " endpoint_generation = endpoint_generation + 1, updated_at = now()"
             " WHERE id = $1 AND configuration_version = $5 AND deleted_at IS NULL"
         >>,
     case elib_pg:execute_count(Conn, Sql, [Id, Url, EventsJson, Status, ExpectedVersion]) of

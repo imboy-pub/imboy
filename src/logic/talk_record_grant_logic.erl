@@ -347,7 +347,7 @@ parse_grant_entry(Entry) ->
     of
         {true, true, true, true} ->
             {ok, #{
-                grantee_user_id => Grantee,
+                grantee_user_id => norm_uid(Grantee),
                 role => Role,
                 allow_export => AllowExport,
                 expires_at => norm_expires_at(ExpiresAt)
@@ -381,6 +381,12 @@ valid_uid(B) when is_binary(B) ->
     end;
 valid_uid(_) ->
     false.
+
+%% @private 在 valid_uid/1 通过后调用：整数/十进制二进制统一归一为正整数，
+%% 避免二进制 UID 传入 int8 SQL 参数崩溃及严格整数比较失配。
+-spec norm_uid(integer() | binary()) -> integer().
+norm_uid(N) when is_integer(N) -> N;
+norm_uid(B) when is_binary(B) -> binary_to_integer(B).
 
 -spec valid_role(term()) -> boolean().
 valid_role(R) when R =:= <<"viewer">>; R =:= <<"editor">> -> true;

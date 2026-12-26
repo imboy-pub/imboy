@@ -117,20 +117,31 @@ pg_version=$(jq -er '
 ' "$work/pins.json") || payload_die 'PostgreSQL 源码 pin 非法'
 pg_source="postgresql-$pg_version"
 
+# Resolve the exact publisher pin, including historical pins with no version field.
+timescaledb_source_dir=$(jq -er '
+  [.sources[] | select(.url == "https://github.com/timescale/timescaledb.git")]
+  | if length == 1 then .[0] else error("expected one TimescaleDB source pin") end
+  | select(.kind == "git" and (.commit | test("^[0-9a-f]{40}$")))
+  | select(.directory | test("^timescaledb-[0-9]+[.][0-9]+[.][0-9]+$"))
+  | select(.version == null or .directory == ("timescaledb-" + .version))
+  | .directory
+' "$work/pins.json") || payload_die 'TimescaleDB 源码 pin 非法'
+timescaledb_version=${timescaledb_source_dir#timescaledb-}
+
 # Versions deliberately match the pinned native CI; never silently use latest.
 otp_source_file=$(jq -er '
   [.sources[] | select((.file // "") | startswith("otp_src_"))]
   | if length == 1 then .[0] else error("expected one OTP source pin") end
-  | select(.version == "29.2")
-  | select(.file == "otp_src_29.2.tar.gz")
+  | select(.version == "29.2.1")
+  | select(.file == "otp_src_29.2.1.tar.gz")
   | .file
-' "$work/pins.json") || payload_die '原生构建必须固定 OTP 29.2 源码包'
+' "$work/pins.json") || payload_die '原生构建必须固定 OTP 29.2.1 源码包'
 otp_source_dir="${otp_source_file%.tar.gz}"
 fetch_archive "$otp_source_file" "$otp_source_dir"
 fetch_archive "$pg_source.tar.bz2" "$pg_source"
 fetch_archive postgis-3.6.4.tar.gz postgis-3.6.4
 fetch_git pgvector-0.8.7
-fetch_git timescaledb-2.23.1
+fetch_git "$timescaledb_source_dir"
 fetch_git pg_jieba
 run_build otp-configure "$work/sources/$otp_source_dir" ./configure --prefix="$otp_prefix" --without-javac --without-wx --without-odbc --with-ssl=/usr
 run_build otp-build "$work/sources/$otp_source_dir" make -j "$jobs"
@@ -139,7 +150,7 @@ export PATH="$otp_prefix/bin:$PATH"
 otp_root="$(erl -noshell -eval 'io:format("~s",[code:root_dir()]), halt().')"
 otp_version="$(tr -d '\r\n' < "$otp_root/releases/29/OTP_VERSION")"
 erts_version="$(erl -noshell -eval 'io:format("~s",[erlang:system_info(version)]), halt().')"
-[[ "$otp_version" == "29.2" && "$erts_version" == "17.1.3" ]] || payload_die "OTP源码构建版本不匹配: OTP $otp_version / ERTS $erts_version"
+[[ "$otp_version" == "29.2.1" && "$erts_version" == "17.1.4" ]] || payload_die "OTP源码构建版本不匹配: OTP $otp_version / ERTS $erts_version"
 run_build pg-configure "$work/sources/$pg_source" ./configure --prefix="$pg_prefix" --with-openssl --with-libxml --with-icu --with-uuid=e2fs --without-llvm
 run_build pg-build "$work/sources/$pg_source" make -j "$jobs"
 run_build pg-install "$work/sources/$pg_source" make install
@@ -157,9 +168,12 @@ run_build jieba-configure "$work/sources/pg_jieba" cmake -S . -B build -DCMAKE_B
   -DPostgreSQL_TYPE_INCLUDE_DIR="$("$PG_CONFIG" --includedir-server)"
 run_build jieba-build "$work/sources/pg_jieba" cmake --build build -j "$jobs"
 run_build jieba-install "$work/sources/pg_jieba" cmake --install build
-run_build timescale-configure "$work/sources/timescaledb-2.23.1" ./bootstrap -DPG_CONFIG="$PG_CONFIG" -DCMAKE_BUILD_TYPE=Release -DREGRESS_CHECKS=OFF -DWARNINGS_AS_ERRORS=OFF
-run_build timescale-build "$work/sources/timescaledb-2.23.1" cmake --build build -j "$jobs"
-run_build timescale-install "$work/sources/timescaledb-2.23.1" cmake --install build
+run_build timescale-configure "$work/sources/$timescaledb_source_dir" ./bootstrap -DPG_CONFIG="$PG_CONFIG" -DCMAKE_BUILD_TYPE=Release -DREGRESS_CHECKS=OFF -DWARNINGS_AS_ERRORS=OFF
+run_build timescale-build "$work/sources/$timescaledb_source_dir" cmake --build build -j "$jobs"
+run_build timescale-install "$work/sources/$timescaledb_source_dir" cmake --install build
+timescaledb_control="$("$PG_CONFIG" --sharedir)/extension/timescaledb.control"
+installed_timescaledb_version=$(sed -n "s/^default_version[[:space:]]*=[[:space:]]*'\([^']*\)'[[:space:]]*$/\1/p" "$timescaledb_control")
+[[ "$installed_timescaledb_version" == "$timescaledb_version" ]] || payload_die '构建的 TimescaleDB 版本与源码 pin 不同'
 run_build postgis-configure "$work/sources/postgis-3.6.4" ./configure --prefix="$pg_prefix" --with-pgconfig="$PG_CONFIG" --with-geosconfig="$(command -v geos-config)" --without-raster --without-sfcgal --without-gui
 run_build postgis-build "$work/sources/postgis-3.6.4" make -j "$jobs"
 run_build postgis-install "$work/sources/postgis-3.6.4" make install
@@ -177,7 +191,7 @@ chmod 755 "$work/garage"
 mkdir -p "$pg_prefix/delivery-build/licenses"
 cp "$work/pins.json" "$pg_prefix/delivery-build/native-pins.json"
 cp "$work/sources/$pg_source/COPYRIGHT" "$pg_prefix/delivery-build/licenses/PostgreSQL-COPYRIGHT"
-for source in "$work/sources/postgis-3.6.4/COPYING" "$work/sources/timescaledb-2.23.1/LICENSE" "$work/sources/timescaledb-2.23.1/tsl/LICENSE-TIMESCALE" "$work/sources/pgvector-0.8.7/LICENSE" "$work/sources/pg_jieba/LICENSE"; do
+for source in "$work/sources/postgis-3.6.4/COPYING" "$work/sources/$timescaledb_source_dir/LICENSE" "$work/sources/$timescaledb_source_dir/tsl/LICENSE-TIMESCALE" "$work/sources/pgvector-0.8.7/LICENSE" "$work/sources/pg_jieba/LICENSE"; do
   [[ -f $source ]] || continue
   component=$(basename "$(dirname "$source")")
   cp "$source" "$pg_prefix/delivery-build/licenses/$component-$(basename "$source")"

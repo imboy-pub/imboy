@@ -12,6 +12,15 @@
 %%%       list_to_binary_string, safe_to_binary, convert_at_timestamps
 %%%===================================================================
 
+ascii_lower_byte_equivalence_test() ->
+    Input = list_to_binary(lists:seq(0, 255)),
+    Expected = list_to_binary(lists:seq(0, $A - 1) ++ lists:seq($a, $z) ++ lists:seq($Z + 1, 255)),
+    ?assertEqual(Expected, elib_cnv:ascii_lower(Input)),
+    ?assertEqual(<<>>, elib_cnv:ascii_lower(<<>>)).
+
+ascii_lower_does_not_fold_non_ascii_test() ->
+    ?assertEqual(<<"abc", 255, "Ä中"/utf8, 0>>, elib_cnv:ascii_lower(<<"AbC", 255, "Ä中"/utf8, 0>>)).
+
 %% ===================================================================
 %% json_maybe/1 测试
 %% ===================================================================
@@ -86,7 +95,9 @@ json_maybe_utf8_emoji_test_() ->
 %% @doc 测试 UTF-8 混合内容
 json_maybe_utf8_mixed_test_() ->
     ?TEST_SIMPLE(fun() ->
-        Json = unicode:characters_to_binary("{\"zh\":\"中文\",\"en\":\"English\",\"emoji\":\"🌍\"}", utf8),
+        Json = unicode:characters_to_binary(
+            "{\"zh\":\"中文\",\"en\":\"English\",\"emoji\":\"🌍\"}", utf8
+        ),
         Result = elib_cnv:json_maybe(Json),
         ?assertMatch(#{<<"zh">> := _, <<"en">> := _, <<"emoji">> := _}, Result),
         ?assertEqual(<<"中文"/utf8>>, maps:get(<<"zh">>, Result)),

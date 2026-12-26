@@ -41,7 +41,7 @@ delete_conversation(Uid, ConversationId, Type) ->
         end,
     case conversation_delete_repo:mark_deleted(Uid, ConversationId, Type, GenerationId) of
         {ok, _Count} ->
-            imboy_cache:invalidate({conv_deleted, Uid, ConversationId, Type}),
+            ok = invalidate_visibility_cache(Uid, ConversationId, Type),
             ok;
         {error, Reason} ->
             {error, Reason}
@@ -58,7 +58,7 @@ restore_conversation(Uid, ConversationId, Type) ->
         {ok, _} -> ok;
         {error, _} -> erlang:error(conversation_restore_failed)
     end,
-    imboy_cache:invalidate({conv_deleted, Uid, ConversationId, Type}),
+    ok = invalidate_visibility_cache(Uid, ConversationId, Type),
     ok.
 
 %% W09.c（J17.e/D7）：mark_deleted 的同事务变体——世代读取与行写入
@@ -112,6 +112,18 @@ is_conversation_deleted(Uid, ConversationId, Type) ->
 %% ===================================================================
 %% Internal Function Definitions
 %% ===================================================================
+
+%% Visibility is a presentation hint; a failed cache broadcast does not
+%% undo a durable change or authorize a retry of the transaction.
+-spec invalidate_visibility_cache(integer(), integer(), binary()) -> ok.
+invalidate_visibility_cache(Uid, ConversationId, Type) ->
+    case imboy_cache:invalidate({conv_deleted, Uid, ConversationId, Type}) of
+        ok ->
+            ok;
+        {error, sync_unavailable} ->
+            ?WARN_LOG(conversation_visibility_cache_sync_unavailable),
+            ok
+    end.
 
 %% ===================================================================
 %% EUnit tests.

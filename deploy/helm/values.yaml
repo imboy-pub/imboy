@@ -49,6 +49,16 @@ backend:
   # IMBOY_PG_DB / IMBOY_JWT_KEY / IMBOY_POSTGRE_AES_KEY
   # IMBOY_ADM_COOKIE_SECRET / SENTRY_DSN
 
+  # ── 面聊记录后台作业 worker ───────────────────────────────────────────────
+  # 装配 / AI / 清理重试作业的消费。关闭时录完的记录停在 assembling、删除后的
+  # 存储清理不推进；启用面聊记录的部署必须为 true。
+  talkRecordJobWorkerEnabled: true
+
+  # ── 附件删除 worker ───────────────────────────────────────────────────────
+  # delete_intent 附件字节的物理删除（不可逆）。缺省开启：关闭时删除后的存储清理
+  # 一直停在 pending、已删内容滞留对象存储；不需物理清理的部署显式设为 false。
+  attachmentDeleteWorkerEnabled: true
+
   # ── TSID V10 generator（全非敏感，经 ConfigMap 明文注入）─────────────────
   # 无持久化状态卷。全集群 (dcId, nodeId) 必须唯一：V10 无跨实例互斥锁，
   # 重复配置 = 同 CombinedNode 双写 = ID 碰撞，部署层负责保证。

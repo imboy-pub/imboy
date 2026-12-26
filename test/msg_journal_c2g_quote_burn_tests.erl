@@ -195,6 +195,30 @@ append_group_text_rejects_invalid_meta_shape_test() ->
 %%% 读出边：decode 透出可选元数据；非法形态 fail-closed。
 %%%===================================================================
 
+archived_group_text_is_normalized_at_read_time_test() ->
+    Payload = #{<<"content">> => <<"legacy">>, <<"origin">> => #{<<"kind">> => <<"fixture">>}},
+    Legacy = #{<<"msg_type">> => <<"text">>, <<"payload">> => Payload},
+    Modern = Legacy#{<<"payload">> := Payload#{<<"text">> => <<"legacy">>}},
+    ?assertEqual(Modern, msg_journal_c2g_event:normalize_history_text(Legacy)),
+    ?assertEqual(
+        Modern,
+        msg_journal_c2g_event:normalize_history_text(Legacy#{<<"payload">> := jsone:encode(Payload)})
+    ),
+    Retained = [
+        Legacy#{<<"payload">> := Payload#{<<"text">> => <<"preferred">>}},
+        Legacy#{<<"e2ee">> => #{<<"ciphertext">> => <<"opaque">>}},
+        Legacy#{<<"status">> => 30},
+        Legacy#{<<"history_action">> => <<"revoke">>},
+        Legacy#{<<"payload">> := Payload#{<<"action">> => <<"message_revoke_ack">>}},
+        Legacy#{<<"payload">> := Payload#{<<"content">> => <<>>}},
+        Legacy#{<<"msg_type">> := <<"link_card">>},
+        Legacy#{<<"chat_type">> => <<"c2c">>}
+    ],
+    lists:foreach(
+        fun(Row) -> ?assertEqual(Row, msg_journal_c2g_event:normalize_history_text(Row)) end,
+        Retained
+    ).
+
 decode_surfaces_burn_and_reply_meta_test() ->
     Body = jsone:encode(#{
         <<"group_id">> => 20,
@@ -211,7 +235,10 @@ decode_surfaces_burn_and_reply_meta_test() ->
     ?assertEqual(#{msg_id => <<"gsrc-1">>, from_id => 9}, maps:get(reply_to, Decoded)),
     %% 基础字段保持
     ?assertEqual(<<"text">>, maps:get(msg_type, Decoded)),
-    ?assertEqual(#{<<"content">> => <<"hello group">>}, maps:get(payload, Decoded)).
+    ?assertEqual(
+        #{<<"content">> => <<"hello group">>, <<"text">> => <<"hello group">>},
+        maps:get(payload, Decoded)
+    ).
 
 decode_without_meta_matches_legacy_shape_test() ->
     Body = jsone:encode(#{
@@ -283,7 +310,7 @@ group_text_data(Payload) ->
 %% envelope must be safe both on a live socket and in an offline page.
 burn_delivery_test_() ->
     [
-        {timeout, 20, fun() -> with_burn_events(Check) end}
+        {timeout, 20, fun() -> pure_mock_fixture:run(fun() -> with_burn_events(Check) end) end}
      || Check <-
             [fun live_metadata/3, fun expired_socket/3, fun expired_page/3]
     ].
@@ -399,4 +426,15 @@ enterprise_group_origin_requires_admitted_event_test() ->
             }
         }},
         msg_journal_c2g_event:decode_event(Event#{enterprise_admitted => true})
+    ).
+
+agent_card_requires_server_context_test() ->
+    Card = #{<<"task_id">> => <<"local-task">>, <<"status">> => <<"approved">>},
+    Wire = group_text_data(#{
+        <<"text">> => <<"done">>, <<"content">> => <<"done">>, <<"agent_task">> => Card
+    }),
+    ?assertEqual(unsupported, msg_journal_c2g_send:plain_text(20, Wire)),
+    ?assertMatch(
+        {ok, <<"done">>, _, #{agent_task_card := Card}},
+        msg_journal_c2g_send:plain_text(20, Wire#{agent_task_card => Card})
     ).

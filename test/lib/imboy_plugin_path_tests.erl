@@ -40,7 +40,7 @@
 
 fixture_setup() ->
     Base = integer_to_binary(erlang:unique_integer([positive])),
-    Tmp = filename:join(<<"/tmp">>, <<"imboy_plugin_path_", Base/binary>>),
+    Tmp = filename:join(imboy_eunit_tmp:root(), <<"imboy_plugin_path_", Base/binary>>),
     Root = filename:join(Tmp, <<"plugins">>),
     Good = filename:join(Root, <<"good">>),
     ok = filelib:ensure_path(filename:join(Good, <<"sub">>)),
@@ -67,7 +67,7 @@ fixture_setup() ->
 
 fixture_cleanup({SavedRoot, Tmp, _Root}) ->
     restore_env(plugin_root, SavedRoot),
-    os:cmd("rm -rf " ++ binary_to_list(Tmp)),
+    ok = file:del_dir_r(Tmp),
     ok.
 
 restore_env(_Key, undefined) -> ok;

@@ -218,3 +218,27 @@
 - DONE: P12 终审（FINAL_REPORT.md 16 项统计对账；RUN_STATE 终态行；RUN **CLOSED_CANDIDATE**）
 - 全程对账: T-00..T-12 全 DONE；57/57 op；480 例真 HTTP 绿；37 commits（worktree 干净）；未 push/PR（待属主）
 - 下一步唯一动作: 呈属主——FINAL_REPORT.md + 6 条 IMPLEMENTATION_DEFECT + CD-031..037 裁决；push/PR 待令
+
+## 2026-12-17T06:3xZ — CP-32（R05c，IMBOY_Internal_API_ROOT 车道续窗）
+
+- DONE: R05c——INT-64/65 参数级真实 HTTP 矩阵（EVD-038：INT-64 10 例 + INT-65 12 例 = 22 例 EXECUTED_PASS；catalog 58→60 op，余 INT-66/67 两 op 归 R08 补齐）
+- 坑账新增：绑定的 ibs_ 源 sync 须预种目录组织源行；跨源同 external_id 部门 name 唯一；池连接 jsonb 回文本需解码（详见 EVD-038）
+- 下一步唯一动作: R06——group 家族四套件（param/roles_archive/read_patch/list_members）换 sys_headers 腿 + enterprise_group_source_grant 授权清理
+
+## 2026-12-17T07:0xZ — CP-33（R06，IMBOY_Internal_API_ROOT 车道续窗）
+
+- DONE: R06——群域显式授权依赖删除（契约 §5）：三门改判 org 绑定、INT-26 org 域行集、迁移 392 落幕 grant 表、manifest/叶子/bundle/endpoints/disposition 同步（EVD-039：七套件 112 例全绿，含 62-op conformance 回归）
+- 坑账新增：BE06 系 env 门、uq_eesp_source_user 与 sso 种子冲突、bind_tx 仅 App 域（详见 EVD-039）
+- 下一步唯一动作: R07——身份/目录/SSO 家族套件腿迁移（identity/directory sync/provision/source_read/resolved 等仍 App 腿）+ GI-31 复测
+
+## 2026-12-17T07:3xZ — CP-34（R07，IMBOY_Internal_API_ROOT 车道续窗）
+
+- DONE: R07——身份/目录/SSO 家族八套件全绿（132 例；六套件腿迁移 + 两套件纯复验；INT-57-PARAM-013 App 凭证负例翻转 404→401 invalid_credential；EVD-040）
+- 下一步唯一动作: R08——消息、公告、客服家族腿迁移 + INT-66/67 PARAM 补齐（目录收口到 62 op）
+
+## 2026-12-17T07:2xZ — CP-35（R08，IMBOY_Internal_API_ROOT 车道续窗）
+
+- DONE: R08——消息/公告/客服 8 族参数套件 ibs_ 腿迁移 + INT-66/67 PARAM 矩阵（EVD-041：INT-66 23 例 + INT-67 6 例 = 29 例 EXECUTED_PASS；catalog 60→62 op 全覆盖，29 行新增）
+- 产品修复：`enterprise_message_payload` ibs_ file/image 消息 application_id unconditionally read badarg→500 修复；`enterprise_message_logic:resolve_active_identity` 缺 recipient → 400 invalid_request 守卫
+- 坑账新增：INT-23 ibs_ 腿 = 系统投递列表语义（须先 INT-52 system webhook 配置，信封无 summary）；INT-09/10/50 system sender 用 `esys_<sysid>` 影子账号；ext_h1 在本源映射 PRIN_A(995014)
+- 并入后状态: feat/internal-api-root-main（本合并提交）；R06/R07 已在 main。下一步 R09/R10/R11/R12/R13/R14/R15（见任务包 STATUS）

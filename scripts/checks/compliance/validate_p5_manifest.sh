@@ -38,7 +38,13 @@ fi
 
 # escript 会跳过脚本文件首行（shebang 约定），故首行必须留注释占位
 # escript skips the first line of the script file (shebang slot) — keep a comment there
-VALIDATOR="$(mktemp -t p5_validate.XXXXXX)"
+# macOS BSD mktemp -t can ignore the caller's TMPDIR. Use an explicit
+# template when the runner supplies a task-private temporary directory.
+if [ -n "${TMPDIR:-}" ]; then
+  VALIDATOR="$(mktemp "${TMPDIR%/}/p5_validate.XXXXXX")"
+else
+  VALIDATOR="$(mktemp -t p5_validate.XXXXXX)"
+fi
 trap 'rm -f "$VALIDATOR"' EXIT
 cat > "$VALIDATOR" <<'ESCRIPT'
 %% p5 manifest validator (escript)

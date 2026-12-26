@@ -40,11 +40,10 @@ build_cases(State) ->
         {<<"GI-31-PARAM-003 missing assertion_signature -> 400 assertion_format_invalid">>, fun() ->
                 t_missing(State, <<"assertion_signature">>)
             end},
-        %% GI-31-PARAM-004（missing code_challenge → 400）= **BLOCKED
-        %% IDEFC-004**：缺失 code_challenge 使 handler byte_size(undefined)
-        %% badarg → 500 crash（HTTP 复现实锤，见 CONTRACT_DRIFT）。eunit 无
-        %% skip 语义（仓内 talk_record_attachment_lifecycle_tests:34 先例），
-        %% 生成器让位；缺陷修复后恢复本用例。skip 不计 PASS。
+        %% IDEFC-004 已修（handler 短路 guard）：missing code_challenge → 400。
+        {<<"GI-31-PARAM-004 missing code_challenge -> 400 assertion_format_invalid">>, fun() ->
+            t_missing(State, <<"code_challenge">>)
+        end},
         {<<"GI-31-PARAM-005 missing code_challenge_method -> 400 assertion_format_invalid">>,
             fun() -> t_missing(State, <<"code_challenge_method">>) end},
 

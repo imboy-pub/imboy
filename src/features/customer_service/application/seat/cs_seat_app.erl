@@ -115,6 +115,7 @@ insert_seat(OrgId, WorkspaceId, IdentityId, Params) ->
             )
         end)
     of
+        {error, {sql, <<"23505">>, <<"pk_customer_service_seat">>}} -> {error, conflict};
         {error, _} = Err -> Err;
         {ok, Stored} -> {ok, Stored#{workspace_id => WorkspaceId}}
     end.

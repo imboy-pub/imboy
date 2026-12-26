@@ -59,8 +59,34 @@ device_ack(MsgId, CurrentUid, Data) ->
     Payload = maps:get(<<"payload">>, Data, #{}),
     Auth = maps:get(journal_auth_context, Data, #{}),
     case session_gate(Auth, CurrentUid) of
-        {ok, Uid, Did} -> handle_frame(MsgId, Uid, Did, Payload);
-        GateError -> {reply, transient_reject(MsgId, frame_partition_key(Payload), GateError)}
+        {ok, Uid, Did} ->
+            handle_frame(MsgId, Uid, Did, Payload, session_proof(Auth));
+        GateError ->
+            %% 拒绝帧只带 TRANSIENT；内部原因落日志（见 accept 的 Transient）。
+            logger:warning("device_ack gate rejected internal=~p", [GateError]),
+            {reply, transient_reject(MsgId, frame_partition_key(Payload), GateError)}
+    end.
+
+%% 尽力而为的会话 proof：local 分流不用它（facade append 本就不带 proof，
+%% 行为不变）；remote 分流必须有（undefined 由 client fail-closed 拒绝）。
+%% 绝不抛出——proof 失败在 local 下不得改变既有 ACK 行为；失败必须留日志，
+%% 否则 remote 拒绝无从归因。
+%% Best-effort session proof: the local dispatch ignores it (the facade append
+%% carries no proof, behaviour unchanged); remote requires one (undefined is
+%% refused fail-closed by the client). Never throws — a proof failure must not
+%% change the existing ACK behaviour under local, and it must leave a log line,
+%% or a remote rejection is unattributable.
+session_proof(Auth) ->
+    try msg_journal_ws_session:proof(Auth) of
+        {ok, Proof} ->
+            Proof;
+        {error, Reason} ->
+            logger:warning("device_ack session proof unavailable reason=~p", [Reason]),
+            undefined
+    catch
+        Class:_Reason ->
+            logger:warning("device_ack session proof crashed class=~p", [Class]),
+            undefined
     end.
 
 %% The lease/session gate: route entry State already passed WS authentication;
@@ -79,13 +105,17 @@ session_gate(#{}, _) ->
 session_gate(_, _) ->
     {error, auth_context_mismatch}.
 
-handle_frame(MsgId, Uid, Did, Payload) when is_map(Payload) ->
+handle_frame(MsgId, Uid, Did, Payload, Proof) when is_map(Payload) ->
     PartitionKey = frame_partition_key(Payload),
     case parse_frame(Uid, Payload) of
         {ok, #{applied_seq := AppliedSeq, last_event_id := LastEventId} = Frame} ->
             Timeout = journal_timeout(),
             case committed_for_partition(PartitionKey, AppliedSeq, Timeout) of
                 {ok, Committed} when AppliedSeq > Committed ->
+                    logger:warning(
+                        "device_ack ahead rejected applied=~p committed=~p",
+                        [AppliedSeq, Committed]
+                    ),
                     {reply, ahead_reject(MsgId, PartitionKey, AppliedSeq, LastEventId, Committed)};
                 {ok, Committed} ->
                     accept(
@@ -94,7 +124,8 @@ handle_frame(MsgId, Uid, Did, Payload) when is_map(Payload) ->
                         Did,
                         PartitionKey,
                         Frame#{committed_observed => Committed},
-                        Timeout
+                        Timeout,
+                        Proof
                     );
                 {error, _Reason} ->
                     {reply,
@@ -107,9 +138,10 @@ handle_frame(MsgId, Uid, Did, Payload) when is_map(Payload) ->
                         )}
             end;
         {error, Reason} ->
+            logger:warning("device_ack frame rejected internal=~p", [Reason]),
             {reply, transient_reject(MsgId, PartitionKey, Reason)}
     end;
-handle_frame(MsgId, _Uid, _Did, Payload) ->
+handle_frame(MsgId, _Uid, _Did, Payload, _Proof) ->
     {reply, transient_reject(MsgId, frame_partition_key(Payload), invalid_frame_payload)}.
 
 frame_partition_key(Payload) when is_map(Payload) ->
@@ -206,9 +238,10 @@ parse_decimal(_) ->
 
 %% Steps 3+4: AHEAD passed — durably append the ack event. Machine idempotency
 %% answers duplicate with the same-shape CONFIRM (freeze §4).
-accept(MsgId, Uid, Did, PartitionKey, #{applied_seq := AppliedSeq} = Frame, Timeout) ->
+accept(MsgId, Uid, Did, PartitionKey, #{applied_seq := AppliedSeq} = Frame, Timeout, Proof) ->
     LastEventId = maps:get(last_event_id, Frame),
     EventId = devack_event_id(Uid, Did, PartitionKey, AppliedSeq),
+    PayloadMap = event_payload_map(Uid, Did, PartitionKey, Frame),
     JournalEvent = #{
         event_id => EventId,
         idempotency_key => EventId,
@@ -216,9 +249,14 @@ accept(MsgId, Uid, Did, PartitionKey, #{applied_seq := AppliedSeq} = Frame, Time
         schema_version => ?SCHEMA_VERSION,
         event_type => ?EVENT_TYPE,
         producer_id => ?PRODUCER_ID,
-        payload => event_payload(Uid, Did, PartitionKey, Frame)
+        payload => jsone:encode(PayloadMap)
     },
     Transient = fun(InternalReason) ->
+        %% 拒绝帧按 freeze 只带 TRANSIENT；内部原因必须落日志，否则线上
+        %% 拒绝无从归因（本轮 remote e2e 即靠它定位）。
+        %% The wire frame carries only TRANSIENT (freeze); the internal reason
+        %% must reach the log or production rejections are unattributable.
+        logger:warning("device_ack append rejected internal=~p", [InternalReason]),
         {reply,
             transient_reject(
                 MsgId,
@@ -228,7 +266,7 @@ accept(MsgId, Uid, Did, PartitionKey, #{applied_seq := AppliedSeq} = Frame, Time
                 #{log => InternalReason}
             )}
     end,
-    case imboy_journal:append(JournalEvent, Timeout) of
+    case msg_journal_route:append_device_ack(Proof, JournalEvent, PayloadMap, Timeout) of
         {ok, {ok, Outcome, EventId, _Partition, _Seq}, _Leader} when
             Outcome =:= committed; Outcome =:= duplicate
         ->
@@ -245,8 +283,13 @@ accept(MsgId, Uid, Did, PartitionKey, #{applied_seq := AppliedSeq} = Frame, Time
             Transient(journal_unavailable)
     end.
 
-event_payload(Uid, Did, PartitionKey, #{applied_seq := AppliedSeq} = Frame) ->
-    jsone:encode(#{
+%% 事件 payload 的 map 形态：local 直接编码进事件；remote 作为 wire 标量
+%% 发送（Journal 端按 proof 身份重建出完全相同的事件）。
+%% Map form of the event payload: local encodes it into the event; remote
+%% sends it as the wire scalars (the Journal rebuilds the identical event
+%% from the proof identity).
+event_payload_map(Uid, Did, PartitionKey, #{applied_seq := AppliedSeq} = Frame) ->
+    #{
         <<"env">> => env(Frame),
         <<"uid">> => Uid,
         <<"did">> => Did,
@@ -257,7 +300,7 @@ event_payload(Uid, Did, PartitionKey, #{applied_seq := AppliedSeq} = Frame) ->
         %% Audit-only observation at admission time; never participates in the
         %% projector CAS (freeze §1).
         <<"committed_observed">> => maps:get(committed_observed, Frame, 0)
-    }).
+    }.
 
 env(#{env := Env}) when is_binary(Env), byte_size(Env) > 0 -> Env;
 env(_) -> ?DEFAULT_ENV.
@@ -401,12 +444,12 @@ committed_for_partition(PartitionKey, AppliedSeq, Timeout) ->
     end.
 
 journal_committed(PartitionKey, Timeout) ->
-    case journal_query(imboy_journal:list_partitions()) of
+    case journal_query(msg_journal_route:list_partitions()) of
         {ok, Partitions} when is_list(Partitions) ->
             HighSeq = high_water(Partitions, PartitionKey),
             %% wal_owner_command shape (same unwrap as msg_c2c_logic:journal_cutover_route/2):
             %% {ok, MachineResult, Leader}.
-            case imboy_journal:partition_cutover(PartitionKey, Timeout) of
+            case msg_journal_route:partition_cutover(PartitionKey, Timeout) of
                 {ok, {ok, #{journal_start_seq := JStart, conv_start_seq := CStart}}, _Leader} when
                     is_integer(JStart), JStart > 0, is_integer(CStart), CStart > 0
                 ->

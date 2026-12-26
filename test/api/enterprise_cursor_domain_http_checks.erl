@@ -6,7 +6,7 @@
 cursor_domain_test_() -> {timeout, 180, fun run/0}.
 
 run() ->
-    S = ?H:setup_all(),
+    S = intbe02_sso_support:setup_all(),
     SignKey = app_version_ds:sign_key(<<"synthetic">>, <<"orgdir-test">>, <<"synthetic.orgdir">>),
     Saved = [{K, application:get_env(imboy, K)} || K <- [jwt_key, api_auth_switch]],
     try
@@ -68,18 +68,14 @@ human(#{port := Port}, Uid, Cursor) ->
     Path = <<"/api/v1/organizations/995101/directory/members?limit=1&cursor=", Cursor/binary>>,
     ?H:http(Port, <<"GET">>, Path, <<>>, organization_directory_http_support:bearer(Uid)).
 
-internal(#{port := Port} = S, Cursor) ->
+internal(S, Cursor) ->
     Body =
         case Cursor of
             <<>> -> #{<<"page_size">> => 1};
             _ -> #{<<"page_size">> => 1, <<"cursor">> => Cursor}
         end,
-    ?H:http(
-        Port,
-        <<"POST">>,
-        <<"/api/internal/v1/directory/users">>,
-        Body,
-        ?H:auth(maps:get(cred_a, S))
+    intbe02_sso_support:sys_http(
+        S, <<"POST">>, <<"/api/internal/v1/directory/users">>, Body, #{}
     ).
 
 restore({Key, undefined}) -> application:unset_env(imboy, Key);

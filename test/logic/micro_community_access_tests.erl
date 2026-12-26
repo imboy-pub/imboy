@@ -153,7 +153,8 @@ delivery_repo_rechecks_active_membership_with_bound_parameters_test_() ->
                                 <<"gm.group_id=$1">>,
                                 <<"gm.user_id=$2">>,
                                 <<"gm.status=1">>,
-                                <<"g.status=1">>
+                                <<"g.status=1">>,
+                                <<"dg.status=1">>
                             ]
                     ],
                     {ok, #{<<"allowed">> => true}}

@@ -4,7 +4,10 @@ _find_repo_root() {
   local dir
   dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)" || return 1
   while [[ "$dir" != "/" ]]; do
-    if [[ -f "$dir/Makefile" && -d "$dir/src" && -d "$dir/scripts" ]]; then
+    if [[ -d "$dir/scripts" ]] && {
+      [[ -f "$dir/Makefile" && -d "$dir/src" ]] ||
+      [[ -f "$dir/deploy/preflight.sh" && -f "$dir/deploy/install.sh" && -f "$dir/deploy/.env.example" ]]
+    }; then
       printf '%s\n' "$dir"
       return 0
     fi
@@ -14,7 +17,7 @@ _find_repo_root() {
 }
 # Read-only delivery guards. Never source .env or repair existing customer state.
 set -euo pipefail
-GUARD_ROOT="$(_find_repo_root)"
+GUARD_ROOT="$(_find_repo_root)" || { printf '%s\n' '[ERROR] cannot locate delivery/repository root' >&2; exit 1; }
 GUARD_ENV="$GUARD_ROOT/deploy/.env"
 GUARD_TEMPLATE="$GUARD_ROOT/deploy/.env.example"
 guard_fail() { printf '[ERROR] %s\n' "$*" >&2; exit 1; }

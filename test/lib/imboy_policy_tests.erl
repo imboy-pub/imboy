@@ -355,6 +355,18 @@ effective_features_explicit_overrides_beat_profile_defaults_test_() ->
         end
     ).
 
+%% F-7：未保存过产品策略的部署（config 表三行全缺）上，租约策略门走的就是这里——
+%% features 为空列表时 msg_journal_auth_lease 用缺省配置调用本函数。RTC 默认开启必须
+%% 与策略层对外呈现的缺省一致，否则全新部署的通话会被 service_unavailable 拒掉。
+lease_rtc_enabled_defaults_to_true_without_saved_policy_test_() ->
+    ?WITH_MECKS(
+        [{imboy_feature, [{'compiled', 1, fun(_) -> true end}]}],
+        fun() ->
+            ?assertEqual(true, imboy_policy:lease_rtc_enabled(undefined, undefined, undefined)),
+            ?assertEqual(true, imboy_policy:lease_rtc_enabled(standard, #{}, #{}))
+        end
+    ).
+
 effective_policy_returns_profile_capabilities_features_and_plugins_test_() ->
     ?WITH_MECKS(
         [

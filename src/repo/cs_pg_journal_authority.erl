@@ -115,7 +115,7 @@ check_projection_or_rollback(Scope) ->
             ),
             Timeout = msg_journal_projector:timeout_ms(),
             check_progress(
-                Scope, imboy_journal:fenced_partition_progress(Consumer, Partition, Timeout)
+                Scope, msg_journal_route:fenced_partition_progress(Consumer, Partition, Timeout)
             );
         _ ->
             barrier_rollback(Scope, {cs_journal_projection_unavailable, journal_tenant_unavailable})

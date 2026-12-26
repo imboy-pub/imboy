@@ -33,7 +33,7 @@ page_mappings_tx(Conn, Ctx, Opts) when is_map(Opts) ->
             with_page(Conn, Ctx, Opts, ws_filter(WsId), ?FAMILY_MAPPINGS, fun(After, Limit) ->
                 case
                     enterprise_directory_repo:page_mappings_tx(
-                        Conn, org_id(Ctx), app_id(Ctx), After, Limit
+                        Conn, org_id(Ctx), mapping_source(Ctx), After, Limit
                     )
                 of
                     {ok, Rows} ->
@@ -78,18 +78,21 @@ page_users_tx(_Conn, _Ctx, _Opts) ->
 
 -spec user_page(any(), map(), undefined | integer(), undefined | integer(), pos_integer()) ->
     {ok, [map()]} | {error, term()}.
-user_page(Conn, Ctx, undefined, After, Limit) ->
-    fetch_users(
-        enterprise_directory_repo:page_members_tx(
-            Conn, org_id(Ctx), app_id(Ctx), After, Limit
-        )
-    );
 user_page(Conn, Ctx, WsId, After, Limit) ->
-    fetch_users(
-        enterprise_directory_repo:page_members_in_workspace_tx(
-            Conn, org_id(Ctx), app_id(Ctx), WsId, After, Limit
-        )
-    ).
+    %% 成员分页按认证源域取映射 scope（mapping_source 同口径；ibs_ 唯一域）。
+    {integration_system, SysId} = mapping_source(Ctx),
+    Fetched =
+        case WsId of
+            undefined ->
+                enterprise_directory_repo:page_members_system_tx(
+                    Conn, org_id(Ctx), SysId, After, Limit
+                );
+            Ws ->
+                enterprise_directory_repo:page_members_in_workspace_system_tx(
+                    Conn, org_id(Ctx), SysId, Ws, After, Limit
+                )
+        end,
+    fetch_users(Fetched).
 
 -spec fetch_users({ok, [map()]} | {error, term()}) ->
     {ok, [map()]} | {error, term()}.
@@ -148,22 +151,21 @@ reply_page(Conn, Ctx, Filter, Family, Items, PageSize, HasMore) ->
         {error, _} = Err ->
             Err;
         _ ->
-            case
-                enterprise_application_usage_repo:bump_tx(
-                    Conn, org_id(Ctx), app_id(Ctx), <<"directory.page">>
-                )
-            of
-                ok ->
-                    {ok, #{
-                        <<"items">> => Items,
-                        <<"page_size">> => PageSize,
-                        <<"has_more">> => HasMore,
-                        <<"next_cursor">> => Next
-                    }};
-                {error, Reason} ->
-                    {error, {<<"internal_error">>, Reason}}
-            end
+            ok = record_page(Conn, Ctx),
+            {ok, #{
+                <<"items">> => Items,
+                <<"page_size">> => PageSize,
+                <<"has_more">> => HasMore,
+                <<"next_cursor">> => Next
+            }}
     end.
+
+mapping_source(#{source_kind := integration_system, source_id := Id}) when is_integer(Id) ->
+    {integration_system, Id}.
+
+%% ibs_ 域不写 App 专属计量表（以审计事件 detail 为准）。
+record_page(_, _) ->
+    ok.
 
 %% @doc 下一页 keyset sort_tuple（§10.2 族标签不同 → 键列不同；只含键不含 PII）。
 -spec sort_tuple(binary(), [map()]) -> [term()].
@@ -213,9 +215,9 @@ resolve_cursor(Cursor, Family, Ctx, Filter) when is_binary(Cursor) ->
 resolve_cursor(_Cursor, _Family, _Ctx, _Filter) ->
     {error, invalid_cursor}.
 
-%% 绑定比对（§10.1 handler 义务）：family / organization_id / application_id /
-%% filter（整 map 相等——任何漂移键/漂移值都拒绝，杜绝「旧 filter 游标翻新
-%% filter 行集」）。
+%% 绑定比对（§10.1 handler 义务）：family / organization_id / source
+%% （source_kind/source_id）/ filter（整 map 相等——任何漂移键/漂移值都拒绝，
+%% 杜绝「旧 filter 游标翻新 filter 行集」）。
 -spec binds_current(map(), binary(), map(), map()) ->
     {ok, binary() | integer()} | {error, term()}.
 binds_current(Payload, Family, Ctx, Filter) ->
@@ -223,8 +225,8 @@ binds_current(Payload, Family, Ctx, Filter) ->
         maps:get(<<"family">>, Payload, undefined) =:= Family andalso
             maps:get(<<"organization_id">>, Payload, undefined) =:=
                 maps:get(organization_id, Ctx, undefined) andalso
-            maps:get(<<"application_id">>, Payload, undefined) =:=
-                maps:get(application_id, Ctx, undefined) andalso
+            maps:with([<<"application_id">>, <<"source_kind">>, <<"source_id">>], Payload) =:=
+                cursor_source(Ctx) andalso
             maps:get(<<"filter">>, Payload, undefined) =:= Filter,
     case Binds of
         true ->
@@ -251,14 +253,14 @@ pivot_of(_Family, _SortTuple) ->
 sign_page_cursor(Ctx, Filter, Family, SortTuple) ->
     case enterprise_cursor_v2:signing_key() of
         {ok, Key} ->
-            Payload = enterprise_cursor_v2:build_payload(
-                Family,
-                maps:get(organization_id, Ctx, undefined),
-                maps:get(application_id, Ctx, undefined),
-                Filter,
-                SortTuple,
-                os:system_time(second)
-            ),
+            Payload = (cursor_source(Ctx))#{
+                <<"v">> => 2,
+                <<"family">> => Family,
+                <<"organization_id">> => org_id(Ctx),
+                <<"filter">> => Filter,
+                <<"sort_tuple">> => SortTuple,
+                <<"issued_at">> => os:system_time(second)
+            },
             case enterprise_cursor_v2:sign(Payload, Key) of
                 {ok, Cursor} when is_binary(Cursor) ->
                     Cursor;
@@ -304,6 +306,5 @@ workspace_boundary(Conn, Ctx, WsId) ->
 org_id(Ctx) ->
     maps:get(organization_id, Ctx).
 
--spec app_id(map()) -> integer().
-app_id(Ctx) ->
-    maps:get(application_id, Ctx).
+cursor_source(#{source_kind := integration_system, source_id := Id}) ->
+    #{<<"source_kind">> => <<"integration_system">>, <<"source_id">> => Id}.

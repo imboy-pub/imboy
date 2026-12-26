@@ -66,18 +66,18 @@ registry_test_() ->
 strict_empty_roots_refuses_to_start() ->
     os:putenv("IMBOYENV", "prod"),
     application:set_env(imboy, attachment_storage_registry, #{version => 1, roots => #{}}),
-    ?assertError(attachment_registry_empty, imboy_app:validate_attachment_registry()).
+    ?assertError(attachment_registry_empty, attachment_storage_boot:validate_attachment_registry()).
 
 strict_empty_roots_optional_waiver_starts() ->
     os:putenv("IMBOYENV", "prod"),
     application:set_env(imboy, attachment_storage_registry, #{version => 1, roots => #{}}),
     application:set_env(imboy, attachment_registry_optional, true),
-    ?assertEqual(ok, imboy_app:validate_attachment_registry()).
+    ?assertEqual(ok, attachment_storage_boot:validate_attachment_registry()).
 
 dev_empty_roots_warns_only() ->
     os:putenv("IMBOYENV", "dev"),
     application:set_env(imboy, attachment_storage_registry, #{version => 1, roots => #{}}),
-    ?assertEqual(ok, imboy_app:validate_attachment_registry()).
+    ?assertEqual(ok, attachment_storage_boot:validate_attachment_registry()).
 
 strict_consistent_registry_passes() ->
     os:putenv("IMBOYENV", "prod"),
@@ -98,7 +98,7 @@ strict_consistent_registry_passes() ->
             upload_namespaces => #{}
         }
     ),
-    ?assertEqual(ok, imboy_app:validate_attachment_registry()).
+    ?assertEqual(ok, attachment_storage_boot:validate_attachment_registry()).
 
 strict_endpoint_mismatch_refuses_to_start() ->
     os:putenv("IMBOYENV", "prod"),
@@ -122,7 +122,7 @@ strict_endpoint_mismatch_refuses_to_start() ->
     ),
     ?assertError(
         {attachment_registry_endpoint_mismatch, [<<"prod-main">>]},
-        imboy_app:validate_attachment_registry()
+        attachment_storage_boot:validate_attachment_registry()
     ).
 
 dev_endpoint_mismatch_warns_only() ->
@@ -143,4 +143,4 @@ dev_endpoint_mismatch_warns_only() ->
             }
         }
     ),
-    ?assertEqual(ok, imboy_app:validate_attachment_registry()).
+    ?assertEqual(ok, attachment_storage_boot:validate_attachment_registry()).

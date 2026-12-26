@@ -7,7 +7,7 @@
 %%%  * INT-49（幂等 required）：四键必填（缺一 → 400）；status 枚举
 %%%    active/suspended（bogus → 400）；未知目标 → 404 resource_not_found；
 %%%    **managed 六重谓词正例留 P08c sync 卡**（无 source 种子时全 404）；
-%%%  * INT-50（幂等 required；digest=路径+canonical body）：application 态
+%%%  * INT-50（幂等 required；digest=路径+canonical body）：system 态
 %%%    valid text → 200 {msg_id,sender_kind,...} + DB msg_channel 行 +
 %%%    enterprise_message_origin 账本 + 审计 message.enterprise.accepted；
 %%%    application 态带 sender_user_id → 400；黑名单字段
@@ -16,8 +16,11 @@
 %%%    no-oracle；human 态未映射 ext → 422 identity_not_mapped；human 态已
 %%%    映射非订阅者 → 403；缺幂等键 → 400；重放存证/异 body → 409。
 %%%
+%%% R08（IMBOY_Internal_API_ROOT）：R04 应用凭证域退役后全链走 ibs_ 系统腿
+%%% ——setup 换 intbe02_sso_support:setup_all/0，请求头换 sys_http/sys_headers；
+%%% setup 为 sso 系统种 chn_a1 的频道目标 grant（system 发送边界）。
 %%% 载体：chn_a1（harness，status=1）；human 正例（订阅者链）随 sync 卡。
-%%% 执行：`IMBOYENV=test INTBE02_INTTEST_PG_USER=.. INTBE02_INTTEST_PG_PASSWORD=..
+%%% 执行：`IMBOYENV=test EUNIT_CONFIG=config/sys.intapi-test.config
 %%% make eunit t=enterprise_membership_message_param_http_tests`。
 -module(enterprise_membership_message_param_http_tests).
 
@@ -34,10 +37,18 @@ membership_message_matrix_test_() ->
     {timeout, 900, {setup, fun setup/0, fun teardown/1, fun build_cases/1}}.
 
 setup() ->
-    intbe02_http_support:setup_all().
+    State0 = intbe02_sso_support:setup_all(),
+    #{conn := C} = State0,
+    SysId = maps:get(system_id, maps:get(sso, State0)),
+    OrgA = intbe02_http_support:fixture(org_a, State0),
+    Chn = intbe02_http_support:fixture(chn_a1, State0),
+    ok = enterprise_announcement_target_grant_repo:replace_tx(
+        C, SysId, OrgA, [{channel, Chn}]
+    ),
+    State0.
 
 teardown(State) ->
-    intbe02_http_support:teardown_all(State).
+    intbe02_sso_support:teardown_all(State).
 
 build_cases(State) ->
     ok = intbe02_http_support:cover(<<"INT-49">>, State),
@@ -65,7 +76,7 @@ build_cases(State) ->
         end},
 
         %% ---- INT-50 频道消息 ----
-        {<<"INT-50-PARAM-001 application text -> 200 + msg_channel + origin + audit">>, fun() ->
+        {<<"INT-50-PARAM-001 system text -> 200 + msg_channel + origin + audit">>, fun() ->
             t50_valid(State, Chn)
         end},
         {<<"INT-50-PARAM-002 application with sender_user_id -> 400">>, fun() ->
@@ -162,7 +173,7 @@ t49_unknown(State) ->
 t50_valid(State, Chn) ->
     Body =
         #{
-            <<"sender_mode">> => <<"application">>,
+            <<"sender_mode">> => <<"system">>,
             <<"msg_type">> => <<"text">>,
             <<"content">> => <<"intapi-p08b hello">>
         },
@@ -180,6 +191,11 @@ t50_valid(State, Chn) ->
             <<"accepted_at">>
         ]
     ),
+    SysId = maps:get(system_id, maps:get(sso, State)),
+    ?assertEqual(<<"system">>, maps:get(<<"sender_kind">>, Json)),
+    ?assertEqual(SysId, maps:get(<<"integration_system_id">>, Json)),
+    ?assertEqual(<<"integration_system">>, maps:get(<<"origin_kind">>, Json)),
+    ?assertEqual(null, maps:get(<<"origin_application_id">>, Json)),
     MsgId = maps:get(<<"msg_id">>, Json),
     {ok, [_]} =
         elib_pg:query(
@@ -187,15 +203,19 @@ t50_valid(State, Chn) ->
             <<"SELECT msg_id FROM enterprise_channel_message WHERE msg_id = $1">>,
             [MsgId]
         ),
-    {ok, [_]} =
+    {ok, [Origin]} =
         elib_pg:query(
             maps:get(conn, State),
             <<
-                "SELECT id FROM enterprise_message_origin WHERE msg_id = $1"
+                "SELECT sender_kind, application_id, integration_system_id"
+                " FROM enterprise_message_origin WHERE msg_id = $1"
                 "   AND conversation_kind = 'channel'"
             >>,
             [MsgId]
         ),
+    ?assertEqual(<<"system">>, maps:get(<<"sender_kind">>, Origin)),
+    ?assertEqual(null, maps:get(<<"application_id">>, Origin)),
+    ?assertEqual(SysId, maps:get(<<"integration_system_id">>, Origin)),
     {ok, [_]} =
         elib_pg:query(
             maps:get(conn, State),
@@ -223,7 +243,7 @@ t50_app_with_sender(State, Chn) ->
 t50_blacklist(State, Chn) ->
     Body =
         #{
-            <<"sender_mode">> => <<"application">>,
+            <<"sender_mode">> => <<"system">>,
             <<"msg_type">> => <<"text">>,
             <<"content">> => <<"x">>,
             <<"sender_display_name">> => <<"fake">>
@@ -234,7 +254,7 @@ t50_blacklist(State, Chn) ->
     ok.
 
 t50_missing_type(State, Chn) ->
-    Body = #{<<"sender_mode">> => <<"application">>, <<"content">> => <<"x">>},
+    Body = #{<<"sender_mode">> => <<"system">>, <<"content">> => <<"x">>},
     R = send_msg(State, Chn, Body, <<"intapi-t50-k4">>),
     ?assertEqual(400, maps:get(status, R), {case_id, <<"INT-50-PARAM-004">>, r, R}),
     ?assertEqual(<<"invalid_request">>, error_code(R)),
@@ -243,7 +263,7 @@ t50_missing_type(State, Chn) ->
 t50_bad_type(State, Chn) ->
     Body =
         #{
-            <<"sender_mode">> => <<"application">>,
+            <<"sender_mode">> => <<"system">>,
             <<"msg_type">> => <<"bogus">>,
             <<"content">> => <<"x">>
         },
@@ -253,7 +273,7 @@ t50_bad_type(State, Chn) ->
     ok.
 
 t50_no_content(State, Chn) ->
-    Body = #{<<"sender_mode">> => <<"application">>, <<"msg_type">> => <<"text">>},
+    Body = #{<<"sender_mode">> => <<"system">>, <<"msg_type">> => <<"text">>},
     R = send_msg(State, Chn, Body, <<"intapi-t50-k6">>),
     ?assertEqual(400, maps:get(status, R), {case_id, <<"INT-50-PARAM-006">>, r, R}),
     ?assertEqual(<<"invalid_request">>, error_code(R)),
@@ -262,7 +282,7 @@ t50_no_content(State, Chn) ->
 t50_long_content(State, Chn) ->
     Body =
         #{
-            <<"sender_mode">> => <<"application">>,
+            <<"sender_mode">> => <<"system">>,
             <<"msg_type">> => <<"text">>,
             <<"content">> => binary:copy(<<"c">>, 4001)
         },
@@ -274,7 +294,7 @@ t50_long_content(State, Chn) ->
 t50_unknown_chn(State) ->
     Body =
         #{
-            <<"sender_mode">> => <<"application">>,
+            <<"sender_mode">> => <<"system">>,
             <<"msg_type">> => <<"text">>,
             <<"content">> => <<"x">>
         },
@@ -311,10 +331,10 @@ t50_human_non_subscriber(State, Chn) ->
     ok.
 
 t50_no_idem(State, Chn) ->
-    Headers = intbe02_http_support:auth(maps:get(cred_a, State)),
+    Headers = intbe02_sso_support:sys_headers(State),
     Body =
         #{
-            <<"sender_mode">> => <<"application">>,
+            <<"sender_mode">> => <<"system">>,
             <<"msg_type">> => <<"text">>,
             <<"content">> => <<"x">>
         },
@@ -329,7 +349,7 @@ t50_no_idem(State, Chn) ->
 t50_idem_replay(State, Chn) ->
     Body =
         #{
-            <<"sender_mode">> => <<"application">>,
+            <<"sender_mode">> => <<"system">>,
             <<"msg_type">> => <<"text">>,
             <<"content">> => <<"replay-me">>
         },
@@ -344,7 +364,7 @@ t50_idem_replay(State, Chn) ->
 t50_idem_conflict(State, Chn) ->
     Body =
         #{
-            <<"sender_mode">> => <<"application">>,
+            <<"sender_mode">> => <<"system">>,
             <<"msg_type">> => <<"text">>,
             <<"content">> => <<"different">>
         },
@@ -365,21 +385,13 @@ msg_path(ChnId) ->
     <<"/api/internal/v1/channels/", ChnBin/binary, "/messages">>.
 
 send_msg(State, ChnId, Body, IdemKey) ->
-    Headers = maps:merge(
-        intbe02_http_support:auth(maps:get(cred_a, State)),
-        intbe02_http_support:idem(IdemKey)
-    ),
-    intbe02_http_support:http(
-        maps:get(port, State), <<"POST">>, msg_path(ChnId), Body, Headers
+    intbe02_sso_support:sys_http(
+        State, <<"POST">>, msg_path(ChnId), Body, intbe02_http_support:idem(IdemKey)
     ).
 
 patch(State, Body, IdemKey) ->
-    Headers = maps:merge(
-        intbe02_http_support:auth(maps:get(cred_a, State)),
-        intbe02_http_support:idem(IdemKey)
-    ),
-    intbe02_http_support:http(
-        maps:get(port, State), <<"PATCH">>, ?P_MEMBERS, Body, Headers
+    intbe02_sso_support:sys_http(
+        State, <<"PATCH">>, ?P_MEMBERS, Body, intbe02_http_support:idem(IdemKey)
     ).
 
 error_code(R) ->

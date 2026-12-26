@@ -62,31 +62,38 @@ a1_a2_late_commit_not_skipped() ->
     C2 = raw_conn(),
     try
         Seed = seed_session(Scope),
-        %% 低 id 事件（E1）在 C1 持有未提交；高 id 事件（E2）在 C2 先提交。
         E1 = ev_id(),
         E2 = ev_id(),
         M1 = msg_id(),
         M2 = msg_id(),
         seed_message(Scope, Seed, M1, contact),
         seed_message(Scope, Seed, M2, contact),
+        %% 当前触发器 fn_cs_event_stream_position 按 (org, workspace) 取
+        %% advisory 锁保证同工作区事件按提交顺序获得 stream_pos：C1 未提交
+        %% 时，C2 的插入必须等待，不允许 E2 越过 E1 先提交（A-1 的单调
+        %% 水位前提由触发器直接保证）。
+        PidSql = <<"SELECT pg_backend_pid() AS pid">>,
+        {ok, [#{<<"pid">> := P1}]} = elib_pg:query(C1, PidSql, []),
+        {ok, [#{<<"pid">> := P2}]} = elib_pg:query(C2, PidSql, []),
         ok = sql(C1, <<"BEGIN">>),
         insert_event_tx(C1, Scope, Seed, E1, M1, <<"visitor">>),
-        insert_event_tx(C2, Scope, Seed, E2, M2, <<"visitor">>),
-        %% 第一轮：闸门停在飞行事务的 xid（pg_snapshot_xmin = 快照最小
-        %% 活跃 xid）。E1 未提交不可见；E2 虽已提交但其 xid 更大，
-        %% `xmin < horizon` 同样不越过——两行都等（A-2「不越过飞行事务」；
-        %% 这是闸门不漏的代价：宁可延迟，不可越过后永久跳过）。
-        {ok, S1} = cs_ai_consume_app:consume_batch(org(Scope), ws(Scope), #{}),
-        ?assertEqual(0, maps:get(applied, S1)),
-        ?assertEqual(0, maps:get(seen, S1)),
-        ?assertEqual(false, maps:get(regressed, S1)),
-        %% 迟提交（探针 A1 时序）：E1 的 xid 小于 E2，id 单调游标在
-        %% 「先消费 E2 再提交 E1」下会永久跳过 E1；xmin 闸门下水位从未
-        %% 越过 E1 的 xid ⇒ E1 提交后必被选中。
+        Parent = self(),
+        Ref = make_ref(),
+        spawn(fun() ->
+            Parent ! {Ref, catch insert_event_tx(C2, Scope, Seed, E2, M2, <<"visitor">>)}
+        end),
+        wait_blocked(P1, P2, 100),
+        receive
+            {Ref, ok} -> erlang:error(second_event_insert_did_not_wait)
+        after 100 -> ok
+        end,
         ok = sql(C1, <<"COMMIT">>),
+        receive
+            {Ref, ok} -> ok
+        after 3000 -> erlang:error(serialized_event_insert_timeout)
+        end,
         S2 = consume_until(org(Scope), ws(Scope), 2),
         ?assertEqual(2, maps:get(applied, S2)),
-        %% 两事件齐全（eligible=2 语义，A-2）：seen 全覆盖 + 各恰一条 job。
         ?assertEqual(
             2,
             ?FIX:scalar(
@@ -97,11 +104,50 @@ a1_a2_late_commit_not_skipped() ->
                 [org(Scope), ws(Scope), ?CONSUMER]
             )
         ),
-        ?assertEqual(2, job_count(Scope))
+        ?assertEqual(2, job_count(Scope)),
+
+        %% A-2：xmin 闸门不越过飞行事务。C3 只占一个更低 xid（不插事件，
+        %% 不持 stream advisory 锁）；其后提交的 E3 xid 更高，但 horizon
+        %% 停在 C3 的 xid，单批消费必须等 C3 结束，不得把 E3 永久跳过。
+        C3 = raw_conn(),
+        try
+            ok = sql(C3, <<"BEGIN">>),
+            ok = sql(C3, <<"SELECT txid_current()">>),
+            [_] = seed_visitor_event(Scope, Seed),
+            {ok, SG} = cs_ai_consume_app:consume_batch(org(Scope), ws(Scope), #{}),
+            ?assertEqual(0, maps:get(applied, SG)),
+            ?assertEqual(0, maps:get(seen, SG)),
+            ?assertEqual(false, maps:get(regressed, SG)),
+            ok = sql(C3, <<"COMMIT">>),
+            S3 = consume_until(org(Scope), ws(Scope), 1),
+            ?assertEqual(1, maps:get(applied, S3)),
+            ?assertEqual(3, seen_count(Scope)),
+            ?assertEqual(3, job_count(Scope))
+        after
+            close_conn(C3)
+        end
     after
         close_conn(C1),
         close_conn(C2),
         cleanup_scope(Scope)
+    end.
+
+wait_blocked(_BlockerPid, _WaitingPid, 0) ->
+    erlang:error(second_event_insert_did_not_block);
+wait_blocked(BlockerPid, WaitingPid, Attempts) ->
+    N = ?FIX:scalar(
+        <<
+            "SELECT count(*) FROM pg_stat_activity"
+            " WHERE pid=$1 AND $2 = ANY(pg_blocking_pids(pid))"
+        >>,
+        [WaitingPid, BlockerPid]
+    ),
+    case N >= 1 of
+        true ->
+            ok;
+        false ->
+            timer:sleep(10),
+            wait_blocked(BlockerPid, WaitingPid, Attempts - 1)
     end.
 
 %% ===================================================================

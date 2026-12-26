@@ -3,7 +3,7 @@
 -include_lib("epgsql/include/epgsql.hrl").
 
 r20_test_() ->
-    {timeout, 900, fun() -> isolated_pg_fixture:run(fun run/0) end}.
+    {timeout, 900, fun() -> isolated_pg_fixture:run_with_journal(fun run/0) end}.
 
 metadata_down_test_() ->
     [

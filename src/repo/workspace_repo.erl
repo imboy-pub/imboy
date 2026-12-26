@@ -231,7 +231,8 @@ ids_by_organization(OrgId) when OrgId > 0 ->
 %% ===================================================================
 
 %% @doc INT-25 详情定位（Org 边界 + active）：返回最小投影列
-%% （id, name, owner_id, created_at）；跨 Org / 不存在 / 已归档 → {error, not_found}
+%% （id, name, owner_id, created_at）+ T02 追加列（status；is_default=默认
+%% 关系命中）；跨 Org / 不存在 / 已归档 → {error, not_found}
 %% （IDOR 同不存在同体，不泄露存在性）。
 -spec internal_find_tx(any(), integer(), integer()) ->
     {ok, map()} | {error, not_found | term()}.
@@ -239,8 +240,14 @@ internal_find_tx(Conn, OrgId, WsId) when
     is_integer(OrgId), is_integer(WsId), WsId > 0
 ->
     Sql =
-        <<"SELECT id, name, owner_id, version, created_at FROM ", (tablename())/binary,
-            " WHERE id = $1 AND organization_id = $2 AND status = 'active' LIMIT 1">>,
+        <<
+            "SELECT w.id, w.name, w.owner_id, w.version, w.created_at, w.status, "
+            "(d.workspace_id IS NOT NULL) AS is_default FROM ",
+            (tablename())/binary,
+            " w LEFT JOIN organization_default_workspace d"
+            " ON d.organization_id = w.organization_id AND d.workspace_id = w.id"
+            " WHERE w.id = $1 AND w.organization_id = $2 AND w.status = 'active' LIMIT 1"
+        >>,
     case elib_pg:query(Conn, Sql, [WsId, OrgId]) of
         {ok, [Row | _]} -> {ok, Row};
         {ok, []} -> {error, not_found};
@@ -276,8 +283,14 @@ internal_signature_page_tx(Conn, #{authentication := hmac} = Ctx, Pivot, Limit) 
                     undefined -> {<<>>, []};
                     {Created, Id} -> {<<" AND (w.created_at,w.id)<($2,$3)">>, [Created, Id]}
                 end,
+            %% T02：SELECT 追加 w.status 与 is_default（默认关系命中；列表
+            %% WHERE 恒 active，is_default=true 的默认行被组合 FK/守卫约束
+            %% 为 active，恒在行集内）。纯追加列，行集与排序不变。
             Sql = <<
-                "SELECT w.id,w.name,w.owner_id,w.version,w.created_at FROM workspace w "
+                "SELECT w.id,w.name,w.owner_id,w.version,w.created_at,w.status,"
+                "(d.workspace_id IS NOT NULL) AS is_default FROM workspace w "
+                "LEFT JOIN organization_default_workspace d "
+                "ON d.organization_id=w.organization_id AND d.workspace_id=w.id "
                 "WHERE w.organization_id=$1 AND w.status='active'",
                 Keyset/binary,
                 " ORDER BY w.created_at DESC,w.id DESC LIMIT $",

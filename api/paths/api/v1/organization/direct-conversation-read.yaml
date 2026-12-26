@@ -1,0 +1,72 @@
+post:
+  tags: [organization]
+  operationId: organizationDirectConversationMarkRead
+  summary: 标记企业单聊消息已读 / Mark organization direct conversation messages read
+  description: |
+    将由调用者可见、发送给调用者且属于该组织单聊会话的消息标记为已读。读取状态保存在既有
+    msg_read 表（幂等；重复提交/乱序/重连不重复计数），并复用既有 message_read_sync S2C 动作
+    向调用者与对端设备同步（仅组织/会话/消息 ID/时间等元数据，无正文）。不读取或修改个人单聊
+    未读；组织成员资格与可见性起点每次请求重新校验。
+    Marks visible messages addressed to the caller in this organization direct conversation as
+    read. Read state is idempotent in msg_read and synced through the existing body-free
+    message_read_sync S2C action. Personal C2C unread is never touched; membership and visibility
+    start are checked on every request.
+    发送端收到 C2C_SERVER_ACK 只确认 Journal 已持久化。调用此接口前，以该消息已在组织单聊历史中可见为准。
+    C2C_SERVER_ACK confirms Journal durability. Call this endpoint once the message is visible in organization direct conversation history.
+  parameters:
+  - name: organization_id
+    in: path
+    required: true
+    schema: { type: integer, format: int64, minimum: 1 }
+  - name: conversation_id
+    in: path
+    required: true
+    schema: { type: integer, format: int64, minimum: 1 }
+  requestBody:
+    required: true
+    content:
+      application/json:
+        schema:
+          type: object
+          required: [msg_ids]
+          properties:
+            msg_ids:
+              type: array
+              minItems: 1
+              maxItems: 64
+              uniqueItems: true
+              items:
+                type: string
+                minLength: 1
+                maxLength: 80
+  responses:
+    '200':
+      description: 已读状态已记录 / Read state recorded
+      content:
+        application/json:
+          schema:
+            allOf:
+            - $ref: ../../../../components/schemas/Envelope.yaml
+            - type: object
+              required: [payload]
+              properties:
+                payload:
+                  type: object
+                  required: [organization_id, conversation_id, msg_ids, read_at]
+                  properties:
+                    organization_id: { type: integer, format: int64, minimum: 1 }
+                    conversation_id: { type: integer, format: int64, minimum: 1 }
+                    msg_ids:
+                      type: array
+                      items: { type: string }
+                    read_at: { type: integer, format: int64, minimum: 0 }
+    '400':
+      description: 参数非法或包含不属于该会话/非发给调用者/不可见的消息 / Invalid parameters or read targets
+    '401':
+      description: 访问凭据无效 / Invalid access credentials
+    '403':
+      description: 组织、调用者或会话不匹配 / Organization, caller or conversation ineligible
+    '405':
+      description: Method Not Allowed
+    '503':
+      description: 会话存储或同步暂不可用 / Conversation storage or sync unavailable

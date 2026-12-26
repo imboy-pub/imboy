@@ -421,7 +421,7 @@ is_liked(PhotoId, UserId) ->
     Tb = like_tablename(),
     Sql = <<"SELECT 1 FROM ", Tb/binary, " WHERE photo_id = $1 AND user_id = $2 LIMIT 1">>,
     case elib_pg:one(Sql, [integer_to_binary(PhotoId), UserId]) of
-        {ok, _} -> true;
+        {ok, Row} when map_size(Row) > 0 -> true;
         _ -> false
     end.
 

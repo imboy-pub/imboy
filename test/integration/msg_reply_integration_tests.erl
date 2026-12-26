@@ -19,21 +19,21 @@ msg_reply_test_() ->
     _ = (catch meck:unload()),
     application:set_env(imboy, env, test),
     case eunit_runner:eunit_try_db() of
-        {ok, _Driver, _Conn} ->
+        {ok, Driver, Conn} ->
+            %% This is a readiness probe, not a suite-owned checkout.
+            ok = pooler:return_member(Driver, Conn, ok),
             %% 组级预算 30s（照 msg_forward_integration_tests 同款样板）：
             %% 轮询自有预算 5.1-6.5s 恒大于 eunit 默认 5s 单测超时，负载下
             %% eunit 必先开枪（门十七 blame [1,2,1,1] = test_c2g_reply 超时）。
             %% 放宽预算不弱化断言：超预算仍失败并给出明确诊断。
             {foreach, fun setup/0, fun cleanup/1, [
-                {timeout, 30, [
-                    {"单聊引用回复", fun test_c2c_reply/0},
-                    {"单聊客户端引用格式", fun test_c2c_client_quote/0},
-                    {"群聊引用回复", fun test_c2g_reply/0},
-                    {"引用消息摘要生成", fun test_reply_snippet/0},
-                    {"引用不存在的消息", fun test_reply_nonexistent_msg/0},
-                    {"引用回复消息列表查询", fun test_get_reply_chain/0},
-                    {"批量引用回复", fun test_batch_reply/0}
-                ]}
+                {"单聊引用回复", {timeout, 30, fun test_c2c_reply/0}},
+                {"单聊客户端引用格式", {timeout, 30, fun test_c2c_client_quote/0}},
+                {"群聊引用回复", {timeout, 30, fun test_c2g_reply/0}},
+                {"引用消息摘要生成", {timeout, 30, fun test_reply_snippet/0}},
+                {"引用不存在的消息", {timeout, 30, fun test_reply_nonexistent_msg/0}},
+                {"引用回复消息列表查询", {timeout, 30, fun test_get_reply_chain/0}},
+                {"批量引用回复", {timeout, 30, fun test_batch_reply/0}}
             ]};
         {error, _Reason} ->
             %% eunit 无 skip 语义：{skip,...} 被计 cancel 使整轮失败
@@ -51,12 +51,14 @@ setup() ->
     % 创建测试群组
     {ok, Group} = create_test_group(User1, <<"reply_test_group">>),
     ok = group_member_ds:add_member(Group, User2),
-    Context = #{user1 => User1, user2 => User2, group => Group},
+    Wal = wal_eunit_support:install([User1, User2]),
+    Context = #{user1 => User1, user2 => User2, group => Group, wal => Wal},
     persistent_term:put({?MODULE, test_context}, Context),
     Context.
 
-cleanup(_Context) ->
+cleanup(Context) ->
     persistent_term:erase({?MODULE, test_context}),
+    wal_eunit_support:cleanup(maps:get(wal, Context)),
     ok.
 
 %% ===================================================================
@@ -69,62 +71,81 @@ test_c2c_reply() ->
     User2 = maps:get(user2, Context),
 
     % 1. 发送原始消息
-    OriginalMsgId = integer_to_binary(elib_tsid:generate(msg_c2c)),
     OriginalContent = <<"这是一条原始消息，用于测试引用回复功能"/utf8>>,
-    MsgData = #{
-        <<"payload">> => OriginalContent,
-        <<"msg_type">> => <<"text">>,
-        <<"action">> => <<"send">>,
-        <<"created_at">> => elib_dt:millisecond()
-    },
-    ok = msg_c2c_logic:c2c(OriginalMsgId, User1, MsgData#{<<"to">> => integer_to_binary(User2)}),
-    ok = wait_for_c2c_message(OriginalMsgId),
+    OriginalMsgId = send_c2c_message(
+        User1, User2, #{<<"text">> => OriginalContent}
+    ),
 
-    % 2. 发送引用回复
-    ReplyMsgId = integer_to_binary(elib_tsid:generate(msg_c2c)),
-    ReplyData = #{
-        <<"payload">> => <<"这是回复内容"/utf8>>,
-        <<"msg_type">> => <<"text">>,
-        <<"action">> => <<"reply">>,
-        <<"reply_to">> => #{
-            <<"msg_id">> => OriginalMsgId,
-            <<"from_id">> => integer_to_binary(User1)
-        },
-        <<"created_at">> => elib_dt:millisecond()
-    },
-    ok = msg_c2c_logic:c2c(ReplyMsgId, User2, ReplyData#{<<"to">> => integer_to_binary(User1)}),
-    ok = wait_for_c2c_message(ReplyMsgId),
+    % 2. 发送引用回复（WAL 受理契约：顶层 reply_to，action 为空）
+    ReplyContent = <<"这是回复内容"/utf8>>,
+    ReplyMsgId = send_c2c_message(
+        User2,
+        User1,
+        #{<<"text">> => ReplyContent},
+        #{
+            <<"reply_to">> => #{
+                <<"msg_id">> => OriginalMsgId,
+                <<"from_id">> => User1
+            }
+        }
+    ),
 
-    % 3. 验证回复消息已落库
+    % 3. 验证回复消息已落库，正文与引用键按 WAL 投影契约持久化
     {ok, ReplyMsg} = msg_c2c_repo:find_msg_by_id(ReplyMsgId),
     ?assertEqual(User2, maps:get(<<"from_id">>, ReplyMsg)),
-    ?assertEqual(<<"这是回复内容"/utf8>>, maps:get(<<"payload">>, ReplyMsg)).
+    ?assertEqual(
+        #{<<"text">> => ReplyContent},
+        jsone:decode(maps:get(<<"payload">>, ReplyMsg), [{object_format, map}])
+    ),
+    ?assertMatch(
+        {ok, [
+            #{
+                <<"msg_id">> := ReplyMsgId,
+                <<"reply_to_msg_id">> := OriginalMsgId,
+                <<"reply_to_from_id">> := null,
+                <<"reply_snippet">> := null
+            }
+        ]},
+        msg_c2c_repo:find_by_reply_to_msg_id(OriginalMsgId)
+    ),
+    ok.
 
 test_c2c_client_quote() ->
     #{user1 := User1, user2 := User2} = get_context(),
-    OriginalId = integer_to_binary(elib_tsid:generate(msg_c2c)),
-    ReplyId = integer_to_binary(elib_tsid:generate(msg_c2c)),
-    Stamp = elib_dt:millisecond(),
-    Common = #{<<"action">> => <<"send">>, <<"created_at">> => Stamp},
-    ok = msg_c2c_logic:c2c(OriginalId, User1, Common#{
-        <<"to">> => integer_to_binary(User2),
-        <<"msg_type">> => <<"text">>,
-        <<"payload">> => #{<<"text">> => <<"server original">>}
-    }),
-    ok = wait_for_c2c_message(OriginalId),
-    ok = msg_c2c_logic:c2c(ReplyId, User2, Common#{
-        <<"to">> => integer_to_binary(User1),
-        <<"msg_type">> => <<"quote">>,
-        <<"payload">> => #{
+    OriginalId = send_c2c_message(
+        User1, User2, #{<<"text">> => <<"server original">>}
+    ),
+    ReplyId = send_c2c_message(
+        User2,
+        User1,
+        #{
             <<"quote_msg">> => #{<<"id">> => OriginalId, <<"text">> => <<"client copy">>},
             <<"quote_text">> => <<"reply body">>
-        }
-    }),
-    ok = wait_for_c2c_message(ReplyId),
+        },
+        #{<<"msg_type">> => <<"quote">>}
+    ),
+    {ok, ReplyMsg} = msg_c2c_repo:find_msg_by_id(ReplyId),
+    ?assertEqual(<<"quote">>, maps:get(<<"msg_type">>, ReplyMsg)),
+    Payload = jsone:decode(maps:get(<<"payload">>, ReplyMsg), [{object_format, map}]),
+    ?assertEqual(<<"reply body">>, maps:get(<<"quote_text">>, Payload)),
     ?assertMatch(
-        {ok, [#{<<"msg_id">> := ReplyId, <<"reply_snippet">> := <<"server original">>}]},
+        #{
+            <<"text">> := <<"client copy">>
+        },
+        maps:get(<<"quote_msg">>, Payload)
+    ),
+    ?assertMatch(
+        {ok, [
+            #{
+                <<"msg_id">> := ReplyId,
+                <<"reply_to_msg_id">> := OriginalId,
+                <<"reply_to_from_id">> := null,
+                <<"reply_snippet">> := null
+            }
+        ]},
         msg_c2c_repo:find_by_reply_to_msg_id(OriginalId)
-    ).
+    ),
+    ok.
 
 test_c2g_reply() ->
     Context = get_context(),
@@ -132,39 +153,47 @@ test_c2g_reply() ->
     Group = maps:get(group, Context),
 
     % 1. 发送原始群聊消息
-    OriginalMsgId = integer_to_binary(elib_tsid:generate(msg_c2g)),
-    MsgData = #{
-        <<"payload">> => <<"群聊原始消息"/utf8>>,
-        <<"msg_type">> => <<"text">>,
-        <<"action">> => <<"send">>,
-        <<"created_at">> => elib_dt:millisecond()
-    },
-    ok = msg_c2g_logic:c2g(OriginalMsgId, User1, MsgData#{<<"to">> => integer_to_binary(Group)}),
-    ok = wait_for_c2g_message(OriginalMsgId),
+    OriginalMsgId = send_c2g_message(
+        User1, Group, #{<<"content">> => <<"群聊原始消息"/utf8>>}
+    ),
 
-    % 2. 发送引用回复
-    ReplyMsgId = integer_to_binary(elib_tsid:generate(msg_c2g)),
-    ReplyData = #{
-        <<"payload">> => <<"群聊回复内容"/utf8>>,
-        <<"msg_type">> => <<"text">>,
-        <<"action">> => <<"reply">>,
-        <<"reply_to">> => #{
-            <<"msg_id">> => OriginalMsgId,
-            <<"from_id">> => integer_to_binary(User1)
-        },
-        <<"created_at">> => elib_dt:millisecond()
-    },
-    ok = msg_c2g_logic:c2g(ReplyMsgId, User1, ReplyData#{<<"to">> => integer_to_binary(Group)}),
-    ok = wait_for_c2g_message(ReplyMsgId),
+    % 2. 发送引用回复（WAL 受理契约：顶层 reply_to，action 为空）
+    ReplyContent = <<"群聊回复内容"/utf8>>,
+    ReplyMsgId = send_c2g_message(
+        User1,
+        Group,
+        #{<<"content">> => ReplyContent},
+        #{
+            <<"reply_to">> => #{
+                <<"msg_id">> => OriginalMsgId,
+                <<"from_id">> => User1
+            }
+        }
+    ),
 
-    % 3. 验证回复消息已落库
+    % 3. 验证回复消息已落库，引用三列按投影契约持久化
     {ok, ReplyMsg} = msg_c2g_repo:find_msg_by_id(ReplyMsgId),
     ?assertEqual(User1, maps:get(<<"from_id">>, ReplyMsg)),
-    %% C2G text 载荷的二进制契约：payload 列存 JSON 编码值——纯文本经
-    %% jsone:encode 落为 JSON string 标量（非对象）。解码边界：单次
-    %% jsone:decode 得回原文二进制；把它当 map 取键会 badmap。
     PayloadJson = maps:get(<<"payload">>, ReplyMsg),
-    ?assertEqual(<<"群聊回复内容"/utf8>>, jsone:decode(PayloadJson, [{object_format, map}])).
+    Payload = jsone:decode(PayloadJson, [{object_format, map}]),
+    ?assertEqual(ReplyContent, maps:get(<<"content">>, Payload)),
+    ?assertEqual(ReplyContent, maps:get(<<"text">>, Payload)),
+    {ok, ReplyColumns} = elib_pg:one(
+        <<
+            "SELECT reply_to_msg_id, reply_to_from_id, reply_snippet "
+            "FROM public.msg_c2g WHERE msg_id=$1"
+        >>,
+        [ReplyMsgId]
+    ),
+    ?assertEqual(
+        #{
+            <<"reply_to_msg_id">> => OriginalMsgId,
+            <<"reply_to_from_id">> => User1,
+            <<"reply_snippet">> => <<>>
+        },
+        ReplyColumns
+    ),
+    ok.
 
 test_reply_snippet() ->
     Context = get_context(),
@@ -210,23 +239,34 @@ test_reply_nonexistent_msg() ->
     User1 = maps:get(user1, Context),
     User2 = maps:get(user2, Context),
 
-    % 尝试引用不存在的消息
-    ReplyMsgId = integer_to_binary(elib_tsid:generate(msg_c2c)),
-    ReplyData = #{
-        <<"payload">> => <<"回复不存在消息"/utf8>>,
-        <<"msg_type">> => <<"text">>,
-        <<"action">> => <<"reply">>,
-        <<"reply_to">> => #{
-            <<"msg_id">> => <<"nonexistent_msg_id">>,
-            <<"from_id">> => integer_to_binary(User2)
-        },
-        <<"created_at">> => elib_dt:millisecond()
-    },
-
-    % 行为契约：引用不存在的消息会被拒绝（msg_c2c_logic 校验被引用消息存在性），
-    % 返回 {reply, #{action => msg_not_found, ...}}，不落库。
-    Result = msg_c2c_logic:c2c(ReplyMsgId, User1, ReplyData#{<<"to">> => integer_to_binary(User2)}),
-    ?assertMatch({reply, #{<<"action">> := <<"msg_not_found">>}}, Result).
+    % WAL 受理契约：引用不存在的消息不查 PG、不拒收，记录 reply_to_msg_id；
+    % 读取面因无法配对来源而返回空摘要。
+    MissingId = integer_to_binary(elib_tsid:generate(msg_c2c)),
+    ?assertEqual({error, not_found}, msg_c2c_repo:find_msg_by_id(MissingId)),
+    ?assertEqual({ok, []}, msg_c2c_repo:find_by_reply_to_msg_id(MissingId)),
+    ReplyMsgId = send_c2c_message(
+        User1,
+        User2,
+        #{<<"text">> => <<"回复不存在消息"/utf8>>},
+        #{
+            <<"reply_to">> => #{
+                <<"msg_id">> => MissingId,
+                <<"from_id">> => User2
+            }
+        }
+    ),
+    ?assertMatch(
+        {ok, [
+            #{
+                <<"msg_id">> := ReplyMsgId,
+                <<"reply_to_msg_id">> := MissingId,
+                <<"reply_to_from_id">> := null,
+                <<"reply_snippet">> := null
+            }
+        ]},
+        msg_c2c_repo:find_by_reply_to_msg_id(MissingId)
+    ),
+    ok.
 
 test_get_reply_chain() ->
     Context = get_context(),
@@ -254,42 +294,46 @@ test_batch_reply() ->
     % 1. 发送多条消息
     MsgIds = lists:map(
         fun(N) ->
-            MsgId = integer_to_binary(elib_tsid:generate(msg_c2c)),
-            MsgData = #{
-                <<"payload">> => <<N/integer, "批量回复测试消息"/utf8>>,
-                <<"msg_type">> => <<"text">>,
-                <<"action">> => <<"send">>,
-                <<"created_at">> => elib_dt:millisecond()
-            },
-            ok = msg_c2c_logic:c2c(MsgId, User1, MsgData#{<<"to">> => integer_to_binary(User2)}),
-            MsgId
+            send_c2c_message(User1, User2, #{<<"text">> => <<N/integer, "批量回复测试消息"/utf8>>})
         end,
         lists:seq(1, 3)
     ),
-    ok = wait_for_c2c_messages(MsgIds),
 
     % 2. 对多条消息进行引用回复
-    lists:foreach(
+    ReplyIds = lists:map(
         fun(OriginalMsgId) ->
-            ReplyMsgId = integer_to_binary(elib_tsid:generate(msg_c2c)),
-            ReplyData = #{
-                <<"payload">> => <<"批量回复"/utf8>>,
-                <<"msg_type">> => <<"text">>,
-                <<"action">> => <<"reply">>,
-                <<"reply_to">> => #{
-                    <<"msg_id">> => OriginalMsgId,
-                    <<"from_id">> => integer_to_binary(User1)
-                },
-                <<"created_at">> => elib_dt:millisecond()
-            },
-            ok = msg_c2c_logic:c2c(ReplyMsgId, User2, ReplyData#{
-                <<"to">> => integer_to_binary(User1)
-            }),
-            ok = wait_for_c2c_message(ReplyMsgId)
+            send_c2c_message(
+                User2,
+                User1,
+                #{<<"text">> => <<"批量回复"/utf8>>},
+                #{
+                    <<"reply_to">> => #{
+                        <<"msg_id">> => OriginalMsgId,
+                        <<"from_id">> => User1
+                    }
+                }
+            )
         end,
         MsgIds
     ),
+    ?assertEqual(3, length(ReplyIds)),
 
+    % 3. 每条回复均可按引用目标查询并持久化 reply_to_msg_id
+    lists:foreach(
+        fun({OriginalMsgId, ReplyMsgId}) ->
+            ?assertMatch(
+                {ok, [
+                    #{
+                        <<"msg_id">> := ReplyMsgId,
+                        <<"reply_to_msg_id">> := OriginalMsgId,
+                        <<"reply_snippet">> := null
+                    }
+                ]},
+                msg_c2c_repo:find_by_reply_to_msg_id(OriginalMsgId)
+            )
+        end,
+        lists:zip(MsgIds, ReplyIds)
+    ),
     ok.
 
 %% ===================================================================
@@ -330,6 +374,30 @@ wait_for_c2g_message(MsgId, AttemptsLeft) ->
             timer:sleep(50),
             wait_for_c2g_message(MsgId, AttemptsLeft - 1)
     end.
+
+send_c2c_message(From, To, Payload) ->
+    send_c2c_message(From, To, Payload, #{}).
+
+send_c2c_message(From, To, Payload, Extra) ->
+    Context = get_context(),
+    MsgId = integer_to_binary(elib_tsid:generate(msg_c2c)),
+    ok = wal_eunit_support:send_c2c(
+        MsgId, From, To, Payload, maps:get(wal, Context), Extra
+    ),
+    ok = wal_eunit_support:wait_c2c(MsgId),
+    MsgId.
+
+send_c2g_message(From, Group, Payload) ->
+    send_c2g_message(From, Group, Payload, #{}).
+
+send_c2g_message(From, Group, Payload, Extra) ->
+    Context = get_context(),
+    MsgId = integer_to_binary(elib_tsid:generate(msg_c2g)),
+    ok = wal_eunit_support:send_c2g(
+        MsgId, From, Group, Payload, maps:get(wal, Context), Extra
+    ),
+    ok = wal_eunit_support:wait_c2g(MsgId),
+    MsgId.
 
 wait_for_c2g_timeline_message(MsgId) ->
     wait_for_c2g_timeline_message(MsgId, 100).

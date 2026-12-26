@@ -41,11 +41,18 @@ replay(#{current_uid := Uid, auth_did := Did} = Auth, After, Limit, PgAvailable,
     try
         {ok, #{actor := Uid, device := Did} = Proof} = msg_journal_ws_session:proof(Auth),
         {ok, {ok, Refs, Last, More}, _Leader} =
-            imboy_journal:References(Proof, After, Limit, remaining(Deadline)),
+            case References of
+                s2c_replay_refs ->
+                    msg_journal_route:s2c_replay_refs(Proof, After, Limit, remaining(Deadline));
+                c2c_mutation_replay_refs ->
+                    msg_journal_route:c2c_mutation_replay_refs(
+                        Proof, After, Limit, remaining(Deadline)
+                    )
+            end,
         {Rows, Deferred} = collect_rows(Refs, Uid, Proof, Deadline, PgAvailable),
         {ok, FreshProof} = msg_journal_ws_session:proof(Auth),
         true = msg_journal_ws_session:same_authority(Proof, FreshProof),
-        {ok, ok, _} = imboy_journal:check_session_lease(FreshProof, remaining(Deadline)),
+        {ok, ok, _} = msg_journal_route:check_session_lease(FreshProof, remaining(Deadline)),
         Next =
             case More of
                 true when Last > After -> <<"wal:", (integer_to_binary(Last))/binary>>;
@@ -87,11 +94,11 @@ read(
     #{event_id := Id, partition_key := Partition, partition_seq := Seq}, Uid, Proof, Deadline, Retry
 ) ->
     {ok, {ok, #{event_id := Id, partition_key := Partition, partition_seq := Seq} = Event}, _} =
-        imboy_journal:get_event(Id, remaining(Deadline)),
+        msg_journal_route:get_event(Id, remaining(Deadline)),
     event_row(Id, Seq, Event, Uid, Proof, Deadline, Retry).
 
 event_row(<<"c2cmut:", _/binary>> = Id, _, Event, Uid, #{tenant := Tenant}, Deadline, _) ->
-    {ok, ok, _} = imboy_journal:verify_c2c_mutation(Event, remaining(Deadline)),
+    {ok, ok, _} = msg_journal_route:verify_c2c_mutation(Event, remaining(Deadline)),
     #{payload := Encoded, accepted_at_ms := Accepted} = Event,
     {{Tenant, _, Actor, Peer, Kind, Target, Request}, Content} = binary_to_term(Encoded, [safe]),
     true = Uid =:= Actor orelse Uid =:= Peer,
@@ -114,7 +121,7 @@ event_row(<<"c2cmut:", _/binary>> = Id, _, Event, Uid, #{tenant := Tenant}, Dead
     ),
     {row, Frame#{<<"msg_id">> => Id}};
 event_row(<<"s2cnotice:", _/binary>> = Id, _, Event, Uid, #{tenant := Tenant}, Deadline, Retry) ->
-    {ok, {ok, {Tenant, Uid}}, _} = imboy_journal:verify_recipient(Event, remaining(Deadline)),
+    {ok, {ok, {Tenant, Uid}}, _} = msg_journal_route:verify_recipient(Event, remaining(Deadline)),
     #{payload := Encoded} = Event,
     #{<<"from_id">> := Sender, <<"action">> := Action, <<"payload">> := Payload} = json:decode(
         Encoded
@@ -149,9 +156,9 @@ event_row(Id, Seq, Event, Uid, Proof, Deadline, _Retry) ->
 
 mutation_source_payload(read, Sender, Reader, Sender, Event, Payload, Deadline) ->
     {ok, {ok, Partition, Positions}, _} =
-        imboy_journal:c2c_read_source_positions(Event, remaining(Deadline)),
+        msg_journal_route:c2c_read_source_positions(Event, remaining(Deadline)),
     {ok, {ok, #{journal_start_seq := Start, conv_start_seq := Base}}, _} =
-        imboy_journal:partition_cutover(Partition, remaining(Deadline)),
+        msg_journal_route:partition_cutover(Partition, remaining(Deadline)),
     Sources = lists:filtermap(
         fun
             ({MsgId, Seq}) when is_integer(Seq) ->
@@ -166,7 +173,7 @@ mutation_source_payload(_, _, _, _, _, Payload, _) ->
     Payload.
 
 read_mutation_source(Sender, Reader, MsgId, Partition, Seq, Start, Base, Deadline) ->
-    case imboy_journal:read_partition_page(Partition, Seq, 1, remaining(Deadline)) of
+    case msg_journal_route:read_partition_page(Partition, Seq, 1, remaining(Deadline)) of
         {ok,
             {ok, [
                 #{

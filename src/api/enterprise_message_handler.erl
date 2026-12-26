@@ -181,7 +181,7 @@ with_idempotency(Req0, Ctx0, ResourceType, IdemKey, Digest, MsgTable, BoundaryFu
                 enterprise_internal_idempotency:begin_tx(Conn, Ctx0, ResourceType, IdemKey, Digest)
             of
                 {ok, inserted} ->
-                    Ctx = enterprise_message_logic:with_principal_tx(Conn, Ctx0),
+                    Ctx = Ctx0,
                     case with_boundary(BoundaryFun, Ctx, Conn) of
                         ok ->
                             run_logic(Conn, Ctx0, Ctx, ResourceType, IdemKey, MsgTable, LogicFun);
@@ -198,6 +198,8 @@ with_idempotency(Req0, Ctx0, ResourceType, IdemKey, Digest, MsgTable, BoundaryFu
             %% 消息不会因客户端重放而二次推送；失败只记日志，不改消息结果。
             ok = push_after_commit(MsgTable, Result),
             reply_json_body(Req0, 200, Body);
+        {rollback, {system_target_denied, Code}} ->
+            enterprise_internal_error:reply(Req0, Code);
         {rollback, {business_error, Code}} ->
             enterprise_webhook_logic:emit_event_failed(
                 Ctx0,
@@ -240,6 +242,8 @@ run_logic(Conn, Ctx0, Ctx, ResourceType, IdemKey, MsgTable, LogicFun) ->
                 Conn, Ctx0, ResourceType, IdemKey, RowId, 200, Body
             ),
             {tx_ok, Result, Body};
+        {error, {Code, system_group_scope_denied}} ->
+            throw({rollback, {system_target_denied, Code}});
         {error, {Code, _Detail}} ->
             throw({rollback, {business_error, Code}})
     end.

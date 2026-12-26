@@ -157,7 +157,9 @@ receipt(#{
     admission := #{identity := Identity}
 }) ->
     case
-        within(Deadline, fun(Time) -> imboy_journal:fenced_event_receipt(Request, Proof, Time) end)
+        within(Deadline, fun(Time) ->
+            msg_journal_route:fenced_event_receipt(Request, Proof, Time)
+        end)
     of
         {ok,
             {ok, #{
@@ -198,7 +200,9 @@ materialize_after_response(
 ) ->
     Query = (maps:with([scope, expected_revisions], Request))#{session_id => Session},
     case
-        within(Deadline, fun(Time) -> imboy_journal:cs_conversation_response(Query, Proof, Time) end)
+        within(Deadline, fun(Time) ->
+            msg_journal_route:cs_conversation_response(Query, Proof, Time)
+        end)
     of
         {ok, {ok, #{session_id := Session, head := Head, state := State}}, _} when
             is_integer(Head), Head >= 0, Head =< ?MAX_ID
@@ -279,7 +283,7 @@ encode_and_append(
             },
             case
                 within(Deadline, fun(Time) ->
-                    imboy_journal:append_fenced_event(Append, Proof, Time)
+                    msg_journal_route:append_fenced_event(Append, Proof, Time)
                 end)
             of
                 {ok, {ok, Kind, EventId, Partition, Seq}, _} when

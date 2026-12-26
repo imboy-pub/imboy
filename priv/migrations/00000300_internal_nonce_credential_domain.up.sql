@@ -69,5 +69,5 @@ CREATE TRIGGER trg_internal_nonce_credential_guard
 
 COMMENT ON COLUMN enterprise_internal_request_nonce.credential_domain IS
     'Credential domain of the anti-replay slot (ADR-01 §1.3 triple scope); '
-    'application (ib_int_) and integration_system (ibs_) ids live in '
-    'independent TSID namespaces and can never shadow each other';
+    'each credential domain issues ids from an independent TSID namespace so '
+    'they can never shadow each other';

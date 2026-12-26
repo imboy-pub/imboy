@@ -82,15 +82,74 @@ write_membership_lookup_takes_share_lock_test_() ->
         end
     ).
 
+find_organization_for_share_tx_uses_share_lock_test_() ->
+    ?WITH_MECKS(
+        [
+            {elib_pg, [
+                {'query', 3, fun(_Conn, Sql, [?ORG_ID]) ->
+                    SqlBin = iolist_to_binary(Sql),
+                    ?assertNotEqual(
+                        nomatch, binary:match(SqlBin, <<"FROM organization WHERE id = $1">>)
+                    ),
+                    ?assertNotEqual(nomatch, binary:match(SqlBin, <<"FOR SHARE">>)),
+                    ?assertEqual(nomatch, binary:match(SqlBin, <<"FOR NO KEY UPDATE">>)),
+                    {ok, [#{<<"id">> => ?ORG_ID, <<"status">> => <<"active">>}]}
+                end}
+            ]}
+        ],
+        fun() ->
+            ?assertMatch(
+                {ok, #{<<"id">> := ?ORG_ID}},
+                organization_member_repo:find_organization_for_share_tx(
+                    fake_conn, ?ORG_ID, <<"id,status">>
+                )
+            )
+        end
+    ).
+
+find_organization_for_no_key_update_tx_uses_member_write_lock_test_() ->
+    ?WITH_MECKS(
+        [
+            {elib_pg, [
+                {'query', 3, fun(_Conn, Sql, [?ORG_ID]) ->
+                    SqlBin = iolist_to_binary(Sql),
+                    ?assertNotEqual(
+                        nomatch, binary:match(SqlBin, <<"FROM organization WHERE id = $1">>)
+                    ),
+                    ?assertNotEqual(nomatch, binary:match(SqlBin, <<"FOR NO KEY UPDATE">>)),
+                    ?assertEqual(nomatch, binary:match(SqlBin, <<"FOR SHARE">>)),
+                    {ok, [#{<<"id">> => ?ORG_ID, <<"status">> => <<"active">>}]}
+                end}
+            ]}
+        ],
+        fun() ->
+            ?assertMatch(
+                {ok, #{<<"id">> := ?ORG_ID}},
+                organization_member_repo:find_organization_for_no_key_update_tx(
+                    fake_conn, ?ORG_ID, <<"id,status">>
+                )
+            )
+        end
+    ).
+
 upsert_active_is_organization_only_test_() ->
     ?WITH_MECKS(
         [
+            {msg_journal_organization_member_revision, [
+                {'prepare_change_tx', 3, fun(fake_conn, ?ORG_ID, ?UID) -> ok end}
+            ]},
             {elib_pg, [
                 {'query', 3, fun(_Conn, Sql, [?ORG_ID, ?UID]) ->
                     ?assertEqual(nomatch, binary:match(Sql, <<"workspace_member">>)),
                     {ok, []}
                 end},
                 {'execute', 3, fun(_Conn, Sql, Params) ->
+                    ?assertEqual(
+                        1,
+                        meck:num_calls(
+                            msg_journal_organization_member_revision, prepare_change_tx, 3
+                        )
+                    ),
                     ?assertNotEqual(nomatch, binary:match(Sql, <<"organization_member">>)),
                     ?assertEqual(nomatch, binary:match(Sql, <<"workspace_member">>)),
                     ?assertEqual([?ORG_ID, ?UID, <<"member">>, 303], lists:sublist(Params, 4)),

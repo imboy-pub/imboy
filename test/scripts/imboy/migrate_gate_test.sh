@@ -2,7 +2,7 @@
 # 独立 migrate 入口离线测试：验证 Gate 发现的真实节点名会传给迁移 RPC。
 set -uo pipefail
 
-cd "$(dirname "$0")/../.." || exit 1
+cd "$(dirname "$0")/../../.." || exit 1
 
 TMP_ROOT="$(mktemp -d /tmp/imboy_migrate_gate.XXXXXX)"
 MOCK_BIN="$TMP_ROOT/bin"
@@ -13,6 +13,8 @@ TEST_DEPLOY="$TEST_SCRIPT_DIR/imboy-deploy.sh"
 TEST_ENV="$TEST_SCRIPT_DIR/.env.deploy"
 TEST_PLUGIN_KEY="$TMP_ROOT/plugin-signing-public.raw"
 TEST_SOURCE_HEAD=0123456789abcdef0123456789abcdef01234567
+ALTERNATE_SOURCE_HEAD=fedcba9876543210fedcba9876543210fedcba98
+TEST_NODE_NAME="prod_${TEST_SOURCE_HEAD:0:9}"
 export TEST_SOURCE_HEAD
 mkdir -p "$MOCK_BIN" "$TEST_SCRIPT_DIR/lib" "$TMP_ROOT/imboyadmin"
 
@@ -29,19 +31,24 @@ cp scripts/lib/check_prod_config.sh "$TEST_SCRIPT_DIR/lib/check_prod_config.sh"
 # 预检库依赖的启动级配置守卫（validate_boot_config.escript）须同树携带。
 mkdir -p "$TEST_SCRIPT_DIR/release"
 cp scripts/release/validate_boot_config.escript "$TEST_SCRIPT_DIR/release/validate_boot_config.escript"
-printf '%s\n' 0.0.0 >"$TMP_ROOT/VERSION"
+printf '%s\n' 1.0.0 >"$TMP_ROOT/VERSION"
 printf '%s\n' '## [1.0.0] - 2026-09-14' >"$TMP_ROOT/CHANGELOG.md"
 printf '%s\n' \
   '{release, {imboy, "0.0.0"}, [' \
   '    imboy' \
   ']}.' >"$TMP_ROOT/relx.config"
 cp "$TMP_ROOT/relx.config" "$TMP_ROOT/relxpro.config"
+for file in VERSION relx.config relxpro.config; do
+  cp "$TMP_ROOT/$file" "$TMP_ROOT/$file.before"
+done
 printf '0123456789abcdef0123456789abcdef' >"$TEST_PLUGIN_KEY"
 printf '%s\n' '{"scripts":{"build":"vite build"}}' >"$TMP_ROOT/imboyadmin/package.json"
 cat >"$TEST_SCRIPT_DIR/lib/blue_green_deploy.sh" <<'MOCK'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >"$BLUE_GREEN_LOG"
-printf 'internal=%s\n' "${IMBOY_DEPLOY_INTERNAL:-}" >>"$BLUE_GREEN_LOG"
+printf 'internal=%s\nsource_head=%s\nnode_host=%s\nlegacy_name_migration=%s\nlocal_src_dir=%s\n' \
+  "${IMBOY_DEPLOY_INTERNAL:-}" "${IMBOY_DEPLOY_SOURCE_HEAD:-}" "${IMBOY_DEPLOY_NODE_HOST:-}" \
+  "${IMBOY_DEPLOY_LEGACY_NAME_MIGRATION:-}" "${IMBOY_LOCAL_SRC_DIR:-}" >>"$BLUE_GREEN_LOG"
 exit "${MOCK_BLUE_GREEN_STATUS:-0}"
 MOCK
 # api 组件收尾自动同步 CS 面（baseline-drift 机械同步，同 check_prod_config.sh
@@ -64,7 +71,6 @@ write_env() {
   'SERVER_PORT=2222' \
   'DEPLOY_VSN=1.0.0' \
   'DEPLOY_RELX_CONFIG=relxpro.config' \
-  'DEPLOY_NODE_NAME=prod-test123' \
   "DEPLOY_PLUGIN_TRUSTED_PUBLIC_KEY_FILE=$TEST_PLUGIN_KEY" \
   'DEPLOY_PROJECT_DIR=/srv/imboy' \
   'DEPLOY_BRANCH=main' \
@@ -115,6 +121,17 @@ case "$cmd" in
     # check_prod_config 远端守卫执行（1b2ca499）：离线桩回 OK，保证 api 流
     # 事务时序不被新预检阻断（守卫逻辑属生产路径，另有其卡负责）。
     printf 'CONFIG_KEYS_OK\nBOOT_CONFIG=PASS mode=single\n'
+    if [[ -n "${MOCK_JOURNAL_MEMBER:-}" ]]; then
+      printf 'JOURNAL_STORE=BOUND node=%s\n' "$MOCK_JOURNAL_MEMBER"
+    fi
+    ;;
+  *".imboy-deploy-node-name"*)
+    if [[ "${MOCK_TXN_MARKER_UNREADABLE:-0}" == 1 ]]; then
+      exit 2
+    fi
+    if [[ -n "${MOCK_TXN_MARKER:-}" ]]; then
+      printf '%s\n' "$MOCK_TXN_MARKER"
+    fi
     ;;
   *"deploy-meta.json"*)
     # api 收尾 admin 落后检测：远端 sed 提取后的净 head 值（mock 不执行管道，
@@ -141,21 +158,42 @@ MOCK
 # scp（example.invalid 必然失败）。离线桩直接成功。
 cat >"$MOCK_BIN/scp" <<'MOCK'
 #!/usr/bin/env bash
+printf '%s\n' SCP_CALL >> "$MOCK_CALLS"
 exit 0
 MOCK
 chmod +x "$MOCK_BIN/ssh"
-printf '#!/usr/bin/env bash\nexit 0\n' >"$MOCK_BIN/rsync"
+cat >"$MOCK_BIN/rsync" <<'MOCK'
+#!/usr/bin/env bash
+printf '%s\n' RSYNC_CALL >> "$MOCK_CALLS"
+exit 0
+MOCK
 cat >"$MOCK_BIN/git" <<'MOCK'
 #!/usr/bin/env bash
+source_head="${TEST_RELEASE_HEAD:-$TEST_SOURCE_HEAD}"
+if [[ "$2" == */imboyadmin ]]; then
+  source_head="$TEST_SOURCE_HEAD"
+fi
 case " $* " in
-  *" rev-parse HEAD "*) printf '%s\n' "$TEST_SOURCE_HEAD" ;;
-  *" show $TEST_SOURCE_HEAD:VERSION "*)
-    if [[ "${MOCK_OFFLINE_FAIL:-}" == version ]]; then echo 0.0.0; else echo 1.0.0; fi ;;
+  *" rev-parse --verify refs/tags/"*)
+    [[ -d "$2" && "$4" == --verify && ( "$5" == "refs/tags/4.8.0^{commit}" || "$5" == "refs/tags/v0.3.4^{commit}" ) ]]
+    ;;
+  *" rev-parse HEAD "*) printf '%s\n' "$source_head" ;;
+  *" show $source_head:VERSION "*)
+    if [[ "${MOCK_OFFLINE_FAIL:-}" == version ]]; then
+      echo 0.0.0
+    else
+      echo "${MOCK_COMMITTED_VSN:-1.0.0}"
+    fi
+    ;;
   *" show $TEST_SOURCE_HEAD:include/deps.mk "*) cat "$OFFLINE_FIXTURE/include/deps.mk" ;;
   *" archive $TEST_SOURCE_HEAD priv/migrations "*) tar -cf - -C "$OFFLINE_FIXTURE" priv/migrations ;;
   *" archive refs/tags/"*) tar -cf - -C "$2" "${@:5}" ;;
-  *" status --porcelain "*) [ "${MOCK_GIT_DIRTY:-0}" = 1 ] && printf ' M src/demo.erl\n' ;;
-  *) exit 0 ;;
+  *" status --porcelain "*)
+    if [[ "${MOCK_GIT_DIRTY:-0}" == 1 && "$2" != */imboyadmin ]]; then
+      printf ' M src/demo.erl\n'
+    fi
+    ;;
+  *) exit 2 ;;
 esac
 MOCK
 chmod +x "$MOCK_BIN/rsync" "$MOCK_BIN/scp" "$MOCK_BIN/git" "$TEST_SCRIPT_DIR/lib/blue_green_deploy.sh"
@@ -208,6 +246,7 @@ CUSTOM_ENV="$TMP_ROOT/customers/acme.env"
 mkdir -p "$(dirname "$CUSTOM_ENV")"
 cp "$TEST_ENV" "$CUSTOM_ENV"
 CUSTOM_ENV_REAL="$(cd "$(dirname "$CUSTOM_ENV")" && pwd -P)/$(basename "$CUSTOM_ENV")"
+printf 'DEPLOY_NODE_NAME=%s\n' "$TEST_NODE_NAME" >>"$CUSTOM_ENV"
 if run_migrate ok '08171234@127.0.0.1' --env-file "$CUSTOM_ENV" \
    && grep -q "配置源: $CUSTOM_ENV_REAL" "$TMP_ROOT/output.log"; then
   ok "--env-file 使用指定客户配置"
@@ -217,47 +256,84 @@ fi
 
 BLUE_GREEN_LOG="$TMP_ROOT/blue-green.log"
 CS_FAKE_LOG="$TMP_ROOT/cs-fake.log"
-: >"$MOCK_CALLS"
 : >"$CS_FAKE_LOG"
-if env PATH="$MOCK_BIN:$PATH" MOCK_CALLS="$MOCK_CALLS" MOCK_LOG="$MOCK_LOG" \
-   TEST_SOURCE_HEAD="$TEST_SOURCE_HEAD" \
-   BLUE_GREEN_LOG="$BLUE_GREEN_LOG" CS_FAKE_LOG="$CS_FAKE_LOG" \
-   bash "$TEST_DEPLOY" api -v -l --env-file "$CUSTOM_ENV" \
-   >"$TMP_ROOT/output.log" 2>&1 \
-   && grep -Fxq -- '-v -l example.invalid 1.0.0 prod-test123' "$BLUE_GREEN_LOG" \
-   && grep -qx 'internal=1' "$BLUE_GREEN_LOG" \
-   && grep -Fxq '1.0.0' "$TMP_ROOT/VERSION" \
-   && grep -Fq '{release, {imboy, "1.0.0"}, [' "$TMP_ROOT/relx.config" \
-   && grep -Fq '{release, {imboy, "1.0.0"}, [' "$TMP_ROOT/relxpro.config" \
+api_fixture_args=(
+  PATH="$MOCK_BIN:$PATH" MOCK_CALLS="$MOCK_CALLS" MOCK_LOG="$MOCK_LOG"
+  TEST_SOURCE_HEAD="$TEST_SOURCE_HEAD" BLUE_GREEN_LOG="$BLUE_GREEN_LOG" CS_FAKE_LOG="$CS_FAKE_LOG"
+)
+run_api() {
+  local env_file=$1
+  shift
+  : >"$MOCK_CALLS"
+  : >"$BLUE_GREEN_LOG"
+  env "${api_fixture_args[@]}" bash "$TEST_DEPLOY" api "$@" --env-file "$env_file" \
+    >"$TMP_ROOT/output.log" 2>&1
+}
+immutable_release_files() {
+  local file
+  for file in VERSION relx.config relxpro.config; do
+    cmp -s "$TMP_ROOT/$file" "$TMP_ROOT/$file.before" || return 1
+  done
+}
+no_backend_transport() {
+  [[ ! -s "$MOCK_CALLS" && ! -s "$BLUE_GREEN_LOG" ]]
+}
+AUTO_ENV="$TMP_ROOT/auto.env"
+cp "$TEST_ENV" "$AUTO_ENV"
+
+if run_api "$CUSTOM_ENV" -v -l \
+   && grep -Fxq -- "-v -l example.invalid 1.0.0 $TEST_NODE_NAME" "$BLUE_GREEN_LOG" \
+   && grep -Fxq 'internal=1' "$BLUE_GREEN_LOG" \
+   && grep -Fxq "source_head=$TEST_SOURCE_HEAD" "$BLUE_GREEN_LOG" \
+   && grep -Fxq 'node_host=127.0.0.1' "$BLUE_GREEN_LOG" \
+   && grep -Fxq "local_src_dir=$(cd "$TMP_ROOT" && pwd -P)" "$BLUE_GREEN_LOG" \
+   && immutable_release_files \
    && grep -q 'source=local-rsync' "$TMP_ROOT/output.log" \
    && grep -q 'API 阶段耗时: 后端蓝绿发布=' "$TMP_ROOT/output.log" \
    && grep -q 'API 阶段耗时: 统一 readiness 与收尾=' "$TMP_ROOT/output.log" \
    && grep -Eq 'API 整条命令耗时: [0-9]+s [|] exit=0' "$TMP_ROOT/output.log" \
    && [ ! -s "$CS_FAKE_LOG" ]; then
-  ok "api -v -l 自动同步版本并透传本地模式与显式节点名"
+  ok "api -v -l 接受等值命名断言，透传完整提交和 host，不改 VERSION/relx"
 else
-  bad "api -v -l 未正确透传" "$(tr '\n' ',' <"$TMP_ROOT/output.log")"
+  bad "api -v -l 未正确绑定发布身份或工作树发生变化" "$(tr '\n' ',' <"$TMP_ROOT/output.log")"
 fi
 
-AUTO_ENV="$TMP_ROOT/auto.env"
-sed '/^DEPLOY_NODE_NAME=/d' "$CUSTOM_ENV" >"$AUTO_ENV"
-run_auto_api() {
-  env PATH="$MOCK_BIN:$PATH" MOCK_CALLS="$MOCK_CALLS" MOCK_LOG="$MOCK_LOG" \
-    TEST_SOURCE_HEAD="$TEST_SOURCE_HEAD" BLUE_GREEN_LOG="$BLUE_GREEN_LOG" \
-    bash "$TEST_DEPLOY" api -l -v --env-file "$AUTO_ENV" >"$TMP_ROOT/output.log" 2>&1
-}
-if run_auto_api && first="$(awk 'NR == 1 {print $NF}' "$BLUE_GREEN_LOG")" \
-   && run_auto_api && second="$(awk 'NR == 1 {print $NF}' "$BLUE_GREEN_LOG")" \
-   && [[ "$first" =~ ^[0-9]{10}_[0-9]+_[0-9]+_[0-9]+$ && "$second" != "$first" ]]; then
-  ok "相同版本和 HEAD 连续 api -l -v 生成不同节点名"
+if run_api "$AUTO_ENV" -l -v && first="$(awk 'NR == 1 {print $NF}' "$BLUE_GREEN_LOG")" \
+   && run_api "$AUTO_ENV" -l -v && second="$(awk 'NR == 1 {print $NF}' "$BLUE_GREEN_LOG")" \
+   && run_api "$AUTO_ENV" && remote="$(awk 'NR == 1 {print $NF}' "$BLUE_GREEN_LOG")" \
+   && [[ "$first" == "$TEST_NODE_NAME" && "$second" == "$first" && "$remote" == "$first" ]] \
+   && TEST_RELEASE_HEAD="$ALTERNATE_SOURCE_HEAD" run_api "$AUTO_ENV" -l \
+   && grep -Fxq -- "-l example.invalid 1.0.0 prod_${ALTERNATE_SOURCE_HEAD:0:9}" "$BLUE_GREEN_LOG" \
+   && grep -Fxq "source_head=$ALTERNATE_SOURCE_HEAD" "$BLUE_GREEN_LOG"; then
+  ok "一提交一节点：同一完整 SHA 的重复本地/远端发布同名，不同 SHA 前缀派生不同名"
 else
-  bad "连续 api -l -v 节点名未正确生成" "$(<"$TMP_ROOT/output.log")"
+  bad "默认节点名未由完整发布 SHA 的前 9 位稳定派生" "$(<"$TMP_ROOT/output.log")"
 fi
 
-if env PATH="$MOCK_BIN:$PATH" MOCK_CALLS="$MOCK_CALLS" MOCK_LOG="$MOCK_LOG" \
-   TEST_SOURCE_HEAD="$TEST_SOURCE_HEAD" BLUE_GREEN_LOG="$BLUE_GREEN_LOG" \
-   MOCK_BLUE_GREEN_STATUS=17 bash "$TEST_DEPLOY" api -l -v --env-file "$CUSTOM_ENV" \
-   >"$TMP_ROOT/output.log" 2>&1; then
+if DEPLOY_NODE_NAME="$TEST_NODE_NAME" IMBOY_DEPLOY_NODE_HOST=127.0.0.1 run_api "$AUTO_ENV" -l \
+   && grep -Fxq -- "-l example.invalid 1.0.0 $TEST_NODE_NAME" "$BLUE_GREEN_LOG"; then
+  ok "同值环境变量只断言 Git 节点名与 host"
+else
+  bad "等值环境断言未通过" "$(<"$TMP_ROOT/output.log")"
+fi
+
+if DEPLOY_NODE_NAME="prod_abcdef123" run_api "$CUSTOM_ENV" -l; then
+  bad "配置文件不得掩盖冲突的外层节点断言" ""
+elif no_backend_transport && grep -q 'DEPLOY_NODE_NAME 只能断言提交派生名' "$TMP_ROOT/output.log"; then
+  ok "外层节点断言冲突在任何传输和后台调用前拒绝"
+else
+  bad "外层节点断言未提前失败" "$(<"$TMP_ROOT/output.log")"
+fi
+
+if IMBOY_DEPLOY_NODE_HOST=dev.example.invalid run_api "$AUTO_ENV" -l; then
+  bad "非 loopback 的生产节点 host 应拒绝" ""
+elif no_backend_transport && grep -q '节点 host 必须是 127.0.0.1' "$TMP_ROOT/output.log"; then
+  ok "非 loopback 节点 host 在任何传输前拒绝"
+else
+  bad "非 loopback 节点 host 未提前失败" "$(<"$TMP_ROOT/output.log")"
+fi
+
+if MOCK_BLUE_GREEN_STATUS=17 run_api "$CUSTOM_ENV" -l -v; then
   bad "蓝绿失败不可报告成功" ""
 elif grep -Eq 'API 整条命令耗时: [0-9]+s [|] exit=1' "$TMP_ROOT/output.log" \
      && ! grep -q '统一 readiness 通过' "$TMP_ROOT/output.log"; then
@@ -266,46 +342,118 @@ else
   bad "蓝绿失败未正确记录" "$(<"$TMP_ROOT/output.log")"
 fi
 
-: >"$MOCK_CALLS"
-if env PATH="$MOCK_BIN:$PATH" MOCK_CALLS="$MOCK_CALLS" MOCK_LOG="$MOCK_LOG" \
-   TEST_SOURCE_HEAD="$TEST_SOURCE_HEAD" MOCK_GIT_DIRTY=1 \
-   BLUE_GREEN_LOG="$BLUE_GREEN_LOG" \
-   bash "$TEST_DEPLOY" api -l --env-file "$CUSTOM_ENV" \
-   >"$TMP_ROOT/output.log" 2>&1 \
-   && grep -q '按当前工作树继续发布' "$TMP_ROOT/output.log"; then
-  ok "api -l 本地工作树有改动时告警并继续"
+for dirty_override in 0 1; do
+  if MOCK_GIT_DIRTY=1 IMBOY_DEPLOY_ALLOW_DIRTY="$dirty_override" run_api "$CUSTOM_ENV" -l; then
+    bad "生产 release 不应允许脏树（IMBOY_DEPLOY_ALLOW_DIRTY=$dirty_override）" ""
+  elif no_backend_transport && immutable_release_files \
+       && grep -q '生产 release 必须绑定完整 Git 提交' "$TMP_ROOT/output.log"; then
+    ok "脏树在传输前拒绝且不改工作树（IMBOY_DEPLOY_ALLOW_DIRTY=$dirty_override）"
+  else
+    bad "脏树门禁或文件不变性失效" "$(<"$TMP_ROOT/output.log")"
+  fi
+done
+
+if IMBOY_DEPLOY_OFFLINE_WORKTREE=1 run_api "$CUSTOM_ENV" -l --offline; then
+  bad "旧 offline 脏树来源开关不可启用" ""
+elif no_backend_transport && immutable_release_files \
+     && grep -q '禁止 IMBOY_DEPLOY_OFFLINE_WORKTREE' "$TMP_ROOT/output.log"; then
+  ok "离线发布旧 worktree 来源开关在传输前拒绝"
 else
-  bad "api -l 本地工作树改动仍阻断发布" "$(tr '\n' ',' <"$TMP_ROOT/output.log")"
+  bad "offline worktree 开关未提前失败" "$(<"$TMP_ROOT/output.log")"
 fi
 
-printf '%s\n' 0.0.0 >"$TMP_ROOT/VERSION"
+if MOCK_COMMITTED_VSN=0.9.0 run_api "$CUSTOM_ENV" -l; then
+  bad "已提交 VERSION 与发布版本不符时不应发布" ""
+elif no_backend_transport && immutable_release_files \
+     && grep -q '与已提交 VERSION.*不一致' "$TMP_ROOT/output.log"; then
+  ok "已提交 VERSION 不匹配在传输前拒绝，不改 VERSION/relx"
+else
+  bad "已提交版本不一致未安全拒绝" "$(<"$TMP_ROOT/output.log")"
+fi
+
 printf '%s\n' '## [0.9.0] - 2026-09-01' >"$TMP_ROOT/CHANGELOG.md"
-: >"$MOCK_CALLS"
-if env PATH="$MOCK_BIN:$PATH" MOCK_CALLS="$MOCK_CALLS" MOCK_LOG="$MOCK_LOG" \
-   TEST_SOURCE_HEAD="$TEST_SOURCE_HEAD" \
-   bash "$TEST_DEPLOY" api --env-file "$CUSTOM_ENV" \
-   >"$TMP_ROOT/output.log" 2>&1; then
+if run_api "$CUSTOM_ENV"; then
   bad "非本地发布缺少 CHANGELOG 目标版本时应拒绝" ""
 elif grep -q 'CHANGELOG.md 缺少发布版本标题' "$TMP_ROOT/output.log" \
-     && grep -Fxq '0.0.0' "$TMP_ROOT/VERSION" && [ ! -s "$MOCK_CALLS" ]; then
+     && immutable_release_files && no_backend_transport; then
   ok "非本地发布的 CHANGELOG 门禁早于 SSH"
 else
   bad "非本地发布的 CHANGELOG 门禁未在 SSH 前失败" "$(tr '\n' ',' <"$TMP_ROOT/output.log")"
 fi
 
-: >"$MOCK_CALLS"
-if env PATH="$MOCK_BIN:$PATH" MOCK_CALLS="$MOCK_CALLS" MOCK_LOG="$MOCK_LOG" \
-   BLUE_GREEN_LOG="$BLUE_GREEN_LOG" \
-   bash "$TEST_DEPLOY" api -l --env-file "$CUSTOM_ENV" \
-   >"$TMP_ROOT/output.log" 2>&1 \
+if run_api "$CUSTOM_ENV" -l \
    && grep -q 'CHANGELOG.md 缺少发布版本标题.*-l 本地发布继续' "$TMP_ROOT/output.log" \
-   && grep -Fxq '1.0.0' "$TMP_ROOT/VERSION" \
-   && grep -Fxq -- '-l example.invalid 1.0.0 prod-test123' "$BLUE_GREEN_LOG"; then
-  ok "-l 本地发布缺少 CHANGELOG 目标版本时警告并继续"
+   && immutable_release_files \
+   && grep -Fxq -- "-l example.invalid 1.0.0 $TEST_NODE_NAME" "$BLUE_GREEN_LOG"; then
+  ok "-l 本地发布缺少 CHANGELOG 目标版本时警告并继续，不变更源码"
 else
   bad "-l 本地发布未按警告模式继续" "$(tr '\n' ',' <"$TMP_ROOT/output.log")"
 fi
 printf '%s\n' '## [1.0.0] - 2026-09-14' >"$TMP_ROOT/CHANGELOG.md"
+
+for member in "$TEST_NODE_NAME" prod_abcdef123; do
+  if MOCK_JOURNAL_MEMBER="$member@127.0.0.1" run_api "$AUTO_ENV" -l \
+     && grep -Fxq -- "-l --offline example.invalid 1.0.0 $TEST_NODE_NAME" "$BLUE_GREEN_LOG" \
+     && grep -Fxq 'legacy_name_migration=0' "$BLUE_GREEN_LOG"; then
+    ok "受管落盘节点 $member 只决定离线时序，不能重写发布身份"
+  else
+    bad "受管节点的发布身份或离线时序有误" "$(<"$TMP_ROOT/output.log")"
+  fi
+done
+
+legacy_member=legacy_1234567@127.0.0.1
+if MOCK_JOURNAL_MEMBER="$legacy_member" run_api "$AUTO_ENV" -l; then
+  bad "等长历史节点不得未经显式离线选项交给后台" ""
+elif [[ ! -s "$BLUE_GREEN_LOG" ]] && grep -q '必须显式使用 api --offline' "$TMP_ROOT/output.log"; then
+  ok "等长历史节点未显式申请离线时，在后台调用前拒绝"
+else
+  bad "等长历史节点未安全拒绝" "$(<"$TMP_ROOT/output.log")"
+fi
+
+if MOCK_JOURNAL_MEMBER="$legacy_member" run_api "$AUTO_ENV" -l --offline \
+   && grep -Fxq -- "-l --offline example.invalid 1.0.0 $TEST_NODE_NAME" "$BLUE_GREEN_LOG" \
+   && grep -Fxq 'legacy_name_migration=1' "$BLUE_GREEN_LOG"; then
+  ok "明确 --offline 的等长历史节点仅交给后台核验，候选仍绑定提交"
+else
+  bad "确认的等长历史节点未交给后台核验" "$(<"$TMP_ROOT/output.log")"
+fi
+
+for member in short@127.0.0.1 prod_abcdef123@192.0.2.10; do
+  if MOCK_JOURNAL_MEMBER="$member" run_api "$AUTO_ENV" -l --offline; then
+    bad "历史节点长度/host 不匹配不得交给后台：$member" ""
+  elif [[ ! -s "$BLUE_GREEN_LOG" ]] \
+       && grep -Eq '原地重签要求等长名|落盘成员不属于本机' "$TMP_ROOT/output.log"; then
+    ok "即使显式 --offline，拒绝不同节点名宽度或非本机成员 $member"
+  else
+    bad "旧节点宽度/host 门禁无效" "$(<"$TMP_ROOT/output.log")"
+  fi
+done
+
+if MOCK_TXN_MARKER="$TEST_SOURCE_HEAD $TEST_NODE_NAME" run_api "$AUTO_ENV" -l \
+   && grep -Fxq -- "-l --offline example.invalid 1.0.0 $TEST_NODE_NAME" "$BLUE_GREEN_LOG"; then
+  ok "原提交与原节点名均相符的维护标记续跑不漂移"
+else
+  bad "匹配的维护事务未绑定同一候选" "$(<"$TMP_ROOT/output.log")"
+fi
+
+same_prefix_other_sha="${TEST_SOURCE_HEAD:0:9}${ALTERNATE_SOURCE_HEAD:9}"
+for txn in "$same_prefix_other_sha $TEST_NODE_NAME" "$TEST_SOURCE_HEAD prod_abcdef123"; do
+  if MOCK_TXN_MARKER="$txn" run_api "$AUTO_ENV" -l --offline; then
+    bad "维护标记不匹配时不可发布" ""
+  elif [[ ! -s "$BLUE_GREEN_LOG" ]] && grep -q '既有发布事务节点身份与提交派生名不一致' "$TMP_ROOT/output.log"; then
+    ok "既有维护标记的完整 SHA 或节点身份不匹配，禁止换轨"
+  else
+    bad "维护事务未安全拒绝" "$(<"$TMP_ROOT/output.log")"
+  fi
+done
+
+if MOCK_TXN_MARKER_UNREADABLE=1 run_api "$AUTO_ENV" -l --offline; then
+  bad "维护标记不可读时不可发布" ""
+elif [[ ! -s "$BLUE_GREEN_LOG" ]] && grep -q '无法确认既有发布事务节点名标记' "$TMP_ROOT/output.log"; then
+  ok "既有维护标记读取失败时拒绝继续"
+else
+  bad "维护标记不可读时未安全拒绝" "$(<"$TMP_ROOT/output.log")"
+fi
 
 # ---- api 收尾 CS 面自动同步（对称 admin 自动同步；exit 55 回归）----
 CS_ENV="$TMP_ROOT/customers/cs.env"
@@ -379,15 +527,13 @@ fi
 write_env
 
 write_env
-printf '%s\n' "DEPLOY_NODE_NAME='bad;touch_node'" >>"$TEST_ENV"
-: >"$MOCK_CALLS"
-if env PATH="$MOCK_BIN:$PATH" MOCK_CALLS="$MOCK_CALLS" MOCK_LOG="$MOCK_LOG" \
-   bash "$TEST_DEPLOY" api >"$TMP_ROOT/output.log" 2>&1; then
-  bad "恶意 DEPLOY_NODE_NAME 应在 SSH 前被拒绝" ""
-elif grep -q 'DEPLOY_NODE_NAME 非法' "$TMP_ROOT/output.log" && [ ! -s "$MOCK_CALLS" ]; then
-  ok "恶意 DEPLOY_NODE_NAME 未触发 SSH"
+printf '%s\n' "DEPLOY_NODE_NAME='bad;invalid-node'" >>"$TEST_ENV"
+if run_api "$TEST_ENV"; then
+  bad "不安全节点断言应在任何传输前被拒绝" ""
+elif grep -Eq 'DEPLOY_NODE_NAME (非法|只能断言提交派生名)' "$TMP_ROOT/output.log" && no_backend_transport; then
+  ok "不安全节点断言未触发 SSH/SCP/rsync"
 else
-  bad "恶意 DEPLOY_NODE_NAME 未命中预期 allowlist" "$(<"$TMP_ROOT/output.log")"
+  bad "不安全节点断言未命中预期" "$(<"$TMP_ROOT/output.log")"
 fi
 write_env
 

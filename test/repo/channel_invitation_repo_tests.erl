@@ -84,7 +84,7 @@ create_uses_default_pending_status_and_expiry_test_() ->
         end
     ).
 
-create_maps_unique_violation_to_already_invited_test_() ->
+create_maps_pending_conflict_to_already_invited_test_() ->
     ?WITH_MECKS(
         [
             {elib_tsid, [
@@ -95,14 +95,25 @@ create_maps_unique_violation_to_already_invited_test_() ->
                 {'millisecond', 0, fun() -> 1700000000000 end}
             ]},
             {elib_pg, [
-                {'execute_count', 2, fun(_Sql, _Params) ->
-                    {error, {pgsql_error, #{code => <<"23505">>}}}
+                {'execute_count', 2, fun(Sql, [902, 11, 1001, 2002 | _]) ->
+                    ?assertMatch(
+                        {_, _},
+                        binary:match(
+                            Sql,
+                            <<"ON CONFLICT (channel_id, invitee_uid) WHERE status = 0 DO NOTHING">>
+                        )
+                    ),
+                    {ok, 0}
                 end}
             ]}
         ],
         fun() ->
             Data = #{channel_id => 11, inviter_uid => 1001, invitee_uid => 2002},
-            ?assertEqual({error, already_invited}, channel_invitation_repo:create(Data))
+            ?assertEqual({error, already_invited}, channel_invitation_repo:create(Data)),
+            Collision =
+                {pgsql_error, #{code => <<"23505">>, constraint => <<"channel_invitation_pkey">>}},
+            ok = meck:expect(elib_pg, execute_count, fun(_, _) -> {error, Collision} end),
+            ?assertEqual({error, Collision}, channel_invitation_repo:create(Data))
         end
     ).
 

@@ -61,7 +61,7 @@ decode_body(Result) ->
         {ok, <<>>, Req1} ->
             {ok, #{}, Req1};
         {ok, BodyBin, Req1} ->
-            ContentType = cowboy_req:header(<<"content-type">>, Req1, <<>>),
+            <<_/binary>> = ContentType = cowboy_req:header(<<"content-type">>, Req1, <<>>),
             case parse_body_by_content_type(BodyBin, ContentType) of
                 {ok, Params} when is_map(Params) ->
                     {ok, Params, Req1};
@@ -176,7 +176,9 @@ decode_query_component(Value) when is_binary(Value) ->
         %% ADM-NICKNAME-MOJIBAKE-001：必须把 binary 直接交给 unquote/1。
         %% 旧写法 unquote(binary_to_list(Value1)) 会把未转义的 UTF-8 字节当成
         %% Latin-1 码点，characters_to_binary 再编码一次 → 中文变乱码。
-        unicode:characters_to_binary(uri_string:unquote(Value1))
+        %% unquote/1 verifies UTF-8 for binary input before returning.
+        <<_/binary>> = Decoded = unicode:characters_to_binary(uri_string:unquote(Value1)),
+        Decoded
     catch
         _:_ ->
             Value1
@@ -201,7 +203,7 @@ cookie(Key, Req) ->
 -spec peer_ip(map()) -> binary().
 peer_ip(Req) ->
     {IP, _Port} = cowboy_req:peer(Req),
-    list_to_binary(inet:ntoa(IP)).
+    address_binary(IP, badarg).
 
 %% @doc 获取可信任的真实客户端 IP（全站唯一实现）。
 %%
@@ -224,9 +226,10 @@ peer_ip(Req) ->
 -spec get_client_ip(cowboy_req:req()) -> binary().
 get_client_ip(Req) ->
     {PeerIp, _Port} = cowboy_req:peer(Req),
-    PeerIpBin = normalize_ip(ec_cnv:to_binary(inet:ntoa(PeerIp))),
-    TrustedProxies = config_ds:env(trusted_proxy_ips, [<<"127.0.0.1">>, <<"::1">>]),
-    case lists:member(PeerIpBin, TrustedProxies) of
+    PeerIpBin = normalize_ip(address_binary(PeerIp, function_clause)),
+    case
+        is_trusted_proxy(PeerIpBin, config_ds:env(trusted_proxy_ips, [<<"127.0.0.1">>, <<"::1">>]))
+    of
         true ->
             normalize_ip(
                 forwarded_ip_at_hop(
@@ -238,6 +241,13 @@ get_client_ip(Req) ->
         false ->
             PeerIpBin
     end.
+
+%% Preserve the existing lists:member/2 failure for non-list configuration.
+-spec is_trusted_proxy(binary(), term()) -> boolean().
+is_trusted_proxy(Ip, TrustedProxies) when is_list(TrustedProxies) ->
+    lists:member(Ip, TrustedProxies);
+is_trusted_proxy(_Ip, _TrustedProxies) ->
+    error(badarg).
 
 %% @doc IP 文本规范化（limiter-v1 L3，AC-09）：本函数的返回值是全站 IP 维度
 %% 限流桶（passport_per_ip / api_per_ip / oidc_request）的 Key，必须对
@@ -266,9 +276,17 @@ normalize_ip(Ip) ->
 %% @private 规范地址 tuple → 文本；v4-mapped 归一为 IPv4。
 -spec ip_text(inet:ip_address()) -> binary().
 ip_text({0, 0, 0, 0, 0, 16#FFFF, Hi, Lo}) ->
-    list_to_binary(inet:ntoa({Hi bsr 8, Hi band 16#FF, Lo bsr 8, Lo band 16#FF}));
+    address_binary({Hi bsr 8, Hi band 16#FF, Lo bsr 8, Lo band 16#FF}, badarg);
 ip_text(Addr) ->
-    list_to_binary(inet:ntoa(Addr)).
+    address_binary(Addr, badarg).
+
+%% inet:ntoa/1 returns characters or einval; keep each caller's error reason.
+-spec address_binary(inet:ip_address(), badarg | function_clause) -> binary().
+address_binary(Addr, Failure) ->
+    case inet:ntoa(Addr) of
+        Text when is_list(Text) -> list_to_binary(Text);
+        {error, einval} -> error(Failure)
+    end.
 
 %% @private 代理层数，归一化成 >= 1 的整数。
 %%
@@ -304,7 +322,7 @@ trusted_proxy_hops() ->
 %% Hops = 请求到达前经过的代理层数：单 nginx（默认部署）= 1 → 取最后一段；
 %% 云 LB → nginx = 2 → 取倒数第二段。段数不足时回退直连 IP（不可伪造）。
 %% 空头 / 全分隔符同样回退 —— 原实现用 hd/1，空值头会 badarg 崩掉请求。
--spec forwarded_ip_at_hop(binary(), binary(), integer()) -> binary().
+-spec forwarded_ip_at_hop(term(), binary(), integer()) -> binary().
 forwarded_ip_at_hop(ForwardedFor, Fallback, Hops) when
     is_binary(ForwardedFor), is_integer(Hops), Hops >= 1
 ->
@@ -344,12 +362,26 @@ ip_in_allowlist(_Ip, _Allowlist) ->
 allowlist_entry(Entry) when is_binary(Entry) ->
     Entry;
 allowlist_entry(Entry) when is_list(Entry) ->
-    case unicode:characters_to_binary(Entry) of
+    case unicode:characters_to_binary(checked_charlist(Entry)) of
         Bin when is_binary(Bin) -> Bin;
         _ -> <<>>
     end;
 allowlist_entry(_Entry) ->
     <<>>.
+
+%% Narrow only the input's shape. Let Unicode itself accept or reject code points.
+%% Represent a binary tail as the final list element, with the same bytes.
+-spec checked_charlist(term()) -> unicode:charlist().
+checked_charlist([]) ->
+    [];
+checked_charlist([C | Tail]) when is_integer(C); is_binary(C) ->
+    [C | checked_charlist(Tail)];
+checked_charlist([Head | Tail]) ->
+    [checked_charlist(Head) | checked_charlist(Tail)];
+checked_charlist(Tail) when is_binary(Tail) ->
+    [Tail];
+checked_charlist(_) ->
+    error(badarg).
 
 -spec req(atom(), binary() | list(), map() | list(), list()) ->
     {ok, map()} | {error, any()} | {error, integer(), map()}.
@@ -377,7 +409,7 @@ req(Method, Url, Params, Headers, HttpOpts) ->
     case Response of
         {ok, {{_, 200, _}, _RespHeaders, Body}} ->
             {ok, decode_response_body(Body)};
-        {ok, {{_, StatusCode, _}, _RespHeaders, Body}} ->
+        {ok, {{_, StatusCode, _}, _RespHeaders, Body}} when is_integer(StatusCode) ->
             {error, StatusCode, decode_response_body(Body)};
         {error, Reason} ->
             {error, Reason}
@@ -391,9 +423,23 @@ has_content_type(ContentType, Expected) when is_binary(ContentType) ->
 ensure_binary(Value) when is_binary(Value) ->
     Value;
 ensure_binary(Value) when is_list(Value) ->
-    iolist_to_binary(Value);
-ensure_binary(Value) ->
-    ec_cnv:to_binary(Value).
+    iolist_to_binary(checked_iolist(Value));
+ensure_binary(Value) when is_atom(Value); is_number(Value) ->
+    ec_cnv:to_binary(Value);
+ensure_binary(_) ->
+    error(function_clause).
+
+-spec checked_iolist(term()) -> iolist().
+checked_iolist([]) ->
+    [];
+checked_iolist([B | Tail]) when is_binary(B); is_integer(B), B >= 0, B =< 255 ->
+    [B | checked_iolist(Tail)];
+checked_iolist([Head | Tail]) ->
+    [checked_iolist(Head) | checked_iolist(Tail)];
+checked_iolist(Tail) when is_binary(Tail) ->
+    [Tail];
+checked_iolist(_) ->
+    error(badarg).
 
 -spec decode_response_body(term()) -> map().
 decode_response_body(Body) ->

@@ -14,10 +14,10 @@ post:
     加密**，审计事实永久保留。sender_mode 区分应用身份与已映射的 Human 身份；两者均以 HMAC 签名调用。
     **as_user_id / actor_user_id 别名参数出现即拒**（INV-5）。
   security:
-    - ibIntHmacCredential: []
-      ibIntHmacTimestamp: []
-      ibIntHmacNonce: []
-      ibIntHmacSignature: []
+    - ibsHmacCredential: []
+      ibsHmacTimestamp: []
+      ibsHmacNonce: []
+      ibsHmacSignature: []
   operationId: internalMessageDirect
   parameters:
     - name: Idempotency-Key

@@ -30,7 +30,7 @@ valid_keyring_json() ->
 
 temp_keyring_file(Name, Content, Mode) ->
     Path = filename:join(
-        "/tmp", Name ++ "-" ++ integer_to_list(erlang:unique_integer([positive]))
+        imboy_eunit_tmp:root(), Name ++ "-" ++ integer_to_list(erlang:unique_integer([positive]))
     ),
     ok = file:write_file(Path, Content),
     ok = file:change_mode(Path, Mode),

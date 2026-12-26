@@ -25,22 +25,25 @@ run(Conn) ->
     ok = ok_val(
         elib_pg:execute(
             Conn,
-            <<"CREATE TABLE IF NOT EXISTS elib_pg_named_probe(id integer PRIMARY KEY, v text)">>,
+            <<"CREATE TEMP TABLE elib_pg_named_probe(id integer PRIMARY KEY, v text)">>,
             []
         )
     ),
-    ok = ok_val(elib_pg:execute(Conn, <<"TRUNCATE elib_pg_named_probe">>, [])),
-    ok = ok_val(
-        elib_pg:execute(Conn, <<"INSERT INTO elib_pg_named_probe VALUES (1,'a'),(2,'b')">>, [])
-    ),
-    parity_and_cache(Conn),
-    params_encoded(Conn),
-    invalidation_selfheal(Conn),
-    variant_switch(Conn),
-    survives_rollback(Conn),
-    cache_shared_across_processes(Conn),
-    tx_scope_uses_anonymous_path(Conn),
-    ok.
+    try
+        ok = ok_val(elib_pg:execute(Conn, <<"TRUNCATE elib_pg_named_probe">>, [])),
+        ok = ok_val(
+            elib_pg:execute(Conn, <<"INSERT INTO elib_pg_named_probe VALUES (1,'a'),(2,'b')">>, [])
+        ),
+        parity_and_cache(Conn),
+        params_encoded(Conn),
+        invalidation_selfheal(Conn),
+        variant_switch(Conn),
+        survives_rollback(Conn),
+        cache_shared_across_processes(Conn),
+        tx_scope_uses_anonymous_path(Conn)
+    after
+        ok = ok_val(elib_pg:execute(Conn, <<"DROP TABLE pg_temp.elib_pg_named_probe">>, []))
+    end.
 
 parity_and_cache(Conn) ->
     Sql = <<"SELECT id, v FROM elib_pg_named_probe WHERE id >= $1 ORDER BY id">>,
@@ -52,10 +55,13 @@ parity_and_cache(Conn) ->
     ?assertEqual(Expected, First),
     %% 第二次调用必须命中 pdict 缓存（不再走 prepare_named 的 parse）。
     meck:new(epgsql, [unstick, passthrough, no_link]),
-    meck:expect(epgsql, parse, fun(_, _, _, _) -> error(unexpected_parse_on_cache_hit) end),
-    Second = elib_pg:query_named(Conn, Sql, [1]),
-    meck:unload(epgsql),
-    ?assertEqual(First, Second).
+    try
+        meck:expect(epgsql, parse, fun(_, _, _, _) -> error(unexpected_parse_on_cache_hit) end),
+        Second = elib_pg:query_named(Conn, Sql, [1]),
+        ?assertEqual(First, Second)
+    after
+        meck:unload(epgsql)
+    end.
 
 params_encoded(Conn) ->
     Sql = <<"SELECT id FROM elib_pg_named_probe WHERE id = $1">>,
@@ -118,19 +124,24 @@ cache_shared_across_processes(Conn) ->
     {ok, _} = elib_pg:query_named(Conn, Sql, [1]),
     ?assertMatch(#statement{}, named_cached(Conn, Sql)),
     meck:new(epgsql, [unstick, passthrough, no_link]),
-    meck:expect(epgsql, parse, fun(_, _, _, _) -> error(unexpected_parse_from_another_process) end),
-    meck:expect(epgsql, describe, fun(_, _, _) ->
-        error(unexpected_describe_from_another_process)
-    end),
-    Parent = self(),
-    _ = spawn(fun() -> Parent ! {other, elib_pg:query_named(Conn, Sql, [2])} end),
-    Other =
-        receive
-            {other, Result} -> Result
-        after 5000 -> error(no_reply_from_other_process)
-        end,
-    meck:unload(epgsql),
-    ?assertEqual({ok, [#{<<"n">> => 1}]}, Other).
+    try
+        meck:expect(epgsql, parse, fun(_, _, _, _) ->
+            error(unexpected_parse_from_another_process)
+        end),
+        meck:expect(epgsql, describe, fun(_, _, _) ->
+            error(unexpected_describe_from_another_process)
+        end),
+        Parent = self(),
+        _ = spawn(fun() -> Parent ! {other, elib_pg:query_named(Conn, Sql, [2])} end),
+        Other =
+            receive
+                {other, Result} -> Result
+            after 5000 -> error(no_reply_from_other_process)
+            end,
+        ?assertEqual({ok, [#{<<"n">> => 1}]}, Other)
+    after
+        meck:unload(epgsql)
+    end.
 
 %% 事务作用域内走匿名往返：服务端已有同名语句而本进程缓存为空时，旧实现会在
 %% 事务内再次 Parse（42P05）并把事务毒成 25P02（msg_safe_boundary_pg_tests 的

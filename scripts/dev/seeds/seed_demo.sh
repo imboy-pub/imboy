@@ -13,11 +13,24 @@
 #   （非默认节点时 / non-default node: export IMBOY_CTL_NODE=... IMBOY_CTL_COOKIE=...）
 #
 # 用法 / Usage:
-#   bash scripts/seed_demo.sh
-#   DEMO_PASSWORD=xxx bash scripts/seed_demo.sh   # 自定义演示密码
+#   bash scripts/dev/seeds/seed_demo.sh
+#   DEMO_PASSWORD=xxx bash scripts/dev/seeds/seed_demo.sh   # 自定义演示密码
 set -euo pipefail
 
-cd "$(dirname "${BASH_SOURCE[0]}")/.."
+_find_repo_root() {
+  local dir
+  dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)" || return 1
+  while [[ "$dir" != "/" ]]; do
+    if [[ -f "$dir/Makefile" && -d "$dir/src" && -f "$dir/scripts/imboy_ctl" ]]; then
+      printf '%s\n' "$dir"
+      return 0
+    fi
+    dir="$(dirname "$dir")"
+  done
+  return 1
+}
+ROOT="$(_find_repo_root)" || { echo "✗ 无法定位仓库根目录 / cannot locate repo root" >&2; exit 1; }
+cd "$ROOT"
 
 CTL="escript scripts/imboy_ctl"
 PG_CONTAINER="${PG_CONTAINER:-imboy_pg18}"
@@ -103,11 +116,11 @@ erl -noshell -name "seed_$$@127.0.0.1" -setcookie "$COOKIE" -eval \
 # ============ 3. 互发演示消息 / Seed demo messages ============
 step "发送演示消息 / Sending demo messages"
 $CTL msg send "${UIDS[0]}" "${UIDS[1]}" -T "你好 Bob，这是一条演示消息 / Hi Bob, demo message" \
-  && echo "  ✓ alice → bob"
+  && echo "  ✓ alice → bob" || die "alice → bob 消息发送失败 / message send failed"
 $CTL msg send "${UIDS[1]}" "${UIDS[0]}" -T "收到 Alice！/ Got it, Alice!" \
-  && echo "  ✓ bob → alice"
+  && echo "  ✓ bob → alice" || die "bob → alice 消息发送失败 / message send failed"
 $CTL msg send "${UIDS[2]}" "${UIDS[0]}" -T "Carol 也来打个招呼 / Greetings from Carol" \
-  && echo "  ✓ carol → alice"
+  && echo "  ✓ carol → alice" || die "carol → alice 消息发送失败 / message send failed"
 
 # ============ 完成 / Done ============
 step "演示数据就绪 / Demo data ready"

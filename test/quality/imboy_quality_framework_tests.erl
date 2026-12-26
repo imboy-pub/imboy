@@ -488,6 +488,127 @@ resources_port_base_does_not_leak_receipts_test() ->
     resources_port_base_test(),
     ?assertEqual(undefined, ets:info(imboy_quality_config_receipts)).
 
+%% 一次性自有栈的采集器（scripts/ci/eunit_timing_profile.py）自己落盘私有配置：
+%% 字节与 write_config/5 同源，但不经过回执日志，也不要求 begin_run。
+resources_config_bytes_need_no_receipt_run_test() ->
+    Repo = scratch_dir("configbytes"),
+    ok = filelib:ensure_dir(filename:join([Repo, "config", "x"])),
+    ok = file:write_file(
+        filename:join([Repo, "sys.base.config"]),
+        <<
+            "[{imboy, [{http_port, 9800}, {http_port_adm, 9706}]},\n"
+            " {pg, #{database => \"imboy_test_v1\"}}].\n"
+        >>
+    ),
+    try
+        ?assertEqual(undefined, ets:info(imboy_quality_config_receipts)),
+        B = imboy_quality_resources:config_bytes(Repo, "sys.base", 3, {"imboy_test_v1", "clone3"}),
+        [
+            ?assertNotEqual(nomatch, binary:match(B, S))
+         || S <- [
+                <<"{http_port, 19983}">>,
+                <<"{http_port_adm, 19973}">>,
+                <<"database => \"clone3\"">>
+            ]
+        ],
+        ?assertEqual(nomatch, binary:match(B, <<"imboy_test_v1">>)),
+        ?assertEqual(undefined, ets:info(imboy_quality_config_receipts))
+    after
+        file:del_dir_r(Repo)
+    end.
+
+%% 独占车道的资源合同表对不经过回执日志的供给方同样可用：attv5/9 与 isolated/7
+%% 把落盘交给调用方的 Write 闭包，库由调用方的 Clone 闭包切出。
+exclusive_contracts_are_available_without_a_journal_test() ->
+    Repo = scratch_dir("contracts"),
+    %% attv5 在 prepare 里由车道预建运行目录；这里由调用方自己建。
+    ok = filelib:ensure_dir(filename:join([Repo, "runtime", "attv5", "t1", "x"])),
+    put(contracts_cloned, []),
+    Clone = fun(Name) ->
+        put(contracts_cloned, [Name | get(contracts_cloned)]),
+        Name
+    end,
+    Write = fun(Tag, K, {_Src, Db}) ->
+        "/synthetic/" ++ Tag ++ "/" ++ integer_to_list(K) ++ "/" ++ Db
+    end,
+    Garage =
+        {ok, #{
+            endpoint => <<"http://127.0.0.1:3900">>,
+            access_key => <<"synthetic-ak">>,
+            secret_key => <<"synthetic-sk">>
+        }},
+    Args = #{
+        host => "127.0.0.1",
+        port => 4323,
+        username => "u",
+        password => "p",
+        database => "imboy_test_v1"
+    },
+    Picked = fun(Env, Keys) ->
+        lists:sort([
+            {list_to_binary(K), iolist_to_binary(V)}
+         || {K, V} <- Env, lists:member(K, Keys)
+        ])
+    end,
+    try
+        Attv5 = imboy_quality_env:attv5(
+            Repo, "sys.base", Repo, Garage, Clone, "imboy_test_v1", "t1", Args, Write
+        ),
+        W401 = attachment_lifecycle_v5_w401_rollback_tests,
+        Env = maps:get(W401, maps:get(env, Attv5)),
+        ?assertEqual(
+            [
+                {<<"V5_RUN_DIR">>, list_to_binary(filename:join([Repo, "runtime", "attv5", "t1"]))},
+                {<<"V5_SLOT">>, <<"chain_imboy_quality">>},
+                {<<"W202_GARAGE_ACCESS_KEY">>, <<"synthetic-ak">>},
+                {<<"W202_GARAGE_BUCKET">>, <<"imboy-w403-t1">>}
+            ],
+            Picked(Env, ["W202_GARAGE_BUCKET", "W202_GARAGE_ACCESS_KEY", "V5_SLOT", "V5_RUN_DIR"])
+        ),
+        Config = maps:get(W401, maps:get(config, Attv5)),
+        CloneDb = <<"attv5_chain_imboy_quality_w401rb_t1">>,
+        %% <root tag>/<port index>/<clone>: the port index is the root's own slot.
+        [_Volume, "synthetic", Tag, Index, CloneName] = filename:split(Config),
+        ?assertEqual("attachment_lifecycle_v5_w401_rollback_tests", Tag),
+        ?assertMatch({N, ""} when N >= 20 andalso N < 60, string:to_integer(Index)),
+        ?assertEqual(binary_to_list(CloneDb), CloneName),
+        ?assert(lists:member(binary_to_list(CloneDb), get(contracts_cloned))),
+        ?assert(lists:member(binary_to_list(CloneDb), maps:get(drop_dbs, Attv5))),
+        ?assertEqual(
+            {"W403_CONFIG_PATH", Config ++ ".config"}, lists:keyfind("W403_CONFIG_PATH", 1, Env)
+        ),
+        %% The manifest names the very clone the suite will assert against.
+        {"W403_RESOURCE_MANIFEST", ManifestPath} = lists:keyfind("W403_RESOURCE_MANIFEST", 1, Env),
+        {ok, Manifest} = file:read_file(ManifestPath),
+        ?assertEqual(#{<<"database">> => CloneDb}, json:decode(Manifest)),
+        Iso = imboy_quality_env:isolated(
+            Repo, "sys.base", Clone, "imboy_test_v1", "t1", imboy_quality_env:pg_env(Args), Write
+        ),
+        ConsoleDb = "imboy_quality_iso_cs_seat_console_pg_tests_t1",
+        ?assertEqual(
+            [
+                {"CS_CONSOLE_MIGRATION_DB", ConsoleDb},
+                {"CS_CONSOLE_MIGRATION_MAINT_DB", ConsoleDb},
+                {"CS_CONSOLE_MIGRATION_PG_HOST", "127.0.0.1"},
+                {"CS_CONSOLE_MIGRATION_PG_PORT", "4323"},
+                {"CS_CONSOLE_MIGRATION_PG_USER", "u"},
+                {"CS_CONSOLE_MIGRATION_PG_PASSWORD", "p"}
+            ],
+            maps:get(cs_seat_console_pg_tests, maps:get(env, Iso))
+        ),
+        %% Isolated slots start at 40: above every attv5/REVIEW slot only by convention,
+        %% so the whole path is compared piece by piece.
+        [_Volume, "synthetic", ConsoleTag, ConsoleIndex, ConsoleClone] = filename:split(
+            maps:get(cs_seat_console_pg_tests, maps:get(config, Iso))
+        ),
+        ?assertEqual({"cs_seat_console_pg_tests", ConsoleDb}, {ConsoleTag, ConsoleClone}),
+        ?assertMatch({N, ""} when N >= 40 andalso N < 60, string:to_integer(ConsoleIndex)),
+        ?assertEqual(undefined, ets:info(imboy_quality_config_receipts))
+    after
+        erase(contracts_cloned),
+        file:del_dir_r(Repo)
+    end.
+
 resources_template_digest_test() ->
     Repo = scratch_dir("tpl"),
     Mig = filename:join(Repo, "priv/migrations"),
@@ -610,13 +731,21 @@ full_isolated_roots_excluded_test() ->
             ]
     ].
 
-%% 真实时钟等待根的 LPT 下界必须覆盖其 ≤3605s 的过期等待（见 ?LONG_ROOT_HINTS 注释）。
+%% 只有音频清理仍等待原始 PG 到期；网关改为有界 drain，不能白占一整个分片。
 full_long_root_hints_test() ->
     Hints = imboy_quality_full:long_root_hints(),
-    [
-        ?assert(maps:get(M, Hints) >= 3605000)
-     || M <- [talk_record_gateway_http_tests, talk_record_client_audio_http_pg_tests]
-    ].
+    ?assert(maps:get(talk_record_client_audio_http_pg_tests, Hints) >= 3605000),
+    ?assertNot(maps:is_key(talk_record_gateway_http_tests, Hints)).
+
+client_audio_window_policy_test() ->
+    F = fun imboy_quality_full:audio_window/1,
+    ?assertEqual(original, F(false)),
+    ?assertEqual(original, F("original")),
+    ?assertEqual({short, 20}, F("short")),
+    [?assertError(invalid_audio_window, F(Bad)) || Bad <- ["", "0", "1", "fast", "SHORT"]],
+    Audio = talk_record_client_audio_http_pg_tests,
+    ?assertEqual(3700000, maps:get(Audio, imboy_quality_full:long_root_hints(original))),
+    ?assertEqual(30000, maps:get(Audio, imboy_quality_full:long_root_hints({short, 20}))).
 
 %% 有序亲和：回读根必须移到写入根同组紧随其后；同组逆序时调整；任一端缺席不动。
 full_ordered_affinity_test() ->
@@ -663,10 +792,7 @@ env_planned_db_names_fit_pg_limit_test() ->
 tmp_root() ->
     %% Linux 有 /tmp（真实目录）；macOS 把 /tmp 软链到 /private/tmp。
     %% safe_parent 保守拒绝 symlink 父链（PAR03），故解析到真实路径后再用。
-    case file:read_link_all("/tmp") of
-        {ok, Target} -> filename:absname(Target, "/");
-        {error, einval} -> "/tmp"
-    end.
+    imboy_eunit_tmp:real_root().
 
 scratch_dir(Tag) ->
     D = filename:join(

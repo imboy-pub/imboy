@@ -2,6 +2,11 @@
 
 -include_lib("eunit/include/eunit.hrl").
 
+single_node_template_test() ->
+    {ok, [Config]} = file:consult("config/sys.config.example"),
+    Imboy = proplists:get_value(imboy, Config),
+    ?assertEqual([[]], proplists:get_all_values(cluster_nodes, Imboy)).
+
 delivery_profile_env_override_test() ->
     SavedApp = [{product_profile, application:get_env(imboy, product_profile)}],
     SavedEnv = [{"IMBOY_PRODUCT_PROFILE", os:getenv("IMBOY_PRODUCT_PROFILE")}],
@@ -291,7 +296,7 @@ cs_widget_identity_keys_garbage_fails_fast_test() ->
 
 temp_secret_file(Name, Content, Mode) ->
     Path = filename:join(
-        "/tmp", Name ++ "-" ++ integer_to_list(erlang:unique_integer([positive]))
+        imboy_eunit_tmp:root(), Name ++ "-" ++ integer_to_list(erlang:unique_integer([positive]))
     ),
     ok = file:write_file(Path, Content),
     ok = file:change_mode(Path, Mode),
@@ -305,12 +310,31 @@ cs_widget_file_variant_reads_0600_content_test() ->
     SavedEnv = [{Key, os:getenv(Key)} || Key <- cs_widget_os_keys()],
     Path = temp_secret_file("imboy-csww-subject.key", <<"file-material-1\n">>, 8#600),
     try
+        %% Whitespace-only direct env still counts as absent when the private file is set.
+        os:putenv("IMBOY_CS_WIDGET_SUBJECT_KEY", "  "),
         os:putenv("IMBOY_CS_WIDGET_SUBJECT_KEY_FILE", Path),
         ok = imboy_env:override_from_env(),
         %% 文件内容为值（尾部换行剥除；值不进日志/错误项）。
         ?assertEqual(
             {ok, <<"file-material-1">>},
             application:get_env(imboy, cs_widget_subject_key)
+        )
+    after
+        _ = file:delete(Path),
+        restore_app_env(SavedApp),
+        restore_os_env(SavedEnv)
+    end.
+
+cs_widget_file_invalid_unicode_is_refused_without_value_test() ->
+    SavedApp = [{Key, application:get_env(imboy, Key)} || Key <- cs_widget_env_keys()],
+    SavedEnv = [{Key, os:getenv(Key)} || Key <- cs_widget_os_keys()],
+    Path = temp_secret_file("imboy-csww-bad-encoding.key", <<16#ff>>, 8#600),
+    try
+        os:unsetenv("IMBOY_CS_WIDGET_SUBJECT_KEY"),
+        os:putenv("IMBOY_CS_WIDGET_SUBJECT_KEY_FILE", Path),
+        ?assertError(
+            {invalid_secret_encoding, "IMBOY_CS_WIDGET_SUBJECT_KEY_FILE"},
+            imboy_env:override_from_env()
         )
     after
         _ = file:delete(Path),

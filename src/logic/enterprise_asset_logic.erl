@@ -59,25 +59,51 @@ presign_tx(_Conn, _Ctx, _Input) ->
 
 v5_snapshot(Ctx, Input) ->
     OrgId = maps:get(organization_id, Ctx),
-    AppId = maps:get(application_id, Ctx),
-    #{
-        <<"subject">> => #{
-            <<"kind">> => <<"application">>,
-            <<"principal">> => integer_to_binary(AppId),
-            <<"org_id">> => integer_to_binary(OrgId)
-        },
-        <<"declaration">> => #{
+    {Kind, SubjId} = subject(Ctx),
+    Declaration = maps:merge(
+        #{
             <<"filename">> => maps:get(file_name, Input, undefined),
             <<"mime">> => maps:get(mime_type, Input, undefined),
             <<"scope">> => <<"enterprise">>,
-            <<"org_id">> => OrgId,
-            <<"application_id">> => AppId
-        }
+            <<"org_id">> => OrgId
+        },
+        %% fn_v5_confirm_pending 交叉核对键：subject.principal 必须与
+        %% declaration 内同源主体 id 一致（application/integration_system
+        %% 双槽位分别落 application_id / integration_system_id）。
+        subject_declaration_key(Kind, SubjId)
+    ),
+    #{
+        <<"subject">> => #{
+            <<"kind">> => subject_kind_bin(Kind),
+            <<"principal">> => integer_to_binary(SubjId),
+            <<"org_id">> => integer_to_binary(OrgId)
+        },
+        <<"declaration">> => Declaration
+    }.
+
+%% R05b：源身份唯一读点（audit_source 单点，设计钉点）——
+%% integration_system → {integration_system, SysId}。
+-spec subject(map()) -> {integration_system, integer()}.
+subject(Ctx) ->
+    #{source_kind := Kind, source_id := SubjId} = enterprise_internal_auth:audit_source(Ctx),
+    {Kind, SubjId}.
+
+subject_kind_bin(integration_system) -> <<"integration_system">>.
+
+subject_declaration_key(integration_system, SysId) ->
+    #{<<"integration_system_id">> => SysId}.
+
+%% attachment.info origin 元数据按源槽位（audit_source 同口径，R04 起唯一
+%% 槽位 = integration_system；App 行审计事实只存于历史行，代码不产该形态）。
+origin_info(integration_system, SysId) ->
+    #{
+        origin_kind => <<"enterprise_integration_system">>,
+        origin_integration_system_id => SysId
     }.
 
 presign_register_v5_tx(Conn, Ctx, Input) ->
     OrgId = maps:get(organization_id, Ctx),
-    AppId = maps:get(application_id, Ctx),
+    {Kind, SubjId} = subject(Ctx),
     FileName = maps:get(file_name, Input, undefined),
     MimeType = maps:get(mime_type, Input, undefined),
     SizeHint = maps:get(size_bytes, Input, undefined),
@@ -92,7 +118,9 @@ presign_register_v5_tx(Conn, Ctx, Input) ->
                     valid_client_upload_id(ClientUploadId)
             of
                 true ->
-                    ObjectKey = enterprise_asset_repo:build_object_key(OrgId, AppId, FileName),
+                    ObjectKey = enterprise_asset_repo:build_object_key(
+                        Kind, OrgId, SubjId, FileName
+                    ),
                     Bucket = elib_oss:get_bucket(<<"enterprise">>),
                     case
                         attach_pending_repo:register_v5_tx(
@@ -120,22 +148,19 @@ presign_register_v5_tx(Conn, Ctx, Input) ->
                     end;
                 false ->
                     {error, {<<"invalid_request">>, invalid_presign_input}}
-            end;
-        {error, _} = Err ->
-            Err
+            end
     end.
 
 %% 只读回查：无能力、跨主体不泄露存在性（02 §137）。
 presign_status_tx(Conn, Ctx, Input) ->
     IdOrKey = id_or_key(Input),
-    AppId = maps:get(application_id, Ctx),
     case IdOrKey of
         undefined ->
             {error, {<<"invalid_request">>, missing_session_identity}};
         _ ->
             case attach_pending_repo:status_lookup_tx(Conn, IdOrKey) of
                 {ok, Row} ->
-                    case v5_subject_app(Row) =:= AppId of
+                    case v5_subject_matches(Row, subject(Ctx)) of
                         true -> {ok, status_view(Row)};
                         false -> {error, {<<"not_found">>, session_not_found}}
                     end;
@@ -149,14 +174,13 @@ presign_status_tx(Conn, Ctx, Input) ->
 %% renew：单调提交新到期（事务内稳定状态），签发在 handler COMMIT 分支。
 presign_renew_tx(Conn, Ctx, Input) ->
     IdOrKey = id_or_key(Input),
-    AppId = maps:get(application_id, Ctx),
     case IdOrKey of
         undefined ->
             {error, {<<"invalid_request">>, missing_session_identity}};
         _ ->
             case attach_pending_repo:status_lookup_tx(Conn, IdOrKey) of
                 {ok, #{<<"session_state">> := <<"registered">>} = Row} ->
-                    case v5_subject_app(Row) =:= AppId of
+                    case v5_subject_matches(Row, subject(Ctx)) of
                         false ->
                             {error, {<<"not_found">>, session_not_found}};
                         true ->
@@ -207,8 +231,8 @@ presign_renew_tx(Conn, Ctx, Input) ->
 presign_recovery_tx(Conn, Ctx, Cached) ->
     Key = maps:get(<<"object_key">>, Cached, undefined),
     OrgId = maps:get(organization_id, Ctx),
-    AppId = maps:get(application_id, Ctx),
-    case is_binary(Key) andalso enterprise_asset_repo:owned_key(Key, OrgId, AppId) of
+    {Kind, SubjId} = subject(Ctx),
+    case is_binary(Key) andalso enterprise_asset_repo:owned_key(Key, Kind, OrgId, SubjId) of
         false ->
             {error, {<<"resource_not_found">>, session_not_found}};
         true ->
@@ -221,10 +245,10 @@ presign_recovery_tx(Conn, Ctx, Cached) ->
 
 recover_session(Ctx, Cached, Row) ->
     OrgId = maps:get(organization_id, Ctx),
-    AppId = maps:get(application_id, Ctx),
+    {Kind, SubjId} = subject(Ctx),
     ExpectedSubject = #{
-        <<"kind">> => <<"application">>,
-        <<"principal">> => integer_to_binary(AppId),
+        <<"kind">> => subject_kind_bin(Kind),
+        <<"principal">> => integer_to_binary(SubjId),
         <<"org_id">> => integer_to_binary(OrgId)
     },
     Registration = maps:get(<<"upload_registration">>, Row, #{}),
@@ -249,8 +273,9 @@ recover_session_state(Ctx, Cached, #{<<"session_state">> := <<"confirmed">>} = R
     %% 复用确认结果及普通恢复字段；已回收 metadata 保留原 ID，并返回真实生命周期。
     Id = maps:get(<<"confirmed_attachment_id">>, Row, null),
     Life = maps:get(<<"asset_lifecycle_state">>, Row, null),
+    {Kind, SubjId} = subject(Ctx),
     ScopeRef = enterprise_asset_repo:scope_ref(
-        maps:get(organization_id, Ctx), maps:get(application_id, Ctx)
+        Kind, maps:get(organization_id, Ctx), SubjId
     ),
     case
         is_integer(Id) andalso Id =:= maps:get(<<"asset_id">>, Row, null) andalso
@@ -337,23 +362,17 @@ valid_client_upload_id(Cid) when is_binary(Cid) ->
 valid_client_upload_id(_) ->
     false.
 
-%% 登记快照里的 subject.principal（application 身份）——授权复核基准。
-v5_subject_app(Row) ->
+%% 登记快照里的 subject（R05b：kind + principal 均按 binary 口径比较，
+%% 不 parse integer）——授权复核基准。kind 精确隔离 application 与
+%% integration_system 槽位；旧行（legacy add 无快照）不泄露，按不匹配处理。
+v5_subject_matches(Row, {Kind, SubjId}) ->
     case maps:get(<<"upload_registration">>, Row, undefined) of
-        #{<<"subject">> := #{<<"principal">> := P}} ->
-            case
-                try
-                    binary_to_integer(P)
-                catch
-                    _:_ -> undefined
-                end
-            of
-                N when is_integer(N) -> N;
-                _ -> undefined
-            end;
+        #{<<"subject">> := #{<<"kind">> := K, <<"principal">> := P}} when
+            is_binary(K), is_binary(P)
+        ->
+            K =:= subject_kind_bin(Kind) andalso P =:= integer_to_binary(SubjId);
         _ ->
-            %% 旧行（legacy add 无快照）不泄露，按不匹配处理
-            undefined
+            false
     end.
 
 declared_mime(Row) ->
@@ -372,8 +391,7 @@ unix_of(Bin) when is_binary(Bin) ->
             _:_ -> 0
         end
     of
-        N when is_integer(N) -> N;
-        _ -> 0
+        N when is_integer(N) -> N
     end.
 
 %% 稳定登记结果（无能力）：handler COMMIT 后据此签发。
@@ -424,19 +442,19 @@ status_view(Row) ->
 -spec confirm_tx(any(), map(), map()) -> {ok, map()} | {error, {binary(), term()}}.
 confirm_tx(Conn, Ctx, Input) when is_map(Input) ->
     OrgId = maps:get(organization_id, Ctx),
-    AppId = maps:get(application_id, Ctx),
+    {Kind, SubjId} = subject(Ctx),
     ObjectKey = maps:get(object_key, Input, undefined),
     Hash = maps:get(file_hash256, Input, undefined),
     case is_binary(ObjectKey) andalso ObjectKey =/= <<>> andalso valid_hash(Hash) of
         true ->
             %% 两级裁决（V3-14 同体不可见）：企业域格式坏 → invalid_request；
-            %% 格式好但不属于本 (org, app) → resource_not_found（不泄露
+            %% 格式好但不属于本主体 → resource_not_found（不泄露
             %% key 是否存在/归属）。
             case enterprise_asset_repo:well_formed_key(ObjectKey) of
                 false ->
                     {error, {<<"invalid_request">>, invalid_confirm_input}};
                 true ->
-                    case enterprise_asset_repo:owned_key(ObjectKey, OrgId, AppId) of
+                    case enterprise_asset_repo:owned_key(ObjectKey, Kind, OrgId, SubjId) of
                         true ->
                             confirm_owned(Conn, Ctx, ObjectKey, Hash);
                         false ->
@@ -463,11 +481,13 @@ confirm_owned(Conn, Ctx, ObjectKey, Hash) ->
             %% W2-02 兼容回读：pending 已销账但附件已转正 → 幂等回读同一
             %% file_id（响应丢失恢复，不新建会话）；从未登记 → 稳定
             %% not_presigned 重传指引，绝不静默删除对象。
+            {Kind, SubjId} = subject(Ctx),
             case
-                enterprise_asset_repo:find_confirmed_tx(
+                enterprise_asset_repo:find_confirmed_kind_tx(
                     Conn,
+                    Kind,
                     maps:get(organization_id, Ctx),
-                    maps:get(application_id, Ctx),
+                    SubjId,
                     ObjectKey
                 )
             of
@@ -534,9 +554,7 @@ confirm_head_v5(Conn, Ctx, ObjectKey, Hash, Pending) ->
                                         Pending,
                                         Sha256,
                                         StatCtx
-                                    );
-                                {error, _} = Err ->
-                                    Err
+                                    )
                             end;
                         {error, not_found} ->
                             {error, {<<"invalid_request">>, object_not_found}};
@@ -572,19 +590,23 @@ confirm_policy_v5(
 
 save_confirmed_v5(Conn, Ctx, ObjectKey, _Hash, RealSize, RealType, Pending, Sha256, StatCtx) ->
     OrgId = maps:get(organization_id, Ctx),
-    AppId = maps:get(application_id, Ctx),
-    ScopeRef = enterprise_asset_repo:scope_ref(OrgId, AppId),
-    %% V5：file_hash256 以服务端字节校验值为准（客户端声明仅完整性参考）
-    InfoMap = #{
-        scope_ref => ScopeRef,
-        origin_kind => <<"enterprise_application">>,
-        origin_application_id => AppId,
-        file_hash256 => Sha256,
-        storage_driver => maps:get(<<"storage_driver">>, Pending),
-        storage_namespace => maps:get(<<"storage_namespace">>, Pending),
-        storage_container => maps:get(<<"storage_container">>, Pending),
-        storage_locator_sha256 => maps:get(<<"storage_locator_sha256">>, Pending)
-    },
+    {Kind, SubjId} = subject(Ctx),
+    ScopeRef = enterprise_asset_repo:scope_ref(Kind, OrgId, SubjId),
+    %% V5：file_hash256 以服务端字节校验值为准（客户端声明仅完整性参考）。
+    %% origin 元数据按源槽位：application 行保留 origin_application_id（历史
+    %% App 事实逐字）；integration_system 行 origin_kind=enterprise_integration_system、
+    %% 不产 origin_application_id 键（不伪造 null App 归属，PRD §7.4）。
+    InfoMap = maps:merge(
+        #{
+            scope_ref => ScopeRef,
+            file_hash256 => Sha256,
+            storage_driver => maps:get(<<"storage_driver">>, Pending),
+            storage_namespace => maps:get(<<"storage_namespace">>, Pending),
+            storage_container => maps:get(<<"storage_container">>, Pending),
+            storage_locator_sha256 => maps:get(<<"storage_locator_sha256">>, Pending)
+        },
+        origin_info(Kind, SubjId)
+    ),
     case enterprise_asset_repo:confirm_save_tx(Conn, ObjectKey, RealType, RealSize, InfoMap) of
         {ok, AttId, First} ->
             %% 持锁重查 pin（锁前读数不构成授权，02 §4）+ 锁后对象 stat 复核
@@ -595,7 +617,7 @@ save_confirmed_v5(Conn, Ctx, ObjectKey, _Hash, RealSize, RealType, Pending, Sha2
                         true ->
                             case
                                 enterprise_asset_retention_logic:register_retention_tx(
-                                    Conn, {AttId, OrgId, AppId}
+                                    Conn, {AttId, OrgId, Kind, SubjId}
                                 )
                             of
                                 ok ->
@@ -711,9 +733,7 @@ confirm_head(Conn, Ctx, ObjectKey, Hash) ->
                     ),
                     confirm_policy(
                         Conn, Ctx, ObjectKey, Hash, RealSize, RealType, Policy, MaxBytes
-                    );
-                {error, _} = Err ->
-                    Err
+                    )
             end
     end.
 
@@ -764,13 +784,12 @@ reject_object(Conn, ObjectKey, Reason) ->
 
 save_confirmed(Conn, Ctx, ObjectKey, Hash, RealSize, RealType) ->
     OrgId = maps:get(organization_id, Ctx),
-    AppId = maps:get(application_id, Ctx),
-    ScopeRef = enterprise_asset_repo:scope_ref(OrgId, AppId),
-    Info = #{
-        scope_ref => ScopeRef,
-        origin_kind => <<"enterprise_application">>,
-        origin_application_id => AppId
-    },
+    {Kind, SubjId} = subject(Ctx),
+    ScopeRef = enterprise_asset_repo:scope_ref(Kind, OrgId, SubjId),
+    Info = maps:merge(
+        #{scope_ref => ScopeRef},
+        origin_info(Kind, SubjId)
+    ),
     InfoMap =
         case Hash of
             undefined -> Info#{file_hash256 => <<>>};
@@ -794,7 +813,7 @@ save_confirmed(Conn, Ctx, ObjectKey, Hash, RealSize, RealType) ->
                 true ->
                     case
                         enterprise_asset_retention_logic:register_retention_tx(
-                            Conn, {AttId, OrgId, AppId}
+                            Conn, {AttId, OrgId, Kind, SubjId}
                         )
                     of
                         ok ->
@@ -853,20 +872,8 @@ confirm_side_effects(Conn, Ctx, AttId) ->
         <<"file.confirmed">>,
         #{resource_type => <<"attachment">>, resource_id => AttId}
     ),
-    case
-        enterprise_application_usage_repo:bump_tx(
-            Conn,
-            maps:get(organization_id, Ctx),
-            maps:get(application_id, Ctx),
-            <<"file.confirmed">>
-        )
-    of
-        ok ->
-            ok;
-        {error, Reason} ->
-            ?ERROR_LOG(["enterprise_asset confirm usage bump failed: ", Reason]),
-            ok
-    end.
+    %% ibs_ 域不写 App 专属计量表（以审计事件 detail 为准）。
+    ok.
 
 %%%===================================================================
 %%% Internal

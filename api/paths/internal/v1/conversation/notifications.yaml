@@ -7,10 +7,10 @@ post:
     `status <> 'closed'`（与 uq_csss_org_conv_open 逐字一致）；无开放会话 → cs_session_required 零副作用（E2E06 五表 Oracle）；已关闭会话视为无（不隐式重开）。O-01 拒绝零 webhook failed 事件；O-10 拒绝零审计行。sender_mode 不设（零身份字段，BE03 Ctx 承载）。
   operationId: systemNotificationIntoConversation
   security:
-    - ibIntHmacCredential: []
-      ibIntHmacTimestamp: []
-      ibIntHmacNonce: []
-      ibIntHmacSignature: []
+    - ibsHmacCredential: []
+      ibsHmacTimestamp: []
+      ibsHmacNonce: []
+      ibsHmacSignature: []
   parameters:
   - name: conversation_id
     in: path

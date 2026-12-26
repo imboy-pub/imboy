@@ -4,10 +4,9 @@
 %%
 %% 由 ORG-BACKEND-TESTFIX-B（organization_member_repo_integration_tests，
 %% 提交 3e9a011c）验证过的配方泛化而来：
-%%   * 目标服务器解析优先级：环境变量 <PREFIX>_PG_HOST/_PG_PORT/_PG_USER/
-%%     _PG_PASSWORD(/_MAINT_DB) 逐项覆盖 eunit VM 配置（-config 装载的
-%%     application:get_env(imboy, pg_conf) 的 epgsql connect 参数）。
-%%     源码不内置任何主机/端口/库名/口令。
+%%   * fresh/prebuilt 仍用 <PREFIX>_PG_HOST/_PG_PORT/_PG_USER/_PG_PASSWORD
+%%     (/_MAINT_DB) 覆盖 eunit VM 应用配置。显式 opt-in 的 clone 只从本
+%%     worker 的 -config 文件解析维护连接，与控制器建模板的配置来源一致。
 %%   * 每次运行建一次性 marker 库 inttest_<prefix>_<微秒>_<rand>：
 %%     建库 → 预置 clean-deploy 前置的 12 个 PG 扩展 → erlang_migrate:up
 %%     全链（strict，与生产/演练同口径）→ 调用方自持事务（BEGIN/ROLLBACK
@@ -29,9 +28,11 @@
 %%   %% State 内 conn 字段为已连接 epgsql pid；测试体自行 BEGIN/ROLLBACK。
 %%   %% 可选 migration_target => 正整数：fresh 库 goto 指定版本；不得与 reuse 联用。
 
--export([provision/1, release/1, safe_connect/1, migration_head/0, schema_mode/1]).
+-export([provision/1, release/1, safe_connect/1, migration_head/0, schema_mode/1, connect_opts/2]).
 -ifdef(TEST).
--export([await_connect/4, v5_tls_extra/2]).
+-export([await_connect/4, v5_tls_extra/2, template_plan/2, clone_server/3]).
+-export([resolve_plan_server/5]).
+-export([worker_config_file/2]).
 -endif.
 
 -define(EXTENSIONS, [
@@ -157,27 +158,55 @@ provision_fresh(Opts) when is_map(Opts) ->
     ConnectExtra = maps:get(connect_extra, Opts, #{}),
     {ok, _} = application:ensure_all_started(epgsql),
     _ = code:add_patha("deps/erlang_migrate/ebin"),
-    Server = resolve_server(Prefix, ConnectExtra),
-    MaintConn = connect_server(Server, maint_db(Prefix)),
     {DbName, Prebuilt} =
         case bound_v5_database(Prefix) of
             {ok, Bound} -> {Bound, true};
             error -> {marker_db_name(Prefix), false}
         end,
+    Plan =
+        try
+            case Prebuilt of
+                true -> prebuilt;
+                false -> template_plan(Opts, os:getenv("IMBOY_EUNIT_MARKER_TEMPLATE"))
+            end
+        catch
+            PlanClass:PlanReason:PlanStack ->
+                erlang:raise(
+                    PlanClass, {marker_db_provision_failed, DbName, PlanReason}, PlanStack
+                )
+        end,
+    {Plan1, Server} = resolve_plan_server(
+        Plan,
+        Prefix,
+        ConnectExtra,
+        init:get_argument(config),
+        os:getenv("IMBOY_TEST_CONFIG")
+    ),
+    MaintConn = connect_server(Server, maps:get(maint_db, Server)),
+    %% A rejected binding or failed CREATE never authorizes DROP.
     try
-        case Prebuilt of
-            true ->
-                %% Bound databases are created, migrated and owned by the
-                %% gate executor under the authorized scratch receipt; the
-                %% fixture only connects.
+        case Plan1 of
+            prebuilt ->
                 ok;
-            false ->
-                ok = create_db_retry(MaintConn, DbName),
-                ok = ensure_extensions(Server, DbName),
-                case schema_mode(Opts) of
-                    full -> ok = migrate_result(migrate_fresh_db(Server, DbName, Opts));
-                    empty -> ok
-                end
+            _ ->
+                Clause = template_clause(Plan1, MaintConn, Server),
+                ok = create_db_retry(MaintConn, DbName, Clause, 3, 1000)
+        end
+    catch
+        Kind:Why:Trace ->
+            close_quiet(MaintConn),
+            erlang:raise(Kind, {marker_db_provision_failed, DbName, Why}, Trace)
+    end,
+    try
+        case Plan1 of
+            prebuilt -> ok;
+            fresh -> ok = ensure_extensions(Server, DbName);
+            {clone, _, _} -> ok = verify_clone(Server, DbName, Plan1)
+        end,
+        case {Prebuilt, schema_mode(Opts)} of
+            %% Also run the strict migration check on every clone.
+            {false, full} -> ok = migrate_result(migrate_fresh_db(Server, DbName, Opts));
+            _ -> ok
         end,
         %% A1c：marker 库自身连接同样走重试（原先裸 safe_connect 一次失败即
         %% 整个 provision 报废），与 connect_server 同预算。
@@ -343,16 +372,115 @@ resolve_server(Prefix, ConnectExtra) ->
         _ ->
             ok
     end,
+    Host = env_or(<<Prefix/binary, "_PG_HOST">>, maps:get(host, Defaults, "127.0.0.1")),
+    Port = normalize_port(env_or(<<Prefix/binary, "_PG_PORT">>, maps:get(port, Defaults, 5432))),
+    %% engineering-guardrails §7：共享 dev PG（4323/15432）未显式放行时在
+    %% 连接前拒绝，而不是连上去再被迁移守卫兜底（2026-12-16 共享卷事故）。
+    ok = test_pg_guard:refuse_shared_pg(Host, Port),
     #{
-        host => env_or(<<Prefix/binary, "_PG_HOST">>, maps:get(host, Defaults, "127.0.0.1")),
-        port => normalize_port(
-            env_or(<<Prefix/binary, "_PG_PORT">>, maps:get(port, Defaults, 5432))
-        ),
+        host => Host,
+        port => Port,
         username => User,
         password => Pass,
         maint_db => maint_db(Prefix),
         connect_extra => SecuredExtra
     }.
+
+%% The controller and its worker must resolve the same scratch server. Read
+%% the file also named by -config and IMBOY_TEST_CONFIG, not a prior suite's
+%% application env or per-prefix overrides. The controller uses postgres as
+%% its maintenance DB; the worker's application database is only a clone.
+clone_server({ok, [[ConfigArg]]}, EnvPath, ConnectExtra) ->
+    case worker_config_file(ConfigArg, EnvPath) of
+        {ok, File} ->
+            clone_server_from_config(File, ConnectExtra);
+        error ->
+            error(candidate_template_worker_config_required)
+    end;
+clone_server(_, _, _) ->
+    error(candidate_template_worker_config_required).
+
+%% A clone binding is an optimization hint. Callers that did not supply a matching
+%% worker -config / IMBOY_TEST_CONFIG pair (e.g. bare `make eunit` without exported
+%% IMBOY_TEST_CONFIG, or manual run/0 invocations without -config) must still run
+%% against fresh provisioning instead of failing with worker_config_required.
+%% Only candidate_template_worker_config_required falls back; invalid or non-loopback
+%% clone configs stay fail-closed.
+resolve_plan_server(Plan, Prefix, ConnectExtra, ConfigArg, EnvPath) ->
+    case Plan of
+        {clone, _, _} ->
+            case try_clone_server(ConfigArg, EnvPath, ConnectExtra) of
+                {ok, Server} -> {Plan, Server};
+                error -> {fresh, resolve_server(Prefix, ConnectExtra)}
+            end;
+        _ ->
+            {Plan, resolve_server(Prefix, ConnectExtra)}
+    end.
+
+try_clone_server(ConfigArg, EnvPath, ConnectExtra) ->
+    try
+        {ok, clone_server(ConfigArg, EnvPath, ConnectExtra)}
+    catch
+        error:candidate_template_worker_config_required -> error
+    end.
+
+%% -config and IMBOY_TEST_CONFIG must still prove they name the same regular
+%% file, but Makefiles pass `-config` without `.config` (patsubst %.config,%) and
+%% eunit-local passes a repo-relative path. Canonicalize both before comparing.
+worker_config_file(ConfigArg, EnvPath) when
+    is_list(ConfigArg), ConfigArg =/= [], is_list(EnvPath), EnvPath =/= []
+->
+    case {canonical_config_path(ConfigArg), canonical_config_path(EnvPath)} of
+        {Path, Path} ->
+            case filelib:is_regular(Path) of
+                true -> {ok, Path};
+                false -> error
+            end;
+        _ ->
+            error
+    end;
+worker_config_file(_, _) ->
+    error.
+
+canonical_config_path(Path) ->
+    Abs = filename:absname(Path),
+    case filename:extension(Abs) of
+        ".config" -> Abs;
+        _ -> Abs ++ ".config"
+    end.
+
+clone_server_from_config(Path, Extra) ->
+    Args =
+        try imboy_quality_fixture:pg_args_from_config(Path) of
+            Value -> Value
+        catch
+            error:_ -> error(invalid_candidate_template_worker_config)
+        end,
+    case Args of
+        #{host := Host, port := Port0, username := User, password := Pass} when
+            (Host =:= "127.0.0.1" orelse Host =:= <<"127.0.0.1">>),
+            is_integer(Port0),
+            Port0 > 0,
+            Port0 =< 65535,
+            (is_list(User) orelse is_binary(User)),
+            (is_list(Pass) orelse is_binary(Pass))
+        ->
+            ok = test_pg_guard:refuse_shared_pg(Host, Port0),
+            %% The fresh path loads imboy through config_pg_conn/0, merging the
+            %% -config application env (sql_driver, pg_conf, ...). Clone must
+            %% do the same before any fixture uses elib_pg/pooler.
+            ok = ensure_imboy_loaded(),
+            #{
+                host => Host,
+                port => Port0,
+                username => User,
+                password => Pass,
+                maint_db => <<"postgres">>,
+                connect_extra => Extra
+            };
+        _ ->
+            error(invalid_candidate_template_worker_config)
+    end.
 
 %% Preserve only explicitly supplied CA bytes and construct the verification
 %% policy ourselves. This is not resource authorization; safe_connect still
@@ -405,15 +533,18 @@ env_name(Prefix, Suffix) -> <<Prefix/binary, "_", (list_to_binary(Suffix))/binar
 
 config_pg_conn() ->
     %% -config 注入的应用环境在应用 load 时才合并；测试进程先 load（零进程副作用）。
-    case application:load(imboy) of
-        ok -> ok;
-        {error, {already_loaded, imboy}} -> ok;
-        {error, LoadReason} -> erlang:error({marker_db_app_load_failed, LoadReason})
-    end,
+    ok = ensure_imboy_loaded(),
     case application:get_env(imboy, pg_conf) of
         {ok, #{start_mfa := {epgsql, connect, [Opts]}}} when is_map(Opts) -> Opts;
         {ok, Other} -> erlang:error({marker_db_pg_conf_shape, Other});
         undefined -> erlang:error({marker_db_pg_conf_missing, 'imboy.pg_conf'})
+    end.
+
+ensure_imboy_loaded() ->
+    case application:load(imboy) of
+        ok -> ok;
+        {error, {already_loaded, imboy}} -> ok;
+        {error, LoadReason} -> erlang:error({marker_db_app_load_failed, LoadReason})
     end.
 
 env_or(Key, Default) when is_binary(Key) ->
@@ -443,6 +574,13 @@ marker_db_name(Prefix) ->
     Rand = rand:uniform(16#FFFFFFFF),
     <<"inttest_", Stem/binary, "_", (integer_to_binary(Ts))/binary, "_",
         (integer_to_binary(Rand))/binary>>.
+
+%% @doc server map（resolve_server 产物）+ 库名 → epgsql connect opts。
+%% 供不经由 provision 主连接的调用方（pooler start_mfa、套件内额外直连）
+%% 复用同一连接目标语义；connect_extra 由调用方按需自行附加。
+-spec connect_opts(map(), binary()) -> map().
+connect_opts(Server, Db) when is_map(Server), is_binary(Db) ->
+    conn_opts(Server, Db).
 
 conn_opts(#{host := Host, port := Port, username := User, password := Pass} = Server, Db) ->
     %% 调用方附加连接参数（如 timestamptz rfc3339 binary codec）最后合并，
@@ -569,6 +707,12 @@ safe_connect(Opts) ->
     %% gate-exported environment (connect_retry); raw callers cannot carry it
     %% past this extraction, which strips it before epgsql sees the map.
     Plain = maps:without([marker_db_provisioned], Opts),
+    %% Same shared-PG refusal as resolve_server: raw callers through this
+    %% public entry get the connection refused before epgsql sees the map.
+    ok = test_pg_guard:refuse_shared_pg(
+        maps:get(host, Opts, "127.0.0.1"),
+        maps:get(port, Opts, 0)
+    ),
     ok = authorize_connection_target(DbIdentity),
     ok = require_connection_identity(DbIdentity, Opts),
     Parent = self(),
@@ -711,22 +855,75 @@ flush_sock_exit() ->
         ok
     end.
 
+%% Only explicitly reviewed business fixtures may derive their own disposable
+%% DB from the controller's sealed template. Never clone for migration tests.
+template_plan(_, false) ->
+    fresh;
+template_plan(#{env_prefix := <<"V5_INTTEST", _/binary>>}, _) ->
+    fresh;
+template_plan(#{candidate_template := true} = Opts, Binding) ->
+    case {schema_mode(Opts), maps:is_key(migration_target, Opts), maps:get(reuse, Opts, false)} of
+        {full, false, false} ->
+            case
+                re:run(Binding, "^([0-9]{1,20}):([a-f0-9]{12})\\z", [
+                    {capture, all_but_first, binary}
+                ])
+            of
+                {match, [Id, Digest]} -> {clone, Id, Digest};
+                nomatch -> error(invalid_candidate_template_binding)
+            end;
+        _ ->
+            fresh
+    end;
+template_plan(_, _) ->
+    fresh.
+
+template_clause(fresh, _, _) ->
+    <<>>;
+template_clause({clone, Id, Digest}, C, #{host := Host}) ->
+    true = lists:member(Host, ["127.0.0.1", <<"127.0.0.1">>]),
+    Name = <<"imboy_quality_tpl_", Digest/binary>>,
+    Comment = <<"IMBOY_ERLANG_QUALITY:template:", Digest/binary>>,
+    {ok, _, [{Id, Comment}]} = epgsql:equery(
+        C,
+        "SELECT system_identifier::text, shobj_description(d.oid, 'pg_database') "
+        "FROM pg_database d CROSS JOIN pg_control_system() "
+        "WHERE datname=$1 AND datistemplate AND NOT datallowconn AND datdba=current_user::regrole::oid",
+        [Name]
+    ),
+    <<" TEMPLATE ", Name/binary>>.
+
+verify_clone(Server, DbName, {clone, Id, Digest}) ->
+    C = connect_server(Server, DbName),
+    try
+        Id = list_to_binary(imboy_quality_fixture:system_identifier(C)),
+        Head = migration_head(),
+        {ok, _, [{DbName, Digest, Head}]} = epgsql:equery(
+            C,
+            "SELECT current_database()::text, digest, head FROM imboy_quality_meta.imboy_quality_template",
+            []
+        ),
+        {ok, Head, false} = erlang_migrate:version(#{conn => C, dir => "priv/migrations"}),
+        Environment = imboy_quality_resources:actual_template_environment(C),
+        Digest = list_to_binary(imboy_quality_resources:template_digest(".", Environment)),
+        ok
+    after
+        close_quiet(C)
+    end.
+
 %% 共享测试容器上多会话并发建/删库时，CREATE DATABASE 可能瞬态 58P02
 %% duplicate_file（新库 OID 目录与并发事务的文件分配撞车；2026-10-01 run10
 %% 实证，事后核查 base/ 无孤儿目录，属纯瞬态）。与 connect_retry 同一韧性
 %% 口径：小预算退避重试，耗尽后仍原样抛错（fail-closed 不变）。
-create_db_retry(Conn, DbName) ->
-    create_db_retry(Conn, DbName, 3, 1000).
-
-create_db_retry(_Conn, DbName, 0, _SleepMs) ->
+create_db_retry(_Conn, DbName, _Clause, 0, _SleepMs) ->
     erlang:error({marker_db_create_failed, DbName, retry_exhausted});
-create_db_retry(Conn, DbName, Attempts, SleepMs) ->
-    case epgsql:squery(Conn, <<"CREATE DATABASE ", DbName/binary>>) of
+create_db_retry(Conn, DbName, Clause, Attempts, SleepMs) ->
+    case epgsql:squery(Conn, <<"CREATE DATABASE ", DbName/binary, Clause/binary>>) of
         {ok, _, _} ->
             ok;
         {error, {error, _, <<"58P02">>, duplicate_file, _}} when Attempts > 1 ->
             timer:sleep(SleepMs),
-            create_db_retry(Conn, DbName, Attempts - 1, SleepMs);
+            create_db_retry(Conn, DbName, Clause, Attempts - 1, SleepMs);
         {error, Reason} ->
             erlang:error({marker_db_create_failed, DbName, Reason})
     end.

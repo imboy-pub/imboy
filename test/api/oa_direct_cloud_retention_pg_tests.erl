@@ -29,8 +29,8 @@ retention_units() ->
                 {"human_http_all_device_ack_keeps_cloud_body", fun() ->
                     ack_retention(S, <<"human">>)
                 end},
-                {"application_http_all_device_ack_keeps_cloud_body", fun() ->
-                    ack_retention(S, <<"application">>)
+                {"system_http_all_device_ack_keeps_cloud_body", fun() ->
+                    ack_retention(S, <<"system">>)
                 end},
                 {"archive_fault_rolls_back_acceptance_and_idempotency_then_retries", fun() ->
                     archive_fault(S)
@@ -46,7 +46,7 @@ retention_units() ->
             ]}
         end}}.
 setup() ->
-    Base = ?H:setup_all(),
+    Base = intbe02_sso_support:setup_all(),
     S = Base#{
         previous_jwt => application:get_env(imboy, jwt_key),
         previous_archive => application:get_env(imboy, msg_archive_enabled),
@@ -116,7 +116,7 @@ close(S) ->
         fun() -> restore_env(msg_archive_enabled, maps:get(previous_archive, S)) end,
         fun() -> restore_env(super_account, maps:get(previous_super, S)) end,
         fun() -> restore_env(pg_conf, maps:get(previous_pool, S)) end,
-        fun() -> ?H:teardown_all(S) end,
+        fun() -> intbe02_sso_support:teardown_all(S) end,
         fun() -> inttest_marker_db:release(S) end
     ],
     Errors = lists:filtermap(
@@ -135,7 +135,7 @@ close(S) ->
         _ -> error({oa_fixture_cleanup_failed, Errors})
     end.
 
-body(Mode) ->
+body(S, Mode) ->
     B = #{
         <<"sender_mode">> => Mode,
         <<"recipient_user_id">> => <<"intbe02-ext-h2">>,
@@ -143,14 +143,16 @@ body(Mode) ->
         <<"content">> => <<"synthetic durable OA body">>
     },
     case Mode of
-        <<"human">> -> B#{<<"sender_user_id">> => <<"intbe02-ext-h1">>};
-        _ -> B
+        <<"human">> ->
+            #{ext_sub := ExternalSender} = maps:get(sso, S),
+            B#{<<"sender_user_id">> => ExternalSender};
+        _ ->
+            B
     end.
 key() -> <<"oa-cloud-", (integer_to_binary(elib_tsid:generate(msg_store)))/binary>>.
 send(S, Mode, Key) ->
-    Headers = maps:merge(?H:auth(maps:get(cred_a, S)), ?H:idem(Key)),
-    ?H:http(
-        maps:get(port, S), <<"POST">>, <<"/api/internal/v1/messages/direct">>, body(Mode), Headers
+    intbe02_sso_support:sys_http(
+        S, <<"POST">>, <<"/api/internal/v1/messages/direct">>, body(S, Mode), ?H:idem(Key)
     ).
 accepted(R) ->
     ?assertEqual(200, maps:get(status, R)),

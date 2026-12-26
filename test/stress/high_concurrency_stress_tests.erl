@@ -24,15 +24,18 @@ high_concurrency_test_() ->
 setup() ->
     _ = eunit_runner:eunit_setup(),
     persistent_term:erase({?MODULE, first_send_failure}),
-    application:set_env(imboy, env, test),
+    %% Raise the thresholds only for this load fixture, not the shared VM.
+    wal_eunit_support:scoped_setup(
+        ?MODULE,
+        [{env, test}, {msg_rate_mute_threshold, 1000000}, {msg_rate_warn_threshold, 1000000}],
+        fun setup_fixture/0
+    ).
+
+setup_fixture() ->
     case eunit_runner:eunit_try_db() of
         {ok, _Driver, _Conn} -> ok;
         {error, _Reason} -> throw({skip, "Database not available"})
     end,
-    %% 压测会连发大量消息，提高限流阈值避免触发 auto-mute（60 条/分钟默认值），
-    %% 否则测的是限流而非性能；cleanup 还原，防止污染同 VM 后续模块
-    application:set_env(imboy, msg_rate_mute_threshold, 1000000),
-    application:set_env(imboy, msg_rate_warn_threshold, 1000000),
     %% 确保 elib_tsid 已初始化 —— 当 imboy app 未启动时（如独立跑测试），
     %% eunit_runner 走 app_not_started 分支，elib_tsid:init/1 不会被调用，
     %% 此处幂等地兜底初始化，避免 create_test_user 调用 generate/1 crash。
@@ -76,15 +79,15 @@ setup() ->
         UserIds
     ),
 
-    Context = #{user_ids => UserIds, profile => Profile},
-    persistent_term:put({?MODULE, test_context}, Context),
-    Context.
+    Wal = wal_eunit_support:install(UserIds),
+    #{user_ids => UserIds, profile => Profile, wal => Wal}.
 
-cleanup(_Context) ->
-    application:unset_env(imboy, msg_rate_mute_threshold),
-    application:unset_env(imboy, msg_rate_warn_threshold),
-    persistent_term:erase({?MODULE, test_context}),
-    ok.
+cleanup(Context) ->
+    try
+        wal_eunit_support:scoped_cleanup(?MODULE, Context)
+    after
+        persistent_term:erase({?MODULE, first_send_failure})
+    end.
 
 %% ===================================================================
 %% 测试用例
@@ -106,6 +109,7 @@ test_high_concurrency_messages() ->
     io:format("预期总消息数: ~p~n", [TotalMessages]),
 
     Parent = self(),
+    Wal = maps:get(wal, Context),
     StartTime = erlang:monotonic_time(millisecond),
 
     % 启动并发发送进程
@@ -117,18 +121,16 @@ test_high_concurrency_messages() ->
                         MsgId = integer_to_binary(elib_tsid:generate(msg_c2c)),
                         % 使用 setup 中明确建立过的环状好友关系，避免把非好友流量混进成功率统计
                         FriendId = next_ring_friend(UserId, UserIds),
-                        MsgData = #{
-                            <<"payload">> => <<(integer_to_binary(N))/binary, "压力测试消息"/utf8>>,
-                            <<"msg_type">> => <<"text">>,
-                            <<"action">> => <<"send">>,
-                            <<"created_at">> => elib_dt:millisecond()
-                        },
+                        MsgData = wal_eunit_support:c2c_data(
+                            UserId,
+                            FriendId,
+                            #{
+                                <<"text">> => <<(integer_to_binary(N))/binary, "压力测试消息"/utf8>>
+                            },
+                            Wal
+                        ),
                         try
-                            case
-                                msg_c2c_logic:c2c(MsgId, UserId, MsgData#{
-                                    <<"to">> => integer_to_binary(FriendId)
-                                })
-                            of
+                            case msg_c2c_logic:c2c(MsgId, UserId, MsgData) of
                                 ok ->
                                     success;
                                 Other ->
@@ -215,6 +217,7 @@ test_sustained_message_load() ->
     %% 截止，与同套件 test_high_concurrency_messages 的并发模型一致；
     %% 吞吐随并发度扩展，阈值 100 不变。
     Parent = self(),
+    Wal = maps:get(wal, Context),
     Workers = lists:map(
         fun(UserId) ->
             spawn(fun() ->
@@ -222,6 +225,7 @@ test_sustained_message_load() ->
                 Stats = sustain_send_loop(
                     UserId,
                     FriendId,
+                    Wal,
                     StartTime,
                     DurationMs,
                     #{success => 0, failure => 0, error => 0}
@@ -311,6 +315,20 @@ do_burst_messages() ->
     % 根据当前 VM 进程余量自适应，避免直接打到 system_limit
     BurstSize = maps:get(burst_size, Profile),
     Parent = self(),
+    Wal = maps:get(wal, Context),
+
+    %% 预热该会话的 C2C 租约与 cutover：生产活跃会话在首条消息后即持有节点级
+    %% L2 租约缓存；若 200 个进程冷启动同时直冲 PG 租约签发，会越过 pooler
+    %% 等待队列上限而被快速拒绝（测试夹具惊群，不是发送路径语义）。
+    WarmupId = integer_to_binary(elib_tsid:generate(msg_c2c)),
+    ok = msg_c2c_logic:c2c(
+        WarmupId,
+        User1,
+        wal_eunit_support:c2c_data(
+            User1, User2, #{<<"text">> => <<"爆发预热"/utf8>>}, Wal
+        )
+    ),
+    wal_eunit_support:flush_acks(),
 
     StartTime = erlang:monotonic_time(millisecond),
 
@@ -318,25 +336,23 @@ do_burst_messages() ->
         fun(N) ->
             spawn(fun() ->
                 MsgId = integer_to_binary(elib_tsid:generate(msg_c2c)),
-                MsgData = #{
-                    %% N 必须经 integer_to_binary（ASCII 数字）：原
-                    %% <<N/integer, ...>> 把 128..255 的 N 当单字节拼进
-                    %% UTF8 串产生非法序列，jsone_encode escape_string
-                    %% badarg——BurstSize≥129 时确定性挂（127 过/73 挂实证）
-                    <<"payload">> => iolist_to_binary(
-                        [integer_to_binary(N), <<"爆发测试"/utf8>>]
-                    ),
-                    <<"msg_type">> => <<"text">>,
-                    <<"action">> => <<"send">>,
-                    <<"created_at">> => elib_dt:millisecond()
-                },
+                MsgData = wal_eunit_support:c2c_data(
+                    User1,
+                    User2,
+                    #{
+                        %% N 必须经 integer_to_binary（ASCII 数字）：原
+                        %% <<N/integer, ...>> 把 128..255 的 N 当单字节拼进
+                        %% UTF8 串产生非法序列，jsone_encode escape_string
+                        %% badarg——BurstSize≥129 时确定性挂（127 过/73 挂实证）
+                        <<"text">> => iolist_to_binary(
+                            [integer_to_binary(N), <<"爆发测试"/utf8>>]
+                        )
+                    },
+                    Wal
+                ),
                 Result =
                     try
-                        case
-                            msg_c2c_logic:c2c(MsgId, User1, MsgData#{
-                                <<"to">> => integer_to_binary(User2)
-                            })
-                        of
+                        case msg_c2c_logic:c2c(MsgId, User1, MsgData) of
                             ok ->
                                 success;
                             Other ->
@@ -395,26 +411,19 @@ do_burst_messages() ->
 %% 内部函数
 %% ===================================================================
 
-sustain_send_loop(User1, User2, StartTime, DurationMs, Stats) ->
+sustain_send_loop(User1, User2, Wal, StartTime, DurationMs, Stats) ->
     CurrentTime = erlang:monotonic_time(millisecond),
     case CurrentTime - StartTime >= DurationMs of
         true ->
             Stats;
         false ->
             MsgId = integer_to_binary(elib_tsid:generate(msg_c2c)),
-            MsgData = #{
-                <<"payload">> => <<"持续测试"/utf8>>,
-                <<"msg_type">> => <<"text">>,
-                <<"action">> => <<"send">>,
-                <<"created_at">> => elib_dt:millisecond()
-            },
+            MsgData = wal_eunit_support:c2c_data(
+                User1, User2, #{<<"text">> => <<"持续测试"/utf8>>}, Wal
+            ),
             Result =
                 try
-                    case
-                        msg_c2c_logic:c2c(MsgId, User1, MsgData#{
-                            <<"to">> => integer_to_binary(User2)
-                        })
-                    of
+                    case msg_c2c_logic:c2c(MsgId, User1, MsgData) of
                         ok ->
                             success;
                         Other ->
@@ -424,8 +433,9 @@ sustain_send_loop(User1, User2, StartTime, DurationMs, Stats) ->
                 catch
                     _:_ -> error
                 end,
+            wal_eunit_support:flush_acks(),
             NewStats = maps:update_with(Result, fun(V) -> V + 1 end, 1, Stats),
-            sustain_send_loop(User1, User2, StartTime, DurationMs, NewStats)
+            sustain_send_loop(User1, User2, Wal, StartTime, DurationMs, NewStats)
     end.
 
 %% ===================================================================

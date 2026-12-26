@@ -377,3 +377,54 @@ peer_id_integer_and_decimal_string_acceptance_test_() ->
             [<<"C2C">>, <<"C2G">>]
         )
     end).
+
+device_ack_native_envelope_without_peer_fields_passes_test_() ->
+    ?TEST_SIMPLE(fun() ->
+        lists:foreach(
+            fun(Type) ->
+                Msg = #{
+                    <<"id">> => <<"devack-native-1">>,
+                    <<"type">> => Type,
+                    <<"action">> => <<"device_ack">>,
+                    <<"payload">> => #{
+                        <<"env">> => <<"pro">>,
+                        <<"uid">> => <<"100">>,
+                        <<"did">> => <<"device-A">>,
+                        <<"partition_key">> => <<"c2c:100:200">>,
+                        <<"applied_seq">> => <<"30">>,
+                        <<"last_event_id">> => <<"evt-30">>,
+                        <<"protocol_version">> => 1
+                    }
+                },
+                ?assertMatch({ok, _}, message_ds:validate_message(Msg))
+            end,
+            [<<"C2C">>, <<"C2G">>]
+        )
+    end).
+
+device_ack_envelope_requires_map_payload_and_bounded_id_test_() ->
+    ?TEST_SIMPLE(fun() ->
+        Base = #{
+            <<"id">> => <<"devack-bad-1">>,
+            <<"type">> => <<"C2C">>,
+            <<"action">> => <<"device_ack">>,
+            <<"payload">> => #{}
+        },
+        ?assertEqual(
+            {error, <<"invalid_device_ack_payload">>},
+            message_ds:validate_message(Base#{<<"payload">> => <<"not-a-map">>})
+        ),
+        ?assertEqual(
+            {error, <<"invalid_device_ack_payload">>},
+            message_ds:validate_message(maps:remove(<<"payload">>, Base))
+        ),
+        ?assertEqual(
+            {error, <<"invalid_msgid">>},
+            message_ds:validate_message(Base#{<<"id">> => binary:copy(<<"a">>, 41)})
+        ),
+        %% 普通 C2C 消息未豁免：仍必须带 from/to/msg_type
+        ?assertEqual(
+            {error, <<"missing_required_fields">>},
+            message_ds:validate_message((maps:remove(<<"action">>, Base))#{<<"payload">> => #{}})
+        )
+    end).

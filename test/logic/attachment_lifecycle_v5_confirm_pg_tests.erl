@@ -31,23 +31,22 @@
 ordinary_test_() ->
     case garage_ready() of
         true ->
-            {setup,
-                fun setup/0, fun cleanup/1, fun(_State) ->
-                    [
-                        {timeout, 180, ?_test(t_sequential_100_replays())},
-                        {timeout, 60, ?_test(t_concurrent_two_confirms())},
-                        {timeout, 60, ?_test(t_confirmed_legacy_request())},
-                        {timeout, 60, ?_test(t_unknown_legacy_pending())},
-                        {timeout, 60, ?_test(t_old_capability_put_b_rejected())},
-                        {timeout, 60, ?_test(t_overwrite_between_stat_and_confirm())},
-                        {timeout, 60, ?_test(t_hash_mismatch_no_confirm())},
-                        {timeout, 60, ?_test(t_crash_after_pin_before_put_resume())},
-                        {timeout, 60, ?_test(t_inflight_same_content_after_confirm())},
-                        {timeout, 60, ?_test(t_ciphertext_only_no_plaintext_hash())},
-                        {timeout, 60, ?_test(t_scope_conflict_rejected())},
-                        {timeout, 60, ?_test(t_cipher_conflict_rejected())}
-                    ]
-                end};
+            {setup, fun setup/0, fun cleanup/1, fun(_State) ->
+                [
+                    {timeout, 180, ?_test(t_sequential_100_replays())},
+                    {timeout, 60, ?_test(t_concurrent_two_confirms())},
+                    {timeout, 60, ?_test(t_confirmed_legacy_request())},
+                    {timeout, 60, ?_test(t_unknown_legacy_pending())},
+                    {timeout, 60, ?_test(t_old_capability_put_b_rejected())},
+                    {timeout, 60, ?_test(t_overwrite_between_stat_and_confirm())},
+                    {timeout, 60, ?_test(t_hash_mismatch_no_confirm())},
+                    {timeout, 60, ?_test(t_crash_after_pin_before_put_resume())},
+                    {timeout, 60, ?_test(t_inflight_same_content_after_confirm())},
+                    {timeout, 60, ?_test(t_ciphertext_only_no_plaintext_hash())},
+                    {timeout, 60, ?_test(t_scope_conflict_rejected())},
+                    {timeout, 60, ?_test(t_cipher_conflict_rejected())}
+                ]
+            end};
         false ->
             []
     end.
@@ -55,20 +54,19 @@ ordinary_test_() ->
 enterprise_test_() ->
     case garage_ready() of
         true ->
-            {setup,
-                fun setup/0, fun cleanup/1, fun(_State) ->
-                    [
-                        {timeout, 180, ?_test(ent_sequential_100_replays())},
-                        {timeout, 60, ?_test(ent_concurrent_two_confirms())},
-                        {timeout, 60, ?_test(ent_confirmed_legacy_request())},
-                        {timeout, 60, ?_test(ent_unknown_legacy_pending())},
-                        {timeout, 60, ?_test(ent_old_capability_put_b_rejected())},
-                        {timeout, 60, ?_test(ent_overwrite_between_stat_and_confirm())},
-                        {timeout, 60, ?_test(ent_inflight_same_content_after_confirm())},
-                        {timeout, 60, ?_test(ent_hash_mismatch_no_confirm())},
-                        {timeout, 60, ?_test(ent_crash_after_pin_before_put_resume())}
-                    ]
-                end};
+            {setup, fun setup/0, fun cleanup/1, fun(_State) ->
+                [
+                    {timeout, 180, ?_test(ent_sequential_100_replays())},
+                    {timeout, 60, ?_test(ent_concurrent_two_confirms())},
+                    {timeout, 60, ?_test(ent_confirmed_legacy_request())},
+                    {timeout, 60, ?_test(ent_unknown_legacy_pending())},
+                    {timeout, 60, ?_test(ent_old_capability_put_b_rejected())},
+                    {timeout, 60, ?_test(ent_overwrite_between_stat_and_confirm())},
+                    {timeout, 60, ?_test(ent_inflight_same_content_after_confirm())},
+                    {timeout, 60, ?_test(ent_hash_mismatch_no_confirm())},
+                    {timeout, 60, ?_test(ent_crash_after_pin_before_put_resume())}
+                ]
+            end};
         false ->
             []
     end.
@@ -90,33 +88,40 @@ garage_ready() ->
 %% Apply only after boot, and restore exactly the configuration that was in
 %% effect before this suite. The provided bucket is owned by the W202 harness.
 setup() ->
-    Before = [{K, application:get_env(imboy, K)}
-        || K <- [garage, attachment_storage_registry]],
+    Before = [
+        {K, application:get_env(imboy, K)}
+     || K <- [garage, attachment_storage_registry]
+    ],
     Booted = eunit_runner:eunit_setup(),
     State = #{booted => Booted, before_env => Before},
     try
         garage_apply(),
         State
-    catch Class:Reason:Stack ->
-        cleanup(State),
-        erlang:raise(Class, Reason, Stack)
+    catch
+        Class:Reason:Stack ->
+            cleanup(State),
+            erlang:raise(Class, Reason, Stack)
     end.
 
 cleanup(#{booted := Booted, before_env := Before}) ->
     try
         eunit_runner:eunit_cleanup(Booted)
     after
-        [case Value of
-            undefined -> application:unset_env(imboy, K);
-            {ok, V} -> application:set_env(imboy, K, V)
-        end || {K, Value} <- Before]
+        [
+            case Value of
+                undefined -> application:unset_env(imboy, K);
+                {ok, V} -> application:set_env(imboy, K, V)
+            end
+         || {K, Value} <- Before
+        ]
     end.
 
 garage_apply() ->
     EP = required("W202_GARAGE_ENDPOINT"),
     Bucket = required("W202_GARAGE_BUCKET"),
     ok = application:set_env(imboy, garage, #{
-        endpoint => EP, bucket => Bucket,
+        endpoint => EP,
+        bucket => Bucket,
         access_key => required("W202_GARAGE_ACCESS_KEY"),
         secret_key => required("W202_GARAGE_SECRET_KEY")
     }),
@@ -124,8 +129,12 @@ garage_apply() ->
     Roots = maps:get(roots, Registry, #{}),
     Uploads = maps:get(upload_namespaces, Registry, #{}),
     Namespace = <<"w202-", (binary:encode_hex(crypto:strong_rand_bytes(16), lowercase))/binary>>,
-    Record = #{driver => <<"garage">>, namespace => Namespace,
-        endpoint => EP, container => Bucket},
+    Record = #{
+        driver => <<"garage">>,
+        namespace => Namespace,
+        endpoint => EP,
+        container => Bucket
+    },
     ok = application:set_env(imboy, attachment_storage_registry, Registry#{
         roots => Roots#{Namespace => Record},
         upload_namespaces => Uploads#{<<"private">> => Namespace, <<"enterprise">> => Namespace}
@@ -156,8 +165,12 @@ hex_lower(Digest) ->
 
 %% register_v5/6 accepts the declaration; it adds the user subject itself.
 ordinary_declaration(Mime) ->
-    #{<<"filename">> => <<"t.bin">>, <<"mime">> => Mime,
-        <<"scope">> => <<"private">>, <<"scope_ref">> => null}.
+    #{
+        <<"filename">> => <<"t.bin">>,
+        <<"mime">> => Mime,
+        <<"scope">> => <<"private">>,
+        <<"scope_ref">> => null
+    }.
 
 %% V5 会话登记 + 内容 pin + 真 Garage PUT（A 字节）。
 seed_session(Key, Bytes) ->
@@ -306,11 +319,11 @@ t_old_capability_put_b_rejected() ->
     #{<<"attachment_id">> := AttId} = First,
     %% A 在 registered 时已准入；confirm 后，B 的在途复核不得写存储。
     assert_old_upload_recheck(Key, Admitted, #{
-            <<"version">> => 1,
-            <<"sha256">> => hex_lower(crypto:hash(sha256, <<"payload B">>)),
-            <<"size_bytes">> => <<"99">>,
-            <<"mime">> => ?MIME
-        }),
+        <<"version">> => 1,
+        <<"sha256">> => hex_lower(crypto:hash(sha256, <<"payload B">>)),
+        <<"size_bytes">> => <<"99">>,
+        <<"mime">> => ?MIME
+    }),
     {ok, Replay} = confirm_ordinary(Key),
     ?assertEqual(AttId, maps:get(<<"attachment_id">>, Replay)),
     Row = attachment_row(Key),
@@ -329,7 +342,15 @@ admitted_upload(Key) ->
     {Identity, Receipt}.
 
 assert_old_upload_recheck(Key, {Identity, ReceiptA}, ReceiptB) ->
-    ok = meck:new(attachment_storage_garage, [passthrough, no_link]),
+    %% 全量 EUnit 多组并行共享同一 VM：garage mock 可能已被别的用例拉起，
+    %% 这里只在本用例真正启动时才 unload（容错并发 meck）。
+    Started =
+        try
+            ok = meck:new(attachment_storage_garage, [passthrough, no_link]),
+            true
+        catch
+            error:{already_started, _} -> false
+        end,
     try
         %% Only the previously admitted exact receipt can finish after confirm.
         ok = attach_pending_repo:recheck_content_pin(Key, ReceiptA, Identity),
@@ -339,7 +360,10 @@ assert_old_upload_recheck(Key, {Identity, ReceiptA}, ReceiptB) ->
         {error, session_not_renewable} = attach_pending_repo:register_content_pin(Key, ReceiptB),
         ?assertEqual(0, meck:num_calls(attachment_storage_garage, put_snapshot, '_'))
     after
-        meck:unload(attachment_storage_garage)
+        case Started of
+            true -> meck:unload(attachment_storage_garage);
+            false -> ok
+        end
     end.
 
 t_overwrite_between_stat_and_confirm() ->
@@ -429,7 +453,12 @@ t_ciphertext_only_no_plaintext_hash() ->
     Cid = elib_uuid:gen_v7(),
     {ok, _} =
         attach_pending_repo:register_v5(
-            Key, Bucket, <<"private">>, ?UID, Cid, ordinary_declaration(<<"application/octet-stream">>)
+            Key,
+            Bucket,
+            <<"private">>,
+            ?UID,
+            Cid,
+            ordinary_declaration(<<"application/octet-stream">>)
         ),
     ok = elib_oss:put_object(Bucket, Key, CipherBytes, <<"application/octet-stream">>),
     {ok, Sha, Size} = elib_oss:object_sha256(Bucket, Key),
@@ -471,27 +500,27 @@ t_cipher_conflict_rejected() ->
 %% enterprise（内部应用：eoa/ key + enterprise_asset_logic:confirm_tx/3）
 %% ===================================================================
 
-new_ent_key(Org, App) ->
-    Prefix =
-        <<"eoa/", (integer_to_binary(Org))/binary, "/", (integer_to_binary(App))/binary, "/w202/">>,
-    <<Prefix/binary, (unique())/binary, "/t.bin">>.
+new_ent_key(Org, Sys) ->
+    enterprise_asset_repo:build_object_key(integration_system, Org, Sys, <<"t.bin">>).
 
-%% ent 电池公共装置：fixture 建 org（真外键链）+ 幂等种子应用行。
+%% ent 电池公共装置：fixture 建 org（真外键链）+ 幂等种子集成系统与 org 绑定。
 ent_setup() ->
     Scope = eb_asset_it_lib:new_scope(),
     {Org, _Ws} = eb_asset_it_lib:tenant(Scope),
-    App = eb_pg_test_fixture:id(),
-    ok = seed_ent_app(Org, App),
-    Ctx = #{organization_id => Org, application_id => App},
+    Sys = eb_pg_test_fixture:id(),
+    ok = seed_ent_system(Org, Sys),
+    Ctx = #{organization_id => Org, source_kind => integration_system, source_id => Sys},
     {Ctx, Scope}.
 
 ent_confirm(Key, Ctx) ->
     %% The production handler rolls back business errors; a normal {error, _}
     %% return from with_tx would commit the provisional attachment insertion.
     Result = elib_pg:with_tx(fun(Conn) ->
-        case enterprise_asset_logic:confirm_tx(Conn, Ctx, #{
-            object_key => Key, file_hash256 => undefined
-        }) of
+        case
+            enterprise_asset_logic:confirm_tx(Conn, Ctx, #{
+                object_key => Key, file_hash256 => undefined
+            })
+        of
             {error, Reason} -> throw({rollback, {w202_confirm_error, Reason}});
             Success -> Success
         end
@@ -501,20 +530,27 @@ ent_confirm(Key, Ctx) ->
         Other -> Other
     end.
 
-%% Internal registration takes the full application snapshot in one transaction.
+%% Internal registration takes the full integration-system snapshot in one transaction.
 register_ent_session(Key, Bucket, Ctx) ->
     Org = maps:get(organization_id, Ctx),
-    App = maps:get(application_id, Ctx),
+    Sys = maps:get(source_id, Ctx),
     elib_pg:with_tx(fun(Conn) ->
         attach_pending_repo:register_v5_tx(
             Conn, Key, Bucket, <<"enterprise">>, 0, elib_uuid:gen_v7(), #{
-                <<"subject">> => #{<<"kind">> => <<"application">>,
-                    <<"principal">> => integer_to_binary(App),
-                    <<"org_id">> => integer_to_binary(Org)},
-                <<"declaration">> => #{<<"filename">> => <<"t.bin">>, <<"mime">> => ?MIME,
-                    <<"scope">> => <<"enterprise">>, <<"org_id">> => Org,
-                    <<"application_id">> => App}
-            })
+                <<"subject">> => #{
+                    <<"kind">> => <<"integration_system">>,
+                    <<"principal">> => integer_to_binary(Sys),
+                    <<"org_id">> => integer_to_binary(Org)
+                },
+                <<"declaration">> => #{
+                    <<"filename">> => <<"t.bin">>,
+                    <<"mime">> => ?MIME,
+                    <<"scope">> => <<"enterprise">>,
+                    <<"org_id">> => Org,
+                    <<"integration_system_id">> => Sys
+                }
+            }
+        )
     end).
 
 seed_ent_session(Key, Bytes, Ctx) ->
@@ -531,19 +567,33 @@ seed_ent_session(Key, Bytes, Ctx) ->
         }),
     {Bucket, Sha, Size}.
 
-%% content_policy_tx fail-closed 需要应用行；按 org+app 幂等种子。
-seed_ent_app(Org, App) ->
+%% 企业留存治理行 FK (integration_system_id, organization_id) →
+%% enterprise_integration_org_binding；按系统/org 幂等种子系统与绑定行。
+seed_ent_system(Org, Sys) ->
+    Name = <<"w202-sys-", (integer_to_binary(Sys))/binary>>,
+    ExtOrg = <<"w202-ext-", (integer_to_binary(Sys))/binary>>,
     elib_pg:with_tx(fun(Conn) ->
         {ok, _} =
             elib_pg:query(
                 Conn,
                 <<
-                    "INSERT INTO enterprise_application"
-                    " (id, organization_id, application_key, name, status)"
-                    " VALUES ($1, $2, $3, 'w202 app', 'active')"
-                    " ON CONFLICT (organization_id, id) DO NOTHING"
+                    "INSERT INTO enterprise_integration_system"
+                    " (id, name, display_name, status)"
+                    " VALUES ($1, $2, $2, 'active')"
+                    " ON CONFLICT (name) DO NOTHING"
                 >>,
-                [App, Org, <<"w202-", (integer_to_binary(App))/binary>>]
+                [Sys, Name]
+            ),
+        {ok, _} =
+            elib_pg:query(
+                Conn,
+                <<
+                    "INSERT INTO enterprise_integration_org_binding"
+                    " (system_id, external_organization_id, organization_id, enabled)"
+                    " VALUES ($1, $2, $3, true)"
+                    " ON CONFLICT (system_id, external_organization_id) DO NOTHING"
+                >>,
+                [Sys, ExtOrg, Org]
             ),
         ok
     end).
@@ -568,7 +618,7 @@ ent_audit_count(AttId) ->
 ent_sequential_100_replays() ->
     {Ctx, Scope} = ent_setup(),
     try
-        Key = new_ent_key(maps:get(organization_id, Ctx), maps:get(application_id, Ctx)),
+        Key = new_ent_key(maps:get(organization_id, Ctx), maps:get(source_id, Ctx)),
         {_, _, _} = seed_ent_session(
             Key,
             <<"w2-02 ent sequential payload">>,
@@ -594,7 +644,7 @@ ent_sequential_100_replays() ->
 ent_concurrent_two_confirms() ->
     {Ctx, Scope} = ent_setup(),
     try
-        Key = new_ent_key(maps:get(organization_id, Ctx), maps:get(application_id, Ctx)),
+        Key = new_ent_key(maps:get(organization_id, Ctx), maps:get(source_id, Ctx)),
         {_, _, _} = seed_ent_session(
             Key,
             <<"w2-02 ent concurrent payload">>,
@@ -623,13 +673,13 @@ ent_concurrent_two_confirms() ->
 ent_confirmed_legacy_request() ->
     {Ctx, Scope} = ent_setup(),
     Org = maps:get(organization_id, Ctx),
-    App = maps:get(application_id, Ctx),
-    %% 兼容回读：legacy eoa/ 附件已转正且 pending 已销账 → confirm 重放
-    %% 同一 file_id（响应丢失恢复，不要求新建会话）。
-    Key = new_ent_key(Org, App),
+    Sys = maps:get(source_id, Ctx),
+    %% 兼容回读：已转正且 pending 已销账 → confirm 重放同一 file_id
+    %% （响应丢失恢复，不要求新建会话）。
+    Key = new_ent_key(Org, Sys),
     Bucket = elib_oss:get_bucket(<<"enterprise">>),
     ok = elib_oss:put_object(Bucket, Key, <<"ent legacy payload">>, ?MIME),
-    ScopeRef = enterprise_asset_repo:scope_ref(Org, App),
+    ScopeRef = enterprise_asset_repo:scope_ref(integration_system, Org, Sys),
     {ok, _, _} =
         elib_pg:with_tx(fun(Conn) ->
             enterprise_asset_repo:confirm_save_tx(Conn, Key, ?MIME, 18, #{
@@ -650,7 +700,7 @@ ent_unknown_legacy_pending() ->
     {Ctx, Scope} = ent_setup(),
     try
         %% 从未登记的 eoa/ key：稳定 not_presigned，不落库不删除。
-        Key = new_ent_key(maps:get(organization_id, Ctx), maps:get(application_id, Ctx)),
+        Key = new_ent_key(maps:get(organization_id, Ctx), maps:get(source_id, Ctx)),
         {error, {<<"invalid_request">>, not_presigned}} = ent_confirm(Key, Ctx),
         {ok, Row} =
             elib_pg:one(<<"SELECT COUNT(*)::int AS n FROM attachment WHERE path=$1">>, [Key]),
@@ -667,18 +717,18 @@ ent_unknown_legacy_pending() ->
 ent_old_capability_put_b_rejected() ->
     {Ctx, Scope} = ent_setup(),
     try
-        Key = new_ent_key(maps:get(organization_id, Ctx), maps:get(application_id, Ctx)),
+        Key = new_ent_key(maps:get(organization_id, Ctx), maps:get(source_id, Ctx)),
         BytesA = <<"w2-02 ent payload A">>,
         {Bucket, ShaA, _} = seed_ent_session(Key, BytesA, Ctx),
         Admitted = admitted_upload(Key),
         {ok, #{<<"file_id">> := AttId}} = ent_confirm(Key, Ctx),
         %% Replay the pre-confirm admission; a changed receipt is still rejected.
         assert_old_upload_recheck(Key, Admitted, #{
-                <<"version">> => 1,
-                <<"sha256">> => hex_lower(crypto:hash(sha256, <<"ent payload B">>)),
-                <<"size_bytes">> => <<"99">>,
-                <<"mime">> => ?MIME
-            }),
+            <<"version">> => 1,
+            <<"sha256">> => hex_lower(crypto:hash(sha256, <<"ent payload B">>)),
+            <<"size_bytes">> => <<"99">>,
+            <<"mime">> => ?MIME
+        }),
         {ok, Replay} = ent_confirm(Key, Ctx),
         ?assertEqual(AttId, maps:get(<<"file_id">>, Replay)),
         {ok, ShaNow, _} = elib_oss:object_sha256(Bucket, Key),
@@ -690,7 +740,7 @@ ent_old_capability_put_b_rejected() ->
 ent_overwrite_between_stat_and_confirm() ->
     {Ctx, Scope} = ent_setup(),
     try
-        Key = new_ent_key(maps:get(organization_id, Ctx), maps:get(application_id, Ctx)),
+        Key = new_ent_key(maps:get(organization_id, Ctx), maps:get(source_id, Ctx)),
         {Bucket, _, _} = seed_ent_session(
             Key, <<"w2-02 ent overwrite A">>, Ctx
         ),
@@ -708,7 +758,7 @@ ent_overwrite_between_stat_and_confirm() ->
 ent_inflight_same_content_after_confirm() ->
     {Ctx, Scope} = ent_setup(),
     try
-        Key = new_ent_key(maps:get(organization_id, Ctx), maps:get(application_id, Ctx)),
+        Key = new_ent_key(maps:get(organization_id, Ctx), maps:get(source_id, Ctx)),
         Bytes = <<"w2-02 ent inflight same">>,
         {Bucket, _, _} = seed_ent_session(Key, Bytes, Ctx),
         {ok, #{<<"file_id">> := AttId}} = ent_confirm(Key, Ctx),
@@ -728,7 +778,7 @@ ent_inflight_same_content_after_confirm() ->
 ent_hash_mismatch_no_confirm() ->
     {Ctx, Scope} = ent_setup(),
     try
-        Key = new_ent_key(maps:get(organization_id, Ctx), maps:get(application_id, Ctx)),
+        Key = new_ent_key(maps:get(organization_id, Ctx), maps:get(source_id, Ctx)),
         Bucket = elib_oss:get_bucket(<<"enterprise">>),
         {ok, _} = register_ent_session(Key, Bucket, Ctx),
         ok = elib_oss:put_object(Bucket, Key, <<"ent real bytes">>, ?MIME),
@@ -750,7 +800,7 @@ ent_hash_mismatch_no_confirm() ->
 ent_crash_after_pin_before_put_resume() ->
     {Ctx, Scope} = ent_setup(),
     try
-        Key = new_ent_key(maps:get(organization_id, Ctx), maps:get(application_id, Ctx)),
+        Key = new_ent_key(maps:get(organization_id, Ctx), maps:get(source_id, Ctx)),
         Bucket = elib_oss:get_bucket(<<"enterprise">>),
         Bytes = <<"w2-02 ent crash resume">>,
         {ok, _} = register_ent_session(Key, Bucket, Ctx),

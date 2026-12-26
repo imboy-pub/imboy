@@ -45,7 +45,8 @@ run() ->
     elib_tsid:init(#{dc_id => 1, node_id => 1, dc_bits => 3}),
     State = inttest_marker_db:provision(#{
         env_prefix => <<"DIRECTORY_SYNC_INTTEST">>,
-        connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]}
+        connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]},
+        candidate_template => true
     }),
     %% Provisioning loads application env; install the peer-owned AEAD key after it.
     application:set_env(imboy, postgre_aes_key, crypto:strong_rand_bytes(32)),
@@ -141,17 +142,21 @@ empty_down_up(Conn) ->
         end,
         source_tables()
     ),
-    ok = scope_migrations(Conn, down),
-    %% P06/00000320 晚于 177/208/303..306：177 down 会整表重建
-    %% enterprise_directory_membership_source，必须先撤销 320 的列/表，
-    %% 待重组完成后再前滚 320，往返后的目录与列序才与 Before 一致。
-    migration_320_tx(Conn, down),
-    %% Recreate the historical prerequisite only while checking migration 177.
+    %% Recreate the historical prerequisite BEFORE the whole down chain:
+    %% 00000210 dropped enterprise_application.allowed_scopes at head, but the
+    %% unmodifiable 00000208 down guard still references the column. The
+    %% pre-210 chain state (column present) is restored for the replay window
+    %% and removed again after the up replay below.
     {ok, _} = elib_pg:query(
         Conn,
         <<"ALTER TABLE enterprise_application ADD COLUMN allowed_scopes jsonb NOT NULL DEFAULT '[]'">>,
         []
     ),
+    ok = scope_migrations(Conn, down),
+    %% P06/00000320 晚于 177/208/303..306：177 down 会整表重建
+    %% enterprise_directory_membership_source，必须先撤销 320 的列/表，
+    %% 待重组完成后再前滚 320，往返后的目录与列序才与 Before 一致。
+    migration_320_tx(Conn, down),
     migration_tx(Conn, down),
     ?assertEqual(
         null,
@@ -265,7 +270,10 @@ scope_migrations(Conn, Direction) ->
         "00000305_directory_source_identity_guards",
         %% BE17 (A0 授权扩窗, PREP-20 F-1 先例): head 迁移纳入范围,
         %% 断言语义/快照比对逻辑不变——仅范围跟随新迁移。
-        "00000306_enterprise_owner_claim"
+        "00000306_enterprise_owner_claim",
+        %% RC (同先例): 353 的 fence 触发器挂在 enterprise_directory_organization_source
+        %% 上，177 down/up 整表重建会丢掉它们；纳入往返窗口后快照才闭合。
+        "00000353_enterprise_application_directory_fence"
     ],
     Ordered =
         case Direction of
@@ -419,32 +427,42 @@ seed(Conn) ->
         end,
         [977100, 977101]
     ),
-    {ok, App} = enterprise_application_repo:create_tx(
-        Conn, 977100, <<"directory-fixture">>, <<"Directory">>, null
-    ),
-    AppId = maps:get(<<"id">>, App),
-    {ok, Credential} = enterprise_application_credential_repo:create_tx(
+    %% R04 后目录同步唯一域 = ibs_ 系统 Root：系统 + active 访问密钥 + 源行。
+    SysId = 977300,
+    KeyId = 977401,
+    {ok, _} = elib_pg:query(
         Conn,
-        977100,
-        AppId,
-        <<"directory-fixture">>,
-        <<"synthetic-fixture-secret">>
+        <<
+            "INSERT INTO enterprise_integration_system (id,name,display_name,status)"
+            " VALUES ($1,'directory-fixture-sys','directory-fixture-sys','active')"
+            " ON CONFLICT (name) DO NOTHING"
+        >>,
+        [SysId]
+    ),
+    {ok, _} = elib_pg:query(
+        Conn,
+        <<
+            "INSERT INTO enterprise_integration_access_key"
+            " (id,integration_system_id,credential_prefix,signing_secret_enc,status)"
+            " VALUES ($1,$2,'ibs_977401',$3,'active')"
+        >>,
+        [KeyId, SysId, crypto:strong_rand_bytes(32)]
     ),
     {ok, _} = elib_pg:query(
         Conn,
         <<
             "INSERT INTO enterprise_directory_organization_source"
-            " (application_id,external_organization_id,organization_id,enabled,authorization_expires_at)"
+            " (integration_system_id,external_organization_id,organization_id,enabled,authorization_expires_at)"
             " VALUES ($1,'fixture',977101,true,clock_timestamp()+interval '1 day')"
         >>,
-        [AppId]
+        [SysId]
     ),
     #{
-        application_id => AppId,
-        credential_id => maps:get(<<"id">>, Credential),
-        organization_id => 977100,
         authentication => hmac,
-        application_organization_id => 977100
+        source_kind => integration_system,
+        source_id => SysId,
+        credential_id => KeyId,
+        organization_id => 977101
     }.
 
 applied_and_replay(Conn, Ctx) ->
@@ -477,7 +495,8 @@ actual_target_and_revocation(Conn, Ctx) ->
     {ok, _} = elib_pg:query(
         Conn,
         <<
-            "UPDATE enterprise_application_credential SET status='revoked',revoked_at=clock_timestamp() WHERE id=$1"
+            "UPDATE enterprise_integration_access_key"
+            " SET status='revoked',revoked_at=clock_timestamp() WHERE id=$1"
         >>,
         [maps:get(credential_id, Ctx)]
     ),
@@ -706,14 +725,14 @@ pending_body(Version, Status) ->
     (body(2))#{<<"persons">> => [Person]}.
 
 source_restore(Conn, Ctx) ->
-    AppId = maps:get(application_id, Ctx),
+    Source = {<<"integration_system">>, maps:get(source_id, Ctx)},
     {ok, _} = enterprise_source_person_repo:sync_tx(
-        Conn, AppId, <<"restore">>, <<"Person">>, <<"removed">>, 1
+        Conn, Source, <<"restore">>, <<"Person">>, <<"removed">>, 1
     ),
     ?assertMatch(
         {ok, #{<<"status">> := <<"active">>, <<"user_id">> := null}},
         enterprise_source_person_repo:sync_tx(
-            Conn, AppId, <<"restore">>, <<"Person">>, <<"active">>, 2
+            Conn, Source, <<"restore">>, <<"Person">>, <<"active">>, 2
         )
     ).
 
@@ -764,43 +783,11 @@ body(Version) ->
     }.
 
 trusted_bootstrap(Conn, Ctx) ->
-    AppId = maps:get(application_id, Ctx),
-    {ok, _} = elib_pg:query(
-        Conn,
-        <<
-            "INSERT INTO adm_user(id,account,password,status)"
-            " VALUES (977010,'directory-fixture-admin','synthetic',1)"
-        >>,
-        []
-    ),
-    {ok, [#{<<"expires_at">> := Until}]} = elib_pg:query(
-        Conn,
-        <<"SELECT clock_timestamp()+interval '1 day' AS expires_at">>,
-        []
-    ),
-    {ok, _, _} = epgsql:squery(Conn, "BEGIN"),
-    try
-        ?assertMatch(
-            {ok, _},
-            enterprise_directory_source_config_logic:configure_source_tx(
-                Conn,
-                #{adm_user_id => 977010},
-                AppId,
-                <<"bootstrap">>,
-                #{
-                    confirmed_owner_user_id => 977001,
-                    enabled => true,
-                    authorization_expires_at => Until,
-                    expected_version => 0
-                }
-            )
-        ),
-        {ok, _, _} = epgsql:squery(Conn, "COMMIT")
-    catch
-        Class:Reason:Stack ->
-            _ = epgsql:squery(Conn, "ROLLBACK"),
-            erlang:raise(Class, Reason, Stack)
-    end,
+    %% ibs_ 首同步 bootstrap（R04 后唯一同步域）：org-less Ctx + 头外 org id
+    %% 与 body 逐字一致（SD-01）→ 单事务 bootstrap：organization(pending_claim)
+    %% + binding + directory source。ADM 窗口配置 / OA authority / grant 排除
+    %% 断言属已退役的 application 同步面，不再适用。
+    CtxB = (maps:without([organization_id], Ctx))#{external_organization_id => <<"bootstrap">>},
     UserCount = scalar(Conn, <<"SELECT count(*) AS value FROM \"user\"">>),
     WorkspaceCount = scalar(Conn, <<"SELECT count(*) AS value FROM workspace">>),
     Body = (body(1))#{
@@ -810,57 +797,34 @@ trusted_bootstrap(Conn, Ctx) ->
             <<"version">> => 1
         }
     },
-    ?assertMatch({ok, applied, _}, tx(Conn, Ctx, <<"fixture-bootstrap">>, Body)),
-    ?assertMatch({ok, replay, _}, tx(Conn, Ctx, <<"fixture-bootstrap">>, Body)),
+    ?assertMatch({ok, applied, _}, tx(Conn, CtxB, <<"fixture-bootstrap">>, Body)),
+    ?assertMatch({ok, replay, _}, tx(Conn, CtxB, <<"fixture-bootstrap">>, Body)),
     ?assertEqual(
         1,
         scalar(Conn, <<
             "SELECT count(*) AS value FROM enterprise_directory_organization_source s"
-            " JOIN organization_member m ON m.organization_id=s.organization_id"
-            " WHERE s.external_organization_id='bootstrap' AND m.user_id=977001 AND m.role='owner'"
+            " JOIN enterprise_integration_org_binding b ON b.system_id = s.integration_system_id"
+            " AND b.external_organization_id = s.external_organization_id"
+            " JOIN organization o ON o.id = s.organization_id"
+            " WHERE s.external_organization_id='bootstrap' AND o.owner_claim_status='pending_claim'"
+            " AND b.organization_id = s.organization_id"
         >>)
     ),
     ?assertEqual(UserCount, scalar(Conn, <<"SELECT count(*) AS value FROM \"user\"">>)),
-    ?assertEqual(
-        0,
-        scalar(Conn, <<
-            "SELECT count(*) AS value FROM enterprise_application_grant_scope gs"
-            " JOIN enterprise_directory_organization_source s ON gs.grant_id=s.bootstrap_grant_id"
-            " WHERE s.external_organization_id='bootstrap'"
-            " AND gs.scope IN ('oa:login:issue','sso:exchange')"
-        >>)
-    ),
     ?assertEqual(WorkspaceCount, scalar(Conn, <<"SELECT count(*) AS value FROM workspace">>)),
-    ?assertMatch(
-        {ok, _}, enterprise_oa_login_repo:authority_tx(Conn, AppId, maps:get(credential_id, Ctx))
-    ),
-    disable_bootstrap(Conn, Ctx, AppId, Until, Body).
+    disable_bootstrap(Conn, CtxB, Body).
 
-disable_bootstrap(Conn, Ctx, AppId, Until, Body) ->
-    {ok, _, _} = epgsql:squery(Conn, "BEGIN"),
-    try
-        ?assertMatch(
-            {ok, _},
-            enterprise_directory_source_config_logic:configure_source_tx(
-                Conn,
-                #{adm_user_id => 977010},
-                AppId,
-                <<"bootstrap">>,
-                #{
-                    confirmed_owner_user_id => 977001,
-                    enabled => false,
-                    authorization_expires_at => Until,
-                    expected_version => 1
-                }
-            )
-        ),
-        {ok, _, _} = epgsql:squery(Conn, "COMMIT")
-    catch
-        DisableClass:DisableReason:DisableStack ->
-            _ = epgsql:squery(Conn, "ROLLBACK"),
-            erlang:raise(DisableClass, DisableReason, DisableStack)
-    end,
-    ?assertMatch({error, _}, tx(Conn, Ctx, <<"fixture-bootstrap">>, Body)),
+disable_bootstrap(Conn, CtxB, Body) ->
+    %% bootstrap 建源行后 disable：同步被拒且行保留（不泄露删除语义）。
+    {ok, _} = elib_pg:query(
+        Conn,
+        <<
+            "UPDATE enterprise_directory_organization_source SET enabled=false"
+            " WHERE integration_system_id=$1 AND external_organization_id='bootstrap'"
+        >>,
+        [maps:get(source_id, CtxB)]
+    ),
+    ?assertMatch({error, _}, tx(Conn, CtxB, <<"fixture-bootstrap">>, Body)),
     ?assertEqual(
         1,
         scalar(Conn, <<
@@ -871,14 +835,30 @@ disable_bootstrap(Conn, Ctx, AppId, Until, Body) ->
 
 concurrent_revocations(State, Ctx) ->
     CredId = maps:get(credential_id, Ctx),
-    AppId = maps:get(application_id, Ctx),
+    AppId = maps:get(source_id, Ctx),
     Cases = [
-        {<<"UPDATE enterprise_application_credential SET status='revoked',revoked_at=clock_timestamp() WHERE id=$1">>,
-            <<"UPDATE enterprise_application_credential SET status='active',revoked_at=NULL WHERE id=$1">>,
-            [CredId]},
-        {<<"UPDATE enterprise_directory_organization_source SET enabled=false WHERE application_id=$1 AND external_organization_id='fixture'">>,
-            <<"UPDATE enterprise_directory_organization_source SET enabled=true WHERE application_id=$1 AND external_organization_id='fixture'">>,
-            [AppId]}
+        {
+            <<
+                "UPDATE enterprise_integration_access_key"
+                " SET status='revoked',revoked_at=clock_timestamp() WHERE id=$1"
+            >>,
+            <<
+                "UPDATE enterprise_integration_access_key"
+                " SET status='active',revoked_at=NULL WHERE id=$1"
+            >>,
+            [CredId]
+        },
+        {
+            <<
+                "UPDATE enterprise_directory_organization_source SET enabled=false"
+                " WHERE integration_system_id=$1 AND external_organization_id='fixture'"
+            >>,
+            <<
+                "UPDATE enterprise_directory_organization_source SET enabled=true"
+                " WHERE integration_system_id=$1 AND external_organization_id='fixture'"
+            >>,
+            [AppId]
+        }
     ],
     lists:foreach(
         fun({Revoke, Restore, Params}) ->
@@ -975,8 +955,12 @@ request_lock_precedes_source_lock(State, Ctx) ->
         await_request_lock(C, Backend, 100),
         {ok, [_]} = elib_pg:query(
             C,
-            <<"SELECT id FROM enterprise_application WHERE id=$1 FOR UPDATE NOWAIT">>,
-            [maps:get(application_id, Ctx)]
+            <<
+                "SELECT integration_system_id FROM enterprise_directory_organization_source"
+                " WHERE integration_system_id=$1 AND external_organization_id='fixture'"
+                " FOR UPDATE NOWAIT"
+            >>,
+            [maps:get(source_id, Ctx)]
         ),
         {ok, _, _} = epgsql:squery(C, "ROLLBACK"),
         receive

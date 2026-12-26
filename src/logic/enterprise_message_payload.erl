@@ -41,33 +41,27 @@ build_payload(Conn, Ctx, Input, SenderKind, SenderUid, Extra) ->
     end.
 
 %% BE08（surgery A.2 :309 改法，F-6）：附件定位按认证来源作用域分支。
-%% system 模式附件必须由**同一来源系统** confirm（防跨来源资源引用）；
-%% 失败语义两分支同形（not_found → resource_not_found，不泄露存在性）。
--spec find_confirmed_source_tx(any(), map(), integer(), integer(), binary()) ->
+%% 附件必须由**同一来源系统** confirm（防跨来源资源引用）；
+%% not_found → resource_not_found（不泄露存在性）。
+-spec find_confirmed_source_tx(any(), map(), integer(), binary()) ->
     {ok, map()} | {error, not_found}.
-find_confirmed_source_tx(Conn, Ctx, OrgId, AppId, ObjectKey) ->
-    case maps:get(source_kind, Ctx, application) of
-        integration_system ->
-            enterprise_asset_repo:find_confirmed_system_tx(
-                Conn, OrgId, maps:get(source_id, Ctx), ObjectKey
-            );
-        _ ->
-            enterprise_asset_repo:find_confirmed_tx(Conn, OrgId, AppId, ObjectKey)
-    end.
+find_confirmed_source_tx(
+    Conn, #{source_kind := integration_system, source_id := SystemId}, OrgId, ObjectKey
+) ->
+    enterprise_asset_repo:find_confirmed_system_tx(Conn, OrgId, SystemId, ObjectKey).
 
 with_confirmed_attachment(Conn, Ctx, Input, SenderKind, SenderUid, Key, Extra) ->
     ObjectKey = maps:get(object_key, Input, undefined),
     case is_binary(ObjectKey) andalso ObjectKey =/= <<>> of
         true ->
             OrgId = maps:get(organization_id, Ctx),
-            AppId = maps:get(application_id, Ctx),
             %% RUN01-CI-SYNC B1-W18：来源作用域分支在本模块本地包装
-            %% find_confirmed_source_tx/5（BE08 A.2；上接 repo 的
+            %% find_confirmed_source_tx/4（BE08 A.2；上接 repo 的
             %% find_confirmed_system_tx/4 与 find_confirmed_tx/4）。
             %% 误写远程模块限定导致 xref undefined call +
             %% dialyzer missing-or-unexported-function 告警
             %% （CI run 47486313824），改回本地包装调用。
-            case find_confirmed_source_tx(Conn, Ctx, OrgId, AppId, ObjectKey) of
+            case find_confirmed_source_tx(Conn, Ctx, OrgId, ObjectKey) of
                 {ok, Att} ->
                     Att0 = #{
                         <<"file_id">> => maps:get(<<"id">>, Att),
@@ -116,7 +110,7 @@ with_confirmed_attachment(Conn, Ctx, Input, SenderKind, SenderUid, Key, Extra) -
 build_link_card(Ctx, Input, SenderKind, SenderUid, Extra) ->
     case card_text(Input, title, <<"title">>, 200) of
         {ok, Title} ->
-            case required_url(Input, url) of
+            case link_card_url(Input, SenderKind) of
                 {ok, Url} ->
                     Card0 = #{<<"title">> => Title, <<"url">> => Url},
                     Card1 = optional_text(Card0, description, Input, <<"description">>, 2000),
@@ -199,6 +193,28 @@ optional_text(Card, Key, Input, Bin, MaxLen) ->
             %% 必填键才走硬失败）
             Card
     end.
+
+link_card_url(Input, <<"system">>) ->
+    case required_url(Input, url) of
+        {ok, Url} when byte_size(Url) =< ?MAX_URL_LEN ->
+            case uri_string:parse(Url) of
+                #{scheme := Scheme, host := Host} = Uri when
+                    (Scheme =:= <<"http">> orelse Scheme =:= <<"https">>), byte_size(Host) > 0
+                ->
+                    case maps:is_key(userinfo, Uri) of
+                        true -> {error, {<<"invalid_request">>, {invalid_field, <<"url">>}}};
+                        false -> {ok, Url}
+                    end;
+                _ ->
+                    {error, {<<"invalid_request">>, {invalid_field, <<"url">>}}}
+            end;
+        {ok, _} ->
+            {error, {<<"invalid_request">>, {invalid_field, <<"url">>}}};
+        {error, _} = Error ->
+            Error
+    end;
+link_card_url(Input, _) ->
+    required_url(Input, url).
 
 required_url(Input, Key) ->
     case maps:get(Key, Input, undefined) of

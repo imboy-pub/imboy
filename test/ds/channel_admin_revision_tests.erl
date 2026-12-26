@@ -3,7 +3,7 @@
 
 snapshot_test_() ->
     [
-        ?_test(pure_mock_fixture:run(fun() -> check(Seen, Result, Expected) end))
+        pure_mock_fixture:isolated(fun() -> check(Seen, Result, Expected) end)
      || {Seen, Result, Expected} <- [
             {{resolved, 12, <<0>>}, {error, should_not_read_pg}, {ok, 12, 0}},
             {
@@ -60,7 +60,7 @@ pending_calls(_) -> 0.
 
 delivery_snapshot_test_() ->
     [
-        ?_test(pure_mock_fixture:run(fun() -> delivery(Live, Expected) end))
+        pure_mock_fixture:isolated(fun() -> delivery(Live, Expected) end)
      || {Live, Expected} <- [
             {
                 {ok, true},
@@ -98,10 +98,10 @@ delivery(Live, Expected) ->
         end
     ).
 
-atomic_role_snapshot_test() ->
+atomic_role_snapshot_test_() ->
     Role = <<"channel-admin:11:17">>,
     Life = <<"channel-lifecycle:11">>,
-    pure_mock_fixture:run(fun() ->
+    pure_mock_fixture:isolated(fun() ->
         pure_mock_fixture:with_mocks(
             [
                 {journal_revision_guard, [
@@ -121,19 +121,17 @@ atomic_role_snapshot_test() ->
 
 posting_precondition_test_() ->
     [
-        ?_test(
-            pure_mock_fixture:run(fun() ->
-                Key = <<"channel-admin:11:17">>,
-                pure_mock_fixture:with_mocks(
-                    [
-                        {journal_revision_guard, [{read, 2, fun(K, _) when K =:= Key -> Seen end}]}
-                    ],
-                    fun() ->
-                        ?assertEqual(Expected, channel_admin_revision:posting_precondition(11, 17))
-                    end
-                )
-            end)
-        )
+        pure_mock_fixture:isolated(fun() ->
+            Key = <<"channel-admin:11:17">>,
+            pure_mock_fixture:with_mocks(
+                [
+                    {journal_revision_guard, [{read, 2, fun(K, _) when K =:= Key -> Seen end}]}
+                ],
+                fun() ->
+                    ?assertEqual(Expected, channel_admin_revision:posting_precondition(11, 17))
+                end
+            )
+        end)
      || {Seen, Expected} <- [
             {{resolved, 4, <<1>>}, {ok, {<<"channel-admin:11:17">>, 4, <<1>>}}},
             {{resolved, 5, <<0>>}, {error, channel_publish_forbidden}},

@@ -25,10 +25,10 @@ e2ee_pipeline_test_() ->
             {foreach, fun setup/0, fun cleanup/1, [
                 {"数字开头裸密文 payload + e2ee envelope 全链路落正式表保真",
                     fun test_raw_ciphertext_payload_survives_pipeline/0},
-                {"经 msg_c2c_logic:c2c/3 正常路径发送的 e2ee 消息全链路保真",
-                    fun test_via_c2c_logic_survives_pipeline/0},
-                {"E2EE-060 PFv3 per-device fan-out 信封落 jsonb 后再出站线上帧逐字节保真",
-                    fun test_pfv3_fanout_survives_pipeline_and_wire/0},
+                {"经 msg_c2c_logic:c2c/3 的 e2ee 发送按 WAL fail-closed 拒收且不落库",
+                    fun test_via_c2c_logic_e2ee_fail_closed/0},
+                {"E2EE-060 PFv3 per-device fan-out 信封经 staging 落 jsonb 后再出站线上帧逐字节保真",
+                    fun test_pfv3_fanout_survives_staging_and_wire/0},
                 {"A2-a sender_did 从 staging 经 worker 落 msg_c2c，并出现在离线信封顶层",
                     fun test_sender_did_survives_pipeline_to_offline_envelope/0}
             ]};
@@ -43,12 +43,14 @@ setup() ->
     ok = msg_store_repo:ensure_table_exists(),
     {ok, User1} = create_test_user(<<"e2ee_pipe_u1">>),
     {ok, User2} = create_test_user(<<"e2ee_pipe_u2">>),
-    Context = #{user1 => User1, user2 => User2},
+    Wal = wal_eunit_support:install([User1, User2]),
+    Context = #{user1 => User1, user2 => User2, wal => Wal},
     persistent_term:put({?MODULE, test_context}, Context),
     Context.
 
-cleanup(_Context) ->
+cleanup(Context) ->
     persistent_term:erase({?MODULE, test_context}),
+    wal_eunit_support:cleanup(maps:get(wal, Context)),
     ok.
 
 %% ===================================================================
@@ -93,13 +95,14 @@ test_raw_ciphertext_payload_survives_pipeline() ->
     E2EEDecoded = jsone:decode(maps:get(<<"e2ee">>, Row), [{object_format, map}]),
     ?assertEqual(E2EE, E2EEDecoded).
 
-%% 走生产真实入口 msg_c2c_logic:c2c/3（客户端 JSON 帧解出的 payload 形态），
-%% 覆盖 message_policy:encode_payload/1 之后的全链路。
-test_via_c2c_logic_survives_pipeline() ->
+%% 当前 WAL-only 受理契约：普通单聊发送面 fail-closed 拒收 E2EE 消息，
+%% 不写 staging/正式表，也不产生 journal ack；密文保真由原始 staging
+%% 边界测试（上方 raw ciphertext / PFv3）继续覆盖。
+test_via_c2c_logic_e2ee_fail_closed() ->
     Context = get_context(),
     User1 = maps:get(user1, Context),
     User2 = maps:get(user2, Context),
-    ok = ensure_friends(User1, User2),
+    Wal = maps:get(wal, Context),
 
     MsgId = integer_to_binary(elib_tsid:generate(msg_c2c)),
     E2EE = #{
@@ -108,32 +111,44 @@ test_via_c2c_logic_survives_pipeline() ->
         <<"tag">> => <<"a2ptaWhnZmVkY2Jh">>,
         <<"alg">> => <<"AES-256-GCM">>
     },
+    Auth = maps:get(User1, maps:get(auths, Wal)),
     Data = #{
         <<"to">> => integer_to_binary(User2),
-        <<"payload">> => #{<<"body">> => <<"[E2EE]"/utf8>>},
-        <<"created_at">> => elib_dt:now(),
+        <<"payload">> => #{<<"text">> => <<"[E2EE]"/utf8>>},
+        <<"created_at">> => elib_dt:millisecond(),
         <<"msg_type">> => <<"text">>,
-        <<"action">> => <<"send">>,
-        <<"e2ee">> => E2EE
+        <<"action">> => <<>>,
+        <<"e2ee">> => E2EE,
+        <<"sender_did">> => maps:get(auth_did, Auth),
+        <<"sender_dtype">> => <<"phone">>,
+        journal_auth_context => Auth
     },
-    ok = msg_c2c_logic:c2c(MsgId, User1, Data),
-
-    {ok, Row} = wait_for_final_row(MsgId),
-    PayloadDecoded = jsone:decode(maps:get(<<"payload">>, Row), [{object_format, map}]),
-    ?assertEqual(#{<<"body">> => <<"[E2EE]"/utf8>>}, PayloadDecoded),
-
-    E2EEDecoded = jsone:decode(maps:get(<<"e2ee">>, Row), [{object_format, map}]),
-    ?assertEqual(E2EE, E2EEDecoded).
+    ?assertMatch(
+        {reply, #{
+            <<"id">> := MsgId,
+            <<"type">> := <<"S2C">>,
+            <<"action">> := <<"service_unavailable">>
+        }},
+        msg_c2c_logic:c2c(MsgId, User1, Data)
+    ),
+    ?assertEqual({error, not_found}, msg_c2c_repo:find_msg_by_id(MsgId)),
+    ?assertEqual(
+        {ok, []},
+        elib_pg:query(
+            <<"SELECT 1 FROM public.msg_store_staging WHERE type='c2c' AND msg_id=$1">>,
+            [MsgId]
+        )
+    ),
+    ok.
 
 %% E2EE-060：闭合 "客户端 fixture → 生产入口 → PostgreSQL jsonb → 出站 WS 帧"
 %% 这一整条链。PFv3 信封的 protected_header/header_hash/ciphertext 是
 %% base64url（含 - 与 _、无填充），任何一处转义或裁剪都等价于消息永久不可
 %% 解密；服务端不持密钥，事后无法修复。
-test_pfv3_fanout_survives_pipeline_and_wire() ->
+test_pfv3_fanout_survives_staging_and_wire() ->
     Context = get_context(),
     User1 = maps:get(user1, Context),
     User2 = maps:get(user2, Context),
-    ok = ensure_friends(User1, User2),
 
     MsgId = integer_to_binary(elib_tsid:generate(msg_c2c)),
     %% chat_network_service.dart buildOlmFanOutPayload 的实际产出形状
@@ -161,15 +176,24 @@ test_pfv3_fanout_survives_pipeline_and_wire() ->
             }
         }
     },
-    Data = #{
-        <<"to">> => integer_to_binary(User2),
-        <<"payload">> => #{<<"body">> => <<>>},
-        <<"created_at">> => elib_dt:now(),
-        <<"msg_type">> => <<"text">>,
-        <<"action">> => <<"message">>,
-        <<"e2ee">> => E2EE
-    },
-    ok = msg_c2c_logic:c2c(MsgId, User1, Data),
+    Now = elib_dt:now(),
+    PayloadBin = jsone:encode(#{<<"body">> => <<>>}, [native_utf8]),
+    ?assertMatch(
+        {ok, _},
+        msg_store_ds:stage(
+            <<"c2c">>,
+            MsgId,
+            <<"text">>,
+            <<"message">>,
+            E2EE,
+            PayloadBin,
+            User1,
+            User2,
+            Now,
+            Now
+        )
+    ),
+    ok = msg_store_ds:enqueue(<<"c2c">>, MsgId, #{}),
 
     %% 1) PostgreSQL jsonb 往返：信封语义完全一致，未知/嵌套字段未被裁剪
     {ok, Row} = wait_for_final_row(MsgId),

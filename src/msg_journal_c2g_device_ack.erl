@@ -83,20 +83,20 @@ accept(ExpectedGroup, TargetId, Auth, Deadline) ->
     try
         {ok, Proof} = msg_journal_ws_session:proof(Auth),
         {ok, {ok, #{partition_key := PartitionKey} = Target}, _} =
-            imboy_journal:get_event(TargetId, remaining(Deadline)),
+            msg_journal_route:get_event(TargetId, remaining(Deadline)),
         %% A device confirms a message and an action through the same receipt, so
         %% both group partitions are acceptable targets. Anything else is not a
         %% confirmable fact.
         Group = target_group(PartitionKey),
         true = Group > 0 andalso (ExpectedGroup =:= undefined orelse ExpectedGroup =:= Group),
         Partition = <<"c2g:", (integer_to_binary(Group))/binary>>,
-        {ok, {ok, #{cutover_epoch := Epoch}}, _} = imboy_journal:partition_cutover(
+        {ok, {ok, #{cutover_epoch := Epoch}}, _} = msg_journal_route:partition_cutover(
             Partition, remaining(Deadline)
         ),
         {ok, CurrentProof} = msg_journal_ws_session:proof(Auth),
         true = msg_journal_ws_session:same_authority(Proof, CurrentProof),
         {ok, {ok, Kind, ReceiptId, _, _}, _} =
-            imboy_journal:append_group_device_ack(
+            msg_journal_route:append_group_device_ack(
                 Group, Epoch, Target, CurrentProof, remaining(Deadline)
             ),
         true = Kind =:= committed orelse Kind =:= duplicate,

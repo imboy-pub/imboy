@@ -97,7 +97,7 @@ access_token(Deadline) ->
 request_access_token(Deadline) ->
     % curl 'https://aip.baidubce.com/oauth/2.0/token?grant_type=client_credentials&client_id=[API
     % Key]&client_secret=[Secret Key]'
-    Conf = config_ds:env(qianfan),
+    Conf = qianfan_config(),
     %
     AppId = maps:get(api_key, Conf),
     %
@@ -122,6 +122,14 @@ request_access_token(Deadline) ->
         Deadline
     ),
     maps:get(<<"access_token">>, RespMap).
+
+%% config_ds is generic; Qianfan has always required the same map shape.
+-spec qianfan_config() -> map().
+qianfan_config() ->
+    case config_ds:env(qianfan) of
+        #{} = Conf -> Conf;
+        Conf -> error({badmap, Conf})
+    end.
 
 post(URL, Data, Headers, infinity) ->
     elib_req:post(URL, Data, Headers);
@@ -201,9 +209,9 @@ token_cache_operation({set, Key, Token}) ->
 %% @example
 %% qianfan_api:signature("POST", URL, Headers).
 %% @see https://cloud.baidu.com/doc/Reference/s/hjwvz1y4f
--spec signature(string(), binary(), list()) -> [binary()].
+-spec signature(string(), binary(), list()) -> [binary() | string()].
 signature(Method, URL, Headers) ->
-    Conf = config_ds:env(qianfan),
+    Conf = qianfan_config(),
     % accessKeyId
     Ak = maps:get(auth_access_key, Conf),
     %
@@ -255,8 +263,9 @@ canonical_uri(URL) ->
             %% uri_string:parse/1 出错返回三元组 {error, Atom, Term}
             {error, _, _} -> #{path => <<"/">>, query => <<>>}
         end,
-    CanonicalURI = maps:get(path, R1, <<"/">>),
-    Query = maps:get(query, R1, <<>>),
+    %% uri_string:parse/1 preserves these components as binaries for binary input.
+    <<_/binary>> = CanonicalURI = maps:get(path, R1, <<"/">>),
+    <<_/binary>> = Query = maps:get(query, R1, <<>>),
     % Result = uri_string:parse(elib_str:replace(<<"https://bos.cn-n1.baidubce.com/example/hhh?s=1">>, "%2F", "/")).
     {CanonicalURI, cow_uri:urldecode(generate(Query))}.
 
@@ -309,7 +318,7 @@ encode_pair(Key, Value) ->
 %% @example
 %% Headers = [{"Host","bj.bcebos.com"}, {"x-bce-date","2015-04-27T08:23:49Z"}],
 %% qianfan_api:canonical_header(Headers).
--spec canonical_header(list()) -> {string(), string()}.
+-spec canonical_header(list()) -> {iolist(), string()}.
 canonical_header(Headers) ->
     % Step 1: Select and convert headers to lowercase
     SelectedHeaders = lists:filtermap(

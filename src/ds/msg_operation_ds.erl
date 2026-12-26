@@ -32,9 +32,13 @@ register_read_notice(MsgId, FromUid, ToUid, Payload) ->
 %% @param MsgId 消息ID
 %% @param FromId 发送者用户ID
 %% @return ok | {error, Reason}
+%% 企业单聊（conversation_kind='organization_direct'）行只能经其自身的
+%% 授权+审计路径撤回/删除；个人操作命中 0 行，不改变企业数据。
 -spec delete_c2c_msg(binary(), integer()) -> ok | {error, term()}.
 delete_c2c_msg(MsgId, FromId) ->
-    Where = <<"WHERE msg_id = $1 AND from_id = $2">>,
+    Where =
+        <<"WHERE msg_id = $1 AND from_id = $2",
+            " AND conversation_kind IS DISTINCT FROM 'organization_direct'">>,
     case msg_c2c_repo:delete_msg(Where, [MsgId, FromId]) of
         {ok, _} -> ok;
         {error, Reason} -> {error, Reason}

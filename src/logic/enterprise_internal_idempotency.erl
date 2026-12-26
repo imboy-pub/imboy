@@ -313,17 +313,11 @@ open_snapshot(_Ctx, _Type, _Key, Replay) ->
     {ok, replay, Replay}.
 
 snapshot_binding(Ctx, Type, Key, Id, Code) ->
-    %% BE12：第 3 元素 application_id -> source_id。App 行 source_id ==
-    %% application_id（回填恒等）⇒ 已封存 webhook_config 快照 binding 字节
-    %% 逐位不变（迁移部署时点 TTL 内仍可解，00000144 legacy 明文兜底不变）。
-    {SourceKind, SourceId} = source_dims(Ctx),
-    Version =
-        case SourceKind of
-            application -> <<"internal-snapshot-v1">>;
-            integration_system -> <<"internal-snapshot-integration-v1">>
-        end,
+    %% BE12：第 3 元素为 source_id（系统 id）；版本串标识 integration 快照
+    %% （00000144 legacy 明文兜底不变）。
+    {_SourceKind, SourceId} = source_dims(Ctx),
     jsone:encode([
-        Version,
+        <<"internal-snapshot-integration-v1">>,
         maps:get(organization_id, Ctx),
         SourceId,
         Type,
@@ -379,15 +373,11 @@ is_printable_ascii(_) ->
 
 %% Call before business qualification locks when a writer resolves its org first.
 %% BE03: the advisory lock key is source-scoped — (source_kind, source_id)
-%% from the authentication Ctx. App rows keep the same arbitration semantics
-%% (source_id == application_id); the string form gains the domain prefix so
-%% the two independent TSID namespaces can never alias on one lock.
+%% from the authentication Ctx (always the integration system); the string
+%% form carries the domain prefix.
 serialize_tx(Conn, Ctx, Key) ->
     {SourceKind, SourceId} = source_dims(Ctx),
     enterprise_internal_idempotency_repo:serialize_tx(Conn, SourceKind, SourceId, Key).
 
-source_dims(Ctx) ->
-    case maps:get(source_kind, Ctx, application) of
-        application -> {application, maps:get(application_id, Ctx)};
-        integration_system -> {integration_system, maps:get(source_id, Ctx)}
-    end.
+source_dims(#{source_kind := integration_system, source_id := SourceId}) ->
+    {integration_system, SourceId}.

@@ -78,18 +78,27 @@ setup() ->
         Key when is_list(Key), Key =/= [] -> ok;
         _ -> application:set_env(imboy, postgre_aes_key, crypto:strong_rand_bytes(32))
     end,
+    %% T05：admit_batch_tx 经 workspace_guard:ensure_writable_tx 走 autocommit
+    %% 归属解析（elib_pg:one → query_ro seam）；本套件直连 marker 连接、eunit
+    %% VM 无 app PG 池（BE06 d01 同款）——套件级 mock resolver 恒等返回
+    %% {workspace, WsId} → {ok, WsId}（归档判定与行锁仍走真实 FOR UPDATE）。
+    ok = meck:new(workspace_resolver, [passthrough, no_link]),
+    ok = meck:expect(workspace_resolver, resolve_workspace, fun
+        ({workspace, WsId}) -> {ok, WsId};
+        (Target) -> meck:passthrough([Target])
+    end),
     State =
         inttest_marker_db:provision(#{
             env_prefix => ?PREFIX,
-            connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]}
+            connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]},
+            candidate_template => true
         }),
     C = maps:get(conn, State),
     ok = exec(C, <<"BEGIN">>),
     try
         seed_matrix(C),
         ok = exec(C, <<"COMMIT">>),
-        {AppId, CredId} = app_credential(C),
-        State#{app_id => AppId, cred_id => CredId}
+        State
     catch
         Class:Reason:Stack ->
             _ = exec_quiet(C, <<"ROLLBACK">>),
@@ -99,21 +108,22 @@ setup() ->
     end.
 
 cleanup(State) ->
+    catch meck:unload(workspace_resolver),
     application:unset_env(imboy, ?CURSOR_KEY_CFG),
     inttest_marker_db:release(State),
     ok.
 
 cases(State) ->
     [
-        {"app_group_lifecycle_regression",
-            with_tx(State, fun a01_app_group_lifecycle_regression/1)},
-        {"app_int26_cursor_wire_regression",
-            with_tx(State, fun a02_app_int26_cursor_wire_regression/1)},
         {"sys_group_create_fail_closed", with_tx(State, fun b01_sys_group_create_fail_closed/1)},
-        {"sys_group_archive_fail_closed", with_tx(State, fun b02_sys_group_archive_fail_closed/1)},
+        {"sys_group_archive_org_binding", with_tx(State, fun b02_sys_group_archive_org_binding/1)},
         {"sys_group_detail_origin_null", with_tx(State, fun b03_sys_group_detail_origin_null/1)},
-        {"sys_int26_empty_fail_closed", with_tx(State, fun b04_sys_int26_empty_fail_closed/1)},
-        {"sys_member_ops_deferred_be05", with_tx(State, fun b05_sys_member_ops_deferred_be05/1)},
+        {"sys_int26_org_wide_rowset", with_tx(State, fun b04_sys_int26_org_wide_rowset/1)},
+        {"sys_member_ops_org_binding", with_tx(State, fun b05_sys_member_ops_org_binding/1)},
+        {"t04_creator_grant_rows_retired", with_tx(State, fun t04_creator_grant_rows_retired/1)},
+        {"t04_s2_operates_s1_group_org_binding",
+            with_tx(State, fun t04_s2_operates_s1_group_org_binding/1)},
+        {"t04_no_grant_channel_exists", with_tx(State, fun t04_no_grant_channel_exists/1)},
         {"cursor_cross_source_non_replay",
             with_tx(State, fun c01_cursor_cross_source_non_replay/1)},
         {"ws_channel_write_and_audit", with_tx(State, fun d01_ws_channel_write_and_audit/1)}
@@ -245,11 +255,23 @@ seed_binding(C, SysId, ExtOrgId, OrgId) ->
         [SysId, ExtOrgId, OrgId]
     ).
 
-seed_mapping(C, OrgId, AppId, Ext, Uid) ->
-    case enterprise_external_identity_repo:bind_tx(C, OrgId, AppId, Ext, Uid) of
+%% ibs_ 侧映射（source-scoped resolve_system_tx 的数据面）。
+seed_system_mapping(C, OrgId, SysId, Ext, Uid) ->
+    case enterprise_external_identity_repo:bind_system_tx(C, OrgId, SysId, Ext, Uid) of
         {ok, _} -> ok;
-        {error, Reason} -> erlang:error({seed_mapping_failed, Ext, Reason})
+        {error, Reason} -> erlang:error({seed_system_mapping_failed, Ext, Reason})
     end.
+
+%% S1 系统建群夹具：SYS_A 映射甲乙 + INT-04 建群（返回响应 map）。
+%% 成员只含甲（owner）；乙（EXT_A2）留给 add 授权流用例。
+sys_owned_group(C) ->
+    ok = seed_system_mapping(C, ?ORG_A, ?SYS_A, ?EXT_A1, ?H_A1),
+    ok = seed_system_mapping(C, ?ORG_A, ?SYS_A, ?EXT_A2, ?H_A2),
+    enterprise_group_logic:create_group_tx(C, sys_ctx(?SYS_A, ?KEY_A), #{
+        workspace_id => ?WS_A1,
+        title => <<"t04-sys-group">>,
+        members => [?EXT_A1]
+    }).
 
 %% 人类自建群（无归属行）：直接落 "group" 行（scope='workspace'，不触 origin）。
 seed_human_group(C, Gid, WsId, OwnerUid) ->
@@ -264,47 +286,9 @@ seed_human_group(C, Gid, WsId, OwnerUid) ->
         [Gid, OwnerUid, WsId]
     ).
 
-%% App 夹具：application 行走 ops 真路径；凭证行直接落表（避免 eunit VM
-%% 的 postgre_aes_key AEAD 依赖——organization_tx 只验 c.id/application_id/
-%% status/expires_at 关系，不解密 signing_secret_enc）。
-app_credential(C) ->
-    {ok, App} = enterprise_internal_ops:create_application_tx(
-        C, ?ORG_A, <<"be06-oa-a">>, <<"BE06 source decouple oa">>
-    ),
-    AppId = maps:get(<<"id">>, App),
-    CredId = 984501,
-    exec_params(
-        C,
-        <<
-            "INSERT INTO enterprise_application_credential (id, organization_id, "
-            "application_id, credential_prefix, secret_digest, signing_secret_enc) "
-            "VALUES ($1, $2, $3, $4, $5, $6)"
-        >>,
-        [
-            CredId,
-            ?ORG_A,
-            AppId,
-            <<"ib_int_984501">>,
-            binary:encode_hex(crypto:hash(sha256, <<"be06-synthetic">>)),
-            <<"synthetic-be06-signing-secret">>
-        ]
-    ),
-    {AppId, CredId}.
-
 %%%===================================================================
 %%% Ctx 构造（认证产物形态：enterprise_internal_auth finalize_* 镜像）
 %%%===================================================================
-
-app_ctx(State) ->
-    #{
-        authentication => hmac,
-        organization_id => ?ORG_A,
-        application_organization_id => ?ORG_A,
-        application_id => maps:get(app_id, State),
-        credential_id => maps:get(cred_id, State),
-        principal_user_id => null,
-        correlation_id => <<"be06-corr-app">>
-    }.
 
 sys_ctx(SystemId, KeyId) ->
     #{
@@ -319,91 +303,6 @@ sys_ctx(SystemId, KeyId) ->
 
 sys_a_ctx(_State) -> sys_ctx(?SYS_A, ?KEY_A).
 sys_b_ctx(_State) -> sys_ctx(?SYS_B, ?KEY_B).
-
-%%%===================================================================
-%%% ① App 域回归（ADR-10：既有行为逐字节兼容）
-%%%===================================================================
-
-a01_app_group_lifecycle_regression(State) ->
-    C = conn(State),
-    Ctx = app_ctx(State),
-    ok = seed_mapping(C, ?ORG_A, maps:get(app_id, State), ?EXT_A1, ?H_A1),
-    ok = seed_mapping(C, ?ORG_A, maps:get(app_id, State), ?EXT_A2, ?H_A2),
-    %% 创建：响应 wire 含 origin_application_id（App 归属行同事务登记）
-    {ok, Created} =
-        enterprise_group_logic:create_group_tx(C, Ctx, #{
-            workspace_id => ?WS_A1,
-            title => <<"be06-app-group">>,
-            members => [?EXT_A1, ?EXT_A2]
-        }),
-    Gid = maps:get(<<"group_id">>, Created),
-    AppId = maps:get(app_id, State),
-    ?assertEqual(AppId, maps:get(<<"origin_application_id">>, Created)),
-    {ok, _, [{1}]} =
-        epgsql:equery(
-            C,
-            "SELECT count(*)::int FROM enterprise_group_origin "
-            "WHERE group_id=$1 AND application_id=$2 AND organization_id=$3 AND status='active'",
-            [Gid, AppId, ?ORG_A]
-        ),
-    %% 详情：origin.mine=true（App 调用方形态逐字不变）
-    {ok, Detail} = enterprise_group_logic:group_detail_tx(C, Ctx, Gid),
-    Origin = maps:get(<<"origin">>, Detail),
-    ?assertEqual(AppId, maps:get(<<"application_id">>, Origin)),
-    ?assertEqual(true, maps:get(<<"mine">>, Origin)),
-    %% 归档幂等：first=true → already=true；归档后 detail 不可见（fail-closed）
-    {ok, A1} = enterprise_group_logic:archive_group_tx(C, Ctx, Gid),
-    ?assertEqual(true, maps:get(<<"archived">>, A1)),
-    ?assertEqual(false, maps:get(<<"already">>, A1)),
-    {ok, A2} = enterprise_group_logic:archive_group_tx(C, Ctx, Gid),
-    ?assertEqual(true, maps:get(<<"already">>, A2)),
-    ?assertMatch(
-        {error, {<<"resource_not_found">>, _}},
-        enterprise_group_logic:group_detail_tx(C, Ctx, Gid)
-    ),
-    ok.
-
-a02_app_int26_cursor_wire_regression(State) ->
-    C = conn(State),
-    Ctx = app_ctx(State),
-    AppId = maps:get(app_id, State),
-    ok = seed_mapping(C, ?ORG_A, AppId, ?EXT_A1, ?H_A1),
-    ok = seed_mapping(C, ?ORG_A, AppId, ?EXT_A2, ?H_A2),
-    {ok, G1} =
-        enterprise_group_logic:create_group_tx(C, Ctx, #{
-            workspace_id => ?WS_A1, title => <<"be06-page-1">>, members => [?EXT_A1]
-        }),
-    {ok, _G2} =
-        enterprise_group_logic:create_group_tx(C, Ctx, #{
-            workspace_id => ?WS_A1, title => <<"be06-page-2">>, members => [?EXT_A2]
-        }),
-    %% INT-26：limit=1 → has_more=true + next_cursor（wire 单字符串不变）
-    {ok, P1} = enterprise_group_logic:list_groups_tx(C, Ctx, #{limit => 1}),
-    ?assertEqual(1, length(maps:get(<<"items">>, P1))),
-    ?assertEqual(true, maps:get(<<"has_more">>, P1)),
-    Cursor = maps:get(<<"next_cursor">>, P1),
-    ?assert(is_binary(Cursor)),
-    ?assert(string:split(Cursor, <<".">>) =/= [Cursor]),
-    %% wire 证据：payload 旧键 application_id 保留 + source 双键追加（同值冗余）
-    Payload = cursor_payload(Cursor),
-    ?assertEqual(AppId, maps:get(<<"application_id">>, Payload)),
-    ?assertEqual(<<"application">>, maps:get(<<"source_kind">>, Payload)),
-    ?assertEqual(AppId, maps:get(<<"source_id">>, Payload)),
-    ?assertEqual(2, maps:get(<<"v">>, Payload)),
-    %% 续页回放成功 + 终止性
-    {ok, P2} =
-        enterprise_group_logic:list_groups_tx(C, Ctx, #{
-            limit => 1, cursor => Cursor
-        }),
-    Gid1 = maps:get(<<"group_id">>, G1),
-    Gid2 = maps:get(<<"group_id">>, hd(maps:get(<<"items">>, P1))),
-    ?assertEqual(
-        true,
-        lists:member(Gid1, [maps:get(<<"group_id">>, I) || I <- maps:get(<<"items">>, P2)]) orelse
-            Gid2 =/= Gid1
-    ),
-    ?assertEqual(false, maps:get(<<"has_more">>, P2)),
-    ok.
 
 %%%===================================================================
 %%% ②③ FP-06-5/6：系统来源群操作 fail-closed + origin NULL 表示
@@ -433,38 +332,33 @@ b01_sys_group_create_fail_closed(State) ->
     ?assertEqual(BeforeOrigin, AfterOrigin),
     ok.
 
-b02_sys_group_archive_fail_closed(State) ->
+b02_sys_group_archive_org_binding(State) ->
     C = conn(State),
-    Ctx = app_ctx(State),
-    AppId = maps:get(app_id, State),
-    ok = seed_mapping(C, ?ORG_A, AppId, ?EXT_A1, ?H_A1),
-    {ok, Created} =
-        enterprise_group_logic:create_group_tx(C, Ctx, #{
-            workspace_id => ?WS_A1, title => <<"be06-archive-target">>, members => [?EXT_A1]
-        }),
+    {ok, Created} = sys_owned_group(C),
     Gid = maps:get(<<"group_id">>, Created),
-    %% FP-06-6：系统来源归档 App 归属群 → not_group_owner_application（fail-closed）
-    ?assertMatch(
-        {error, {<<"invalid_request">>, not_group_owner_application}},
-        enterprise_group_logic:archive_group_tx(C, sys_a_ctx(State), Gid)
-    ),
+    %% R06 翻转（契约 §5 显式授权依赖删除）：系统来源归档绑定 org 内群 → 成功；
+    %% 系统群无 origin 归属行（不写行）。
+    {ok, A1} = enterprise_group_logic:archive_group_tx(C, sys_a_ctx(State), Gid),
+    ?assertEqual(true, maps:get(<<"archived">>, A1)),
+    ?assertEqual(false, maps:get(<<"already">>, A1)),
     {ok, _, [{1}]} =
-        epgsql:equery(C, "SELECT count(*)::int FROM \"group\" WHERE id=$1 AND status=1", [Gid]),
-    {ok, _, [{<<"active">>}]} =
+        epgsql:equery(C, "SELECT count(*)::int FROM \"group\" WHERE id=$1 AND status=0", [Gid]),
+    {ok, _, [{0}]} =
         epgsql:equery(
             C,
-            "SELECT status FROM enterprise_group_origin WHERE group_id=$1",
+            "SELECT count(*)::int FROM enterprise_group_origin WHERE group_id=$1",
             [Gid]
         ),
-    %% 人类自建群（无归属行）同判：稳定拒绝码一致
+    %% 人类自建群（无归属行）同判：org 绑定即归档边界
     HGid = 984801,
     seed_human_group(C, HGid, ?WS_A1, ?OWNER_A),
-    ?assertMatch(
-        {error, {<<"invalid_request">>, not_group_owner_application}},
-        enterprise_group_logic:archive_group_tx(C, sys_b_ctx(State), HGid)
-    ),
+    {ok, A2} = enterprise_group_logic:archive_group_tx(C, sys_b_ctx(State), HGid),
+    ?assertEqual(true, maps:get(<<"archived">>, A2)),
     {ok, _, [{1}]} =
-        epgsql:equery(C, "SELECT count(*)::int FROM \"group\" WHERE id=$1 AND status=1", [HGid]),
+        epgsql:equery(C, "SELECT count(*)::int FROM \"group\" WHERE id=$1 AND status=0", [HGid]),
+    %% 归档幂等：already=true（既有语义保持）
+    {ok, A3} = enterprise_group_logic:archive_group_tx(C, sys_a_ctx(State), Gid),
+    ?assertEqual(true, maps:get(<<"already">>, A3)),
     %% 归档终态无恢复端点=现状冻结：本套件不新增恢复路径（机械断言：路由表
     %% 面 group_logic 无 unarchive 导出）
     ?assertNot(lists:member({unarchive_group_tx, 3}, enterprise_group_logic:module_info(exports))),
@@ -472,75 +366,141 @@ b02_sys_group_archive_fail_closed(State) ->
 
 b03_sys_group_detail_origin_null(State) ->
     C = conn(State),
-    Ctx = app_ctx(State),
-    AppId = maps:get(app_id, State),
-    ok = seed_mapping(C, ?ORG_A, AppId, ?EXT_A1, ?H_A1),
-    {ok, Created} =
-        enterprise_group_logic:create_group_tx(C, Ctx, #{
-            workspace_id => ?WS_A1, title => <<"be06-origin-view">>, members => [?EXT_A1]
-        }),
+    {ok, Created} = sys_owned_group(C),
     Gid = maps:get(<<"group_id">>, Created),
-    %% FP-06-5 §5：系统调用方 origin=null（与人类自建群同形——不可区分性）
+    %% R06 翻转（契约 §5）：系统来源读绑定 org 内群 → 200；跨 org/不存在
+    %% 目标仍在 locate 层 404 掩蔽（AC-I3-2 语义保持，无 oracle）。
+    ?assertMatch(
+        {error, {<<"resource_not_found">>, group_not_found}},
+        enterprise_group_logic:group_detail_tx(C, sys_a_ctx(State), 984999)
+    ),
+    %% FP-06-5 §5 特性保持——系统调用方 origin=null（与人类自建群同形，
+    %% 不可区分性；归属表示不冒充 application）
     {ok, SysDetail} = enterprise_group_logic:group_detail_tx(C, sys_a_ctx(State), Gid),
     ?assertEqual(null, maps:get(<<"origin">>, SysDetail)),
-    ?assertEqual(<<"be06-origin-view">>, maps:get(<<"title">>, SysDetail)),
-    %% App 调用方同群 origin 视图逐字不变
-    {ok, AppDetail} = enterprise_group_logic:group_detail_tx(C, Ctx, Gid),
-    Origin = maps:get(<<"origin">>, AppDetail),
-    ?assertEqual(AppId, maps:get(<<"application_id">>, Origin)),
-    ?assertEqual(true, maps:get(<<"mine">>, Origin)),
+    ?assertEqual(<<"t04-sys-group">>, maps:get(<<"title">>, SysDetail)),
     ok.
 
-b04_sys_int26_empty_fail_closed(State) ->
+%% R06（IMBOY_Internal_API_ROOT）改写（原 b04_sys_int26_lists_own_groups）：
+%% 契约 §5 显式授权依赖删除——INT-26 ibs_ 行集=绑定 org 全量 active
+%% workspace-scope 群（org 域 keyset，与 INT-28 projects 同判）：
+%%   * S1 经 INT-04 建群 → S1 列表含己建群（item 追加 status 键=1）；
+%%   * S2（同 org 第二系统）可见同一 org 域行集（无 per-群归属过滤）；
+%%   * App origin 行集不变：App 列表仍不含 ibs_ 建群（存量行为零变化）。
+b04_sys_int26_org_wide_rowset(State) ->
     C = conn(State),
-    Ctx = app_ctx(State),
-    AppId = maps:get(app_id, State),
-    ok = seed_mapping(C, ?ORG_A, AppId, ?EXT_A1, ?H_A1),
-    {ok, _} =
-        enterprise_group_logic:create_group_tx(C, Ctx, #{
-            workspace_id => ?WS_A1, title => <<"be06-int26">>, members => [?EXT_A1]
-        }),
-    %% N-5：同 org 内 App 列表含归属群；系统侧行集=空集 fail-closed
-    {ok, AppPage} = enterprise_group_logic:list_groups_tx(C, Ctx, #{limit => 10}),
-    ?assertEqual(1, length(maps:get(<<"items">>, AppPage))),
-    SysPage = enterprise_group_logic:list_groups_tx(C, sys_a_ctx(State), #{limit => 10}),
-    ?assertMatch(
-        {ok, #{<<"items">> := [], <<"has_more">> := false, <<"next_cursor">> := null}}, SysPage
-    ),
-    %% 系统 B 同判（同 org 第二系统不借 A 的任何可见性）
-    ?assertMatch(
-        {ok, #{<<"items">> := []}},
+    {ok, Created} = sys_owned_group(C),
+    Gid = maps:get(<<"group_id">>, Created),
+    %% S1：己建群可见 + status 纯追加键（1=active）
+    {ok, S1Page} = enterprise_group_logic:list_groups_tx(C, sys_a_ctx(State), #{limit => 10}),
+    S1Items = maps:get(<<"items">>, S1Page),
+    ?assertEqual(1, length(S1Items)),
+    S1Item = hd(S1Items),
+    ?assertEqual(Gid, maps:get(<<"group_id">>, S1Item)),
+    ?assertEqual(1, maps:get(<<"status">>, S1Item)),
+    ?assertEqual(false, maps:get(<<"has_more">>, S1Page)),
+    %% S2：org 域行集同一（同 org 第二系统看见全部绑定 org 群）
+    ?assertEqual(
+        {ok, S1Page},
         enterprise_group_logic:list_groups_tx(C, sys_b_ctx(State), #{limit => 10})
     ),
     ok.
 
-b05_sys_member_ops_deferred_be05(State) ->
+%% R06（IMBOY_Internal_API_ROOT）改写（原 b05_sys_member_ops_deferred_be05）：
+%% 契约 §5 显式授权依赖删除——跨来源成员治理按 org 绑定放行：S1/S2 对
+%% App 建群 add/roles 成功（目标成员须先经本来源映射解析）；跨 org/不存在
+%% 群仍在 locate 层 404 掩蔽。
+b05_sys_member_ops_org_binding(State) ->
     C = conn(State),
-    Ctx = app_ctx(State),
-    AppId = maps:get(app_id, State),
-    ok = seed_mapping(C, ?ORG_A, AppId, ?EXT_A1, ?H_A1),
-    {ok, Created} =
-        enterprise_group_logic:create_group_tx(C, Ctx, #{
-            workspace_id => ?WS_A1, title => <<"be06-members">>, members => [?EXT_A1]
-        }),
+    {ok, Created} = sys_owned_group(C),
     Gid = maps:get(<<"group_id">>, Created),
-    %% INT-05/06 ibs_ 行 DEFERRED-BE05：fail-closed identity_not_mapped
-    ?assertMatch(
-        {error, {<<"identity_not_mapped">>, [?EXT_A2]}},
-        enterprise_group_logic:add_members_tx(C, sys_a_ctx(State), Gid, [?EXT_A2])
-    ),
-    %% INT-20 ibs_ 行 DEFERRED-BE05（合同注记：resolve_all_mapped ibs_ 子句）
-    ?assertMatch(
-        {error, {<<"identity_not_mapped">>, [?EXT_A2]}},
+    %% S1 对同 org 群 add（EXT_A2 经 SYS_A 映射解析）→ 成功
+    {ok, Add1} = enterprise_group_logic:add_members_tx(C, sys_a_ctx(State), Gid, [?EXT_A2]),
+    ?assertEqual(1, maps:get(<<"added">>, Add1)),
+    %% S2 对同群 roles（EXT_A2 经 SYS_B 自有映射解析；目标非群 owner）→ 成功
+    ok = seed_system_mapping(C, ?ORG_A, ?SYS_B, ?EXT_A2, ?H_A2),
+    {ok, Roles} =
         enterprise_group_logic:set_member_roles_tx(
             C, sys_b_ctx(State), Gid, [#{external_user_id => ?EXT_A2, role => 2}]
-        )
+        ),
+    ?assertEqual(1, maps:get(<<"updated">>, Roles)),
+    %% 不存在群仍 404（不泄露存在性）
+    ?assertMatch(
+        {error, {<<"resource_not_found">>, group_not_found}},
+        enterprise_group_logic:add_members_tx(C, sys_a_ctx(State), 984999, [?EXT_A2])
     ),
-    {ok, _, [{1}]} =
+    {ok, _, [{2}]} =
         epgsql:equery(
             C,
             "SELECT count(*)::int FROM group_member WHERE group_id=$1 AND status=1",
             [Gid]
+        ),
+    ok.
+
+%%%===================================================================
+%%% T04 群来源归属（migration 00000380 + assert_source_manage_tx）
+%%%===================================================================
+
+%% R06（IMBOY_Internal_API_ROOT，契约 §5）：creator 授权行写入已删除——
+%% 建群 origin_source 响应键改由调用来源 scope 纯回显；grant 表随迁移 392
+%% 落幕（机械断言 information_schema 零表）；App 建群对照逐字不变。
+t04_creator_grant_rows_retired(State) ->
+    C = conn(State),
+    {ok, Created} = sys_owned_group(C),
+    ?assertEqual(null, maps:get(<<"origin_application_id">>, Created)),
+    OriginSource = maps:get(<<"origin_source">>, Created),
+    ?assertEqual(<<"integration_system">>, maps:get(<<"kind">>, OriginSource)),
+    ?assertEqual(?SYS_A, maps:get(<<"id">>, OriginSource)),
+    {ok, _, [{0}]} =
+        epgsql:equery(
+            C,
+            "SELECT count(*)::int FROM information_schema.tables "
+            "WHERE table_schema='public' AND table_name='enterprise_group_source_grant'",
+            []
+        ),
+    ok.
+
+%% R06 翻转：S2 对 S1 群 add/remove/roles 三路由 org 绑定放行（各来源自有
+%% 映射解析成员）；不存在群仍逐值同响应（不泄露存在性）。
+t04_s2_operates_s1_group_org_binding(State) ->
+    C = conn(State),
+    {ok, Created} = sys_owned_group(C),
+    Gid = maps:get(<<"group_id">>, Created),
+    GhostGid = 984998,
+    B = sys_b_ctx(State),
+    ok = seed_system_mapping(C, ?ORG_A, ?SYS_B, ?EXT_A2, ?H_A2),
+    %% 三路由均放行（EXT_A2 经 SYS_B 映射解析；remove EXT_A1 需 SYS_B 侧映射）
+    ok = seed_system_mapping(C, ?ORG_A, ?SYS_B, ?EXT_A1, ?H_A1),
+    {ok, Add1} = enterprise_group_logic:add_members_tx(C, B, Gid, [?EXT_A2]),
+    ?assertEqual(1, maps:get(<<"added">>, Add1)),
+    {ok, Roles} =
+        enterprise_group_logic:set_member_roles_tx(
+            C, B, Gid, [#{external_user_id => ?EXT_A2, role => 2}]
+        ),
+    ?assertEqual(1, maps:get(<<"updated">>, Roles)),
+    {ok, Rm} = enterprise_group_logic:remove_members_tx(C, B, Gid, [?EXT_A2]),
+    ?assertEqual(1, maps:get(<<"removed">>, Rm)),
+    %% 与不存在群逐值同响应（两个幽灵 id Term 相等，不泄露存在性）
+    ?assertEqual(
+        enterprise_group_logic:add_members_tx(C, B, GhostGid, [?EXT_A2]),
+        enterprise_group_logic:add_members_tx(C, B, 984997, [?EXT_A2])
+    ),
+    ok.
+
+%% R06：显式授权通道整体不存在——repo 模块未加载（code:which non_existing）
+%% 且 grant 表已落幕；跨来源治理无需任何授权行。
+t04_no_grant_channel_exists(State) ->
+    C = conn(State),
+    ?assertEqual(
+        non_existing,
+        code:which(enterprise_group_source_grant_repo)
+    ),
+    {ok, _, [{0}]} =
+        epgsql:equery(
+            C,
+            "SELECT count(*)::int FROM information_schema.tables "
+            "WHERE table_schema='public' AND table_name='enterprise_group_source_grant'",
+            []
         ),
     ok.
 
@@ -562,23 +522,6 @@ c01_cursor_cross_source_non_replay(State) ->
         {error, invalid_request},
         enterprise_internal_read_page:resolve(CursorA, sys_b_ctx(State), Family, Filter)
     ),
-    %% ibs_ 游标 → App 请求：拒绝（payload application_id 缺省 + source 失配）
-    ?assertEqual(
-        {error, invalid_request},
-        enterprise_internal_read_page:resolve(CursorA, app_ctx(State), Family, Filter)
-    ),
-    %% App 签发 → App 回放成功（旧键+双键全比对）；→ ibs_ 请求拒绝
-    {ok, CursorApp} = enterprise_internal_read_page:encode(
-        app_ctx(State), Family, Filter, {<<"2026-12-03T09:00:00Z">>, 984902}
-    ),
-    {ok, _} = enterprise_internal_read_page:resolve(CursorApp, app_ctx(State), Family, Filter),
-    ?assertEqual(
-        {error, invalid_request},
-        enterprise_internal_read_page:resolve(CursorApp, sys_a_ctx(State), Family, Filter)
-    ),
-    PayloadApp = cursor_payload(CursorApp),
-    ?assertEqual(maps:get(app_id, State), maps:get(<<"application_id">>, PayloadApp)),
-    ?assertEqual(<<"application">>, maps:get(<<"source_kind">>, PayloadApp)),
     %% ibs_ 签发 payload：application_id 键缺省（无 App 归属可写，禁伪造 null）
     PayloadA = cursor_payload(CursorA),
     ?assertEqual(false, maps:is_key(<<"application_id">>, PayloadA)),
@@ -598,12 +541,13 @@ c01_cursor_cross_source_non_replay(State) ->
             CursorA, sys_a_ctx(State), Family, #{<<"workspace_id">> => ?WS_A1}
         )
     ),
-    %% pre-BE06 旧游标（旧键-only payload）：对新绑定矩阵失配 → invalid_request
+    %% pre-BE06 旧游标（旧键-only payload，仅 application_id）：对 system 绑定
+    %% 失配 → invalid_request。
     {ok, Key} = enterprise_cursor_v2:signing_key(),
     LegacyPayload = enterprise_cursor_v2:build_payload(
         Family,
         ?ORG_A,
-        maps:get(app_id, State),
+        984501,
         Filter,
         [<<"2026-12-03T08:00:00Z">>, 984903],
         os:system_time(second)
@@ -611,7 +555,7 @@ c01_cursor_cross_source_non_replay(State) ->
     {ok, LegacyCursor} = enterprise_cursor_v2:sign(LegacyPayload, Key),
     ?assertEqual(
         {error, invalid_request},
-        enterprise_internal_read_page:resolve(LegacyCursor, app_ctx(State), Family, Filter)
+        enterprise_internal_read_page:resolve(LegacyCursor, sys_a_ctx(State), Family, Filter)
     ),
     ok.
 
@@ -659,41 +603,24 @@ d01_body(State, C) ->
     ?assertEqual(?SYS_A, maps:get(<<"source_id">>, SysDetail)),
     ?assertEqual(false, maps:is_key(<<"application_id">>, SysDetail)),
     ?assertEqual(false, maps:is_key(<<"origin_application_id">>, SysDetail)),
-    %% App workspace create：detail 原键 application_id 保留 + source 双键追加
-    AppCtx = app_ctx(State),
-    AppWsBody = #{<<"owner_user_id">> => ?OWNER_A, <<"name">> => <<"be06-app-ws">>},
-    {ok, 200, AppWsJson, []} = enterprise_workspace_write_logic:write_tx(
-        C,
-        AppCtx,
-        create,
-        <<"be06-ws-key-2">>,
-        digest(<<"POST">>, <<"/api/internal/v1/workspaces">>, AppWsBody),
-        0,
-        AppWsBody
-    ),
-    AppWsId = maps:get(<<"workspace_id">>, jsone:decode(AppWsJson)),
-    {ok, _, [{AppRole, AppDetailRaw}]} =
-        epgsql:equery(
-            C,
-            "SELECT actor_role, detail FROM enterprise_audit_event "
-            "WHERE resource_type='workspace' AND resource_id=$1 AND action='workspace.create' "
-            "ORDER BY id DESC LIMIT 1",
-            [AppWsId]
-        ),
-    ?assertEqual(<<"enterprise_application">>, AppRole),
-    AppDetail = jsone:decode(AppDetailRaw),
-    ?assertEqual(maps:get(app_id, State), maps:get(<<"application_id">>, AppDetail)),
-    ?assertEqual(maps:get(app_id, State), maps:get(<<"origin_application_id">>, AppDetail)),
-    ?assertEqual(<<"application">>, maps:get(<<"source_kind">>, AppDetail)),
-    ?assertEqual(maps:get(app_id, State), maps:get(<<"source_id">>, AppDetail)),
     %% ibs_ channel create（creator 须为 ws active 成员）。eunit VM 无 app
     %% PG 池——workspace_guard 的 autocommit 归属解析（elib_pg:one → query_ro
     %% 连接池 seam）不可用；mock resolver 返回本 ws（守卫的 archived 判定
     %% 仍走真实 FOR UPDATE 查询，与 full_api meck elib_oss 同款套件级 mock）。
-    ok = meck:new(workspace_resolver, [passthrough, no_link]),
-    ok = meck:expect(workspace_resolver, resolve_workspace, fun({workspace, WsId}) ->
-        {ok, WsId}
-    end),
+    %% T05 起 setup 已套件级 mock resolver（恒等返回 workspace 目标）；
+    %% 本段沿用该 mock（若未装则自装并负责卸载），其余目标 passthrough 同款。
+    OwnResolverMock =
+        try
+            ok = meck:new(workspace_resolver, [passthrough, no_link]),
+            ok = meck:expect(workspace_resolver, resolve_workspace, fun
+                ({workspace, WsId}) -> {ok, WsId};
+                (Target) -> meck:passthrough([Target])
+            end),
+            true
+        catch
+            error:{already_started, _} ->
+                false
+        end,
     ChBody = #{
         <<"workspace_id">> => ?WS_A1,
         <<"creator_user_id">> => ?H_A1,
@@ -701,37 +628,19 @@ d01_body(State, C) ->
     },
     Res =
         try
-            {
-                enterprise_channel_write_logic:write_tx(
-                    C,
-                    SysCtx,
-                    create,
-                    <<"be06-ch-key-1">>,
-                    digest(<<"POST">>, <<"/api/internal/v1/channels">>, ChBody),
-                    0,
-                    ChBody
-                ),
-                begin
-                    AppChBody = #{
-                        <<"workspace_id">> => ?WS_A1,
-                        <<"creator_user_id">> => ?H_A1,
-                        <<"name">> => <<"be06-app-ch">>
-                    },
-                    enterprise_channel_write_logic:write_tx(
-                        C,
-                        AppCtx,
-                        create,
-                        <<"be06-ch-key-2">>,
-                        digest(<<"POST">>, <<"/api/internal/v1/channels">>, AppChBody),
-                        0,
-                        AppChBody
-                    )
-                end
-            }
+            enterprise_channel_write_logic:write_tx(
+                C,
+                SysCtx,
+                create,
+                <<"be06-ch-key-1">>,
+                digest(<<"POST">>, <<"/api/internal/v1/channels">>, ChBody),
+                0,
+                ChBody
+            )
         after
-            meck:unload(workspace_resolver)
+            OwnResolverMock andalso meck:unload(workspace_resolver)
         end,
-    {{ok, 200, SysChJson, []}, {ok, 200, AppChJson, []}} = Res,
+    {ok, 200, SysChJson, []} = Res,
     SysChId = maps:get(<<"channel_id">>, jsone:decode(SysChJson)),
     {ok, _, [{SysChRole, _}]} =
         epgsql:equery(
@@ -742,20 +651,6 @@ d01_body(State, C) ->
             [SysChId]
         ),
     ?assertEqual(<<"enterprise_integration_system">>, SysChRole),
-    %% App channel create：actor_role 保持 enterprise_application（回归）
-    AppChId = maps:get(<<"channel_id">>, jsone:decode(AppChJson)),
-    {ok, _, [{AppChRole, AppChDetailRaw}]} =
-        epgsql:equery(
-            C,
-            "SELECT actor_role, detail FROM enterprise_audit_event "
-            "WHERE resource_type='channel' AND resource_id=$1 AND action='channel.create' "
-            "ORDER BY id DESC LIMIT 1",
-            [AppChId]
-        ),
-    ?assertEqual(<<"enterprise_application">>, AppChRole),
-    AppChDetail = jsone:decode(AppChDetailRaw),
-    ?assertEqual(maps:get(app_id, State), maps:get(<<"application_id">>, AppChDetail)),
-    ?assertEqual(<<"application">>, maps:get(<<"source_kind">>, AppChDetail)),
     ok.
 
 %%%===================================================================

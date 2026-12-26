@@ -154,7 +154,8 @@ setup_db() ->
     State =
         inttest_marker_db:provision(#{
             env_prefix => <<"ADM_ORG_CREATE_INTTEST">>,
-            connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]}
+            connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]},
+            candidate_template => true
         }),
     {ok, _} = application:ensure_all_started(pooler),
     #{server := Server, db := Db} = State,

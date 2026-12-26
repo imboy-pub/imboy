@@ -1,36 +1,47 @@
-# Current manifest: INT-01..50; HMAC is the default integration protocol.
-# IMBoy Enterprise Internal API Manifest — frozen by A0 at BASE-00
-# RUN_ID: enterprise-internal-20260921T043945Z
-# Stage coverage: STAGE_GZ (INT-01..INT-14 + human-side SSO code issuance)
-# FULL stage extends this manifest ONLY at FULL-00 re-baseline (plan-full §4),
-# HMAC: TLS -> HMAC + credential/application lifecycle -> trusted business target
-#   -> atomic nonce -> rate/idempotency -> resource attribution -> operation/audit.
+# Current manifest: 62 registered operations (INT-01..57, INT-64..67, GI-31) + 1 human-side counterpart HUMAN-SSO-01.
+# IMBoy Enterprise Internal API Manifest — ibs_ root contract (IMBOY_Internal_API_ROOT R13 sync)
+# RUN_ID: internal-api-root-20261216 (supersedes BASE-00 header INT-01..50)
+# Authentication (frozen contract docs/architecture/internal-api-ibs-root-contract.md §3):
+#   /api/internal/v1/* registered operations accept ONLY ibs_ system-level
+#   credentials (enterprise_integration_access_key, HMAC-SHA256); any other
+#   credential prefix is rejected (invalid_credential, no compatibility, no
+#   fallback). Human JWT cannot call /api/internal/v1/*.
+# HMAC: TLS -> HMAC + integration-system lifecycle (issue/rotate/disable/revoke/expire)
+#   -> trusted business target (organization binding via X-Imboy-Organization when
+#   org_policy requires) -> atomic nonce -> rate/idempotency -> resource attribution
+#   -> operation/audit.
+#   application_id is an OPTIONAL business attribution: provided -> validated (existence
+#   and ownership), absent -> no application attribution (not an error, not metered);
+#   never a credential, never a default identity, never a forged placeholder.
 # Organization lifecycle is not a credential auth gate (ADR 2026-10-12); resource governance remains.
-#   -> organization/workspace/resource boundary -> rate limit -> operation -> audit
+# Instance-level Root (round 2): the organization binding is an identifier mapping only;
+# binding enabled/revoked/authorization_expires_at are not Root access gates. Permissions
+# follow credential lifecycle + route domain; the caller manages business permissions.
 # Hard invariants:
 #   INV-1  /api/open/v1/* production routes, aliases, handlers, migrations == 0 (verified at BASE-00: grep=0)
-#   INV-2  Application Credential may ONLY call /api/internal/v1/*; against /api/adm/* and Human /api/v1/* it MUST get 401/403
-#   INV-3  Human JWT may NOT call /api/internal/v1/* application routes (Human discovery, code issuance and confirmed account linking use /api/v1)
-#   INV-5  sender contract field is exactly sender_user_id; actor_user_id / as_user_id MUST be rejected
+#   INV-2  ibs_ credentials may ONLY call /api/internal/v1/*; against /api/adm/* and Human /api/v1/* they MUST get 401/403; any other credential prefix is rejected on every internal operation
+#   INV-3  Human JWT may NOT call /api/internal/v1/* (Human discovery, code issuance and confirmed account linking use /api/v1)
+#   INV-5  sender contract field is exactly sender_user_id; actor_user_id / as_user_id MUST be rejected; system sender mode accepts zero identity fields from the body
 #   INV-6  OA-origin messages are enterprise-hosted and permanently NON-E2EE; Human-Human E2EE paths untouched
 #   INV-7  Mutations require Idempotency-Key except INT-44 single-use login tickets; same key+same body -> replay original result; same key+different body -> 409 idempotency_conflict
 #   INV-8  TSID int64 in JSON; OA JS consumers must use lossless parser (BigInt), never Number
 #   INV-9  Missing internal rate-limit config => fail-closed (reject request or refuse boot), never fail-open
 
 auth_contexts:
-  application_credential:
-    format: "ib_int_<credential_id>.<secret>"
+  integration_system_credential:
+    format: "ibs_<integration_key_id>.<secret>"
     verification: hmac_sha256 + constant_time_compare + single_use_nonce
     timestamp_window_seconds: 300
     required_headers: [X-Imboy-Credential, X-Imboy-Timestamp, X-Imboy-Nonce, X-Imboy-Signature]
     optional_signed_headers: [X-Imboy-Organization]
+    org_binding: "X-Imboy-Organization is required and signed on org_policy=required routes (SD-01); org_policy=none routes validate shape only"
     allowed_prefix: "/api/internal/v1/"
     forbidden_prefixes: ["/api/adm/", "/api/v1/"]
   human_jwt:
     allowed: ["/api/v1/oa/sso/code", "/api/v1/workbench/entries", "/api/v1/oa/login/link"]
     forbidden_prefix: "/api/internal/v1/"
 
-rate_buckets:  # numeric limits configured by A2 at implementation; bucket keys are frozen here
+rate_buckets:  # numeric limits configured in config/sys.config.example imboy.enterprise_internal_rate_limits; fail-closed
   internal_read:      {methods: [GET, POST-resolve], fail_closed: true}
   internal_write:     {methods: [PUT, POST, PATCH, DELETE], fail_closed: true}
   internal_sso:       {methods: [POST], fail_closed: true}
@@ -40,7 +51,7 @@ routes:
     method: POST
     path: /api/internal/v1/oa/login/tickets
     resource: inbound login proof, PKCE S256, single use, 60 second TTL
-    actor: application
+    actor: integration system (ibs_ HMAC)
     idempotency: not_required
     rate: internal_sso
     sender_mode: none
@@ -49,7 +60,7 @@ routes:
     method: GET
     path: /api/internal/v1/application
     resource: application self (org/app/status/credentials, authentication=hmac)
-    actor: application
+    actor: integration system (ibs_ HMAC)
     idempotency: not_required
     rate: internal_read
     sender_mode: none
@@ -68,7 +79,7 @@ routes:
     method: PUT
     path: /api/internal/v1/identity-mappings
     resource: enterprise_external_identity (bind external_user_id <-> active member)
-    actor: application
+    actor: integration system (ibs_ HMAC)
     idempotency: required
     rate: internal_write
     sender_mode: none
@@ -77,7 +88,7 @@ routes:
     method: POST
     path: /api/internal/v1/identity-mappings/resolve
     resource: mapping lookup by external_user_id batch; NO full export
-    actor: application
+    actor: integration system (ibs_ HMAC)
     idempotency: not_required  # pure query over POST body
     rate: internal_read
     sender_mode: none
@@ -86,37 +97,37 @@ routes:
     method: POST
     path: /api/internal/v1/groups
     resource: workspace enterprise group; members via external_user_id
-    actor: application
+    actor: integration system (ibs_ HMAC)
     idempotency: required
     rate: internal_write
     sender_mode: none
-    sender_constraints: domain dual (application and integration; BE15-c1 flip; ibs_ org via SD-01 binding)
+    sender_constraints: active integration system (ibs_ auth gate); bound org via SD-01 (X-Imboy-Organization required when org_policy=required)
 
   - id: INT-05
     method: PUT
     path: /api/internal/v1/groups/{group_id}/members
     resource: idempotent add of mapped members
-    actor: application
+    actor: integration system (ibs_ HMAC)
     idempotency: required
     rate: internal_write
     sender_mode: none
-    sender_constraints: domain dual (application and integration; BE15-c1 flip; ibs_ org via SD-01 binding)
+    sender_constraints: active integration system (ibs_ auth gate); bound org via SD-01 (X-Imboy-Organization required when org_policy=required)
 
   - id: INT-06
     method: DELETE
     path: /api/internal/v1/groups/{group_id}/members
     resource: idempotent remove; must not break owner invariant
-    actor: application
+    actor: integration system (ibs_ HMAC)
     idempotency: required
     rate: internal_write
     sender_mode: none
-    sender_constraints: domain dual (application and integration; BE15-c1 flip; ibs_ org via SD-01 binding)
+    sender_constraints: active integration system (ibs_ auth gate); bound org via SD-01 (X-Imboy-Organization required when org_policy=required)
 
   - id: INT-07
     method: POST
     path: /api/internal/v1/files/presign
     resource: enterprise asset short-lived upload URL
-    actor: application
+    actor: integration system (ibs_ HMAC)
     idempotency: required
     rate: internal_write
     sender_mode: none
@@ -125,7 +136,7 @@ routes:
     method: POST
     path: /api/internal/v1/files/confirm
     resource: HEAD/size/hash/scope verified confirm
-    actor: application
+    actor: integration system (ibs_ HMAC)
     idempotency: required
     rate: internal_write
     sender_mode: none
@@ -134,28 +145,28 @@ routes:
     method: POST
     path: /api/internal/v1/messages/direct
     resource: enterprise hosted direct message/file; NON-E2EE
-    actor: application | integration system (ibs_ HMAC, system sender); audit actor is the application
+    actor: integration system (ibs_ HMAC)
     idempotency: required
     rate: internal_write
     sender_mode: application|human
-    sender_constraints: same-org + mapped + active + workspace-authorized Human only
-    persistence: sender_kind, sender_user_id, origin_kind=enterprise_application, origin_application_id
+    sender_constraints: human sender must be same-org mapped active workspace-authorized Human; system sender requires active integration system (origin_kind=integration_system, sender_user_id null); sender_mode=application has no principal under ibs_ and is rejected (invalid_request)
+    persistence: sender_kind, sender_user_id; origin kind/source by auth source (human/system under ibs_)
 
   - id: INT-10
     method: POST
     path: /api/internal/v1/groups/{group_id}/messages
     resource: enterprise hosted group message/file; NON-E2EE
-    actor: application
+    actor: integration system (ibs_ HMAC)
     idempotency: required
     rate: internal_write
     sender_mode: application|human
-    sender_constraints: same as INT-09
+    sender_constraints: human sender must be an active mapped Human and group member; system sender requires active integration system and a group located in the bound organization (R06 retired explicit grant dependency); sender_mode=application has no principal under ibs_ and is rejected (invalid_request)
 
   - id: INT-11
     method: POST
     path: /api/internal/v1/friend-requests
     resource: friend request creation ONLY; accept/reject done by receiving Human in existing flow
-    actor: application
+    actor: integration system (ibs_ HMAC)
     idempotency: required
     rate: internal_write
     sender_mode: human  # on behalf of mapped Human sender
@@ -165,7 +176,7 @@ routes:
     method: PUT
     path: /api/internal/v1/webhook
     resource: configure/rotate/disable own endpoint + subscriptions
-    actor: application
+    actor: integration system (ibs_ HMAC)
     idempotency: required
     rate: internal_write
     sender_mode: none
@@ -175,7 +186,7 @@ routes:
     method: POST
     path: /api/internal/v1/webhook/deliveries/{delivery_id}/replay
     resource: replay own delivery; new delivery id, original event id preserved
-    actor: application
+    actor: integration system (ibs_ HMAC)
     idempotency: required
     rate: internal_write
     sender_mode: none
@@ -184,7 +195,7 @@ routes:
     method: POST
     path: /api/internal/v1/oa/sso/exchange
     resource: atomic single-use consumption of one-time code (CAS)
-    actor: application
+    actor: integration system (ibs_ HMAC)
     idempotency: single_use_code  # replay of consumed code => reject, not replay-response
     rate: internal_sso
     sender_mode: none
@@ -205,7 +216,7 @@ routes:
     method: DELETE
     path: /api/internal/v1/identity-mappings
     resource: revoke external identity mapping (soft revoke; no physical delete)
-    actor: application
+    actor: integration system (ibs_ HMAC)
     idempotency: required
     rate: internal_write
     sender_mode: none
@@ -214,7 +225,7 @@ routes:
     method: POST
     path: /api/internal/v1/identity-mappings/directory
     resource: bounded cursor directory over mappings; NO unbounded export
-    actor: application
+    actor: integration system (ibs_ HMAC)
     idempotency: not_required
     rate: internal_read
     sender_mode: none
@@ -223,7 +234,7 @@ routes:
     method: POST
     path: /api/internal/v1/directory/users
     resource: bounded cursor directory over member identities; NO unbounded export
-    actor: application
+    actor: integration system (ibs_ HMAC)
     idempotency: not_required
     rate: internal_read
     sender_mode: none
@@ -231,17 +242,18 @@ routes:
   - id: INT-18
     method: GET
     path: /api/internal/v1/groups/{group_id}
-    resource: enterprise group detail
-    actor: application
+    resource: enterprise group detail (response adds status key; ibs_ read = bound-organization targeting, denial = 404 same as missing; R06 retired the explicit creator|manage grant gate)
+    actor: integration system (ibs_ HMAC)
     idempotency: not_required
     rate: internal_read
     sender_mode: none
+    sender_constraints: active integration system (BE03 auth gate); bound org via SD-01; R06 group gates are org-binding + target consistency only
 
   - id: INT-19
     method: PATCH
     path: /api/internal/v1/groups/{group_id}
     resource: enterprise group update
-    actor: application
+    actor: integration system (ibs_ HMAC)
     idempotency: required
     rate: internal_write
     sender_mode: none
@@ -250,17 +262,17 @@ routes:
     method: PUT
     path: /api/internal/v1/groups/{group_id}/members/roles
     resource: enterprise group member roles
-    actor: application
+    actor: integration system (ibs_ HMAC)
     idempotency: required
     rate: internal_write
     sender_mode: none
-    sender_constraints: domain dual (application and integration; BE15-c1 flip; ibs_ org via SD-01 binding)
+    sender_constraints: active integration system (ibs_ auth gate); bound org via SD-01 (X-Imboy-Organization required when org_policy=required)
 
   - id: INT-21
     method: DELETE
     path: /api/internal/v1/groups/{group_id}
     resource: enterprise group archive
-    actor: application
+    actor: integration system (ibs_ HMAC)
     idempotency: required
     rate: internal_write
     sender_mode: none
@@ -269,7 +281,7 @@ routes:
     method: POST
     path: /api/internal/v1/files/governance
     resource: enterprise asset retention/hold/purge governance
-    actor: application
+    actor: integration system (ibs_ HMAC)
     idempotency: required
     rate: internal_write
     sender_mode: none
@@ -277,7 +289,7 @@ routes:
     method: GET
     path: /api/internal/v1/webhook/deliveries
     resource: delivery list + health summary; NO payload / NO secret in response
-    actor: application
+    actor: integration system (ibs_ HMAC)
     idempotency: not_required
     rate: internal_read
     sender_mode: none
@@ -287,44 +299,48 @@ routes:
   - id: INT-24
     method: GET
     path: /api/internal/v1/workspaces
-    resource: workspace keyset list (archived invisible)
-    actor: application
+    resource: workspace keyset list (archived invisible; items carry status + is_default)
+    actor: integration system (ibs_ HMAC)
     idempotency: not_required
     rate: internal_read
     sender_mode: none
+    sender_constraints: domain dual (application and integration; T02 flip; ibs_ org via SD-01 binding)
 
   - id: INT-25
     method: GET
     path: /api/internal/v1/workspaces/{workspace_id}
-    resource: workspace detail (path W boundary)
-    actor: application
+    resource: workspace detail (path W boundary; carries status + is_default)
+    actor: integration system (ibs_ HMAC)
     idempotency: not_required
     rate: internal_read
     sender_mode: none
+    sender_constraints: domain dual (application and integration; T02 flip; ibs_ org via SD-01 binding)
 
   - id: INT-26
     method: GET
     path: /api/internal/v1/groups
-    resource: enterprise group keyset list
-    actor: application
+    resource: enterprise group keyset list (item adds status key; ibs_ = bound-organization active workspace-scope groups, same targeting rule as projects INT-28; R06 retired the explicit grant row set)
+    actor: integration system (ibs_ HMAC)
     idempotency: not_required
     rate: internal_read
     sender_mode: none
+    sender_constraints: active integration system (BE03 auth gate); bound org via SD-01
 
   - id: INT-27
     method: GET
     path: /api/internal/v1/groups/{group_id}/members
-    resource: enterprise group member keyset list (group W boundary)
-    actor: application
+    resource: enterprise group member keyset list (group W boundary; ibs_ read = bound-organization targeting, denial = 404 same as missing; R06 retired the explicit creator|manage grant gate)
+    actor: integration system (ibs_ HMAC)
     idempotency: not_required
     rate: internal_read
     sender_mode: none
+    sender_constraints: active integration system (BE03 auth gate); bound org via SD-01
 
   - id: INT-28
     method: GET
     path: /api/internal/v1/projects
     resource: enterprise project keyset list
-    actor: application
+    actor: integration system (ibs_ HMAC)
     idempotency: not_required
     rate: internal_read
     sender_mode: none
@@ -333,7 +349,7 @@ routes:
     method: GET
     path: /api/internal/v1/projects/{project_id}
     resource: enterprise project detail
-    actor: application
+    actor: integration system (ibs_ HMAC)
     idempotency: not_required
     rate: internal_read
     sender_mode: none
@@ -342,7 +358,7 @@ routes:
     method: GET
     path: /api/internal/v1/channels
     resource: workspace channel keyset list
-    actor: application
+    actor: integration system (ibs_ HMAC)
     idempotency: not_required
     rate: internal_read
     sender_mode: none
@@ -351,7 +367,7 @@ routes:
     method: GET
     path: /api/internal/v1/channels/{channel_id}
     resource: workspace channel detail
-    actor: application
+    actor: integration system (ibs_ HMAC)
     idempotency: not_required
     rate: internal_read
     sender_mode: none
@@ -360,7 +376,7 @@ routes:
     method: POST
     path: /api/internal/v1/webhook/test-delivery
     resource: synthetic webhook.ping delivery to current endpoint (connectivity test)
-    actor: application
+    actor: integration system (ibs_ HMAC)
     idempotency: required
     rate: internal_write
     sender_mode: none
@@ -369,7 +385,7 @@ routes:
     method: GET
     path: /api/internal/v1/customer-service/seats
     resource: org seat list
-    actor: application
+    actor: integration system (ibs_ HMAC)
     idempotency: not_required
     rate: internal_read
     sender_mode: none
@@ -378,7 +394,7 @@ routes:
     method: GET
     path: /api/internal/v1/customer-service/seats/{business_identity_id}
     resource: org seat detail
-    actor: application
+    actor: integration system (ibs_ HMAC)
     idempotency: not_required
     rate: internal_read
     sender_mode: none
@@ -387,7 +403,7 @@ routes:
     method: POST
     path: /api/internal/v1/customer-service/seats
     resource: org seat create
-    actor: application
+    actor: integration system (ibs_ HMAC)
     idempotency: required
     rate: internal_write
     sender_mode: none
@@ -396,7 +412,7 @@ routes:
     method: PATCH
     path: /api/internal/v1/customer-service/seats/{business_identity_id}
     resource: org seat update
-    actor: application
+    actor: integration system (ibs_ HMAC)
     idempotency: required
     rate: internal_write
     sender_mode: none
@@ -405,7 +421,7 @@ routes:
     method: POST
     path: /api/internal/v1/workspaces
     resource: workspace
-    actor: application
+    actor: integration system (ibs_ HMAC)
     idempotency: required
     rate: internal_write
     sender_mode: none
@@ -413,7 +429,7 @@ routes:
     method: PATCH
     path: /api/internal/v1/workspaces/{workspace_id}
     resource: workspace
-    actor: application
+    actor: integration system (ibs_ HMAC)
     idempotency: required
     rate: internal_write
     sender_mode: none
@@ -421,7 +437,7 @@ routes:
     method: DELETE
     path: /api/internal/v1/workspaces/{workspace_id}
     resource: workspace
-    actor: application
+    actor: integration system (ibs_ HMAC)
     idempotency: required
     rate: internal_write
     sender_mode: none
@@ -430,7 +446,7 @@ routes:
     method: POST
     path: /api/internal/v1/channels
     resource: channel
-    actor: application
+    actor: integration system (ibs_ HMAC)
     idempotency: required
     rate: internal_write
     sender_mode: none
@@ -439,7 +455,7 @@ routes:
     method: PATCH
     path: /api/internal/v1/channels/{channel_id}
     resource: channel
-    actor: application
+    actor: integration system (ibs_ HMAC)
     idempotency: required
     rate: internal_write
     sender_mode: none
@@ -448,7 +464,7 @@ routes:
     method: DELETE
     path: /api/internal/v1/channels/{channel_id}
     resource: channel
-    actor: application
+    actor: integration system (ibs_ HMAC)
     idempotency: required
     rate: internal_write
     sender_mode: none
@@ -457,7 +473,8 @@ routes:
     method: POST
     path: /api/internal/v1/directory/sync
     resource: directory
-    actor: application | integration system (ibs_ HMAC)
+    notes: department_admin_changes is supported on ibs_ system credentials only.
+    actor: integration system (ibs_ HMAC)
     idempotency: required
     rate: internal_write
     sender_mode: none
@@ -467,7 +484,7 @@ routes:
     method: GET
     path: /api/internal/v1/directory/organizations
     resource: source organizations reconciliation
-    actor: application | integration system (ibs_ HMAC)
+    actor: integration system (ibs_ HMAC)
     idempotency: not_required
     rate: internal_read
     sender_mode: none
@@ -476,7 +493,7 @@ routes:
     method: GET
     path: /api/internal/v1/directory/departments
     resource: source departments reconciliation
-    actor: application | integration system (ibs_ HMAC)
+    actor: integration system (ibs_ HMAC)
     idempotency: not_required
     rate: internal_read
     sender_mode: none
@@ -485,7 +502,7 @@ routes:
     method: GET
     path: /api/internal/v1/directory/persons
     resource: source persons reconciliation
-    actor: application | integration system (ibs_ HMAC)
+    actor: integration system (ibs_ HMAC)
     idempotency: not_required
     rate: internal_read
     sender_mode: none
@@ -493,7 +510,7 @@ routes:
     method: GET
     path: /api/internal/v1/directory/memberships
     resource: source managed organization member
-    actor: application | integration system (ibs_ HMAC)
+    actor: integration system (ibs_ HMAC)
     idempotency: not_required
     rate: internal_read
     sender_mode: none
@@ -502,7 +519,7 @@ routes:
     method: PATCH
     path: /api/internal/v1/directory/memberships
     resource: source managed organization member
-    actor: application | integration system (ibs_ HMAC)
+    actor: integration system (ibs_ HMAC)
     idempotency: required
     rate: internal_write
     sender_mode: none
@@ -511,11 +528,11 @@ routes:
     method: POST
     path: /api/internal/v1/channels/{channel_id}/messages
     resource: enterprise hosted Workspace channel message; NON-E2EE
-    actor: application | integration system (ibs_ HMAC, system sender); audit actor is the application
+    actor: integration system (ibs_ HMAC) | integration system (ibs_ HMAC, system sender)
     idempotency: required
     rate: internal_write
     sender_mode: application|human
-    sender_constraints: active application principal; human additionally requires active source mapping, member and channel subscription
+    sender_constraints: human sender requires active source mapping, group/channel membership and channel subscription; system sender requires active integration system and a channel located in the bound organization (R06 retired explicit grant dependency); sender_mode=application has no principal under ibs_ and is rejected (invalid_request)
     resource_constraints: matching organization attribution; scope=workspace; active channel and Workspace
 
   - id: INT-51
@@ -590,6 +607,46 @@ routes:
     sender_constraints: active integration system (BE03 auth gate); body persons 1..100 exact-key objects
     resource_constraints: org binding resolved by header; person must be previously synced by INT-43; whole-batch single TX; no owner writes (owner stays pending_claim)
 
+  - id: INT-64
+    method: GET
+    path: /api/internal/v1/directory/department-admins
+    resource: department administrators and appointment audit
+    actor: integration system (ibs_ HMAC)
+    idempotency: not_required
+    rate: internal_read
+    sender_mode: none
+    resource_constraints: active organization binding and department mapped by this system
+
+  - id: INT-65
+    method: POST
+    path: /api/internal/v1/workspaces/{workspace_id}/members/governance
+    resource: workspace membership governance
+    actor: integration system (ibs_ HMAC)
+    idempotency: required
+    rate: internal_write
+    sender_mode: none
+    resource_constraints: active bound organization and workspace; target must be locally mapped by the source and remain an active organization member; primary workspace Owner cannot be modified
+
+  - id: INT-66
+    method: POST
+    path: /api/internal/v1/announcements/{announcement_id}
+    resource: enterprise announcement delivery per target
+    actor: integration system (ibs_ HMAC)
+    idempotency: required
+    rate: internal_write
+    sender_mode: none
+    resource_constraints: active organization binding and explicit grant per target
+
+  - id: INT-67
+    method: GET
+    path: /api/internal/v1/announcements/{announcement_id}
+    resource: enterprise announcement delivery results
+    actor: integration system (ibs_ HMAC)
+    idempotency: not_required
+    rate: internal_read
+    sender_mode: none
+    resource_constraints: active organization binding; only results recorded by the caller
+
 stable_error_codes: [invalid_request, invalid_credential, credential_expired,
   application_disabled, integration_system_disabled, organization_disabled,
   resource_not_found, identity_not_mapped,
@@ -602,6 +659,6 @@ mechanical_assertions:  # re-runnable script: control/assert_manifest.sh
     check: grep -rn "open/v1" src/ config/ priv/ (excluding tests) => count == 0
     base_verdict: PASS (count=0 at BASE-00, HEAD 9f5a5fc6)
   - name: internal_routes_only_under_internal_v1
-    check: all new application-credential routes must start /api/internal/v1/
+    check: all registered internal operations live under /api/internal/v1/ (62 ops); external/human paths remain outside
   - name: credential_admin_isolation
-    check: Application Credential vs /api/adm/* and /api/v1/* => 401/403 (negative tests, A2/A7 own)
+    check: ibs_ system credential vs /api/adm/* and /api/v1/* => 401/403; Human JWT vs /api/internal/v1/* => 401/403; any other credential prefix rejected on the internal surface (invalid_credential, no fallback)

@@ -272,6 +272,30 @@ db_one_crash_throw_maps_to_db_error_test_() ->
         end
     ).
 
+malformed_non_null_workspace_id_is_a_db_failure_test_() ->
+    Row = #{<<"scope">> => <<"workspace">>, <<"workspace_id">> => undefined},
+    ?WITH_MECKS(
+        [
+            {elib_pg, [
+                {'one', 2, fun(_, _) -> {ok, Row} end},
+                {'query', 3, fun(_, _, _) -> {ok, [Row]} end}
+            ]}
+        ],
+        fun() ->
+            ?assertError(
+                {resolver_db_error, invalid_workspace_id},
+                workspace_resolver:resolve_workspace({group, ?GID})
+            ),
+            ?assertError(
+                {resolver_db_error, invalid_workspace_id},
+                workspace_resolver:resolve_workspace_tx(self(), {group, ?GID})
+            ),
+            ?assertMatch(
+                {error, {503, _}}, workspace_resolver:ensure_group_member_access(?UID, ?GID)
+            )
+        end
+    ).
+
 db_error_not_confused_with_not_found_test_() ->
     %% "db error must not be confused with not_found"
     %% DB 异常必须可区分：抛 {resolver_db_error,_}，绝不落 not_found。

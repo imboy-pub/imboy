@@ -45,6 +45,9 @@
 %   IMBOY_ATTACHMENT_REGISTRY_FROM_GARAGE -> {imboy, attachment_storage_registry}
 %                              (true 且 registry 无根时，按覆盖后的 garage 配置登记
 %                               garage-primary-private / garage-primary-public 两个根)
+%   IMBOY_TALK_RECORD_JOB_WORKER_ENABLED -> {imboy, talk_record_job_worker_enabled}
+%                              (true | false；面聊记录装配 / AI / 清理重试作业的消费开关，
+%                               未配置即关闭——录完的记录停在 assembling)
 %   IMBOY_WECHAT_MCH_ID / IMBOY_WECHAT_APP_ID / IMBOY_WECHAT_API_V3_KEY
 %   IMBOY_WECHAT_CERT_SERIAL / IMBOY_WECHAT_PRIVATE_KEY / IMBOY_WECHAT_PLATFORM_PUBLIC_KEY
 %   IMBOY_ALIPAY_APP_ID / IMBOY_ALIPAY_PRIVATE_KEY / IMBOY_ALIPAY_PUBLIC_KEY
@@ -75,6 +78,10 @@
 -export([override_from_env/0]).
 %% 单独导出便于 EUnit 在不触发整套 override 的前提下驱动注册表派生。
 -export([override_attachment_storage_registry/0]).
+%% 单独导出便于 EUnit 直测面聊记录作业 worker 开关的 env 覆盖。
+-export([override_talk_record_job_worker/0]).
+%% 单独导出便于 EUnit 直测附件删除 worker 开关的 env 覆盖。
+-export([override_attachment_delete_worker/0]).
 %% 单独导出便于 EUnit 直测 env registry 的 JSON 解析/结构校验。
 -export([parse_attachment_registry_json/1]).
 %% 单独导出便于 EUnit 直测整数 env 解析（R0 容量参数 IMBOY_MAX_WS_CONNECTIONS）。
@@ -111,8 +118,32 @@ normalize(undefined) -> <<>>;
 normalize(false) -> <<>>;
 normalize(B) when is_binary(B) -> B;
 normalize(A) when is_atom(A) -> atom_to_binary(A, utf8);
-normalize(L) when is_list(L) -> unicode:characters_to_binary(L);
+normalize(L) when is_list(L) -> utf8_binary(L);
 normalize(_) -> <<>>.
+
+%% Reject malformed lists rather than allowing a partial conversion tuple to
+%% become the configured environment.
+-spec utf8_binary(term()) -> binary().
+utf8_binary(Value) ->
+    case unicode:characters_to_binary(checked_chardata(Value)) of
+        Bin when is_binary(Bin) -> Bin;
+        _ -> error(invalid_env_encoding)
+    end.
+
+-spec checked_chardata(term()) -> unicode:chardata().
+checked_chardata(Bin) when is_binary(Bin) -> Bin;
+checked_chardata(Data) -> checked_charlist(Data).
+
+-spec checked_charlist(term()) -> unicode:charlist().
+checked_charlist(Bin) when is_binary(Bin) -> [Bin];
+checked_charlist([]) ->
+    [];
+checked_charlist([Char | Rest]) when is_integer(Char), Char >= 0, Char =< 16#10FFFF ->
+    [Char | checked_charlist(Rest)];
+checked_charlist([Head | Rest]) ->
+    [checked_chardata(Head) | checked_charlist(Rest)];
+checked_charlist(_) ->
+    error(invalid_env_encoding).
 
 %% @doc 从环境变量覆盖 application config 中的敏感值。
 %% 在 imboy_app:start/2 中 validate_runtime_config() 之前调用。
@@ -162,7 +193,7 @@ override_from_env() ->
 
     %% 限流上限覆盖：本地/CI 自动化测试需要放宽限流，
     %% 避免每次调整都要重编 release
-    ok = override_throttle_rate("IMBOY_THROTTLE_API_PER_USER", api_per_user),
+    ok = override_api_user_rate(),
     %% limiter-v1 C.5：两 HTTP IP scope 已从 {throttle, rates} 迁至
     %% {imboy, limiter_ip_rates}（owner login_attempt_ds）——环境变量名与
     %% 「放宽阈值」语义保留，改写新表；绝不写回 throttle rates（启动校验
@@ -212,6 +243,12 @@ override_from_env() ->
     %% 附件存储注册表：容器部署无 sys.config 可写，按已覆盖的 garage 配置显式登记根
     ok = override_attachment_storage_registry(),
 
+    %% 面聊记录后台作业 worker：装配 / AI / 清理重试作业的消费开关（缺省关闭）
+    ok = override_talk_record_job_worker(),
+
+    %% 附件删除 worker：delete_intent 附件字节的物理删除开关（缺省关闭，显式开启）
+    ok = override_attachment_delete_worker(),
+
     %% LiveKit SFU 凭证与信令地址
     ok = override_livekit(),
 
@@ -238,6 +275,7 @@ override_from_env() ->
     %% TSID V10：节点布局与有界等待/时钟漂移参数；无磁盘状态或 fence。
     %% 全非敏感；非法值 fail-closed 拒绝启动。
     ok = imboy_env_overrides:override_tsid(),
+    ok = imboy_login_test_config:load(),
 
     ok.
 
@@ -339,20 +377,9 @@ override_cluster_nodes() ->
         Raw when is_list(Raw), length(Raw) > 0 ->
             Nodes =
                 try
-                    Names = json:decode(unicode:characters_to_binary(Raw)),
+                    Names = json:decode(utf8_binary(Raw)),
                     true = is_list(Names),
-                    true = lists:all(
-                        fun(Name) ->
-                            is_binary(Name) andalso byte_size(Name) =< 255 andalso
-                                re:run(
-                                    Name,
-                                    <<"^[^@[:space:][:cntrl:]]+@[^@[:space:][:cntrl:]]+$">>,
-                                    [{capture, none}]
-                                ) =:= match
-                        end,
-                        Names
-                    ),
-                    [binary_to_atom(Name, utf8) || Name <- Names]
+                    [parse_cluster_node(Name) || Name <- Names]
                 catch
                     _:_ -> erlang:error({invalid_env, "IMBOY_CLUSTER_NODES", Raw})
                 end,
@@ -360,6 +387,12 @@ override_cluster_nodes() ->
         _ ->
             ok
     end.
+
+parse_cluster_node(Name) when is_binary(Name), byte_size(Name) =< 255 ->
+    match = re:run(Name, <<"^[^@[:space:][:cntrl:]]+@[^@[:space:][:cntrl:]]+$">>, [{capture, none}]),
+    binary_to_atom(Name, utf8);
+parse_cluster_node(_) ->
+    error(invalid_cluster_node).
 
 -spec parse_feature_boolean(string(), string()) -> boolean().
 parse_feature_boolean(EnvVar, Value) ->
@@ -396,56 +429,38 @@ parse_integer_env(EnvVar, Value) ->
             erlang:error({invalid_env, EnvVar, Trimmed})
     end.
 
-%% @doc 覆盖 binary 类型的简单 app env key
--spec override_binary_key(string(), atom()) -> ok.
-%% @doc 覆盖 throttle rates 里的单条限流（整数 + 时间单位保持 per_minute）。
-%% limiter-v1 C.8：仅剩 UID 侧 scope 仍走 throttle 原库；两 IP scope
-%% （api_per_ip / passport_per_ip）由 override_limiter_ip_rate/2 处理。
-override_throttle_rate(EnvVar, RateKey) ->
-    case os:getenv(EnvVar) of
-        false ->
-            ok;
-        Value when is_list(Value), length(Value) > 0 ->
-            case string:to_integer(Value) of
-                {Limit, _} when is_integer(Limit), Limit > 0 ->
-                    Rates0 = application:get_env(throttle, rates, []),
-                    Rates1 = lists:keystore(
-                        RateKey, 1, Rates0, {RateKey, Limit, per_minute}
-                    ),
-                    application:set_env(throttle, rates, Rates1),
-                    ok;
-                _ ->
-                    ok
-            end;
-        _ ->
-            ok
+%% An explicit positive override is the only reason to change the worker
+%% already started by throttle from sys.config. Ordinary startup still checks
+%% that loaded policy and worker agree.
+override_api_user_rate() ->
+    case positive_rate_env("IMBOY_THROTTLE_API_PER_USER") of
+        unset -> ok;
+        {ok, Limit} -> imboy_rate_limit:apply_api_user_override(Limit)
     end.
 
-%% @doc 覆盖 {imboy, limiter_ip_rates} 里的单条 IP 限流（limiter-v1 C.5）。
-%% 环境变量沿用 IMBOY_THROTTLE_API_PER_IP / IMBOY_THROTTLE_PASSPORT_PER_IP，
-%% 语义仍是「放宽每分钟阈值」：只改阈值 N，周期保留表内现值（缺表时用
-%% 代码默认表，周期 60000ms，与 login_attempt_state:?IP_RATES_DEFAULT 一致）。
-%% 在 imboy_app:start 早期（override_from_env）执行，先于 login_attempt_ds
-%% init 读取——DS 首装配即拿到覆盖后的规则。
+%% The two IP scopes remain owned by login_attempt_ds; retain their periods.
 -spec override_limiter_ip_rate(string(), passport_per_ip | api_per_ip) -> ok.
 override_limiter_ip_rate(EnvVar, Scope) ->
+    case positive_rate_env(EnvVar) of
+        unset ->
+            ok;
+        {ok, Limit} ->
+            Rates0 = application:get_env(imboy, limiter_ip_rates, default_limiter_ip_rates()),
+            {_, Period} = maps:get(Scope, Rates0, {Limit, 60000}),
+            application:set_env(imboy, limiter_ip_rates, Rates0#{Scope => {Limit, Period}})
+    end.
+
+positive_rate_env(EnvVar) ->
     case os:getenv(EnvVar) of
         false ->
-            ok;
-        Value when is_list(Value), length(Value) > 0 ->
-            case string:to_integer(Value) of
-                {Limit, _} when is_integer(Limit), Limit > 0 ->
-                    Rates0 = application:get_env(
-                        imboy, limiter_ip_rates, default_limiter_ip_rates()
-                    ),
-                    {_, Period} = maps:get(Scope, Rates0, {Limit, 60000}),
-                    application:set_env(imboy, limiter_ip_rates, Rates0#{Scope => {Limit, Period}}),
-                    ok;
-                _ ->
-                    ok
-            end;
-        _ ->
-            ok
+            unset;
+        "" ->
+            unset;
+        Value ->
+            case parse_integer_env(EnvVar, Value) of
+                Limit when Limit > 0 -> {ok, Limit};
+                _ -> erlang:error({invalid_env, EnvVar, Value})
+            end
     end.
 
 %% @doc limiter_ip_rates 代码级默认（与 login_attempt_state:?IP_RATES_DEFAULT
@@ -455,6 +470,8 @@ override_limiter_ip_rate(EnvVar, Scope) ->
 default_limiter_ip_rates() ->
     #{passport_per_ip => {10, 60000}, api_per_ip => {60, 60000}, oidc_request => {100, 3600000}}.
 
+%% @doc 覆盖 binary 类型的简单 app env key
+-spec override_binary_key(string(), atom()) -> ok.
 override_binary_key(EnvVar, AppKey) ->
     case os:getenv(EnvVar) of
         false ->
@@ -628,7 +645,7 @@ override_attachment_registry_env() ->
 parse_attachment_registry_json(Raw) ->
     %% OTP 28 原生 json（与 product_terminology 同口径；独立 escript 场景
     %% 也可解析，不依赖 jsone 在 code path）
-    try json:decode(unicode:characters_to_binary(Raw)) of
+    try json:decode(utf8_binary(Raw)) of
         Decoded when is_map(Decoded) ->
             convert_registry(Decoded);
         Other ->
@@ -730,6 +747,28 @@ override_attachment_storage_registry() ->
         _ ->
             ok
     end.
+
+%% @doc 面聊记录后台作业 worker 开关（{imboy, talk_record_job_worker_enabled}）。
+%% worker 缺省关闭（dev/test 惯例，测试经 run_once 直驱）：关闭时 talk_record_job
+%% 队列里的装配 / AI / 清理重试作业不会被消费，录完的记录停在 assembling、
+%% 删除后的存储清理不推进。容器部署无 sys.config 可写，经本变量开启；
+%% 缺失保留部署配置，非法值 fail-fast（对齐其余布尔覆盖）。
+-spec override_talk_record_job_worker() -> ok.
+override_talk_record_job_worker() ->
+    override_boolean_key(
+        "IMBOY_TALK_RECORD_JOB_WORKER_ENABLED", talk_record_job_worker_enabled
+    ).
+
+%% @doc 附件删除 worker 开关（{imboy, attachment_delete_worker_enabled}）。
+%% 缺省关闭：关闭时 delete_intent 附件的字节不会被物理删除，删除记录后的
+%% 存储清理（面聊记录音频、聊天附件）一直停在 pending。开启即不可逆地删字节；
+%% 生产部署模板缺省开启（dev/test 档保持关闭），容器部署无 sys.config 可写，
+%% 经本变量覆盖；缺失保留部署配置，非法值 fail-fast（对齐其余布尔覆盖）。
+-spec override_attachment_delete_worker() -> ok.
+override_attachment_delete_worker() ->
+    override_boolean_key(
+        "IMBOY_ATTACHMENT_DELETE_WORKER_ENABLED", attachment_delete_worker_enabled
+    ).
 
 -spec derive_attachment_registry_from_garage() -> ok.
 derive_attachment_registry_from_garage() ->

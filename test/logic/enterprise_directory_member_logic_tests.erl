@@ -60,7 +60,12 @@ validation_test() ->
         ]
     ].
 
-idempotency_preflight_precedes_any_journal_hold_test() ->
+idempotency_preflight_precedes_any_journal_hold_test_() ->
+    {timeout, 35, fun() ->
+        pure_mock_fixture:run(fun idempotency_preflight_precedes_any_journal_hold/0)
+    end}.
+
+idempotency_preflight_precedes_any_journal_hold() ->
     Body = #{
         <<"external_organization_id">> => <<"oa">>,
         <<"external_user_id">> => <<"employee">>,

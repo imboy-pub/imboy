@@ -16,10 +16,10 @@ put:
     群主（4）不能由此接口授予或修改；目标必须是本群 active 成员。
     **请求形态以 handler 为准**：roles 为 `[{external_user_id, role}]` 对象数组。
   security:
-    - ibIntHmacCredential: []
-      ibIntHmacTimestamp: []
-      ibIntHmacNonce: []
-      ibIntHmacSignature: []
+    - ibsHmacCredential: []
+      ibsHmacTimestamp: []
+      ibsHmacNonce: []
+      ibsHmacSignature: []
   operationId: internalGroupSetMemberRoles
   parameters:
     - name: group_id

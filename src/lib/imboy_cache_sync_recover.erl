@@ -52,9 +52,7 @@ discover(#state{recover_deadline_ms = Deadline} = State) ->
             enter_degraded(State);
         false ->
             discover_peers(State)
-    end;
-discover(State) ->
-    discover_peers(State).
+    end.
 -spec discover_peers(#state{}) -> {noreply, #state{}}.
 discover_peers(State) ->
     {AllPeers, V2Peers} = imboy_cache_sync:scope_members_by_capability(),
@@ -348,12 +346,11 @@ handle_recovery_source(FromNode, BootId, Epoch, ReadyFlag, FromPid, Changed, Has
             maybe_complete_round(State1#state{snapshot_round = RoundSt1})
     end.
 -spec current_or_new_round(#state{}) -> map().
-current_or_new_round(#state{snapshot_round = undefined, recover_deadline_ms = Dl}) ->
-    imboy_cache_sync_snapshot:recovery_round(0, Dl);
-current_or_new_round(#state{snapshot_round = RoundSt}) when is_map(RoundSt) ->
-    RoundSt;
-current_or_new_round(#state{recover_deadline_ms = Dl}) ->
-    imboy_cache_sync_snapshot:recovery_round(0, Dl).
+current_or_new_round(#state{snapshot_round = RoundSt, recover_deadline_ms = Dl}) ->
+    case RoundSt of
+        Round when is_map(Round) -> Round;
+        _ -> imboy_cache_sync_snapshot:recovery_round(0, Dl)
+    end.
 -spec changed_compensation(term(), term()) -> ok.
 changed_compensation(changed, Key) ->
     ok = imboy_cache_sync_apply:gap_compensation_key(Key);
@@ -365,8 +362,12 @@ changed_compensation(registered, _Key) ->
 maybe_complete_round(#state{snapshot_round = RoundSt0} = State0) when
     is_map(RoundSt0)
 ->
-    State = select_cohort(State0),
-    RoundSt = State#state.snapshot_round,
+    {RoundSt, State} = select_cohort(State0),
+    complete_round(RoundSt, State);
+maybe_complete_round(State) ->
+    State.
+
+complete_round(RoundSt, State) ->
     case round_ready(RoundSt) of
         true ->
             case sources_current(RoundSt) of
@@ -385,9 +386,7 @@ maybe_complete_round(#state{snapshot_round = RoundSt0} = State0) when
             end;
         false ->
             request_next_source(State)
-    end;
-maybe_complete_round(State) ->
-    State.
+    end.
 %% 同一接收节点仅拉取一个来源的一页；done 后再启动下一来源。
 request_next_source(#state{snapshot_round = #{peers := Peers, cohort_epoch := Target} = R} = State) ->
     Pending = [{N, P} || {N, P = #{authority := true, done := false}} <- maps:to_list(Peers)],
@@ -403,14 +402,15 @@ request_next_source(#state{snapshot_round = #{peers := Peers, cohort_epoch := Ta
 request_next_source(State) ->
     State.
 %% 报告分类全部完成后冻结最高合法同代来源，首份报告不能启动传输。
-select_cohort(#state{snapshot_round = #{cohort_epoch := _}} = State) ->
-    State;
+-spec select_cohort(#state{}) -> {map(), #state{}}.
+select_cohort(#state{snapshot_round = #{cohort_epoch := _} = Round} = State) ->
+    {Round, State};
 select_cohort(#state{snapshot_round = #{peers := Peers} = R} = State) ->
     Epochs = [maps:get(source_epoch, P) || P = #{authority := true} <- maps:values(Peers)],
     Classified = lists:all(fun(P) -> maps:get(reported, P) end, maps:values(Peers)),
     case Classified andalso Epochs =/= [] of
         true -> select_cohort(lists:max(Epochs), R, State);
-        false -> State
+        false -> {R, State}
     end.
 select_cohort(Target, R, State) ->
     case Target >= imboy_cache_sync_apply:required_epoch() of
@@ -428,9 +428,10 @@ select_cohort(Target, R, State) ->
                 true -> ok = imboy_cache_sync_apply:adopt_epoch(Target);
                 false -> ok
             end,
-            State#state{snapshot_round = R#{peers := Selected, cohort_epoch => Target}};
+            Round = R#{peers := Selected, cohort_epoch => Target},
+            {Round, State#state{snapshot_round = Round}};
         false ->
-            State
+            {R, State}
     end.
 pull_next_page(Node, PageNo, #{peers := Peers, round := Round}) ->
     case maps:find(Node, Peers) of
@@ -533,8 +534,7 @@ sources_current(#{peers := Peers} = R) ->
         lists:all(
             fun(Pid) -> node(Pid) =:= node() orelse maps:is_key(node(Pid), Peers) end,
             V2Peers
-        )
-        andalso
+        ) andalso
         lists:all(
             fun({Origin, P}) ->
                 case maps:get(authority, P) of
@@ -751,10 +751,9 @@ become_ready_state(State) ->
             abort_round(Reason, State)
     end.
 publish_ready_state(State) ->
-    State1 = arm_reconcile(cancel_recovery_timer(State)),
+    State1 = arm_reconcile(cancel_recovery_timer(State#state{status = ready})),
     true = ets:insert(?META_TABLE, {status, ready}),
     Ready = State1#state{
-        status = ready,
         requires_authority = false,
         identity_recovery = false,
         retries = 0,
@@ -820,8 +819,22 @@ arm_reconcile(#state{reconcile_timer = Ref} = State) ->
             false -> ok
         end,
     State#state{
-        reconcile_timer = erlang:start_timer(?RECONCILE_INTERVAL_MS, self(), reconcile_tick)
+        reconcile_timer = erlang:start_timer(reconcile_delay(State), self(), reconcile_tick)
     }.
+
+%% The loss guard uses elapsed > W. Reuse the existing timer and check at
+%% the first millisecond beyond W instead of waiting another full period.
+reconcile_delay(#state{status = ready}) ->
+    case ets:lookup(?META_TABLE, cache_peer_loss) of
+        [{_, {Since, _}}] when is_integer(Since) ->
+            Deadline = Since + imboy_cache_policy:grace_window_ms() + 1,
+            min(?RECONCILE_INTERVAL_MS, max(0, Deadline - erlang:monotonic_time(millisecond)));
+        _ ->
+            ?RECONCILE_INTERVAL_MS
+    end;
+reconcile_delay(_) ->
+    ?RECONCILE_INTERVAL_MS.
+
 reconcile_members(Members, State) ->
     _ = [P ! {cache_version_request, self(), node()} || P <- Members],
     ok = bounded_sweep(),
@@ -853,13 +866,9 @@ sweep_entry(_) ->
     ok.
 -spec is_sweepable(term(), term(), non_neg_integer(), non_neg_integer()) -> boolean().
 %% 过期墓碑：再保留一个 Tmax 写窗（陈旧事件防复活），之后连同 rindex 淘汰
-is_sweepable(K, {_Rev, _C, ExpiresAt, deleted, _Epoch}, NowMs, TTLms) ->
-    is_tuple(K) andalso tuple_size(K) =:= 2 andalso element(1, K) =:= rev andalso
-        ExpiresAt + TTLms < NowMs;
-%% 较旧 SET 可能有更长 TTL；总 counter 不能替代逐键版本下限。
-%% 值过期后保留有界版本窗口，仍计入 N/bytes，超过窗口才连 rindex 回收。
-is_sweepable(K, {_Rev, _C, ExpiresAt, live, _Epoch}, NowMs, TTLms) ->
-    is_tuple(K) andalso tuple_size(K) =:= 2 andalso element(1, K) =:= rev andalso
-        ExpiresAt + TTLms < NowMs;
+is_sweepable({rev, _}, {_Rev, _C, ExpiresAt, Kind, _Epoch}, NowMs, TTLms) when
+    is_integer(ExpiresAt), (Kind =:= deleted orelse Kind =:= live)
+->
+    ExpiresAt + TTLms < NowMs;
 is_sweepable(_, _, _, _) ->
     false.

@@ -127,17 +127,28 @@ require_row(Conn, Sql, Args, Resource) ->
     end.
 
 audit(Conn, OrgId, P, Action, Before, After) ->
+    %% 审计 actor = 操作者集成系统（actor_kind=integration_system + source 双键，
+    %% BE12 口径，不产伪造 application_id）。
+    SysId = maps:get(integration_system_id, P),
+    {ActorKind, ActorDetail} =
+        {<<"integration_system">>, #{
+            <<"source_kind">> => <<"integration_system">>,
+            <<"source_id">> => SysId
+        }},
     Event = #{
         workspace_id => maps:get(workspace_id, P),
         business_identity_id => maps:get(business_identity_id, P),
-        actor_kind => <<"application">>,
+        actor_kind => ActorKind,
         action => Action,
-        detail => #{
-            <<"application_id">> => maps:get(application_id, P),
-            <<"correlation_id">> => maps:get(correlation_id, P),
-            <<"before">> => maps:with(?KEYS, Before),
-            <<"after">> => maps:with(?KEYS, After)
-        }
+        detail =>
+            maps:merge(
+                ActorDetail,
+                #{
+                    <<"correlation_id">> => maps:get(correlation_id, P),
+                    <<"before">> => maps:with(?KEYS, Before),
+                    <<"after">> => maps:with(?KEYS, After)
+                }
+            )
     },
     case cs_pg_seat:insert_event_in(Conn, OrgId, Event) of
         {ok, _} -> ok;

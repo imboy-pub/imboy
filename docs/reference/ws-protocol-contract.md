@@ -207,3 +207,17 @@ claimed message type and ID; archive uniqueness is unchanged, and `conv_seq` def
 `GET /offline` 与 `POST /offline_ack` 新增**可选** `did` 参数：携带时 C2C/S2C 按设备
 过滤/标记（配合 `msg_delivery`）；缺省保持按 uid 的旧语义（旧客户端零破坏，但多端
 场景存在丢消息风险，客户端应尽快带 `did`）。
+
+### 企业单聊 C2C 帧的会话键（T22）
+
+企业单聊复用既有 C2C 信封与 Journal `message.c2c.accepted` 分区 `c2c:{min}:{max}`，客户端在上行 C2C 帧顶层额外携带可选的一对会话选择键（二者同有同无，个人帧不携带）：
+
+| 顶层键 | 类型 | 说明 |
+|--------|------|------|
+| `conversation_kind` | string | 固定 `organization_direct`；其他值或缺失配对一律 fail-closed 拒绝 |
+| `conversation_id` | int64 / 十进制字符串 | `organization_direct_conversation.id`；服务端据此解析组织并校验发送者、对端与成员资格 |
+
+- 服务端仅在受理事件载荷与出站离线/投递信封中输出这两个键（信封中 `conversation_id` 为十进制字符串，`conversation_kind` 为字符串）；空两列即个人消息。客户端凭信封顶层键区分同一对人的个人与企业单聊，不得靠正文推断。
+- 受理先经成员修订栅栏与可见性起点检查；`e2ee=null` 仅当部署整体关闭 E2EE（`storage_mode=disabled`）时明文可用，否则必须从首条起携带非空 `e2ee` 信封，明文返回 `policy_violation`（`reason=encrypted_message_required`）。
+- 组织成员被停用/移除后拒绝受理；投递与离线补拉按 accepted_at 与成员恢复后的 `visible_since` 过滤，不补投恢复前消息。
+- 企业单聊历史与检索使用独立 JWT 路由 `GET /api/v1/organizations/:organization_id/direct-conversations/:conversation_id/messages` 与 `/search`；个人 `/msg/history`、`/msg/offline`、同步、会话列表与 `/fts/msg` 均排除企业单聊行。

@@ -294,9 +294,9 @@ is_active_cache_miss_active_row_test_() ->
         ?assert(user_device_ds:is_active(?UID, ?DID)),
         ?assertEqual({ok, {ok, true}}, depcache:get(Key, imboy_cache)),
         {ok, {Meta, _, _}} = gen_server:call(imboy_cache, get_tables),
-        [{meta, Key, Expiry, _, _}] = ets:lookup(Meta, Key),
-        Now = element(2, sys:get_state(imboy_cache)),
-        ?assert(Expiry - Now >= 59 andalso Expiry - Now =< 60),
+        [{meta, Key, Expiry, _, _, _, _}] = ets:lookup(Meta, Key),
+        Now = erlang:system_time(second),
+        ?assert(Expiry - Now >= 59 andalso Expiry - Now =< 61),
         ?assert(user_device_ds:is_active(?UID, ?DID)),
         ?assertEqual(1, meck:num_calls(user_device_repo, is_active, 2))
     end).

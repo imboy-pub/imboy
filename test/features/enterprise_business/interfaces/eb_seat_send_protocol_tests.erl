@@ -117,6 +117,9 @@ cases(Other) ->
 %% ===================================================================
 
 full_chain_presign_put_confirm_send_assets() ->
+    eb_direct_test_support:with_direct_asset_fixture(fun direct_send/0).
+
+direct_send() ->
     Scope = eb_asset_it_lib:new_scope(),
     ok = eb09_facts_probe:grant([<<"asset.write">>, <<"conversation.write">>]),
     ok = set_keyring(Scope),
@@ -132,7 +135,7 @@ full_chain_presign_put_confirm_send_assets() ->
 
         Presign = presign_ok(Actor, Org, Ws, Conv, Payload, <<"seat-notes.txt">>),
         UploadRef = maps:get(<<"upload_ref">>, Presign),
-        AssetIdBin = maps:get(<<"asset_id">>, Presign),
+        LegacyId = maps:get(<<"asset_id">>, Presign),
 
         %% upload 视图形状（C10 后冻结）：恒无 url 键——即使 base_url 已配置
         %% https（本用例上面已 set），也不泄漏任何存储侧引用。
@@ -152,7 +155,9 @@ full_chain_presign_put_confirm_send_assets() ->
         ?assertEqual(pending_confirm, maps:get(status, PutView)),
 
         %% confirm：绑定资产 → active。
-        ConfirmResp = confirm_ref(Actor, Org, Ws, UploadRef),
+        ?assertEqual(LegacyId, to_bin(maps:get(asset_id, PutView))),
+        ConfirmResp = direct_upload(Actor, Org, Ws, Conv, Payload),
+        AssetIdBin = maps:get(<<"asset_id">>, ?S:payload(ConfirmResp)),
         ?assertEqual(200, maps:get(status, ConfirmResp)),
         ?assertEqual(<<"active">>, maps:get(<<"status">>, ?S:payload(ConfirmResp))),
 
@@ -479,15 +484,51 @@ put_query(Actor, Path, Qs, Payload) ->
 with_presign_listener(Actor, Fun) ->
     ?S:with_listener(tenant, presign, session(probe, Actor), Fun).
 
-confirm_ref(Actor, Org, Ws, UploadRef) ->
-    ?S:with_listener(tenant, confirm_asset, session(probe, Actor), fun(Port) ->
-        ?S:request(
-            Port,
-            <<"POST">>,
-            qs_ws(?S:path(tenant, confirm_asset, #{org_id => Org}), Ws),
-            #{upload_ref => UploadRef}
-        )
-    end).
+%% The opaque upload_ref alone cannot supply a storage winner proof.
+direct_upload(Actor, Org, Ws, Conv, Payload) ->
+    Body = (presign_body(Conv, Payload, <<"seat-notes.txt">>))#{
+        operation => <<"register">>, client_upload_id => elib_uuid:gen_v7()
+    },
+    Resp = with_presign_listener(Actor, fun(Port) ->
+        ?S:request(Port, <<"POST">>, qs_ws(presign_path(Org), Ws), Body)
+    end),
+    ?assertEqual(200, maps:get(status, Resp)),
+    #{<<"object_key">> := Key, <<"attempt_id">> := Attempt, <<"upload">> := Upload} =
+        ?S:payload(Resp),
+    Headers = [
+        {binary_to_list(K), binary_to_list(V)}
+     || {K, V} <- maps:to_list(maps:get(<<"required_headers">>, Upload))
+    ],
+    ok = eb_direct_test_support:direct_put(maps:get(<<"url">>, Upload), Headers, Payload),
+    Confirm = #{object_key => Key, attempt_id => elib_cnv:safe_to_integer(Attempt)},
+    put(eb_seat_send_proof, {Org, Ws, Conv, Key}),
+    try
+        ?S:with_listener(tenant, confirm_asset, session(probe, Actor), fun(Port) ->
+            Path = qs_ws(?S:path(tenant, confirm_asset, #{org_id => Org}), Ws),
+            confirm_upload(Port, Path, Confirm, erlang:monotonic_time(millisecond) + 25000)
+        end)
+    after
+        erase(eb_seat_send_proof),
+        erase(eb_seat_send_proof_recorded)
+    end.
+
+confirm_upload(Port, Path, Confirm, Deadline) ->
+    Resp = ?S:request(Port, <<"POST">>, Path, Confirm),
+    case maps:get(status, Resp) =:= 409 andalso erlang:monotonic_time(millisecond) < Deadline of
+        true ->
+            case get(eb_seat_send_proof_recorded) of
+                true ->
+                    ok;
+                _ ->
+                    {Org, Ws, Conv, Key} = get(eb_seat_send_proof),
+                    ok = eb_direct_test_support:record_owned_scan_proof(Org, Ws, Conv, Key),
+                    put(eb_seat_send_proof_recorded, true)
+            end,
+            timer:sleep(150),
+            confirm_upload(Port, Path, Confirm, Deadline);
+        false ->
+            Resp
+    end.
 
 send_message(Actor, Org, Ws, Conv, ClientMsgId, Extra) ->
     ?S:with_listener(tenant, conversation_messages, session(probe, Actor), fun(Port) ->

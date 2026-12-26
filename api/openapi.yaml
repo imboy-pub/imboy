@@ -99,6 +99,18 @@ paths:
     $ref: './paths/api/v1/organization/mine.yaml'
   /api/v1/organizations/{organization_id}:
     $ref: './paths/api/v1/organization/detail.yaml'
+  /api/v1/organizations/{organization_id}/direct-conversations:
+    $ref: './paths/api/v1/organization/direct-conversations.yaml'
+  /api/v1/organizations/{organization_id}/direct-conversations/{conversation_id}/messages:
+    $ref: './paths/api/v1/organization/direct-conversation-messages.yaml'
+  /api/v1/organizations/{organization_id}/direct-conversations/{conversation_id}/search:
+    $ref: './paths/api/v1/organization/direct-conversation-search.yaml'
+  /api/v1/organizations/{organization_id}/direct-conversations/{conversation_id}/read:
+    $ref: './paths/api/v1/organization/direct-conversation-read.yaml'
+  /api/v1/organizations/{organization_id}/direct-conversations/{conversation_id}/messages/revoke:
+    $ref: './paths/api/v1/organization/direct-conversation-message-revoke.yaml'
+  /api/v1/organizations/{organization_id}/direct-conversations/{conversation_id}/messages/delete:
+    $ref: './paths/api/v1/organization/direct-conversation-message-delete.yaml'
   /api/v1/organizations/{organization_id}/members:
     $ref: './paths/api/v1/organization/members.yaml'
   /api/v1/organizations/{organization_id}/members/transfer_owner:
@@ -379,6 +391,8 @@ paths:
     $ref: './paths/api/v1/group/transfer.yaml'
   /api/v1/group_member/join:
     $ref: './paths/api/v1/group-member/join.yaml'
+  /api/v1/group_member/eligibility:
+    $ref: './paths/api/v1/group-member/eligibility.yaml'
   /api/v1/group_member/leave:
     $ref: './paths/api/v1/group-member/leave.yaml'
   /api/v1/group_member/page:
@@ -423,10 +437,6 @@ paths:
     $ref: './paths/api/v1/group-album/rename.yaml'
   /api/v1/group_album/delete:
     $ref: './paths/api/v1/group-album/delete.yaml'
-  /api/v1/group_album/photo/upload:
-    $ref: './paths/api/v1/group-album/photo/upload.yaml'
-  /api/v1/group_album/photo/batch:
-    $ref: './paths/api/v1/group-album/photo/batch.yaml'
   /api/v1/group_album/photo/list:
     $ref: './paths/api/v1/group-album/photo/list.yaml'
   /api/v1/group_album/photo/detail:
@@ -733,8 +743,6 @@ paths:
     $ref: './paths/api/v1/friend-reject/reject.yaml'
   /api/v1/attachment/presign:
     $ref: './paths/api/v1/attachment/presign.yaml'
-  /api/v1/attachment/gateway/{session_key}:
-    $ref: './paths/api/v1/attachment/gateway-put.yaml'
   /api/v1/attachment/confirm:
     $ref: './paths/api/v1/attachment/confirm.yaml'
   /api/v1/attachment/view_url:
@@ -999,6 +1007,12 @@ paths:
     $ref: './paths/api/v1/organization/invitation-reject.yaml'
   /api/v1/organizations/{organization_id}/invitations/{invitation_id}/revoke:
     $ref: './paths/api/v1/organization/invitation-revoke.yaml'
+  /api/v1/organizations/{organization_id}/announcements:
+    $ref: './paths/api/v1/organization/announcements.yaml'
+  /api/v1/organizations/{organization_id}/announcements/{message_id}:
+    $ref: './paths/api/v1/organization/announcement.yaml'
+  /api/v1/organizations/{organization_id}/announcements/{message_id}/read:
+    $ref: './paths/api/v1/organization/announcement-read.yaml'
   /api/v1/organizations/{organization_id}/departments:
     $ref: './paths/api/v1/organization/departments.yaml'
   /api/v1/organizations/{organization_id}/departments/{department_id}:
@@ -1201,8 +1215,6 @@ paths:
     $ref: './paths/api/v1/customer-service/widget-asset-upload.yaml'
   /api/v1/cs/widget/sessions/{id}/assets/confirm:
     $ref: './paths/api/v1/customer-service/widget-asset-confirm.yaml'
-  /api/v1/cs/widget/sessions/{id}/assets/upload:
-    $ref: './paths/api/v1/customer-service/widget-asset-put.yaml'
   /api/v1/cs/widget/sessions/{id}/assets/{asset}/content:
     $ref: './paths/api/v1/customer-service/widget-asset-content.yaml'
   /api/v1/cs/widget/sessions/{id}/rating:
@@ -1715,6 +1727,8 @@ paths:
     $ref: './paths/adm/v1/cs-ai/stats.yaml'
   /api/adm/cs/ai/preview:
     $ref: './paths/adm/v1/cs-ai/preview.yaml'
+  /api/adm/enterprise/integration/systems/{system_id}/organizations/{organization_id}/announcement-targets:
+    $ref: './paths/adm/v1/enterprise/announcement-targets.yaml'
   /api/adm/enterprise/organizations/{org_id}/applications:
     $ref: './paths/adm/v1/enterprise/applications.yaml'
   /api/adm/enterprise/organizations/{org_id}/applications/{application_id}:
@@ -1937,6 +1951,8 @@ paths:
     $ref: './paths/internal/v1/identity/directory.yaml'
   /api/internal/v1/directory/organizations:
     $ref: './paths/internal/v1/directory/organizations.yaml'
+  /api/internal/v1/directory/department-admins:
+    $ref: './paths/internal/v1/directory/department-admins.yaml'
   /api/internal/v1/directory/departments:
     $ref: './paths/internal/v1/directory/departments.yaml'
   /api/internal/v1/directory/memberships:
@@ -1983,6 +1999,10 @@ paths:
     $ref: './paths/internal/v1/oa-sso/exchange.yaml'
   /api/internal/v1/workspaces:
     $ref: './paths/internal/v1/workspace/list.yaml'
+  /api/internal/v1/workspaces/{workspace_id}/members/governance:
+    $ref: './paths/internal/v1/workspace/member-governance.yaml'
+  /api/internal/v1/announcements/{announcement_id}:
+    $ref: './paths/internal/v1/announcements.yaml'
   /api/internal/v1/workspaces/{workspace_id}:
     $ref: './paths/internal/v1/workspace/detail.yaml'
   /api/internal/v1/projects:
@@ -2057,22 +2077,23 @@ components:
       in: cookie
       name: adm_user_sig
       description: 服务端签发的会话签名（含到期/撤销校验）；必须与 adminSessionId 同时使用。 / Signed session.
-    ibIntHmacCredential:
+    ibsHmacCredential:
       type: apiKey
       in: header
       name: X-Imboy-Credential
-      description: 服务端签发的 ib_int_ 加 1..24 位十进制数字定位符；不发送 secret，也不使用 Authorization 头。
-    ibIntHmacTimestamp:
+      description: 服务端签发的 ibs_ 系统级凭证定位符（加 1..24 位十进制数字，完整凭证形如 ibs_<id>.<secret>）；此处只发送定位符，不发送 secret，也不使用
+        Authorization 头。其他任何凭证前缀本面按无效凭证拒绝。
+    ibsHmacTimestamp:
       type: apiKey
       in: header
       name: X-Imboy-Timestamp
       description: Unix 秒；300 秒时间窗口。
-    ibIntHmacNonce:
+    ibsHmacNonce:
       type: apiKey
       in: header
       name: X-Imboy-Nonce
       description: 每请求随机单次 nonce，16..128 字符，仅 A-Z、a-z、0-9、下划线和短横线。
-    ibIntHmacSignature:
+    ibsHmacSignature:
       type: apiKey
       in: header
       name: X-Imboy-Signature

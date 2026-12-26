@@ -588,3 +588,16 @@ enterprise_wal_projection_binds_formal_row_id_test_() ->
             )
         end)
     end}.
+
+update_pinned_schema_test() ->
+    Execute = fun(Sql, [Pinned, <<"pin-id">>, 123]) when is_boolean(Pinned) ->
+        ?assertEqual(nomatch, binary:match(Sql, <<"updated_at">>)),
+        ?assertMatch({_, _}, binary:match(Sql, <<"WHERE msg_id = $2 AND to_id = $3">>)),
+        {ok, 1}
+    end,
+    ?WITH_MECKS([?MOCK_ENV, {elib_pg, [{execute, 2, Execute}]}], fun() ->
+        [
+            ?assertEqual({ok, 1}, msg_c2g_repo:update_pinned(<<"pin-id">>, 123, Flag))
+         || Flag <- [true, false]
+        ]
+    end).

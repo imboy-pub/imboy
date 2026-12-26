@@ -103,7 +103,7 @@ declared_rate_is_actually_enforced_test() ->
 imboy_app_boot_registers_olm_scopes_test() ->
     ok = ensure_throttle(),
     %% 幂等重跑启动期初始化（与 imboy_app start/2 同一函数）
-    ok = imboy_app:init_throttle_rates(),
+    ok = imboy_rate_limit:init_throttle_rates(),
     R1 = throttle:check(olm_claim, self()),
     R2 = throttle:check(olm_claim_target, self()),
     ?assertMatch(
@@ -149,7 +149,7 @@ msg_per_user_present_in_shipped_config_test() ->
 imboy_app_boot_registers_msg_per_user_test() ->
     ok = ensure_throttle(),
     %% 幂等重跑启动期初始化（与 imboy_app start/2 同一函数）
-    ok = imboy_app:init_throttle_rates(),
+    ok = imboy_rate_limit:init_throttle_rates(),
     ?assertMatch(
         {ok, _, _},
         throttle:check(msg_per_user, self()),
@@ -170,7 +170,7 @@ business_rate_defaults_test() ->
     ],
     ?assertEqual([], Expected -- Rates),
     ok = ensure_throttle(),
-    ok = imboy_app:init_throttle_rates(),
+    ok = imboy_rate_limit:init_throttle_rates(),
     Overrides = application:get_env(throttle, rates, []),
     Effective = imboy_rate_limit:configured_rates(),
     lists:foreach(

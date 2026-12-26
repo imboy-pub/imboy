@@ -1,6 +1,7 @@
 -module(group_notice_logic_tests).
 -include_lib("eunit/include/eunit.hrl").
 -include("eunit_setup.hrl").
+-include("error_code.hrl").
 
 %%%===================================================================
 %%% @doc
@@ -361,3 +362,21 @@ publish_notice_missing_nickname_test_() ->
             ?assertEqual(<<>>, maps:get(<<"publisher_nickname">>, Payload))
         end
     ).
+
+notice_lookup_distinguishes_missing_from_database_error_test() ->
+    meck:new(elib_pg, [no_link, passthrough]),
+    try
+        meck:expect(elib_pg, query, fun
+            (_Sql, [101]) -> {ok, []};
+            (_Sql, [102]) -> {error, unavailable}
+        end),
+        ?assertEqual({error, ?ERR_NOT_FOUND}, group_notice_logic:detail(1, 101)),
+        ?assertEqual({error, ?ERR_NOT_FOUND}, group_notice_logic:mark_as_read(1, 101)),
+        ?assertEqual({error, unavailable}, group_notice_logic:detail(1, 102)),
+        ?assertEqual({error, unavailable}, group_notice_logic:mark_as_read(1, 102)),
+        ?assertEqual({error, invalid_notice_id}, group_notice_logic:detail(1, 0)),
+        ?assertEqual({error, invalid_notice_id}, group_notice_logic:mark_as_read(1, 0)),
+        ?assertEqual(4, meck:num_calls(elib_pg, query, 2))
+    after
+        meck:unload(elib_pg)
+    end.

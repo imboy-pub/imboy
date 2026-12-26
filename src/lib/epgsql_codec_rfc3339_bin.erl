@@ -25,7 +25,7 @@ names() -> [timestamptz].
 %% R19（IMBOY-TIMEZONE-REPAIR-V1）：非法 RFC3339 输入不再回退为 PG epoch 0
 %% （= 2000-01-01 伪造日期），而是抛出明确错误让整条语句/事务失败——
 %% 坏值必须以错误显形，不得静默变成一个看似正常的日期。
--spec encode(binary(), timestamptz, any()) -> binary().
+-spec encode(binary() | calendar:datetime(), timestamptz, term()) -> binary().
 encode(Bin, timestamptz, _) when is_binary(Bin) ->
     case elib_dt:rfc3339_to(Bin, microsecond) of
         {error, _} ->

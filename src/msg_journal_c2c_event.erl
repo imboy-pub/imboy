@@ -4,6 +4,7 @@
 -export([event_id/1, encode/1, decode/1, same_request/2]).
 
 -define(SCHEMA_VERSION, 1).
+-define(ORG_DIRECT, <<"organization_direct">>).
 
 %% Input must be a server-validated context map. Never pass the raw client frame.
 %% Payload bytes are preserved exactly; E2EE metadata is opaque and never decrypted.
@@ -28,10 +29,20 @@ encode(Context) when is_map(Context) ->
                 <<"reply_to_from_id">> => maps:get(reply_to_from_id, Context, null),
                 <<"reply_snippet">> => maps:get(reply_snippet, Context, null)
             },
-            Envelope =
+            Payload1 =
                 case maps:find(enterprise_attribution, Context) of
                     {ok, Attribution} -> Payload#{<<"enterprise_attribution">> => Attribution};
                     error -> Payload
+                end,
+            Envelope =
+                case maps:find(conversation_kind, Context) of
+                    {ok, Kind} ->
+                        Payload1#{
+                            <<"conversation_kind">> => Kind,
+                            <<"conversation_id">> => maps:get(conversation_id, Context)
+                        };
+                    error ->
+                        Payload1
                 end,
             try jsone:encode(Envelope) of
                 Encoded when is_binary(Encoded) ->
@@ -132,20 +143,31 @@ validate_decoded(Payload) ->
     end.
 
 validate_payload_values(Payload) ->
-    validate_common(
-        {
-            maps:get(<<"from_id">>, Payload),
-            maps:get(<<"to_id">>, Payload),
-            maps:get(<<"msg_id">>, Payload),
-            maps:get(<<"sender_did">>, Payload, <<>>),
-            maps:get(<<"e2ee">>, Payload, null),
-            maps:get(<<"expire_at">>, Payload, null),
-            maps:get(<<"reply_to_msg_id">>, Payload, null),
-            maps:get(<<"reply_to_from_id">>, Payload, null),
-            maps:get(<<"reply_snippet">>, Payload, null)
-        },
-        invalid_c2c_event_payload
-    ).
+    case
+        validate_common(
+            {
+                maps:get(<<"from_id">>, Payload),
+                maps:get(<<"to_id">>, Payload),
+                maps:get(<<"msg_id">>, Payload),
+                maps:get(<<"sender_did">>, Payload, <<>>),
+                maps:get(<<"e2ee">>, Payload, null),
+                maps:get(<<"expire_at">>, Payload, null),
+                maps:get(<<"reply_to_msg_id">>, Payload, null),
+                maps:get(<<"reply_to_from_id">>, Payload, null),
+                maps:get(<<"reply_snippet">>, Payload, null)
+            },
+            invalid_c2c_event_payload
+        )
+    of
+        ok ->
+            validate_conversation(
+                maps:find(<<"conversation_kind">>, Payload),
+                maps:find(<<"conversation_id">>, Payload),
+                invalid_c2c_event_payload
+            );
+        {error, _} = Error ->
+            Error
+    end.
 
 validate_fields(Map, RequiredKeys, BinaryKeys) ->
     Missing = [
@@ -263,17 +285,40 @@ validate_attribution(_, _, ok) ->
     {error, invalid_enterprise_attribution}.
 
 validate_values(Context) ->
-    validate_common(
-        {
-            maps:get(from_id, Context),
-            maps:get(to_id, Context),
-            maps:get(msg_id, Context),
-            maps:get(sender_did, Context, <<>>),
-            maps:get(e2ee, Context, null),
-            maps:get(expire_at, Context, null),
-            maps:get(reply_to_msg_id, Context, null),
-            maps:get(reply_to_from_id, Context, null),
-            maps:get(reply_snippet, Context, null)
-        },
-        invalid_c2c_event_field
-    ).
+    case
+        validate_common(
+            {
+                maps:get(from_id, Context),
+                maps:get(to_id, Context),
+                maps:get(msg_id, Context),
+                maps:get(sender_did, Context, <<>>),
+                maps:get(e2ee, Context, null),
+                maps:get(expire_at, Context, null),
+                maps:get(reply_to_msg_id, Context, null),
+                maps:get(reply_to_from_id, Context, null),
+                maps:get(reply_snippet, Context, null)
+            },
+            invalid_c2c_event_field
+        )
+    of
+        ok ->
+            validate_conversation(
+                maps:find(conversation_kind, Context),
+                maps:find(conversation_id, Context),
+                invalid_c2c_event_field
+            );
+        {error, _} = Error ->
+            Error
+    end.
+
+%% The conversation keys are optional and travel together. Personal events omit
+%% both; an event carrying either one must carry both with a known kind and a
+%% positive conversation id. An unknown kind is rejected, never downgraded.
+validate_conversation(error, error, _Error) ->
+    ok;
+validate_conversation({ok, Kind}, {ok, Id}, _Error) when
+    Kind =:= ?ORG_DIRECT, is_integer(Id), Id > 0
+->
+    ok;
+validate_conversation(_, _, Error) ->
+    {error, Error}.

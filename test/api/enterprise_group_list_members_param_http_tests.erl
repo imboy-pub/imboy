@@ -33,7 +33,7 @@ group_list_members_matrix_test_() ->
     {timeout, 900, {setup, fun setup/0, fun teardown/1, fun build_cases/1}}.
 
 setup() ->
-    State0 = intbe02_http_support:setup_all(),
+    State0 = intbe02_sso_support:setup_all(),
     GidA =
         create_group(
             State0,
@@ -138,15 +138,15 @@ t26_valid(State) ->
     ok.
 
 t26_app_owned_scope(State) ->
-    %% 行集=inner join enterprise_group_origin（application_id=本 App）：
-    %% INT-04 建群 G_A 在列；harness grp_human（人类自建无 origin 行）不在列
+    %% R06 行集=org 域（绑定 org 全量 active workspace-scope 群，与 INT-28
+    %% projects 同判）：INT-04 建群 G_A 与 harness grp_human（人类自建）均在列
     GidA = maps:get(gid_a, State),
     HumanGid = intbe02_http_support:fixture(grp_human, State),
     R = get_qs(State, <<"?page_size=100">>),
     ?assertEqual(200, maps:get(status, R), {case_id, <<"INT-26-PARAM-002">>, r, R}),
     Ids = [maps:get(<<"group_id">>, I) || I <- maps:get(<<"items">>, json(R))],
     ?assert(lists:member(GidA, Ids), {app_group_missing, GidA}),
-    ?assertNot(lists:member(HumanGid, Ids), {human_group_leaked, HumanGid}),
+    ?assert(lists:member(HumanGid, Ids), {human_group_missing, HumanGid}),
     ok.
 
 t26_ps_zero(State) ->
@@ -187,7 +187,8 @@ t27_valid(State) ->
         [<<"items">>, <<"limit">>, <<"has_more">>, <<"next_cursor">>]
     ),
     ?assertEqual(50, maps:get(<<"limit">>, Json)),
-    OwnerUid = intbe02_http_support:fixture(h_a1, State),
+    %% R06 腿迁移：owner=EXT_H1 → PRIN_A（sso 种子映射 ext_h1→prin_a）
+    OwnerUid = intbe02_http_support:fixture(prin_a, State),
     [OwnerRow] =
         [
             M
@@ -255,7 +256,7 @@ t27_unknown(State) ->
     ok.
 
 t27_non_numeric(State) ->
-    Headers = intbe02_http_support:auth(maps:get(cred_a, State)),
+    Headers = intbe02_sso_support:sys_headers(State),
     R =
         intbe02_http_support:http(
             maps:get(port, State),
@@ -279,7 +280,7 @@ create_group(State, Title, Members, IdemKey) ->
         <<"members">> => Members
     },
     Headers = maps:merge(
-        intbe02_http_support:auth(maps:get(cred_a, State)),
+        intbe02_sso_support:sys_headers(State),
         intbe02_http_support:idem(IdemKey)
     ),
     CR =
@@ -294,7 +295,7 @@ create_group(State, Title, Members, IdemKey) ->
     maps:get(<<"group_id">>, Json).
 
 members(State, GroupId, Qs) ->
-    Headers = intbe02_http_support:auth(maps:get(cred_a, State)),
+    Headers = intbe02_sso_support:sys_headers(State),
     GidBin = integer_to_binary(GroupId),
     Path = <<?PATH_GROUPS/binary, "/", GidBin/binary, "/members", Qs/binary>>,
     intbe02_http_support:http(maps:get(port, State), <<"GET">>, Path, #{}, Headers).
@@ -325,7 +326,7 @@ hexdig(N) ->
     $A + N - 10.
 
 get_qs(State, Qs) ->
-    Headers = intbe02_http_support:auth(maps:get(cred_a, State)),
+    Headers = intbe02_sso_support:sys_headers(State),
     intbe02_http_support:http(
         maps:get(port, State), <<"GET">>, <<?PATH_GROUPS/binary, Qs/binary>>, #{}, Headers
     ).

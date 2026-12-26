@@ -11,15 +11,15 @@
 %%      organization_id 仅为业务归属）；
 %%   2. redirect_uri 由部署配置注入 allowlist（未配置则跳过 seed，
 %%      OA 入口静默隐藏——不报错）；
-%%   3. 签发 Application Credential（HMAC-SHA256 签名凭证，仅在新签发时
-%%      打印明文一次，由运维转交 OA 团队）。
+%%   3. OA 服务端调用 IMBoy Internal API 的凭证为 ibs_ 系统级凭证，由管理员
+%%      在管理后台「系统集成接入」签发/轮换（本脚本不签发旧应用凭证）。
 %%
-%% 幂等：按 application_key 定位应用，已存在则只补齐 allowlist/credential
-%% 缺口；重复部署零副作用。
+%% 幂等：按 application_key 定位应用，已存在则只补齐 allowlist 缺口；
+%% 重复部署零副作用。
 %%
 %% 用法（imboy 仓根）：
 %%   PG_HOST=127.0.0.1 PG_PORT=4323 PG_USER=imboy_user PG_PASSWORD=... \
-%%   PG_DATABASE=imboy scripts/seed_default_oa_application.escript
+%%   PG_DATABASE=imboy scripts/dev/seeds/seed_default_oa_application.escript
 %%
 %% redirect_uri 来源优先级：env IMBOY_OA_REDIRECT_URI > 仓内
 %% config/sys.pro.config 的 {imboy, [{oa_redirect_uri, "..."}]}（与节点
@@ -106,11 +106,10 @@ seed(RedirectUri) ->
         epgsql:close(Conn)
     end.
 
-%% seed 主体（调用方持有事务）：定位/创建应用 -> 补齐 allowlist/credential。
+%% seed 主体（调用方持有事务）：定位/创建应用 -> 补齐 allowlist。
 seed_tx(Conn, ApplicationKey, Name, RedirectUri) ->
     OrgId = resolve_org(Conn),
     AppId = ensure_application(Conn, OrgId, ApplicationKey, Name, RedirectUri),
-    ensure_credential(Conn, OrgId, AppId),
     #{org_id => OrgId, application_id => AppId, application_key => ApplicationKey}.
 
 %% 业务归属 org：OA 免登与 org 无关（授权边界=部署实例），organization_id
@@ -168,32 +167,12 @@ adopt_application(Conn, OrgId, App, RedirectUri) ->
     end,
     AppId.
 
-%% credential 幂等：已有未过期 active credential 则复用（明文不可再取，
-%% 提示运维用既有凭证）；无则新签发并打印明文（仅此一次）。
-ensure_credential(Conn, OrgId, AppId) ->
-    Sql = <<
-        "SELECT id FROM enterprise_application_credential"
-        " WHERE organization_id = $1 AND application_id = $2 AND status = 'active'"
-        " AND (expires_at IS NULL OR expires_at > clock_timestamp()) LIMIT 1"
-    >>,
-    case elib_pg:query(Conn, Sql, [OrgId, AppId]) of
-        {ok, [_ | _]} ->
-            io:format("CREDENTIAL: 已有生效凭证（明文不再显示；如需新凭证请先轮换）~n"),
-            ok;
-        {ok, []} ->
-            {ok, #{credential := Credential}} =
-                enterprise_internal_ops:issue_credential_tx(Conn, OrgId, AppId, undefined),
-            io:format("CREDENTIAL: 新签发（明文仅此一次，请立即转交 OA 团队）：~n  ~s~n", [
-                Credential
-            ]),
-            ok;
-        {error, R} ->
-            throw({seed_error, {credential_lookup, R}})
-    end.
-
+%% 凭证说明：Internal API 仅接受 ibs_ 系统级凭证（旧应用凭证已退役），
+%% 由管理员在管理后台「系统集成接入」中创建接入系统并签发/轮换密钥。
 report(#{org_id := OrgId, application_id := AppId, application_key := Key}) ->
     io:format("OK: 默认 OA 应用就绪（org=~p, app=~p, key=~s）——"
-        "getAuthCode 已可用；OA 侧 exchange 使用上述 credential。~n", [OrgId, AppId, Key]).
+        "OA 入口已可用；OA 侧调用凭证请由管理员在管理后台「系统集成接入」"
+        "签发 ibs_ 系统级凭证并安全交付。~n", [OrgId, AppId, Key]).
 
 %% ---- 基础设施 ----
 

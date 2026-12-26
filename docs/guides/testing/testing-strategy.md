@@ -71,7 +71,7 @@
 ## 4. 全局 Mock / Fixture / 数据准备约定
 
 - **Mock 边界原则**：只 mock 系统边界之外(第三方 API、时钟、随机源、推送网关);**绝不 mock 自己的协议/存储层**。后端用 `test/common/meck_helper.erl` 统一 mock 生命周期(注意 meck history 是三元组 `{Pid,{M,F,Args},Result}`)。
-- **Fixture 分层**：L0 用内存构造器;L1 用 `test/common/test_helper.erl` + 事务回滚隔离;E2E 用幂等播种脚本(`imboy/scripts/seed_demo`、`imboyapp/scripts/setup_test_data.sh`)。
+- **Fixture 分层**：L0 用内存构造器;L1 用 `test/common/test_helper.erl` + 事务回滚隔离;E2E 用幂等播种脚本(`imboy/scripts/dev/seeds/seed_demo.sh`、`imboyapp/scripts/setup_test_data.sh`)。
 - **数据准备**：每个 L1 测试自带 setup/teardown,事务包裹自动回滚,禁止测试间共享可变状态(评审教训:currentUid 空、contact 未播种致级联登出)。
 - **凭证**：测试账号凭证在 `imboyapp/scripts/test.env`(不入库),真机需 `TEST_PHONE`(不能编造)。
 

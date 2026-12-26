@@ -9,7 +9,8 @@
     directory_provision/1,
     oa_login/1,
     seats/1,
-    binding/1
+    binding/1,
+    announcement_delivery/1
 ]).
 -include_lib("eunit/include/eunit.hrl").
 
@@ -19,7 +20,8 @@ reset() ->
 
 assert_complete() ->
     Required = enterprise_internal_audit_policy:required_ids(),
-    ?assertEqual(31, length(Required)),
+    %% R09：INT-52/54/55 升格 required_audit（33 → 36）。
+    ?assertEqual(36, length(Required)),
     Seen = seen(),
     ?assertEqual(
         lists:sort(Required),
@@ -28,6 +30,25 @@ assert_complete() ->
             lists:sort(Seen -- Required)}
     ),
     io:format("INTERNAL_REQUIRED_AUDIT_RESULT=ok operations=~B~n", [length(Required)]).
+
+announcement_delivery(#{conn := C, port := Port} = S) ->
+    Org = intbe02_http_support:fixture(org_a, S),
+    {System, {ExternalOrg, Credential}} = enterprise_announcement_group_http_pg_tests:source(
+        C, Org, <<"synthetic-audit-announcement-system">>
+    ),
+    ok = enterprise_announcement_target_grant_repo:replace_tx(C, System, Org, [{organization, Org}]),
+    Headers = #{
+        signed_credential => Credential,
+        <<"x-imboy-organization">> => ExternalOrg,
+        <<"idempotency-key">> => <<"t19-audit-matrix">>
+    },
+    Body = #{
+        <<"title">> => <<"Audit matrix">>,
+        <<"body">> => <<"Synthetic notice">>,
+        <<"url">> => <<"https://oa.example.test/audit">>,
+        <<"targets">> => [#{<<"type">> => <<"organization">>, <<"id">> => Org}]
+    },
+    http(C, Port, <<"POST">>, <<"/api/internal/v1/announcements/t19-audit-matrix">>, Body, Headers).
 
 seats(S) ->
     Path = <<"/api/internal/v1/customer-service/seats">>,
@@ -55,16 +76,19 @@ seats(S) ->
     #{<<"enabled">> := false, <<"version">> := Next} = jsone:decode(maps:get(body, Updated)),
     ?assertEqual(Version + 1, Next).
 
-directory_sync(#{conn := C, app_a := App} = S) ->
+directory_sync(#{conn := C} = S) ->
+    %% R05 家族迁移：App 域 source 行随 R04 腿退役——种子换 ibs_ 系统域
+    %% 行（INT-43 bootstrap 决议 (system, ext_org) 后同步落同一源）。
     Org = intbe02_http_support:fixture(org_a, S),
+    SysId = maps:get(system_id, maps:get(sso, S)),
     ok = intbe02_http_support:sql_exec(
         C,
         <<
             "INSERT INTO enterprise_directory_organization_source "
-            "(application_id,external_organization_id,organization_id,enabled,authorization_expires_at) "
-            "VALUES($1,'audit-directory-org',$2,true,'2099-01-01T00:00:00Z')"
+            "(integration_system_id,external_organization_id,organization_id,enabled) "
+            "VALUES($1,'intapi-sso-ext-org',$2,true) ON CONFLICT DO NOTHING"
         >>,
-        [App, Org]
+        [SysId, Org]
     ),
     Reply = request(
         S,
@@ -72,9 +96,13 @@ directory_sync(#{conn := C, app_a := App} = S) ->
         <<"/api/internal/v1/directory/sync">>,
         #{
             <<"organization">> => #{
-                <<"external_id">> => <<"audit-directory-org">>,
+                %% uq_edos_source_org：一个 (system, org) 只容一个源行——
+                %% wiring 链内 admin exercise 已以 'intapi-sso-ext-org' 占住
+                %% (SysId, Org) 槽位；DO NOTHING 幂等兼独立跑自备，版本经
+                %% Spec version=2 前向推进。
+                <<"external_id">> => <<"intapi-sso-ext-org">>,
                 <<"name">> => <<"Synthetic audited directory">>,
-                <<"version">> => 1
+                <<"version">> => 2
             },
             <<"departments">> => [],
             <<"persons">> => []
@@ -88,9 +116,9 @@ directory_sync(#{conn := C, app_a := App} = S) ->
     ),
     intbe02_http_support:cover(<<"INT-43">>, ok).
 
-oa_login(#{conn := C, port := Port, cred_sso := Credential}) ->
+oa_login(State = #{conn := C, port := Port}) ->
     Path = <<"/api/internal/v1/oa/login/tickets">>,
-    Auth = intbe02_http_support:auth(Credential),
+    Auth = intbe02_sso_support:sys_headers(State),
     Params = #{
         <<"external_user_id">> => <<"audit-oa-login">>,
         <<"intent">> => <<"login">>,
@@ -206,7 +234,7 @@ assert_error(Reply, Code) ->
 
 request(S, M, P, B, K) ->
     H = maps:merge(
-        intbe02_http_support:auth(maps:get(cred_a, S)),
+        intbe02_sso_support:sys_headers(S),
         intbe02_http_support:idem(K)
     ),
     http(maps:get(conn, S), maps:get(port, S), M, P, B, H).
@@ -238,9 +266,7 @@ audited(C, Port, M, P, B, H, Id) ->
     reject_audits(C, true),
     try
         Failed = intbe02_http_support:http(Port, M, P, B, H),
-        ?assertEqual(500, maps:get(status, Failed), {audit_failure, Id}),
-        Json = jsone:decode(maps:get(body, Failed)),
-        ?assertEqual(<<"internal_error">>, maps:get(<<"code">>, maps:get(<<"error">>, Json))),
+        assert_audit_failure(Id, Failed),
         ?assertEqual(Before, snapshot(C), {audit_rollback, Id})
     after
         reject_audits(C, false)
@@ -260,6 +286,25 @@ audited(C, Port, M, P, B, H, Id) ->
     record(Id),
     First.
 
+assert_audit_failure(<<"INT-66">>, #{status := 200, body := Body}) ->
+    ?assertMatch(
+        #{
+            <<"targets">> := [
+                #{<<"state">> := <<"failed">>, <<"failure_code">> := <<"internal_error">>}
+            ]
+        },
+        jsone:decode(Body)
+    );
+assert_audit_failure(Id, Failed) ->
+    ?assertEqual(500, maps:get(status, Failed), {audit_failure, Id, maps:get(body, Failed)}),
+    Json = jsone:decode(maps:get(body, Failed)),
+    ?assertEqual(<<"internal_error">>, maps:get(<<"code">>, maps:get(<<"error">>, Json))).
+
+assert_replay(C, <<"INT-66">> = Id, First, Replay, {After, _, AuditCount}) ->
+    ?assertEqual(200, maps:get(status, Replay)),
+    ?assertEqual(jsone:decode(maps:get(body, First)), jsone:decode(maps:get(body, Replay))),
+    ?assertEqual(After, snapshot(C), {replay_no_write, Id}),
+    ?assertEqual(AuditCount, audit_count(C, Id));
 assert_replay(C, <<"INT-44">> = Id, First, Replay, {_After, TicketCount, AuditCount}) ->
     ?assertNotEqual(ticket(First), ticket(Replay)),
     ?assertNotEqual(
@@ -308,7 +353,9 @@ audit_count(C, Id) ->
     Filter =
         case Id of
             <<"INT-44">> ->
-                <<"action=$1 AND resource_type='enterprise_application'">>;
+                %% R05 家族迁移：App/系统两臂各自按 audit_source 落
+                %% resource_type——计数对两臂形态都成立。
+                <<"action=$1 AND resource_type IN ('enterprise_application','enterprise_integration_system')">>;
             <<"INT-43">> ->
                 <<"action=$1 AND resource_type='directory_sync'">>;
             <<"INT-51">> ->
@@ -391,7 +438,11 @@ record(Id) ->
                 [
                     jsone:encode(#{
                         id => Id,
-                        audit_failure_status => 500,
+                        audit_failure_status =>
+                            case Id of
+                                <<"INT-66">> -> 200;
+                                _ -> 500
+                            end,
                         rollback => true,
                         retry_status => 200,
                         replay_no_write => Id =/= <<"INT-44">>,
@@ -399,6 +450,7 @@ record(Id) ->
                             case Id of
                                 <<"INT-44">> -> fresh_ticket;
                                 <<"INT-14">> -> consumed_code_rejected;
+                                <<"INT-66">> -> target_result_replay;
                                 _ -> idempotent_replay
                             end
                     }),

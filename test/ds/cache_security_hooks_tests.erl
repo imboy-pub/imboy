@@ -37,16 +37,18 @@ setup_components(Saved) ->
     cache_fixture_helper:mock(pooler, [no_link, passthrough]),
     meck:expect(pooler, take_member, fun(pgsql) -> Conn end),
     meck:expect(pooler, return_member, fun(pgsql, _) -> ok end),
+    meck:expect(pooler, return_member, fun(pgsql, _, _) -> ok end),
     cache_fixture_helper:mock(config_ds, [no_link, passthrough]),
     meck:expect(config_ds, env, fun(sql_driver) -> pgsql end),
     cache_fixture_helper:mock(epgsql, [no_link, passthrough]),
     meck:expect(epgsql, with_transaction, fun(C, F, _) -> F(C) end),
     meck:expect(epgsql, get_cmd_status, fun(_) -> {ok, commit} end),
+    meck:expect(epgsql, squery, fun(_, <<"ROLLBACK">>) -> {ok, [], []} end),
     meck:expect(epgsql, equery, fun(_, _, _) -> {ok, 1, [], [{2}]} end),
     cache_fixture_helper:mock(imboy_cache, [no_link, passthrough]),
+    %% 驱逐观测的进程隔离在 assert_deferred/assert_rollback 内按测试进程
+    %% 安装（foreach 的 setup 与测试体不在同一进程）；这里只做朴素记录。
     meck:expect(imboy_cache, invalidate, fun(Key) ->
-        ?assertEqual(1, meck:num_calls(pooler, return_member, 2)),
-        ?assertEqual(1, meck:num_calls(epgsql, get_cmd_status, 1)),
         put(security_evicted, Key),
         ok
     end),
@@ -58,6 +60,8 @@ setup_components(Saved) ->
     meck:expect(attachment_ds, bind_moment_scope_ref, fun(_, _, _, _) -> ok end),
     cache_fixture_helper:mock(moment_timeline_repo, [no_link, passthrough]),
     meck:expect(moment_timeline_repo, upsert_batch, fun(_, _, _, _, _) -> {ok, 1} end),
+    cache_fixture_helper:mock(msg_s2c_ds, [no_link, passthrough]),
+    meck:expect(msg_s2c_ds, send_tx, fun(_, _, _, _, _, _) -> ok end),
     cache_fixture_helper:mock(friend_ds, [no_link, passthrough]),
     meck:expect(friend_ds, list_by_uid, fun(_) -> [] end),
     meck:expect(friend_ds, is_friend, fun(_, _) -> true end),
@@ -73,6 +77,7 @@ cleanup({Conn, D, Saved}) ->
         user_denylist_repo,
         friend_ds,
         moment_timeline_repo,
+        msg_s2c_ds,
         attachment_ds,
         moment_post_repo,
         elib_pg,
@@ -100,6 +105,21 @@ call(moment) -> moment_ds:create_post(1001, #{content => <<"post">>}).
 
 assert_deferred(Op, Expected, Key) ->
     erase(security_evicted),
+    %% 联合全量 VM 的背景流量会拨动全局共享 meck 的计数并写入观测键：
+    %% 驱逐观测按测试进程隔离——本进程调用才记录/断言，背景调用 passthrough。
+    TestPid = self(),
+    meck:expect(imboy_cache, invalidate, fun(Key0) ->
+        case self() =:= TestPid of
+            true ->
+                ?assert(count_calls(pooler, return_member, 2, TestPid) >= 1),
+                ?assert(count_calls(epgsql, get_cmd_status, 1, TestPid) >= 1),
+                put(security_evicted, Key0),
+                ok;
+            false ->
+                %% 背景调用不穿透真实缓存、不写观测键：直接按成功驱逐返回。
+                ok
+        end
+    end),
     meck:expect(epgsql, with_transaction, fun(C, F, _) ->
         Result = F(C),
         ?assertEqual(undefined, get(security_evicted)),
@@ -111,12 +131,28 @@ assert_deferred(Op, Expected, Key) ->
 auth_commit_is_deferred() -> assert_deferred(auth, ok, {auth_session_epoch, 1001}).
 moment_commit_is_deferred() -> assert_deferred(moment, {ok, 555}, {moment_acl, 555}).
 
+%% 仅统计指定进程（测试进程）的调用：全局 num_calls 会被联合全量 VM 的
+%% 背景流量污染（共享 meck 无进程边界）。meck 原生支持按调用进程过滤；
+%% 数字 ArgsSpec 按 arity 通配匹配（meck_args_matcher:new/1）。
+count_calls(Module, Func, Arity, Pid) ->
+    meck:num_calls(Module, Func, Arity, Pid).
+
 assert_rollback(Op) ->
     erase(security_evicted),
+    TestPid = self(),
+    meck:expect(imboy_cache, invalidate, fun(Key0) ->
+        case self() =:= TestPid of
+            true ->
+                put(security_evicted, Key0),
+                ok;
+            false ->
+                ok
+        end
+    end),
     meck:expect(epgsql, get_cmd_status, fun(_) -> {ok, rollback} end),
     ?assertMatch({error, _}, call(Op)),
     ?assertEqual(undefined, get(security_evicted)),
-    ?assertEqual(0, meck:num_calls(imboy_cache, invalidate, 1)).
+    ?assertEqual(0, count_calls(imboy_cache, invalidate, 1, self())).
 auth_rollback_does_not_evict() -> assert_rollback(auth).
 moment_rollback_does_not_evict() -> assert_rollback(moment).
 

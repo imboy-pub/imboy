@@ -32,15 +32,48 @@ mock_modules() ->
         attachment_storage_garage,
         attachment_repo,
         workspace_resolver,
+        attachment_storage,
+        attachment_worker_port,
         attachment_ds
     ].
 
 setup() ->
     [meck:new(Module, [no_link]) || Module <- lists:droplast(mock_modules())],
-    meck:new(attachment_ds, [no_link, passthrough]).
+    meck:new(attachment_ds, [no_link, passthrough]),
+    %% finalize 自 e9e77aca7 起新增 verify_candidate_content：
+    %% frozen_location → verify_location。fixture 的 ns/摘要是假值，无法解析真实
+    %% 冻结身份；本套件以 head_bounded 模拟 copy 成功，字节校验负向行为由
+    %% W403/W601 套件覆盖，此处补 ok 桩对齐新契约（确认/守卫断言不变）。容错并发 meck。
+    ASStarted =
+        try
+            ok = meck:new(attachment_storage, [passthrough, no_link]),
+            true
+        catch
+            error:{already_started, _} -> false
+        end,
+    ok = meck:expect(attachment_storage, frozen_location, fun(_Key, _Row) ->
+        {ok, #{driver => garage, namespace => <<"fixture-ns">>, container => <<"fixture-bucket">>}}
+    end),
+    WPStarted =
+        try
+            ok = meck:new(attachment_worker_port, [passthrough, no_link]),
+            true
+        catch
+            error:{already_started, _} -> false
+        end,
+    ok = meck:expect(attachment_worker_port, verify_location, fun(_Loc, _Sha, _Size) -> ok end),
+    {ASStarted, WPStarted}.
 
-cleanup(_) ->
-    [meck:unload(Module) || Module <- lists:reverse(mock_modules())].
+cleanup({ASStarted, WPStarted}) ->
+    [meck:unload(Module) || Module <- lists:reverse(mock_modules())],
+    case WPStarted of
+        true -> meck:unload(attachment_worker_port);
+        false -> ok
+    end,
+    case ASStarted of
+        true -> meck:unload(attachment_storage);
+        false -> ok
+    end.
 
 fixture(Scope, Ref) ->
     Row = #{
@@ -102,6 +135,27 @@ fixture(Scope, Ref) ->
         attachment_storage_garage,
         head_bounded,
         fun(_Ns, _Container, _Target) -> {ok, #{size => 10}} end
+    ),
+    %% verify_candidate_content（src/logic/attach_direct_logic.erl:731）在
+    %% settle_outcome 的 copy_ok 路径解析 frozen_location 并经 worker 校验
+    %% candidate 字节；fixture 没有真实 registry/worker，桩成 garage + ok
+    %% 使拷贝成功路径能走到 confirm_winner（记录 copy_completed）。
+    meck:expect(
+        attachment_storage,
+        frozen_location,
+        fun(_ObjectKey, _Row) ->
+            {ok, #{
+                driver => garage,
+                garage_config => #{},
+                container => <<"fixture-bucket">>,
+                key => target_key()
+            }}
+        end
+    ),
+    meck:expect(
+        attachment_worker_port,
+        verify_location,
+        fun(_Candidate, _Sha, _Size) -> ok end
     ).
 
 guard_fixture(Status, Member) ->

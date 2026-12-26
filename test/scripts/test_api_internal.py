@@ -113,8 +113,8 @@ class ChannelMessageContractTest(unittest.TestCase):
 
     def test_hmac_and_required_idempotency_are_preserved(self):
         self.assertEqual([{
-            "ibIntHmacCredential": [], "ibIntHmacTimestamp": [],
-            "ibIntHmacNonce": [], "ibIntHmacSignature": []
+            "ibsHmacCredential": [], "ibsHmacTimestamp": [],
+            "ibsHmacNonce": [], "ibsHmacSignature": []
         }], self.operation["security"])
         header = next(p for p in self.operation["parameters"] if p["name"] == "Idempotency-Key")
         self.assertEqual("header", header["in"])
@@ -175,6 +175,9 @@ class ChannelMessageContractTest(unittest.TestCase):
         }))
 
     def test_response_contains_bare_numeric_principal_or_human_id(self):
+        # Human/application responses carry bare numeric IDs; system-sender
+        # responses (R04 ibs_ root) use origin_kind=integration_system with
+        # null sender_user_id / origin_application_id. No string or zero IDs.
         response = {
             "msg_id": "019a5500-0000-7000-8000-000000000001",
             "webhook_resource_id": 9100000000000000701,
@@ -184,8 +187,16 @@ class ChannelMessageContractTest(unittest.TestCase):
         }
         self.response_validator.validate(response)
         self.response_validator.validate(dict(response, sender_kind="human"))
+        self.response_validator.validate(dict(
+            response,
+            sender_kind="system",
+            sender_user_id=None,
+            origin_kind="integration_system",
+            origin_application_id=None,
+            integration_system_id=9100000000000000704,
+        ))
         for field in ("sender_user_id", "origin_application_id", "webhook_resource_id"):
-            for value in (None, str(response[field]), 0):
+            for value in (str(response[field]), 0, -1):
                 with self.subTest(field=field, value=value):
                     self.assertFalse(self.response_validator.is_valid(dict(response, **{field: value})))
         self.assertFalse(self.response_validator.is_valid({"code": 0, "payload": response}))

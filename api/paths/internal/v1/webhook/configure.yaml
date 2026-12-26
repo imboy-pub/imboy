@@ -14,10 +14,10 @@ put:
     解析私网/保留段拒）；events 须在事件白名单内（空列表 = 只停用订阅）。
     rotate=true 轮换 secret，首次成功响应返回新明文；相同幂等键的授权重放保留该快照。
   security:
-    - ibIntHmacCredential: []
-      ibIntHmacTimestamp: []
-      ibIntHmacNonce: []
-      ibIntHmacSignature: []
+    - ibsHmacCredential: []
+      ibsHmacTimestamp: []
+      ibsHmacNonce: []
+      ibsHmacSignature: []
   operationId: internalWebhookConfigure
   parameters:
     - name: Idempotency-Key

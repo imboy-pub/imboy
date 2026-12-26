@@ -23,6 +23,17 @@
 #
 # 远端命令自描述约定：每条副作用远端命令以 `: imboy-cs-<tag>` 开头
 # （shell no-op 携带标签），便于审计日志与离线 fake harness 识别。
+#
+# 读取的 .env.deploy 配置（SSH 前由 cs_validate_config 全部 allowlist 校验）：
+#   CS_WIDGET_DOMAIN     Widget 网关域名（合法 FQDN，与 API/Admin 域两两不同）
+#   CS_BUILD_DIR         本地 Widget 产物目录（相对 scripts/；上级须为 imboyadmin 源码仓）
+#   CS_REMOTE_ROOT       服务器不可变 release 根（/www/wwwroot/ 内且含 .imboy-cs-root marker）
+#   CS_NGINX_CONF        CS vhost 配置路径（安全绝对路径）
+#   CS_CERT_FULLCHAIN    CS 域证书链远端路径（安全绝对路径，与 KEY 不同）
+#   CS_CERT_KEY          CS 域证书私钥远端路径（安全绝对路径）
+#   CS_SMOKE_SHOP_ORIGIN REAL_SMOKE 宿主页 origin（http(s)://host[:port]，无路径）
+# 另读取：SERVER_HOST / SERVER_PORT / SERVER_USER、DEPLOY_BLUE_PORT / DEPLOY_GREEN_PORT、
+#   NGINX_CONF、DEPLOY_VSN（版本号）以及 DEPLOY_COOKIE（仅脱敏后用于日志）。
 # =============================================================================
 
 # ---------- 可注入副作用 wrapper（测试以同名变量注入 fake） ----------

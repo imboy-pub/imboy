@@ -259,3 +259,31 @@ send_apns_404_not_retried_test() ->
         %% 404 仍触发 token 下线（行为保持）
         ?assert(meck:called(push_token_repo, deactivate_by_token, [<<"tok-placeholder">>]))
     end).
+
+organization_direct_rechecks_recipient_test() ->
+    ?WITH_MECKS([push_token_repo, elib_async, push_provider_jpush], fun() ->
+        Rows = [#{<<"platform">> => <<"jpush">>, <<"token">> => <<"test-rid">>}],
+        meck:expect(push_token_repo, list_by_uid, fun(202) -> {ok, Rows} end),
+        meck:expect(elib_async, async_retry, fun(Send, _, _) ->
+            self() ! {attempt_delivery, Send},
+            self()
+        end),
+        Key = binary:copy(<<"a">>, 64),
+        Data = #{<<"notify_type">> => <<"organization_direct">>, <<"read_key">> => Key},
+        meck:expect(push_provider_jpush, send, fun(<<"test-rid">>, <<"T">>, <<"B">>, Extras) ->
+            ?assertEqual(Data, Extras),
+            ok
+        end),
+        ok = push_notification_ds:send_organization_direct(
+            202, <<"T">>, <<"B">>, Key, fun() -> true end
+        ),
+        receive
+            {attempt_delivery, Deliver} ->
+                ok = Deliver(),
+                meck:expect(push_token_repo, list_by_uid, fun(202) -> {ok, []} end),
+                ok = Deliver(),
+                ?assertEqual(1, meck:num_calls(push_provider_jpush, send, 4))
+        after 1000 ->
+            error(missing_organization_direct_push)
+        end
+    end).

@@ -5,8 +5,37 @@
 
 %% 独立 mock fixture：不 boot 应用、不访问数据库、不运行设备清理。
 fixture(Modules, Test) ->
-    {setup, fun() -> lists:foreach(fun(M) -> ok = meck:new(M, [no_link]) end, Modules) end,
-        fun(_) -> lists:foreach(fun meck:unload/1, Modules) end, fun(_) -> ?_test(Test()) end}.
+    fixture(Modules, inherited, Test).
+
+fixture(Modules, Authority, Test) ->
+    {setup,
+        fun() ->
+            lists:foreach(fun(M) -> ok = meck:new(M, [no_link]) end, Modules),
+            select_session_fixture(Authority)
+        end,
+        fun(PreviousAuthority) ->
+            try
+                lists:foreach(fun meck:unload/1, Modules)
+            after
+                restore_session_fixture(PreviousAuthority)
+            end
+        end,
+        fun(_) -> ?_test(Test()) end}.
+
+%% Only the fixture with mocked PG user/device rows and epoch selects PG.
+select_session_fixture(inherited) ->
+    unchanged;
+select_session_fixture(mocked_pg) ->
+    Previous = application:get_env(imboy, journal_lease_tenant),
+    ok = application:unset_env(imboy, journal_lease_tenant),
+    Previous.
+
+restore_session_fixture(unchanged) ->
+    ok;
+restore_session_fixture(undefined) ->
+    application:unset_env(imboy, journal_lease_tenant);
+restore_session_fixture({ok, Value}) ->
+    application:set_env(imboy, journal_lease_tenant, Value).
 
 web_token_requires_purpose_device_epoch_test_() ->
     fixture([token_ds], fun() ->
@@ -43,7 +72,7 @@ web_token_requires_purpose_device_epoch_test_() ->
     end).
 
 web_session_revocation_account_and_fail_closed_test_() ->
-    fixture([token_ds, user_ds, user_device_ds, auth_session_ds], fun() ->
+    fixture([token_ds, user_ds, user_device_ds, auth_session_ds], mocked_pg, fun() ->
         meck:expect(token_ds, decrypt_web_token, fun(Token, _) ->
             Purpose =
                 case Token of

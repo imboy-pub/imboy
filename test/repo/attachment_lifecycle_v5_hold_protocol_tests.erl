@@ -12,6 +12,7 @@
 -include_lib("epgsql/include/epgsql.hrl").
 
 -define(ASSET_BASE, 920000000).
+-define(SYSTEM_ID, 9106).
 
 hold_protocol_test_() ->
     %% 受控让位（仓库先例：talk_record_parent_fixture_tests 的 env 分支，
@@ -84,6 +85,19 @@ run() ->
             end,
             entrypoints()
         ),
+        q(
+            Conn,
+            "INSERT INTO enterprise_integration_system(id,name,display_name,status)"
+            " VALUES ($1,'w302-hold','W302 hold','active') ON CONFLICT (id) DO NOTHING",
+            [?SYSTEM_ID]
+        ),
+        q(
+            Conn,
+            "INSERT INTO enterprise_integration_org_binding"
+            " (system_id,external_organization_id,organization_id,enabled)"
+            " VALUES ($1,'w302-org',9101,true) ON CONFLICT DO NOTHING",
+            [?SYSTEM_ID]
+        ),
         w302_hold_gc_race(Conn)
     after
         inttest_marker_db:release(State)
@@ -140,20 +154,42 @@ hex64(Base) ->
     iolist_to_binary([io_lib:format("~2.16.0b", [B]) || B <- binary_to_list(Base)]).
 
 %% 单入口 fixture：confirmed 资产（绑定释放形态 => 引用零可证明）+ 能力窗已过
+%% 仅治理竞争场景使用集成系统，入口矩阵保留原有 application 历史行。
+seed(Conn, Key, <<"enterprise">> = Scope, Cipher, N) ->
+    ScopeRef = enterprise_asset_repo:scope_ref(integration_system, 9101, ?SYSTEM_ID),
+    Registration = jsone:encode(#{
+        <<"subject">> => #{
+            <<"kind">> => <<"integration_system">>,
+            <<"principal">> => integer_to_binary(?SYSTEM_ID),
+            <<"org_id">> => <<"9101">>
+        },
+        <<"declaration">> => #{
+            <<"scope">> => Scope,
+            <<"mime">> => <<"image/png">>,
+            <<"org_id">> => 9101,
+            <<"integration_system_id">> => ?SYSTEM_ID
+        }
+    }),
+    seed_live(Conn, Key, Scope, Cipher, N, ScopeRef, 0, Registration),
+    await_upload_expiry(Conn, Key);
 seed(Conn, Key, ScopeVal, Cipher, N) ->
     seed_live(Conn, Key, ScopeVal, Cipher, N),
     await_upload_expiry(Conn, Key).
 
 seed_live(Conn, Key, ScopeVal, Cipher, N) ->
     ScopeRef = scope_ref_fixture(ScopeVal),
+    Registration = registration_fixture(ScopeVal, ScopeRef),
+    seed_live(Conn, Key, ScopeVal, Cipher, N, ScopeRef, 101, Registration).
+
+seed_live(Conn, Key, ScopeVal, Cipher, N, ScopeRef, Creator, Registration) ->
     q(Conn, "DELETE FROM attach_pending WHERE object_key=$1", [Key]),
     q(Conn, "DELETE FROM attachment WHERE path=$1", [Key]),
     {ok, _, _} = epgsql:equery(
         Conn,
-        "SELECT * FROM fn_v5_register_pending($1,'b',$2,101,"
+        "SELECT * FROM fn_v5_register_pending($1,'b',$2,$5,"
         "gen_random_uuid(),$3::jsonb,now() + interval '2 hours',"
         "now() + interval '3 seconds','garage','ns1','c1',$4)",
-        [Key, ScopeVal, registration_fixture(ScopeVal, ScopeRef), locator_fixture(N)]
+        [Key, ScopeVal, Registration, locator_fixture(N), Creator]
     ),
     {ok, _, _} = epgsql:equery(
         Conn,
@@ -165,7 +201,7 @@ seed_live(Conn, Key, ScopeVal, Cipher, N) ->
         "INSERT INTO attachment(id,path,scope,scope_ref,creator_user_id,"
         "storage_driver,storage_namespace,storage_container,"
         "storage_locator_sha256,gc_verified,cipher,group_file_id,file_hash256)"
-        " VALUES ($1,$2,$3,$7,101,'garage','ns1','c1',$4,false,$5,NULL,$6)",
+        " VALUES ($1,$2,$3,$7,$8,'garage','ns1','c1',$4,false,$5,NULL,$6)",
         [
             ?ASSET_BASE + N,
             Key,
@@ -173,7 +209,8 @@ seed_live(Conn, Key, ScopeVal, Cipher, N) ->
             locator_fixture(N),
             Cipher,
             hex64(crypto:hash(sha256, integer_to_binary(N))),
-            ScopeRef
+            ScopeRef,
+            Creator
         ]
     ),
     {ok, _, _} = epgsql:equery(
@@ -402,7 +439,7 @@ w302_hold_gc_race(Conn) ->
     Key2 = <<"v5e2e/w302/race/hold-first-eb">>,
     seed(Conn, Key2, <<"enterprise">>, null, 42),
     ?assertEqual({ok, true}, attachment_repo:refresh_gc_verified_tx(Conn, Key2)),
-    Ctx = #{organization_id => 9101, application_id => 9103},
+    Ctx = #{organization_id => 9101, source_id => ?SYSTEM_ID},
     {ok, _} = enterprise_asset_retention_logic:governance_tx(Conn, Ctx, #{
         object_key => Key2,
         op => <<"hold">>,

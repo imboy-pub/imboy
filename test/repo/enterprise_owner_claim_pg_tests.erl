@@ -33,14 +33,48 @@ setup() ->
     ok = elib_tsid:init(#{dc_id => 1, node_id => 17}),
     State = inttest_marker_db:provision(#{
         env_prefix => ?PREFIX,
-        connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]}
+        connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]},
+        candidate_template => true
     }),
-    persistent_term:put({?MODULE, marker_state}, State),
-    State.
+    try
+        ok = start_claim_pool(State),
+        persistent_term:put({?MODULE, marker_state}, State),
+        State
+    catch
+        Class:Reason:Stacktrace ->
+            inttest_marker_db:release(State),
+            erlang:raise(Class, Reason, Stacktrace)
+    end.
 
 cleanup(State) ->
     persistent_term:erase({?MODULE, marker_state}),
-    inttest_marker_db:release(State).
+    try
+        ok = pooler:rm_pool(?MODULE)
+    after
+        inttest_marker_db:release(State)
+    end.
+
+start_claim_pool(#{server := Server, db := Db}) ->
+    #{host := Host, port := Port, username := Username, password := Password} = Server,
+    Connect = #{
+        host => Host,
+        port => Port,
+        username => Username,
+        password => Password,
+        database => Db,
+        codecs => [{epgsql_codec_rfc3339_bin, []}]
+    },
+    {ok, _} = application:ensure_all_started(pooler),
+    {ok, _} = pooler:new_pool(#{
+        name => ?MODULE,
+        init_count => 2,
+        max_count => 2,
+        start_mfa => {epgsql, connect, [Connect]}
+    }),
+    ok.
+
+with_claim_tx(Fun) ->
+    elib_pg:with_tx_on_pool(?MODULE, Fun, [{reraise, true}], 0, 0).
 
 cases(_State) ->
     %% Conn 自 setup 的 marker 状态取用；每例独立 BEGIN/ROLLBACK（迁移例除外）。
@@ -52,12 +86,16 @@ cases(_State) ->
         {timeout, 120, fun() -> with_conn(fun f1_claimed_domain_verbatim/1) end},
         {timeout, 120, fun() -> with_conn(fun f3_bootstrap_single_tx/1) end},
         {timeout, 120, fun() -> with_conn(fun f3_bootstrap_read_without_owner_confirmation/1) end},
-        {timeout, 120, fun() -> with_conn(fun f3b_binding_lifecycle_rejects_read/1) end},
+        {timeout, 120, fun() -> with_conn(fun f3b_binding_fields_do_not_gate_root_read/1) end},
         {timeout, 120, fun() -> with_conn(fun f5_conflicts_fail_explicit/1) end},
         {timeout, 120, fun() -> with_conn(fun f5_same_name_new_org/1) end},
         {timeout, 120, fun() -> with_conn(fun f4_claim_evidence_fail_closed/1) end},
         {timeout, 120, fun() -> with_conn(fun f4_claim_success_and_audit/1) end},
+        {timeout, 120, fun() -> with_conn(fun f4_claim_template_rollback/1) end},
+        {timeout, 120, fun() -> with_conn(fun f4_claim_concurrent/1) end},
+        {timeout, 120, fun() -> with_conn(fun f4_resync_keeps_single_template/1) end},
         {timeout, 120, fun() -> with_conn(fun f4_change_and_transfer/1) end},
+        {timeout, 120, fun() -> with_conn(fun t03_claim_template_then_member_first_entry/1) end},
         {timeout, 60, fun validate_owner_marker_shape/0}
     ].
 
@@ -111,12 +149,11 @@ a01_migration_roundtrip(Conn) ->
         )
     ),
     %% 00000306 的 down/up 往返：head 已远高于 306，必须先把 307..head 回滚
-    %% 到 306（Steps=Head-306），才能真实演练 306 自身的 down 守卫；try/after
+    %% 到 306（goto 按实际迁移文件顺序计算），才能演练 306 自身的 down 守卫；try/after
     %% 保证任何断言失败都把共享 marker 库恢复到 head（禁止把半回滚 schema
     %% 泄漏给后续用例——P06/00000320 曾因本例提前中断导致 f4 见不到新列）。
-    Steps = head_steps_to_306(Config),
     try
-        ok = erlang_migrate:down(Config, Steps),
+        ok = erlang_migrate:goto(Config, 306),
         ?assert(column_present(Conn, <<"organization">>, owner_claim_status)),
         ok = erlang_migrate:down(Config, 1),
         ?assertNot(column_present(Conn, <<"organization">>, owner_claim_status)),
@@ -131,10 +168,9 @@ a01_migration_roundtrip(Conn) ->
 %% down 守卫：存在 pending_claim 行 → fail-closed；清理后可回滚并前滚。
 a02_down_guard_pending_claim(Conn) ->
     Config = mig_config(Conn),
-    Steps = head_steps_to_306(Config),
     try
         %% 到 306 后插入 pending 行，down(1) 必须被守卫拒绝
-        ok = erlang_migrate:down(Config, Steps),
+        ok = erlang_migrate:goto(Config, 306),
         ok = sql(
             Conn,
             <<
@@ -162,19 +198,9 @@ a02_down_guard_pending_claim(Conn) ->
     ?assert(column_present(Conn, <<"organization">>, owner_claim_status)),
     ok.
 
-%% head 与 306 之间的迁移步数（down Steps 次后停在 306）。
-head_steps_to_306(Config) ->
-    {ok, Head, _} = erlang_migrate:version(Config),
-    Head - 306.
-
-%% 恢复共享 marker 库到当前迁移 head（幂等；已在 head 则 no-op）。
+%% 恢复到当前迁移版本。goto 按实际版本扫描，兼容不同工作树的编号空档。
 ensure_migration_head(Config) ->
-    {ok, Current, _} = erlang_migrate:version(Config),
-    Head = inttest_marker_db:migration_head(),
-    case Current < Head of
-        true -> ok = erlang_migrate:up(Config, Head - Current);
-        false -> ok
-    end.
+    erlang_migrate:goto(Config, inttest_marker_db:migration_head()).
 
 %%%===================================================================
 %%% F-1 不变式分域
@@ -381,10 +407,11 @@ restore_application_env(Key, undefined) ->
 
 %%%===================================================================
 %%% 绑定生命周期 × 目录读（G1 配对面：可读已由 f3 钉死；本例钉"绑定
-%%% 不可用即不可读"——disabled/revoked/过期授权一律 fail-closed）
+%%% 不可用即不可读"——第二轮契约改为：绑定字段是标识映射元数据，
+%%% enabled/revoked/authorization_expires_at 均不再作为实例级 Root 的访问门）
 %%%===================================================================
 
-f3b_binding_lifecycle_rejects_read(Conn) ->
+f3b_binding_fields_do_not_gate_root_read(Conn) ->
     PreviousAesKey = application:get_env(imboy, postgre_aes_key),
     PreviousCursorKey = application:get_env(imboy, enterprise_internal_cursor_signing_key),
     try
@@ -413,23 +440,23 @@ f3b_binding_lifecycle_rejects_read(Conn) ->
                 organization_id => OrgId
             },
             DepartmentsQuery = #{<<"external_organization_id">> => <<"ext-read-org-2">>},
-            RejectOrgs =
+            ExpectOrgs =
                 fun() ->
                     ?assertMatch(
-                        {ok, #{<<"items">> := []}},
+                        {ok, #{<<"items">> := [_ | _]}},
                         enterprise_directory_source_read_logic:page_tx(C, Ctx, organizations, #{})
                     )
                 end,
-            RejectDepartments =
+            ExpectDepartments =
                 fun() ->
-                    ?assertEqual(
-                        {error, resource_not_found},
+                    ?assertMatch(
+                        {ok, _},
                         enterprise_directory_source_read_logic:page_tx(
                             C, Ctx, departments, DepartmentsQuery
                         )
                     )
                 end,
-            %% disabled：enabled=false → 读拒（organizations 空页/departments 404）
+            %% disabled：enabled=false 不再阻断 Root 读（映射仍存在）
             {ok, _} =
                 epgsql:equery(
                     C,
@@ -437,10 +464,9 @@ f3b_binding_lifecycle_rejects_read(Conn) ->
                     " WHERE system_id=902061 AND external_organization_id='ext-read-org-2'",
                     []
                 ),
-            RejectOrgs(),
-            RejectDepartments(),
-            %% revoked：撤销（表约束 ck_eiob_revoked_disabled 要求 revoked ⇒ enabled=false）
-            %% → b.revoked_at IS NULL 失效 → 读拒
+            ExpectOrgs(),
+            ExpectDepartments(),
+            %% revoked：撤销绑定字段同样不是 Root 访问门
             {ok, _} =
                 epgsql:equery(
                     C,
@@ -449,9 +475,9 @@ f3b_binding_lifecycle_rejects_read(Conn) ->
                     " WHERE system_id=902061 AND external_organization_id='ext-read-org-2'",
                     []
                 ),
-            RejectOrgs(),
-            RejectDepartments(),
-            %% expired：清撤销但授权窗过期（enabled 恢复以隔离过期维度）→ 读拒
+            ExpectOrgs(),
+            ExpectDepartments(),
+            %% expired：清撤销但授权窗过期（enabled 恢复）→ 实例级 Root 仍可读
             {ok, _} =
                 epgsql:equery(
                     C,
@@ -461,9 +487,17 @@ f3b_binding_lifecycle_rejects_read(Conn) ->
                     " WHERE system_id=902061 AND external_organization_id='ext-read-org-2'",
                     []
                 ),
-            RejectOrgs(),
-            RejectDepartments(),
-            %% 对照：恢复有效授权窗 → 可读恢复（f3 语义仍成立）
+            ?assertMatch(
+                [#{<<"external_organization_id">> := <<"ext-read-org-2">>}],
+                maps:get(
+                    <<"items">>,
+                    element(
+                        2,
+                        enterprise_directory_source_read_logic:page_tx(C, Ctx, organizations, #{})
+                    )
+                )
+            ),
+            %% 对照：清除授权窗后仍可读（映射与系统/key 生命周期不变）
             {ok, _} =
                 epgsql:equery(
                     C,
@@ -508,15 +542,22 @@ f4_claim_evidence_fail_closed(Conn) ->
     end),
     ok.
 
-f4_claim_success_and_audit(Conn) ->
-    in_tx(Conn, fun(C) ->
+f4_claim_success_and_audit(_Conn) ->
+    with_claim_tx(fun(C) ->
         ok = seed_system(C, 903201, <<"be17-claim2-sys">>),
         {ok, Org} = bootstrap(C, 903201, <<"ext-claim2">>, <<"Claim Two">>, <<"ext-owner-2">>),
         OrgId = maps:get(<<"id">>, Org),
         ok = seed_user(C, 903301, <<"be17-claimant2">>),
         ok = seed_person(C, 903201, <<"ext-owner-2">>, 903301),
+        ?assertEqual({0, 0, 0, 0, 0}, template_counts(C, OrgId, 903301)),
         {ok, Claimed} =
             enterprise_owner_claim_logic:claim_tx(C, OrgId, 903301, #{adm_user_id => 42}),
+        ?assertEqual({1, 1, 1, 1, 1}, template_counts(C, OrgId, 903301)),
+        ?assertThrow(
+            {abort_tx, already_claimed},
+            enterprise_owner_claim_logic:claim_tx(C, OrgId, 903301, #{adm_user_id => 42})
+        ),
+        ?assertEqual({1, 1, 1, 1, 1}, template_counts(C, OrgId, 903301)),
         ?assertEqual(<<"claimed">>, maps:get(<<"owner_claim_status">>, Claimed)),
         ?assertEqual(903301, maps:get(<<"owner_id">>, Claimed)),
         {ok, _, [{1}]} =
@@ -541,8 +582,161 @@ f4_claim_success_and_audit(Conn) ->
     end),
     ok.
 
-f4_change_and_transfer(Conn) ->
-    in_tx(Conn, fun(C) ->
+f4_claim_template_rollback(Conn) ->
+    {OrgId, UserId} = seed_claim_pair(Conn, 903601, 903701, <<"template-failure">>),
+    ok = sql(Conn, <<
+        "ALTER TABLE channel ADD CONSTRAINT synthetic_reject_announcements"
+        " CHECK (name <> 'Announcements') NOT VALID"
+    >>),
+    try
+        ?assertMatch({error, {channel_create_failed, _}}, claim_on_pool(OrgId, UserId)),
+        {ok, _, [{<<"pending_claim">>, null}]} = epgsql:equery(
+            Conn, "SELECT owner_claim_status,owner_id FROM organization WHERE id=$1", [OrgId]
+        ),
+        ?assertEqual({0, 0, 0, 0, 0}, template_counts(Conn, OrgId, UserId))
+    after
+        ok = sql(Conn, <<"ALTER TABLE channel DROP CONSTRAINT synthetic_reject_announcements">>)
+    end,
+    {ok, _} = claim_on_pool(OrgId, UserId),
+    ?assertEqual({1, 1, 1, 1, 1}, template_counts(Conn, OrgId, UserId)).
+
+%% 两请求并发认领（AC-E1-2 并发面）：两个 worker 在 pooler 池的**不同连接**上
+%% 同时跑 claim_tx（with_claim_tx → with_tx_on_pool(?MODULE)，池 init_count=2）。
+%% 种子经 marker 连接 autocommit 已提交，对池连接可见——并发结果不依赖任何
+%% 外层未提交事务。机理：claim_tx 先 `SELECT ... FOR UPDATE` 锁 organization 行
+%% （C04 锁序：组织行先），赢者同事务完成认领+模板并提交；输者在锁上阻塞，
+%% READ COMMITTED 下锁释放后**重读**到已提交的 claimed 状态 → 状态复查命中
+%% already_claimed，模板零写入。结果恰为 1 个 {ok, _} + 1 个 {error,
+%% already_claimed}，模板各恰一份。
+f4_claim_concurrent(Conn) ->
+    {OrgId, UserId} = seed_claim_pair(Conn, 903801, 903901, <<"concurrent-template">>),
+    Parent = self(),
+    Workers = [
+        spawn_monitor(fun() ->
+            receive
+                claim ->
+                    Parent ! {self(), claim_on_pool(OrgId, UserId)}
+            end
+        end)
+     || _ <- [1, 2]
+    ],
+    [Pid ! claim || {Pid, _} <- Workers],
+    Results = [claim_worker_result(Pid, Ref) || {Pid, Ref} <- Workers],
+    ?assertEqual(1, length([ok || {ok, _} <- Results])),
+    ?assertEqual(1, length([ok || {error, already_claimed} <- Results])),
+    ?assertEqual({1, 1, 1, 1, 1}, template_counts(Conn, OrgId, UserId)).
+
+claim_on_pool(OrgId, UserId) ->
+    with_claim_tx(fun(C) ->
+        enterprise_owner_claim_logic:claim_tx(C, OrgId, UserId, #{adm_user_id => 42})
+    end).
+
+claim_worker_result(Pid, Ref) ->
+    receive
+        {Pid, Result} ->
+            erlang:demonitor(Ref, [flush]),
+            Result;
+        {'DOWN', Ref, process, Pid, Reason} ->
+            error({claim_worker_failed, Reason})
+    after 30000 ->
+        error(claim_worker_timeout)
+    end.
+
+%% AC-E1-2 重同步幂等（INT-43）：认领成功后**再次执行真实目录同步逻辑**
+%% （enterprise_directory_sync_logic:sync_tx，只调用不改动）——默认关系、
+%% Owner 成员、General、Announcements 仍各一份，不产生第二个默认工作区。
+%% 另钉 INT-43 前半：首次同步（Strategy-A bootstrap）只落 pending_claim 组织，
+%% 不建任何工作区资源（读路径懒创建已被 C05 禁止）。
+f4_resync_keeps_single_template(Conn) ->
+    PreviousAesKey = application:get_env(imboy, postgre_aes_key),
+    try
+        %% access key 私密列需 master key 加密（与 f3 只读用例同一夹具纪律）
+        application:set_env(imboy, postgre_aes_key, crypto:strong_rand_bytes(32)),
+        {OrgId, UserId} = seed_claim_pair(Conn, 904001, 904101, <<"resync-template">>),
+        %% 首次同步后：pending_claim + 模板零行（INT-43 同步瞬间不建）
+        ?assertEqual({0, 0, 0, 0, 0}, template_counts(Conn, OrgId, UserId)),
+        {ok, _, [{<<"pending_claim">>, null}]} = epgsql:equery(
+            Conn, "SELECT owner_claim_status,owner_id FROM organization WHERE id=$1", [OrgId]
+        ),
+        {ok, _} = claim_on_pool(OrgId, UserId),
+        ?assertEqual({1, 1, 1, 1, 1}, template_counts(Conn, OrgId, UserId)),
+        %% 重同步：同一 source 版本推进（1 → 2），integration_system ctx。
+        {ok, Cred} = one_access_key(Conn, 904001),
+        SyncCtx = #{
+            source_kind => integration_system,
+            source_id => 904001,
+            credential_id => maps:get(<<"id">>, Cred),
+            authentication => hmac,
+            external_organization_id => <<"resync-template">>,
+            organization_id => OrgId
+        },
+        SyncBody = #{
+            <<"organization">> => #{
+                <<"external_id">> => <<"resync-template">>,
+                <<"name">> => <<"resync-template">>,
+                <<"version">> => 2
+            },
+            <<"departments">> => [],
+            <<"persons">> => []
+        },
+        ?assertMatch(
+            {ok, applied, _},
+            with_claim_tx(fun(C) ->
+                enterprise_directory_sync_logic:sync_tx(C, SyncCtx, <<"resync-2">>, SyncBody)
+            end)
+        ),
+        {ok, _, [{2}]} = epgsql:equery(
+            Conn,
+            "SELECT source_version::int FROM enterprise_directory_organization_source"
+            " WHERE source_kind='integration_system' AND source_id=904001"
+            " AND external_organization_id='resync-template'",
+            []
+        ),
+        ?assertEqual({1, 1, 1, 1, 1}, template_counts(Conn, OrgId, UserId))
+    after
+        restore_application_env(postgre_aes_key, PreviousAesKey)
+    end,
+    ok.
+
+%% 重同步 admit 要求 credential 活体（lock_live_credential_tx FOR SHARE）。
+one_access_key(Conn, SystemId) ->
+    enterprise_integration_access_key_repo:create_tx(
+        Conn,
+        SystemId,
+        <<"ibs_", (integer_to_binary(SystemId))/binary>>,
+        <<"synthetic-resync-signing-secret">>,
+        undefined,
+        null
+    ).
+
+seed_claim_pair(Conn, SystemId, UserId, Key) ->
+    ok = seed_system(Conn, SystemId, Key),
+    {ok, Org} = bootstrap(Conn, SystemId, Key, Key, <<"claimant">>),
+    ok = seed_user(Conn, UserId, Key),
+    ok = seed_person(Conn, SystemId, <<"claimant">>, UserId),
+    {maps:get(<<"id">>, Org), UserId}.
+
+template_counts(Conn, OrgId, UserId) ->
+    {ok, _, [Counts]} = epgsql:equery(
+        Conn,
+        ~s"""
+        WITH ws AS (SELECT id FROM workspace WHERE organization_id=$1)
+        SELECT (SELECT COUNT(*) FROM ws),
+               (SELECT COUNT(*) FROM organization_default_workspace d JOIN ws ON ws.id=d.workspace_id
+                WHERE d.organization_id=$1),
+               (SELECT COUNT(*) FROM workspace_member m JOIN ws ON ws.id=m.workspace_id
+                WHERE m.user_id=$2 AND m.role='owner' AND m.status='active'),
+               (SELECT COUNT(*) FROM "group" g JOIN ws ON ws.id=g.workspace_id
+                WHERE g.scope='workspace' AND g.title='General' AND g.owner_uid=$2),
+               (SELECT COUNT(*) FROM channel c JOIN ws ON ws.id=c.workspace_id
+                WHERE c.scope='workspace' AND c.name='Announcements' AND c.creator_uid=$2)
+        """,
+        [OrgId, UserId]
+    ),
+    Counts.
+
+f4_change_and_transfer(_Conn) ->
+    with_claim_tx(fun(C) ->
         ok = seed_system(C, 903401, <<"be17-change-sys">>),
         {ok, Org} = bootstrap(C, 903401, <<"ext-change">>, <<"Change Co">>, null),
         OrgId = maps:get(<<"id">>, Org),
@@ -608,6 +802,63 @@ f4_change_and_transfer(Conn) ->
             )
     end),
     ok.
+
+%%%===================================================================
+%%% ENT48H-RUN1 T03 组合面：认领建模板（T01）+ 普通成员首次进入
+%%%（organization_first_entry_app:ensure_default_member_tx）
+%%%===================================================================
+
+%% 认领同事务建默认工作区模板后，普通成员（上游已投影为 organization_member
+%% active）首次进入恰补一行 workspace_member{role=member,status=active}；
+%% 模板五产物（ws/默认关系/owner 成员/General/Announcements）前后不增不减。
+t03_claim_template_then_member_first_entry(Conn) ->
+    {OrgId, OwnerUid} = seed_claim_pair(Conn, 905001, 905101, <<"t03-combo">>),
+    {ok, _} = claim_on_pool(OrgId, OwnerUid),
+    ?assertEqual({1, 1, 1, 1, 1}, template_counts(Conn, OrgId, OwnerUid)),
+    {ok, _, [{WsId}]} =
+        epgsql:equery(
+            Conn,
+            "SELECT workspace_id FROM organization_default_workspace WHERE organization_id=$1",
+            [OrgId]
+        ),
+    MemberUid = 905201,
+    ok = seed_user(Conn, MemberUid, <<"t03-combo-member">>),
+    %% 进入前：该成员在模板工作区零成员行
+    ?assertEqual(0, t03_ws_member_count(Conn, OrgId, MemberUid)),
+    in_tx(Conn, fun(C) ->
+        %% 上游语义模拟：同步/邀请链已把该成员写成 organization_member active
+        write_ok(
+            epgsql:equery(
+                C,
+                "INSERT INTO organization_member(organization_id,user_id,role,status)"
+                " VALUES ($1,$2,'member','active')",
+                [OrgId, MemberUid]
+            )
+        ),
+        ok = organization_first_entry_app:ensure_default_member_tx(C, OrgId, MemberUid),
+        %% 模板五产物不增不减；新成员恰一行 member/active
+        ?assertEqual({1, 1, 1, 1, 1}, template_counts(C, OrgId, OwnerUid)),
+        ?assertEqual(1, t03_ws_member_count(C, OrgId, MemberUid)),
+        {ok, _, [{1}]} =
+            epgsql:equery(
+                C,
+                "SELECT count(*)::int FROM workspace_member"
+                " WHERE workspace_id=$1 AND user_id=$2 AND role='member' AND status='active'",
+                [WsId, MemberUid]
+            )
+    end),
+    ok.
+
+t03_ws_member_count(Conn, OrgId, Uid) ->
+    {ok, _, [{Count}]} =
+        epgsql:equery(
+            Conn,
+            "SELECT count(*)::int FROM workspace_member m"
+            " JOIN workspace w ON w.id=m.workspace_id"
+            " WHERE w.organization_id=$1 AND m.user_id=$2",
+            [OrgId, Uid]
+        ),
+    Count.
 
 %%%===================================================================
 %%% F-4 纯验证（无 PG）：owner 标记可选键与引用校验

@@ -6,10 +6,10 @@ post:
     绑定 intake 的幂等重放面：同一 (system, idempotency-key) 重放首次受理结果。触发与归属校验同语句完成（O-02(b) enterprise lane 只读面）。
   operationId: integrationBindingReplay
   security:
-    - ibIntHmacCredential: []
-      ibIntHmacTimestamp: []
-      ibIntHmacNonce: []
-      ibIntHmacSignature: []
+    - ibsHmacCredential: []
+      ibsHmacTimestamp: []
+      ibsHmacNonce: []
+      ibsHmacSignature: []
   parameters:
   - name: Idempotency-Key
     in: header

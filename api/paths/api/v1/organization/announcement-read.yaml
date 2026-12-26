@@ -1,0 +1,33 @@
+post:
+  tags: [organization]
+  operationId: organizationAnnouncementMarkRead
+  summary: 标记当前账号已读组织公告
+  description: JWT 身份和当前组织资格每次校验。重复读取同一消息保留首个已读时间。
+  security: [{bearerAuth: []}]
+  parameters:
+    - name: organization_id
+      in: path
+      required: true
+      schema: {type: integer, format: int64, minimum: 1}
+    - name: message_id
+      in: path
+      required: true
+      schema: {type: string, pattern: '^[1-9][0-9]{0,18}$'}
+  responses:
+    '200':
+      description: 当前账号已读。
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: ../../../../components/schemas/Envelope.yaml
+              - type: object
+                properties:
+                  payload:
+                    type: object
+                    required: [read]
+                    properties:
+                      read: {const: true, type: boolean}
+    '400': {description: 请求不合法。}
+    '401': {description: 未认证。}
+    '404': {description: 公告或读取资格不存在。}

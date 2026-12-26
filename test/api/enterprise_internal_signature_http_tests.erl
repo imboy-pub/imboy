@@ -2,10 +2,12 @@
 -include_lib("eunit/include/eunit.hrl").
 
 signature_http_test_() ->
-    {timeout, 900, fun() -> isolated_pg_fixture:run(fun run/0) end}.
+    {timeout, 900, fun() -> isolated_pg_fixture:run_with_journal(fun run/0) end}.
 
 run() ->
-    S = intbe02_http_support:setup_all(),
+    %% R05 家族迁移（IMBOY_Internal_API_ROOT）：App 凭证腿随 R04 退役，
+    %% 本套件全部签名/锁序/边界 drill 换 ibs_ 系统腿等价形。
+    S = intbe02_sso_support:setup_all(),
     try
         C = maps:get(conn, S),
         enterprise_internal_audit_http_checks:reset(),
@@ -36,26 +38,31 @@ run() ->
             )
         )
     after
-        intbe02_http_support:teardown_all(S),
+        intbe02_sso_support:teardown_all(S),
         inttest_marker_db:release(S)
     end.
 
-credential_lock_order(#{conn := C, port := Port, app_a := App, cred_a := Credential}) ->
+credential_lock_order(#{conn := C, port := Port} = S) ->
+    %% R05 家族迁移：锁序 drill 换 ibs_ 等价形——持 system 行 FOR UPDATE
+    %% 时，认证链的 boundary SQL（FOR SHARE OF o,s,c,b）必须等待；等待
+    %% 期间管理员更新 key 行不产生 Credential→System 死锁。
     Path = <<"/api/internal/v1/application">>,
     Headers = signed(
-        Credential,
+        sys_cred(S),
         <<"GET">>,
         Path,
         <<>>,
-        #{<<"x-imboy-organization">> => <<"995101">>},
+        org_hdr(S),
         sha256
     ),
+    SysId = maps:get(system_id, maps:get(sso, S)),
+    KeyId = maps:get(key_id, maps:get(sso, S)),
     exec(C, <<"BEGIN">>, []),
     try
         {ok, [_]} = elib_pg:query(
             C,
-            <<"SELECT id FROM enterprise_application WHERE id=$1 FOR UPDATE">>,
-            [App]
+            <<"SELECT id FROM enterprise_integration_system WHERE id=$1 FOR UPDATE">>,
+            [SysId]
         ),
         Parent = self(),
         Ref = make_ref(),
@@ -64,12 +71,10 @@ credential_lock_order(#{conn := C, port := Port, app_a := App, cred_a := Credent
         end),
         await_application_lock(C, erlang:monotonic_time(millisecond) + 10000),
         exec(C, <<"SET LOCAL lock_timeout='2s'">>, []),
-        %% A real administrator holding App can update its credential while
-        %% authentication waits for App. Credential -> App would deadlock here.
         exec(
             C,
-            <<"UPDATE enterprise_application_credential SET last_used_at=clock_timestamp() WHERE application_id=$1">>,
-            [App]
+            <<"UPDATE enterprise_integration_access_key SET status=status WHERE id=$1">>,
+            [KeyId]
         ),
         exec(C, <<"COMMIT">>, []),
         receive
@@ -84,7 +89,7 @@ await_application_lock(C, Deadline) ->
     {ok, _} = elib_pg:query(C, <<"SELECT pg_stat_clear_snapshot()">>, []),
     {ok, [#{<<"waiting">> := Waiting}]} = elib_pg:query(
         C,
-        <<"SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid() AND wait_event_type='Lock' AND query LIKE '%FOR SHARE OF o,a,c%') AS waiting">>,
+        <<"SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid() AND wait_event_type='Lock' AND query LIKE '%FOR SHARE OF o,s,c%') AS waiting">>,
         []
     ),
     case Waiting of
@@ -96,28 +101,54 @@ await_application_lock(C, Deadline) ->
                     timer:sleep(20),
                     await_application_lock(C, Deadline);
                 false ->
-                    error(authentication_did_not_wait_for_application)
+                    error(authentication_did_not_wait_for_system)
             end
     end.
 
-webhook_application_boundary(#{conn := C, port := Port, cred_c := Credential, app_c := App}) ->
-    {ok, [#{<<"same_principal">> := true}]} = elib_pg:query(
+webhook_application_boundary(#{conn := C} = S) ->
+    %% R05 家族迁移：源隔离 drill 换系统形——外来 system（995903）归属的
+    %% 投递行对本系统凭证不可见（replay 404 fail-closed）。
+    ForeignSys = 995903,
+    exec(
         C,
-        <<"SELECT a.principal_user_id=d.bot_id::text::bigint AS same_principal FROM enterprise_application a JOIN (SELECT substring(bot_id from 6) AS bot_id FROM bot_delivery WHERE delivery_id='intbe02-dlv-0001') d ON true WHERE a.id=$1">>,
-        [App]
+        <<
+            "INSERT INTO enterprise_integration_system (id,name,display_name,status)"
+            " VALUES ($1,'intapi-signature-foreign','intapi-signature-foreign','active')"
+            " ON CONFLICT (name) DO NOTHING"
+        >>,
+        [ForeignSys]
+    ),
+    SysBin = integer_to_binary(ForeignSys),
+    ok = intbe02_http_support:sql_exec(C, [
+        <<"INSERT INTO bot_delivery (delivery_id, bot_id, event_type, payload,">>,
+        <<" correlation_id, idempotency_key, webhook_url, webhook_host, pinned_ip,">>,
+        <<" status, ewh_owner_organization_id, ewh_owner_integration_system_id,">>,
+        <<" created_at, updated_at) VALUES ('intbe02-dlv-foreign', 'esys:">>,
+        SysBin,
+        <<"',">>,
+        <<" 'file.confirmed', '{}', 'intbe02-corr-foreign', 'intbe02-dlv-idem-foreign',">>,
+        <<" 'https://oa.customer.example.com/foreign/hook',">>,
+        <<" 'oa.customer.example.com', '93.184.216.34', 'pending', 995101, ">>,
+        SysBin,
+        <<", NOW() - INTERVAL '2 days', NOW() - INTERVAL '2 days')">>
+    ]),
+    exec(
+        C,
+        <<"UPDATE bot_delivery SET status='success' WHERE delivery_id='intbe02-dlv-foreign'">>,
+        []
     ),
     Reply = post(
-        Port,
-        Credential,
-        <<"/api/internal/v1/webhook/deliveries/intbe02-dlv-0001/replay">>,
+        S,
+        <<"/api/internal/v1/webhook/deliveries/intbe02-dlv-foreign/replay">>,
         #{},
-        <<"signed-foreign-app-replay">>
+        <<"signed-foreign-system-replay">>
     ),
     ?assertEqual(404, maps:get(status, Reply)).
 
-transport(#{port := Port, cred_a := Credential} = S) ->
+transport(#{port := Port} = S) ->
     Path = <<"/api/internal/v1/application">>,
-    H = signed(Credential, <<"GET">>, Path, <<>>, #{}, sha256),
+    Credential = sys_cred(S),
+    H = signed(Credential, <<"GET">>, Path, <<>>, org_hdr(S), sha256),
     [_, Secret] = binary:split(Credential, <<".">>),
     {ok, Parsed} = enterprise_internal_signature:parse(H, erlang:system_time(second)),
     Canonical = enterprise_internal_signature:canonical(<<"GET">>, Path, <<>>, <<>>, Parsed#{
@@ -146,7 +177,7 @@ transport(#{port := Port, cred_a := Credential} = S) ->
     ?assertEqual(<<"hmac">>, maps:get(<<"authentication">>, Payload)),
     ?assertNot(maps:is_key(<<"granted_scopes">>, Payload)),
     err(intbe02_http_support:http(Port, <<"GET">>, Path, <<>>, H), <<"invalid_credential">>),
-    H2 = signed(Credential, <<"GET">>, Path, <<>>, #{}, sha256),
+    H2 = signed(Credential, <<"GET">>, Path, <<>>, org_hdr(S), sha256),
     err(
         intbe02_http_support:http(Port, <<"GET">>, <<Path/binary, "?altered=1">>, <<>>, H2),
         <<"invalid_credential">>
@@ -156,17 +187,17 @@ transport(#{port := Port, cred_a := Credential} = S) ->
         <<"GET">>,
         Path,
         <<>>,
-        #{<<"x-imboy-organization">> => <<"995102">>},
+        #{<<"x-imboy-organization">> => <<"intapi-sso-foreign-org">>},
         sha256
     ),
     err(
         intbe02_http_support:http(Port, <<"GET">>, Path, <<>>, BadOrg),
         <<"organization_boundary_violation">>
     ),
-    Concurrent = signed(Credential, <<"GET">>, Path, <<>>, #{}, sha256),
+    Concurrent = signed(Credential, <<"GET">>, Path, <<>>, org_hdr(S), sha256),
     concurrent(Port, Path, Concurrent),
-    mutate_body(S, Credential),
-    lifecycle(S, Credential).
+    mutate_body(S),
+    lifecycle(S).
 
 concurrent(Port, Path, Headers) ->
     Parent = self(),
@@ -191,10 +222,10 @@ concurrent(Port, Path, Headers) ->
     ],
     ?assertEqual([200 | lists:duplicate(7, 401)], lists:sort(Statuses)).
 
-mutate_body(#{port := Port}, Credential) ->
+mutate_body(#{port := Port} = S) ->
     Path = <<"/api/internal/v1/directory/sync">>,
     H = signed(
-        Credential,
+        sys_cred(S),
         <<"POST">>,
         Path,
         <<"{}">>,
@@ -206,46 +237,37 @@ mutate_body(#{port := Port}, Credential) ->
         <<"invalid_credential">>
     ).
 
-lifecycle(#{conn := C, port := Port, app_a := App}, Credential) ->
+lifecycle(#{conn := C, port := Port} = S) ->
+    %% R05 家族迁移：停用事实换系统腿（403 integration_system_disabled）。
     Path = <<"/api/internal/v1/application">>,
-    exec(C, <<"UPDATE enterprise_application SET status='disabled' WHERE id=$1">>, [App]),
-    H = signed(Credential, <<"GET">>, Path, <<>>, #{}, sha256),
-    err(intbe02_http_support:http(Port, <<"GET">>, Path, <<>>, H), <<"application_disabled">>),
-    exec(C, <<"UPDATE enterprise_application SET status='active' WHERE id=$1">>, [App]).
+    SysId = maps:get(system_id, maps:get(sso, S)),
+    exec(C, <<"UPDATE enterprise_integration_system SET status='disabled' WHERE id=$1">>, [SysId]),
+    H = signed(sys_cred(S), <<"GET">>, Path, <<>>, #{}, sha256),
+    err(
+        intbe02_http_support:http(Port, <<"GET">>, Path, <<>>, H),
+        <<"integration_system_disabled">>
+    ),
+    exec(C, <<"UPDATE enterprise_integration_system SET status='active' WHERE id=$1">>, [SysId]).
 
-directory_reads(#{port := Port, cred_a := Credential}) ->
+directory_reads(#{port := Port} = S) ->
+    %% R05 家族迁移：读路径换 ibs_ 系统腿（binding 外部 org id 与源行一致）。
+    Auth = intbe02_sso_support:sys_headers(S),
     [
         ok_json(
-            intbe02_http_support:http(
-                Port,
-                <<"GET">>,
-                Path,
-                <<>>,
-                intbe02_http_support:auth(Credential)
-            )
+            intbe02_http_support:http(Port, <<"GET">>, Path, <<>>, Auth)
         )
      || Path <- [
             <<"/api/internal/v1/directory/organizations">>,
-            <<"/api/internal/v1/directory/departments?external_organization_id=audit-directory-org">>,
-            <<"/api/internal/v1/directory/persons?external_organization_id=audit-directory-org">>
+            <<"/api/internal/v1/directory/departments?external_organization_id=intapi-sso-ext-org">>,
+            <<"/api/internal/v1/directory/persons?external_organization_id=intapi-sso-ext-org">>
         ]
     ].
 
-bootstrap(#{conn := C, port := Port}) ->
-    {ok, AppRow} = elib_pg:with_tx(fun(Conn) ->
-        enterprise_internal_ops:create_application_tx(
-            Conn, null, <<"synthetic-signature-connection">>, <<"Synthetic OA signature">>
-        )
-    end),
-    App = maps:get(<<"id">>, AppRow),
-    {ok, #{credential := Credential}} = elib_pg:with_tx(fun(Conn) ->
-        enterprise_internal_ops:issue_credential_tx(Conn, null, App, undefined)
-    end),
-    exec(
-        C,
-        <<"INSERT INTO enterprise_directory_organization_source(application_id,external_organization_id,confirmed_owner_user_id,enabled,authorization_expires_at) VALUES($1,'signed-initial-org',995001,true,'2099-01-01')">>,
-        [App]
-    ),
+bootstrap(#{conn := C, port := Port} = S) ->
+    %% R05 家族迁移：INT-43 bootstrap 首同步换系统形——未绑定的
+    %% (system, ext_org) 由 bootstrap 准入单事务建 org+binding+source
+    %% （BE17 Strategy-A）；App 连接/工作区段随 App 腿退役（工作区
+    %% 覆盖在 wiring workspace_write）。
     Init = #{
         <<"organization">> => #{
             <<"external_id">> => <<"signed-initial-org">>,
@@ -255,46 +277,54 @@ bootstrap(#{conn := C, port := Port}) ->
         <<"departments">> => [],
         <<"persons">> => []
     },
-    Reply = post(
-        Port, Credential, <<"/api/internal/v1/directory/sync">>, Init, <<"signed-initial">>
+    %% BE17 F-3/SD-01：未绑定 (system, ext_org) 的 bootstrap 首同步要求
+    %% 头 ext org 与 body external_id 字节相等——本请求覆盖 org 头。
+    BootstrapHeaders = maps:merge(
+        intbe02_sso_support:sys_headers(S),
+        #{
+            <<"x-imboy-organization">> => <<"signed-initial-org">>,
+            <<"idempotency-key">> => <<"signed-initial">>
+        }
+    ),
+    Reply = intbe02_http_support:http(
+        Port, <<"POST">>, <<"/api/internal/v1/directory/sync">>, Init, BootstrapHeaders
     ),
     #{<<"organization_id">> := Org} = ok_json(Reply),
-    List = ok_json(
-        intbe02_http_support:http(
-            Port,
-            <<"GET">>,
-            <<"/api/internal/v1/workspaces">>,
-            <<>>,
-            intbe02_http_support:auth(Credential)
-        )
+    ?assert(is_integer(Org)),
+    %% 重放同幂等键 → 字节同响应体（重放响应带 Idempotent-Replayed 头）。
+    ReplayReply = intbe02_http_support:http(
+        Port, <<"POST">>, <<"/api/internal/v1/directory/sync">>, Init, BootstrapHeaders
     ),
-    ?assertMatch(#{<<"items">> := []}, List),
-    New = ok_json(
-        post(
-            Port,
-            Credential,
-            <<"/api/internal/v1/workspaces">>,
-            #{<<"owner_user_id">> => 995001, <<"name">> => <<"Signed workspace">>},
-            <<"signed-workspace">>
-        )
+    ?assertEqual(maps:get(body, Reply), maps:get(body, ReplayReply)),
+    ?assertEqual(
+        <<"true">>,
+        intbe02_http_support:json_header_val(ReplayReply, <<"idempotent-replayed">>)
     ),
-    ?assert(is_integer(maps:get(<<"workspace_id">>, New))),
+    {ok, [#{<<"organization_id">> := Org}]} =
+        elib_pg:query(
+            C,
+            <<
+                "SELECT organization_id FROM enterprise_directory_organization_source"
+                " WHERE source_kind='integration_system' AND source_id=$1"
+                " AND external_organization_id='signed-initial-org'"
+            >>,
+            [maps:get(system_id, maps:get(sso, S))]
+        ),
     ?assertMatch(
         {ok, [#{<<"n">> := 0}]},
         elib_pg:query(
             C,
-            <<"SELECT count(*) AS n FROM enterprise_application_grant WHERE application_id=$1">>,
-            [App]
+            <<"SELECT count(*) AS n FROM enterprise_application_grant WHERE status='active'">>,
+            []
         )
-    ),
-    ?assert(is_integer(Org)),
-    multi_source(C, Port, App, Credential, Org).
+    ).
 
-ticket(#{port := Port, cred_sso := Credential, app_sso := App}) ->
+ticket(S) ->
+    %% R05 家族迁移：INT-44 签发换 ibs_ 系统腿；系统源票据不带
+    %% application_key（exchange 重校默认 undefined）。
     Verifier = <<"dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk">>,
     Result = post(
-        Port,
-        Credential,
+        S,
         <<"/api/internal/v1/oa/login/tickets">>,
         #{
             <<"external_user_id">> => <<"signed-pending-person">>,
@@ -305,27 +335,31 @@ ticket(#{port := Port, cred_sso := Credential, app_sso := App}) ->
         undefined
     ),
     #{<<"code">> := 0, <<"payload">> := #{<<"ticket">> := Ticket}} = ok_json(Result),
-    {ok, [#{<<"application_key">> := Key}]} = elib_pg:query(
-        <<"SELECT application_key FROM enterprise_application WHERE id=$1">>, [App]
-    ),
     ?assertMatch(
         {ok, #{<<"requires_account_choice">> := true}},
         enterprise_oa_login_logic:exchange(#{
             <<"ticket">> => Ticket,
-            <<"application_key">> => Key,
             <<"code_verifier">> => Verifier,
             <<"did">> => <<"signed-synthetic-device">>
         })
     ).
 
-post(Port, Credential, Path, Body, Key) ->
-    H = intbe02_http_support:auth(Credential),
+post(S, Path, Body, Key) ->
+    %% R05 家族迁移：App 凭证头换 ibs_ 系统腿（sys_headers 单点）。
+    H = intbe02_sso_support:sys_headers(S),
     Headers =
         case Key of
             undefined -> H;
             _ -> H#{<<"idempotency-key">> => Key}
         end,
-    intbe02_http_support:http(Port, <<"POST">>, Path, Body, Headers).
+    intbe02_http_support:http(maps:get(port, S), <<"POST">>, Path, Body, Headers).
+
+%% ibs_ 全凭证串（签名原语 drill 用；sys_headers 的凭据来源同此）。
+sys_cred(S) -> intbe02_sso_support:full_credential(maps:get(sso, S)).
+
+%% 系统腿强制 org 头（缺省=invalid_request）——签名 drill 统一带绑定
+%% 外部 org id。
+org_hdr(S) -> #{<<"x-imboy-organization">> => maps:get(ext_org, maps:get(sso, S))}.
 signed(Credential, M, P, B, H, A) ->
     intbe02_http_support:signed_headers(
         Credential,
@@ -381,26 +415,47 @@ multi_source(C, Port, App, Credential, Org) ->
     Tampered = H#{<<"x-imboy-organization">> => <<"995102">>},
     err(intbe02_http_support:http(Port, <<"GET">>, Path, <<>>, Tampered), <<"invalid_credential">>).
 
-credential_lifecycle(#{conn := C, port := Port, app_a := App}) ->
-    {ok, #{credential := Old, credential_id := OldId}} = elib_pg:with_tx(fun(Conn) ->
-        enterprise_internal_ops:issue_credential_tx(Conn, 995101, App, undefined)
-    end),
-    {ok, #{credential := New, credential_id := NewId}} = elib_pg:with_tx(fun(Conn) ->
-        enterprise_internal_ops:rotate_credential_tx(Conn, 995101, OldId)
-    end),
+credential_lifecycle(#{conn := C, port := Port} = S) ->
+    %% R05 家族迁移：凭证轮换/吊销 drill 换 ibs_ key 生命周期
+    %% （enterprise_integration_ops 签发/轮换/吊销）。
+    SysId = maps:get(system_id, maps:get(sso, S)),
     Path = <<"/api/internal/v1/application">>,
+    {ok, #{key_id := OldId, credential := Old}} = elib_pg:with_tx(fun(Conn) ->
+        enterprise_integration_ops:issue_key_tx(Conn, SysId, undefined, null)
+    end),
+    {ok, #{key_id := NewId, credential := New}} = elib_pg:with_tx(fun(Conn) ->
+        enterprise_integration_ops:rotate_key_tx(Conn, SysId, OldId, undefined, null)
+    end),
     err(
-        intbe02_http_support:http(Port, <<"GET">>, Path, <<>>, intbe02_http_support:auth(Old)),
+        intbe02_http_support:http(
+            Port,
+            <<"GET">>,
+            Path,
+            <<>>,
+            signed(Old, <<"GET">>, Path, <<>>, org_hdr(S), sha256)
+        ),
         <<"invalid_credential">>
     ),
     _ = ok_json(
-        intbe02_http_support:http(Port, <<"GET">>, Path, <<>>, intbe02_http_support:auth(New))
+        intbe02_http_support:http(
+            Port,
+            <<"GET">>,
+            Path,
+            <<>>,
+            signed(New, <<"GET">>, Path, <<>>, org_hdr(S), sha256)
+        )
     ),
     ok = elib_pg:with_tx(fun(Conn) ->
-        enterprise_internal_ops:revoke_credential_tx(Conn, 995101, NewId)
+        enterprise_integration_ops:revoke_key_tx(Conn, SysId, NewId)
     end),
     err(
-        intbe02_http_support:http(Port, <<"GET">>, Path, <<>>, intbe02_http_support:auth(New)),
+        intbe02_http_support:http(
+            Port,
+            <<"GET">>,
+            Path,
+            <<>>,
+            signed(New, <<"GET">>, Path, <<>>, org_hdr(S), sha256)
+        ),
         <<"invalid_credential">>
     ),
     ?assertMatch(

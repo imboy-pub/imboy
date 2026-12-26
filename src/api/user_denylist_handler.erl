@@ -14,6 +14,7 @@
 -include_lib("kernel/include/logger.hrl").
 
 -include("common.hrl").
+-include("error_code.hrl").
 
 %% ===================================================================
 %% API
@@ -74,15 +75,26 @@ add(Req0, State) ->
         false ->
             elib_response:error(Req0, <<"目标用户ID不合法"/utf8>>);
         true ->
-            CreatedAt = user_denylist_logic:add(CurrentUid, DeniedUserId2),
-            elib_response:success(
-                Req0,
-                #{
-                    <<"user_id">> => CurrentUid,
-                    <<"denied_user_id">> => DeniedUserId2,
-                    <<"created_at">> => CreatedAt
-                }
-            )
+            %% BUG-008（API 验收 2026-12-19）：logic 层 DS 失败改为错误元组返回
+            %% （不再崩请求进程），此处落服务器错误信封。
+            case user_denylist_logic:add(CurrentUid, DeniedUserId2) of
+                {ok, CreatedAt} ->
+                    elib_response:success(
+                        Req0,
+                        #{
+                            <<"user_id">> => CurrentUid,
+                            <<"denied_user_id">> => DeniedUserId2,
+                            <<"created_at">> => CreatedAt
+                        }
+                    );
+                {error, Reason} ->
+                    ?LOG_ERROR([denylist_add_failed, CurrentUid, DeniedUserId2, Reason]),
+                    elib_response:error(
+                        Req0,
+                        <<"黑名单操作失败，请稍后重试"/utf8>>,
+                        ?ERR_SERVER_ERROR
+                    )
+            end
     end.
 
 %% @doc 移除黑名单
@@ -104,8 +116,18 @@ remove(Req0, State) ->
         false ->
             elib_response:error(Req0, <<"目标用户ID不合法"/utf8>>);
         true ->
-            user_denylist_logic:remove(CurrentUid, DeniedUserId2),
-            elib_response:success(Req0)
+            %% BUG-008（API 验收 2026-12-19）：remove 失败同 add 落错误信封
+            case user_denylist_logic:remove(CurrentUid, DeniedUserId2) of
+                ok ->
+                    elib_response:success(Req0);
+                {error, Reason} ->
+                    ?LOG_ERROR([denylist_remove_failed, CurrentUid, DeniedUserId2, Reason]),
+                    elib_response:error(
+                        Req0,
+                        <<"黑名单操作失败，请稍后重试"/utf8>>,
+                        ?ERR_SERVER_ERROR
+                    )
+            end
     end.
 
 %% ===================================================================

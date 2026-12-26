@@ -22,6 +22,8 @@
 -define(C_HOLD, <<"W4-01/hold-entrypoints">>).
 -define(C_DEL, <<"W4-01/delete-entrypoints">>).
 -define(X, attachment_lifecycle_v5_w601_w4_context).
+-define(SYSTEM_ID, 9104).
+-define(MARKER, {?MODULE, marker_connection}).
 
 w601_w4_hold_test_() ->
     %% 受控让位（同 attachment_lifecycle_v5_pg_tests r20_test_/v5_gate_pinned
@@ -40,6 +42,7 @@ w601_w4_hold_test_() ->
     end.
 
 hold_units() ->
+    ok = check_entry_modules(),
     {setup, fun setup/0, fun cleanup/1, fun(St) ->
         [?X:leaf(S, fun() -> hold_scenario(St, S) end) || S <- hold_specs()] ++
             [?X:leaf(S, fun() -> delete_scenario(St, S) end) || S <- delete_specs()]
@@ -54,13 +57,26 @@ setup() ->
     St = ?X:setup(<<"V5_INTTEST_W601W4HOLD">>),
     Conn = maps:get(conn, St),
     try
+        ok = seed_system(Conn),
         ok = meck:new(elib_pg, [non_strict, no_link, passthrough]),
-        ok = meck:expect(elib_pg, with_tx, fun(F) -> marker_with_tx(Conn, F) end),
-        ok = meck:expect(elib_pg, query, 2, fun(Sql, Params) ->
-            meck:passthrough([Conn, Sql, Params])
+        %% meck 影响整个 VM，只有当前叶进程可独占 marker 连接。
+        ok = meck:expect(elib_pg, with_tx, fun(F) ->
+            case get(?MARKER) of
+                Conn -> marker_with_tx(Conn, F);
+                _ -> meck:passthrough([F])
+            end
         end),
-        ok = meck:expect(elib_pg, query, 3, fun(_C, Sql, Params) ->
-            meck:passthrough([Conn, Sql, Params])
+        ok = meck:expect(elib_pg, query, 2, fun(Sql, Params) ->
+            case get(?MARKER) of
+                Conn -> meck:passthrough([Conn, Sql, Params]);
+                _ -> meck:passthrough([Sql, Params])
+            end
+        end),
+        ok = meck:expect(elib_pg, query, 3, fun(C, Sql, Params) ->
+            case get(?MARKER) of
+                Conn -> meck:passthrough([Conn, Sql, Params]);
+                _ -> meck:passthrough([C, Sql, Params])
+            end
         end),
         St
     catch
@@ -143,7 +159,15 @@ fixture_atom(Bin) -> binary_to_atom(Bin, utf8).
 
 %% --------------------------------------------------- hold 场景分发
 
-hold_scenario(St, {_C, Entry, Driver, Scenario, _Domain}) ->
+hold_scenario(#{conn := Conn} = St, Spec) ->
+    undefined = put(?MARKER, Conn),
+    try
+        run_hold_scenario(St, Spec)
+    after
+        erase(?MARKER)
+    end.
+
+run_hold_scenario(St, {_C, Entry, Driver, Scenario, _Domain}) ->
     Fixture = fixture_atom(Scenario),
     case Entry of
         <<"orphan-cleanup">> -> hold_metadata_entry(St, Driver, Fixture, orphan_cleanup);
@@ -200,30 +224,43 @@ hold_metadata_entry(St, Driver, Fixture, Kind) ->
     VerifyRetention(),
     base_measured(atom_to_binary(Fixture, utf8), Driver, Key, ?X:triple(St, Driver, Key), Id).
 
+seed_system(Conn) ->
+    ?X:q(
+        Conn,
+        "INSERT INTO enterprise_integration_system(id,name,display_name,status)"
+        " VALUES ($1,'w601-purge','W601 purge','active') ON CONFLICT (id) DO NOTHING",
+        [?SYSTEM_ID]
+    ),
+    ?X:q(
+        Conn,
+        "INSERT INTO enterprise_integration_org_binding"
+        " (system_id,external_organization_id,organization_id,enabled)"
+        " VALUES ($1,'w601-org',9101,true) ON CONFLICT DO NOTHING",
+        [?SYSTEM_ID]
+    ).
+
 %% app-retention-purge：企业 scope 资产 + 治理行 → purge 被 DB 守卫拒。
 hold_purge_entry(St, Driver, Fixture) ->
     #{conn := Conn} = St,
     Seq = ?X:leaf_id(hold),
     Key = ?X:unique_key(<<"v5e2e/w601h/purge">>),
     Id = hold_asset_id(Seq + 100),
-    #{id := Id} =
-        ?X:seed_scoped_asset(St, Conn, Key, Id, Driver, <<"enterprise">>, <<"org:9101/app:9103">>),
+    Ctx = #{organization_id => 9101, source_id => ?SYSTEM_ID},
+    ScopeRef = enterprise_asset_repo:scope_ref(integration_system, 9101, ?SYSTEM_ID),
+    #{id := Id} = ?X:seed_system_asset(St, Conn, Key, Id, Driver, Ctx, ScopeRef),
     Bytes = probe_bytes(Driver, Key, atom_to_binary(Fixture, utf8)),
     ok = ?X:put_probe(St, Driver, Key, Bytes),
     {ok, _, [{1}]} = ?X:e(
         Conn,
         "SELECT COUNT(*) FROM attachment WHERE path=$1 AND scope='enterprise'"
-        " AND scope_ref='org:9101/app:9103'",
-        [Key]
+        " AND scope_ref=$2",
+        [Key, ScopeRef]
     ),
-    VerifyRetention = ?X:install_governance(Conn, Id, Fixture),
-    {error, {<<"invalid_request">>, _}} = elib_pg:with_tx(fun(C) ->
+    VerifyRetention = ?X:install_system_governance(Conn, Id, Fixture, ?SYSTEM_ID),
+    {error, {<<"invalid_request">>, purge_precondition_failed}} = elib_pg:with_tx(fun(C) ->
         enterprise_asset_retention_logic:governance_tx(
             C,
-            #{
-                organization_id => 9101,
-                application_id => 9103
-            },
+            Ctx,
             #{op => <<"purge">>, object_key => Key}
         )
     end),
@@ -385,6 +422,7 @@ assert_eb_no_delete(Conn, EbId) ->
 
 -define(ENTRY_MODULES, [
     attach_logic,
+    attach_download_logic,
     attach_cleanup_logic,
     attachment_ds,
     user_deletion_logic,
@@ -392,9 +430,15 @@ assert_eb_no_delete(Conn, EbId) ->
     enterprise_asset_logic,
     enterprise_asset_retention_logic,
     eb_asset_app,
+    eb_asset_upload_session_app,
+    eb_asset_request_context,
     eb_asset_store,
     eb_pg_purge
 ]).
+
+%% Also check extracted implementations without changing per-entry evidence names.
+check_entry_modules() ->
+    lists:foreach(fun(Mod) -> ?assertEqual(ok, scan_module(Mod)) end, ?ENTRY_MODULES).
 
 entrypoint_modules(<<"reject-size">>) -> [attach_logic];
 entrypoint_modules(<<"reject-mime">>) -> [attach_logic];
@@ -472,6 +516,8 @@ module_src(Mod) ->
 
 feature_src("attach_logic") ->
     filename:join("src/logic", "attach_logic.erl");
+feature_src("attach_download_logic") ->
+    filename:join("src/logic", "attach_download_logic.erl");
 feature_src("attach_cleanup_logic") ->
     filename:join("src/logic", "attach_cleanup_logic.erl");
 feature_src("attachment_ds") ->
@@ -486,6 +532,14 @@ feature_src("enterprise_asset_retention_logic") ->
     filename:join("src/logic", "enterprise_asset_retention_logic.erl");
 feature_src("eb_asset_app") ->
     filename:join("src/features/enterprise_business/application/asset", "eb_asset_app.erl");
+feature_src("eb_asset_upload_session_app") ->
+    filename:join(
+        "src/features/enterprise_business/application/asset", "eb_asset_upload_session_app.erl"
+    );
+feature_src("eb_asset_request_context") ->
+    filename:join(
+        "src/features/enterprise_business/application/asset", "eb_asset_request_context.erl"
+    );
 feature_src("eb_asset_store") ->
     filename:join("src/features/enterprise_business/infrastructure", "eb_asset_store.erl");
 feature_src("eb_pg_purge") ->

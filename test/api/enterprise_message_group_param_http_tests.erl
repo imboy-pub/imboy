@@ -3,26 +3,29 @@
 %%%
 %%% 断言基准 = handler/logic 实际行为（enterprise_message_logic 群分支）：
 %%%  * 群边界四真值：非群成员 human sender → 403 organization_boundary_violation；
-%%%    system 态群目标 fail-closed → 403 organization_boundary_violation；
+%%%    system 态无目标 grant → 403 organization_boundary_violation；
 %%%    群不存在/跨 org → 404 resource_not_found；ws 非 active → 404
 %%%    resource_not_found（workspace_not_active）；
 %%%  * body 语义与 INT-09 共用（INV-5/BE08/content 界 smoke）；
 %%%  * INT-10 body 无 recipient_user_id 键——出现被静默忽略 → 200（无
 %%%    白名单拒单的对照真值）；
-%%%  * 成功=200 骨架 + msg_c2g 行（from_id=human uid / principal）；
+%%%  * 成功=200 骨架 + msg_c2g 行（from_id=human uid / system 影子账号）；
 %%%  * 幂等 digest 按具体群路径（handler group_path）——同 key 换 group_id
 %%%    → 409 idempotency_conflict。
 %%%
-%%% 载体：intbe02_http_support（grp_human=995301 唯一成员 H_A1 + grp_b=
-%%% WS_B1 群 + cred_a org 全域 Grant + EXT_H1..3 映射）。非数字 group_id
-%%% 的中间件真值以首跑实证后钉死（INT-56 CD-025 先例：无 TSID 形校验则落查无）。
-%%% 执行：`IMBOYENV=test INTBE02_INTTEST_PG_USER=.. INTBE02_INTTEST_PG_PASSWORD=..
+%%% R08（IMBOY_Internal_API_ROOT）：R04 应用凭证域退役后全链走 ibs_ 系统腿
+%%% ——setup 换 intbe02_sso_support:setup_all/0（系统 995901 绑定 org_a），
+%%% 请求头换 sys_headers/1；映射 ext_sub→H_A1（grp_human 成员）、
+%%% ext_h2→H_A2（非成员负例）。种子：grp_human 目标 grant（系统发送正例）
+%%% 与 WS_A1 无 grant 对照群 995305（403 负例）。非数字 group_id 的中间件
+%%% 真值以首跑实证后钉死（INT-56 CD-025 先例：无 TSID 形校验则落查无）。
+%%% 执行：`IMBOYENV=test EUNIT_CONFIG=config/sys.intapi-test.config
 %%% make eunit t=enterprise_message_group_param_http_tests`。
 -module(enterprise_message_group_param_http_tests).
 
 -include_lib("eunit/include/eunit.hrl").
 
--define(PRIN_A, 995014).
+-define(NO_GRANT_GRP, 995305).
 
 %%%===================================================================
 %%% Suite
@@ -32,10 +35,23 @@ message_group_param_matrix_test_() ->
     {timeout, 900, {setup, fun setup/0, fun teardown/1, fun build_cases/1}}.
 
 setup() ->
-    intbe02_http_support:setup_all().
+    State0 = intbe02_sso_support:setup_all(),
+    #{conn := C} = State0,
+    SysId = sso_system_id(State0),
+    OrgA = intbe02_http_support:fixture(org_a, State0),
+    Grp = intbe02_http_support:fixture(grp_human, State0),
+    ok = enterprise_announcement_target_grant_repo:replace_tx(
+        C, SysId, OrgA, [{group, Grp}]
+    ),
+    ok = seed_no_grant_group(
+        C,
+        intbe02_http_support:fixture(ws_a1, State0),
+        intbe02_http_support:fixture(h_a1, State0)
+    ),
+    State0.
 
 teardown(State) ->
-    intbe02_http_support:teardown_all(State).
+    intbe02_sso_support:teardown_all(State).
 
 build_cases(State) ->
     ok = intbe02_http_support:cover(<<"INT-10">>, State),
@@ -44,15 +60,16 @@ build_cases(State) ->
         {<<"INT-10-PARAM-001 human member text -> 200 + msg_c2g(from=H_A1)">>, fun() ->
             t_valid_human(State)
         end},
-        {<<"INT-10-PARAM-002 application text -> 200 + msg_c2g(from=principal)">>, fun() ->
-            t_valid_application(State)
+        {<<"INT-10-PARAM-002 system text -> 200 + msg_c2g(from=shadow account)">>, fun() ->
+            t_valid_system(State)
         end},
 
         %% ---- 群边界 ----
         {<<"INT-10-PARAM-003 non-member human sender -> 403 organization_boundary_violation">>,
             fun() -> t_non_member_sender(State) end},
-        {<<"INT-10-PARAM-004 system mode with ib_int_ cred -> 400 invalid_request (sender gate first)">>,
-            fun() -> t_system_mode(State) end},
+        {<<"INT-10-PARAM-004 system mode without target grant -> 403 boundary, no row">>, fun() ->
+            t_system_mode_no_grant(State)
+        end},
         {<<"INT-10-PARAM-005 unknown group -> 404 resource_not_found">>, fun() ->
             t_unknown_group(State)
         end},
@@ -106,21 +123,61 @@ t_valid_human(State) ->
             [MsgId]
         ),
     ?assertEqual(FromUid, maps:get(<<"from_id">>, Row)),
+    {ok, [Origin]} =
+        elib_pg:query(
+            maps:get(conn, State),
+            <<
+                "SELECT sender_kind, sender_user_id, application_id, integration_system_id"
+                " FROM enterprise_message_origin WHERE msg_id = $1"
+            >>,
+            [MsgId]
+        ),
+    ?assertEqual(<<"human">>, maps:get(<<"sender_kind">>, Origin)),
+    ?assertEqual(FromUid, maps:get(<<"sender_user_id">>, Origin)),
+    ?assertEqual(null, maps:get(<<"application_id">>, Origin)),
+    ?assertEqual(sso_system_id(State), maps:get(<<"integration_system_id">>, Origin)),
     ok.
 
-t_valid_application(State) ->
+t_valid_system(State) ->
     Grp = intbe02_http_support:fixture(grp_human, State),
-    Body = group_body(State, <<"app text to group">>),
+    Body = group_body(State, <<"system text to group">>),
     R = post(State, Grp, Body, <<"intapi-t10-k2">>),
     ?assertEqual(200, maps:get(status, R), {case_id, <<"INT-10-PARAM-002">>, r, R}),
-    MsgId = maps:get(<<"msg_id">>, json(R)),
+    Json = json(R),
+    MsgId = maps:get(<<"msg_id">>, Json),
+    SysId = sso_system_id(State),
+    ?assertEqual(<<"system">>, maps:get(<<"sender_kind">>, Json)),
+    ?assertEqual(SysId, maps:get(<<"integration_system_id">>, Json)),
+    ?assertEqual(<<"integration_system">>, maps:get(<<"origin_kind">>, Json)),
+    ?assertEqual(null, maps:get(<<"origin_application_id">>, Json)),
     {ok, [Row]} =
         elib_pg:query(
             maps:get(conn, State),
             <<"SELECT from_id FROM msg_c2g WHERE msg_id = $1">>,
             [MsgId]
         ),
-    ?assertEqual(?PRIN_A, maps:get(<<"from_id">>, Row)),
+    {ok, [Shadow]} =
+        elib_pg:query(
+            maps:get(conn, State),
+            <<"SELECT id FROM \"user\" WHERE account = $1">>,
+            [<<"esys_", (integer_to_binary(SysId))/binary>>]
+        ),
+    ?assertEqual(maps:get(<<"id">>, Shadow), maps:get(<<"from_id">>, Row)),
+    {ok, [Origin]} =
+        elib_pg:query(
+            maps:get(conn, State),
+            <<
+                "SELECT origin_kind, sender_kind, sender_user_id, application_id,"
+                " integration_system_id"
+                " FROM enterprise_message_origin WHERE msg_id = $1"
+            >>,
+            [MsgId]
+        ),
+    ?assertEqual(<<"integration_system">>, maps:get(<<"origin_kind">>, Origin)),
+    ?assertEqual(<<"system">>, maps:get(<<"sender_kind">>, Origin)),
+    ?assertEqual(null, maps:get(<<"sender_user_id">>, Origin)),
+    ?assertEqual(null, maps:get(<<"application_id">>, Origin)),
+    ?assertEqual(SysId, maps:get(<<"integration_system_id">>, Origin)),
     ok.
 
 t_non_member_sender(State) ->
@@ -143,15 +200,19 @@ t_non_member_sender(State) ->
     ?assertEqual(length(Before), length(After), {denied_should_not_insert, After}),
     ok.
 
-t_system_mode(State) ->
-    %% 真值（r1 实证）：ib_int_ 凭证下 sender 解析先于群 scope 门——
-    %% system 态直接 400 invalid_request（system_source_required）。
-    %% 403 system_group_scope_denied 只对真 ibs_ 凭证可达（P10 安全专项）。
-    Grp = intbe02_http_support:fixture(grp_human, State),
-    Body = (group_body(State, <<"system try">>))#{<<"sender_mode">> => <<"system">>},
-    R = post(State, Grp, Body, <<"intapi-t10-k4">>),
-    ?assertEqual(400, maps:get(status, R), {case_id, <<"INT-10-PARAM-004">>, r, R}),
-    ?assertEqual(<<"invalid_request">>, error_code(R)),
+t_system_mode_no_grant(State) ->
+    %% R08：system 发送须当前系统在该组织上有目标 grant——无 grant 群
+    %% （995305，WS_A1 active、status=1、scope=workspace）→ 403 boundary，
+    %% 零落库。
+    Body = group_body(State, <<"system try">>),
+    {ok, Before} =
+        elib_pg:query(maps:get(conn, State), <<"SELECT msg_id FROM msg_c2g">>, []),
+    R = post(State, ?NO_GRANT_GRP, Body, <<"intapi-t10-k4">>),
+    ?assertEqual(403, maps:get(status, R), {case_id, <<"INT-10-PARAM-004">>, r, R}),
+    ?assertEqual(<<"organization_boundary_violation">>, error_code(R)),
+    {ok, After} =
+        elib_pg:query(maps:get(conn, State), <<"SELECT msg_id FROM msg_c2g">>, []),
+    ?assertEqual(length(Before), length(After), {denied_should_not_insert, After}),
     ok.
 
 t_unknown_group(State) ->
@@ -269,7 +330,7 @@ t_idem_conflict_group_path(State) ->
     %% 注意 grp_b 属 Org_B（跨 org 应用面）——若 truth=403 边界则改断言；
     %% 首跑实证后钉死。
     GrpB = intbe02_http_support:fixture(grp_b, State),
-    Body = group_body(State, <<"app text to group">>),
+    Body = group_body(State, <<"system text to group">>),
     R = post(State, GrpB, Body, <<"intapi-t10-k2">>),
     ?assertEqual(409, maps:get(status, R), {case_id, <<"INT-10-IDEM-002">>, r, R}),
     ?assertEqual(<<"idempotency_conflict">>, error_code(R)),
@@ -279,19 +340,19 @@ t_idem_conflict_group_path(State) ->
 %%% Helpers
 %%%===================================================================
 
-%% application 态最小合法群 body
+%% system 态最小合法群 body（ibs_ 源；目标授权由 setup 种）
 group_body(_State, Content) ->
     #{
-        <<"sender_mode">> => <<"application">>,
+        <<"sender_mode">> => <<"system">>,
         <<"msg_type">> => <<"text">>,
         <<"content">> => Content
     }.
 
-%% human 态（EXT_H1=grp_human 成员）
+%% human 态（EXT_SUB↔H_A1；grp_human 唯一成员）
 human_body(State) ->
     (group_body(State, <<"member text to group">>))#{
         <<"sender_mode">> => <<"human">>,
-        <<"sender_user_id">> => intbe02_http_support:fixture(ext_h1, State)
+        <<"sender_user_id">> => sso_ext_sub(State)
     }.
 
 post(State, GroupId, Body, IdemKey) ->
@@ -301,11 +362,36 @@ post(State, GroupId, Body, IdemKey) ->
             B when is_binary(B) -> B
         end,
     Path = <<"/api/internal/v1/groups/", GrpBin/binary, "/messages">>,
-    Headers = maps:merge(
-        intbe02_http_support:auth(maps:get(cred_a, State)),
-        intbe02_http_support:idem(IdemKey)
-    ),
-    intbe02_http_support:http(maps:get(port, State), <<"POST">>, Path, Body, Headers).
+    intbe02_sso_support:sys_http(
+        State, <<"POST">>, Path, Body, intbe02_http_support:idem(IdemKey)
+    ).
+
+sso_system_id(State) ->
+    maps:get(system_id, maps:get(sso, State)).
+
+sso_ext_sub(State) ->
+    maps:get(ext_sub, maps:get(sso, State)).
+
+%% 无 grant 对照群（WS_A1 active、status=1、scope=workspace——只缺 system grant）
+seed_no_grant_group(C, WsA1, OwnerUid) ->
+    Sql =
+        iolist_to_binary([
+            <<
+                "INSERT INTO \"group\" (id, type, join_limit, owner_uid, creator_uid,"
+                " member_max, member_count, title, status, scope, workspace_id,"
+                " created_at, updated_at) VALUES ("
+            >>,
+            integer_to_binary(?NO_GRANT_GRP),
+            <<", 2, 3, ">>,
+            integer_to_binary(OwnerUid),
+            <<", ">>,
+            integer_to_binary(OwnerUid),
+            <<", 500, 1, 'intapi-t10-nogrant', 1, 'workspace', ">>,
+            integer_to_binary(WsA1),
+            <<", CURRENT_TIMESTAMP, CURRENT_TIMESTAMP) ON CONFLICT (id) DO NOTHING">>
+        ]),
+    {ok, _} = elib_pg:query(C, Sql, []),
+    ok.
 
 error_code(R) ->
     Error = maps:get(<<"error">>, jsone:decode(maps:get(body, R))),

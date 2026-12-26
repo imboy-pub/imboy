@@ -6,10 +6,10 @@ put:
     F-4 新路径族（system 自服务）。secret_once 仅在首建/rotate 响应出现一次；同一 (organization, system) 唯一活配置。
   operationId: integrationWebhookConfigure
   security:
-    - ibIntHmacCredential: []
-      ibIntHmacTimestamp: []
-      ibIntHmacNonce: []
-      ibIntHmacSignature: []
+    - ibsHmacCredential: []
+      ibsHmacTimestamp: []
+      ibsHmacNonce: []
+      ibsHmacSignature: []
   parameters:
   - name: Idempotency-Key
     in: header

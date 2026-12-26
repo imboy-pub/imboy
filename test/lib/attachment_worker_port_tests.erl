@@ -46,6 +46,17 @@ worker_e2e() ->
         secret => Secret
     },
     %% 成功：sha/size/receipt 与本地独立计算一致，verified=true
+    Expected = Task#{
+        expected_sha256 => binary:encode_hex(crypto:hash(sha256, Png), lowercase),
+        expected_size => byte_size(Png)
+    },
+    ?assertEqual(ok, attachment_worker_port:verify_external(Expected)),
+    ?assertEqual(
+        {error, content_digest_mismatch},
+        attachment_worker_port:verify_external(Expected#{
+            expected_sha256 => binary:copy(<<"0">>, 64)
+        })
+    ),
     erlang:display(probe_before_scan),
     ScanRes = attachment_worker_port:scan_external(Task),
     erlang:display({probe_scan_result, element(1, ScanRes)}),

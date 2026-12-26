@@ -173,6 +173,119 @@ get_test_() ->
     ].
 
 %%--------------------------------------------------------------------
+%% T02（ENT48H-RUN1）：single_active_workspace 判定（domain 纯函数）
+%% SQL 真行为（org 行集 + 标量子查询默认指向）由 pg 层封装，判决收敛在
+%% 本纯函数；真实 PG 形态由 R2 enterprise_internal_read_pg_tests 交叉实证。
+%%--------------------------------------------------------------------
+
+single_active_decision_test_() ->
+    [
+        {"exactly one active that is the default relation row is true", fun() ->
+            ?assertEqual(
+                true,
+                organization_default_workspace:single_active_decision([
+                    #{<<"id">> => ?WS_ID, <<"default_ws">> => ?WS_ID}
+                ])
+            )
+        end},
+        {"multiple active workspaces are false", fun() ->
+            ?assertEqual(
+                false,
+                organization_default_workspace:single_active_decision([
+                    #{<<"id">> => ?WS_ID, <<"default_ws">> => ?WS_ID},
+                    #{<<"id">> => ?WS_ID_2, <<"default_ws">> => ?WS_ID}
+                ])
+            )
+        end},
+        {"no default set (null pointer) is false", fun() ->
+            ?assertEqual(
+                false,
+                organization_default_workspace:single_active_decision([
+                    #{<<"id">> => ?WS_ID, <<"default_ws">> => null}
+                ])
+            ),
+            %% 零 active 行集（含未设默认的空 org）同样 false
+            ?assertEqual(
+                false, organization_default_workspace:single_active_decision([])
+            )
+        end},
+        {"default pointing to a non-active (archived) row is false", fun() ->
+            %% 历史脏数据态（守卫外）：唯一 active 行 ≠ 默认关系指向
+            %% （指向已 archived 的 ?WS_ID_2）→ false（安全退路：未知/非单工作区）
+            ?assertEqual(
+                false,
+                organization_default_workspace:single_active_decision([
+                    #{<<"id">> => ?WS_ID, <<"default_ws">> => ?WS_ID_2}
+                ])
+            )
+        end}
+    ].
+
+%%--------------------------------------------------------------------
+%% T02（ENT48H-RUN1）：app single_active_workspace 编排（fail-closed）
+%%--------------------------------------------------------------------
+
+single_active_workspace_app_test_() ->
+    [
+        {"single-active org passes through true", fun() ->
+            with_pg_mocks(
+                [
+                    {'single_active_workspace', 1, fun(?ORG_ID) -> {ok, true} end}
+                ],
+                fun() ->
+                    ?assertEqual(
+                        true, organization_default_workspace_app:single_active_workspace(?ORG_ID)
+                    )
+                end
+            )
+        end},
+        {"non-single org passes through false", fun() ->
+            with_pg_mocks(
+                [
+                    {'single_active_workspace', 1, fun(?ORG_ID) -> {ok, false} end}
+                ],
+                fun() ->
+                    ?assertEqual(
+                        false, organization_default_workspace_app:single_active_workspace(?ORG_ID)
+                    )
+                end
+            )
+        end},
+        {"db error fails closed to false", fun() ->
+            with_pg_mocks(
+                [
+                    {'single_active_workspace', 1, fun(?ORG_ID) -> {error, db_down} end}
+                ],
+                fun() ->
+                    ?assertEqual(
+                        false, organization_default_workspace_app:single_active_workspace(?ORG_ID)
+                    )
+                end
+            )
+        end},
+        {"invalid org id is false without db access", fun() ->
+            with_pg_mocks(
+                [
+                    {'single_active_workspace', 1, fun(_OrgId) ->
+                        erlang:error(no_db_access_expected)
+                    end}
+                ],
+                fun() ->
+                    ?assertEqual(
+                        false, organization_default_workspace_app:single_active_workspace(0)
+                    ),
+                    ?assertEqual(
+                        0,
+                        meck:num_calls(
+                            organization_default_workspace_pg, single_active_workspace, 1
+                        )
+                    )
+                end
+            )
+        end}
+    ].
+
+%%--------------------------------------------------------------------
 %% app set（org 行锁 + 稳定错误码 + 幂等）
 %%--------------------------------------------------------------------
 

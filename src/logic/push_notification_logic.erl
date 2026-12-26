@@ -12,11 +12,11 @@
 -export([notify_offline_user/3]).
 -export([notify_offline_user/4]).
 -export([notify_offline_users/3]).
--export([maybe_push_for_c2c/4]).
+-export([maybe_push_for_c2c/4, notify_organization_direct/6]).
 -export([maybe_push_for_c2g/4]).
 -export([maybe_push_for_enterprise_c2c/2]).
 -export([maybe_push_for_enterprise_c2g/3]).
--export([notify_org_invitation/1]).
+-export([notify_org_invitation/1, notify_organization_announcement/4]).
 
 %% ===================================================================
 %% Token 管理 API
@@ -118,6 +118,55 @@ notify_org_invitation(TargetUid) when TargetUid > 0 ->
     ok;
 notify_org_invitation(_) ->
     ok.
+
+-spec notify_organization_announcement(
+    pos_integer(), pos_integer(), pos_integer(), fun(() -> boolean())
+) -> provider_accepted | skipped | unknown.
+notify_organization_announcement(User, Org, Message, StillAuthorized) ->
+    Eligible = fun() ->
+        imboy_syn:count_user(User) =:= 0 andalso not dnd_muted(User) andalso StillAuthorized()
+    end,
+    case Eligible() of
+        true -> push_notification_ds:send_organization_announcement(User, Org, Message, Eligible);
+        false -> skipped
+    end.
+
+%% Called from the asynchronous post-commit worker. Only the digest goes on the wire.
+-spec notify_organization_direct(
+    pos_integer(), pos_integer(), pos_integer(), binary(), pos_integer(), integer()
+) -> ok.
+notify_organization_direct(User, Org, Conv, MsgId, Sender, AcceptedAtMs) ->
+    Eligible = fun() -> imboy_syn:count_user(User) =:= 0 andalso not dnd_muted(User) end,
+    case Eligible() of
+        false ->
+            ok;
+        true ->
+            Input = [
+                <<"organization_direct|">>,
+                integer_to_binary(User),
+                <<"|">>,
+                integer_to_binary(Org),
+                <<"|">>,
+                integer_to_binary(Conv),
+                <<"|">>,
+                MsgId
+            ],
+            Key = binary:encode_hex(crypto:hash(sha256, Input), lowercase),
+            push_notification_ds:send_organization_direct(
+                User, ?PUSH_TITLE, ?PUSH_BODY, Key, fun() ->
+                    Eligible() andalso
+                        case organization_direct_conversation_access_ds:admit(Org, Sender, User) of
+                            {ok, _} ->
+                                organization_direct_conversation_access_ds:deliver(
+                                    Org, User, AcceptedAtMs
+                                ) =:= ok andalso
+                                    msg_read_repo:get_read_status(MsgId, Sender) =:= {ok, []};
+                            _ ->
+                                false
+                        end
+                end
+            )
+    end.
 
 %% @doc C2C 消息离线推送入口
 %% 在消息发送后异步调用，检查接收方是否离线

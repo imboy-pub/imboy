@@ -11,12 +11,7 @@ device_replay_test_() ->
     ].
 
 check(Action) ->
-    {ok, C} = epgsql:connect(#{
-        host => "127.0.0.1",
-        username => "test",
-        database => "postgres",
-        port => list_to_integer(os:getenv("TEST_PG_PORT"))
-    }),
+    {ok, C} = epgsql:connect(connect_opts()),
     meck:new(config_ds, [non_strict, no_link]),
     meck:new(elib_log, [non_strict, no_link]),
     meck:new(elib_pg, [passthrough, no_link]),
@@ -69,6 +64,58 @@ check(Action) ->
         lists:foreach(fun meck:unload/1, [elib_pg, elib_log, config_ds]),
         epgsql:close(C)
     end.
+
+%% Dedicated run.sh supplies a disposable trust-auth PostgreSQL. In a full
+%% run, read the actual -config (including a generated relay profile), not
+%% mutable app env or test_config's shared development defaults.
+connect_opts() ->
+    case os:getenv("TEST_PG_PORT") of
+        false ->
+            runner_connect_opts();
+        Port ->
+            #{
+                host => "127.0.0.1",
+                username => "test",
+                database => "postgres",
+                port => list_to_integer(Port)
+            }
+    end.
+
+runner_connect_opts() ->
+    case init:get_argument(config) of
+        {ok, [[Path]]} ->
+            Config =
+                case filename:extension(Path) of
+                    ".config" -> Path;
+                    _ -> Path ++ ".config"
+                end,
+            case file:consult(Config) of
+                {ok, [Apps]} when is_list(Apps) -> runner_pg_opts(proplists:get_value(imboy, Apps));
+                _ -> error(s2c_runner_pg_config_required)
+            end;
+        _ ->
+            error(s2c_runner_pg_config_required)
+    end.
+
+runner_pg_opts(Env) when is_list(Env) ->
+    case proplists:get_value(pg_conf, Env) of
+        #{
+            start_mfa :=
+                {epgsql, connect, [
+                    #{
+                        host := Host, port := Port, username := _, password := _, database := _
+                    } = Opts
+                ]}
+        } when
+            is_integer(Port), Port > 0, Port =< 65535
+        ->
+            ok = test_pg_guard:refuse_shared_pg(Host, Port),
+            Opts;
+        _ ->
+            error(s2c_runner_pg_config_required)
+    end;
+runner_pg_opts(_) ->
+    error(s2c_runner_pg_config_required).
 
 ddl(C, Sql) ->
     case epgsql:squery(C, Sql) of

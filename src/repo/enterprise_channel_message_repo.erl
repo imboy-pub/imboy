@@ -15,7 +15,14 @@
 %     同事务收尾（msg_channel resource type）。
 %%%
 
--export([insert_tx/7, project_tx/9, find_tx/2, count_for_channel_tx/2]).
+-export([
+    insert_tx/7,
+    project_pg_feed_tx/7,
+    project_tx/9,
+    find_tx/2,
+    count_for_channel_tx/2,
+    system_sender_names/2
+]).
 
 %%%===================================================================
 %%% API
@@ -26,7 +33,7 @@
 -spec insert_tx(any(), pos_integer(), pos_integer(), pos_integer(), binary(), binary(), map()) ->
     {ok, pos_integer()} | {error, term()}.
 insert_tx(Conn, ChannelId, OrgId, FromId, MsgId, MsgType, Payload) ->
-    RowId = elib_tsid:generate(enterprise_channel_message),
+    RowId = elib_tsid:generate(channel_message),
     Sql =
         <<
             %% accepted 时刻与 server_ts 同事务 PG 时钟（NOW()，R03/D04 口径）。
@@ -43,6 +50,47 @@ insert_tx(Conn, ChannelId, OrgId, FromId, MsgId, MsgType, Payload) ->
         {ok, _} -> {ok, RowId};
         {error, Reason} -> {error, Reason}
     end.
+
+%% PG-owned announcements share the canonical channel row ID and sequence.
+%% Journal-only digest columns stay NULL on this path.
+-spec project_pg_feed_tx(
+    pid(), pos_integer(), pos_integer(), pos_integer(), binary(), binary(), map()
+) ->
+    ok | {error, term()}.
+project_pg_feed_tx(Conn, RowId, Channel, Author, Name, Content, #{type := Type, body := Body}) ->
+    case channel_message_repo:allocate_update_seq_tx(Conn, Channel) of
+        {ok, Seq} ->
+            Data = #{
+                id => RowId,
+                channel_id => Channel,
+                author_id => Author,
+                author_name => feed_author_name(Name),
+                author_avatar => <<>>,
+                content => Content,
+                msg_type => Type,
+                payload => jsone:encode(Body, [native_utf8]),
+                update_seq => Seq,
+                created_at => elib_dt:now()
+            },
+            {Sql, Params} = elib_pg_sql:insert(channel_message_repo:tablename(), Data),
+            case elib_pg:execute_count(Conn, Sql, Params) of
+                {ok, 1} ->
+                    ok = channel_message_repo:increment_all_unread_tx(Conn, Channel, Author),
+                    channel_message_repo:advance_author_view_tx(Conn, Channel, Author, Seq);
+                {error, _} = Error ->
+                    Error;
+                _ ->
+                    {error, channel_feed_insert_failed}
+            end;
+        {error, _} = Error ->
+            Error
+    end.
+
+%% The generic feed label has a smaller column than the system display name.
+%% Keep the original registration snapshot in the message payload.
+feed_author_name(Name) ->
+    Characters = unicode:characters_to_list(Name),
+    unicode:characters_to_binary(lists:sublist(Characters, 200)).
 
 -spec project_tx(
     pid(),
@@ -107,3 +155,16 @@ count_for_channel_tx(Conn, ChannelId) when is_integer(ChannelId) ->
         {ok, []} -> {ok, 0};
         {error, Reason} -> {error, Reason}
     end.
+
+%% Read the signed sender snapshot for canonical message rows in one batch.
+-spec system_sender_names(pos_integer(), [pos_integer()]) -> {ok, [map()]} | {error, term()}.
+system_sender_names(ChannelId, Ids) ->
+    Sql = <<
+        "SELECT source.id, source.payload->'origin'->>'system_display_name' AS system_sender_name"
+        " FROM enterprise_channel_message source JOIN channel_message feed"
+        " ON feed.id=source.id AND feed.channel_id=source.channel_id AND feed.author_id=source.from_id"
+        " WHERE source.channel_id=$1 AND source.id=ANY($2::bigint[])"
+        " AND source.payload->'origin'->>'kind'='integration_system'"
+        " AND source.payload->'origin'->>'sender_kind'='system'"
+    >>,
+    elib_pg:query(Sql, [ChannelId, Ids]).

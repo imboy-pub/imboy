@@ -132,11 +132,12 @@ with_http(Bytes, Status, ExtraHeaders, Fun) ->
     end.
 
 setup() ->
-    Base =
+    PlatformTmp =
         case filelib:is_dir("/private/tmp") of
             true -> "/private/tmp";
             false -> "/tmp"
         end,
+    Base = os:getenv("TMPDIR", PlatformTmp),
     Root = filename:join(
         Base, "talk-artifact-" ++ integer_to_list(erlang:unique_integer([positive]))
     ),

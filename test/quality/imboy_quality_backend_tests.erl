@@ -126,14 +126,6 @@ reservation_test() ->
         file:del_dir(Base)
     end.
 
-route_test() ->
-    ?assertEqual(backend_acceptance, imboy_quality_build:entry_route(#{backend_acceptance => "1"})),
-    ?assertEqual(
-        backend_acceptance,
-        imboy_quality_build:entry_route(#{backend_acceptance => "1", eunit_config => environment})
-    ),
-    ?assertEqual(native, imboy_quality_build:entry_route(#{inner => environment})).
-
 owned_directory_identity_test() ->
     Base = scratch_dir("directory"),
     Ctrl = Base ++ "/control",
@@ -451,6 +443,25 @@ signal_fixture(Dir, Stage) ->
     ok = gen_event:notify(erl_signal_server, sigterm),
     receive
     after 12000 -> halt(99)
+    end.
+
+audio_window_drift_invalidates_provision_test() ->
+    Key = "IMBOY_EUNIT_AUDIO_WINDOW",
+    Prev = os:getenv(Key),
+    try
+        true = os:putenv(Key, "original"),
+        with_provision_fixture(fun(S, _, _) ->
+            ?assertEqual(ok, imboy_quality_backend:verify_provision(S)),
+            true = os:putenv(Key, "short"),
+            ?assertMatch(
+                {error, {provision_drift, _, _}}, imboy_quality_backend:verify_provision(S)
+            )
+        end)
+    after
+        case Prev of
+            false -> os:unsetenv(Key);
+            _ -> os:putenv(Key, Prev)
+        end
     end.
 
 provision_drift_refuses_start_and_final_binding_test() ->

@@ -3,8 +3,14 @@
 -include_lib("eunit/include/eunit.hrl").
 
 %% Real authenticated HTTP, same disposable marker DB as the audit matrix.
-run(#{conn := C, app_a := App} = S) ->
+run(#{conn := C} = S) ->
+    %% R05 家族迁移（IMBOY_Internal_API_ROOT）：App 凭证腿退役后本套件
+    %% 换 ibs_ 系统腿——种子行（person/membership/org source）全部落
+    %% integration_system 源（303/304 双源 schema），读路径按调用凭证
+    %% 源 scope 解析。
     Org = intbe02_http_support:fixture(org_a, S),
+    SysId = maps:get(system_id, maps:get(sso, S)),
+    Scope = {<<"integration_system">>, SysId},
     User = 995090,
     ok = exec(
         C,
@@ -17,17 +23,26 @@ run(#{conn := C, app_a := App} = S) ->
         [Org, User]
     ),
     {ok, _} = enterprise_source_person_repo:sync_tx(
-        C, App, <<"audit-member">>, <<"Synthetic OA member">>, <<"active">>, 1
+        C, Scope, <<"audit-member">>, <<"Synthetic OA member">>, <<"active">>, 1
     ),
     ok = exec(
         C,
-        <<"UPDATE enterprise_source_person SET user_id=$2 WHERE application_id=$1 AND external_user_id='audit-member'">>,
-        [App, User]
+        <<"UPDATE enterprise_source_person SET user_id=$2 WHERE integration_system_id=$1 AND external_user_id='audit-member'">>,
+        [SysId, User]
     ),
     ok = exec(
         C,
-        <<"INSERT INTO enterprise_directory_membership_source(application_id,organization_id,external_user_id,department_external_ids,source_version,payload_digest,status,managed,projected_user_id) VALUES($1,$2,'audit-member','[]',1,repeat('b',64),'active',true,$3)">>,
-        [App, Org, User]
+        <<
+            "INSERT INTO enterprise_directory_organization_source"
+            " (integration_system_id,external_organization_id,organization_id,enabled)"
+            " VALUES($1,'intapi-sso-ext-org',$2,true) ON CONFLICT DO NOTHING"
+        >>,
+        [SysId, Org]
+    ),
+    ok = exec(
+        C,
+        <<"INSERT INTO enterprise_directory_membership_source(integration_system_id,organization_id,external_user_id,department_external_ids,source_version,payload_digest,status,managed,projected_user_id) VALUES($1,$2,'audit-member','[]',1,repeat('b',64),'active',true,$3)">>,
+        [SysId, Org, User]
     ),
     First = get(S, query()),
     ?assertEqual(true, maps:get(<<"can_suspend">>, First)),
@@ -62,14 +77,15 @@ run(#{conn := C, app_a := App} = S) ->
     ?assertEqual(200, maps:get(status, Restore)),
     enterprise_directory_member_access_http_checks:check(Access, true).
 
-query() -> <<"?external_organization_id=audit-directory-org&external_user_id=audit-member">>.
-read(#{port := Port, cred_a := Cred}, Q) ->
+query() -> <<"?external_organization_id=intapi-sso-ext-org&external_user_id=audit-member">>.
+read(#{port := Port} = S, Q) ->
+    %% R05 家族迁移：读路径换 ibs_ 系统腿。
     intbe02_http_support:http(
         Port,
         <<"GET">>,
         <<"/api/internal/v1/directory/memberships", Q/binary>>,
         <<>>,
-        intbe02_http_support:auth(Cred)
+        intbe02_sso_support:sys_headers(S)
     ).
 get(S, Q) ->
     R = read(S, Q),
@@ -82,7 +98,7 @@ write(S, Status, V, Key) ->
         <<"PATCH">>,
         <<"/api/internal/v1/directory/memberships">>,
         #{
-            <<"external_organization_id">> => <<"audit-directory-org">>,
+            <<"external_organization_id">> => <<"intapi-sso-ext-org">>,
             <<"external_user_id">> => <<"audit-member">>,
             <<"status">> => Status,
             <<"expected_member_version">> => V

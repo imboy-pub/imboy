@@ -250,12 +250,18 @@ expected_deletion_at(ReqAt, GraceDays) when is_tuple(ReqAt), tuple_size(ReqAt) =
     calendar:gregorian_seconds_to_datetime(Seconds + GraceDays * 86400).
 
 %% @doc 用户上线：加入在线管理并触发上线处理（检查离线消息等）。
--spec online(pos_integer(), binary(), pid(), binary()) -> ok.
+-spec online(pos_integer(), binary(), pid(), binary()) -> ok | {error, term()}.
 online(Uid, DType, Pid, DID) ->
-    _ = imboy_syn:join(Uid, DType, Pid, DID),
-    % 用异步队列实现 检查离线消息 等
-    user_server:cast_online(Uid, Pid, DID, DType),
-    ok.
+    case imboy_syn:join(Uid, DType, Pid, DID) of
+        ok ->
+            % 用异步队列实现 检查离线消息 等
+            user_server:cast_online(Uid, Pid, DID, DType),
+            ok;
+        {error, Reason} ->
+            %% 注册失败的会话收不到实时推送：记告警并把失败交给调用方处置，不静默当在线。
+            _ = ?WARN_LOG({user_online_register_failed, Uid, Reason}),
+            {error, Reason}
+    end.
 
 %% @doc 用户下线：移出在线管理并触发下线清理。
 -spec offline(pos_integer(), pid(), binary()) -> ok.
@@ -588,16 +594,41 @@ change_chat_state(Uid, ChatState) ->
 
 %% @doc 批量保存用户设置
 %% @param Uid 用户ID
-%% @param Settings 设置列表，每个元素为 [{Key, Val} | _]
-%% @return list()
--spec save_settings(integer(), list()) -> list().
-save_settings(Uid, Settings) ->
-    [user_setting_ds:save(Uid, Key, Val) || [{Key, Val} | _] <- Settings].
+%% 校验完整的 JSON 二元组列表后一次写入，避免无效项被跳过或部分保存。
+-spec save_settings(integer(), term()) -> ok | {error, invalid_setting | unavailable}.
+save_settings(Uid, Settings) when is_list(Settings) ->
+    case lists:all(fun valid_setting/1, Settings) of
+        true -> user_setting_ds:save_batch(Uid, maps:from_list([{K, V} || [K, V] <- Settings]));
+        false -> {error, invalid_setting}
+    end;
+save_settings(_, _) ->
+    {error, invalid_setting}.
+
+valid_setting([<<"chat_state">>, V]) ->
+    lists:member(V, [<<"hide">>, <<"online">>, <<"offline">>]);
+valid_setting([<<"font_size">>, V]) ->
+    is_number(V) orelse is_binary(V);
+valid_setting([<<"add_friend_type">>, V]) ->
+    is_list(V) andalso lists:all(fun is_binary/1, V);
+valid_setting([K, V]) when is_boolean(V) ->
+    lists:member(K, [
+        <<"show_online_status">>,
+        <<"allow_add_by_phone">>,
+        <<"allow_add_by_qr">>,
+        <<"people_nearby_visible">>
+    ]);
+valid_setting(_) ->
+    false.
 
 %% @doc 按关键字查找用户（email / mobile / account）并检查搜索权限
 %% @param KwdBin 关键字
 %% @return {User, Uid2, AllowSearch}
 -spec find_by_keyword(binary()) -> {map(), integer(), boolean()}.
+%% BUG-002（API 验收 2026-12-19）：空 keyword 会经 all_digits(<<>>)=true 落到
+%% binary_to_integer(<<>>) 必崩 badarg（GET /api/v1/user/search 无 keyword 或
+%% 纯符号 keyword 时 HTTP 500）。空关键字语义应为「查无此人」，提前返回空态。
+find_by_keyword(KwdBin) when KwdBin =:= <<>> ->
+    {#{}, 0, false};
 find_by_keyword(KwdBin) ->
     IsEmail = elib_type:is_email(KwdBin),
     IsMobile = elib_type:is_mobile(KwdBin),
@@ -748,7 +779,7 @@ send_bind_email(Uid, Email) ->
         elib_cnv:map_to_query(Args), SolKey
     ),
     Url = elib_uri:build_query(
-        config_ds:env(base_url), <<"/passport/bind_mail">>, Args#{tk => Tk}
+        config_ds:env(base_url), <<"/api/v1/passport/bind_mail">>, Args#{tk => Tk}
     ),
     Body =
         <<"Hi, ", Title/binary, "：<br/><br/>IMBoy正在尝试绑定邮件地址 "/utf8,

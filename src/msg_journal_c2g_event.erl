@@ -1,7 +1,46 @@
 -module(msg_journal_c2g_event).
 -moduledoc "Decode WAL group message bodies for projection and socket delivery.".
 
--export([decode/2, decode_event/1]).
+-export([encrypted_text/3, decode/2, decode_event/1, normalize_history_text/1]).
+
+%% Older projected Journal rows can contain content without text. Adapt only
+%% outgoing plaintext group messages, leaving their stored snapshots intact.
+-spec normalize_history_text(map()) -> map().
+normalize_history_text(#{<<"chat_type">> := Type} = Row) when Type =/= <<"c2g">> ->
+    Row;
+normalize_history_text(#{<<"status">> := Status} = Row) when
+    is_integer(Status), Status >= 30, Status =< 39
+->
+    Row;
+normalize_history_text(#{<<"msg_type">> := <<"text">>, <<"payload">> := Payload} = Row) when
+    not is_map_key(<<"history_action">>, Row)
+->
+    case maps:get(<<"e2ee">>, Row, null) of
+        Empty when Empty =:= null; Empty =:= undefined; Empty =:= <<>> ->
+            case legacy_text_payload(Payload) of
+                {ok, Projected} -> Row#{<<"payload">> := Projected};
+                unchanged -> Row
+            end;
+        _ ->
+            Row
+    end;
+normalize_history_text(Row) ->
+    Row.
+
+legacy_text_payload(#{<<"content">> := Content} = Payload) when
+    is_binary(Content),
+    byte_size(Content) > 0,
+    not is_map_key(<<"text">>, Payload),
+    not is_map_key(<<"action">>, Payload)
+->
+    {ok, Payload#{<<"text">> => Content}};
+legacy_text_payload(Payload) when is_binary(Payload) ->
+    case jsone:try_decode(Payload, [{object_format, map}]) of
+        {ok, Map, <<>>} when is_map(Map) -> legacy_text_payload(Map);
+        _ -> unchanged
+    end;
+legacy_text_payload(_) ->
+    unchanged.
 
 -spec decode(integer(), binary()) -> {ok, map()} | {error, invalid_c2g_journal_event}.
 decode(Version, Payload) ->
@@ -13,6 +52,60 @@ decode_event(#{schema_version := Version, payload := Payload} = Event) ->
 decode_event(_) ->
     {error, invalid_c2g_journal_event}.
 
+%% The server transports the existing Megolm envelope without decrypting it.
+-spec encrypted_text(pos_integer(), map(), term()) -> {ok, binary()} | invalid.
+encrypted_text(
+    Group,
+    #{
+        <<"e2ee_suite">> := <<"MEGOLM.V1">>,
+        <<"session_id">> := Session
+    } = Meta,
+    Cipher
+) when
+    is_binary(Session),
+    byte_size(Session) > 0,
+    is_binary(Cipher),
+    byte_size(Cipher) >= 64,
+    byte_size(Cipher) =< 65536
+->
+    Gid = integer_to_binary(Group),
+    Encoded = jsone:encode(Meta),
+    case
+        maps:get(<<"gid">>, Meta, Gid) =:= Gid andalso byte_size(Encoded) =< 256 andalso
+            re:run(Cipher, <<"^[A-Za-z0-9+/]+={0,2}\\z">>, [{capture, none}]) =:= match
+    of
+        true -> {ok, Encoded};
+        false -> invalid
+    end;
+encrypted_text(_, _, _) ->
+    invalid.
+
+decode(
+    3,
+    <<"C2GE", Group:64, Actor:64, S:16, Meta:S/binary, D:16, Device:D/binary, M:8, Id:M/binary,
+        Created:64, 1:8, Cipher/binary>>,
+    false
+) when
+    Group > 0, Actor > 0, D > 0, D =< 256, M > 0, M =< 40, Created > 0
+->
+    try
+        E2EE = jsone:decode(Meta),
+        {ok, _} = encrypted_text(Group, E2EE, Cipher),
+        {ok, #{
+            group_id => Group,
+            from_id => Actor,
+            msg_id => Id,
+            created_at => Created,
+            sender_did => Device,
+            msg_type => <<"text">>,
+            payload => Cipher,
+            e2ee => E2EE
+        }}
+    catch
+        error:_ -> {error, invalid_c2g_journal_event}
+    end;
+decode(3, _, _) ->
+    {error, invalid_c2g_journal_event};
 decode(Version, Payload, EnterpriseAdmitted) ->
     try jsone:decode(Payload) of
         #{
@@ -156,8 +249,9 @@ human_origin(
 human_origin(_, _) ->
     invalid.
 
-message_payload(1, _, #{<<"text">> := Text}) when is_binary(Text), byte_size(Text) > 0 ->
-    {<<"text">>, #{<<"content">> => Text}};
+message_payload(1, _, #{<<"text">> := Text} = Body) when is_binary(Text), byte_size(Text) > 0 ->
+    Data = #{<<"content">> => Text, <<"text">> => Text},
+    {<<"text">>, maps:merge(Data, maps:with([<<"agent_task">>], Body))};
 message_payload(2, Group, #{
     <<"msg_type">> := <<"groupNotice">>,
     <<"notice_id">> := NoticeId,

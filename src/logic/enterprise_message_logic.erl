@@ -3,13 +3,13 @@
 -moduledoc "企业 OA 代发消息业务逻辑（EPGZ-04 INT-09/10）—— 企业托管非 E2EE：direct / Workspace 企业群。".
 
 -export([direct_tx/3, prepare_direct_tx/3, group_tx/4, prepare_group_tx/4]).
--export([push_after_commit/2]).
--export([with_principal_tx/2, fetch_row_id_tx/3]).
+-export([push_after_commit/2, online_system_group_after_commit/1]).
+-export([fetch_row_id_tx/3]).
 %% V3-23 企业频道通道（INT-50）复用判定链：sender 解析 / payload 构造 /
 %% 受理收尾（origin + 审计 + webhook 事件同事务）。
 %% BE08：build_payload/6 与 finish_accept/8 为 source-aware 形态（Extra 携带
-%% system 态 integration_system_id/display_name 快照）；/5、/7 为 App/human
-%% 兼容薄壳（Extra=undefined，行为逐字不变）。
+%% system 态 integration_system_id/display_name 快照）；/5、/7 为
+%% 薄壳（Extra=undefined，行为逐字不变）。
 -export([
     resolve_sender/3,
     direct_resource_scope/1,
@@ -18,8 +18,6 @@
 ]).
 
 -include("log.hrl").
-
--define(ORIGIN_KIND, <<"enterprise_application">>).
 
 %%%===================================================================
 %%% INT-09 direct
@@ -116,17 +114,24 @@ group_tx(Conn, Ctx, GroupId, Input) ->
             origin_extra := Extra
         }} ->
             MsgId = next_msg_id(),
-            case
-                enterprise_message_repo:insert_group_tx(Conn, MsgId, Sender, GroupId, Type, Payload)
-            of
+            case insert_hosted_group(Conn, Kind, MsgId, Sender, GroupId, Type, Payload) of
                 {ok, RowId} ->
                     finish_accept(Conn, Ctx, Kind, Sender, <<"msg_c2g">>, RowId, MsgId, Extra);
+                {error, group_not_pg_owned} ->
+                    {error, {<<"security_gate_closed">>, group_not_pg_owned}};
+                {error, no_recipients} ->
+                    {error, {<<"invalid_request">>, no_recipients}};
                 {error, Reason} ->
                     {error, {<<"internal_error">>, Reason}}
             end;
         Error ->
             Error
     end.
+
+insert_hosted_group(Conn, <<"system">>, MsgId, Sender, Group, Type, Payload) ->
+    enterprise_message_repo:insert_system_group_tx(Conn, MsgId, Sender, Group, Type, Payload);
+insert_hosted_group(Conn, _, MsgId, Sender, Group, Type, Payload) ->
+    enterprise_message_repo:insert_group_tx(Conn, MsgId, Sender, Group, Type, Payload).
 
 %% Resolve enterprise policy and payload before the caller selects the write path.
 -spec prepare_group_tx(any(), map(), integer(), map()) ->
@@ -144,7 +149,9 @@ prepare_group_tx(Conn, Ctx, GroupId, Input) when is_map(Input), is_integer(Group
                     case enterprise_group_repo:find_workspace_in_org_tx(Conn, OrgId, WsId) of
                         {ok, #{<<"status">> := <<"active">>}} ->
                             case
-                                sender_group_authorized(Conn, SenderKind, SenderUid, WsId, GroupId)
+                                sender_group_authorized(
+                                    Conn, Ctx, SenderKind, SenderUid, WsId, GroupId
+                                )
                             of
                                 ok ->
                                     prepare_group_payload(
@@ -332,10 +339,9 @@ application_sender(Conn, Ctx) ->
 %% BE08 system 模式（ADR-05：发送者=认证后的来源系统，展示名恒取系统注册
 %% 受控配置，请求体永不采信）：
 %%   1. 身份 fail-closed：Ctx 必须是 BE03 认证层解析的 ibs_ 来源系统
-%%      （source_kind=integration_system + source_id）。ib_int_ 凭证误用
-%%      system 态 / 缺系统身份 → system_source_required（route domain 翻转后
-%%      App 凭证可进路由，由本判定收口——route_domain_allows 是服务端产物
-%%      纪律，请求字段永不影响该门）。
+%%      （source_kind=integration_system + source_id）。历史 Application 凭证
+%%      已在认证层拒绝；缺系统身份 → system_source_required（route domain
+%%      由服务端产物决定，请求字段永不影响该门）。
 %%   2. sender_user_id 禁止（system 态零 Human 字段，出现即拒）。
 %%   3. 发送事务内复核 status='active'（禁用系统即拒 system_not_active，镜像
 %%      application_principal_inactive；谓词措辞以 DDL 枚举 'active' 为准），
@@ -348,7 +354,7 @@ application_sender(Conn, Ctx) ->
     | {error, {binary(), term()}}.
 system_sender(Conn, Ctx, Input) ->
     case
-        maps:get(source_kind, Ctx, application) =:= integration_system andalso
+        maps:get(source_kind, Ctx, undefined) =:= integration_system andalso
             is_integer(maps:get(source_id, Ctx, undefined))
     of
         false ->
@@ -390,17 +396,23 @@ system_sender(Conn, Ctx, Input) ->
 %%% 解析与边界
 %%%===================================================================
 
-%% @doc active Human 运行时校验（mapping active + member active + Human +
-%% user 正常）。判定字段与 trg_enterprise_external_identity_member_guard
-%% 同源；跨 org 的 external 不在本 (org, app) mapping 内 -> identity_not_mapped。
--spec resolve_active_human(any(), map(), binary()) ->
+%% BE08（surgery A.2 :207 改法 + OPEN-8 推荐案）：收件人解析按认证来源作用域。
+%% system 态 =（org, integration_system_id）本系统映射（伪造他来源员工不可达，
+%% ADR-04 键含 source 维）。active Human 判定（active_human_fact：member active
+%% + account_type=0 + user 正常）。
+-spec resolve_active_identity(any(), map(), binary()) ->
     {ok, integer()} | {error, {binary(), term()}}.
-resolve_active_human(Conn, Ctx, ExternalUserId) when
+resolve_active_identity(
+    Conn, #{source_kind := integration_system, source_id := SystemId} = Ctx, ExternalUserId
+) when
     is_binary(ExternalUserId), ExternalUserId =/= <<>>
 ->
     OrgId = maps:get(organization_id, Ctx),
-    AppId = maps:get(application_id, Ctx),
-    case enterprise_external_identity_repo:resolve_tx(Conn, OrgId, AppId, [ExternalUserId]) of
+    case
+        enterprise_external_identity_repo:resolve_system_tx(
+            Conn, OrgId, SystemId, [ExternalUserId]
+        )
+    of
         {ok, [#{<<"user_id">> := Uid} | _]} ->
             case active_human_fact(Conn, OrgId, Uid) of
                 ok -> {ok, Uid};
@@ -411,39 +423,10 @@ resolve_active_human(Conn, Ctx, ExternalUserId) when
         {error, Reason} ->
             {error, {<<"internal_error">>, Reason}}
     end;
-resolve_active_human(_Conn, _Ctx, _ExternalUserId) ->
+resolve_active_identity(_Conn, _Ctx, _ExternalUserId) ->
+    %% R08：缺/非法的 recipient_user_id 是参数形状错误（400 invalid_request），
+    %% 不得落成 identity_not_mapped（422 仅用于已给出合法形状的外部标识但未映射）。
     {error, {<<"invalid_request">>, invalid_external_user_id}}.
-
-%% BE08（surgery A.2 :207 改法 + OPEN-8 推荐案）：收件人解析按认证来源作用域。
-%% system 态 =（org, integration_system_id）本系统映射（伪造他来源员工不可达，
-%% ADR-04 键含 source 维）；application/human 态 =（org, application_id）现行
-%% 逐字。active Human 判定（active_human_fact：member active + account_type=0
-%% + user 正常）两侧共用——影子服务账号（account_type=3）据此天然不可作收件人。
--spec resolve_active_identity(any(), map(), binary()) ->
-    {ok, integer()} | {error, {binary(), term()}}.
-resolve_active_identity(Conn, Ctx, ExternalUserId) ->
-    case maps:get(source_kind, Ctx, application) of
-        integration_system ->
-            OrgId = maps:get(organization_id, Ctx),
-            SystemId = maps:get(source_id, Ctx),
-            case
-                enterprise_external_identity_repo:resolve_system_tx(
-                    Conn, OrgId, SystemId, [ExternalUserId]
-                )
-            of
-                {ok, [#{<<"user_id">> := Uid} | _]} ->
-                    case active_human_fact(Conn, OrgId, Uid) of
-                        ok -> {ok, Uid};
-                        {error, Detail} -> {error, {<<"identity_not_mapped">>, Detail}}
-                    end;
-                {ok, []} ->
-                    {error, {<<"identity_not_mapped">>, {unmapped, ExternalUserId}}};
-                {error, Reason} ->
-                    {error, {<<"internal_error">>, Reason}}
-            end;
-        _ ->
-            resolve_active_human(Conn, Ctx, ExternalUserId)
-    end.
 
 active_human_fact(Conn, OrgId, Uid) ->
     case enterprise_org_member_repo:find_membership_with_user_tx(Conn, OrgId, Uid) of
@@ -463,18 +446,18 @@ active_human_fact(Conn, OrgId, Uid) ->
 
 %% human sender：群消息还须是目标 Workspace 权限下的群 active 成员
 %% （群成员 ⊆ Workspace 成员，A3 选型 4）。
-sender_group_authorized(_Conn, <<"application">>, _SenderUid, _WsId, _GroupId) ->
+sender_group_authorized(_Conn, _Ctx, <<"application">>, _SenderUid, _WsId, _GroupId) ->
     ok;
-%% BE08（BE08-OPEN-2 缺省语义 = fail-closed）：system 态群/频道目标范围白名单
-%% 的配置面（存放位置/配置端点）仍为 INT01 开放点（int01-freeze-checklist b2
-%% OPEN-2 行，建议值「白名单空=拒 + 挂系统级 + GI 族只读投影」）。配置面未落
-%% 地前等价于白名单恒空集——按该缺省语义显式拒绝，码走既有稳定码
-%% organization_boundary_violation + detail 原子 system_group_scope_denied
-%% （「既有稳定码 + detail 表达」纪律，E 表 #8 的最小膨胀形态；INT01 定名
-%% 独立稳定码时仅需改本 detail）。拒绝路径不产生任何写行。
-sender_group_authorized(_Conn, <<"system">>, _SenderUid, _WsId, _GroupId) ->
-    {error, {<<"organization_boundary_violation">>, system_group_scope_denied}};
-sender_group_authorized(Conn, <<"human">>, SenderUid, WsId, GroupId) ->
+sender_group_authorized(Conn, Ctx, <<"system">>, _SenderUid, _WsId, GroupId) ->
+    case enterprise_announcement_send_scope:authorize_tx(Conn, Ctx, group, GroupId) of
+        ok ->
+            ok;
+        {error, denied} ->
+            {error, {<<"organization_boundary_violation">>, system_group_scope_denied}};
+        {error, Reason} ->
+            {error, {<<"internal_error">>, Reason}}
+    end;
+sender_group_authorized(Conn, _Ctx, <<"human">>, SenderUid, WsId, GroupId) ->
     case enterprise_group_repo:non_ws_member_uids_tx(Conn, WsId, [SenderUid]) of
         {ok, []} ->
             case enterprise_group_repo:group_member_status_tx(Conn, GroupId, SenderUid) of
@@ -514,26 +497,23 @@ build_payload(Conn, Ctx, Input, SenderKind, SenderUid) ->
 build_payload(Conn, Ctx, Input, SenderKind, SenderUid, Extra) ->
     enterprise_message_payload:build_payload(Conn, Ctx, Input, SenderKind, SenderUid, Extra).
 
-%% App/human 兼容薄壳（Extra=undefined；既有调用方零语义变化）。
+%% 薄壳（Extra=undefined；既有调用方零语义变化）。
 finish_accept(Conn, Ctx, SenderKind, SenderUid, ResourceType, RowId, MsgId) ->
     finish_accept(Conn, Ctx, SenderKind, SenderUid, ResourceType, RowId, MsgId, undefined).
 
-%% BE08 source-aware 受理收尾：
-%%   * application/human 路径逐字不变（insert_tx/8 + 审计七字段 + bump）；
-%%   * system 路径走 insert_system_tx（origin_kind='integration_system'，
-%%     application_id NULL，sender_user_id 恒 NULL——ck_emo_origin_identity /
-%%     ck_emo_system_no_uid 双钉）；审计 Detail 增 integration_system_id 与
-%%     display_name（发送时刻注册值快照，PRD §6.5「哪个系统」口径），App 键
-%%     origin_application_id 置 null；usage bump_tx 显式跳过（App 作用域计数，
-%%     system 态 AppId 参数不得取自 system Ctx——F-5；来源级用量归 BE11/BE12）；
-%%     webhook accepted 事件 emit 本卡对 system 态不触发（emit 侧泛化归
-%%     BE09/BE11——finish_audit 共同编辑区时序约束，卡面边界）。
+%% 受理收尾（source-aware）：origin 账本行与消息行同事务写入。
+%%   * human 代发走 insert_human_system_tx（origin_kind='integration_system'，
+%%     sender_user_id=解析 Human）；
+%%   * system 态走 insert_system_tx（application_id NULL，sender_user_id 恒
+%%     NULL——ck_emo_origin_identity / ck_emo_system_no_uid 双钉）；审计
+%%     Detail 增 integration_system_id 与 display_name（发送时刻注册值快照，
+%%     PRD §6.5「哪个系统」口径），origin_application_id 置 null；usage
+%%     bump 显式跳过（系统来源以审计事件 detail 为准）。
 finish_accept(Conn, Ctx, SenderKind, SenderUid, ResourceType, RowId, MsgId, Extra) ->
     OrgId = maps:get(organization_id, Ctx),
     Kind = conversation_kind(ResourceType),
-    %% 来源维度（BE07）：human 分支按认证域分派（App human 走现行 App 腿
-    %% 逐字节不变；ibs_ human 走 integration_system origin 腿）。
-    SourceKind = maps:get(source_kind, Ctx, application),
+    %% 来源维度（BE07）：human 走 integration_system origin 腿。
+    SourceKind = maps:get(source_kind, Ctx),
     case {SenderKind, SourceKind} of
         {<<"human">>, integration_system} ->
             %% BE07：ibs_ 域 Human 代发受理收尾——origin 行 human+integration_
@@ -577,40 +557,6 @@ finish_accept(Conn, Ctx, SenderKind, SenderUid, ResourceType, RowId, MsgId, Extr
                 {ok, _OriginRow} ->
                     finish_system_audit(
                         Conn, Ctx, ResourceType, RowId, MsgId, OrgId, SystemId, Extra
-                    );
-                {error, Reason} ->
-                    {error, {<<"internal_error">>, {message_origin, Reason}}}
-            end;
-        _ ->
-            AppId = maps:get(application_id, Ctx),
-            Principal = maps:get(principal_user_id, Ctx, null),
-            %% FULL-02：origin 一等账本与消息行**同事务**写入（消息主体与 origin 原子；
-            %% application_id 恒非空、human sender 必带 sender_user_id、non_e2ee 恒真——
-            %% 三者由 migration 00000140 的 CHECK 声明式强制）。
-            case
-                enterprise_message_origin_repo:insert_tx(
-                    Conn,
-                    Kind,
-                    OrgId,
-                    AppId,
-                    sender_kind_atom(SenderKind),
-                    origin_sender_uid(SenderKind, SenderUid),
-                    RowId,
-                    MsgId
-                )
-            of
-                {ok, _OriginRow} ->
-                    finish_audit(
-                        Conn,
-                        Ctx,
-                        SenderKind,
-                        SenderUid,
-                        ResourceType,
-                        RowId,
-                        MsgId,
-                        OrgId,
-                        AppId,
-                        Principal
                     );
                 {error, Reason} ->
                     {error, {<<"internal_error">>, {message_origin, Reason}}}
@@ -672,87 +618,6 @@ conversation_kind(<<"msg_c2g">>) -> group;
 %% （migration 00000241 前向扩展 ck_emo_conversation 取值）。
 conversation_kind(<<"msg_channel">>) -> channel;
 conversation_kind(_Other) -> direct.
-
--spec sender_kind_atom(binary()) -> application | human | system.
-sender_kind_atom(<<"human">>) -> human;
-sender_kind_atom(<<"system">>) -> system;
-sender_kind_atom(_Other) -> application.
-
-%% origin 账本的 sender_user_id 只在 human 模式写入（application 模式的
-%% from_id 是 principal，但那是消息主体字段，不是 Human sender 痕迹；
-%% DB CHECK `(sender_kind='human') = (sender_user_id IS NOT NULL)` 强制二者一致）。
--spec origin_sender_uid(binary(), term()) -> undefined | integer().
-origin_sender_uid(<<"human">>, Uid) when is_integer(Uid) -> Uid;
-%% system 行 sender_user_id 恒 NULL（ck_emo_human_sender + ck_emo_system_no_uid）。
-origin_sender_uid(<<"system">>, _Uid) -> undefined;
-origin_sender_uid(_Kind, _Uid) -> undefined.
-
--spec finish_audit(
-    any(),
-    map(),
-    binary(),
-    integer(),
-    binary(),
-    integer(),
-    binary(),
-    integer(),
-    integer(),
-    term()
-) ->
-    {ok, map()} | {error, {binary(), term()}}.
-finish_audit(
-    Conn, Ctx, SenderKind, SenderUid, ResourceType, RowId, MsgId, OrgId, AppId, Principal
-) ->
-    Detail = #{
-        <<"msg_id">> => MsgId,
-        <<"origin_kind">> => ?ORIGIN_KIND,
-        <<"origin_application_id">> => AppId,
-        <<"sender_kind">> => SenderKind,
-        <<"sender_user_id">> => SenderUid,
-        <<"resource_type">> => ResourceType,
-        %% INT-BE-03 七字段口径补齐：correlation（Idempotency-Key 或请求级
-        %% 随机串，middleware 注入 ctx；直调 logic 的测试无该键 → null）。
-        <<"correlation_id">> => maps:get(correlation_id, Ctx, null)
-    },
-    case
-        enterprise_message_repo:insert_audit_tx(
-            Conn,
-            OrgId,
-            #{
-                resource_type => ResourceType,
-                resource_id => RowId,
-                action => <<"message.enterprise.accepted">>,
-                actor_user_id => Principal
-            },
-            Detail
-        )
-    of
-        {ok, _AuditId} ->
-            %% message.enterprise.accepted 事件与消息同事务原子。
-            _ = enterprise_webhook_logic:emit_event_tx(
-                Conn,
-                Ctx,
-                <<"message.enterprise.accepted">>,
-                #{resource_type => ResourceType, resource_id => RowId}
-            ),
-            _ = enterprise_application_usage_repo:bump_tx(
-                Conn, OrgId, AppId, <<"message.accepted">>
-            ),
-            {ok, #{
-                <<"msg_id">> => MsgId,
-                %% v1.1.1 纯追加：webhook 关联键＝message.enterprise.accepted/failed
-                %% 事件 resource.id 的同源值（消息表行 ID，与 msg_id 是两个标识符），
-                %% 集成方以此把回调关联回发起响应（信封无 correlation_id 的补位）。
-                <<"webhook_resource_id">> => RowId,
-                <<"sender_kind">> => SenderKind,
-                <<"sender_user_id">> => SenderUid,
-                <<"origin_kind">> => ?ORIGIN_KIND,
-                <<"origin_application_id">> => AppId,
-                <<"accepted_at">> => erlang:system_time(millisecond)
-            }};
-        {error, Reason} ->
-            {error, {<<"internal_error">>, Reason}}
-    end.
 
 %% BE07 ibs_ Human 代发审计与受理回执（PREP-11 §B.2/§B.3 human 列 + 来源
 %% 归因）：Detail 七字段口径的 ibs_ human 形态 + BE12 source 双键 + integration_
@@ -852,16 +717,20 @@ push_after_commit_tx(Conn, <<"msg_c2c">>, MsgId) ->
     end;
 push_after_commit_tx(Conn, <<"msg_c2g">>, MsgId) ->
     case enterprise_message_repo:find_group_tx(Conn, MsgId) of
-        {ok, #{<<"from_id">> := FromId, <<"to_id">> := GroupId}} ->
-            case enterprise_group_repo:active_member_uids_tx(Conn, GroupId) of
-                {ok, MemberUids} ->
-                    %% 发送者剔除与离线判定在 push_notification_logic 内单点实现
-                    %% （c2g 的发送者永不自收）。
-                    push_notification_logic:maybe_push_for_enterprise_c2g(
-                        FromId, GroupId, MemberUids
-                    );
+        {ok, #{<<"from_id">> := FromId, <<"to_id">> := GroupId, <<"payload">> := Raw} = Row} ->
+            Payload = jsone:decode(Raw),
+            case maps:get(<<"origin">>, Payload, #{}) of
+                #{<<"sender_kind">> := <<"system">>} ->
+                    deliver_system_group(Conn, Row, Payload);
                 _ ->
-                    ok
+                    case enterprise_group_repo:active_member_uids_tx(Conn, GroupId) of
+                        {ok, Uids} ->
+                            push_notification_logic:maybe_push_for_enterprise_c2g(
+                                FromId, GroupId, Uids
+                            );
+                        _ ->
+                            ok
+                    end
             end;
         _ ->
             ok
@@ -869,27 +738,66 @@ push_after_commit_tx(Conn, <<"msg_c2g">>, MsgId) ->
 push_after_commit_tx(_Conn, _Table, _MsgId) ->
     ok.
 
-%% principal 预取（application 发送主体；human 模式不依赖，缺省即拒）。
-%% find_tx/3 以 (organization_id, id) 定位（Org 边界在 SQL 内强制，F2 修复：
-%% 原 arity-2 调用运行时 undef → INT-09/10 真实 500）。
-%% 须在事务连接上调用（Conn 由调用方传入，不自建连接不开新事务）。
--spec with_principal_tx(any(), map()) -> map().
-%% BE08（F-2 硬约束）：system Ctx 禁直调本函数——函数体硬取 application_id，
-%% system Ctx 缺该键即 badarg。system 发送无 principal 语义，原样返回 Ctx
-%% （BE11 webhook origin_ctx system 分支同样不得复用本函数）。
-with_principal_tx(_Conn, #{source_kind := integration_system} = Ctx) ->
-    Ctx;
-with_principal_tx(Conn, Ctx) ->
-    AppId = maps:get(application_id, Ctx),
-    OrgId = maps:get(organization_id, Ctx),
-    case enterprise_application_repo:find_tx(Conn, OrgId, AppId) of
-        {ok, App} ->
-            case maps:get(<<"principal_user_id">>, App, null) of
-                P when is_integer(P), P > 0 -> Ctx#{principal_user_id => P};
-                _ -> Ctx
-            end;
+%% INT-66 delivery uses the committed recipient snapshot for an online frame
+%% only. Its offline dispatch policy remains separate from INT-10 push.
+-spec online_system_group_after_commit(binary()) -> ok.
+online_system_group_after_commit(MsgId) ->
+    try
+        _ = elib_pg:with_tx(fun(Conn) ->
+            case enterprise_message_repo:find_group_tx(Conn, MsgId) of
+                {ok, #{<<"payload">> := Raw} = Row} ->
+                    case jsone:decode(Raw) of
+                        #{<<"origin">> := #{<<"sender_kind">> := <<"system">>}} = Payload ->
+                            send_system_group_frame(Conn, Row, Payload);
+                        _ ->
+                            ok
+                    end;
+                _ ->
+                    ok
+            end
+        end),
+        ok
+    catch
+        Class:Reason ->
+            ?ERROR_LOG(["enterprise announcement online delivery failed", MsgId, Class, Reason]),
+            ok
+    end.
+
+deliver_system_group(Conn, #{<<"from_id">> := From, <<"to_id">> := Group} = Row, Payload) ->
+    case send_system_group_frame(Conn, Row, Payload) of
+        {ok, Uids} -> push_notification_logic:maybe_push_for_enterprise_c2g(From, Group, Uids);
+        _ -> ok
+    end.
+
+send_system_group_frame(
+    Conn,
+    #{
+        <<"msg_id">> := MsgId,
+        <<"from_id">> := From,
+        <<"to_id">> := Group,
+        <<"msg_type">> := Type,
+        <<"server_ts">> := Timestamp
+    },
+    Payload
+) ->
+    case enterprise_message_repo:group_recipients_for_message_tx(Conn, Group, MsgId) of
+        {ok, #{<<"conv_seq">> := Seq, <<"recipient_uids">> := Uids}} ->
+            At = elib_dt:rfc3339_to(Timestamp),
+            Frame = jsone:encode(#{
+                <<"id">> => MsgId,
+                <<"from">> => integer_to_binary(From),
+                <<"to">> => integer_to_binary(Group),
+                <<"type">> => <<"C2G">>,
+                <<"msg_type">> => Type,
+                <<"payload">> => Payload,
+                <<"conv_seq">> => Seq,
+                <<"created_at">> => At,
+                <<"server_ts">> => At
+            }),
+            ok = message_ds:send_group_next(Uids, MsgId, Frame, [0]),
+            {ok, Uids};
         _ ->
-            Ctx
+            ok
     end.
 
 %% @doc 事务内按 msg_id 反查主键行 id（幂等登记 must_complete_tx 用；查不到

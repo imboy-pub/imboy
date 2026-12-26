@@ -35,7 +35,7 @@ if ROOT is None:
 # 映射只需逐步覆盖有物理裁剪意义的模块；其余 feature 由 BUILD-01 补齐。
 FEATURE_BACKEND_MODULES = {
     "enterprise_business": (
-        # EB-10：src/features/enterprise_business/** 的 72 个模块（含 facade）。
+        # EB-10：src/features/enterprise_business/** 的 74 个模块（含 facade）。
         # （RUN01 BE13 访客转人工补登 eb_pg_contact_human；B1-W18 CI 同步，2026-12-05）
         # 未选中 enterprise_business 时按 ERLC_EXCLUDE 不参与编译，并自动退出
         # .app modules 与 release 包；路由段的编译期剔除另见 src/imboy_router.erl
@@ -49,9 +49,11 @@ FEATURE_BACKEND_MODULES = {
         "eb_asset_object_garage",
         "eb_asset_object_stub",
         "eb_asset_port",
+        "eb_asset_request_context",
         "eb_asset_scope",
         "eb_asset_store",
         "eb_asset_upload_ref",
+        "eb_asset_upload_session_app",
         "eb_asset_visitor_access",
         "eb_audit_port",
         "eb_auth_app",
@@ -446,6 +448,7 @@ def render(
         route_imports.extend([
             "import 'package:imboy/config/routes.dart';",
             "import 'package:imboy/modules/moment_social/public.dart';",
+            "import 'package:imboy/page/moment/moment_create_page.dart';",
         ])
     if "location" in features:
         route_imports.extend([
@@ -483,8 +486,12 @@ def render(
   GoRoute(
     path: AppRoutes.momentCreate,
     name: 'moment_create',
-    pageBuilder: (context, state) =>
-        CupertinoPage(key: state.pageKey, child: const MomentCreatePage()),
+    pageBuilder: (context, state) => CupertinoPage(
+      key: state.pageKey,
+      child: MomentCreatePage(
+        initialText: state.extra is String ? state.extra as String : '',
+      ),
+    ),
   ),
   GoRoute(
     path: '/moment_notify',
@@ -677,28 +684,11 @@ const channelOrderWidgetFeatures = {route_feature_list};
       </PermissionRoute>
     )} />""")
 
-    if "channel_invitation" in features:
-        add_admin_page("ChannelInvitationPage", "@/pages/channels/ChannelInvitationPage")
-        admin_routes.append("""    <Route path="/channels/:id/invitations" element={(
-      <PermissionRoute permission="channels:read" roles={['1', '2']}>
-        <FeatureRoute feature="channel_invitation"><ChannelInvitationPage /></FeatureRoute>
-      </PermissionRoute>
-    )} />""")
-
-    if "channel_order" in features:
-        add_admin_page("ChannelOrderPage", "@/pages/channels/ChannelOrderPage")
-        add_admin_page("PaidChannelOpsPage", "@/pages/channels/PaidChannelOpsPage")
-        admin_routes.append("""    <Route path="/channels/paid" element={(
-      <PermissionRoute permission="channels:read" roles={['1', '2']}>
-        <FeatureRoute feature="channel_order"><PaidChannelOpsPage /></FeatureRoute>
-      </PermissionRoute>
-    )} />
-    <Route path="/channels/:id/orders" element={(
-      <PermissionRoute permission="channels:read" roles={['1', '2']}>
-        <FeatureRoute feature="channel_order"><ChannelOrderPage /></FeatureRoute>
-      </PermissionRoute>
-    )} />""")
-
+    # imboyadmin 8fc3fa9 (cleanup + dead-code pruning) removed the unrouted
+    # ChannelInvitationPage / ChannelOrderPage / PaidChannelOpsPage /
+    # ComplianceKeyPage UI chain; do not emit lazy imports/routes to modules
+    # that no longer exist in imboyadmin. Feature keys stay in
+    # productFeatures.ts for runtime gating/back-compat.
     for feature, pages, route_text in (
         ("group_vote", ("GroupVoteManagePage",), """    <Route path="/groups/:id/votes" element={(
       <PermissionRoute permission="groups:vote:read" roles={['1', '2']}>
@@ -725,14 +715,6 @@ const channelOrderWidgetFeatures = {route_feature_list};
             for page in pages:
                 add_admin_page(page, f"@/pages/groups/{page}")
             admin_routes.append(route_text)
-
-    if "e2ee" in features:
-        add_admin_page("ComplianceKeyPage", "@/pages/settings/ComplianceKeyPage")
-        admin_routes.append("""    <Route path="/settings/compliance-keys" element={(
-      <PermissionRoute permission="settings:view" roles={['1']}>
-        <FeatureRoute feature="e2ee"><ComplianceKeyPage /></FeatureRoute>
-      </PermissionRoute>
-    )} />""")
 
     admin_imports = "import type { ReactNode } from 'react'"
     if admin_lazy_pages:

@@ -11,7 +11,7 @@ channel_boundary_test_() ->
                 {ok, #{<<"workspace_id">> => 73}},
                 ok,
                 <<"send_probe">>,
-                [principal, locate, boundary, send]
+                [locate, boundary, send]
             )
         end},
         {"missing or hidden channel stops before grant", fun() ->
@@ -20,7 +20,7 @@ channel_boundary_test_() ->
                 {error, not_found},
                 ok,
                 <<"resource_not_found">>,
-                [principal, locate]
+                [locate]
             )
         end},
         {"database error is not double wrapped", fun() ->
@@ -29,7 +29,7 @@ channel_boundary_test_() ->
                 {error, db_unavailable},
                 ok,
                 <<"internal_error">>,
-                [principal, locate]
+                [locate]
             )
         end},
         {"grant rejection stops before send", fun() ->
@@ -38,13 +38,13 @@ channel_boundary_test_() ->
                 {ok, #{<<"workspace_id">> => 73}},
                 {error, denied},
                 <<"grant_denied">>,
-                [principal, locate, boundary]
+                [locate, boundary]
             )
         end}
     ] ++
         [
             {"invalid channel id", fun() ->
-                check(Id, unused, ok, <<"invalid_request">>, [principal])
+                check(Id, unused, ok, <<"invalid_request">>, [])
             end}
          || Id <- [0, -1, <<"42">>, undefined]
         ].
@@ -61,7 +61,7 @@ check(Id, RepoResult, GrantResult, ExpectedCode, ExpectedEvents) ->
         enterprise_internal_error,
         enterprise_webhook_logic
     ],
-    erase(boundary_events),
+    put(boundary_events, []),
     try
         [meck:new(M, [non_strict]) || M <- Modules],
         mocks(Id, RepoResult, GrantResult),
@@ -102,14 +102,6 @@ mocks(Id, RepoResult, GrantResult) ->
             throw:{rollback, _} = R -> R
         end
     end),
-    meck:expect(
-        enterprise_message_logic,
-        with_principal_tx,
-        fun(test_conn, Ctx) ->
-            event(principal),
-            Ctx#{principal => resolved}
-        end
-    ),
     meck:expect(channel_repo, internal_find_tx, fun(test_conn, 11, ActualId) ->
         ?assertEqual(Id, ActualId),
         event(locate),
@@ -118,7 +110,7 @@ mocks(Id, RepoResult, GrantResult) ->
     meck:expect(
         enterprise_internal_boundary,
         enforce,
-        fun(test_conn, #{principal := resolved}, <<"INT-50">>, 73) ->
+        fun(test_conn, #{organization_id := 11}, <<"INT-50">>, 73) ->
             event(boundary),
             GrantResult
         end
@@ -131,7 +123,7 @@ mocks(Id, RepoResult, GrantResult) ->
     meck:expect(
         enterprise_channel_message_logic,
         channel_tx,
-        fun(test_conn, #{principal := resolved}, ActualId, #{}) ->
+        fun(test_conn, #{organization_id := 11}, ActualId, #{}) ->
             ?assertEqual(Id, ActualId),
             event(send),
             {error, {<<"send_probe">>, synthetic_stop}}

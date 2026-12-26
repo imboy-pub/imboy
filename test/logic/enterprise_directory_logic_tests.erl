@@ -30,7 +30,9 @@
 
 -define(ORG, 992601).
 -define(APP, 992602).
--define(CTX, #{organization_id => ?ORG, application_id => ?APP}).
+-define(CTX, #{
+    organization_id => ?ORG, source_kind => integration_system, source_id => ?APP
+}).
 
 -define(FAMILY_MAPPINGS, <<"identity_mappings">>).
 -define(FAMILY_USERS, <<"directory_users">>).
@@ -74,9 +76,9 @@ cursor_valid_signed_walk_mappings_test_() ->
                     enterprise_directory_repo,
                     page_mappings_tx,
                     fun
-                        (_Conn, ?ORG, ?APP, undefined, 2) ->
+                        (_Conn, ?ORG, {integration_system, ?APP}, undefined, 2) ->
                             {ok, [map_row(<<"ext-01">>, 101), map_row(<<"ext-02">>, 102)]};
-                        (_Conn, ?ORG, ?APP, After, 2) ->
+                        (_Conn, ?ORG, {integration_system, ?APP}, After, 2) ->
                             put(t_after, After),
                             {ok, [map_row(<<"ext-02">>, 102)]}
                     end
@@ -108,7 +110,7 @@ cursor_valid_signed_walk_users_test_() ->
     {setup, fun setup/0, fun teardown/1, fun() ->
         meck:expect(
             enterprise_directory_repo,
-            page_members_tx,
+            page_members_system_tx,
             fun
                 (_Conn, ?ORG, ?APP, undefined, 2) ->
                     {ok, [member_row(101, <<"ext-01">>), member_row(102, null)]};
@@ -216,7 +218,7 @@ cursor_foreign_family_rejected_test_() ->
         meck:expect(
             enterprise_directory_repo,
             page_mappings_tx,
-            fun(_Conn, ?ORG, ?APP, undefined, 2) ->
+            fun(_Conn, ?ORG, {integration_system, ?APP}, undefined, 2) ->
                 {ok, [map_row(<<"ext-01">>, 101), map_row(<<"ext-02">>, 102)]}
             end
         ),
@@ -260,7 +262,7 @@ cursor_expired_rejected_test_() ->
         meck:expect(
             enterprise_directory_repo,
             page_mappings_tx,
-            fun(_Conn, ?ORG, ?APP, _After, _Limit) -> {ok, []} end
+            fun(_Conn, ?ORG, {integration_system, ?APP}, _After, _Limit) -> {ok, []} end
         ),
         ?assertMatch(
             {ok, _},
@@ -309,15 +311,10 @@ cursor_binding_mismatches_rejected_test_() ->
     {setup, fun setup/0, fun teardown/1, fun() ->
         Now = os:system_time(second),
         ForeignOrg =
-            enterprise_cursor_v2:build_payload(
-                ?FAMILY_MAPPINGS, ?ORG + 1, ?APP, #{}, [<<"ext-01">>], Now
-            ),
-        ForeignApp =
-            enterprise_cursor_v2:build_payload(
-                ?FAMILY_MAPPINGS, ?ORG, ?APP + 1, #{}, [<<"ext-01">>], Now
-            ),
+            cursor_payload(?FAMILY_MAPPINGS, ?ORG + 1, ?APP, #{}, [<<"ext-01">>], Now),
+        ForeignSource = cursor_payload(?FAMILY_MAPPINGS, ?ORG, ?APP + 1, #{}, [<<"ext-01">>], Now),
         ForeignFilter =
-            enterprise_cursor_v2:build_payload(
+            cursor_payload(
                 ?FAMILY_MAPPINGS,
                 ?ORG,
                 ?APP,
@@ -326,9 +323,7 @@ cursor_binding_mismatches_rejected_test_() ->
                 Now
             ),
         BadSortTuple =
-            enterprise_cursor_v2:build_payload(
-                ?FAMILY_USERS, ?ORG, ?APP, #{}, [<<"not-an-integer">>], Now
-            ),
+            cursor_payload(?FAMILY_USERS, ?ORG, ?APP, #{}, [<<"not-an-integer">>], Now),
         lists:foreach(
             fun(Payload) ->
                 {ok, Cursor} = enterprise_cursor_v2:sign(Payload, ?KEY),
@@ -345,7 +340,7 @@ cursor_binding_mismatches_rejected_test_() ->
                     ]
                 )
             end,
-            [ForeignOrg, ForeignApp, ForeignFilter, BadSortTuple]
+            [ForeignOrg, ForeignSource, ForeignFilter, BadSortTuple]
         ),
         ?assertEqual(0, repo_calls(), "绑定不符的游标不得触达仓储")
     end}.
@@ -369,7 +364,7 @@ signing_key_missing_is_503_test_() ->
         meck:expect(
             enterprise_directory_repo,
             page_mappings_tx,
-            fun(_Conn, ?ORG, ?APP, undefined, 2) ->
+            fun(_Conn, ?ORG, {integration_system, ?APP}, undefined, 2) ->
                 {ok, [map_row(<<"ext-01">>, 101), map_row(<<"ext-02">>, 102)]}
             end
         ),
@@ -403,11 +398,22 @@ signed(Family, Filter, SortTuple) ->
     signed(Family, Filter, SortTuple, os:system_time(second)).
 
 signed(Family, Filter, SortTuple, IssuedAt) ->
-    Payload = enterprise_cursor_v2:build_payload(
-        Family, ?ORG, ?APP, Filter, SortTuple, IssuedAt
-    ),
+    Payload = cursor_payload(Family, ?ORG, ?APP, Filter, SortTuple, IssuedAt),
     {ok, Cursor} = enterprise_cursor_v2:sign(Payload, ?KEY),
     Cursor.
+
+%% ibs_ 域游标 payload：源维度 = source_kind/source_id（无 application_id 键）。
+cursor_payload(Family, OrgId, SourceId, Filter, SortTuple, IssuedAt) ->
+    #{
+        <<"v">> => 2,
+        <<"family">> => Family,
+        <<"organization_id">> => OrgId,
+        <<"source_kind">> => <<"integration_system">>,
+        <<"source_id">> => SourceId,
+        <<"filter">> => Filter,
+        <<"sort_tuple">> => SortTuple,
+        <<"issued_at">> => IssuedAt
+    }.
 
 %% 翻转首字符（与 enterprise_cursor_v2_tests 同款：避开尾字符低位填充比特
 %% 可能无显著性的问题，首字符 6 bit 恒为有效载荷位）。
@@ -428,7 +434,32 @@ repo_calls() ->
     lists:sum(
         [
             meck:num_calls(enterprise_directory_repo, page_mappings_tx, 5),
-            meck:num_calls(enterprise_directory_repo, page_members_tx, 5),
-            meck:num_calls(enterprise_directory_repo, page_members_in_workspace_tx, 6)
+            meck:num_calls(enterprise_directory_repo, page_members_system_tx, 5),
+            meck:num_calls(enterprise_directory_repo, page_members_in_workspace_system_tx, 6)
         ]
     ).
+
+system_mapping_cursor_test_() ->
+    {setup, fun setup/0, fun teardown/1, fun() ->
+        Ctx = #{organization_id => ?ORG, source_kind => integration_system, source_id => 771},
+        meck:expect(enterprise_directory_repo, page_mappings_tx, fun
+            (_, ?ORG, {integration_system, 771}, undefined, 2) ->
+                {ok, [map_row(<<"a">>, 101), map_row(<<"b">>, 102)]};
+            (_, ?ORG, {integration_system, 771}, <<"a">>, 2) ->
+                {ok, [map_row(<<"b">>, 102)]}
+        end),
+        Page = fun(C, Opts) ->
+            enterprise_directory_logic:page_mappings_tx(test_conn, C, Opts#{page_size => 1})
+        end,
+        {ok, #{<<"next_cursor">> := Cursor, <<"has_more">> := true}} = Page(Ctx, #{}),
+        Next = #{cursor => Cursor},
+        ?assertMatch({error, {<<"invalid_request">>, _}}, Page(Ctx#{source_id => 772}, Next)),
+        ?assertMatch(
+            {ok, #{
+                <<"items">> := [#{<<"user_id">> := 102}],
+                <<"next_cursor">> := null
+            }},
+            Page(Ctx, Next)
+        ),
+        ?assertEqual(0, meck:num_calls(enterprise_application_usage_repo, bump_tx, 4))
+    end}.

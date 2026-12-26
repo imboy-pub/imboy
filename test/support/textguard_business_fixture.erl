@@ -24,6 +24,7 @@
     republish/0,
     apply_migration/1,
     review_binding/3,
+    removal_observed/1,
     removal_counts/0,
     private_message/1,
     canary/0,
@@ -43,6 +44,7 @@ setup_owned() ->
     {ok, _} = application:ensure_all_started(gun),
     ok = textguard_export_tests:pg_setup(),
     ok = apply_schema(),
+    ok = require_storage_prerequisites(),
     ok = elib_tsid:init(#{dc_id => 1, node_id => 27}),
     {ok, Cache} = imboy_cache:start_link([]),
     undefined = whereis(imboy_cache_sync),
@@ -122,8 +124,9 @@ reset(_State, Transport) ->
     config([{transport, Transport}]),
     sql(
         <<
-            "TRUNCATE review_queue,channel_message,channel_subscription,channel_admin,channel,"
-            "moment_timeline,moment_post_acl,moment_post,user_friend,user_denylist,public.\"user\""
+            "TRUNCATE review_queue,channel_message,channel_subscription,channel_order,"
+            "channel_admin,channel,moment_timeline,moment_post_acl,moment_post,"
+            "msg_store_staging,user_friend,user_denylist,public.\"user\""
         >>,
         []
     ),
@@ -278,6 +281,23 @@ apply_schema() ->
         )
     end).
 
+require_storage_prerequisites() ->
+    case
+        scalar(
+            <<
+                "SELECT to_regclass('public.channel_order') IS NOT NULL AND "
+                "to_regclass('public.msg_store_staging') IS NOT NULL AND "
+                "(SELECT count(*) FROM pg_catalog.pg_attribute "
+                "WHERE attrelid = to_regclass('public.msg_store_staging') "
+                "AND attname IN ('accepted_at', 'expire_at') AND NOT attisdropped) = 2"
+            >>,
+            []
+        )
+    of
+        true -> ok;
+        false -> error(textguard_storage_fixture_required)
+    end.
+
 seed_words() ->
     ok = textguard_export_tests:trunc(),
     lists:foreach(
@@ -346,7 +366,7 @@ apply_migration(Direction) ->
 
 removal_counts() -> {count(remove_channel), count(remove_profile)}.
 review_binding(Row, Metadata, Fun) ->
-    Modules = [moderation_ds, channel_message_ds, user_ds],
+    Modules = [moderation_ds, user_ds],
     lists:foreach(fun(Module) -> meck:new(Module, [passthrough, no_link, no_history]) end, Modules),
     BoundRow =
         case Metadata of
@@ -360,6 +380,20 @@ review_binding(Row, Metadata, Fun) ->
             false -> meck:passthrough([Id])
         end
     end),
+    meck:expect(user_ds, update_field_checked, fun(Id, Field, Value, Expected) ->
+        tick(remove_profile),
+        meck:passthrough([Id, Field, Value, Expected])
+    end),
+    try
+        removal_observed(Fun)
+    after
+        lists:foreach(fun meck:unload/1, Modules)
+    end.
+
+%% f2e20b715 routes the takedown notice through the Journal-owned S2C path, so
+%% a removal is counted at the checked delete that actually took the row down.
+removal_observed(Fun) ->
+    meck:new(channel_message_ds, [passthrough, no_link, no_history]),
     meck:expect(channel_message_ds, delete_checked, fun(Id, Expected) ->
         tick(remove_channel),
         case meck:passthrough([Id, Expected]) of
@@ -370,14 +404,10 @@ review_binding(Row, Metadata, Fun) ->
                 Result
         end
     end),
-    meck:expect(user_ds, update_field_checked, fun(Id, Field, Value, Expected) ->
-        tick(remove_profile),
-        meck:passthrough([Id, Field, Value, Expected])
-    end),
     try
         Fun()
     after
-        lists:foreach(fun meck:unload/1, Modules)
+        meck:unload(channel_message_ds)
     end.
 
 review_failure(id_generation, Fun) ->
@@ -519,17 +549,22 @@ private_message(Type) ->
                 c2g -> msg_c2g_logic
             end,
         Function = Type,
-        {ok, []} = observe(fun() -> Module:Function(Id, owner(), Data) end),
-        ?assertEqual(BeforeStage + 1, count(private_stage)),
-        AckType =
-            case Type of
-                c2c -> <<"C2C_SERVER_ACK">>;
-                c2g -> <<"C2G_SERVER_ACK">>
-            end,
-        receive
-            {reply, #{<<"id">> := Id, <<"type">> := AckType}} -> ok
-        after 1000 -> error(private_entrypoint_ack_missing)
-        end
+        %% PG30 WAL-only (7c2eb0b57) retired the PostgreSQL staging writer that
+        %% used to accept this frame, and this peer runs without Journal, so
+        %% the routing gate refuses every private frame before the E2EE flag is
+        %% read. The case pins what holds for the E2EE frame on that path: no
+        %% staging fallback, no detector call, the fail-closed answer that
+        %% e2ee_safety_contract_tests also records for the C2C Olm envelope. It
+        %% does not cover delivery-path exclusion, which needs a Journal.
+        {
+            {reply, #{
+                <<"id">> := Id,
+                <<"type">> := <<"S2C">>,
+                <<"action">> := <<"service_unavailable">>
+            }},
+            []
+        } = observe(fun() -> Module:Function(Id, owner(), Data) end),
+        ?assertEqual(BeforeStage, count(private_stage))
     after
         case Previous of
             {ok, Value} -> application:set_env(imboy, capabilities, Value);

@@ -546,7 +546,7 @@ This example follows the primary database health check in the root `docker-compo
 
 ```yaml
 imboy_pg18_replica:
-  image: ${PG_IMAGE:-imboy/pg18:3.7.0-1}
+  image: ${PG_IMAGE:-imboy/pg18:3.7.0-2}
   container_name: imboy_pg18_replica
   hostname: pg-replica.docker.imboy.pub
   restart: unless-stopped

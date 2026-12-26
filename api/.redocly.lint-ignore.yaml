@@ -32,3 +32,6 @@ paths/api/v1/ws/connect.yaml:
 paths/api/v1/auth/oidc-authorize.yaml:
   operation-2xx-response:
     - '#/get/responses'
+paths/api/v1/attachment/upload.yaml:
+  operation-2xx-response:
+    - '#/post/responses'

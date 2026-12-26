@@ -118,21 +118,23 @@ find_by_grace_digest(Digest) ->
 %% @doc 轮换：新摘要生效，旧摘要进宽限窗（grace_until 后稳定 404）。
 %% GraceUntil 须为 RFC3339 binary（本仓 timestamptz 编解码器 elib_dt.rfc3339 形态），
 %% undefined/null 表示无宽限。
--spec rotate(integer(), binary(), binary(), binary(), binary() | undefined) ->
+-spec rotate(epgsql:connection(), integer(), integer(), {binary(), binary()}, binary() | undefined) ->
     {ok, non_neg_integer()} | {error, term()}.
-rotate(WebhookId, NewDigest, NewPrefix, OldDigest, GraceUntil) ->
+rotate(Conn, ChannelId, WebhookId, {NewDigest, NewPrefix}, GraceUntil) ->
     Tb = tablename(),
     GraceParam =
         case GraceUntil of
             undefined -> null;
             B when is_binary(B) -> B
         end,
+    %% PostgreSQL evaluates both assignments against the same locked row.
     elib_pg:execute_count(
+        Conn,
         <<"UPDATE ", Tb/binary,
-            " SET token_digest = $2, token_prefix = $3,"
-            " grace_digest = $4, grace_until = $5, updated_at = NOW()"
-            " WHERE id = $1">>,
-        [WebhookId, NewDigest, NewPrefix, OldDigest, GraceParam]
+            " SET token_digest = $3, token_prefix = $4,"
+            " grace_digest = token_digest, grace_until = $5, updated_at = NOW()"
+            " WHERE id = $1 AND channel_id = $2 AND status = 1">>,
+        [WebhookId, ChannelId, NewDigest, NewPrefix, GraceParam]
     ).
 
 %% @doc 更新最近使用时间（best-effort）。

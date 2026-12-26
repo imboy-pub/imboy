@@ -89,6 +89,19 @@ complete_parse_contract_test() ->
         )
     ).
 
+invalid_frame_declaration_test() ->
+    Cap = #{<<"capture_id">> => 1, <<"last_seq">> => 0, <<"manifest_hash">> => hash64()},
+    lists:foreach(
+        fun(Override) ->
+            Body = #{<<"captures">> => [Cap], <<"final_audio">> => final_decl(Override)},
+            ?assertEqual({error, invalid_final_audio}, talk_record_job_logic:parse_complete(Body))
+        end,
+        [
+            #{<<"sample_count">> => 24000, <<"duration_ms">> => 1500},
+            #{<<"sample_count">> => 25600, <<"duration_ms">> => 1500}
+        ]
+    ).
+
 complete_parse_mandatory_test() ->
     Hash = hash64(),
     CapH = #{<<"capture_id">> => 1, <<"last_seq">> => 0, <<"manifest_hash">> => Hash},

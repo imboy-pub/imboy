@@ -90,7 +90,7 @@
 %% {workspace, _} 子句（事务内调用点：project_channel_ds link / project_milestone_ds
 %% create / project_ds create 等）；未知资源类型按 SEC-03 显式 unsupported_resource
 %% （守卫归一 503 fail-closed），不再 function_clause 抛穿。
--spec resolve_workspace_tx(any(), {group | channel | workspace, integer() | binary()}) ->
+-spec resolve_workspace_tx(epgsql:connection(), term()) ->
     {ok, integer()}
     | personal
     | {error, not_found}
@@ -121,7 +121,7 @@ resolve_workspace_tx(Conn, {Kind, Id}) when Kind =:= group; Kind =:= channel ->
                 {ok, [Row = #{<<"scope">> := Scope} | _]} ->
                     WsId = maps:get(<<"workspace_id">>, Row, undefined),
                     case {Scope, WsId} of
-                        {<<"workspace">>, W} when W =/= null -> {ok, W};
+                        {<<"workspace">>, W} when W =/= null -> {ok, db_workspace_id(W)};
                         _ -> personal
                     end;
                 {ok, _} ->
@@ -479,27 +479,19 @@ guard_group_notice_id(Uid, NoticeId) ->
 %% Internal Function Definitions
 %% ===================================================================
 
--spec group_scope(integer() | binary()) ->
-    {ok, integer()}
-    | personal
-    | {error, not_found}
-    | {error, {db_error, term()}}.
+-spec group_scope(term()) -> {ok, integer()} | personal | {error, not_found}.
 group_scope(Gid) ->
     %% "group" 是保留字表名，SQL 中必须双引号（T3-④）
     case row_scope(<<"\"group\"">>, Gid) of
-        {ok, <<"workspace">>, WsId} when WsId =/= null -> {ok, WsId};
+        {ok, <<"workspace">>, WsId} when WsId =/= null -> {ok, db_workspace_id(WsId)};
         {ok, _, _} -> personal;
         Else -> Else
     end.
 
--spec channel_scope(integer() | binary()) ->
-    {ok, integer()}
-    | personal
-    | {error, not_found}
-    | {error, {db_error, term()}}.
+-spec channel_scope(term()) -> {ok, integer()} | personal | {error, not_found}.
 channel_scope(ChannelId) ->
     case row_scope(<<"channel">>, ChannelId) of
-        {ok, <<"workspace">>, WsId} when WsId =/= null -> {ok, WsId};
+        {ok, <<"workspace">>, WsId} when WsId =/= null -> {ok, db_workspace_id(WsId)};
         {ok, _, _} -> personal;
         Else -> Else
     end.
@@ -508,10 +500,7 @@ channel_scope(ChannelId) ->
 %% 零行（one_row 返回 #{}）按 not_found 处理；DB 异常由 one_row 抛出
 %% {resolver_db_error, _}，交守卫入口归一 503 fail-closed（M-1/M-2 收口：
 %% 原 catch 吞 DB 崩溃按 not_found 放行，是归档守卫 fail-open 的根因）。
--spec row_scope(binary(), integer() | binary()) ->
-    {ok, binary() | nil, integer() | nil}
-    | {error, not_found}
-    | {error, {db_error, term()}}.
+-spec row_scope(binary(), term()) -> {ok, term(), term()} | {error, not_found}.
 row_scope(Tb, Id) ->
     Id2 = elib_cnv:safe_to_integer(Id),
     case Id2 > 0 of
@@ -535,6 +524,11 @@ row_scope(Tb, Id) ->
 %% #{}，经 not_found 让 5 个 ensure_writable 自动提交调用点 fail-open。
 %% 现零行仍返回 #{}（业务空），DB 故障抛 {resolver_db_error, _} 交上层
 %% 守卫归一 503。
+%% A non-null workspace reference must be the bigint returned by PG.
+%% A malformed read is a DB error, not a missing row or personal resource.
+db_workspace_id(Id) when is_integer(Id) -> Id;
+db_workspace_id(_) -> error({resolver_db_error, invalid_workspace_id}).
+
 -spec one_row(iodata(), [term()]) -> map().
 one_row(Sql, Params) ->
     try elib_pg:one(Sql, Params) of

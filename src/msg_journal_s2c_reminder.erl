@@ -25,7 +25,7 @@ drain_due_hints(Tenant, Deadline) ->
         0 ->
             {error, recipient_hint_timeout};
         Timeout ->
-            case imboy_journal:due_recipient_hints(?RECIPIENT_HINT_BATCH_SIZE, Timeout) of
+            case msg_journal_route:due_recipient_hints(?RECIPIENT_HINT_BATCH_SIZE, Timeout) of
                 {ok, {ok, Hints}, _} ->
                     case wake_hints(Hints, Tenant, Deadline) of
                         ok when length(Hints) =:= ?RECIPIENT_HINT_BATCH_SIZE ->
@@ -53,7 +53,7 @@ wake_hints([{Due, Id, Tenant, Recipient} | Rest], Tenant, Deadline) ->
         _ ->
             case notify_replay_recipient(Recipient) of
                 ok ->
-                    case imboy_journal:complete_recipient_hint(Due, Id, remaining(Deadline)) of
+                    case msg_journal_route:complete_recipient_hint(Due, Id, remaining(Deadline)) of
                         {ok, ok, _} -> wake_hints(Rest, Tenant, Deadline);
                         {ok, {error, Reason}, _} -> {error, Reason};
                         {error, _} = Error -> Error;
@@ -79,7 +79,12 @@ notify_replay_recipient({Kind, Recipient}) when
 ->
     imboy_syn:notify_offline_pull(Recipient, notify_wal_offline_pull);
 notify_replay_recipient(Recipient) when is_integer(Recipient), Recipient > 0 ->
-    imboy_syn:notify_offline_pull(Recipient);
+    %% 定时提醒（schedule_remind）等预定 recipient 事件在 WAL 已提交后才到期。
+    %% 走 notify_wal_offline_pull 的 150ms 批量提示（携 wal_committed=true）；
+    %% 退回 1-arg notify_offline_pull 会落入 OFFLINE_PULL_RETRY_MS=35000 的
+    %% 背压重试定时器：到期后 ~35s 才发通知，且停库窗内定时器触发时若
+    %% 租约校验失败会被静默丢弃（到期无通知）。
+    imboy_syn:notify_offline_pull(Recipient, notify_wal_offline_pull);
 notify_replay_recipient(_) ->
     {error, invalid_recipient_hint}.
 
@@ -156,7 +161,9 @@ append_scheduled(Tenant, User, Source, Payload, Due, Deadline) ->
     Body = jsone:encode(#{
         <<"from_id">> => 0, <<"action">> => <<"schedule_remind">>, <<"payload">> => Payload
     }),
-    case imboy_journal:append_recipient_at(Tenant, User, Source, Body, Due, remaining(Deadline)) of
+    case
+        msg_journal_route:append_recipient_at(Tenant, User, Source, Body, Due, remaining(Deadline))
+    of
         {ok, {ok, Status, _, _, _}, _} when Status =:= committed; Status =:= duplicate -> ok;
         {ok, {error, Reason}, _} -> {error, Reason};
         {error, _} = Error -> Error
@@ -195,7 +202,7 @@ hold_schedule_reminders(
             {error, reminder_hold_timeout};
         Timeout ->
             case
-                imboy_journal:scheduled_recipient_mutation(
+                msg_journal_route:scheduled_recipient_mutation(
                     Tenant, User, Source, hold, Token, Timeout
                 )
             of
@@ -227,7 +234,7 @@ recover_hold_pages(Tenant, Cursor, Deadline) ->
     end.
 
 recover_hold_page(Tenant, Cursor, Deadline, Timeout) ->
-    case imboy_journal:scheduled_recipient_holds(Tenant, Cursor, 64, Timeout) of
+    case msg_journal_route:scheduled_recipient_holds(Tenant, Cursor, 64, Timeout) of
         {ok, {ok, Holds, Last}, _} ->
             case recover_holds(Holds, Tenant, Deadline) of
                 ok when length(Holds) =:= 64, Last =/= Cursor ->
@@ -252,7 +259,7 @@ recover_holds(
         {{ok, RemindId}, _} ->
             Resolve = fun(Action) ->
                 case
-                    imboy_journal:scheduled_recipient_mutation(
+                    msg_journal_route:scheduled_recipient_mutation(
                         Tenant, Recipient, Source, Action, Token, remaining(Deadline)
                     )
                 of

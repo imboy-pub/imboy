@@ -48,7 +48,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Check retired attachment services (post phase)
         run: bash scripts/checks/security/check_no_edge_otel.sh --phase post --allowlist test/acceptance/attachment_lifecycle_v5/b16_post_allowlist.txt
       - name: Install offline test tools
@@ -100,7 +100,7 @@ jobs:
         run: |
           bash test/scripts/imboy/lk_preflight_rtc_turn_test.sh
           bash test/scripts/imboy/lk_turn_hook_install_test.sh
-      - name: Guard native source and Release pins at OTP 29.2
+      - name: Guard native source and Release pins at OTP 29.2.1
         shell: bash
         run: |
           set -euo pipefail
@@ -113,10 +113,10 @@ jobs:
           assert len(otp) == 1, f"expected one OTP source pin, got {len(otp)}"
           assert otp[0] == {
               "kind": "archive",
-              "file": "otp_src_29.2.tar.gz",
-              "url": "https://github.com/erlang/otp/releases/download/OTP-29.2/otp_src_29.2.tar.gz",
-              "version": "29.2",
-              "sha256": "b5d2a40c3503c0f2e930e69eb349b50cdf6a52dbcbc56c7efc8c0942dd27d0b1",
+              "file": "otp_src_29.2.1.tar.gz",
+              "url": "https://github.com/erlang/otp/releases/download/OTP-29.2.1/otp_src_29.2.1.tar.gz",
+              "version": "29.2.1",
+              "sha256": "f0e009b4279f0ec8c1071b470e83203ffe510ba48ac978f1f5ab394552b72491",
           }, "native OTP archive pin drifted"
           paths = (
               "scripts/ci/native-eunit-bootstrap.sh",
@@ -131,12 +131,12 @@ jobs:
           deps = Path(paths[1]).read_text()
           builder = Path(paths[2]).read_text()
           payload = Path(paths[3]).read_text()
-          assert 'pin["version"] != "29.2"' in bootstrap
-          assert 'select(.version == "29.2")' in deps
-          assert '[[ $otp_version == 29.2 && $erts_version == 17.1.3 ]]' in builder
-          assert 'OTP_VERSION) == 29.2' in payload
-          assert 'ERTS_VERSION) == 17.1.3' in payload
-          print("Native OTP source, build and payload pins: OTP 29.2 / ERTS 17.1.3")
+          assert 'pin["version"] != "29.2.1"' in bootstrap
+          assert 'select(.version == "29.2.1")' in deps
+          assert '[[ $otp_version == 29.2.1 && $erts_version == 17.1.4 ]]' in builder
+          assert 'OTP_VERSION) == 29.2.1' in payload
+          assert 'ERTS_VERSION) == 17.1.4' in payload
+          print("Native OTP source, build and payload pins: OTP 29.2.1 / ERTS 17.1.4")
           PY
       - name: Validate Compose models without starting services
         shell: bash
@@ -160,7 +160,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Install Shell test dependencies
         run: |
           sudo apt-get update
@@ -173,41 +173,41 @@ jobs:
     name: Compile Gate (OTP ${{ matrix.otp }})
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    # OTP 29.2 与 OTP 28 均为阻塞编译门；29.2 使用精确版本而非浮动的 29 别名。
+    # OTP 29.2.1 与 OTP 28 均为阻塞编译门；29.2.1 使用精确版本而非浮动的 29 别名。
     # OTP 27 已停止支持（2026-12-11 宣布，支持面=28/29 及后续新版本），观察门随之移除。
     strategy:
       fail-fast: false
       matrix:
-        otp: ["29.2", "28"]
+        otp: ["29.2.1", "28"]
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup Erlang/OTP toolchain
-        uses: erlef/setup-beam@v1
+        uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1
         id: beam
         with:
           otp-version: ${{ matrix.otp }}
 
-      - name: Verify exact OTP 29.2 runtime
-        if: matrix.otp == '29.2'
+      - name: Verify exact OTP 29.2.1 runtime
+        if: matrix.otp == '29.2.1'
         run: |
           erl -noshell -eval '
             "29" = erlang:system_info(otp_release),
             {ok, Version} = file:read_file(filename:join([
               code:root_dir(), "releases", "29", "OTP_VERSION"])),
-            "29.2" = string:trim(binary_to_list(Version)),
-            "17.1.3" = erlang:system_info(version),
+            "29.2.1" = string:trim(binary_to_list(Version)),
+            "17.1.4" = erlang:system_info(version),
             {ok, _} = application:ensure_all_started(ssl),
-            32 = byte_size(crypto:hash(sha256, <<"otp-29.2-ci-probe">>)),
+            32 = byte_size(crypto:hash(sha256, <<"otp-29.2.1-ci-probe">>)),
             io:format("OTP ~s~nERTS ~s~nCrypto ~p~n", [
               string:trim(binary_to_list(Version)),
               erlang:system_info(version), crypto:info_lib()]),
             halt(0).'
 
       - name: Cache dependencies and build artifacts
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             deps
@@ -297,7 +297,7 @@ jobs:
             --out "$RUNNER_TEMP/license-report.json"
 
   debian-core:
-    name: Debian 13 compile and core EUnit (OTP 29.2)
+    name: Debian 13 compile and core EUnit (OTP 29.2.1)
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
@@ -305,7 +305,7 @@ jobs:
     # Official Erlang slim image built on Debian 13 (trixie), pinned by digest.
     # The user space is Debian; its kernel is shared with the Ubuntu host.
     container:
-      image: erlang:29.2.0.0-slim@sha256:de31fab1ce58d55ab242276b97be0f116589e8ad3bb394556e436990670e6cb6
+      image: erlang:29.2.1.0-slim@sha256:252894571e83556d1dd662e62a08ca5376365616875f6e26af8c214041c78cc3
     defaults:
       run:
         shell: bash
@@ -323,7 +323,7 @@ jobs:
           rm -rf /var/lib/apt/lists/*
 
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Verify Debian user space and pinned OTP runtime
         run: |
@@ -336,7 +336,7 @@ jobs:
             "29" = erlang:system_info(otp_release),
             {ok, Version} = file:read_file(filename:join([
               code:root_dir(), "releases", "29", "OTP_VERSION"])),
-            "29.2" = string:trim(binary_to_list(Version)),
+            "29.2.1" = string:trim(binary_to_list(Version)),
             {ok, _} = application:ensure_all_started(ssl),
             32 = byte_size(crypto:hash(sha256, <<"ci-runtime-probe">>)),
             io:format("OTP ~s~nERTS ~s~nCrypto ~p~n", [
@@ -344,7 +344,7 @@ jobs:
             halt(0).'
 
       - name: Cache Debian dependencies and build tools
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             deps
@@ -352,7 +352,7 @@ jobs:
             .erlang.mk
             ~/.cache/rebar3
           # Never restore Ubuntu-built artifacts into Debian, or vice versa.
-          key: debian-13-${{ runner.arch }}-otp29.2-de31fab1ce58-beam-${{ hashFiles('Makefile', 'erlang.mk', 'include/*.mk') }}
+          key: debian-13-${{ runner.arch }}-otp29.2.1-252894571e-beam-${{ hashFiles('Makefile', 'erlang.mk', 'include/*.mk') }}
 
       - name: Compile in Debian
         run: IMBOYENV=local make test-build
@@ -392,16 +392,16 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup Erlang/OTP toolchain
-        uses: erlef/setup-beam@v1
+        uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1
         id: beam
         with:
           otp-version: "28"
 
       - name: Cache dependencies and build artifacts
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             deps
@@ -450,6 +450,14 @@ jobs:
             cs_quick_reply_validation_tests
             eb_asset_download_ticket_tests
             enterprise_message_id_tests
+            organization_direct_conversation_event_tests
+            organization_direct_conversation_message_tests
+            organization_direct_conversation_lease_tests
+            organization_direct_conversation_envelope_tests
+            organization_direct_conversation_delivery_tests
+            organization_direct_conversation_olm_claim_tests
+            organization_direct_forward_guard_tests
+            attach_logic_org_dm_tests
             talk_record_audio_validate_tests
             talk_record_completion_recovery_tests
             talk_record_export_download_ref_tests
@@ -466,16 +474,16 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup Erlang/OTP toolchain
-        uses: erlef/setup-beam@v1
+        uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1
         id: beam
         with:
           otp-version: "28"
 
       - name: Cache dependencies and build artifacts
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             deps
@@ -566,16 +574,16 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup Erlang/OTP toolchain
-        uses: erlef/setup-beam@v1
+        uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1
         id: beam
         with:
           otp-version: "28"
 
       - name: Cache dependencies, build artifacts and PLT
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             deps
@@ -615,12 +623,12 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       # 只需 escript（OTP 自带），无需 rebar3——不给 rebar3-version 即不安装
       # （同 quality.yml erlang-lint 的 setup-beam 行为说明）
       - name: Setup Erlang/OTP toolchain
-        uses: erlef/setup-beam@v1
+        uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1
         id: beam
         with:
           otp-version: "28"
@@ -652,16 +660,16 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup Erlang/OTP toolchain
-        uses: erlef/setup-beam@v1
+        uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1
         id: beam
         with:
           otp-version: "28"
 
       - name: Cache dependencies and build artifacts
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             deps
@@ -706,7 +714,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Materialize config/sys.config from example
         # e2ee-verify 目标用裸 erl -noshell（无 -config），靠 eunit_runner 的
@@ -714,13 +722,13 @@ jobs:
         run: cp config/sys.config.example config/sys.config
 
       - name: Setup Erlang/OTP toolchain
-        uses: erlef/setup-beam@v1
+        uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1
         id: beam
         with:
           otp-version: "28"
 
       - name: Cache dependencies and build artifacts
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             deps
@@ -787,6 +795,7 @@ jobs:
             group_task_logic_tests group_task_handler_tests
             group_vote_logic_tests group_vote_repo_tests group_vote_handler_tests
             group_vote_concurrency_pg_tests adm_group_handler_tests adm_group_vote_handler_tests
+            adm_group_task_admin_tests
             workspace_archive_closure_tests
         run: |
           set -euo pipefail
@@ -815,7 +824,7 @@ jobs:
 
       - name: Upload group collaboration EUnit evidence
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: group-collab-eunit-${{ github.sha }}-${{ github.run_attempt }}
           path: group-collab-eunit
@@ -828,6 +837,17 @@ jobs:
         run: |
           IMBOYENV=local make eunit-local EUNIT_CONFIG=config/sys EUNIT_USE_RELAY=0 \
             EUNIT_MODS='msg_journal_c2c_worker_pg_tests msg_journal_projector_recovery_pg_tests'
+
+      - name: Organization direct conversation PostgreSQL gates
+        env:
+          IMBOY_AUTO_MIGRATE: "false"
+          INTBE04_INTTEST_PG_HOST: "127.0.0.1"
+          INTBE04_INTTEST_PG_PORT: "4323"
+          INTBE04_INTTEST_PG_USER: "imboy_user"
+          INTBE04_INTTEST_PG_PASSWORD: "abc54321"
+        run: |
+          IMBOYENV=local make eunit-local EUNIT_CONFIG=config/sys EUNIT_USE_RELAY=0 \
+            EUNIT_MODS='organization_direct_conversation_migration_pg_tests organization_direct_conversation_access_pg_tests organization_direct_conversation_lease_pg_tests organization_direct_conversation_isolation_pg_tests organization_direct_conversation_history_http_pg_tests organization_direct_conversation_read_pg_tests organization_direct_conversation_read_http_pg_tests organization_direct_conversation_audit_pg_tests organization_direct_conversation_message_action_pg_tests organization_direct_conversation_message_action_http_pg_tests organization_member_audit_http_pg_tests'
 
       - name: Schedule reminder exclusive PostgreSQL gate
         env:
@@ -951,7 +971,7 @@ jobs:
 
       - name: Upload sanitized LEE-5 summary only
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: lee5-acceptance-${{ github.sha }}-${{ github.run_attempt }}
           path: lee5-evidence/summary.json
@@ -970,7 +990,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
 

@@ -198,23 +198,25 @@ post(Url, Body, RespKey, OkFun, Cfg) ->
         httpc:request(
             post,
             {Url, [], "application/x-www-form-urlencoded", Body},
-            [{timeout, ?HTTP_TIMEOUT}, {connect_timeout, ?HTTP_TIMEOUT}],
+            [{timeout, ?HTTP_TIMEOUT}, {connect_timeout, ?HTTP_TIMEOUT}, {autoredirect, false}],
             [{body_format, binary}]
         )
     of
-        {ok, {{_, 200, _}, _Hdrs, RespBody}} ->
+        {ok, {{_, 200, _}, _Hdrs, RespBody}} when is_binary(RespBody) ->
             parse(RespBody, RespKey, OkFun, Cfg);
-        {ok, {{_, Status, _}, _, _}} ->
+        {ok, {{_, 200, _}, _, _}} ->
+            {error, <<"支付宝响应解析失败"/utf8>>};
+        {ok, {{_, Status, _}, _, _}} when is_integer(Status) ->
             {error, <<"支付宝接口 HTTP "/utf8, (integer_to_binary(Status))/binary>>};
-        {error, Reason} ->
-            ?LOG_ERROR("alipay_openapi post error ~p", [Reason]),
+        {ok, {{_, _, _}, _, _}} ->
+            erlang:error(badarg);
+        {error, _Reason} ->
+            ?LOG_ERROR("alipay_openapi post error", []),
             {error, <<"支付宝接口请求失败"/utf8>>}
     end.
 
 -spec parse(binary(), binary(), fun((map()) -> map()), cfg()) -> {ok, map()} | {error, binary()}.
 parse(Body, RespKey, OkFun, Cfg) ->
-    %% TODO(debug): 定位「未获取到用户标识」网关原始响应，排查后移除
-    ?LOG_INFO("alipay_openapi resp body=~tp", [Body]),
     try jsone:decode(Body) of
         #{RespKey := Resp} when is_map(Resp) ->
             check_code(Resp, OkFun);
@@ -230,14 +232,14 @@ parse(Body, RespKey, OkFun, Cfg) ->
         %% 本身就是错误标识，不走成功判定；透出 sub_msg 便于定位，
         %% 勿掩盖成「解析失败」（真机排障曾因此多绕一轮）
         #{<<"error_response">> := ErrResp} when is_map(ErrResp) ->
-            ?LOG_ERROR("alipay_openapi error_response ~p", [ErrResp]),
+            ?LOG_ERROR("alipay_openapi error_response", []),
             {error, biz_err_msg(ErrResp)};
         _ ->
-            ?LOG_ERROR("alipay_openapi parse unrecognized body=~p", [Body]),
+            ?LOG_ERROR("alipay_openapi parse unrecognized", []),
             {error, <<"支付宝响应解析失败"/utf8>>}
     catch
         _:_ ->
-            ?LOG_ERROR("alipay_openapi parse crash body=~p", [Body]),
+            ?LOG_ERROR("alipay_openapi parse crash", []),
             {error, <<"支付宝响应解析失败"/utf8>>}
     end.
 
@@ -247,11 +249,11 @@ decode_biz(Plain, OkFun) ->
         Resp when is_map(Resp) ->
             check_code(Resp, OkFun);
         _ ->
-            ?LOG_ERROR("alipay_openapi decode_biz unrecognized plain=~p", [Plain]),
+            ?LOG_ERROR("alipay_openapi decode_biz unrecognized", []),
             {error, <<"支付宝响应解析失败"/utf8>>}
     catch
         _:_ ->
-            ?LOG_ERROR("alipay_openapi decode_biz crash plain=~p", [Plain]),
+            ?LOG_ERROR("alipay_openapi decode_biz crash", []),
             {error, <<"支付宝响应解析失败"/utf8>>}
     end.
 
@@ -270,7 +272,7 @@ check_code(Resp, OkFun) ->
         ->
             {ok, OkFun(Resp)};
         _ ->
-            ?LOG_ERROR("alipay_openapi biz error resp=~p", [Resp]),
+            ?LOG_ERROR("alipay_openapi biz error", []),
             {error, biz_err_msg(Resp)}
     end.
 
@@ -387,7 +389,7 @@ now_beijing() ->
 -spec cert_sn(binary()) -> binary().
 cert_sn(Pem) ->
     [{'Certificate', Der, not_encrypted} | _] = public_key:pem_decode(Pem),
-    Cert = public_key:pkix_decode_cert(Der, otp),
+    #'OTPCertificate'{} = Cert = public_key:pkix_decode_cert(Der, otp),
     sn_from_cert(Cert).
 
 %% @doc 支付宝根证书 SN：链上每张 RSA 家族签名算法的证书各算一个 SN，
@@ -401,13 +403,15 @@ root_cert_sn(Pem) ->
 -spec der_sn_rsa(binary()) -> {true, binary()} | false.
 der_sn_rsa(Der) ->
     try public_key:pkix_decode_cert(Der, otp) of
-        Cert ->
+        #'OTPCertificate'{} = Cert ->
             Tbs = Cert#'OTPCertificate'.tbsCertificate,
             Alg = (Tbs#'OTPTBSCertificate'.signature)#'SignatureAlgorithm'.algorithm,
             case is_rsa_family(Alg) of
                 true -> {true, sn_from_cert(Cert)};
                 false -> false
-            end
+            end;
+        _ ->
+            false
     catch
         _:_ ->
             false
@@ -418,7 +422,7 @@ der_sn_rsa(Der) ->
 is_rsa_family({1, 2, 840, 113549, 1, 1, N}) -> lists:member(N, [1, 2, 4, 5, 11, 12, 13]);
 is_rsa_family(_) -> false.
 
--spec sn_from_cert(term()) -> binary().
+-spec sn_from_cert(#'OTPCertificate'{}) -> binary().
 sn_from_cert(Cert) ->
     Tbs = Cert#'OTPCertificate'.tbsCertificate,
     Issuer = issuer_str(Tbs#'OTPTBSCertificate'.issuer),
@@ -428,13 +432,15 @@ sn_from_cert(Cert) ->
 %% issuer DN 固定按 "CN=..,OU=..,O=..,C=.." 序拼接（官方 SDK 格式，与
 %% 证书内 RDN 原始顺序无关）
 -spec issuer_str(tuple() | term()) -> binary().
-issuer_str({rdnSequence, RDNs}) ->
+issuer_str({rdnSequence, RDNs}) when is_list(RDNs) ->
     Attrs = lists:flatten(RDNs),
     CN = rdn_value(?OID_CN, Attrs),
     OU = rdn_value(?OID_OU, Attrs),
     O = rdn_value(?OID_O, Attrs),
     C = rdn_value(?OID_C, Attrs),
     <<"CN=", CN/binary, ",OU=", OU/binary, ",O=", O/binary, ",C=", C/binary>>;
+issuer_str({rdnSequence, _}) ->
+    erlang:error(function_clause);
 issuer_str(_) ->
     <<>>.
 
@@ -451,5 +457,21 @@ dir_string({utf8String, B}) when is_binary(B) -> B;
 dir_string({printableString, S}) -> dir_string(S);
 dir_string({teletexString, S}) -> dir_string(S);
 dir_string(B) when is_binary(B) -> B;
-dir_string(S) when is_list(S) -> list_to_binary(S);
+dir_string(S) when is_list(S) -> iolist_to_binary(byte_iolist(S));
 dir_string(_) -> <<>>.
+
+%% Narrow the decoded directory value without changing the original byte
+%% encoding: retain byte integers, nested iolists and binary tails.
+-spec byte_iolist(term()) -> iolist().
+byte_iolist([]) -> [];
+byte_iolist([H | T]) -> [byte_iodata(H), byte_tail(T)];
+byte_iolist(_) -> erlang:error(badarg).
+
+-spec byte_iodata(term()) -> byte() | iodata().
+byte_iodata(B) when is_binary(B) -> B;
+byte_iodata(B) when is_integer(B), B >= 0, B =< 255 -> B;
+byte_iodata(L) -> byte_iolist(L).
+
+-spec byte_tail(term()) -> iodata().
+byte_tail(B) when is_binary(B) -> B;
+byte_tail(L) -> byte_iolist(L).

@@ -140,7 +140,7 @@ backend_expected(["backend-expected", Source]) ->
 backend_main() ->
     "local" = os:getenv("IMBOYENV"),
     lists:foreach(fun(N)-> case os:getenv(N) of false->ok; ""->ok; _->error({partial_backend_selection,N}) end end,
-        ["t","EUNIT_MODS","IMBOY_EUNIT_INNER"]),
+        ["t","EUNIT_MODS"]),
     {ok,Repo}=file:get_cwd(),
     Ctrl=filename:join(required_backend_env("IMBOY_BACKEND_RUN_ROOT"),"control"),
     Workers=env_int("IMBOY_QUALITY_WORKERS",2),
@@ -163,13 +163,19 @@ backend_main() ->
         Frozen=maps:get(<<"frozen_inputs">>,State),
         ok=imboy_quality_backend:require_build(Repo,maps:get(<<"build_key">>,Frozen)),
         #{ordinary:=Ordinary,excluded:=Excl}=imboy_quality_full:inventory(Repo),
+        %% A backend control directory is single-use. Carry only timings from a
+        %% prior run, never its state, test universe, counts or acceptance verdict.
+        Est = case os:getenv("IMBOY_EUNIT_PROFILE_IN") of
+            false -> load_estimates(Ctrl);
+            Profile -> imboy_quality_timing:load(Profile, Ordinary)
+        end,
         RunId=binary_to_list(maps:get(<<"run_id">>,State)),
         ok=imboy_quality_backend:begin_resources(Ctrl),
         {Result,OutPath}=with_config_receipts(Ctrl,RunId,fun()->
             Prepared0=imboy_quality_env:prepare(Repo,Ctrl,Workers),
             Prepared=Prepared0#{backend_state=>State},
             with_resources(Prepared,fun()->
-                Opts=run_opts(Repo,Ctrl,Workers,Prepared,Excl,#{estimates=>load_estimates(Ctrl)}),
+                Opts=run_opts(Repo,Ctrl,Workers,Prepared,Excl,#{estimates=>Est}),
                 {Result0,OutDir}=imboy_quality_full:run(Ordinary,Opts,RunId),
                 {Result0#{<<"scope">>=><<"BACKEND_ACCEPTANCE">>,
                     <<"input_binding">>=><<"NOT_VERIFIED">>,
@@ -611,8 +617,9 @@ with_resources(Prepared, Fun) ->
     end.
 
 %% full/group 共用执行选项：独占根按根 env 与按根 -config（无专属配置则沿用 worker 0）。
-%% deadline：普通组默认 90 分钟——talk_record 网关根真实等待 ~1h 的上传能力过期
-%% （imboy_quality_full ?LONG_ROOT_HINTS）；独占根默认 30 分钟。均可由环境变量覆盖。
+%% deadline：普通组默认 90 分钟——client_audio 在原始窗口下真实等待 ~1h 的上传能力
+%% 过期（imboy_quality_full:long_root_hints/1，短窗口下该根只需 30s）；独占根默认
+%% 30 分钟。均可由环境变量覆盖。
 run_opts(Repo, Ctrl, Workers, Prepared, Excl, Extra) ->
     %% 2026-11-09 r12 框架缺陷修复：worker_config(Repo, K, Prepared) 对同一 K
     %% 确定性（同 clone/同端口），但一次 full 内会被多处重复调用——group 的
@@ -690,7 +697,11 @@ full_env(Repo) ->
             _:_ -> #{port => 4323}
         end,
     Host = maps:get(host, Args, "127.0.0.1"),
-    PortS = integer_to_list(maps:get(port, Args, 4323)),
+    Port = maps:get(port, Args, 4323),
+    %% engineering-guardrails §7：缺省/配置缺省指向共享 dev PG（4323/15432）
+    %% 且未显式放行时在此拒绝（报错退出），防误写他会话 dev 库。
+    refuse_shared_pg(Host, Port),
+    PortS = integer_to_list(Port),
     User = maps:get(username, Args, "imboy_user"),
     Pass = maps:get(password, Args, ""),
     [
@@ -779,6 +790,8 @@ ct_critical(Ctrl) ->
     Args = imboy_quality_fixture:pg_args_from_config(
         filename:join(Repo, "config/sys.local.config")
     ),
+    %% engineering-guardrails §7：ct 轨道的数据面同样先过共享 PG 拒绝闸。
+    refuse_shared_pg(maps:get(host, Args, "127.0.0.1"), maps:get(port, Args, 4323)),
     {ok, C} = imboy_quality_fixture:connect(Args#{database => "postgres"}),
     Tpl = imboy_quality_resources:ensure_candidate_template(C, Args, Repo),
     Template = maps:get(name, Tpl),
@@ -804,6 +817,34 @@ ct_drop_clone(C, _Args, Db) ->
         iolist_to_binary(["DROP DATABASE IF EXISTS ", Db, " WITH (FORCE)"]),
         []
     ),
+    ok.
+
+%% engineering-guardrails §7（2026-12-16 共享 PG 数据卷事故）：
+%% quality 工具的数据面目标为共享 dev PG（imboy_pg18@4323 / oa-sandbox@15432）
+%% 且未显式放行时，直接报错退出（不连、不建库）。放行只有两条口径：
+%%   * IMBOY_ALLOW_SHARED_PG=1（人审场景自担风险；AI 车道禁止设置）；
+%%   * GITHUB_ACTIONS=true（CI runner 上的 4323 是 job 自建一次性容器，
+%%     backend-ci/nightly 的 imboy_pg_eunit，不是共享 dev 库）。
+refuse_shared_pg(_Host, Port) when is_integer(Port) ->
+    Shared = Port =:= 4323 orelse Port =:= 15432,
+    Allowed =
+        os:getenv("IMBOY_ALLOW_SHARED_PG") =:= "1" orelse
+            os:getenv("GITHUB_ACTIONS") =:= "true",
+    case Shared andalso not Allowed of
+        true ->
+            io:format(
+                standard_error,
+                "REFUSED: target PG port ~p is the shared dev PG (4323/15432); "
+                "guardrails §7 forbids writing it without opt-in.~n"
+                "Point this run at an isolated PG, or set IMBOY_ALLOW_SHARED_PG=1 "
+                "after human review (AI lanes must not set it).~n",
+                [Port]
+            ),
+            halt(2);
+        false ->
+            ok
+    end;
+refuse_shared_pg(_Host, _Port) ->
     ok.
 
 ct_apply_config(Path) ->
@@ -1249,7 +1290,9 @@ load_estimates(Ctrl) ->
             _ ->
                 filelib:wildcard(filename:join([lists:last(Dirs), "group_*.stream"]))
         end,
-    Est = load_estimates_from_streams(Streams, #{}),
+    Est = imboy_quality_timing:unscoped_estimates(
+        load_estimates_from_streams(Streams, #{})
+    ),
     case map_size(Est) of
         0 ->
             io:format(

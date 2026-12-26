@@ -88,7 +88,7 @@ load_metadata() {
     [[ ${META[RELEASE_ID]} =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,90}$ && ${META[RELEASE_ID]} != *..* ]] || die 2 METADATA 'Invalid RELEASE_ID.'
     [[ ${META[SOURCE_SHA]} =~ ^[0-9a-f]{40}$ && ${META[MIGRATION_HEAD]} =~ ^[0-9]+$ ]] || die 2 METADATA 'Invalid source/migration identity.'
     [[ ${META[BACKEND_VERSION]} =~ ^[0-9][a-zA-Z0-9.+_-]*$ && ${META[PG_VERSION]} =~ ^18\.[0-9]+$ ]] || die 2 METADATA 'Invalid runtime version string.'
-    [[ ${META[OTP_RELEASE]} == 29 && ${META[OTP_VERSION]} == 29.2 && ${META[ERTS_VERSION]} == 17.1.3 && ${META[PG_MAJOR]} == 18 && ${META[PG_VERSION]} == 18.7 && ${META[GARAGE_VERSION]} == 2.4.1 && ${META[PRODUCT_PROFILE]} == phase1_delivery ]] || die 3 CONTRACT 'Payload runtime/profile is outside this installer contract.'
+    [[ ${META[OTP_RELEASE]} == 29 && ${META[OTP_VERSION]} == 29.2.1 && ${META[ERTS_VERSION]} == 17.1.4 && ${META[PG_MAJOR]} == 18 && ${META[PG_VERSION]} == 18.7 && ${META[GARAGE_VERSION]} == 2.4.1 && ${META[PRODUCT_PROFILE]} == phase1_delivery ]] || die 3 CONTRACT 'Payload runtime/profile is outside this installer contract.'
 }
 
 verify_manifest() {

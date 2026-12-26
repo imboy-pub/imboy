@@ -282,7 +282,8 @@ save(Now, Uid, DID, PostVals) when is_binary(DID), bit_size(DID) > 0 ->
             " VALUES ($1, $2, $3, $4, $5, $6, 1, $7, $8::text::timestamptz,",
             " 1, $9, $8::text::timestamptz)", " ON CONFLICT (user_id, device_id) DO UPDATE SET",
             " login_count = existing.login_count + 1, last_login_ip = EXCLUDED.last_login_ip,",
-            " last_login_at = EXCLUDED.last_login_at, public_key = EXCLUDED.public_key",
+            " last_login_at = EXCLUDED.last_login_at,",
+            " public_key = CASE WHEN $10::boolean THEN EXCLUDED.public_key ELSE existing.public_key END",
             " WHERE existing.status = 1 RETURNING existing.id">>,
     Ip =
         case maps:get(<<"ip">>, PostVals, <<>>) of
@@ -298,7 +299,8 @@ save(Now, Uid, DID, PostVals) when is_binary(DID), bit_size(DID) > 0 ->
         maps:get(<<"dname">>, PostVals, <<>>),
         Ip,
         elib_dt:to_rfc3339(Now),
-        maps:get(<<"public_key">>, PostVals, <<>>)
+        maps:get(<<"public_key">>, PostVals, <<>>),
+        maps:is_key(<<"public_key">>, PostVals)
     ],
     case elib_pg:query(Sql, Params) of
         {ok, [#{<<"id">> := Id}]} when is_integer(Id), Id > 0 -> {ok, Id};

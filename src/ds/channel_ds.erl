@@ -806,16 +806,23 @@ page(Column, Where, Order, Page, Size) ->
 lock_discussion_tx(Conn, Cid) -> micro_community_access_repo:lock_channel_tx(Conn, Cid).
 revoke_discussion_tx(Conn, Cid, Uid) -> micro_community_access_ds:revoke_channel_tx(Conn, Cid, Uid).
 
+-spec flush_subscription_cache(integer()) -> ok.
 flush_subscription_cache(Cid) ->
     %% Entitlement reads recheck SQL. Cache failure must not turn a committed
     %% refund into a client-visible retry of the financial operation.
     try
-        imboy_cache:invalidate(?CHANNEL_SUBS_KEY(Cid)),
-        imboy_cache:invalidate(?CHANNEL_CACHE_KEY(Cid)),
-        ok
+        Subscribers = imboy_cache:invalidate(?CHANNEL_SUBS_KEY(Cid)),
+        Channel = imboy_cache:invalidate(?CHANNEL_CACHE_KEY(Cid)),
+        case {Subscribers, Channel} of
+            {ok, ok} ->
+                ok;
+            _ ->
+                ?WARN_LOG(refund_subscription_cache_sync_unavailable),
+                ok
+        end
     catch
-        Class:Reason ->
-            ?ERROR_LOG([refund_subscription_cache_flush_failed, Cid, Class, Reason]),
+        Class:_ ->
+            ?ERROR_LOG({refund_subscription_cache_flush_failed, Class}),
             ok
     end.
 

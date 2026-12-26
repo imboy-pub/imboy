@@ -13,10 +13,10 @@ get:
     resource_not_found（IDOR 同不存在同体）；同 Organization 但不符合业务归属
     覆盖项目所属 W → organization_boundary_violation（403）。
   security:
-    - ibIntHmacCredential: []
-      ibIntHmacTimestamp: []
-      ibIntHmacNonce: []
-      ibIntHmacSignature: []
+    - ibsHmacCredential: []
+      ibsHmacTimestamp: []
+      ibsHmacNonce: []
+      ibsHmacSignature: []
   operationId: internalProjectDetail
   parameters:
     - name: project_id

@@ -8,7 +8,7 @@
 -include("log.hrl").
 -include("error_code.hrl").
 
--export([forward/4, forward/5]).
+-export([forward/4, forward/5, forward_http/5]).
 
 -export_type([forward_result/0]).
 
@@ -34,15 +34,19 @@
 %%       | {partial, ForwardMsgIds, [{MsgId, Reason}]} 部分成功（批量转发按条区分成败）
 %%       | {error, Reason} 全部失败
 -spec forward([binary()], integer(), integer(), binary()) -> forward_result().
-forward(MsgIds, CurrentUid, ToId, ToType) when is_list(MsgIds), length(MsgIds) > 0 ->
+forward(MsgIds, CurrentUid, ToId, ToType) ->
+    forward_http(MsgIds, CurrentUid, ToId, ToType, #{}).
+
+-spec forward_http([binary()], integer(), integer(), binary(), map()) -> forward_result().
+forward_http(MsgIds, CurrentUid, ToId, ToType, Auth) when is_list(MsgIds), length(MsgIds) > 0 ->
     % 参数验证
     case validate_params(MsgIds, CurrentUid, ToId, ToType) of
         ok ->
-            do_forward(MsgIds, CurrentUid, ToId, ToType);
+            do_forward(MsgIds, CurrentUid, ToId, ToType, Auth);
         {error, Reason} ->
             {error, Reason}
     end;
-forward(_MsgIds, _CurrentUid, _ToId, _ToType) ->
+forward_http(_MsgIds, _CurrentUid, _ToId, _ToType, _Auth) ->
     {error, {invalid_param, <<"消息ID列表不能为空"/utf8>>}}.
 
 %% Retrying callers reuse the same request token and the original ordered batch.
@@ -103,7 +107,7 @@ forward_batch_item(Id, Uid, ToId, ToType, Token, Position) ->
     case msg_forward_repo:batch_result(Uid, Token, Position) of
         {error, not_found} ->
             Batch = #{token => Token, ordinal => Position},
-            case forward_single_message(Id, Uid, ToId, ToType, Batch) of
+            case forward_single_message(Id, Uid, ToId, ToType, Batch, #{}) of
                 {ok, _} = Accepted ->
                     Accepted;
                 {error, forward_request_conflict} = Conflict ->
@@ -147,15 +151,15 @@ validate_params(MsgIds, _CurrentUid, _ToId, ToType) ->
     end.
 
 %% @doc 执行转发
--spec do_forward([binary()], integer(), integer(), binary()) -> forward_result().
-do_forward(MsgIds, CurrentUid, ToId, ToType) ->
+-spec do_forward([binary()], integer(), integer(), binary(), map()) -> forward_result().
+do_forward(MsgIds, CurrentUid, ToId, ToType, Auth) ->
     % 验证目标权限
     case validate_target_permission(CurrentUid, ToId, ToType) of
         ok ->
             forward_messages(
                 [{undefined, Id} || Id <- MsgIds],
                 fun({_Position, Id}) ->
-                    forward_single_message(Id, CurrentUid, ToId, ToType, undefined)
+                    forward_single_message(Id, CurrentUid, ToId, ToType, undefined, Auth)
                 end,
                 [],
                 []
@@ -208,9 +212,9 @@ build_result(Acc, Failed) ->
     {partial, Acc, Failed}.
 
 %% @doc 转发单条消息
--spec forward_single_message(binary(), integer(), integer(), binary(), map() | undefined) ->
+-spec forward_single_message(binary(), integer(), integer(), binary(), map() | undefined, map()) ->
     {ok, binary()} | {error, term()}.
-forward_single_message(MsgId, CurrentUid, ToId, ToType, Batch) ->
+forward_single_message(MsgId, CurrentUid, ToId, ToType, Batch, Auth) ->
     % 获取原始消息
     case get_original_message(MsgId) of
         {ok, OriginalMsg, OriginalType} ->
@@ -219,7 +223,7 @@ forward_single_message(MsgId, CurrentUid, ToId, ToType, Batch) ->
                 ok ->
                     % 创建转发消息
                     create_forward_message(
-                        OriginalMsg, OriginalType, MsgId, CurrentUid, ToId, ToType, Batch
+                        OriginalMsg, OriginalType, MsgId, CurrentUid, ToId, ToType, Batch, Auth
                     );
                 {error, Reason} ->
                     {error, Reason}
@@ -253,6 +257,14 @@ get_original_message(MsgId) ->
 %% @doc 验证转发权限
 -spec validate_forward_permission(map(), binary(), integer()) -> ok | {error, term()}.
 validate_forward_permission(Msg, MsgId, CurrentUid) ->
+    case maps:get(<<"conversation_kind">>, Msg, null) of
+        null ->
+            validate_forward_permission_personal(Msg, MsgId, CurrentUid);
+        _ ->
+            {error, {permission_denied, <<"企业单聊消息不可转发"/utf8>>}}
+    end.
+
+validate_forward_permission_personal(Msg, MsgId, CurrentUid) ->
     % 检查用户是否是消息的发送者或接收者
     FromId = maps:get(<<"from_id">>, Msg, undefined),
     ToId = maps:get(<<"to_id">>, Msg, undefined),
@@ -288,10 +300,12 @@ validate_forward_permission(Msg, MsgId, CurrentUid) ->
 %% 加密消息（E2EE）不在此复刻：密文只对原会话密钥有效，复制给第三方等于
 %% 投递一条永远解不开的消息，因此按参数错误拒收，由发送方给出明确提示。
 -spec create_forward_message(
-    map(), binary(), binary(), integer(), integer(), binary(), map() | undefined
+    map(), binary(), binary(), integer(), integer(), binary(), map() | undefined, map()
 ) ->
     {ok, binary()} | {error, term()}.
-create_forward_message(OriginalMsg, OriginalType, OriginalMsgId, CurrentUid, ToId, ToType, Batch) ->
+create_forward_message(
+    OriginalMsg, OriginalType, OriginalMsgId, CurrentUid, ToId, ToType, Batch, Auth
+) ->
     NowMs = elib_dt:millisecond(),
     case build_forward_content(OriginalMsg) of
         {ok, MsgType, OriginalPayload, Keys} ->
@@ -318,7 +332,7 @@ create_forward_message(OriginalMsg, OriginalType, OriginalMsgId, CurrentUid, ToI
             Result =
                 case {Keys, Batch} of
                     {[], undefined} ->
-                        Send();
+                        send_text_or_original(ToType, CurrentUid, ForwardData, Auth);
                     _ ->
                         Context = #{
                             source_type => OriginalType,
@@ -358,6 +372,31 @@ create_forward_message(OriginalMsg, OriginalType, OriginalMsgId, CurrentUid, ToI
         {error, Reason} ->
             {error, Reason}
     end.
+
+%% Only plain personal text without a batch or attachment may use this route.
+%% Never copy a source device, recipient, or system origin into the target.
+send_text_or_original(
+    <<"c2c">>,
+    Uid,
+    #{<<"msg_type">> := <<"text">>, <<"payload">> := Payload} = Data,
+    #{current_uid := Uid, auth_did := Did} = Auth
+) ->
+    Body0 = maps:without(
+        [<<"peer_id">>, <<"sender_did">>, <<"sender_dtype">>, <<"origin">>], Payload
+    ),
+    Body =
+        case Body0 of
+            #{<<"text">> := Text, <<"content">> := Text} -> maps:remove(<<"content">>, Body0);
+            _ -> Body0
+        end,
+    send_forward_message(<<"c2c">>, Uid, Data#{
+        journal_auth_context => Auth,
+        <<"sender_did">> => Did,
+        <<"payload">> => Body,
+        server_forward => true
+    });
+send_text_or_original(Type, Uid, Data, _) ->
+    send_forward_message(Type, Uid, Data).
 
 batch_context(Context, undefined) ->
     Context;

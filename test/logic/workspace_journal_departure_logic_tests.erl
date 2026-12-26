@@ -1,10 +1,20 @@
 -module(workspace_journal_departure_logic_tests).
 -include_lib("eunit/include/eunit.hrl").
 
-projected_groups_complete_in_one_parent_transaction_test() ->
+projected_groups_complete_in_one_parent_transaction_test_() ->
+    {timeout, 35, fun() ->
+        pure_mock_fixture:run(fun projected_groups_complete_in_one_parent_transaction/0)
+    end}.
+
+projected_groups_complete_in_one_parent_transaction() ->
     projected_groups_complete([12, 2, 1]).
 
-already_self_revoked_group_still_stages_parent_snapshot_test() ->
+already_self_revoked_group_still_stages_parent_snapshot_test_() ->
+    {timeout, 35, fun() ->
+        pure_mock_fixture:run(fun already_self_revoked_group_still_stages_parent_snapshot/0)
+    end}.
+
+already_self_revoked_group_still_stages_parent_snapshot() ->
     projected_groups_complete([12, 2, 2, 42]).
 
 projected_groups_complete(SecondTarget) ->
@@ -123,7 +133,12 @@ projected_groups_complete(SecondTarget) ->
         end
     end.
 
-uninitialized_group_prevents_any_child_revocation_test() ->
+uninitialized_group_prevents_any_child_revocation_test_() ->
+    {timeout, 35, fun() ->
+        pure_mock_fixture:run(fun uninitialized_group_prevents_any_child_revocation/0)
+    end}.
+
+uninitialized_group_prevents_any_child_revocation() ->
     Plan = #{
         token => <<"workspace-departure-27">>,
         completed => false,

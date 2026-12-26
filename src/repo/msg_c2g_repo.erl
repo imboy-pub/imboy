@@ -765,7 +765,7 @@ update_pinned(MsgId, ToUid, Pinned) ->
     Tb = tablename(),
     Sql =
         <<"UPDATE ", Tb/binary,
-            " SET pinned = $1, updated_at = CURRENT_TIMESTAMP "
+            " SET pinned = $1"
             " WHERE msg_id = $2 AND to_id = $3">>,
     case elib_pg:execute(Sql, [Pinned, MsgId, ToUid]) of
         {ok, AffectedRows} ->

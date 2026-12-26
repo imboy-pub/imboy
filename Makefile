@@ -77,9 +77,12 @@ DOC_DEPS = edown
 EDOC_OPTS = {doclet, edown_doclet}
 
 # 全量排除 VM 全局状态、专属 PG/HIRD 与协议套件；专项门负责，t= 不过滤。
-ifndef t
+# EUNIT_MODS 显式传入同样是专项门定点运行——专项门自身就是这张 Excl 的归宿，
+# 再过滤会把 T22/T27 专属套件清空成 empty_eunit_selection 启动即崩
+# （2026-12-22 E2EE Verify Gate 实证；main 因该 job 被 paths-filter skip 而未暴露）。
+ifeq ($(strip $(t)$(EUNIT_MODS)),)
 EUNIT_TEST_SPEC = (fun() -> \
-    Excl = [elib_tsid, agent_grant_pg, agent_run_pg, agent_grant_pg_tests, agent_recovery_pg_tests, agent_run_pg_tests, agent_tool_authorizer_pg_tests, cs_pg_widget, cs_seat_console_pg_tests, imboy_hird_acceptance_tests, imboy_hird_replay_offline_tests, agent_hird_mini_spike_tests, imboy_hird_p1_auth_tool_tests, imboy_hird_gates_tests, imboy_hird_p2_replay_tests, imboy_hird_p3_compare_tests, talk_record_cleanup_retry_pg_checks, talk_record_delete_tests, attachment_lifecycle_v5_w403_gateway_protocol_tests, attachment_lifecycle_v5_w403_driver_matrix_tests, attachment_ordinary_http_protocol_tests, eb_asset_frozen_storage_protocol_tests, enterprise_asset_driver_pg_tests, attachment_pending_location_pg_tests, message_result_pg_tests, group_schedule_remind_pg_tests, moment_delete_atomic_pg_tests, user_region_pg_tests], \
+    Excl = [elib_tsid, agent_grant_pg, agent_run_pg, agent_grant_pg_tests, agent_recovery_pg_tests, agent_run_pg_tests, agent_tool_authorizer_pg_tests, cs_pg_widget, cs_seat_console_pg_tests, imboy_hird_acceptance_tests, imboy_hird_replay_offline_tests, agent_hird_mini_spike_tests, imboy_hird_p1_auth_tool_tests, imboy_hird_gates_tests, imboy_hird_p2_replay_tests, imboy_hird_p3_compare_tests, talk_record_cleanup_retry_pg_checks, talk_record_delete_tests, attachment_lifecycle_v5_w403_gateway_protocol_tests, attachment_lifecycle_v5_w403_driver_matrix_tests, attachment_ordinary_http_protocol_tests, eb_asset_frozen_storage_protocol_tests, enterprise_asset_driver_pg_tests, attachment_pending_location_pg_tests, message_result_pg_tests, group_schedule_remind_pg_tests, moment_delete_atomic_pg_tests, user_region_pg_tests, organization_direct_conversation_http_pg_tests, organization_direct_conversation_migration_pg_tests, organization_direct_conversation_access_pg_tests, organization_direct_conversation_lease_pg_tests, organization_direct_conversation_isolation_pg_tests, organization_direct_conversation_history_http_pg_tests, organization_direct_conversation_read_pg_tests, organization_direct_conversation_read_http_pg_tests, organization_direct_conversation_audit_pg_tests, organization_direct_conversation_message_action_pg_tests, organization_direct_conversation_message_action_http_pg_tests, organization_member_audit_http_pg_tests], \
     Tests = [talk_record_owned_eunit_fixture:entry(M) || M <- $1, not lists:member(M, Excl)], \
     case Tests of [] -> erlang:error(empty_eunit_selection); _ -> Tests end \
 end)()
@@ -153,6 +156,24 @@ endif
 # 保留命令行 ERL 指定的工具链和参数 / Respect caller-selected ERL and flags.
 ERL := erl -noinput -boot no_dot_erlang +P 32768 +Q 1024
 
+# 显式 t= 选择零测试时 EUnit 返回 ok；report listener 将其失败化（不修改 vendored erlang.mk）。
+ifneq ($(strip $(t)),)
+ifneq ($(strip $(EUNIT_OPTS)),)
+override EUNIT_OPTS += ,
+endif
+override EUNIT_OPTS += {report, {eunit_nonempty_guard, []}}
+endif
+
+# 可选：为原生/legacy EUnit 记录顶层模块耗时，不改变测试规格或退出码。
+# IMBOY_EUNIT_PROFILE_OUT 指向未占用的绝对路径；不把路径插入 Erlang 表达式。
+ifneq ($(strip $(IMBOY_EUNIT_PROFILE_OUT)),)
+export IMBOY_EUNIT_PROFILE_OUT
+ifneq ($(strip $(EUNIT_OPTS)),)
+override EUNIT_OPTS += ,
+endif
+override EUNIT_OPTS += {report, {imboy_quality_timing, []}}
+endif
+
 # GNU Make 4 写完整清单，xargs 限制参数长度；任一编译失败不写构建戳。
 TEST_COMPILE_JOBS ?= 4
 define compile_test_erl
@@ -196,16 +217,37 @@ throttle-overrides: $(DEPS_DIR)/throttle
 # 原生裁剪只覆盖 src/，这里按 basename 覆盖递归子目录。
 ERLC_EXCLUDE_PATHS = $(foreach m,$(ERLC_EXCLUDE),$(filter %/$(m).erl,$(ERL_FILES)))
 
-# 裁剪模块仅在隔离测试目录编译，供直接模块测试使用。
+# 裁剪模块仅在隔离测试目录编译，供直接模块测试使用。每次 test-build 都无条件重编
+# （不设戳：切换 profile 后不得残留旧档 beam），故先编进私有临时目录再 rename 安装——
+# 同一检出并发 `make eunit` 时，对方不会读到半写 beam（2026-12-23 并发 lane 实证）。
 IMBOY_FEATURE_TEST_EBIN = $(ERLANG_MK_TMP)/feature-test-ebin
 ifneq ($(strip $(ERLC_EXCLUDE)),)
 override EUNIT_ERL_OPTS += -pa $(IMBOY_FEATURE_TEST_EBIN)
 test-build::
 	$(verbose) mkdir -p $(IMBOY_FEATURE_TEST_EBIN)
-	$(verbose) erlc $(TEST_ERLC_OPTS) -pa ebin -I include \
-		$(foreach p,$(wildcard $(DEPS_DIR)/*/ebin),-pa $(p)) \
-		-o $(IMBOY_FEATURE_TEST_EBIN) $(ERLC_EXCLUDE_PATHS)
+	$(verbose) out=$$(mktemp -d "$(IMBOY_FEATURE_TEST_EBIN)/.feature.XXXXXX") && \
+		trap 'rm -rf "$$out"' EXIT INT TERM && \
+		erlc $(TEST_ERLC_OPTS) -pa ebin -I include \
+			$(foreach p,$(wildcard $(DEPS_DIR)/*/ebin),-pa $(p)) \
+			-o "$$out" $(ERLC_EXCLUDE_PATHS) && \
+		mv "$$out"/*.beam "$(IMBOY_FEATURE_TEST_EBIN)/"
 endif
+
+# 切换产品 profile 前做确定性清理：不同 profile 的 ERLC_EXCLUDE、feature-test-ebin、
+# ebin 与同版本 release 会互相残留（前档被排除模块的 beam 缺失，后档若复用旧 .app
+# 或旧 release 目录则 relx 报 module_not_found）。矩阵脚本每档开始前调用本目标。
+.PHONY: profile-clean
+profile-clean:
+	@rm -f ebin/$(PROJECT).app
+	@rm -f ebin/*.beam
+	@rm -f $(TEST_DIR)/*.beam
+	@rm -f $(ERLANG_MK_TMP)/$(PROJECT).test
+	@rm -f $(ERLANG_MK_TMP)/$(PROJECT).last-testdir-build
+	@rm -f $(ERLANG_MK_TMP)/$(PROJECT).erlc-exclude
+	@rm -f $(PROJECT).d
+	@rm -rf $(IMBOY_FEATURE_TEST_EBIN)
+	@rm -rf $(PROJECT_BEAM_CACHE_DIR)
+	@rm -rf "$(RELX_OUTPUT_DIR)/$(PROJECT)"
 
 # app → prune → relx：清理旧 BEAM 和同版本 release，避免 profile 切换残留。
 relx-rel relx-relup: imboy-prune-excluded-beams
@@ -265,10 +307,21 @@ CT_ERL_ARGS = -config $(CT_CONFIG_BASE_ABS) -eval 'application:load(imboy)' -eva
 CT_OPTS += -erl_args $(CT_ERL_ARGS)
 
 # REST 测试使用隔离数据库与随机 HTTP 端口；凭据来自 REST_*/IMBOY_* 环境。
+# engineering-guardrails §7：缺省 4323 是共享 dev PG（imboy_pg18）——未显式
+# 放行（IMBOY_ALLOW_SHARED_PG=1，仅限人审场景；CI runner 由 GITHUB_ACTIONS
+# 豁免且不经过本目标）即在此拒绝，防误写他会话 dev 库。
 REST_PG_PORT ?= 4323
 .PHONY: rest-api-test rest-contract-check s2c-inventory-check wal-switch-check
 rest-api-test:
-	@REST_PG_PORT='$(REST_PG_PORT)' bash test/acceptance/postgres/run_rest_api_tests.sh
+	@case '$(REST_PG_PORT)' in \
+	  4323|15432) \
+	    if [ "$${IMBOY_ALLOW_SHARED_PG:-}" != "1" ]; then \
+	      echo "ERROR: REST_PG_PORT=$(REST_PG_PORT) points at the shared dev PG; refused (guardrails §7)." >&2; \
+	      echo "Point REST_PG_PORT at an isolated PG, or set IMBOY_ALLOW_SHARED_PG=1 after human review." >&2; \
+	      exit 2; \
+	    fi ;; \
+	esac; \
+	REST_PG_PORT='$(REST_PG_PORT)' bash test/acceptance/postgres/run_rest_api_tests.sh
 
 rest-contract-check:
 	@bash scripts/checks/contracts/check_rest_contract_coverage.sh

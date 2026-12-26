@@ -211,7 +211,9 @@ context_rows_tx(Conn, ConvKey, Target, Limit, MinSeq, Uid) ->
         "e2ee, sender_did, payload, created_at, server_ts, accepted_at"
     >>,
     Visible = msg_s2c_delete_repo:history_visible_sql(<<"msg_store">>, <<"$6">>),
-    Scope = <<"conv_key=$1 AND conv_seq >= $3 AND ", Visible/binary, " ">>,
+    Scope =
+        <<"conv_key=$1 AND conv_seq >= $3 AND conversation_kind IS NULL AND ", Visible/binary,
+            " ">>,
     Unexpired = <<"(expire_at IS NULL OR expire_at > statement_timestamp())">>,
     Sql = <<
         "WITH target AS MATERIALIZED (SELECT ",
@@ -611,8 +613,8 @@ get_history(ConvKey, AfterSeq, Limit, Order) ->
         <<"SELECT msg_id, chat_type, conv_seq, msg_type, from_id, to_id, group_id, ",
             "e2ee, sender_did, payload, created_at, server_ts, accepted_at ", "FROM ",
             ?TABLE/binary, " WHERE conv_key = $1 AND conv_seq", Cmp/binary, "$2 ",
-            "AND (expire_at IS NULL OR expire_at > NOW()) AND ", Visible/binary,
-            " ORDER BY conv_seq ", OrderBin/binary, " LIMIT $3">>,
+            "AND conversation_kind IS NULL ", "AND (expire_at IS NULL OR expire_at > NOW()) AND ",
+            Visible/binary, " ORDER BY conv_seq ", OrderBin/binary, " LIMIT $3">>,
     msg_history_projection_repo:project_history_result(
         elib_pg:query(Sql, [ConvKey, AfterSeq, Limit])
     ).
@@ -745,6 +747,7 @@ history_batch_rows(Conn, Cursors, Limit) ->
         " m "
         "WHERE m.conv_key = c.conv_key AND m.conv_seq > c.after_seq "
         "AND m.conv_seq <= c.through_seq "
+        "AND m.conversation_kind IS NULL "
         "AND (m.expire_at IS NULL OR m.expire_at > NOW()) AND ",
         Visible/binary,
         " "
@@ -969,6 +972,7 @@ history_rows_tx(Conn, ConvKey, AfterSeq, Limit, Floor, Uid) ->
             "SELECT msg_id, chat_type, conv_seq, msg_type, from_id, to_id, group_id, "
             "e2ee, sender_did, payload, created_at, server_ts, accepted_at "
             "FROM public.msg_store WHERE conv_key = $1 AND conv_seq > $2 "
+            "AND conversation_kind IS NULL "
             %% D01：history 不返回已到期自毁消息正文（expire_at 唯一服务端权威）。
             %% 归档表不做物理删除，靠读侧过滤兜底；与 msg_c2c/msg_c2g 60s 扫描
             %% 锚同一 PG NOW()。过期行不进 gaps（保留清理语义，seq 空洞合法）。
@@ -1068,6 +1072,7 @@ backfill_rows_tx(Conn, ConvKey, AfterSeq, EndSeq, Limit, Floor, Uid) ->
         "SELECT msg_id, chat_type, conv_seq, msg_type, from_id, to_id, group_id, "
         "e2ee, sender_did, payload, created_at, server_ts, accepted_at "
         "FROM public.msg_store WHERE conv_key = $1 AND conv_seq > $2 AND conv_seq <= $3 "
+        "AND conversation_kind IS NULL "
         %% D01：同 history_rows_tx——已到期自毁行不返回正文。NextSeq 语义不受
         %% 影响（仍由 SafeHead/EndSeq 钳制，全过滤空批时推进到 EndSeq，不空转）。
         "AND (expire_at IS NULL OR expire_at > NOW()) "
@@ -1125,6 +1130,20 @@ build_archive_data(<<"c2c">>, Row) ->
     %% R03/D04：首次接受时间随 staging 行/正式行搬运；旧行缺失为 null（低可信）。
     AcceptedAt = maps:get(<<"accepted_at">>, Row, null),
     ConvKey = conv_key(<<"c2c">>, FromId, ToId),
+    ConversationKeys =
+        case
+            {
+                maps:get(<<"conversation_kind">>, Row, null),
+                maps:get(<<"conversation_id">>, Row, null)
+            }
+        of
+            {Kind, ConvId} when
+                is_binary(Kind), Kind =/= <<>>, is_integer(ConvId), ConvId > 0
+            ->
+                #{conversation_kind => Kind, conversation_id => ConvId};
+            _ ->
+                #{}
+        end,
     Data = #{
         chat_type => <<"c2c">>,
         conv_key => ConvKey,
@@ -1142,7 +1161,7 @@ build_archive_data(<<"c2c">>, Row) ->
         %% R05-A：自毁绝对期限随行搬运（旧行/无自毁缺失为 null，不伪造）。
         expire_at => maps:get(<<"expire_at">>, Row, null)
     },
-    {ok, ConvKey, maps:merge(Data, archive_reply_fields(Row))};
+    {ok, ConvKey, maps:merge(maps:merge(Data, ConversationKeys), archive_reply_fields(Row))};
 build_archive_data(<<"c2g">>, Row) ->
     case safe_decode_group_id(maps:get(<<"payload">>, Row)) of
         {ok, Gid} -> msg_archive_c2g_repo:build_c2g_archive_data(Gid, Row);

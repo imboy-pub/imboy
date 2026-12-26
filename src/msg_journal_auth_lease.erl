@@ -4,7 +4,7 @@ Internal session, Web C2C receipt and ordinary human C2C-text authorization leas
 Verify authenticates a proof. The consumer must perform its ordered Journal
 check (or append) before acting. Issuance never registers or revives a fence.
 """.
--export([issue/4, issue/5, issue_heartbeat/3, verify/3, ra_proof/2]).
+-export([issue/4, issue/5, issue_heartbeat/3, issue_restricted_offline/3, verify/3, ra_proof/2]).
 -on_load(init/0).
 
 -ifdef(TEST).
@@ -23,6 +23,7 @@ check (or append) before acting. Issuance never registers or revives a fence.
     ordinary_session
     | web_c2c_receive
     | {ordinary_c2c_text, pos_integer()}
+    | {organization_direct_text, pos_integer(), pos_integer()}
     | {webrtc, pos_integer(), binary()}.
 -type purpose() :: issue_purpose() | ordinary_group_text.
 -opaque lease() :: {map(), binary()}.
@@ -66,59 +67,139 @@ issue_with_read_budget(State, Purpose, WantedVersions, Ttl, Timeout, ReadBudget)
     is_integer(Timeout),
     Timeout > 0
 ->
+    with_lease(Timeout, fun(Clock) ->
+        pg_lease_grant(State, Purpose, WantedVersions, Ttl, ReadBudget, Clock)
+    end);
+issue_with_read_budget(_, _, _, _, _, _) ->
+    {error, invalid_request}.
+
+%% PG 事实门路径的签发回执；时间窗以 PG 墙钟纠偏（RefWall = DbWall，交给 sign_lease/3）。
+pg_lease_grant(State, Purpose, WantedVersions, Ttl, ReadBudget, Clock) ->
+    {Mono, Deadline, Wall} = Clock,
+    {Scope, Ep, TkExp, Peer} = identity(State, Purpose),
+    #{actor := Uid, device := Did} = Scope,
+    %% Obtain authoritative PG facts first. Only after user/device/session/
+    %% relation/denylist/policy checks pass may missing Journal fences be
+    %% initialized; an existing revoked fence is never revived.
+    case read_authorization(Purpose, State, Uid, Did, Ep, Peer, Mono + ReadBudget) of
+        {ok, #{now_ms := DbWall} = Facts} ->
+            require(abs(DbWall - Wall) =< ?MAX_SKEW_MS, clock_uncertain),
+            Versions = versions(Scope, WantedVersions, Deadline),
+            validate_versions(Scope, Versions),
+            ConfirmedFacts = confirm_authorization(
+                Purpose, State, Uid, Did, Ep, Peer, Deadline, Facts
+            ),
+            Modes = policy(Purpose, ConfirmedFacts),
+            ok = check_policy(Purpose, Modes),
+            Base = {Scope, Ep, TkExp, Purpose, State},
+            {ok, {Base, Modes, Versions, Ttl, DbWall}};
+        {error, unavailable} ->
+            {error, lease_storage_unavailable};
+        {error, Reason} ->
+            {error, Reason}
+    end.
+
+%% PG30 W-1 停库冷重连（IMBOY-PG30-RELEASE-REKEY-20261215）：PG 不可读时无法
+%% 走 read_authorization 事实门，但「Ra fence 已为该会话记录 active 版本」本身
+%% 就是该会话曾在 PG 校验通过并签发过租约的机器状态证明。此时凭
+%% current_lease_versions 的当前 fence 版本重签受限会话租约：
+%% - 任一 fence 为 {V, revoked} 或缺失（含全新会话）→ read_versions 返回
+%%   lease_fence_mismatch → {error, denied}（fail-closed，撤权永不复活）；
+%% - c2c 发送面不受此租约影响：c2c_send 租约需要 PG 事实（subject/relation
+%%   fence），停库期不可签发，冷会话发送保持拒绝。
+%% 目的按 surface 取：native 会话 → ordinary_session；web_human 会话 → web_c2c_receive
+%% （两类会话共用 session fences，binding 取各自的 purpose_binding；web 冷重连在
+%% auth_ds web_reconnect 路径也调用 reconnect_http → 本函数，不能再用 ordinary_session
+%% 造成 invalid_session）。policy 对两者均为 undefined（会话租约不带策略字段）。
+-spec issue_restricted_offline(map(), pos_integer(), pos_integer()) ->
+    {ok, lease()} | {error, term()}.
+issue_restricted_offline(State, Ttl, Timeout) when
+    is_integer(Ttl),
+    Ttl > 0,
+    Ttl =< ?MAX_GRANT_SECONDS,
+    is_integer(Timeout),
+    Timeout > 0
+->
+    with_lease(Timeout, fun(Clock) -> offline_lease_grant(State, Ttl, Timeout, Clock) end);
+issue_restricted_offline(_, _, _) ->
+    {error, invalid_request}.
+
+%% W-1 停库冷重连路径的签发回执；无 PG 墙钟可纠偏，RefWall 取本机墙钟。
+offline_lease_grant(State, Ttl, Timeout, Clock) ->
+    {_Mono, _Deadline, Wall} = Clock,
+    Purpose = restricted_offline_purpose(State),
+    {Scope, Ep, TkExp, _Peer} = identity(State, Purpose),
+    Base = {Scope, Ep, TkExp, Purpose, State},
+    case msg_journal_route:current_lease_versions(session, maps:remove(aud, Scope), Timeout) of
+        %% wal_owner_command 形态：{ok, MachineReply, Leader}
+        {ok, {ok, Versions}, _Leader} when is_map(Versions), map_size(Versions) > 0 ->
+            validate_versions(Scope, Versions),
+            {ok, {Base, undefined, Versions, Ttl, Wall}};
+        {ok, {error, lease_fence_mismatch}, _Leader} ->
+            %% 撤权 fence 或全新会话：一律拒绝（fail-closed）。
+            {error, denied};
+        {ok, {error, unavailable}, _Leader} ->
+            {error, lease_storage_unavailable};
+        {ok, {error, Reason}, _Leader} ->
+            {error, Reason};
+        _Other ->
+            %% wal-owner/transport 层失败（选举、超时等）：停库语义不可得。
+            {error, lease_storage_unavailable}
+    end.
+
+%% 两条签发路径的公共外壳：统一时钟（单调起点、截止、墙钟），Body 产出签发回执
+%% Grant 或 {error, Reason}；deny 归一为 {error, Why}，其余异常兜底为 unavailable。
+with_lease(Timeout, Body) ->
     try
         Mono = erlang:monotonic_time(millisecond),
         Deadline = Mono + Timeout,
         Wall = erlang:system_time(millisecond),
-        {Scope, Ep, TkExp, Peer} = identity(State, Purpose),
-        Key = signing_key(),
-        #{actor := Uid, device := Did} = Scope,
-        %% Obtain authoritative PG facts first. Only after user/device/session/
-        %% relation/denylist/policy checks pass may missing Journal fences be
-        %% initialized; an existing revoked fence is never revived.
-        case read_authorization(Purpose, State, Uid, Did, Ep, Peer, Mono + ReadBudget) of
-            {ok, #{now_ms := DbWall} = Facts} ->
-                require(abs(DbWall - Wall) =< ?MAX_SKEW_MS, clock_uncertain),
-                Versions = versions(Scope, WantedVersions, Deadline),
-                validate_versions(Scope, Versions),
-                ConfirmedFacts = confirm_authorization(
-                    Purpose, State, Uid, Did, Ep, Peer, Deadline, Facts
-                ),
-                Modes = policy(Purpose, ConfirmedFacts),
-                ok = check_policy(Purpose, Modes),
-                Iat = min(Wall, DbWall),
-                Exp = min(Iat + Ttl * 1000, TkExp * 1000),
-                Proof = Scope#{versions => Versions, issued_at_ms => Iat, expires_at_ms => Exp},
-                Claims = #{
-                    proof => Proof,
-                    binding => purpose_binding(Purpose, State),
-                    policy => Modes,
-                    session_epoch => Ep,
-                    access_expires_at => TkExp,
-                    boot => persistent_term:get({?MODULE, boot}),
-                    until_mono => Mono + Exp - max(Wall, DbWall)
-                },
-                ok = check_time(Claims),
-                Remaining = Deadline - erlang:monotonic_time(millisecond),
-                require(Remaining > 0, unavailable),
-                ok = active(ra_proof(Proof, Wall), Remaining),
-                require(erlang:monotonic_time(millisecond) < Deadline, unavailable),
-                ok = check_time(Claims),
-                {ok, {Claims, signature(Claims, Key)}};
-            {error, unavailable} ->
-                {error, lease_storage_unavailable};
-            {error, Reason} ->
-                {error, Reason}
+        Clock = {Mono, Deadline, Wall},
+        case Body(Clock) of
+            {ok, Grant} -> sign_lease(Grant, Clock, signing_key());
+            {error, Reason} -> {error, Reason}
         end
     catch
         error:{deny, Why} -> {error, Why};
         _:_ -> {error, unavailable}
-    end;
-issue_with_read_budget(_, _, _, _, _, _) ->
-    {error, invalid_request}.
+    end.
+
+%% 签发收尾（两条路径的唯一汇合点）：按 Ttl 定时间窗——Iat 取本机与参考墙钟较小者、
+%% 到期基准取较大者——随后组 proof 与 claims → 时间校验 → 有界 Ra 激活 proof →
+%% 再校验 → 签名。
+sign_lease(Grant, Clock, Key) ->
+    {Base, Policy, Versions, Ttl, RefWall} = Grant,
+    {Scope, Ep, TkExp, Purpose, State} = Base,
+    {Mono, Deadline, Wall} = Clock,
+    Iat = min(Wall, RefWall),
+    Exp = min(Iat + Ttl * 1000, TkExp * 1000),
+    Proof = Scope#{versions => Versions, issued_at_ms => Iat, expires_at_ms => Exp},
+    Claims = #{
+        proof => Proof,
+        binding => purpose_binding(Purpose, State),
+        policy => Policy,
+        session_epoch => Ep,
+        access_expires_at => TkExp,
+        boot => persistent_term:get({?MODULE, boot}),
+        until_mono => Mono + Exp - max(Wall, RefWall)
+    },
+    ok = check_time(Claims),
+    Remaining = Deadline - erlang:monotonic_time(millisecond),
+    require(Remaining > 0, unavailable),
+    ok = active(ra_proof(Proof, Wall), Remaining),
+    require(erlang:monotonic_time(millisecond) < Deadline, unavailable),
+    ok = check_time(Claims),
+    {ok, {Claims, signature(Claims, Key)}}.
+
+restricted_offline_purpose(#{surface := web_human}) -> web_c2c_receive;
+restricted_offline_purpose(_) -> ordinary_session.
 
 read_authorization(web_c2c_receive, #{device_session_id := Row}, Uid, Did, Ep, 0, Deadline) ->
     msg_journal_lease_repo:read_web_session(Uid, Did, Ep, Row, Deadline);
+read_authorization(
+    {organization_direct_text, Conv, _}, _State, Uid, Did, Ep, Peer, Deadline
+) ->
+    msg_journal_lease_repo:read_organization_direct(Uid, Did, Ep, Peer, Conv, Deadline);
 read_authorization({webrtc, _, _}, _State, Uid, Did, Ep, Peer, Deadline) ->
     msg_journal_lease_repo:read_rtc(Uid, Did, Ep, Peer, Deadline);
 read_authorization(_, _State, Uid, Did, Ep, Peer, Deadline) ->
@@ -202,6 +283,11 @@ identity(
         {ordinary_c2c_text, Peer} ->
             require(positive(Peer) andalso Peer =/= Uid, invalid_scope),
             {Base#{aud => c2c_send, subject => Peer}, Ep, TkExp, Peer};
+        {organization_direct_text, Conv, Peer} ->
+            require(
+                positive(Conv) andalso positive(Peer) andalso Peer =/= Uid, invalid_scope
+            ),
+            {Base#{aud => c2c_send, subject => Peer}, Ep, TkExp, Peer};
         {webrtc, Peer, CallId} ->
             require(
                 positive(Peer) andalso Peer =/= Uid andalso is_binary(CallId) andalso
@@ -238,13 +324,14 @@ authorized_surface(State, _) ->
     maps:get(surface, State, native) =/= web_human.
 
 purpose_binding(web_c2c_receive, #{device_session_id := Row}) -> {web_c2c_receive, Row};
+purpose_binding({organization_direct_text, Conv, Peer}, _) -> {organization_direct, Conv, Peer};
 purpose_binding({webrtc, _Peer, CallId}, _) -> {webrtc, CallId};
 purpose_binding(_, _) -> chat.
 
 versions(#{aud := Aud} = Scope, current, Deadline) ->
     Remaining = Deadline - erlang:monotonic_time(millisecond),
     require(Remaining > 0, unavailable),
-    case imboy_journal:ensure_lease_versions(Aud, maps:remove(aud, Scope), Remaining) of
+    case msg_journal_route:ensure_lease_versions(Aud, maps:remove(aud, Scope), Remaining) of
         {ok, {ok, V}, _} -> V;
         {ok, {error, _}, _} -> error({deny, fence_rejected});
         _ -> error({deny, unavailable})
@@ -274,9 +361,11 @@ policy(ordinary_session, _) ->
     undefined;
 policy({ordinary_c2c_text, _}, Facts) ->
     encryption_modes(Facts);
+policy({organization_direct_text, _, _}, Facts) ->
+    encryption_modes(Facts);
 policy({webrtc, _, _}, #{
-    profile := Profile, capabilities := Capabilities, features := [_] = Features
-}) ->
+    profile := Profile, capabilities := Capabilities, features := Features
+}) when is_list(Features) ->
     case setting(Features, features, #{}) of
         FeatureConfig when is_map(FeatureConfig) ->
             #{
@@ -307,6 +396,10 @@ check_policy(ordinary_group_text, _) ->
     error({deny, plaintext_policy_unavailable});
 check_policy({ordinary_c2c_text, _}, Modes) ->
     require(imboy_policy:lease_allows_plaintext(Modes), plaintext_forbidden);
+%% Enterprise direct conversations decide plaintext vs ciphertext per message
+%% according to the deployment policy at admission; both forms share this lease.
+check_policy({organization_direct_text, _, _}, _Modes) ->
+    ok;
 check_policy({webrtc, _, _}, Modes) ->
     require(Modes =:= #{rtc => true}, rtc_unavailable).
 
@@ -346,8 +439,8 @@ ra_proof(#{issued_at_ms := Issued, expires_at_ms := Expires} = Proof, Wall) ->
 active(#{aud := Aud} = Proof, Timeout) ->
     Result =
         case Aud of
-            session -> imboy_journal:check_session_lease(Proof, Timeout);
-            c2c_send -> imboy_journal:check_c2c_lease(Proof, Timeout)
+            session -> msg_journal_route:check_session_lease(Proof, Timeout);
+            c2c_send -> msg_journal_route:check_c2c_lease(Proof, Timeout)
         end,
     case Result of
         {ok, ok, _} -> ok;

@@ -16,8 +16,11 @@
 
 -export([specs/0]).
 -ifdef(TEST).
--export([imm_scenario/4]).
+-export([legacy_resume_scenario/3]).
+-export([imm_scenario_barrier/3]).
 -endif.
+%% 保留通用场景分发的现有测试入口。
+-export([imm_scenario/4]).
 
 -include_lib("eunit/include/eunit.hrl").
 
@@ -27,6 +30,7 @@
 -define(C_IMM, <<"W2-02/confirmed-content-immutable">>).
 -define(C_IDEM, <<"W2-02/confirm-idempotent">>).
 -define(C_OLD, <<"W2-02/confirm-old-client">>).
+-define(UPLOAD, attachment_lifecycle_v5_w601_w2_upload_tests).
 -define(BODY, <<"w601 confirmed immutable content">>).
 -define(OTHER, <<"w601 overwritten different bytes">>).
 
@@ -57,9 +61,10 @@ w601_w2_confirm_test_() ->
     end.
 
 confirm_units() ->
-    {setup, fun ?F:setup/0, fun ?F:cleanup/1, fun(S) ->
-        [leaf_unit(S, Spec) || Spec <- specs()]
-    end}.
+    {foreach, fun ?F:setup/0, fun ?F:cleanup/1, [
+        fun(S) -> leaf_unit(S, Spec) end
+     || Spec <- specs()
+    ]}.
 
 %% ------------------------------------------------------------ leaf matrix
 
@@ -144,11 +149,8 @@ ep_name(E) when is_binary(E) -> E.
 %% （V3-14 INT 面收敛后：imm 16 = ordinary 6 + seat/widget 各 5；
 %%  idem 4 + old 4 = 2 Dom × garage × 2 Sc）。
 confirm_matrix_instantiation_test() ->
-    %% 直连 confirm_units/0（不取 w601_w2_confirm_test_/0：后者缺钉名 env
-    %% 时让位返回 []，模式匹配 {setup,_,_,_} 会 badmatch）；矩阵形状自证
-    %% 是纯逻辑，不需要钉名 env。
-    {setup, _, _, Instantiate} = confirm_units(),
-    Units = Instantiate(#{}),
+    {foreach, _, _, Factories} = confirm_units(),
+    Units = [Instantiate(#{}) || Instantiate <- Factories],
     ?assertEqual(24, length(Units)),
     Names = [Name || {Name, {timeout, 240, Fun}} <- Units, is_function(Fun, 0)],
     ?assertEqual(24, length(lists:usort(Names))).
@@ -167,7 +169,225 @@ scenario(S, {?C_OLD, _, Driver, Sc, <<"enterprise">>, _}) ->
 
 %% ------------------------------------------------- confirmed-content-immutable
 
+%% 真 HTTP/Garage 夹具的 ordinary 面走新直传链；只带 ?F/?FW/?S 桩的单元
+%% 序列套件（无 http_base）仍走下方 generic 场景，保持原有屏障断言。
+imm_scenario(#{http_base := _} = S, ordinary, garage, <<"put_A_confirm_old_capability_put_B">>) ->
+    ?UPLOAD:with_ordinary_direct_grant(S, ?BODY, #{}, fun(Key, Attempt, _Hash, Url, Headers) ->
+        ?UPLOAD:put_and_confirm_ordinary_direct(S, Key, Attempt, Url, Headers, ?BODY),
+        assert_old_put_rejected(Key, Url, Headers)
+    end);
+imm_scenario(S, cs_widget, garage, <<"put_A_confirm_old_capability_put_B">>) ->
+    ?UPLOAD:with_widget_registration(S, garage, fun(_Fixture, _Cid, Key, Grant) ->
+        ?UPLOAD:put_and_confirm_widget(S, Key, Grant),
+        {Url, Headers, _Bucket, _Staging} = ?UPLOAD:garage_put_grant(Grant),
+        assert_old_put_rejected(Key, Url, Headers)
+    end);
 imm_scenario(S, Ep, Driver, <<"put_A_confirm_old_capability_put_B">>) ->
+    imm_scenario_barrier(S, Ep, Driver);
+imm_scenario(S, ordinary, garage, <<"overwrite_between_stat_and_confirm">>) ->
+    ?UPLOAD:with_ordinary_direct_grant(S, ?BODY, #{}, fun(Key, Attempt, _Hash, Url, Headers) ->
+        ?assertEqual(200, ?UPLOAD:garage_put_status(Url, Headers, ?BODY)),
+        race_direct_verification(Key, fun() ->
+            ?UPLOAD:ordinary_direct_post(S, <<"finalize">>, #{
+                object_key => Key, attempt_id => Attempt
+            })
+        end)
+    end);
+imm_scenario(S, cs_widget, garage, <<"overwrite_between_stat_and_confirm">>) ->
+    ?UPLOAD:with_widget_registration(S, garage, fun(_Fixture, _Cid, Key, Grant) ->
+        ?assertEqual(200, ?UPLOAD:widget_put(Grant)),
+        race_direct_verification(Key, fun() ->
+            ?UPLOAD:widget_confirm(S, Key, maps:get(<<"attempt_id">>, Grant))
+        end)
+    end);
+imm_scenario(S, enterprise_seat, garage, <<"overwrite_between_stat_and_confirm">>) ->
+    T = reg(S, enterprise_seat, garage),
+    ?assert(?F:success(put_bytes(S, T, ?BODY))),
+    Before = unconfirmed_snapshot(enterprise_seat, T),
+    Parent = self(),
+    Ref = make_ref(),
+    Key = key(T),
+    Mod = attachment_worker_port,
+    ok = meck:new(Mod, [passthrough, no_link]),
+    try
+        ok = meck:expect(Mod, verify_location, fun
+            (#{key := ObjectKey} = Location, Sha, Size) when ObjectKey =:= Key ->
+                Parent ! {Ref, self()},
+                receive
+                    {Ref, resume} -> ok
+                after 10000 -> error(verification_barrier_timeout)
+                end,
+                meck:passthrough([Location, Sha, Size]);
+            (Location, Sha, Size) ->
+                meck:passthrough([Location, Sha, Size])
+        end),
+        Job = ?S:start_job(fun() -> ?F:confirm(T) end),
+        Worker =
+            receive
+                {Ref, Pid} -> Pid
+            after 10000 -> error(verification_barrier_not_reached)
+            end,
+        try
+            overwrite_object(T)
+        after
+            Worker ! {Ref, resume}
+        end,
+        Result = ?S:finish_job(Job),
+        ?assertNot(?F:success(Result)),
+        ?assertEqual(Before, unconfirmed_snapshot(enterprise_seat, T)),
+        ?assertEqual(0, ?S:attach_count(Key)),
+        #{confirm_rejected => true, metadata_not_created => true}
+    after
+        meck:unload(Mod)
+    end;
+imm_scenario(S, Ep, Driver, <<"overwrite_between_stat_and_confirm">>) ->
+    T = reg(S, Ep, Driver),
+    ?assert(?F:success(put_bytes(S, T, ?BODY))),
+    ?S:with_read_barrier(T, fun(Barrier) ->
+        Confirm = ?S:start_job(fun() -> ?F:confirm(T) end),
+        Worker = ?S:await_barrier(Barrier),
+        %% stat（GET 字节）与 confirm 之间：provider 上的真实字节被静默换掉。
+        overwrite_object(T),
+        ?S:release(Barrier, Worker),
+        Result = ?S:finish_job(Confirm),
+        ?assertNot(?F:success(Result))
+    end),
+    ?assertEqual(0, ?S:attach_count(key(T))),
+    #{confirm_rejected => true, metadata_not_created => true};
+imm_scenario(S, ordinary, garage, <<"inflight_same_content_after_confirm">>) ->
+    ?UPLOAD:with_ordinary_direct_grant(S, ?BODY, #{}, fun(Key, Attempt, _Hash, Url, Headers) ->
+        Put = fun() -> ?UPLOAD:garage_put_status(Url, Headers, ?BODY) end,
+        Confirm = fun() -> ?UPLOAD:assert_ordinary_direct_confirmation(S, Key, Attempt, ?BODY) end,
+        assert_late_put_preserves_winner(Key, Url, Put, Confirm)
+    end);
+imm_scenario(S, cs_widget, garage, <<"inflight_same_content_after_confirm">>) ->
+    ?UPLOAD:with_widget_registration(S, garage, fun(_Fixture, _Cid, Key, Grant) ->
+        #{<<"upload">> := #{<<"url">> := Url}} = Grant,
+        Put = fun() -> ?UPLOAD:widget_put(Grant) end,
+        Confirm = fun() -> ?UPLOAD:assert_widget_direct_confirmation(S, Key, Grant) end,
+        assert_late_put_preserves_winner(Key, Url, Put, Confirm)
+    end);
+imm_scenario(S, Ep, Driver, <<"inflight_same_content_after_confirm">>) ->
+    T = reg(S, Ep, Driver),
+    ?assert(?F:success(put_bytes(S, T, ?BODY))),
+    ?S:with_put_barrier(T, fun(Barrier) ->
+        Inflight = ?S:start_job(fun() -> put_bytes(S, T, ?BODY) end),
+        Worker = ?S:await_barrier(Barrier),
+        Confirmed = ?F:confirm(T),
+        ?assert(?F:success(Confirmed)),
+        ?S:release(Barrier, Worker),
+        Result = ?S:finish_job(Inflight),
+        ?assert(
+            ?F:success(Result) orelse lists:member(maps:get(status, Result), [409, 410])
+        ),
+        ?assertEqual({ok, ?BODY}, ?F:read(T))
+    end),
+    #{confirmed_bytes => <<"unchanged">>};
+imm_scenario(S, ordinary, garage, <<"hash_mismatch_no_confirm">>) ->
+    ?UPLOAD:with_ordinary_direct_grant(S, ?BODY, #{}, fun(Key, Attempt, _Hash, Url, Headers) ->
+        ?assertEqual(200, ?UPLOAD:garage_put_status(Url, Headers, ?BODY)),
+        apply_staging_fault(Url),
+        Result = ?UPLOAD:ordinary_direct_post(S, <<"finalize">>, #{
+            object_key => Key, attempt_id => Attempt
+        }),
+        assert_integrity_rejected(Key, Result)
+    end);
+imm_scenario(S, cs_widget, garage, <<"hash_mismatch_no_confirm">>) ->
+    ?UPLOAD:with_widget_registration(S, garage, fun(_Fixture, _Cid, Key, Grant) ->
+        ?assertEqual(200, ?UPLOAD:widget_put(Grant)),
+        {Url, _Headers, _Bucket, _Staging} = ?UPLOAD:garage_put_grant(Grant),
+        apply_staging_fault(Url),
+        assert_integrity_rejected(
+            Key, ?UPLOAD:widget_confirm(S, Key, maps:get(<<"attempt_id">>, Grant))
+        )
+    end);
+imm_scenario(S, Ep, Driver, <<"hash_mismatch_no_confirm">>) ->
+    T = reg(S, Ep, Driver),
+    ?assert(?F:success(put_bytes(S, T, ?BODY))),
+    %% pin 之后 provider 字节被换（不经应用链路）：真实 hash 裁决拒绝确认。
+    overwrite_object(T),
+    Result = ?F:confirm(T),
+    ?assertNot(?F:success(Result)),
+    ?assertEqual(0, ?S:attach_count(key(T))),
+    #{confirm_status => maps:get(status, Result), real_hash_enforced => true};
+imm_scenario(S, ordinary, garage, <<"ciphertext_only_no_plaintext_hash">>) ->
+    Suite = <<"AES-256-GCM">>,
+    Plain = <<"test fixture plaintext">>,
+    {Cipher, Tag} = crypto:crypto_one_time_aead(
+        aes_256_gcm, crypto:strong_rand_bytes(32), crypto:strong_rand_bytes(12), Plain, <<>>, true
+    ),
+    Bytes = <<Cipher/binary, Tag/binary>>,
+    ?UPLOAD:with_ordinary_direct_grant(S, Bytes, #{cipher => Suite}, fun(
+        Key, Attempt, Hash, Url, Headers
+    ) ->
+        ?UPLOAD:put_and_confirm_ordinary_direct(S, Key, Attempt, Url, Headers, Bytes),
+        {ok, [#{<<"cipher">> := Suite, <<"file_hash256">> := Hash}]} = elib_pg:query(
+            <<"SELECT cipher, file_hash256 FROM attachment WHERE path=$1">>, [Key]
+        ),
+        ?assertEqual(?S:sha(Bytes), Hash),
+        ?assertNotEqual(?S:sha(Plain), Hash)
+    end),
+    Cid = elib_uuid:gen_v7(),
+    Bad = ?UPLOAD:ordinary_direct_post(S, <<"register">>, #{
+        scope => <<"private">>,
+        filename => <<"w601-bad-cipher.txt">>,
+        client_upload_id => Cid,
+        cipher => <<"ROT13">>
+    }),
+    ?assertNot(?F:success(Bad)),
+    #{<<"code">> := 400, <<"msg">> := <<"unsupported_cipher">>} = jsone:decode(maps:get(body, Bad)),
+    {ok, [#{<<"n">> := 0}]} = elib_pg:query(
+        <<"SELECT count(*) AS n FROM attach_pending WHERE client_upload_id=$1">>, [Cid]
+    ),
+    #{cipher_stored => Suite, plaintext_hash_absent => true};
+imm_scenario(S, ordinary, garage, <<"crash_after_pin_before_put_resume">>) ->
+    ?UPLOAD:with_ordinary_direct_grant(S, fun(Key, Attempt, Hash, Url, Headers) ->
+        ?UPLOAD:assert_interrupted_direct_put(Key, Hash, Url, Headers),
+        Before = direct_confirmation_snapshot(Key),
+        ?assertMatch({<<"GRANTED">>, null, Hash}, Before),
+        Missing = ?UPLOAD:ordinary_direct_post(S, <<"confirm">>, #{object_key => Key}),
+        ?assertNot(?F:success(Missing)),
+        #{<<"code">> := 409, <<"msg">> := <<"illegal_state">>} =
+            jsone:decode(maps:get(body, Missing)),
+        ?assertEqual(Before, direct_confirmation_snapshot(Key)),
+        ?assertEqual(0, ?S:attach_count(Key)),
+        ?UPLOAD:put_and_confirm_ordinary_direct(S, Key, Attempt, Url, Headers),
+        After = direct_confirmation_snapshot(Key),
+        ?assertMatch({<<"CONFIRMED">>, Id, Hash} when is_integer(Id), After),
+        assert_direct_confirm(S, Key),
+        ?assertEqual(After, direct_confirmation_snapshot(Key)),
+        ?assertEqual(1, ?S:attach_count(Key)),
+        #{crash_observed => true, resumed => true, stable_confirmation => true}
+    end);
+imm_scenario(S, cs_widget, garage, <<"crash_after_pin_before_put_resume">>) ->
+    ?UPLOAD:with_widget_registration(S, garage, fun(_Fixture, _Cid, Key, Grant) ->
+        ?UPLOAD:assert_interrupted_widget_put(Key, Grant),
+        #{<<"attempt_id">> := First} = Grant,
+        {<<"GRANTED">>, null, Hash} = direct_confirmation_snapshot(Key),
+        Missing = ?UPLOAD:widget_confirm(S, Key, First),
+        ?assertEqual(409, maps:get(status, Missing)),
+        #{<<"msg">> := <<"direct_attempt_rejected">>} = jsone:decode(maps:get(body, Missing)),
+        {_, null, Hash} = direct_confirmation_snapshot(Key),
+        ?assertEqual(0, ?S:attach_count(Key)),
+        Renew = ?UPLOAD:widget_direct_operation(S, Key, <<"renew">>),
+        ?assert(?F:success(Renew)),
+        #{<<"object_key">> := Key, <<"attempt_id">> := Next} = Renewed = ?F:payload(Renew),
+        ?assert(int(Next) > int(First)),
+        ?UPLOAD:put_and_confirm_widget(S, Key, Renewed),
+        After = direct_confirmation_snapshot(Key),
+        ?assertMatch({<<"CONFIRMED">>, Id, Hash} when is_integer(Id), After),
+        ?assert(?F:success(?UPLOAD:widget_confirm(S, Key, Next))),
+        ?assertEqual(After, direct_confirmation_snapshot(Key)),
+        ?assertEqual(1, ?S:attach_count(Key)),
+        #{crash_observed => true, resumed => true, stable_confirmation => true}
+    end);
+imm_scenario(S, Ep, Driver, <<"crash_after_pin_before_put_resume">>) ->
+    legacy_resume_scenario(S, Ep, Driver).
+
+%% sequence 套件钉的是 provider 屏障/在途写裁决的通用逻辑（用 ?S/?F/?FW 桩），
+%% 与 ordinary/cs_widget 走真实 ?UPLOAD 直传链的专门子句不同；单独暴露此缝
+%% 供跨模块调用，避免被 surface 专属子句截走。
+imm_scenario_barrier(S, Ep, Driver) ->
     T = reg(S, Ep, Driver),
     %% First write and confirmation complete before arming the provider barrier.
     FirstPut = put_bytes(S, T, ?BODY),
@@ -201,66 +421,9 @@ imm_scenario(S, Ep, Driver, <<"put_A_confirm_old_capability_put_B">>) ->
             old_capability_put_status => maps:get(status, Old),
             bytes_unchanged => true
         }
-    end);
-imm_scenario(S, Ep, Driver, <<"overwrite_between_stat_and_confirm">>) ->
-    T = reg(S, Ep, Driver),
-    ?assert(?F:success(put_bytes(S, T, ?BODY))),
-    ?S:with_read_barrier(T, fun(Barrier) ->
-        Confirm = ?S:start_job(fun() -> ?F:confirm(T) end),
-        Worker = ?S:await_barrier(Barrier),
-        %% stat（GET 字节）与 confirm 之间：provider 上的真实字节被静默换掉。
-        overwrite_object(T),
-        ?S:release(Barrier, Worker),
-        Result = ?S:finish_job(Confirm),
-        ?assertNot(?F:success(Result))
-    end),
-    ?assertEqual(0, ?S:attach_count(key(T))),
-    #{confirm_rejected => true, metadata_not_created => true};
-imm_scenario(S, Ep, Driver, <<"inflight_same_content_after_confirm">>) ->
-    T = reg(S, Ep, Driver),
-    ?assert(?F:success(put_bytes(S, T, ?BODY))),
-    ?S:with_put_barrier(T, fun(Barrier) ->
-        Inflight = ?S:start_job(fun() -> put_bytes(S, T, ?BODY) end),
-        Worker = ?S:await_barrier(Barrier),
-        Confirmed = ?F:confirm(T),
-        ?assert(?F:success(Confirmed)),
-        ?S:release(Barrier, Worker),
-        Result = ?S:finish_job(Inflight),
-        ?assert(
-            ?F:success(Result) orelse lists:member(maps:get(status, Result), [409, 410])
-        ),
-        ?assertEqual({ok, ?BODY}, ?F:read(T))
-    end),
-    #{confirmed_bytes => <<"unchanged">>};
-imm_scenario(S, Ep, Driver, <<"hash_mismatch_no_confirm">>) ->
-    T = reg(S, Ep, Driver),
-    ?assert(?F:success(put_bytes(S, T, ?BODY))),
-    %% pin 之后 provider 字节被换（不经应用链路）：真实 hash 裁决拒绝确认。
-    overwrite_object(T),
-    Result = ?F:confirm(T),
-    ?assertNot(?F:success(Result)),
-    ?assertEqual(0, ?S:attach_count(key(T))),
-    #{confirm_status => maps:get(status, Result), real_hash_enforced => true};
-imm_scenario(S, ordinary, Driver, <<"ciphertext_only_no_plaintext_hash">>) ->
-    Cipher = <<"w601 ciphertext-only bytes (client encrypted)">>,
-    T = reg(S, ordinary, Driver),
-    ?assert(?F:success(put_bytes(S, T, Cipher))),
-    Ok = ?FW:confirm_with(maps:get(fixture, T), T, #{cipher => <<"AES-256-GCM">>}),
-    ?assert(?F:success(Ok)),
-    {ok, [#{<<"cipher">> := StoredCipher, <<"file_hash256">> := StoredHash}]} =
-        elib_pg:query(
-            <<"SELECT cipher, file_hash256 FROM attachment WHERE path=$1">>, [key(T)]
-        ),
-    ?assertEqual(<<"AES-256-GCM">>, StoredCipher),
-    ?assertEqual(?S:sha(Cipher), StoredHash),
-    %% 未知套件 fail-closed：宁可拒绝 confirm 也不把密文对象标成明文。
-    T2 = reg(S, ordinary, Driver),
-    ?assert(?F:success(put_bytes(S, T2, Cipher))),
-    Bad = ?FW:confirm_with(maps:get(fixture, T2), T2, #{cipher => <<"ROT13">>}),
-    ?assertNot(?F:success(Bad)),
-    ?assertEqual(0, ?S:attach_count(key(T2))),
-    #{cipher_stored => <<"AES-256-GCM">>, plaintext_hash_absent => true};
-imm_scenario(S, Ep, Driver, <<"crash_after_pin_before_put_resume">>) ->
+    end).
+
+legacy_resume_scenario(S, Ep, Driver) ->
     T = reg(S, Ep, Driver),
     Mod = ?S:driver_mod(Driver),
     Key = key(T),
@@ -370,7 +533,7 @@ assert_missing_confirm(enterprise_internal, #{status := 400, body := Body}) ->
 assert_missing_confirm(Ep, #{status := 500, body := Body}) when
     Ep =:= enterprise_seat; Ep =:= cs_widget
 ->
-    #{<<"code">> := 500, <<"msg">> := <<"object_unreadable.object_store.not_found">>} =
+    #{<<"code">> := 500, <<"msg">> := <<"object_unreadable.not_found">>} =
         jsone:decode(Body),
     ok.
 
@@ -392,6 +555,26 @@ confirmed_hash(_, T) ->
 
 %% ------------------------------------------------------- confirm-idempotent
 
+idem_scenario(S, ordinary, garage, <<"sequential_100_replays">>) ->
+    with_finalized_ordinary(S, fun(Key, Id) ->
+        AuditBefore = audit_rows(Id),
+        lists:foreach(
+            fun(_) ->
+                assert_direct_confirm(S, Key),
+                ?assertEqual(Id, confirm_id_of_key(Key))
+            end,
+            lists:seq(1, 100)
+        ),
+        ?assertEqual(1, ?S:attach_count(Key)),
+        assert_replay_oracle(Key, Id, ordinary),
+        ?assertEqual(AuditBefore, audit_rows(Id)),
+        #{
+            replays => 100,
+            single_attachment_id => true,
+            referer_unchanged => 1,
+            confirm_audit_rows => AuditBefore
+        }
+    end);
 idem_scenario(S, Ep, Driver, <<"sequential_100_replays">>) ->
     T = reg(S, Ep, Driver),
     ?assert(?F:success(put_bytes(S, T, ?BODY))),
@@ -422,6 +605,27 @@ idem_scenario(S, Ep, Driver, <<"sequential_100_replays">>) ->
         referer_unchanged => 1,
         confirm_audit_rows => audit_expected(Ep)
     };
+idem_scenario(S, ordinary, garage, <<"concurrent_two_confirms">>) ->
+    with_finalized_ordinary(S, fun(Key, Id) ->
+        ?S:with_sql_barrier(
+            [<<"SELECT EXISTS (SELECT 1 FROM public.attachment a JOIN public.attach_pending p">>],
+            fun(Barrier) ->
+                Confirm = fun() ->
+                    assert_direct_confirm(S, Key),
+                    confirm_id_of_key(Key)
+                end,
+                First = ?S:start_job(Confirm),
+                Worker = ?S:await_barrier(Barrier),
+                Second = ?S:start_job(Confirm),
+                ?assertEqual(Id, ?S:finish_job(Second)),
+                ?S:release(Barrier, Worker),
+                ?assertEqual(Id, ?S:finish_job(First))
+            end
+        ),
+        ?assertEqual(1, ?S:attach_count(Key)),
+        assert_replay_oracle(Key, Id, ordinary),
+        #{concurrent_winer_ids => <<"identical">>, single_row => true}
+    end);
 idem_scenario(S, Ep, Driver, <<"concurrent_two_confirms">>) ->
     T = reg(S, Ep, Driver),
     ?assert(?F:success(put_bytes(S, T, ?BODY))),
@@ -444,8 +648,151 @@ idem_scenario(S, Ep, Driver, <<"concurrent_two_confirms">>) ->
     assert_replay_oracle(key(T), confirm_id_of_key(key(T)), Ep),
     #{concurrent_winer_ids => <<"identical">>, single_row => true}.
 
+assert_old_put_rejected(Key, Url, Headers) ->
+    Before = confirmed_winner_bytes(Key),
+    {_, _, _, Bytes} = Before,
+    ?assertNotEqual(?OTHER, Bytes),
+    {<<"CONFIRMED">>, Id, Hash} = Declaration = direct_confirmation_snapshot(Key),
+    ?assert(is_integer(Id)),
+    ?assertEqual(Hash, ?S:sha(Bytes)),
+    #{path := <<"/", BucketAndKey/binary>>} = uri_string:parse(Url),
+    [Bucket, Staging] = binary:split(BucketAndKey, <<"/">>),
+    StagingBefore = attachment_storage_garage:read(<<"w403-garage">>, Bucket, Staging),
+    ?assertEqual(400, ?UPLOAD:garage_put_status(Url, Headers, ?OTHER)),
+    ?assertEqual(StagingBefore, attachment_storage_garage:read(<<"w403-garage">>, Bucket, Staging)),
+    ?assertEqual(Before, confirmed_winner_bytes(Key)),
+    ?assertEqual(Declaration, direct_confirmation_snapshot(Key)),
+    #{old_capability_put_status => 400, bytes_unchanged => true}.
+
+assert_late_put_preserves_winner(Key, Url, Put, Confirm) ->
+    ?assertEqual(200, Put()),
+    Parent = self(),
+    Ref = make_ref(),
+    PutUrl = binary_to_list(Url),
+    ok = meck:new(httpc, [passthrough, no_link]),
+    try
+        ok = meck:expect(httpc, request, fun(Method, Request, Options, Profile) ->
+            case {Method, Request} of
+                {put, {PutUrl, _, _, _}} when self() =/= Parent ->
+                    Parent ! {Ref, self()},
+                    receive
+                        {Ref, release} -> ok
+                    after 10000 -> error(inflight_put_barrier_timeout)
+                    end;
+                _ ->
+                    ok
+            end,
+            meck:passthrough([Method, Request, Options, Profile])
+        end),
+        Job = ?S:start_job(Put),
+        Worker =
+            receive
+                {Ref, Pid} -> Pid
+            after 10000 -> error(inflight_put_not_entered)
+            end,
+        try
+            Confirm(),
+            Before = confirmed_winner_bytes(Key),
+            Worker ! {Ref, release},
+            ?assert(lists:member(?S:finish_job(Job), [200, 409, 410])),
+            ?assertEqual(Before, confirmed_winner_bytes(Key)),
+            #{confirmed_bytes => <<"unchanged">>}
+        after
+            Worker ! {Ref, release}
+        end
+    after
+        meck:unload(httpc)
+    end.
+
+confirmed_winner_bytes(Key) ->
+    {ok, [
+        #{
+            <<"id">> := Id,
+            <<"container">> := Bucket,
+            <<"target">> := Target,
+            <<"sha">> := Hash,
+            <<"referer">> := Referer
+        }
+    ]} = elib_pg:query(
+        <<
+            "SELECT a.id, a.referer_time AS referer, a.file_hash256 AS sha, "
+            "w.target_container AS container, w.target_key AS target "
+            "FROM attachment a JOIN attach_direct_attempt w ON w.object_key=a.path "
+            "WHERE a.path=$1 AND w.attempt_state='WINNER' AND a.storage_physical_key=w.target_key"
+        >>,
+        [Key]
+    ),
+    {ok, Bytes} = attachment_storage_garage:read(<<"w403-garage">>, Bucket, Target),
+    ?assertEqual(Hash, ?S:sha(Bytes)),
+    {Id, Target, Referer, Bytes}.
+
+direct_confirmation_snapshot(Key) ->
+    {ok, [#{<<"state">> := State, <<"id">> := Id, <<"sha">> := Sha}]} = elib_pg:query(
+        <<
+            "SELECT direct_state AS state, confirmed_attachment_id AS id, "
+            "direct_expected->>'sha256' AS sha FROM attach_pending WHERE object_key=$1"
+        >>,
+        [Key]
+    ),
+    {State, Id, Sha}.
+
+with_finalized_ordinary(S, Fun) ->
+    ?UPLOAD:with_ordinary_direct_grant(S, fun(Key, Attempt, _Hash, Url, Headers) ->
+        ?UPLOAD:put_and_confirm_ordinary_direct(S, Key, Attempt, Url, Headers),
+        Fun(Key, confirm_id_of_key(Key))
+    end).
+
+assert_direct_confirm(S, Key) ->
+    Result = ?UPLOAD:ordinary_direct_post(S, <<"confirm">>, #{object_key => Key}),
+    ?assert(?F:success(Result)),
+    #{<<"state">> := <<"CONFIRMED">>, <<"confirmed">> := true} = ?F:payload(Result),
+    ok.
+
 %% ------------------------------------------------------ confirm-old-client
 
+old_scenario(S, ordinary, garage, <<"confirmed_legacy_request">>) ->
+    ?UPLOAD:with_ordinary_garage_registry(fun() ->
+        Headers = maps:get(ordinary_headers, S),
+        Cid = elib_uuid:gen_v7(),
+        Hash = ?S:sha(?BODY),
+        Query = uri_string:compose_query([
+            {<<"filename">>, <<"w601-old.txt">>},
+            {<<"mime_type">>, <<"text/plain">>},
+            {<<"client_upload_id">>, Cid},
+            {<<"sha256">>, Hash},
+            {<<"size">>, integer_to_binary(byte_size(?BODY))}
+        ]),
+        Registered = ?F:request(
+            S,
+            get,
+            <<"/api/v1/attachment/presign?", Query/binary>>,
+            <<>>,
+            Headers,
+            <<"application/json">>
+        ),
+        ?assert(?F:success(Registered)),
+        #{<<"object_key">> := Key, <<"put_url">> := Url} = ?F:payload(Registered),
+        Endpoint = list_to_binary(os:getenv("W202_GARAGE_ENDPOINT")),
+        #{scheme := Scheme, host := <<"127.0.0.1">>, port := Port} = uri_string:parse(Endpoint),
+        #{scheme := Scheme, host := <<"127.0.0.1">>, port := Port} = uri_string:parse(Url),
+        ?assertEqual(200, ?UPLOAD:garage_put_status(Url, [], ?BODY)),
+        T = #{
+            fixture => S,
+            surface => ordinary,
+            key => Key,
+            headers => Headers,
+            confirm_body => #{object_key => Key, scope => <<"private">>}
+        },
+        First = ?F:confirm(T),
+        ?assert(?F:success(First)),
+        Id = confirm_id(First, ordinary),
+        Legacy = ?FW:confirm_legacy(T),
+        ?assert(?F:success(Legacy)),
+        ?assertEqual(Id, confirm_id(Legacy, ordinary)),
+        ?assertEqual(1, ?S:attach_count(Key)),
+        assert_replay_oracle(Key, Id, ordinary),
+        #{legacy_accepted => true, no_new_session => true, same_object => true}
+    end);
 old_scenario(S, Ep, Driver, <<"confirmed_legacy_request">>) ->
     T = reg(S, Ep, Driver),
     ?assert(?F:success(put_bytes(S, T, ?BODY))),
@@ -477,10 +824,10 @@ old_scenario(S, ordinary, Driver, <<"unknown_legacy_pending">>) ->
 old_scenario(S, enterprise_internal, Driver, <<"unknown_legacy_pending">>) ->
     T = reg(S, enterprise_internal, Driver),
     S2 = maps:get(fixture, T),
-    Scope = maps:get(scope, S2),
-    Org = maps:get(org_id, Scope),
+    [<<"eis">>, OrgBin, SystemBin | _] = binary:split(key(T), <<"/">>, [global]),
+    Org = binary_to_integer(OrgBin),
     GhostKey = enterprise_asset_repo:build_object_key(
-        Org, maps:get(service_identity_id, Scope), <<"w601-ghost.bin">>
+        integration_system, Org, binary_to_integer(SystemBin), <<"w601-ghost.bin">>
     ),
     %% F9：enterprise internal V5 pending 与 ordinary 同在 attach_pending
     %% （confirm 的 pending_find_locked_tx 即查此表）——先真实登记受保护
@@ -491,7 +838,9 @@ old_scenario(S, enterprise_internal, Driver, <<"unknown_legacy_pending">>) ->
     Ghost = ?FW:confirm_with(
         S2, T#{key => GhostKey, confirm_body => #{object_key => GhostKey}}, #{}
     ),
-    ?assertNot(?F:success(Ghost)),
+    ?assertEqual(400, maps:get(status, Ghost)),
+    #{<<"error">> := #{<<"code">> := <<"invalid_request">>}} =
+        jsone:decode(maps:get(body, Ghost)),
     {ok, [#{<<"n">> := 1}]} = elib_pg:query(
         <<"SELECT count(*)::bigint AS n FROM attach_pending WHERE object_key=$1">>,
         [GhostKey]
@@ -626,6 +975,64 @@ int(B) when is_binary(B) -> binary_to_integer(B).
 owner_uid(T) ->
     {ok, #{<<"creator_user_id">> := Uid}} = ?S:pending_row(key(T)),
     Uid.
+
+race_direct_verification(Key, Confirm) ->
+    Mod = attachment_worker_port,
+    Parent = self(),
+    Ref = make_ref(),
+    ok = meck:new(Mod, [passthrough, no_link]),
+    try
+        ok = meck:expect(Mod, verify_location, fun(Location, Sha, Size) ->
+            Parent ! {Ref, self(), maps:with([namespace, container, key], Location)},
+            receive
+                {Ref, resume} -> ok
+            after 10000 -> error(verification_barrier_timeout)
+            end,
+            meck:passthrough([Location, Sha, Size])
+        end),
+        Job = ?S:start_job(Confirm),
+        receive
+            {Ref, Worker, #{key := Target} = Location} ->
+                try
+                    {ok, [#{<<"target_key">> := Target}]} = elib_pg:query(
+                        <<
+                            "SELECT target_key FROM attach_direct_attempt "
+                            "WHERE object_key=$1 AND attempt_state='DISPATCHED'"
+                        >>,
+                        [Key]
+                    ),
+                    overwrite_object(#{key => Target, location => Location, driver => garage})
+                after
+                    Worker ! {Ref, resume}
+                end
+        after 10000 -> error(verification_barrier_not_reached)
+        end,
+        Rejected = assert_integrity_rejected(Key, ?S:finish_job(Job)),
+        Rejected#{confirm_rejected => true, metadata_not_created => true}
+    after
+        meck:unload(Mod)
+    end.
+
+apply_staging_fault(Url) ->
+    #{path := <<"/", BucketAndKey/binary>>} = uri_string:parse(Url),
+    [Bucket, Staging] = binary:split(BucketAndKey, <<"/">>),
+    overwrite_object(#{
+        key => Staging,
+        location => #{
+            namespace => <<"w403-garage">>, container => Bucket
+        },
+        driver => garage
+    }).
+
+assert_integrity_rejected(Key, Result) ->
+    ?assertNot(?F:success(Result)),
+    #{<<"code">> := 409} = jsone:decode(maps:get(body, Result)),
+    ?assertEqual(0, ?S:attach_count(Key)),
+    {ok, [#{<<"n">> := 0}]} = elib_pg:query(
+        <<"SELECT count(*) AS n FROM attach_direct_attempt WHERE object_key=$1 AND attempt_state='WINNER'">>,
+        [Key]
+    ),
+    #{confirm_status => 409, real_hash_enforced => true}.
 
 %% provider 上的真实静默覆写（绕过应用，只经 driver 写同一冻结位置）。
 overwrite_object(T) ->

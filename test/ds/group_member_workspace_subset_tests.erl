@@ -79,11 +79,12 @@ join_group_subset_body() ->
         ),
         ?assertEqual(900009, erase(t_gm_added)),
 
-        %% non-existent group falls through to legacy flow
-        ?assertMatch(
-            {ok, _},
+        %% Missing groups pass the workspace check but fail the capacity row lock.
+        ?assertEqual(
+            {error, group_not_found},
             group_member_ds:join_group(fake_conn, <<"invite">>, ?UID, 1, #{})
         ),
+        ?assertEqual(undefined, get(t_gm_added)),
         ok
     end.
 
@@ -94,6 +95,18 @@ subset_query(<<"SELECT id FROM public.channel", _/binary>>, _) ->
     {ok, []};
 subset_query(<<"SELECT id FROM public.\"group\"", _/binary>>, _) ->
     {ok, []};
+subset_query(<<"SELECT member_max FROM public.group WHERE id = $1 AND status = 1 FOR UPDATE">>, [1]) ->
+    {ok, []};
+subset_query(
+    <<"SELECT member_max FROM public.group WHERE id = $1 AND status = 1 FOR UPDATE">>, [Gid]
+) when
+    Gid =:= ?GID; Gid =:= 777099
+->
+    {ok, [#{<<"member_max">> => 10}]};
+subset_query(<<"SELECT COUNT(*) AS active_count,", _/binary>>, [Gid, Uid]) when
+    {Gid, Uid} =:= {?GID, ?UID}; {Gid, Uid} =:= {777099, 900009}
+->
+    {ok, [#{<<"active_count">> => 1, <<"self_count">> => 0}]};
 subset_query(Sql, [Gid, Uid]) when
     {Gid, Uid} =:= {?GID, ?UID}; {Gid, Uid} =:= {777099, 900009}; {Gid, Uid} =:= {1, ?UID}
 ->
@@ -193,13 +206,24 @@ handler_join_409_test_() ->
             {throttle, [
                 {'check', 2, fun(_, _) -> {ok, 99, 1000} end}
             ]},
+            {group_logic, [
+                {find_by_id, 2, fun(?GID, <<"scope,workspace_id">>) ->
+                    #{<<"scope">> => <<"workspace">>, <<"workspace_id">> => ?WS_ID}
+                end}
+            ]},
             {group_member_logic, [
+                {journal_group_epoch, 1, fun(?GID) -> unowned end},
+                {admit_workspace_invite_batch_tx, 5, fun(fake_conn, ?WS_ID, ?GID, [900009], ?UID) ->
+                    put(t_gm_batch_admitted, true),
+                    ok
+                end},
                 {'find_by_gid_and_uid', 3, fun(_, _, _) -> #{<<"id">> => 1} end},
                 {'get_group_capacity', 1, fun(_) ->
                     #{<<"member_max">> => 100, <<"member_count">> => 1}
                 end},
                 {'list_member', 2, fun(_, _) -> {ok, []} end},
                 {'join_group', 5, fun(_Conn, _Mode, Uid, Gid, _) ->
+                    ?assertEqual(true, erase(t_gm_batch_admitted)),
                     put(t_gm_ds_join, {Uid, Gid}),
                     throw({abort_tx, workspace_membership_required})
                 end}

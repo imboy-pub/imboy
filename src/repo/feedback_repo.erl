@@ -6,6 +6,7 @@
 % 用户反馈数据仓库层，提供用户反馈信息的基础数据库操作
 %%%
 
+-export([change/3, reply/4]).
 -export([tablename/0]).
 
 -export([add/11]).
@@ -114,3 +115,27 @@ find_owner(FeedbackId) ->
 %% ===================================================================
 %% EUnit tests.
 %% ===================================================================
+
+%% Keep the duplicate key consistent with feedback_ds:add/10.
+change(Uid, Id, Body) ->
+    Sql = <<
+        "UPDATE public.feedback SET body=$3,updated_at=clock_timestamp(),"
+        " feedback_md5=md5(concat(user_id,device_id,app_vsn,type,$3::text))"
+        " WHERE user_id=$1 AND id=$2 AND status=1"
+    >>,
+    write_result(elib_pg:execute(Sql, [Uid, Id, Body])).
+
+%% Lock the owner row and append atomically. A failed insert rolls back the counter.
+reply(Uid, Id, Body, ReplyId) ->
+    Sql = <<
+        "WITH target AS (UPDATE public.feedback SET reply_count=reply_count+1,"
+        " updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2 AND status IN (1,2)"
+        " RETURNING id,user_id) INSERT INTO public.feedback_reply"
+        " (id,feedback_id,replier_user_id,body) SELECT $3,id,user_id,$4 FROM target"
+    >>,
+    write_result(elib_pg:execute(Sql, [Uid, Id, ReplyId, Body])).
+
+write_result({ok, 1}) -> ok;
+write_result({ok, 0}) -> {error, forbidden};
+write_result({error, {error, error, <<"23505">>, unique_violation, _, _}}) -> {error, duplicate};
+write_result({error, Reason}) -> {error, Reason}.

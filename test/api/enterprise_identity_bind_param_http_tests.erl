@@ -15,7 +15,7 @@
 %%%    换绑他 user → 409 resource_conflict；user 已绑其他 external →
 %%%    400 invalid_request；缺幂等键 400/重放存证/异 body 409。
 %%%
-%%% 载体：intbe02_http_support（cred_a + H_A1/H_A2 成员种子；account_type
+%%% 载体：intbe02_sso_support（R07 腿迁移：sso 系统腿 + H_A1/H_A2 成员种子；account_type
 %%% 翻转镜像 enterprise_message_authorization_http_checks 先例，用后恢复）。
 %%% 执行：`IMBOYENV=test INTBE02_INTTEST_PG_USER=.. INTBE02_INTTEST_PG_PASSWORD=..
 %%% make eunit t=enterprise_identity_bind_param_http_tests`。
@@ -36,7 +36,8 @@ identity_bind_param_matrix_test_() ->
     {timeout, 900, {setup, fun setup/0, fun teardown/1, fun build_cases/1}}.
 
 setup() ->
-    intbe02_http_support:setup_all().
+    %% R07 腿迁移（IMBOY_Internal_API_ROOT）：App 凭证腿已删 → sso 系统腿
+    intbe02_sso_support:setup_all().
 
 teardown(State) ->
     intbe02_http_support:teardown_all(State).
@@ -45,8 +46,8 @@ build_cases(State) ->
     ok = intbe02_http_support:cover(<<"INT-01">>, State),
     ok = intbe02_http_support:cover(<<"INT-02">>, State),
     [
-        %% ---- INT-01 自读（GET，幂等 not_required）----
-        {<<"INT-01-PARAM-001 GET self -> 200 seven fields + app identity match">>, fun() ->
+        %% ---- INT-01 自读（GET，幂等 not_required；R04 重锚调用系统自检）----
+        {<<"INT-01-PARAM-001 GET self -> 200 five fields + system identity match">>, fun() ->
             t01_valid(State)
         end},
         {<<"INT-01-PARAM-002 GET without Idempotency-Key -> 200 (not_required)">>, fun() ->
@@ -111,31 +112,32 @@ t01_valid(State) ->
     R = get(State, ?PATH_APP),
     ?assertEqual(200, maps:get(status, R), {case_id, <<"INT-01-PARAM-001">>, r, R}),
     Json = json(R),
+    %% R04 重锚载荷五键（密钥元数据不出自检面，GI-05 归 /api/adm）
     lists:foreach(
         fun(Key) ->
             ?assert(maps:is_key(Key, Json), {missing_field, Key})
         end,
         [
+            <<"integration_system_id">>,
             <<"organization_id">>,
-            <<"application_id">>,
             <<"credential_id">>,
-            <<"application_key">>,
-            <<"application">>,
             <<"authentication">>,
-            <<"credentials">>
+            <<"integration_system">>
         ]
     ),
     ?assertEqual(
         intbe02_http_support:fixture(org_a, State),
         maps:get(<<"organization_id">>, Json)
     ),
-    ?assertEqual(maps:get(app_a, State), maps:get(<<"application_id">>, Json)),
+    ?assertEqual(
+        maps:get(system_id, maps:get(sso, State)), maps:get(<<"integration_system_id">>, Json)
+    ),
     ?assertEqual(<<"hmac">>, maps:get(<<"authentication">>, Json)),
     ok.
 
 t01_no_idem_ok(State) ->
     %% INT-01 idempotency=not_required：无幂等键头也应 200
-    Headers = intbe02_http_support:auth(maps:get(cred_a, State)),
+    Headers = intbe02_sso_support:sys_headers(State),
     R = intbe02_http_support:http(
         maps:get(port, State), <<"GET">>, ?PATH_APP, <<>>, Headers
     ),
@@ -172,10 +174,14 @@ t02_valid(State) ->
             maps:get(conn, State),
             <<
                 "SELECT user_id FROM enterprise_external_identity"
-                " WHERE organization_id = $1 AND application_id = $2"
+                " WHERE organization_id = $1 AND integration_system_id = $2"
                 "   AND external_user_id = $3"
             >>,
-            [intbe02_http_support:fixture(org_a, State), maps:get(app_a, State), Ext]
+            [
+                intbe02_http_support:fixture(org_a, State),
+                maps:get(system_id, maps:get(sso, State)),
+                Ext
+            ]
         ),
     ?assertEqual(Uid, maps:get(<<"user_id">>, Row)),
     ok.
@@ -279,7 +285,7 @@ t02_user_already_mapped(State) ->
 
 t02_no_idem(State) ->
     Uid2 = intbe02_http_support:fixture(h_a2, State),
-    Headers = intbe02_http_support:auth(maps:get(cred_a, State)),
+    Headers = intbe02_sso_support:sys_headers(State),
     R = intbe02_http_support:http(
         maps:get(port, State),
         <<"PUT">>,
@@ -306,10 +312,14 @@ t02_idem_replay(State) ->
             maps:get(conn, State),
             <<
                 "SELECT id FROM enterprise_external_identity"
-                " WHERE organization_id = $1 AND application_id = $2"
+                " WHERE organization_id = $1 AND integration_system_id = $2"
                 "   AND external_user_id = $3"
             >>,
-            [intbe02_http_support:fixture(org_a, State), maps:get(app_a, State), Ext]
+            [
+                intbe02_http_support:fixture(org_a, State),
+                maps:get(system_id, maps:get(sso, State)),
+                Ext
+            ]
         ),
     ?assertEqual(1, length(Rows), {replay_should_not_insert, Rows}),
     ok.
@@ -338,14 +348,14 @@ bind_body(Ext, Uid) ->
 
 get(State, Path) ->
     Headers = maps:merge(
-        intbe02_http_support:auth(maps:get(cred_a, State)),
+        intbe02_sso_support:sys_headers(State),
         intbe02_http_support:idem(<<"intapi-t01-read">>)
     ),
     intbe02_http_support:http(maps:get(port, State), <<"GET">>, Path, <<>>, Headers).
 
 post(State, Path, Body, IdemKey) ->
     Headers = maps:merge(
-        intbe02_http_support:auth(maps:get(cred_a, State)),
+        intbe02_sso_support:sys_headers(State),
         intbe02_http_support:idem(IdemKey)
     ),
     intbe02_http_support:http(maps:get(port, State), method_for(Path), Path, Body, Headers).

@@ -346,7 +346,7 @@ playback_handler_test_() ->
         Url = maps:get(<<"url">>, Session),
         ?assertMatch(<<"/api/v1/talk-records/", _/binary>>, Url),
         ?assert(is_integer(maps:get(<<"expiry">>, Session))),
-        ?assert(is_binary(maps:get(<<"expires_at">>, Session))),
+        ?assert(is_integer(maps:get(<<"expires_at">>, Session))),
         ?assertEqual(12000, maps:get(<<"position_ms">>, Session)),
         %% viewer 亦可开票；陌生人 → 404
         talk_record_t15_support:add_grant(maps:get(conn, F), Rid, U2, U1, <<"viewer">>),

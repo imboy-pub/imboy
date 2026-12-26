@@ -712,6 +712,8 @@ authorize_journal_http(Path, Req, Env, Opts, Did, Identity) ->
     DeviceBound =
         maps:is_key(cs_owned_send, Opts) orelse maps:is_key(cs_owned_replay, Opts) orelse
             maps:is_key(cs_owned_ack, Opts) orelse
+            agent_task_route(Path, cowboy_req:method(Req)) orelse
+            Path =:= <<"/api/v1/msg/forward">> orelse
             Path =:= <<"/api/v1/group_member/alias">> orelse
             Path =:= <<"/api/v1/group_member/leave">> orelse
             Path =:= <<"/api/v1/group_member/role">> orelse
@@ -744,10 +746,21 @@ authorize_journal_http(Path, Req, Env, Opts, Did, Identity) ->
             end
     end.
 
+agent_task_route(Path, <<"POST">>) ->
+    lists:member(Path, [
+        <<"/api/v1/agent_task/demo">>,
+        <<"/api/v1/agent_task/approve">>,
+        <<"/api/v1/agent_task/reject">>
+    ]);
+agent_task_route(_, _) ->
+    false.
+
 journal_device_route(Path, Method, Opts) ->
     Route = {Path, Method, maps:get(action, Opts, undefined)},
     NativeJournal =
-        Route =:= {<<"/api/v1/msg/offline">>, <<"GET">>, offline} orelse
+        agent_task_route(Path, Method) orelse
+            Route =:= {<<"/api/v1/msg/forward">>, <<"POST">>, forward} orelse
+            Route =:= {<<"/api/v1/msg/offline">>, <<"GET">>, offline} orelse
             Route =:= {<<"/api/v1/msg/offline_ack">>, <<"POST">>, offline_ack} orelse
             Route =:= {<<"/api/v1/group_member/alias">>, <<"PUT">>, alias} orelse
             Route =:= {<<"/api/v1/group_member/alias">>, <<"GET">>, alias} orelse

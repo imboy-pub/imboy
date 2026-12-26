@@ -5,7 +5,7 @@
 # cors_widget_origins）。本检查在 backend 蓝绿部署前置跑一次：远端配置
 # 真源（overlay 输入）必须含全部必需键且值非空，缺失即拒绝部署。
 #
-# 由 imboy-deploy.sh source 后调用：check_prod_config SSH_OPTS "$SERVER_USER@$SERVER_HOST" "$SERVER_PORT"
+# 由 imboy-deploy.sh source 后调用：check_prod_config "$SERVER_USER@$SERVER_HOST" "$SERVER_PORT"
 # （依赖宿主的 ok/fail 与 SSH_OPTS 数组、SSH ControlMaster 免密通道。）
 #
 # 维护纪律：后端新增「无合理默认值、缺配即 fail-closed」的配置键时，
@@ -103,8 +103,23 @@ check_prod_config_verdicts() {
       check_prod_env_layer "$host" "$port"
       ok "生产配置键预检通过（sys.config ${#REQUIRED_KEYS[@]} 键 + $(journal_source_note) + env 层 ${#REQUIRED_ENV_VARS[@]} 变量齐全非空）"
       ;;
+    BOOT_CONFIG=FAIL*journal_rekey_txn_incomplete*)
+      # Backend 探测将未完成重签事务交给部署入口。入口核对完整提交、派生名和已有
+      # 事务标记后，才允许同一候选进入离线续跑；启动前守卫另检查重签事务目标。
+      if [[ "${PROBE_JOURNAL_MEMBER:-0}" == "1" ]]; then
+        # 信号变量：imboy-deploy.sh source 本文件后读取，据此把重签事务未收敛的
+        # 续跑按既有发布绑定进入离线时序（启动前守卫核对清单目标后 resume）。
+        # shellcheck disable=SC2034
+        TXN_INCOMPLETE_RETRY=1
+        check_prod_env_layer "$host" "$port"
+        ok "生产配置键预检通过（sys.config ${#REQUIRED_KEYS[@]} 键 + env 层 ${#REQUIRED_ENV_VARS[@]} 变量齐全非空；重签事务未收敛，同一候选续跑将在启动前守卫处核对清单目标后 resume）"
+      else
+        fail "生产配置不满足启动级要求: $boot_verdict
+  修复：$(journal_fail_hint "$boot_verdict")。"
+      fi
+      ;;
     BOOT_CONFIG=FAIL*journal_member_node_mismatch*)
-      # 探测模式：Journal 数据目录已有落盘成员，节点名取自落盘身份而不是配置。
+      # 探测模式：读取 Journal 已落盘成员供入口比较；候选节点名仍由发布提交派生。
       if [[ "${PROBE_JOURNAL_MEMBER:-0}" != 1 ]]; then
         fail "生产配置不满足启动级要求: $boot_verdict
   修复：$(journal_fail_hint "$boot_verdict")。
@@ -157,6 +172,24 @@ journal_fail_hint() {
       printf '%s' "{imboy, [...]} 缺 Journal projector 回调 {projector_callback, msg_journal_c2c_projector_callback}（代码无缺省），或在 .env.deploy 设 DEPLOY_JOURNAL_DATA_DIR 由发布自动补齐" ;;
     *projector_*)
       printf '%s' "按 msg_journal_projector:validate_config/0 核对 {imboy, [...]} 的 projector_* 键（回调须为 msg_journal_c2c_projector_callback，数值键须为正整数）" ;;
+    *journal_rekey_txn_incomplete*)
+      printf '%s' "Journal 数据目录存在未完成的重签事务（rekey-txn 残留）。用同一候选重试 api --offline，
+  发布链会自动 resume 后重跑守卫；遗留事务目标名不是本候选时，先按部署手册「重签中断」
+  人工核查 <journal_dir>/rekey-txn/。未完成事务下启动路径一律拒绝" ;;
+    *journal_rekey_length_mismatch*)
+      printf '%s' "候选节点名与落盘成员长度不同，不能原地重签。生产候选身份由完整 Git 提交派生，
+  DEPLOY_NODE_NAME 不可覆写；请保留现场并按 Journal 运维流程迁移数据目录" ;;
+    *journal_member_node_mismatch*)
+      printf '%s' "核对原 release 与 Journal 落盘成员的身份；换名按同一提交的离线重签流程处置，不覆写 DEPLOY_NODE_NAME" ;;
+    *journal_machine_version_release_*|*journal_machine_version_override_*)
+      printf '%s' "候选 release 的 Journal 机器版本无法确定或与 --release-machine-version 声明值不一致；
+  重建/重装携带有效 imboy_journal_wal_machine.beam 的候选 release，禁止伪报版本号绕过守卫" ;;
+    *journal_machine_version_ahead_of_release*)
+      printf '%s' "落盘 Journal 有效机器版本高于候选 release 机器版本；升级须用 >= 落盘版本的候选 release，
+  回滚须走升级前备份恢复（rollback 校验 .preupgrade-* 清单后还原），禁止删除/改名数据目录" ;;
+    *journal_machine_version_on_disk_*|*journal_storage_format_*)
+      printf '%s' "已有 Journal 落盘成员但机器版本/持久化格式无法确定（unknown/none 或格式标记缺失/非法），
+  无法证明与候选兼容；保留现场，按部署手册「Journal 数据目录与节点名 / 机器版本只升不降」核查" ;;
     *)
       printf '%s' "按 config/sys.config.example 的 {imboy_journal, [...]} 段核对" ;;
   esac

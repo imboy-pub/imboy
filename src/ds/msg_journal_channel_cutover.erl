@@ -326,16 +326,18 @@ replicate_audience(Channel, Timeout) when is_integer(Timeout), Timeout > 0 ->
 
 audience_command(Tenant, Operation, Timeout) ->
     try
-        imboy_journal:channel_audience(Tenant, Operation, Timeout)
+        msg_journal_route:channel_audience(Tenant, Operation, Timeout)
     catch
         error:undef -> {error, unsupported_command}
     end.
 
 recover_audience(Channel, Partition, Deadline) ->
-    case imboy_journal:partition_head(Partition, audience_time_left(Deadline)) of
+    case msg_journal_route:partition_head(Partition, audience_time_left(Deadline)) of
         {ok, {{_, _}, Head}, _} when is_integer(Head), Head > 0 ->
             case
-                imboy_journal:read_partition_page(Partition, Head, 1, audience_time_left(Deadline))
+                msg_journal_route:read_partition_page(
+                    Partition, Head, 1, audience_time_left(Deadline)
+                )
             of
                 {ok, {ok, [#{partition_key := Partition, partition_seq := Head} = Event]}, _} ->
                     verify_audience_event(Channel, Event, Deadline);
@@ -347,7 +349,7 @@ recover_audience(Channel, Partition, Deadline) ->
     end.
 
 verify_audience_event(Channel, #{payload := Payload} = Event, Deadline) when is_binary(Payload) ->
-    case imboy_journal:verify_fenced_event(Event, audience_time_left(Deadline)) of
+    case msg_journal_route:verify_fenced_event(Event, audience_time_left(Deadline)) of
         {ok, ok, _} ->
             try json:decode(Payload) of
                 #{

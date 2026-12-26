@@ -245,6 +245,13 @@ qrcode(Req0, State) ->
             RedirectUrl = config_ds:env(redirect_url, <<"http://www.imboy.pub">>),
             Req = cowboy_req:reply(302, #{<<"Location">> => RedirectUrl}, Req0),
             {ok, Req, State};
+        _ when Uid =:= undefined ->
+            %% BUG-003（API 验收 2026-12-19）：契约要求 id 必填（UserIdQuery
+            %% required=true），缺失时原实现 ec_cnv:to_integer(undefined)
+            %% 无匹配子句 → function_clause → HTTP 500 空 body。改为与其他
+            %% handler 一致的「缺少ID参数」错误信封。
+            elib_response:error(Req0, <<"缺少ID参数"/utf8>>),
+            {ok, Req0, State};
         _ ->
             Uid2 = ec_cnv:to_integer(Uid),
             Column = <<"id,nickname,gender,avatar,sign,region,status">>,
@@ -313,17 +320,13 @@ change_state(Req0, State) ->
 setting(Req0, State) ->
     CurrentUid = auth_ds:current_uid(State),
     PostVals = elib_param:post(Req0),
-    Li = maps:get(<<"setting">>, PostVals, []),
-    % ?DEBUG_LOG({CurrentUid, Li}),
-    try user_logic:save_settings(CurrentUid, Li) of
-        _ ->
-            elib_response:success(Req0, #{}, "success.")
-    catch
-        error:function_clause ->
-            elib_response:error(Req0, <<"不支持的设置项"/utf8>>);
-        error:Err1 ->
-            ok = ?DEBUG_LOG([err1, Err1]),
-            elib_response:error(Req0, <<"设置保存失败"/utf8>>, ?ERR_OPERATION_FAILED)
+    case user_logic:save_settings(CurrentUid, maps:get(<<"setting">>, PostVals, undefined)) of
+        ok ->
+            elib_response:success(Req0, #{}, "success.");
+        {error, invalid_setting} ->
+            elib_response:error_with_status(Req0, 422, <<"不支持的设置项"/utf8>>, 422);
+        {error, unavailable} ->
+            elib_response:error_with_status(Req0, 503, <<"设置保存失败"/utf8>>, 503)
     end.
 
 %% @doc 修改用户信息

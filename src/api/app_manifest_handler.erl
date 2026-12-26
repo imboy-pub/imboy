@@ -51,6 +51,7 @@ build_manifest() ->
     Base = #{
         <<"manifest_hash">> => imboy_feature:manifest_hash(),
         <<"manifest_schema_version">> => imboy_feature:manifest_schema_version(),
+        <<"group_contracts">> => #{<<"create_request_id">> => 1},
         <<"compiled_features">> => [
             atom_to_binary(Feature, utf8)
          || Feature <- imboy_feature:compiled_features()

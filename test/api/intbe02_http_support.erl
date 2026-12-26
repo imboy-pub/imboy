@@ -28,6 +28,7 @@
 -export([
     setup_all/0,
     teardown_all/1,
+    with_rate_limits/2,
     http/3,
     http/4,
     http/5,
@@ -155,20 +156,32 @@ setup_all() ->
     end.
 
 setup_with_limiter() ->
+    Previous = snapshot_config(
+        [
+            {throttle, rates},
+            {imboy, dsync_enabled},
+            {imboy, enterprise_internal_rate_limits},
+            {imboy, enterprise_internal_cursor_signing_key}
+        ],
+        [api_per_user, api_per_user_burst | enterprise_internal_rate:buckets()]
+    ),
     LimiterOwner = ensure_limiter_owner(),
     try
-        setup_all(LimiterOwner)
+        setup_all(LimiterOwner, Previous)
     catch
         Class:Reason:Stack ->
             raise_after_cleanup(
                 Class,
                 Reason,
                 Stack,
-                [fun() -> stop_limiter_owner(LimiterOwner) end]
+                [
+                    fun() -> stop_limiter_owner(LimiterOwner) end,
+                    fun() -> restore_config(Previous) end
+                ]
             )
     end.
 
-setup_all(LimiterOwner) ->
+setup_all(LimiterOwner, Previous) ->
     try
         elib_tsid:init(#{dc_id => 1, node_id => 1, dc_bits => 3})
     catch
@@ -178,11 +191,13 @@ setup_all(LimiterOwner) ->
     %% 夹具卫生（rv7 全量实证）：注入前保存、teardown 复原——共享 VM 内
     %% 不向后续根泄漏覆写后的 rates（app boot 启动校验按 -config 真值判
     %% 旧/新混跑，残留注入会连环拒启）。
-    PreviousRates = application:get_env(throttle, rates),
     application:set_env(throttle, rates, [
         {api_per_user, 100000, per_minute},
         {api_per_user_burst, 100000, per_second}
     ]),
+    %% Marker fixture boots no imboy_cache_sync; the fenced policy snapshot
+    %% cache requires single-node dsync mode (same as eunit_runner test env).
+    application:set_env(imboy, dsync_enabled, false),
     {ok, _} = application:ensure_all_started(throttle),
     try
         throttle:setup(api_per_user, 100000, per_minute)
@@ -212,7 +227,7 @@ setup_all(LimiterOwner) ->
     setup_stages(
         State#{
             limiter_owner => LimiterOwner,
-            previous_throttle_rates => PreviousRates
+            previous_config => Previous
         },
         [
             fun snapshot_default_pool/1,
@@ -221,6 +236,11 @@ setup_all(LimiterOwner) ->
                 Pid = ensure_pool(S),
                 S#{owned_pool_pid => Pid}
             end,
+            fun(S) ->
+                ok = clear_account_id_batch(),
+                S
+            end,
+            fun ensure_cache_meta_stage/1,
             fun setup_seed/1,
             fun(S) ->
                 %% Never adopt or clear a table from a different fixture.
@@ -254,11 +274,59 @@ setup_stages(State, [Step | Rest]) ->
             setup_stages(Next, Rest);
         {error, Class, Reason, Stack} ->
             raise_after_cleanup(Class, Reason, Stack, [
+                fun() -> stop_cache_meta(State) end,
                 fun() -> stop_owned_listener(State) end,
                 fun() -> delete_owned_covered(State) end,
                 fun() -> release_owned_pool(State) end,
                 fun() -> inttest_marker_db:release(State) end
             ])
+    end.
+
+%% Marker suites do not boot imboy_app/imboy_cache_sync; fenced cache keys
+%% (policy snapshot) still require the sync meta ETS table. Own a minimal
+%% table only while this fixture runs, and only when no app instance owns it.
+ensure_cache_meta_stage(State) ->
+    case ets:whereis(imboy_cache_meta) of
+        undefined ->
+            Parent = self(),
+            Pid = spawn(fun() ->
+                ets:new(imboy_cache_meta, [
+                    named_table, public, set, {read_concurrency, true}
+                ]),
+                Parent ! {cache_meta_ready, self()},
+                receive
+                    stop -> ok
+                end
+            end),
+            receive
+                {cache_meta_ready, Pid} -> ok
+            after 5000 ->
+                exit(Pid, kill),
+                erlang:error(cache_meta_owner_timeout)
+            end,
+            Monitor = erlang:monitor(process, Pid),
+            State#{cache_meta_owner => {Pid, Monitor}};
+        _ ->
+            State
+    end.
+
+stop_cache_meta(State) ->
+    case maps:get(cache_meta_owner, State, undefined) of
+        undefined ->
+            ok;
+        {Pid, Monitor} ->
+            Pid ! stop,
+            receive
+                {'DOWN', Monitor, process, Pid, _} -> ok
+            after 2000 ->
+                exit(Pid, kill),
+                receive
+                    {'DOWN', Monitor, process, Pid, _} -> ok
+                after 2000 -> ok
+                end
+            end,
+            erlang:demonitor(Monitor, [flush]),
+            ok
     end.
 
 setup_seed(State) ->
@@ -267,6 +335,7 @@ setup_seed(State) ->
         ok = sql_exec(C, <<"BEGIN">>),
         Creds = seed_matrix(C),
         ok = sql_exec(C, <<"COMMIT">>),
+        ok = ensure_policy_snapshot(),
         State#{fixture_credentials => Creds}
     catch
         Class:Reason:Stack ->
@@ -276,6 +345,21 @@ setup_seed(State) ->
                 Stack,
                 [fun() -> sql_exec(C, <<"ROLLBACK">>) end]
             )
+    end.
+
+%% Marker HTTP check suites boot cowboy/pool without imboy_app, so the
+%% cached policy snapshot normally warmed by imboy_app is absent and the
+%% feature gate fails closed with 503. Warm it once from this fixture DB
+%% when missing; an app-boot cache is preserved untouched.
+ensure_policy_snapshot() ->
+    case config_ds:cached_policy_values() of
+        {ok, _} ->
+            ok;
+        {error, _} ->
+            case config_ds:warm_policy_values() of
+                ok -> ok;
+                {error, Reason} -> erlang:error({policy_snapshot_unavailable, Reason})
+            end
     end.
 
 setup_result(State) ->
@@ -297,6 +381,96 @@ setup_result(State) ->
         cred_ro => maps:get(cred_ro, Creds),
         cred_sso => maps:get(cred_sso, Creds)
     }).
+
+%% Capture only configuration, not traffic counters. A pre-existing scope is
+%% restored only if the same controller still owns it.
+snapshot_config(Keys, Scopes) ->
+    Env = [{App, Key, application:get_env(App, Key)} || {App, Key} <- Keys],
+    Runtime = lists:filtermap(
+        fun(Scope) ->
+            Owner = scope_owner(Scope),
+            case {Owner, scope_configuration(Scope, Owner)} of
+                {undefined, rate_not_set} ->
+                    false;
+                {Owner, {ok, Limit, Interval, _}} when is_pid(Owner) ->
+                    {true, {Scope, Owner, Limit, Interval}};
+                _ ->
+                    error({intbe02_unstable_throttle_scope, Scope})
+            end
+        end,
+        Scopes
+    ),
+    {Env, Runtime}.
+
+scope_owner(Scope) ->
+    case whereis(throttle_sup) of
+        undefined ->
+            undefined;
+        Sup ->
+            case lists:keyfind({throttle, Scope}, 1, supervisor:which_children(Sup)) of
+                {_, Owner, worker, _} when is_pid(Owner) -> Owner;
+                false -> undefined;
+                _ -> error({intbe02_unstable_throttle_scope, Scope})
+            end
+    end.
+
+scope_configuration(Scope, Owner) ->
+    Config = throttle:configuration(Scope),
+    case scope_owner(Scope) of
+        Owner -> Config;
+        _ -> error({intbe02_throttle_owner_changed, Scope})
+    end.
+
+restore_runtime_scope(Scope, Owner, Limit, Interval) ->
+    case scope_configuration(Scope, Owner) of
+        {ok, Limit, Interval, _} ->
+            ok;
+        {ok, _, _, _} ->
+            %% Match the pinned vendor/throttle configure protocol, but address
+            %% the snapshotted worker directly. Resolving by Scope again could
+            %% reconfigure a replacement between the check and the call.
+            ok = gen_server:call(Owner, {configure, Limit, Interval}, 5000),
+            {ok, Limit, Interval, _} = scope_configuration(Scope, Owner),
+            ok;
+        _ ->
+            error({intbe02_throttle_scope_missing, Scope})
+    end.
+
+restore_config({Env, Runtime}) ->
+    Operations =
+        [
+            fun() ->
+                case Value of
+                    undefined -> ok = application:unset_env(App, Key);
+                    {ok, Prior} -> ok = application:set_env(App, Key, Prior)
+                end
+            end
+         || {App, Key, Value} <- Env
+        ] ++
+            [
+                fun() -> restore_runtime_scope(Scope, Owner, Limit, Interval) end
+             || {Scope, Owner, Limit, Interval} <- Runtime
+            ],
+    case [E || {error, _, _, _} = E <- [cleanup_capture(F) || F <- Operations]] of
+        [] -> ok;
+        Errors -> error({intbe02_config_restore_failed, Errors})
+    end.
+
+with_rate_limits(Limits, Fun) when is_map(Limits), is_function(Fun, 0) ->
+    Previous = snapshot_config(
+        [{imboy, enterprise_internal_rate_limits}], enterprise_internal_rate:buckets()
+    ),
+    try
+        ok = application:set_env(imboy, enterprise_internal_rate_limits, Limits),
+        Fun()
+    of
+        Value ->
+            ok = restore_config(Previous),
+            Value
+    catch
+        Class:Reason:Stack ->
+            raise_after_cleanup(Class, Reason, Stack, [fun() -> restore_config(Previous) end])
+    end.
 
 cleanup_capture(Fun) ->
     try
@@ -435,8 +609,26 @@ stop_fixture_pool(State) ->
                     true = lists:member(
                         {pooler, Pid, worker, [pooler]}, supervisor:which_children(Sup)
                     ),
-                    ok = pooler:rm_pool(pgsql)
+                    try
+                        clear_account_id_batch()
+                    after
+                        ok = pooler:rm_pool(pgsql)
+                    end
             end
+    end.
+
+%% The live allocator caches IDs reserved by a PostgreSQL sequence. This
+%% test-only fixture swaps the global pgsql pool between independent databases
+%% in one BEAM, so discard unclaimed IDs before using a different sequence.
+%% Keep the singleton and its supervision in place; never reset the database
+%% sequence or stop an allocator owned by another scope.
+clear_account_id_batch() ->
+    case whereis(imboy_account_allocator) of
+        undefined ->
+            ok;
+        Allocator ->
+            [] = sys:replace_state(Allocator, fun(Batch) when is_list(Batch) -> [] end),
+            ok
     end.
 
 restore_default_pool(State) ->
@@ -483,19 +675,13 @@ teardown_existing(State) ->
     Results = [
         cleanup_capture(F)
      || F <- [
+            fun() -> stop_cache_meta(State) end,
             fun() -> stop_owned_listener(State) end,
             fun() -> delete_owned_covered(State) end,
             fun() -> stop_limiter_owner(maps:get(limiter_owner, State, undefined)) end,
-            fun() -> application:unset_env(imboy, enterprise_internal_cursor_signing_key) end,
-            fun() -> application:unset_env(imboy, enterprise_internal_rate_limits) end,
-            fun() ->
-                case maps:get(previous_throttle_rates, State, missing) of
-                    missing -> ok;
-                    {ok, PreviousRates} -> application:set_env(throttle, rates, PreviousRates);
-                    undefined -> application:unset_env(throttle, rates)
-                end
-            end,
-            fun() -> release_owned_pool(State) end
+            fun() -> restore_config(maps:get(previous_config, State)) end,
+            fun() -> release_owned_pool(State) end,
+            fun() -> inttest_marker_db:release(State) end
         ]
     ],
     case [E || {error, _, _, _} = E <- Results] of
@@ -677,6 +863,7 @@ fixture(grp_b, _) -> ?GRP_B;
 fixture(prj_a1, _) -> ?PRJ_A1;
 fixture(chn_a1, _) -> ?CHN_A1;
 fixture(chn_a2, _) -> ?CHN_A2;
+fixture(prin_a, _) -> ?PRIN_A;
 fixture(ext_h1, _) -> ?EXT_H1;
 fixture(ext_h2, _) -> ?EXT_H2;
 fixture(ext_h3, _) -> ?EXT_H3;
@@ -889,9 +1076,11 @@ seed_mapping(C, OrgId, AppId, Ext, Uid) ->
     end.
 
 issue_credential(C, OrgId, AppId, Secret) ->
-    {ok, #{credential := Full}} =
-        enterprise_internal_ops:issue_credential_tx(C, OrgId, AppId, Secret, undefined),
-    Full.
+    %% R10：产品面应用凭证签发入口已删除；本夹具只在测试库直接写入一条
+    %% 历史形状行，供旧凭证域拒绝断言/历史数据回放使用（不得进入产品路径）。
+    {ok, #{credential := Credential}} =
+        legacy_app_credential_fixture:issue_tx(C, OrgId, AppId, Secret),
+    Credential.
 
 app_id(C, Key) ->
     maps:get(
@@ -969,8 +1158,8 @@ release_created_pool(Parent, Sup) ->
 %%% HTTP（裸 TCP，定长 body，返回 #{status, headers, body, json}）
 %%%===================================================================
 
-%% FullCredential 是 issue_credential_tx 返回的完整凭证（ib_int_<id>.<secret>）。
-auth(<<"ib_int_", _/binary>> = FullCredential) ->
+%% FullCredential 历史形态完整凭证（<id>.<secret>）：仅退役域拒绝腿使用。
+auth(<<"r10legacy_", _/binary>> = FullCredential) ->
     #{signed_credential => FullCredential};
 auth(FullCredential) when is_binary(FullCredential) ->
     #{<<"authorization">> => <<"Bearer ", FullCredential/binary>>}.
@@ -1312,7 +1501,12 @@ with_public_dns(Fun) ->
     end,
     try
         ok = meck:expect(
-            inet, getaddrs, fun("oa.customer.example.com", inet) -> {ok, [?PUBLIC_IP]} end
+            inet,
+            getaddrs,
+            fun
+                ("oa.customer.example.com", inet) -> {ok, [?PUBLIC_IP]};
+                (Host, Family) -> meck:passthrough([Host, Family])
+            end
         )
     catch
         _:_ -> ok

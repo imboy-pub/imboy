@@ -6,10 +6,10 @@ post:
     与 App 重放共享同一 replay 核与 uq_ewh_delivery_replay_inflight 在途唯一仲裁；仅终态（success/dead）可重放。
   operationId: integrationWebhookReplay
   security:
-    - ibIntHmacCredential: []
-      ibIntHmacTimestamp: []
-      ibIntHmacNonce: []
-      ibIntHmacSignature: []
+    - ibsHmacCredential: []
+      ibsHmacTimestamp: []
+      ibsHmacNonce: []
+      ibsHmacSignature: []
   parameters:
   - name: delivery_id
     in: path

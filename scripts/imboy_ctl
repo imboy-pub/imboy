@@ -541,17 +541,218 @@ do_msg_send(Args) ->
     {ok, Node} = connect_node(Args),
     From = maps:get(from, Args),
     ToInt = maps:get('to', Args),
-    To = integer_to_binary(ToInt),
     Text = maps:get(text, Args),
-    Now = do_rpc(Node, Args, erlang, system_time, [millisecond]),
-    MsgId = iolist_to_binary([<<"ctl_">>, integer_to_binary(Now)]),
-    Payload = #{<<"msg_type">> => <<"text">>,
-                <<"text">> => Text,
-                <<"body">> => Text},
-    PayloadJson = do_rpc(Node, Args, jsone, encode, [Payload, [native_utf8]]),
-    case do_rpc(Node, Args, msg_c2c_logic, c2c, [MsgId, From, To, PayloadJson]) of
-        ok -> {ok, MsgId};
-        Other -> {error, Other}
+    %% Journal C2C 只受理服务端 WS 盖章的 journal_auth_context + 本进程预签租约；
+    %% 直接 RPC msg_c2c_logic:c2c/4 无此上下文必被拒（N9）。
+    %% CLI 作为真实 WS 客户端发送：使用按 UID 派生的固定合成 DID（绝不登录/踢出
+    %% 用户手机既有会话），先 action=journal_c2c_lease 预签租约，再发普通 text 帧。
+    ws_c2c_send(Node, Args, From, ToInt, Text).
+
+ws_c2c_send(Node, Args, From, ToInt, Text)
+  when is_integer(From), From > 0, is_integer(ToInt), ToInt > 0, is_binary(Text) ->
+    CreatedAt = do_rpc(Node, Args, elib_dt, now, []),
+    NowMs = do_rpc(Node, Args, erlang, system_time, [millisecond]),
+    RandBin = do_rpc(Node, Args, crypto, strong_rand_bytes, [4]),
+    Uniq = do_rpc(Node, Args, binary, encode_hex, [RandBin]),
+    MsgId = iolist_to_binary([<<"ctl_">>, integer_to_binary(NowMs), <<"_">>, Uniq]),
+    case byte_size(MsgId) =< 40 of
+        true ->
+            ws_c2c_send_inner(Node, Args, From, ToInt, Text, CreatedAt, NowMs, Uniq, MsgId);
+        false ->
+            {error, msg_id_too_long}
+    end;
+ws_c2c_send(_Node, _Args, _From, _To, _Text) ->
+    {error, invalid_send_args}.
+
+ws_c2c_send_inner(Node, Args, From, ToInt, Text, CreatedAt, NowMs, Uniq, MsgId) ->
+    case ws_prepare_sender(Node, Args, From, CreatedAt) of
+        {ok, Did, Token} ->
+            case ws_start_client_deps(Node, Args) of
+                ok ->
+                    Port = ws_http_port(Node, Args),
+                    Host = os:getenv("IMBOY_WS_HOST", "127.0.0.1"),
+                    ws_run_session(Host, Port, Token, Did, From, ToInt, Text, CreatedAt, NowMs, Uniq, MsgId);
+                {error, _} = Err0 -> Err0
+            end;
+        {error, _} = Err -> Err
+    end.
+
+ws_prepare_sender(Node, Args, From, CreatedAt) ->
+    Digest = do_rpc(Node, Args, crypto, hash, [sha256, integer_to_binary(From)]),
+    Hex = binary:part(do_rpc(Node, Args, binary, encode_hex, [Digest]), 0, 16),
+    Did = <<"imboy-ctl-", Hex/binary>>,
+    SaveRes = do_rpc(Node, Args, user_device_ds, save, [
+        CreatedAt, From, Did,
+        #{<<"cos">> => <<"android">>, <<"dvsn">> => <<"1.0.0">>, <<"dname">> => <<"imboy-ctl">>}
+    ]),
+    case SaveRes of
+        {ok, _} ->
+            case do_rpc(Node, Args, auth_session_ds, current_epoch, [From]) of
+                {ok, Epoch} ->
+                    case do_rpc(Node, Args, token_ds, issue_device_session, [From, Did, Epoch]) of
+                        #{<<"token">> := Token} when is_binary(Token) -> {ok, Did, Token};
+                        _ -> {error, token_issue_failed}
+                    end;
+                _ ->
+                    {error, session_epoch_failed}
+            end;
+        _ ->
+            {error, device_register_failed}
+    end.
+
+ws_start_client_deps(Node, Args) ->
+    Rpaths = do_rpc(Node, Args, code, get_path, []),
+    Selected = [
+        P || P <- Rpaths, is_list(P),
+        lists:any(fun(K) -> string:find(P, K) =/= nomatch end, ["/gun-", "/cowlib-", "/jsone-"])
+    ],
+    lists:foreach(fun(P) -> code:add_pathz(P) end, Selected),
+    case application:ensure_all_started(gun) of
+        {ok, _} -> ok;
+        {error, Reason} -> {error, {gun_start_failed, Reason}}
+    end.
+
+ws_http_port(Node, Args) ->
+    case string:to_integer(os:getenv("IMBOY_WS_PORT", "")) of
+        {Int, ""} when Int > 0, Int < 65536 -> Int;
+        _ -> do_rpc(Node, Args, application, get_env, [imboy, http_port, 9800])
+    end.
+
+ws_run_session(Host, Port, Token, Did, From, ToInt, Text, CreatedAt, NowMs, Uniq, MsgId) ->
+    try
+        {ok, Pid} = gun:open(Host, Port, #{protocols => [http], retry => 0}),
+        try
+            case gun:await_up(Pid, 3000) of
+                {ok, http} ->
+                    ws_upgrade_and_send(Pid, Token, Did, From, ToInt, Text, CreatedAt, NowMs, Uniq, MsgId);
+                Other ->
+                    {error, {ws_connect_failed, Other}}
+            end
+        after
+            gun:close(Pid)
+        end
+    catch
+        Class:Reason ->
+            {error, {ws_client_error, Class, ws_safe_reason(Reason)}}
+    end.
+
+ws_upgrade_and_send(Pid, Token, Did, From, ToInt, Text, CreatedAt, NowMs, Uniq, MsgId) ->
+    Ref = gun:ws_upgrade(
+        Pid,
+        "/api/v1/ws",
+        [
+            {<<"authorization">>, <<"Bearer ", Token/binary>>},
+            {<<"did">>, Did},
+            {<<"cos">>, <<"android">>},
+            {<<"vsn">>, <<"1.0.0">>}
+        ],
+        #{protocols => [{<<"imboy-json">>, gun_ws_h}]}
+    ),
+    case gun:await(Pid, Ref, 4000) of
+        {upgrade, _, _} ->
+            LeaseId = iolist_to_binary([<<"ctl_l_">>, integer_to_binary(NowMs), <<"_">>, Uniq]),
+            ToBin = integer_to_binary(ToInt),
+            FromBin = integer_to_binary(From),
+            LeaseFrame = #{
+                <<"id">> => LeaseId,
+                <<"type">> => <<"C2C">>,
+                <<"action">> => <<"journal_c2c_lease">>,
+                <<"msg_type">> => <<"text">>,
+                <<"from">> => FromBin,
+                <<"to">> => ToBin,
+                <<"created_at">> => CreatedAt,
+                <<"payload">> => #{<<"text">> => <<"lease">>}
+            },
+            gun:ws_send(Pid, Ref, {text, jsone:encode(LeaseFrame, [native_utf8])}),
+            LeaseDeadline = erlang:monotonic_time(millisecond) + 4000,
+            case ws_wait_ack(Pid, Ref, LeaseId, LeaseDeadline) of
+                {ok, LeaseAck} ->
+                    case maps:get(<<"type">>, LeaseAck, <<>>) of
+                        <<"C2C_SERVER_ACK">> ->
+                            SendDeadline = erlang:monotonic_time(millisecond) + 4500,
+                            ws_commit_text(Pid, Ref, MsgId, FromBin, ToBin, Text, CreatedAt, SendDeadline);
+                        _ ->
+                            {error, {lease_rejected, ws_reply_reason(LeaseAck)}}
+                    end;
+                {error, _} = Err ->
+                    Err
+            end;
+        {response, _, Status, _} ->
+            {error, {ws_upgrade_rejected, Status}};
+        _ ->
+            {error, ws_upgrade_failed}
+    end.
+
+ws_commit_text(Pid, Ref, MsgId, FromBin, ToBin, Text, CreatedAt, Deadline) ->
+    Frame = #{
+        <<"id">> => MsgId,
+        <<"type">> => <<"C2C">>,
+        <<"msg_type">> => <<"text">>,
+        <<"from">> => FromBin,
+        <<"to">> => ToBin,
+        <<"created_at">> => CreatedAt,
+        <<"payload">> => #{<<"text">> => Text}
+    },
+    gun:ws_send(Pid, Ref, {text, jsone:encode(Frame, [native_utf8])}),
+    case ws_wait_ack(Pid, Ref, MsgId, Deadline) of
+        {ok, Reply} ->
+            case maps:get(<<"conv_seq">>, Reply, undefined) of
+                Seq when is_integer(Seq) -> {ok, MsgId};
+                _ -> {error, {send_rejected, ws_reply_reason(Reply)}}
+            end;
+        {error, _} = Err ->
+            Err
+    end.
+
+ws_wait_ack(Pid, Ref, MsgId, Deadline) ->
+    Remaining = Deadline - erlang:monotonic_time(millisecond),
+    if
+        Remaining =< 0 ->
+            {error, ws_ack_timeout};
+        true ->
+            receive
+                {gun_ws, Pid, Ref, {text, Body}} ->
+                    case ws_decode_frame(Body) of
+                        Frame when is_map(Frame) ->
+                            Id = maps:get(<<"id">>, Frame, undefined),
+                            InReplyTo = maps:get(<<"in_reply_to">>, Frame, undefined),
+                            case Id =:= MsgId orelse InReplyTo =:= MsgId of
+                                true -> {ok, Frame};
+                                false -> ws_wait_ack(Pid, Ref, MsgId, Deadline)
+                            end;
+                        _ ->
+                            ws_wait_ack(Pid, Ref, MsgId, Deadline)
+                    end;
+                {gun_ws, Pid, Ref, {close, _, _}} ->
+                    {error, ws_closed};
+                {gun_down, Pid, _, _, _} ->
+                    {error, ws_down}
+            after Remaining ->
+                {error, ws_ack_timeout}
+            end
+    end.
+
+ws_decode_frame(Body) ->
+    try jsone:decode(Body) catch _:_ -> undefined end.
+
+ws_reply_reason(Frame) ->
+    Action = maps:get(<<"action">>, Frame, maps:get(<<"type">>, Frame, unknown)),
+    Payload = maps:get(<<"payload">>, Frame, #{}),
+    Detail = case is_map(Payload) of
+        true -> maps:get(<<"reason">>, Payload, undefined);
+        false -> undefined
+    end,
+    case is_binary(Detail) of
+        true -> {Action, Detail};
+        false -> Action
+    end.
+
+ws_safe_reason(Reason) ->
+    %% 防止异常栈携带 token/连接头细节，仅保留有界原子/元组骨架
+    case Reason of
+        A when is_atom(A) -> A;
+        T when is_tuple(T), tuple_size(T) >= 1, is_atom(element(1, T)) -> element(1, T);
+        _ -> redacted
     end.
 
 handle_msg_status(Args) ->

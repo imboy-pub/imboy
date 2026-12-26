@@ -1,30 +1,17 @@
 -module(enterprise_oa_login_repo).
 -moduledoc "Inbound OA login ticket persistence; all operations use the caller's transaction.".
 -export([
-    issue_tx/6,
+    issue_system_tx/6,
     lock_tx/3,
     pending_tx/4,
     consume_tx/2,
-    authority_tx/3,
-    person_tx/3,
+    authority_system_tx/4,
+    person_system_tx/3,
     human_tx/2,
     device_tx/4,
     web_device_tx/4,
     epoch_tx/2
 ]).
-
-issue_tx(C, Digest, App, Cred, External, {Intent, Challenge}) ->
-    one(
-        elib_pg:query(
-            C,
-            <<
-                "INSERT INTO enterprise_oa_login_ticket "
-                "(digest,application_id,credential_id,external_user_id,intent,challenge) "
-                "VALUES($1,$2,$3,$4,$5,$6) RETURNING expires_at"
-            >>,
-            [Digest, App, Cred, External, Intent, Challenge]
-        )
-    ).
 
 lock_tx(C, Digest, Stage) ->
     one(
@@ -63,30 +50,56 @@ consume_tx(C, Digest) ->
         )
     ).
 
-%% Recheck issuer lifecycle under transaction locks.
-authority_tx(C, App, Cred) ->
+%% IMBOY_Internal_API_ROOT R05b/R07：INT-44 系统腿签发——票据凭
+%% (integration_system_id, integration_key_id) 落位，并冻结 binding
+%% 决议的 organization_id（exchange 重校与审计锚点）。
+issue_system_tx(C, Digest, SysId, KeyId, Org, {External, Intent, Challenge}) ->
     one(
         elib_pg:query(
             C,
             <<
-                "SELECT a.organization_id,a.application_key FROM enterprise_application a "
-                "JOIN enterprise_application_credential c ON c.application_id=a.id "
-                "WHERE a.id=$1 AND c.id=$2 AND a.status='active' AND c.status='active' "
-                "AND (c.expires_at IS NULL OR c.expires_at>clock_timestamp()) "
-                "FOR UPDATE OF a FOR SHARE OF c"
+                "INSERT INTO enterprise_oa_login_ticket "
+                "(digest,integration_system_id,integration_key_id,organization_id,"
+                "external_user_id,intent,challenge) "
+                "VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING expires_at"
             >>,
-            [App, Cred]
+            [Digest, SysId, KeyId, Org, External, Intent, Challenge]
         )
     ).
 
-person_tx(C, App, External) ->
+%% IMBOY_Internal_API_ROOT R05b/R07：系统票据签发方在环校验（系统
+%% active + key active + binding 可用且 pinned 到签发时冻结的 org）。
+authority_system_tx(C, SysId, KeyId, Org) ->
+    case
+        elib_pg:query(
+            C,
+            <<
+                "SELECT b.organization_id FROM enterprise_integration_system s "
+                "JOIN enterprise_integration_access_key c ON c.integration_system_id=s.id "
+                "JOIN enterprise_integration_org_binding b ON b.system_id=s.id "
+                "WHERE s.id=$1 AND c.id=$2 AND b.organization_id=$3 "
+                "AND s.status='active' AND c.status='active' "
+                "AND (c.expires_at IS NULL OR c.expires_at>clock_timestamp()) "
+                "AND b.organization_id IS NOT NULL "
+                "FOR UPDATE OF s FOR SHARE OF c, b"
+            >>,
+            [SysId, KeyId, Org]
+        )
+    of
+        {ok, [Row]} -> {ok, Row};
+        {ok, []} -> {error, invalid_credential};
+        {error, Reason} -> {error, Reason}
+    end.
+
+%% IMBOY_Internal_API_ROOT R05b/R07：系统源 person 解析（FOR UPDATE）。
+person_system_tx(C, SysId, External) ->
     elib_pg:query(
         C,
         <<
             "SELECT user_id,status,binding_retired FROM enterprise_source_person "
-            "WHERE application_id=$1 AND external_user_id=$2 FOR UPDATE"
+            "WHERE integration_system_id=$1 AND external_user_id=$2 FOR UPDATE"
         >>,
-        [App, External]
+        [SysId, External]
     ).
 
 human_tx(C, Uid) ->

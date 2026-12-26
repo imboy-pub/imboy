@@ -12,7 +12,7 @@
 
 -define(SECRET, <<"e2e_smoke_secret_0123456789abcdef">>).
 %% dispatch 测试同款合成凭证格式（prefix.secret）；key_locator 仅形状用途
--define(CRED, <<"ib_int_996901.synthetic-secret">>).
+-define(CRED, <<"ibs_996901.synthetic-secret">>).
 -define(PATH, <<"/api/internal/v1/application">>).
 
 e2e_infra_smoke_test_() ->

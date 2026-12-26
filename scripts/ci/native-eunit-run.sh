@@ -14,8 +14,8 @@ source "$NATIVE_CI_ROOT/activate.sh"
 OTP_ROOT="$(erl -noshell -eval 'io:format("~s",[code:root_dir()]), halt().')"
 OTP_VERSION="$(tr -d '\r\n' < "$OTP_ROOT/releases/29/OTP_VERSION")"
 ERTS_VERSION="$(erl -noshell -eval 'io:format("~s",[erlang:system_info(version)]), halt().')"
-[[ "$OTP_VERSION" == "29.2" && "$ERTS_VERSION" == "17.1.3" ]] || {
-  echo "Native acceptance requires OTP 29.2 / ERTS 17.1.3; got OTP $OTP_VERSION / ERTS $ERTS_VERSION" >&2
+[[ "$OTP_VERSION" == "29.2.1" && "$ERTS_VERSION" == "17.1.4" ]] || {
+  echo "Native acceptance requires OTP 29.2.1 / ERTS 17.1.4; got OTP $OTP_VERSION / ERTS $ERTS_VERSION" >&2
   exit 2
 }
 printf 'OTP_VERSION=%s\nERTS_VERSION=%s\n' "$OTP_VERSION" "$ERTS_VERSION" > "$NATIVE_CI_ARTIFACTS/runtime-version.txt"
@@ -26,10 +26,15 @@ export PGDATA="$PRIVATE/pgdata" PGHOST=127.0.0.1 PGPORT=55432 PGUSER=imboy_ci PG
 export GARAGE_CONFIG_FILE="$PRIVATE/garage.toml" RUST_LOG=error
 PG_STARTED=0
 GPID=''
+PROOF_PID=''
 cleanup() {
   local rc=$?
   trap - EXIT
   set +e # Every disposal step must run even if earlier diagnostics fail.
+  if [[ -n "$PROOF_PID" ]]; then
+    touch "$W601_PROOF_QUEUE/stop"
+    wait "$PROOF_PID" || rc=1
+  fi
   if [[ -n "$GPID" ]]; then kill -TERM "$GPID" 2>/dev/null || true; wait "$GPID" 2>/dev/null || true; fi
   if [[ "$PG_STARTED" == 1 ]]; then pg_ctl -D "$PGDATA" -m fast -w stop || rc=1; fi
   # Copy only selected service diagnostics after masking generated credentials.
@@ -177,7 +182,7 @@ PY
 
 root_command() {
   # Explicit list avoids inheriting runner access tokens or arbitrary test filters.
-  local -a allowed=(PATH LD_LIBRARY_PATH PG_CONFIG ERL_FLAGS ERL_LIBS PGHOST PGPORT PGUSER PGPASSWORD PGDATABASE EUNIT_CONFIG IMBOY_TEST_CONFIG EUNIT_USE_RELAY EUNIT_RELAY_TARGET EUNIT_OPTS W403_CONFIG_PATH W403_RESOURCE_MANIFEST ATTACHMENT_REVIEW_CONFIG ATTACHMENT_REVIEW_MANIFEST W202_GARAGE_ENDPOINT W202_GARAGE_BUCKET W202_GARAGE_REGION W202_GARAGE_ACCESS_KEY W202_GARAGE_SECRET_KEY IMBOY_GARAGE_ENDPOINT IMBOY_GARAGE_BUCKET IMBOY_GARAGE_PUBLIC_BUCKET IMBOY_GARAGE_PUBLIC_BASE_URL IMBOY_GARAGE_ACCESS_KEY IMBOY_GARAGE_SECRET_KEY IMBOY_ATTACHMENT_REGISTRY_FROM_GARAGE IMBOY_TEST_ENDPOINT IMBOY_TEST_ACCESS IMBOY_TEST_SECRET IMBOY_HIRD_BIN HIRDPOC_PG_HOST HIRDPOC_PG_PORT HIRDPOC_PG_USER HIRDPOC_PG_DB HIRDPOC_PG_PASSWORD DIRECTORY_SYNC_INTTEST_PG_HOST DIRECTORY_SYNC_INTTEST_PG_PORT DIRECTORY_SYNC_INTTEST_PG_USER DIRECTORY_SYNC_INTTEST_PG_PASSWORD OA_CLOUD_MARKER_PORT NATIVE_UID_XML TEXTGUARD_TEST_BINARY TG16_PG_HOST TG16_PG_PORT TG16_PG_USER TG16_PG_DB TG16_PG_PASSWORD TG19_EVIDENCE TEXTGUARD_T2S_TABLE_ID TEXTGUARD_CHECK_SECRET_FILE TEXTGUARD_PUBLISH_SECRET_FILE TG20_SCHEMA_FILE TG20_MIGRATION_UP TG20_MIGRATION_DOWN)
+  local -a allowed=(W601_PROOF_QUEUE EB_TEST_PROOF_QUEUE EB_TEST_PROOF_NAMESPACE PATH LD_LIBRARY_PATH PG_CONFIG ERL_FLAGS ERL_LIBS PGHOST PGPORT PGUSER PGPASSWORD PGDATABASE EUNIT_CONFIG IMBOY_TEST_CONFIG IMBOY_EUNIT_MARKER_TEMPLATE EUNIT_USE_RELAY EUNIT_RELAY_TARGET EUNIT_OPTS W403_CONFIG_PATH W403_RESOURCE_MANIFEST ATTACHMENT_REVIEW_CONFIG ATTACHMENT_REVIEW_MANIFEST W202_GARAGE_ENDPOINT W202_GARAGE_BUCKET W202_GARAGE_REGION W202_GARAGE_ACCESS_KEY W202_GARAGE_SECRET_KEY IMBOY_GARAGE_ENDPOINT IMBOY_GARAGE_BUCKET IMBOY_GARAGE_PUBLIC_BUCKET IMBOY_GARAGE_PUBLIC_BASE_URL IMBOY_GARAGE_ACCESS_KEY IMBOY_GARAGE_SECRET_KEY IMBOY_ATTACHMENT_REGISTRY_FROM_GARAGE IMBOY_TEST_ENDPOINT IMBOY_TEST_ACCESS IMBOY_TEST_SECRET IMBOY_HIRD_BIN HIRDPOC_PG_HOST HIRDPOC_PG_PORT HIRDPOC_PG_USER HIRDPOC_PG_DB HIRDPOC_PG_PASSWORD DIRECTORY_SYNC_INTTEST_PG_HOST DIRECTORY_SYNC_INTTEST_PG_PORT DIRECTORY_SYNC_INTTEST_PG_USER DIRECTORY_SYNC_INTTEST_PG_PASSWORD OA_CLOUD_MARKER_PORT NATIVE_UID_XML TEXTGUARD_TEST_BINARY TG16_PG_HOST TG16_PG_PORT TG16_PG_USER TG16_PG_DB TG16_PG_PASSWORD TG19_EVIDENCE TEXTGUARD_T2S_TABLE_ID TEXTGUARD_CHECK_SECRET_FILE TEXTGUARD_PUBLISH_SECRET_FILE TG20_SCHEMA_FILE TG20_MIGRATION_UP TG20_MIGRATION_DOWN)
   ROOT_ENV=(sudo -n env -i "HOME=$HOME" USER=root LOGNAME=root "SUDO_UID=$(id -u)" "SUDO_GID=$(id -g)" LC_ALL=C.UTF-8 TMPDIR=/tmp)
   local name
   for name in "${allowed[@]}"; do [[ ! -v "$name" ]] || ROOT_ENV+=("$name=${!name}"); done
@@ -192,6 +197,32 @@ sudo -n chown "$(id -u):$(id -g)" "$NATIVE_CI_ARTIFACTS/uid-proof.json"
 # The full suite gets its own freshly migrated database. No module/test filter
 # is passed to this command.
 prepare_database full
+# Candidate template binding for opted-in marker fixtures. Computed before root_command
+# so only a well-formed "<system_identifier>:<digest12>" crosses the sudo env allowlist;
+# an empty binding must never be exported (fixtures reject ""), so unset on fallback.
+marker_template_binding="$(bash scripts/ci/ensure_marker_template.sh "${EUNIT_CONFIG%.config}" "$NATIVE_CI_ARTIFACTS/marker-template.log" make)"
+if [[ "$marker_template_binding" =~ ^[0-9]+:[0-9a-f]{12}$ ]]; then
+  export IMBOY_EUNIT_MARKER_TEMPLATE="$marker_template_binding"
+  echo "candidate template binding: $marker_template_binding"
+else
+  unset IMBOY_EUNIT_MARKER_TEMPLATE
+  echo 'candidate template unavailable; opted-in fixtures provision fresh'
+fi
+# The cluster was initialized by this runner and listens only on loopback.
+psql -X -v ON_ERROR_STOP=1 -q <<'SQL'
+CREATE ROLE imboy_eb_proof_worker LOGIN NOINHERIT;
+GRANT eb_direct_proof_worker TO imboy_eb_proof_worker;
+SQL
+export W601_PROOF_QUEUE="$PRIVATE/widget-proof"
+mkdir -m 700 "$W601_PROOF_QUEUE"
+export EB_TEST_PROOF_QUEUE="$W601_PROOF_QUEUE" EB_TEST_PROOF_NAMESPACE=w403-garage
+EB_PROOF_PG_HOST="$PGHOST" EB_PROOF_PG_PORT="$PGPORT" EB_PROOF_PG_DB="$PGDATABASE" \
+EB_PROOF_PG_USER=imboy_eb_proof_worker EB_PROOF_PG_PASSWORD=fixture-local-trust EB_PROOF_PG_SSL=false \
+EB_PROOF_STORAGE_NAMESPACE="$EB_TEST_PROOF_NAMESPACE" EB_PROOF_STORAGE_ENDPOINT="$W202_GARAGE_ENDPOINT" \
+EB_PROOF_STORAGE_CONTAINER="$W202_GARAGE_BUCKET" EB_PROOF_STORAGE_ACCESS_KEY="$W202_GARAGE_ACCESS_KEY" \
+EB_PROOF_STORAGE_SECRET_KEY="$W202_GARAGE_SECRET_KEY" IMBOY_WORKER_TMPDIR="$W601_PROOF_QUEUE" \
+  bash scripts/ci/native-eunit-widget-proof.sh &
+PROOF_PID=$!
 root_command
 printf 'FULL_COMMAND=IMBOYENV=local make eunit\n' | tee "$NATIVE_CI_ARTIFACTS/full-command.txt"
 full_rc=0

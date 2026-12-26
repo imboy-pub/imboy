@@ -97,26 +97,32 @@ upsert_active(Conn, Gid, Uid, Role, JoinMode) ->
 ensure_capacity_tx(Conn, Gid, Uid) ->
     GroupTb = group_repo:tablename(),
     MemberTb = tablename(),
-    GroupSql = <<"SELECT member_max FROM ", GroupTb/binary,
-        " WHERE id = $1 AND status = 1 FOR UPDATE">>,
+    GroupSql =
+        <<"SELECT member_max FROM ", GroupTb/binary, " WHERE id = $1 AND status = 1 FOR UPDATE">>,
     case elib_pg:query(Conn, GroupSql, [Gid]) of
         %% Defensive zero handling; the production CHECK requires member_max > 0.
         {ok, [#{<<"member_max">> := Max}]} when is_integer(Max), Max >= 0 ->
-            Sql = <<"SELECT COUNT(*) AS active_count, ",
-                "COUNT(*) FILTER (WHERE user_id = $2) AS self_count ",
-                "FROM ", MemberTb/binary, " WHERE group_id = $1 AND status = 1">>,
+            Sql =
+                <<"SELECT COUNT(*) AS active_count, ",
+                    "COUNT(*) FILTER (WHERE user_id = $2) AS self_count ", "FROM ", MemberTb/binary,
+                    " WHERE group_id = $1 AND status = 1">>,
             case elib_pg:query(Conn, Sql, [Gid, Uid]) of
                 {ok, [#{<<"active_count">> := Count, <<"self_count">> := SelfCount}]} ->
                     case SelfCount > 0 orelse Count < Max of
                         true -> ok;
                         false -> {error, group_capacity_reached}
                     end;
-                {error, Reason} -> {error, {group_capacity_check_failed, Reason}};
-                _ -> {error, group_capacity_check_failed}
+                {error, Reason} ->
+                    {error, {group_capacity_check_failed, Reason}};
+                _ ->
+                    {error, group_capacity_check_failed}
             end;
-        {ok, []} -> {error, group_not_found};
-        {error, Reason} -> {error, {group_capacity_lock_failed, Reason}};
-        _ -> {error, group_capacity_lock_failed}
+        {ok, []} ->
+            {error, group_not_found};
+        {error, Reason} ->
+            {error, {group_capacity_lock_failed, Reason}};
+        _ ->
+            {error, group_capacity_lock_failed}
     end.
 
 %% @doc 查找群组成员

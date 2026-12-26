@@ -42,12 +42,19 @@
     <<"ewh_ledger_version">>,
     <<"ewh_claimed_at">>
 ]).
--define(NEW_CONSTRAINTS, [
-    <<"ck_ewh_delivery_owner_pair">>,
+-define(COMMON_CONSTRAINTS, [
     <<"ck_ewh_delivery_ledger_version">>,
     <<"ck_ewh_delivery_endpoint_generation">>,
     <<"ck_ewh_delivery_replay_not_self">>,
     <<"fk_ewh_delivery_owner">>
+]).
+-define(NEW_CONSTRAINTS, [<<"ck_ewh_delivery_owner_pair">> | ?COMMON_CONSTRAINTS]).
+%% 311 将 141 的组织与应用配对约束扩展为应用或集成系统二选一。
+-define(HEAD_CONSTRAINTS, [
+    <<"ck_bwd_owner_exclusive">>,
+    <<"ck_bwd_owner_owned">>,
+    <<"ck_bwd_owner_org_anchor">>
+    | ?COMMON_CONSTRAINTS
 ]).
 -define(NEW_INDEXES, [
     <<"bot_delivery_ewh_owner_idx">>,
@@ -71,10 +78,15 @@ setup_conn(MigrationOptions) ->
     catch
         _:_ -> ok
     end,
-    State = inttest_marker_db:provision(maps:merge(#{
-        env_prefix => <<"FULL03_MIG_INTTEST">>,
-        connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]}
-    }, MigrationOptions)),
+    State = inttest_marker_db:provision(
+        maps:merge(
+            #{
+                env_prefix => <<"FULL03_MIG_INTTEST">>,
+                connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]}
+            },
+            MigrationOptions
+        )
+    ),
     C = maps:get(conn, State),
     _ = code:add_patha("deps/erlang_migrate/ebin"),
     ok = exec(C, <<"BEGIN">>),
@@ -297,8 +309,14 @@ fn_body_snapshot(C) ->
     of
         {ok, Rows} ->
             maps:from_list([
-                {{maps:get(<<"schema">>, R), maps:get(<<"name">>, R),
-                    maps:get(<<"identity_args">>, R)}, maps:get(<<"body_md5">>, R)}
+                {
+                    {
+                        maps:get(<<"schema">>, R),
+                        maps:get(<<"name">>, R),
+                        maps:get(<<"identity_args">>, R)
+                    },
+                    maps:get(<<"body_md5">>, R)
+                }
              || R <- Rows
             ]);
         {error, Reason} ->
@@ -426,7 +444,8 @@ head_schema_test(C) ->
         ?assertEqual(false, Dirty),
         ?assertEqual(migration_head(), Version),
         lists:foreach(fun(Col) -> ?assert(has_column(C, Col)) end, ?NEW_COLUMNS),
-        lists:foreach(fun(N) -> ?assert(has_constraint(C, N)) end, ?NEW_CONSTRAINTS),
+        lists:foreach(fun(N) -> ?assert(has_constraint(C, N)) end, ?HEAD_CONSTRAINTS),
+        ?assertNot(has_constraint(C, <<"ck_ewh_delivery_owner_pair">>)),
         lists:foreach(fun(I) -> ?assert(has_index(C, I)) end, ?NEW_INDEXES),
         ?assert(has_function(C, <<"fn_ewh_delivery_guard">>)),
         ?assert(has_trigger(C, <<"trg_ewh_delivery_guard">>)),
@@ -733,7 +752,7 @@ ledger_ownership_oracle(C) ->
         end)
     ),
     ?assertEqual(
-        {error, {check_violation, <<"ck_ewh_delivery_owner_pair">>}},
+        {error, {check_violation, <<"ck_bwd_owner_org_anchor">>}},
         in_savepoint(C, fun() ->
             ok = exec(
                 C, <<"ALTER TABLE bot_delivery DISABLE TRIGGER trg_ewh_delivery_guard">>
@@ -1056,6 +1075,7 @@ down_up_cycle_test(HeadState) ->
         try
             MigConfig = #{conn => Conn, dir => "priv/migrations", strict => true},
             ?assertEqual({ok, ?EWH_MIGRATION_VERSION, false}, erlang_migrate:version(MigConfig)),
+            lists:foreach(fun(N) -> ?assert(has_constraint(Conn, N)) end, ?NEW_CONSTRAINTS),
             Before = fn_body_snapshot(Conn),
             ?assert(length(maps:keys(Before)) > 20),
 

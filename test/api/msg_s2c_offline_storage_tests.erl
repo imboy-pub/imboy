@@ -181,6 +181,9 @@ fully_denied_scan_limit_is_retryable_test() ->
     end).
 
 delete_receipt_fence_test() ->
+    pure_mock_fixture:run(fun delete_receipt_fence_case/0).
+
+delete_receipt_fence_case() ->
     Tenant = <<"offline-fixture">>,
     Prior = application:get_env(imboy, journal_lease_tenant),
     ok = application:set_env(imboy, journal_lease_tenant, {dedicated, Tenant}),

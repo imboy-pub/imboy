@@ -1,7 +1,7 @@
 %% REVIEW DRAFT ONLY. Explicit checks/0; controller supplies an owned marker DB.
 %% Never calls a supplier. Every HTTP request is forced to the same loopback port.
 -module(talk_record_client_audio_http_pg_tests).
--export([checks/0, checks/1]).
+-export([checks/0, checks/1, check_short_grant/3]).
 -include_lib("eunit/include/eunit.hrl").
 -include("cache.hrl").
 
@@ -111,6 +111,8 @@ initialize_client(S, Prev) ->
         policy_version => <<"synthetic-client-audio-v1">>
     }),
     Uid = maps:get(u1, talk_record_t07_support:ids()),
+    Window = imboy_quality_full:audio_window(os:getenv("IMBOY_EUNIT_AUDIO_WINDOW")),
+    ok = install_window(Window, maps:get(conn, S), Uid),
     Did = <<"10000000-0000-0000-0000-000000090001">>,
     {ok, _} = user_device_ds:save(elib_dt:now(), Uid, Did, #{
         <<"cos">> => <<"android">>, <<"dname">> => <<"synthetic-client-audio">>
@@ -118,7 +120,47 @@ initialize_client(S, Prev) ->
     true = user_device_ds:is_active(Uid, Did),
     {ok, Epoch} = auth_session_ds:current_epoch(Uid),
     true = Epoch > 0,
-    #{state => S, prev => Prev, signing_key => Key}.
+    #{state => S#{audio_window => Window}, prev => Prev, signing_key => Key}.
+
+%% Only the disposable child of this synthetic journey. Set an initial session
+%% ceiling BEFORE the first grant. Never alter an issued expiry, turn off a guard,
+%% change server time, or replace the production signer / cleanup path.
+install_window(original, _, _) ->
+    ok;
+install_window({short, 20}, C, Uid) ->
+    Db = list_to_binary(talk_record_owned_eunit_fixture:required("T05_PG_DB")),
+    ok = talk_record_owned_eunit_fixture:assert_owned_database(C, Db),
+    ok = talk_record_t07_support:sql(C, [
+        "CREATE FUNCTION public.client_audio_fixture_deadline() RETURNS trigger LANGUAGE plpgsql AS $$ "
+        "BEGIN IF NEW.scope='talk_record' AND NEW.creator_user_id=",
+        integer_to_binary(Uid),
+        " AND NEW.direct_state='RESERVED' AND NEW.upload_expires_at IS NULL "
+        "AND EXISTS (SELECT 1 FROM public.talk_record r WHERE r.owner_user_id=NEW.creator_user_id "
+        "AND r.scope='personal' AND r.client_recording_id='00000000-0000-0000-0000-000000090001' "
+        "AND r.id::text=NEW.upload_registration->'declaration'->>'scope_ref') THEN "
+        "IF NEW.session_deadline IS DISTINCT FROM now()+interval '7200 seconds' THEN "
+        "RAISE EXCEPTION 'unexpected original session deadline'; END IF; "
+        "NEW.session_deadline := now()+interval '20 seconds'; END IF; RETURN NEW; END $$"
+    ]),
+    talk_record_t07_support:sql(
+        C,
+        "CREATE TRIGGER client_audio_fixture_deadline BEFORE INSERT ON public.attach_pending "
+        "FOR EACH ROW EXECUTE FUNCTION public.client_audio_fixture_deadline()"
+    ).
+
+check_short_grant(Seconds, Grant, Remaining) when
+    is_integer(Grant),
+    is_integer(Remaining),
+    Grant > 0,
+    Grant =< Seconds,
+    Remaining > 0,
+    Remaining =< Seconds,
+    abs(Grant - Remaining) =< 2
+->
+    ok;
+check_short_grant(_, _, _) ->
+    error(invalid_audio_fixture_window).
+
 preflight() ->
     {ok, _} = application:ensure_all_started(epgsql),
     R = fun talk_record_owned_eunit_fixture:required/1,
@@ -239,22 +281,29 @@ run(F) ->
     ok.
 
 positive(F, Path, Bytes) ->
-    %% V3-18 P3 边缘承载契约（892351f62，2026-11-05）：GET 正文一律移交
-    %% 边缘域，BEAM 未配置边缘时 fail-closed 503（不回退 spool），206/416
-    %% 正文语义随正文一并移交边缘。HTTP 层不再断言 200 正文/206 切片——
-    %% 字节完整性由本夹具 available_source 的 frozen_location 读回覆盖；
-    %% HEAD 保留有界元数据（零字节 + 真实 content-length）。
-    H = positive_stage(get_response, fun() ->
-        {503, Headers, <<>>} = request(F, get, Path, [], <<>>),
-        Headers
+    URL = positive_stage(get_response, fun() ->
+        {200, Headers, Body} = request(F, get, Path, [], <<>>),
+        ?assertEqual("private, no-store", proplists:get_value("cache-control", Headers)),
+        #{<<"code">> := 0, <<"payload">> := Payload} = jsone:decode(Body),
+        #{<<"method">> := <<"GET">>, <<"expires_at">> := Expiry, <<"url">> := Minted} = Payload,
+        Now = erlang:system_time(second),
+        true = is_integer(Expiry) andalso Expiry > Now andalso Expiry =< Now + 300,
+        #{scheme := <<"http">>, host := <<"127.0.0.1">>, port := Port} = uri_string:parse(Minted),
+        {ok, #{endpoint := Endpoint}} = application:get_env(imboy, garage),
+        #{scheme := <<"http">>, host := <<"127.0.0.1">>, port := Port} = uri_string:parse(Endpoint),
+        Minted
     end),
-    positive_stage(get_headers, fun() ->
-        %% 503 fail-closed 响应的缓存头与 deny 同款（"no-store"，见
-        %% handler reply(503, #{cache-control => no-store})）。
-        ?assertEqual("no-store", proplists:get_value("cache-control", H))
+    positive_stage(object_body, fun() ->
+        {200, _, Bytes} = read_object(URL, [])
     end),
-    positive_stage(range_refused, fun() ->
-        {503, _, <<>>} = request(F, get, Path, [{"range", "bytes=7-42"}], <<>>)
+    positive_stage(object_range, fun() ->
+        {200, _, RangeEnvelope} = request(F, get, Path, [{"range", "bytes=7-42"}], <<>>),
+        #{<<"code">> := 0, <<"payload">> := #{<<"method">> := <<"GET">>}} =
+            jsone:decode(RangeEnvelope),
+        {206, RangeHeaders, Part} = read_object(URL, [{"range", "bytes=7-42"}]),
+        ExpectedRange = "bytes 7-42/" ++ integer_to_list(byte_size(Bytes)),
+        ?assertEqual(ExpectedRange, proplists:get_value("content-range", RangeHeaders)),
+        ?assertEqual(binary:part(Bytes, 7, 36), Part)
     end),
     HH = positive_stage(head_response, fun() ->
         {200, Headers, <<>>} = request(F, head, Path, [], <<>>),
@@ -263,6 +312,15 @@ positive(F, Path, Bytes) ->
     positive_stage(head_length, fun() ->
         ?assertEqual(integer_to_list(byte_size(Bytes)), proplists:get_value("content-length", HH))
     end).
+
+read_object(URL, Headers) ->
+    {ok, {{_, Status, _}, ReplyHeaders, Body}} = httpc:request(
+        get,
+        {binary_to_list(URL), Headers},
+        [{autoredirect, false}, {timeout, 15000}],
+        [{body_format, binary}]
+    ),
+    {Status, ReplyHeaders, Body}.
 
 positive_stage(Stage, Fun) ->
     try
@@ -278,11 +336,54 @@ positive_stage(Stage, Fun) ->
 safe_positive_stage(Stage) ->
     lists:member(Stage, [
         get_response,
-        get_headers,
-        range_refused,
+        object_body,
+        object_range,
         head_response,
         head_length
     ]).
+
+%% A refused POST reaches the reader as route + status + the server's fixed
+%% reason; nothing else of the response gets through the same door.
+post_status_reason_is_diagnosable_and_payload_free_test() ->
+    SafePath = "/api/v1/talk-records/_/jobs/_/submit-intents",
+    Safe = {audio_post_status, SafePath, 409, <<"audio_source_not_ready">>},
+    Body =
+        jsone:encode(#{
+            msg => <<"audio_source_not_ready">>, payload => #{k => <<"synthetic">>}
+        }),
+    Path = "/api/v1/talk-records/130752552565475328/jobs/12/submit-intents?ticket=synthetic",
+    %% The decision post/6 makes, then the way capture/1 hands it on.
+    ?assertError(Safe, accepted(Path, 409, Body)),
+    ?assertMatch({error, error, Safe, _}, capture(fun() -> accepted(Path, 409, Body) end)),
+    ?assertMatch(
+        {error, error, {audio_post_status, SafePath, 500, undefined}, _},
+        capture(fun() -> accepted(Path, 500, <<"not json">>) end)
+    ),
+    ?assertMatch(
+        #{<<"a">> := 1}, accepted(Path, 202, jsone:encode(#{payload => #{<<"a">> => 1}}))
+    ),
+    ?assertEqual(Safe, safe_reason(Safe)),
+    ?assertEqual(SafePath, route(Path)),
+    ?assertEqual(
+        "/api/v1/talk-records/client-audio-source",
+        route(
+            "/api/v1/talk-records/client-audio-source?ticket=synthetic"
+        )
+    ),
+    ?assertEqual(<<"audio_source_not_ready">>, refused(Body)),
+    ?assertEqual(undefined, refused(jsone:encode(#{msg => <<"synthetic secret">>}))),
+    ?assertEqual(undefined, refused(<<"not json">>)),
+    lists:foreach(
+        fun(Bad) -> ?assertMatch({redacted_failure_sha256, _}, safe_reason(Bad)) end,
+        [
+            {audio_post_status, "/api/v1/talk-records/submit-intents?ticket=synthetic", 409,
+                undefined},
+            {audio_post_status, "/api/v1/talk-records/130752552565475328/jobs/x", 409, undefined},
+            {audio_post_status, "/elsewhere/synthetic", 409, undefined},
+            {audio_post_status, "/api/v1/talk-records/submit-intents", 409, <<"synthetic secret">>},
+            {audio_post_status, "/api/v1/talk-records/submit-intents", "synthetic", undefined}
+        ]
+    ).
 
 -ifdef(CLIENT_AUDIO_DIAGNOSTIC_UNIT).
 positive_stage_redaction_test() ->
@@ -339,7 +440,7 @@ source_path(URL) ->
     %% Listener-only replay of path/query; never contact configured HTTPS origin.
     "/api/v1/talk-records/client-audio-source?" ++ binary_to_list(Q).
 post(F, Path, Auth, ETag, Idem, Body) ->
-    {202, _, Bytes} = request(
+    {Code, _, Bytes} = request(
         F,
         post,
         Path,
@@ -350,7 +451,59 @@ post(F, Path, Auth, ETag, Idem, Body) ->
         ],
         jsone:encode(Body)
     ),
-    maps:get(<<"payload">>, jsone:decode(Bytes)).
+    accepted(Path, Code, Bytes).
+
+accepted(_Path, 202, Bytes) ->
+    maps:get(<<"payload">>, jsone:decode(Bytes));
+accepted(Path, Code, Bytes) ->
+    %% A refusal must survive capture/1: a badmatch on the whole response
+    %% would be hashed, headers and body included.
+    error({audio_post_status, route(Path), Code, refused(Bytes)}).
+
+%% The route without its query and without record identifiers: the query carries
+%% fixture tokens, and a segment that is only digits is an id, never a diagnosis.
+route(Path) ->
+    string:join(
+        [
+            case Segment of
+                "" ->
+                    "";
+                _ ->
+                    case [C || C <- Segment, C < $0 orelse C > $9] of
+                        [] -> "_";
+                        _ -> Segment
+                    end
+            end
+         || Segment <- string:split(lists:takewhile(fun(C) -> C =/= $? end, Path), "/", all)
+        ],
+        "/"
+    ).
+
+%% The server states a 409 as one fixed atom (talk_record_provider_handler:respond/2);
+%% keep that atom and nothing else of the body.
+refused(Bytes) ->
+    try
+        #{<<"msg">> := Message} = jsone:decode(Bytes),
+        case lists:member(Message, refusals()) of
+            true -> Message;
+            false -> undefined
+        end
+    catch
+        _:_ -> undefined
+    end.
+
+refusals() ->
+    [
+        atom_to_binary(E)
+     || E <- [
+            async_protocol_required,
+            client_intent_conflict,
+            client_execution_conflict,
+            client_plan_conflict,
+            client_result_conflict,
+            audio_source_not_ready
+        ]
+    ].
 request(F, Method, Path, Headers, Body) ->
     true = lists:prefix("/api/v1/talk-records", Path),
     URL = "http://127.0.0.1:" ++ integer_to_list(maps:get(port, F)) ++ Path,
@@ -500,6 +653,9 @@ safe_internal_reason({redacted_failure_sha256, Hash}, _) ->
     safe_hash(Hash);
 safe_internal_reason({audio_positive_stage, Stage, Hash}, _) ->
     safe_positive_stage(Stage) andalso safe_hash(Hash);
+safe_internal_reason({audio_post_status, Route, Code, Refusal}, _) ->
+    safe_route(Route) andalso is_integer(Code) andalso Code >= 100 andalso Code =< 599 andalso
+        (Refusal =:= undefined orelse lists:member(Refusal, refusals()));
 safe_internal_reason({Tag, Errors}, Depth) when
     Tag =:= cleanup_failures;
     Tag =:= source_fixture_cleanup_errors;
@@ -544,6 +700,28 @@ safe_hash(Hash) when is_binary(Hash), byte_size(Hash) =:= 64 ->
         binary_to_list(Hash)
     );
 safe_hash(_) ->
+    false.
+%% A lower-case route under the provider API: no query, and no segment that is
+%% only digits could have got here except as an identifier.
+safe_route(Route) when is_list(Route) ->
+    lists:prefix("/api/v1/talk-records/", Route) andalso
+        lists:all(
+            fun(C) ->
+                (C >= $a andalso C =< $z) orelse
+                    (C >= $0 andalso C =< $9) orelse
+                    lists:member(C, [$/, $_, $-])
+            end,
+            Route
+        ) andalso
+        lists:all(
+            fun
+                ([] = _Segment) -> true;
+                ("_" = _Segment) -> true;
+                (Segment) -> [C || C <- Segment, C < $0 orelse C > $9] =/= []
+            end,
+            string:split(Route, "/", all)
+        );
+safe_route(_) ->
     false.
 safe_frames([]) ->
     true;
@@ -619,7 +797,19 @@ delete_ledger(S) ->
 observe_pending(S, Rid, Cid, Ref) ->
     [I] = pending_rows(S, Rid, maps:get(<<"object_key">>, Ref)),
     ?assertEqual(Cid, capture_for_pending(S, Rid, I)),
-    remember_pending(S, I#{record_id => Rid, capture_id => Cid}).
+    ok = remember_pending(S, I#{record_id => Rid, capture_id => Cid}),
+    case maps:get(audio_window, S) of
+        original ->
+            ok;
+        {short, Seconds} ->
+            #{<<"expires_in">> := Grant, <<"url">> := Url} = maps:get(<<"grant">>, Ref),
+            #{query := Q} = uri_string:parse(Url),
+            Grant = binary_to_integer(
+                proplists:get_value(<<"X-Amz-Expires">>, uri_string:dissect_query(Q))
+            ),
+            ok = check_short_grant(Seconds, Grant, maps:get(<<"remaining">>, I)),
+            io:format(user, "AUDIO_WINDOW short grant=~p seconds~n", [Grant])
+    end.
 
 discover_pending(S, Rid) ->
     %% Response-loss recovery is restricted by owned marker record + real owner

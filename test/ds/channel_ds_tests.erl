@@ -14,6 +14,7 @@ subscribe_increments_counter_when_state_changes_test_() ->
                 {'upsert_active', 3, fun(fake_conn, 1, 100) -> {ok, true} end}
             ]},
             {channel_repo, [
+                {'feed_owner_tx', 3, fun legacy_feed_owner/3},
                 {'increment_subscribers', 3, fun(fake_conn, 1, 1) -> {ok, 1} end}
             ]},
             writable_guard_mock(),
@@ -21,14 +22,7 @@ subscribe_increments_counter_when_state_changes_test_() ->
                 {'with_tx', 1, fun commit_cache_tx/1},
                 {'after_commit', 3, fun record_cache_commit/3},
                 %% discussion 访问锁（791b8817）：无 discussion 绑定语义 → 放行
-                {'query', 3, fun
-                    (fake_conn, <<"LOCK TABLE public.channel", _/binary>>, []) ->
-                        {ok, []};
-                    (fake_conn, <<"SELECT discussion_group_id FROM public.channel", _/binary>>, _) ->
-                        {ok, []};
-                    (fake_conn, <<"LOCK TABLE public.channel", _/binary>>, _) ->
-                        {ok, []}
-                end}
+                {'query', 3, fun legacy_channel_query/3}
             ]},
             {imboy_cache, [
                 {'invalidate', 1, fun(Key) ->
@@ -54,6 +48,7 @@ subscribe_is_idempotent_when_already_active_test_() ->
                 {'upsert_active', 3, fun(fake_conn, 1, 100) -> {ok, false} end}
             ]},
             {channel_repo, [
+                {'feed_owner_tx', 3, fun legacy_feed_owner/3},
                 {'increment_subscribers', 3, fun(_, _, _) -> erlang:error(should_not_increment) end}
             ]},
             writable_guard_mock(),
@@ -61,14 +56,7 @@ subscribe_is_idempotent_when_already_active_test_() ->
                 {'with_tx', 1, fun commit_cache_tx/1},
                 {'after_commit', 3, fun record_cache_commit/3},
                 %% discussion 访问锁（791b8817）：无 discussion 绑定语义 → 放行
-                {'query', 3, fun
-                    (fake_conn, <<"LOCK TABLE public.channel", _/binary>>, []) ->
-                        {ok, []};
-                    (fake_conn, <<"SELECT discussion_group_id FROM public.channel", _/binary>>, _) ->
-                        {ok, []};
-                    (fake_conn, <<"LOCK TABLE public.channel", _/binary>>, _) ->
-                        {ok, []}
-                end}
+                {'query', 3, fun legacy_channel_query/3}
             ]},
             {imboy_cache, [
                 {'invalidate', 1, fun(Key) ->
@@ -99,10 +87,11 @@ unsubscribe_decrements_counter_when_state_changes_test_() ->
                 end}
             ]},
             {channel_repo, [
+                {'feed_owner_tx', 3, fun legacy_feed_owner/3},
                 {'increment_subscribers', 3, fun(fake_conn, 1, -1) -> {ok, 1} end}
             ]},
             writable_guard_mock(),
-            {micro_community_access_repo, [{lock_channel_tx, 2, fun(fake_conn, 1) -> locked end}]},
+            {micro_community_access_repo, [{lock_channel_tx, 2, fun(fake_conn, 1) -> null end}]},
             {micro_community_access_ds, [
                 {revoke_channel_tx, 3, fun(fake_conn, 1, 100) ->
                     ?assertEqual(1, meck:num_calls(channel_subscription_repo, delete, 3)),
@@ -152,10 +141,11 @@ unsubscribe_is_idempotent_when_already_inactive_test_() ->
                 end}
             ]},
             {channel_repo, [
+                {'feed_owner_tx', 3, fun legacy_feed_owner/3},
                 {'increment_subscribers', 3, fun(_, _, _) -> erlang:error(should_not_increment) end}
             ]},
             writable_guard_mock(),
-            {micro_community_access_repo, [{lock_channel_tx, 2, fun(fake_conn, 1) -> locked end}]},
+            {micro_community_access_repo, [{lock_channel_tx, 2, fun(fake_conn, 1) -> null end}]},
             {micro_community_access_ds, [
                 {revoke_channel_tx, 3, fun(fake_conn, 1, 100) ->
                     ?assertEqual(1, meck:num_calls(channel_subscription_repo, delete, 3)),
@@ -274,6 +264,7 @@ subscribe_returns_error_when_tx_aborts_test_() ->
                 {'upsert_active', 3, fun(fake_conn, 1, 100) -> {error, db_error} end}
             ]},
             {channel_repo, [
+                {'feed_owner_tx', 3, fun legacy_feed_owner/3},
                 {'increment_subscribers', 3, fun(_, _, _) -> erlang:error(should_not_increment) end}
             ]},
             writable_guard_mock(),
@@ -284,7 +275,8 @@ subscribe_returns_error_when_tx_aborts_test_() ->
                     catch
                         throw:{abort_tx, Reason} -> {error, Reason}
                     end
-                end}
+                end},
+                {'query', 3, fun legacy_channel_query/3}
             ]},
             {imboy_cache, [
                 {'invalidate', 1, fun(_Key) -> ok end}
@@ -309,10 +301,11 @@ unsubscribe_returns_error_when_tx_aborts_test_() ->
                 end}
             ]},
             {channel_repo, [
+                {'feed_owner_tx', 3, fun legacy_feed_owner/3},
                 {'increment_subscribers', 3, fun(_, _, _) -> erlang:error(should_not_increment) end}
             ]},
             writable_guard_mock(),
-            {micro_community_access_repo, [{lock_channel_tx, 2, fun(fake_conn, 1) -> locked end}]},
+            {micro_community_access_repo, [{lock_channel_tx, 2, fun(fake_conn, 1) -> null end}]},
             {micro_community_access_ds, [
                 {revoke_channel_tx, 3, fun(fake_conn, 1, 100) ->
                     ?assertEqual(1, meck:num_calls(channel_subscription_repo, delete, 3)),
@@ -458,12 +451,16 @@ is_subscribed_returns_false_when_subscription_missing_test_() ->
 update_encodes_tags_as_jsonb_before_update_test_() ->
     ?WITH_MECKS(
         [
-            %% meck 不拦截 passthrough 原实现的同模块内部调用，
-            %% mock write_tx/2 整体（而非其内部 ensure_writable_tx/abort_on_error）
+            %% 频道设置在同一个生命周期事务内复核可写状态。
             {workspace_guard, [
-                {'write_tx', 2, fun({channel, 11}, Write) -> Write(fake_conn) end}
+                {'ensure_writable_tx', 2, fun(fake_conn, {channel, 11}) -> ok end}
+            ]},
+            {elib_pg, [
+                {'with_tx', 1, fun commit_cache_tx/1},
+                {'query', 3, fun legacy_channel_query/3}
             ]},
             {channel_repo, [
+                {'feed_owner_tx', 3, fun legacy_feed_owner/3},
                 {'update_tx', 3, fun(fake_conn, 11, Data) ->
                     ?assertEqual(
                         [<<"a">>, <<"b">>],
@@ -486,9 +483,14 @@ update_encodes_empty_tags_list_as_empty_json_array_test_() ->
     ?WITH_MECKS(
         [
             {workspace_guard, [
-                {'write_tx', 2, fun({channel, 11}, Write) -> Write(fake_conn) end}
+                {'ensure_writable_tx', 2, fun(fake_conn, {channel, 11}) -> ok end}
+            ]},
+            {elib_pg, [
+                {'with_tx', 1, fun commit_cache_tx/1},
+                {'query', 3, fun legacy_channel_query/3}
             ]},
             {channel_repo, [
+                {'feed_owner_tx', 3, fun legacy_feed_owner/3},
                 {'update_tx', 3, fun(fake_conn, 11, Data) ->
                     ?assertEqual([], jsone:decode(maps:get(<<"tags">>, Data))),
                     {ok, 1}
@@ -508,9 +510,14 @@ update_passes_through_text_fields_when_no_tags_test_() ->
     ?WITH_MECKS(
         [
             {workspace_guard, [
-                {'write_tx', 2, fun({channel, 11}, Write) -> Write(fake_conn) end}
+                {'ensure_writable_tx', 2, fun(fake_conn, {channel, 11}) -> ok end}
+            ]},
+            {elib_pg, [
+                {'with_tx', 1, fun commit_cache_tx/1},
+                {'query', 3, fun legacy_channel_query/3}
             ]},
             {channel_repo, [
+                {'feed_owner_tx', 3, fun legacy_feed_owner/3},
                 {'update_tx', 3, fun(fake_conn, 11, Data) ->
                     ?assertEqual(#{<<"name">> => <<"Channel X">>}, Data),
                     {ok, 1}
@@ -581,6 +588,20 @@ delete_reaction_retries_once_when_pool_is_temporarily_empty_test_() ->
             ?assertEqual(2, get(reaction_delete_attempt))
         end
     ).
+
+legacy_feed_owner(fake_conn, Channel, lock) when Channel =:= 1; Channel =:= 11 ->
+    {ok, [#{<<"journal_feed_owned">> => false}]}.
+
+legacy_channel_query(fake_conn, <<"SELECT id FROM public.channel WHERE id=$1 FOR UPDATE">>, [
+    Channel
+]) when
+    Channel =:= 1; Channel =:= 11
+->
+    {ok, [#{<<"id">> => Channel}]};
+legacy_channel_query(fake_conn, <<"SELECT g.id AS group_id,", _/binary>>, [Channel]) when
+    Channel =:= 1; Channel =:= 11
+->
+    {ok, []}.
 
 %% 仅模拟业务提交后回调接线；实际 COMMIT/ROLLBACK 由专项队列测试证明。
 commit_cache_tx(Fun) ->

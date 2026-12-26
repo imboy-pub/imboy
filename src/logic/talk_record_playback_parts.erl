@@ -3,6 +3,7 @@
 -export([open/2, metadata/4, recheck/4, recheck_part/5, edge_target/2, mint_part/4]).
 
 -define(AUD, <<"talk_record_playback_parts">>).
+-define(PART_URL_TTL_SECONDS, 120).
 
 open(Uid, Rid) ->
     case snapshot(Uid, Rid) of
@@ -22,12 +23,17 @@ open(Uid, Rid) ->
                         <<"exp">> => Exp
                     },
                     Ticket = imboy_jwt:sign(Claims, Key),
-                    {ok, #{
-                        <<"record_id">> => integer_to_binary(Rid),
-                        <<"expiry">> => Exp,
-                        <<"expires_at">> => elib_dt:to_rfc3339(Exp),
-                        <<"parts">> => [part_view(Rid, P, Ticket) || P <- Parts]
-                    }};
+                    case presigned_part_views(Uid, Rid, Ticket, Parts, Exp) of
+                        {ok, Views, UrlExp} ->
+                            {ok, #{
+                                <<"record_id">> => integer_to_binary(Rid),
+                                <<"expiry">> => UrlExp,
+                                <<"expires_at">> => UrlExp,
+                                <<"parts">> => Views
+                            }};
+                        {error, Reason} ->
+                            {error, Reason}
+                    end;
                 Error ->
                     Error
             end;
@@ -35,16 +41,36 @@ open(Uid, Rid) ->
             Error
     end.
 
-part_view(Rid, P, Ticket) ->
+%% V3（B01 §1/B08）：分片 URL 直签 presigned S3 GET（播放器直连，credentials
+%% omit）。同源 ticket URL 的 GET 在 V3 只回 JSON 信封，不能再作为音频源。
+%% 逐段复用 part_location（winner/legacy proof 重验）+ 120s 封顶 TTL；
+%% 任一段签发失败 fail-closed，不下发不可播放的 URL。
+presigned_part_views(Uid, Rid, Ticket, Parts, TicketExp) ->
+    presigned_part_views(Uid, Rid, Ticket, Parts, TicketExp, []).
+
+presigned_part_views(_Uid, _Rid, _Ticket, [], Exp, Acc) ->
+    {ok, lists:reverse(Acc), Exp};
+presigned_part_views(Uid, Rid, Ticket, [P | Rest], Exp, Acc) ->
     Seq = maps:get(<<"seq">>, P),
-    #{
-        <<"seq">> => Seq,
-        <<"offset_ms">> => maps:get(<<"offset_ms">>, P),
-        <<"duration_ms">> => maps:get(<<"duration_ms">>, P),
-        <<"url">> =>
-            <<"/api/v1/talk-records/", (integer_to_binary(Rid))/binary, "/playback/parts/",
-                (integer_to_binary(Seq))/binary, "?ticket=", Ticket/binary>>
-    }.
+    case part_location(Uid, Rid, Ticket, Seq, P) of
+        {ok, Location, _Size, _Hash} ->
+            case attachment_client_presign:presign_frozen(Location, ?PART_URL_TTL_SECONDS) of
+                {ok, Url, UrlExp} ->
+                    View = #{
+                        <<"seq">> => Seq,
+                        <<"offset_ms">> => maps:get(<<"offset_ms">>, P),
+                        <<"duration_ms">> => maps:get(<<"duration_ms">>, P),
+                        <<"url">> => Url
+                    },
+                    presigned_part_views(
+                        Uid, Rid, Ticket, Rest, min(Exp, UrlExp), [View | Acc]
+                    );
+                {error, _} ->
+                    {error, playback_media_unavailable}
+            end;
+        {error, Reason} ->
+            {error, Reason}
+    end.
 
 metadata(Uid, Rid, Ticket, Seq) ->
     case verified(Uid, Rid, Ticket) of

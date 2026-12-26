@@ -56,8 +56,6 @@ run(F) ->
         cleanup(S)
     end.
 
-
-
 c2c_journal_projection_is_idempotent(S) ->
     A = maps:get(a, S),
     B = maps:get(b, S),
@@ -85,8 +83,8 @@ c2c_journal_projection_is_idempotent(S) ->
     }),
     execute(
         <<"INSERT INTO public.msg_journal_c2c_cutover ",
-          "(partition_key,cutover_epoch,journal_start_seq,conv_start_seq,legacy_high_water_seq,state,activated_at) ",
-          "VALUES ($1,$2,1,1,0,'active',clock_timestamp())">>,
+            "(partition_key,cutover_epoch,journal_start_seq,conv_start_seq,legacy_high_water_seq,state,activated_at) ",
+            "VALUES ($1,$2,1,1,0,'active',clock_timestamp())">>,
         [Partition, Epoch]
     ),
     Event = #{
@@ -97,63 +95,107 @@ c2c_journal_projection_is_idempotent(S) ->
     },
     try
         WrongPeer = (json_map(Payload))#{<<"to_id">> => A + B + 1},
-        ?assertEqual({error, c2c_event_conversation_mismatch},
+        ?assertEqual(
+            {error, c2c_event_conversation_mismatch},
             msg_journal_c2c_projector_callback:project_batch(
-                <<"postgres-projector-v1">>, Partition, [Event#{payload => jsone:encode(WrongPeer)}])),
+                <<"postgres-projector-v1">>, Partition, [Event#{payload => jsone:encode(WrongPeer)}]
+            )
+        ),
         ok = msg_journal_c2c_projector_callback:project_batch(
             <<"postgres-projector-v1">>, Partition, [Event]
         ),
-        ?assertEqual(1, scalar(
-            <<"SELECT count(*) FROM public.msg_store_staging WHERE type='c2c' AND msg_id=$1">>,
-            [MsgId]
-        )),
-        ?assertEqual(1, scalar(
-            <<"SELECT last_partition_seq FROM public.msg_journal_projector_checkpoint ",
-              "WHERE consumer_id='postgres-projector-v1' AND partition_key=$1">>,
-            [Partition]
-        )),
+        ?assertEqual(
+            1,
+            scalar(
+                <<"SELECT count(*) FROM public.msg_store_staging WHERE type='c2c' AND msg_id=$1">>,
+                [MsgId]
+            )
+        ),
+        ?assertEqual(
+            1,
+            scalar(
+                <<"SELECT last_partition_seq FROM public.msg_journal_projector_checkpoint ",
+                    "WHERE consumer_id='postgres-projector-v1' AND partition_key=$1">>,
+                [Partition]
+            )
+        ),
         %% Replaying the same committed page must not create a second staging row.
         ok = msg_journal_c2c_projector_callback:project_batch(
             <<"postgres-projector-v1">>, Partition, [Event]
         ),
-        ?assertEqual(1, scalar(
-            <<"SELECT count(*) FROM public.msg_store_staging WHERE type='c2c' AND msg_id=$1">>,
-            [MsgId]
-        )),
-        ?assertEqual(1, scalar(
-            <<"SELECT last_partition_seq FROM public.msg_journal_projector_checkpoint ",
-              "WHERE consumer_id='postgres-projector-v1' AND partition_key=$1">>,
-            [Partition]
-        )),
+        ?assertEqual(
+            1,
+            scalar(
+                <<"SELECT count(*) FROM public.msg_store_staging WHERE type='c2c' AND msg_id=$1">>,
+                [MsgId]
+            )
+        ),
+        ?assertEqual(
+            1,
+            scalar(
+                <<"SELECT last_partition_seq FROM public.msg_journal_projector_checkpoint ",
+                    "WHERE consumer_id='postgres-projector-v1' AND partition_key=$1">>,
+                [Partition]
+            )
+        ),
         %% Worker path for an already Journal-fenced partition. Claim the fixture
         %% row by its own ID only; other suites may share this database.
-        [Claim] = query(<<"SELECT *, available_at::text AS lease_token "
-                          "FROM public.msg_store_staging WHERE type='c2c' AND msg_id=$1">>, [MsgId]),
-        ?assertMatch({error, {stale_lease, _, _}}, msg_store_worker:do_write(c2c,
-            Claim#{<<"lease_token">> => <<"2000-01-01T00:00:00Z">>})),
-        ?assertEqual({error, cutover_owner_changed},
-                     personal_message_order_repo:materialize_journal_staging(Claim, Epoch + 1)),
+        [Claim] = query(
+            <<
+                "SELECT *, available_at::text AS lease_token "
+                "FROM public.msg_store_staging WHERE type='c2c' AND msg_id=$1"
+            >>,
+            [MsgId]
+        ),
+        ?assertMatch(
+            {error, {stale_lease, _, _}},
+            msg_store_worker:do_write(
+                c2c,
+                Claim#{<<"lease_token">> => <<"2000-01-01T00:00:00Z">>}
+            )
+        ),
+        ?assertEqual(
+            {error, cutover_owner_changed},
+            personal_message_order_repo:materialize_journal_staging(Claim, Epoch + 1)
+        ),
         %% Once fenced, the formal insert takes its bytes from locked staging.
         ok = msg_store_worker:do_write(c2c, Claim#{<<"payload">> => <<"not the stored bytes">>}),
         %% A pre-cutover direct copy can lack the accepted reply/device binding.
         %% Repair it without replacing already accepted bytes or allocating a seq.
-        execute(<<"UPDATE public.msg_c2c SET reply_to_msg_id=NULL,reply_to_from_id=NULL,"
-                  "reply_snippet=NULL,sender_did=NULL WHERE msg_id=$1">>, [MsgId]),
+        execute(
+            <<
+                "UPDATE public.msg_c2c SET reply_to_msg_id=NULL,reply_to_from_id=NULL,"
+                "reply_snippet=NULL,sender_did=NULL WHERE msg_id=$1"
+            >>,
+            [MsgId]
+        ),
         ok = msg_store_worker:do_write(c2c, Claim),
-        [Formal] = query(<<"SELECT conv_seq,payload,sender_did,e2ee,reply_to_msg_id,reply_to_from_id,reply_snippet, "
-                          "expire_at='2099-01-01T00:00:00Z'::timestamptz AS same_expiry "
-                          "FROM public.msg_c2c WHERE msg_id=$1">>,
-                         [MsgId]),
+        [Formal] = query(
+            <<
+                "SELECT conv_seq,payload,sender_did,e2ee,reply_to_msg_id,reply_to_from_id,reply_snippet, "
+                "expire_at='2099-01-01T00:00:00Z'::timestamptz AS same_expiry "
+                "FROM public.msg_c2c WHERE msg_id=$1"
+            >>,
+            [MsgId]
+        ),
         ?assertEqual(1, maps:get(<<"conv_seq">>, Formal)),
         ?assertEqual(#{<<"text">> => <<"journal">>}, json_map(maps:get(<<"payload">>, Formal))),
         ?assertEqual(<<"device-a">>, maps:get(<<"sender_did">>, Formal)),
         ?assertEqual(metadata(), json_map(maps:get(<<"e2ee">>, Formal))),
-        ?assertMatch(#{<<"reply_to_msg_id">> := <<"original">>, <<"reply_to_from_id">> := B,
-                       <<"reply_snippet">> := <<"original snippet">>, <<"same_expiry">> := true}, Formal),
+        ?assertMatch(
+            #{
+                <<"reply_to_msg_id">> := <<"original">>,
+                <<"reply_to_from_id">> := B,
+                <<"reply_snippet">> := <<"original snippet">>,
+                <<"same_expiry">> := true
+            },
+            Formal
+        ),
         execute(<<"DELETE FROM public.msg_store_staging WHERE type='c2c' AND msg_id=$1">>, [MsgId]),
         %% A replay after staging cleanup uses the formal row and committed PG cursor.
         ok = msg_journal_c2c_projector_callback:project_batch(
-            <<"postgres-projector-v1">>, Partition, [Event]),
+            <<"postgres-projector-v1">>, Partition, [Event]
+        ),
         ConflictingPayload = jsone:encode(#{
             <<"schema_version">> => 1,
             <<"from_id">> => A,
@@ -175,14 +217,15 @@ c2c_journal_projection_is_idempotent(S) ->
         ?assertMatch(
             {error, _},
             msg_journal_c2c_projector_callback:project_batch(
-                <<"postgres-projector-v1">>, Partition,
+                <<"postgres-projector-v1">>,
+                Partition,
                 [Event#{payload => ConflictingPayload}]
             )
         )
     after
         execute(
             <<"UPDATE public.msg_journal_c2c_cutover SET state='retired' ",
-              "WHERE partition_key=$1 AND cutover_epoch=$2 AND state='active'">>,
+                "WHERE partition_key=$1 AND cutover_epoch=$2 AND state='active'">>,
             [Partition, Epoch]
         )
     end.
@@ -211,7 +254,7 @@ cutover_revalidates_high_water(S) ->
     after
         execute(
             <<"UPDATE public.msg_journal_c2c_cutover SET state='retired' ",
-              "WHERE partition_key=$1 AND cutover_epoch=$2 AND state='active'">>,
+                "WHERE partition_key=$1 AND cutover_epoch=$2 AND state='active'">>,
             [Key, Epoch2]
         )
     end.
@@ -223,8 +266,8 @@ journal_owner_fences_legacy_writers(S) ->
     Epoch = 901,
     execute(
         <<"INSERT INTO public.msg_journal_c2c_cutover ",
-          "(partition_key,cutover_epoch,journal_start_seq,conv_start_seq,legacy_high_water_seq,state,activated_at) ",
-          "VALUES ($1,$2,1,1,0,'active',clock_timestamp())">>,
+            "(partition_key,cutover_epoch,journal_start_seq,conv_start_seq,legacy_high_water_seq,state,activated_at) ",
+            "VALUES ($1,$2,1,1,0,'active',clock_timestamp())">>,
         [Key, Epoch]
     ),
     try
@@ -239,18 +282,24 @@ journal_owner_fences_legacy_writers(S) ->
             {error, {journal_owns_c2c_conversation, Epoch}},
             msg_c2c_repo:write_msg(Ts, FormalMsg, cipher(), A, B, Ts, <<"text">>, metadata())
         ),
-        ?assertEqual(0, scalar(
-            <<"SELECT count(*) FROM public.msg_store_staging WHERE msg_id=$1">>,
-            [StagingMsg]
-        )),
-        ?assertEqual(0, scalar(
-            <<"SELECT count(*) FROM public.msg_c2c WHERE msg_id=$1">>,
-            [FormalMsg]
-        ))
+        ?assertEqual(
+            0,
+            scalar(
+                <<"SELECT count(*) FROM public.msg_store_staging WHERE msg_id=$1">>,
+                [StagingMsg]
+            )
+        ),
+        ?assertEqual(
+            0,
+            scalar(
+                <<"SELECT count(*) FROM public.msg_c2c WHERE msg_id=$1">>,
+                [FormalMsg]
+            )
+        )
     after
         execute(
             <<"UPDATE public.msg_journal_c2c_cutover SET state='retired' ",
-              "WHERE partition_key=$1 AND cutover_epoch=$2 AND state='active'">>,
+                "WHERE partition_key=$1 AND cutover_epoch=$2 AND state='active'">>,
             [Key, Epoch]
         )
     end.
@@ -583,8 +632,11 @@ live_ack(S) ->
         msg_store_ds,
         imboy_message_helper,
         push_notification_logic,
-        ai_agent_reply,
-        bot_ds,
+        msg_rate_logic,
+        imboy_journal,
+        msg_journal_c2c_lease_cache,
+        msg_journal_writer,
+        msg_journal_c2c_delivery,
         billing_meter
     ],
     lists:foreach(fun(Mod) -> ok = meck:new(Mod, [passthrough]) end, Mocked),
@@ -597,51 +649,75 @@ live_ack(S) ->
             F(),
             ok
         end),
-        meck:expect(msg_store_ds, enqueue, fun(_, _, _) -> ok end),
-        meck:expect(imboy_message_helper, encode_and_send, fun(_, _, Frame, _) ->
-            Parent ! {live_frame, Frame},
+        meck:expect(msg_rate_logic, check_and_record, fun(_) -> ok end),
+        meck:expect(imboy_journal, partition_cutover, fun(_, _) ->
+            {ok, {ok, #{cutover_epoch => 7, journal_start_seq => 1, conv_start_seq => 1}}, leader}
+        end),
+        meck:expect(msg_journal_c2c_lease_cache, get, fun(_Auth, B2, _Timeout) ->
+            ?assertEqual(B, B2),
+            {ok, lease, #{actor => A, subject => B, device => <<"synthetic-device">>}}
+        end),
+        put(live_append_seen, false),
+        meck:expect(msg_journal_writer, append_context_with_lease, fun(
+            _Context, 7, _Proof, _Timeout
+        ) ->
+            case get(live_append_seen) of
+                false ->
+                    put(live_append_seen, true),
+                    {ok, new, msg_archive_repo:conv_key(<<"c2c">>, A, B), 1};
+                true ->
+                    {ok, duplicate, msg_archive_repo:conv_key(<<"c2c">>, A, B), 1}
+            end
+        end),
+        meck:expect(msg_journal_c2c_delivery, after_append, fun(_, _, _) ->
+            Parent ! live_delivery,
             ok
         end),
         meck:expect(push_notification_logic, maybe_push_for_c2c, fun(_, _, _, _) -> ok end),
-        meck:expect(ai_agent_reply, maybe_dispatch, fun(_, _, _) -> ok end),
-        meck:expect(bot_ds, is_bot, fun(_) -> false end),
         meck:expect(billing_meter, meter, fun(_, _) -> ok end),
+        meck:expect(msg_store_ds, enqueue, fun(_, _, _) -> error(legacy_enqueue_called) end),
+        meck:expect(imboy_message_helper, encode_and_send, fun(_, _, _, _) ->
+            error(legacy_encode_and_send_called)
+        end),
         Data = #{
             <<"to">> => integer_to_binary(B),
-            <<"payload">> => cipher(),
+            <<"payload">> => #{<<"content">> => <<"live">>},
             <<"msg_type">> => <<"text">>,
+            <<"action">> => <<>>,
             <<"created_at">> => elib_dt:millisecond(),
-            <<"e2ee">> => metadata(),
-            <<"conv_seq">> => 999999
+            <<"e2ee">> => null
         },
-        ok = msg_c2c_logic:c2c(M, A, Data),
+        Stamped = message_ds:stamp_sender_device(
+            Data, #{did => <<"synthetic-device">>, dtype => <<"android">>}
+        ),
+        ok = msg_c2c_logic:c2c(M, A, Stamped),
         Ack =
             receive
-                {reply, V} -> V
+                {journal_commit_ack, V} -> V
             after 1000 -> error(no_ack)
             end,
-        Frame =
-            receive
-                {live_frame, V2} -> V2
-            after 1000 -> error(no_live)
-            end,
         ?assertEqual(1, maps:get(<<"conv_seq">>, Ack)),
-        ?assertEqual(1, maps:get(<<"conv_seq">>, Frame)),
-        ?assertEqual(cipher(), maps:get(<<"payload">>, Frame)),
-        ?assertEqual(metadata(), maps:get(<<"e2ee">>, Frame)),
-        ok = msg_c2c_logic:c2c(M, A, Data),
+        receive
+            live_delivery -> ok
+        after 1000 -> error(no_live_delivery)
+        end,
+        ok = msg_c2c_logic:c2c(M, A, Stamped),
         DuplicateAck =
             receive
-                {reply, V3} -> V3
+                {journal_commit_ack, V3} -> V3
             after 1000 -> error(no_duplicate_ack)
             end,
         ?assertEqual(1, maps:get(<<"conv_seq">>, DuplicateAck)),
-        ?assertEqual(1, head(S)),
+        ?assertEqual(2, meck:num_calls(msg_journal_writer, append_context_with_lease, 4)),
+        ?assertEqual(1, meck:num_calls(msg_journal_c2c_delivery, after_append, 3)),
+        ?assertEqual(1, meck:num_calls(billing_meter, meter, 2)),
+        ?assertEqual(1, meck:num_calls(push_notification_logic, maybe_push_for_c2c, 4)),
         receive
-            {live_frame, _} -> error(duplicate_live_dispatch)
+            live_delivery -> error(duplicate_live_delivery)
         after 0 -> ok
         end
     after
+        erase(live_append_seen),
         lists:foreach(fun meck:unload/1, lists:reverse(Mocked))
     end.
 

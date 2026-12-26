@@ -1,17 +1,17 @@
 -module(enterprise_asset_repo).
 
 -export([
-    object_key_prefix/2,
-    build_object_key/3,
-    owned_key/3,
+    object_key_prefix/3,
+    build_object_key/4,
+    owned_key/4,
     well_formed_key/1,
-    scope_ref/2,
+    scope_ref/3,
     pending_add_tx/4,
     pending_find_tx/2,
     recovery_session_tx/2,
     pending_remove_tx/2,
     confirm_save_tx/5,
-    find_confirmed_tx/4,
+    find_confirmed_kind_tx/5,
     find_confirmed_system_tx/4,
     find_by_object_key_tx/2
 ]).
@@ -24,22 +24,29 @@
 %%% Object key（企业域路径前缀，与个人 u<Uid>/ 隔离）
 %%%===================================================================
 
--spec object_key_prefix(integer(), integer()) -> binary().
-object_key_prefix(OrgId, AppId) ->
-    <<"eoa/", (integer_to_binary(OrgId))/binary, "/", (integer_to_binary(AppId))/binary, "/">>.
+%% @doc 前缀族源维度规范形（Kind = application | integration_system）。
+%% application 槽位 eoa/ 服务 OA/App 历史行读取；integration_system 槽位
+%% eis/<org>/<sys>/（PRD §6.2 资源定位；两槽位前缀物理隔离）。
+-spec object_key_prefix(application | integration_system, integer(), integer()) -> binary().
+object_key_prefix(application, OrgId, AppId) ->
+    <<"eoa/", (integer_to_binary(OrgId))/binary, "/", (integer_to_binary(AppId))/binary, "/">>;
+object_key_prefix(integration_system, OrgId, SysId) ->
+    <<"eis/", (integer_to_binary(OrgId))/binary, "/", (integer_to_binary(SysId))/binary, "/">>.
 
 %% @doc 生成企业域 object key：
-%%   eoa/<org>/<app>/<Ymd>/file_<ms>_<rand16hex>/<basename>
+%%   <prefix><Ymd>/file_<ms>_<rand16hex>/<basename>
+%% （application → eoa/<org>/<app>/…；integration_system → eis/<org>/<sys>/…）
 %% 随机段（毫秒时间戳 + 8 字节 CSPRNG hex）保证 uk_attachment_path 唯一。
--spec build_object_key(integer(), integer(), binary()) -> binary().
-build_object_key(OrgId, AppId, FileName) ->
+-spec build_object_key(application | integration_system, integer(), integer(), binary()) ->
+    binary().
+build_object_key(Kind, OrgId, SubjId, FileName) ->
     Ts = integer_to_binary(erlang:system_time(millisecond)),
     Rand = binary:encode_hex(crypto:strong_rand_bytes(8)),
     FileId = <<?FILE_ID_PREFIX, "_", Ts/binary, "_", Rand/binary>>,
     Ymd = ymd(),
     SafeName = safe_basename(FileName),
     <<
-        (object_key_prefix(OrgId, AppId))/binary,
+        (object_key_prefix(Kind, OrgId, SubjId))/binary,
         Ymd/binary,
         "/",
         FileId/binary,
@@ -47,25 +54,32 @@ build_object_key(OrgId, AppId, FileName) ->
         SafeName/binary
     >>.
 
-%% @doc object_key 是否属于本 (org, app) 企业域前缀（confirm/引用时的
-%% ownership 校验：跨 org/app 的 key 一律拒绝）。
--spec owned_key(binary(), integer(), integer()) -> boolean().
-owned_key(ObjectKey, OrgId, AppId) ->
-    Prefix = object_key_prefix(OrgId, AppId),
+%% @doc object_key 是否属于本 (Kind, org, 主件) 企业域前缀（confirm/引用时的
+%% ownership 校验：跨源/跨 org 的 key 一律拒绝）。
+-spec owned_key(binary(), application | integration_system, integer(), integer()) -> boolean().
+owned_key(ObjectKey, Kind, OrgId, SubjId) ->
+    Prefix = object_key_prefix(Kind, OrgId, SubjId),
     PrefixLen = byte_size(Prefix),
     byte_size(ObjectKey) >= PrefixLen andalso
         binary:part(ObjectKey, 0, PrefixLen) =:= Prefix.
 
-%% @doc object_key 是否属于企业域格式（eoa/ 前缀 + org/app/Ymd 结构）。
+%% @doc object_key 是否属于企业域格式（eoa/ 或 eis/ 前缀 + org/主体/Ymd 结构）。
 %% confirm 入口的格式/归属两级裁决用：格式坏 → invalid_request；
 %% 格式好但不属于本主体 → resource_not_found（跨主体不泄露存在性）。
+%% 双前缀兼容：eoa/ 为 application 槽位（含历史行），eis/ 为 R05b 系统
+%% 槽位——两形结构同构（前缀/org/主体/日期/文件段）。
 -spec well_formed_key(binary()) -> boolean().
 well_formed_key(<<"eoa/", Rest/binary>>) ->
-    %% 至少 org/app/日期/文件段四层；各段非空。
-    Segs = binary:split(Rest, <<"/">>, [global]),
-    length(Segs) >= 4 andalso lists:all(fun(S) -> byte_size(S) > 0 end, Segs);
+    well_formed_segments(Rest);
+well_formed_key(<<"eis/", Rest/binary>>) ->
+    well_formed_segments(Rest);
 well_formed_key(_) ->
     false.
+
+%% 至少 org/主体/日期/文件段四层；各段非空。
+well_formed_segments(Rest) ->
+    Segs = binary:split(Rest, <<"/">>, [global]),
+    length(Segs) >= 4 andalso lists:all(fun(S) -> byte_size(S) > 0 end, Segs).
 
 %%%===================================================================
 %%% attach_pending（presign 登记 / confirm 销账）
@@ -210,12 +224,16 @@ confirm_save_tx(Conn, ObjectKey, RealType, RealSize, InfoMap) ->
             {error, Reason}
     end.
 
-%% @doc 校验 object_key 已被本 (org, app) confirm（status=1 且 scope='enterprise'
-%% 且 scope_ref 匹配）——消息引用附件的前置（confirm 后的 file 才能引用）。
--spec find_confirmed_tx(any(), integer(), integer(), binary()) ->
+%% @doc 校验 object_key 已被本 (Kind, org, 主件) confirm（status=1 且
+%% scope='enterprise' 且 scope_ref 匹配）——消息引用附件的前置（confirm 后
+%% 的 file 才能引用）。R05b 源维度规范形：application → org:X/app:Y，
+%% integration_system → org:X/sys:Y（BE08 同形，失败语义归一 not_found）。
+-spec find_confirmed_kind_tx(
+    any(), application | integration_system, integer(), integer(), binary()
+) ->
     {ok, map()} | {error, not_found}.
-find_confirmed_tx(Conn, OrgId, AppId, ObjectKey) ->
-    ScopeRef = scope_ref(OrgId, AppId),
+find_confirmed_kind_tx(Conn, Kind, OrgId, SubjId, ObjectKey) ->
+    ScopeRef = scope_ref(Kind, OrgId, SubjId),
     Sql =
         <<
             "SELECT id, path, name, mime_type, size, scope, scope_ref, info,"
@@ -229,12 +247,10 @@ find_confirmed_tx(Conn, OrgId, AppId, ObjectKey) ->
         {error, _} -> {error, not_found}
     end.
 
-%% BE08（F-6）：integration-system 作用域 find_confirmed。system 模式附件
-%% 必须由**同一来源系统** confirm（防跨来源资源引用，PRD §6.2 资源 ID 不
-%% 替代企业授权）。scope_ref 约定 `org:<org>/sys:<sys>`（镜像 App 侧
-%% org:/app: 形态；system 侧 confirm 写入面归 INT-07/08 域翻转后续卡，
-%% 本读函数先行落地，失败语义与 App 路径同形 not_found——调用方归一
-%% resource_not_found 不泄露存在性）。App 路径 find_confirmed_tx/4 逐字不动。
+%% BE08（F-6）：integration-system 作用域 find_confirmed。附件必须由**同一
+%% 来源系统** confirm（防跨来源资源引用，PRD §6.2 资源 ID 不替代企业授权）。
+%% scope_ref 约定 `org:<org>/sys:<sys>`；失败语义 not_found——调用方归一
+%% resource_not_found 不泄露存在性。
 -spec find_confirmed_system_tx(any(), integer(), integer(), binary()) ->
     {ok, map()} | {error, not_found}.
 find_confirmed_system_tx(Conn, OrgId, SystemId, ObjectKey) ->
@@ -269,9 +285,13 @@ find_by_object_key_tx(Conn, ObjectKey) ->
         {error, _} -> {error, not_found}
     end.
 
--spec scope_ref(integer(), integer()) -> binary().
-scope_ref(OrgId, AppId) ->
-    <<"org:", (integer_to_binary(OrgId))/binary, "/app:", (integer_to_binary(AppId))/binary>>.
+%% @doc R05b：scope_ref 源维度规范形（application → org:X/app:Y，
+%% integration_system → org:X/sys:Y，与 system_scope_ref/2 同形）。
+-spec scope_ref(application | integration_system, integer(), integer()) -> binary().
+scope_ref(application, OrgId, AppId) ->
+    <<"org:", (integer_to_binary(OrgId))/binary, "/app:", (integer_to_binary(AppId))/binary>>;
+scope_ref(integration_system, OrgId, SysId) ->
+    system_scope_ref(OrgId, SysId).
 
 %%%===================================================================
 %%% Internal

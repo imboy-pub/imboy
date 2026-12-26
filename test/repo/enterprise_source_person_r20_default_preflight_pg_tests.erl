@@ -2,14 +2,15 @@
 -include_lib("eunit/include/eunit.hrl").
 
 default_preflight_executor_test_() ->
-    {timeout, 900, fun() -> isolated_pg_fixture:run(fun run/0) end}.
+    {timeout, 900, fun() -> isolated_pg_fixture:run_with_journal(fun run/0) end}.
 
 run() ->
     ?assertEqual(undefined, whereis(pgsql)),
     elib_tsid:init(#{dc_id => 1, node_id => 1, dc_bits => 3}),
     State = inttest_marker_db:provision(#{
         env_prefix => <<"R20_INTTEST">>,
-        connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]}
+        connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]},
+        candidate_template => true
     }),
     Providers = application:get_env(imboy, deletion_preflight_providers),
     try

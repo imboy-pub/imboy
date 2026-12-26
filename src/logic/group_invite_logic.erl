@@ -67,8 +67,7 @@ redeem(Uid, Gid, Token) when
                         ok -> ok;
                         {ok, journal_rejoined} = Rejoined -> Rejoined;
                         {error, invalid_group_invitation} -> denied();
-                        {error, group_capacity_reached} ->
-                            {error, {409, <<"群成员已满"/utf8>>}};
+                        {error, group_capacity_reached} -> {error, {409, <<"群成员已满"/utf8>>}};
                         {error, _} = Error -> Error
                     end;
                 _ ->
