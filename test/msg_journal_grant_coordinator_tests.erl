@@ -93,9 +93,32 @@ post_apply_lease_test_() ->
             Check = fun(AfterRa, AfterPg, Expected) ->
                 meck:expect(Remote, progress, 1, meck:seq([Before, AfterRa])),
                 meck:expect(Remote, submit, 2, {ok, {ok, checkpointed, 1}, remote}),
-                meck:expect(epgsql, equery, 3, meck:seq([{ok, [], [Row]}, {ok, [], [AfterPg]}])),
+                meck:expect(
+                    epgsql,
+                    equery,
+                    3,
+                    meck:seq([
+                        {ok, [], [Row]}, {ok, [], [Row]}, {ok, [], [AfterPg]}
+                    ])
+                ),
                 ?assertEqual(Expected, msg_journal_decision_relay:step(Ctx, K))
             end,
+            meck:expect(Remote, progress, 1, Before),
+            meck:expect(Remote, submit, 2, {ok, {ok, checkpointed, 1}, remote}),
+            lists:foreach(
+                fun(Changed) ->
+                    meck:expect(
+                        epgsql, equery, 3, meck:seq([{ok, [], [Row]}, {ok, [], [Changed]}])
+                    ),
+                    ?assertEqual({error, decision_fence}, msg_journal_decision_relay:step(Ctx, K))
+                end,
+                [
+                    setelement(6, Row, false),
+                    setelement(3, Row, 2),
+                    setelement(10, Row, <<"changed">>)
+                ]
+            ),
+            ?assertEqual(0, meck:num_calls(Remote, submit, 2)),
             Unknown = {error, decision_outcome_unknown},
             Check(Applied, Row, {ok, checkpointed, 1}),
             Check(Before, Row, Unknown),

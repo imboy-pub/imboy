@@ -16,14 +16,15 @@ step_owned(#{authority := Root} = Ctx, K, #{
     dispatch(Ctx, K, {worker, {I, E, H}}).
 
 dispatch(
-    #{server := Server, reader := Reader, authority := {Domain, _} = Authority, sign := Sign},
+    #{server := Server, reader := Reader, authority := {Domain, _} = Authority, sign := Sign} = Ctx,
     K,
     Scope
 ) ->
     try
         {ok, {Authority, Owner, J, R, Head}, _} = progress(Server, K),
         true = is_integer(R) andalso R >= 0 andalso R =< J,
-        {Phase, Actor, P, Valid, Receipt} = read(Reader, Domain, K, J),
+        Evidence = read(Reader, Domain, K, J),
+        {Phase, Actor, P, Valid, Receipt} = Evidence,
         true = J =< P andalso P =< Head,
         %% Repeat the caller fence on the exact evidence used for signing.
         %% A previously checked worker must never sign on behalf of a successor.
@@ -36,7 +37,10 @@ dispatch(
             Op ->
                 Payload = {imboy_projection_v1, Domain, K, Actor, Op},
                 Signature = Sign(term_to_binary(Payload, [deterministic])),
-                case submit(Server, Payload, Signature) of
+                %% Signing may block. Revalidate before handing an ACTIVE command to Ra.
+                case submit_current(Ctx, K, J, Evidence, Payload, Signature) of
+                    stale ->
+                        {error, decision_fence};
                     {ok, {ok, checkpointed, Seq}, _} when Seq =:= J + 1, Valid =:= true ->
                         confirm_applied(Server, Reader, Authority, K, Actor, Receipt, P, Seq);
                     {ok, {error, _} = Error, _} ->
@@ -49,6 +53,21 @@ dispatch(
     catch
         _:_ -> {error, decision_unavailable}
     end.
+
+submit_current(
+    #{server := Server, reader := Reader, authority := {Domain, _}},
+    K,
+    J,
+    {<<"ACTIVE">>, _, _, true, _} = Evidence,
+    Payload,
+    Signature
+) ->
+    case read(Reader, Domain, K, J) of
+        Evidence -> submit(Server, Payload, Signature);
+        _ -> stale
+    end;
+submit_current(#{server := Server}, _, _, _, Payload, Signature) ->
+    submit(Server, Payload, Signature).
 
 %% A successful response needs a consistent read after Ra applied the
 %% checkpoint, followed by another committed PG read. Never use Ra command
