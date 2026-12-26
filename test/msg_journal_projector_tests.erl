@@ -576,6 +576,7 @@ device_ack_never_touches_projector_checkpoint_test() ->
     %% timeline gap check, S2C delete admission); none is on the device ACK path.
     CheckpointWriters = lists:sort([
         <<"src/msg_journal_decision_relay.erl">>,
+        <<"src/msg_journal_projection_remote.erl">>,
         <<"src/msg_journal_projector.erl">>,
         <<"src/repo/msg_journal_c2c_action_projection.erl">>,
         <<"src/repo/msg_journal_c2c_action_revoke_edit_projection.erl">>,

@@ -324,8 +324,8 @@ project_owned_once(
         ->
             case
                 normalize_page_result(
-                    imboy_journal:read_partition_page(
-                        Server, P, J + 1, 1, timeout_ms()
+                    msg_journal_projection_remote:page(
+                        Server, P, J + 1, timeout_ms()
                     )
                 )
             of

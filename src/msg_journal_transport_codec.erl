@@ -109,6 +109,8 @@ wire_args(activate_partition_cutover, [Key, Tenant, Epoch, JStart, CStart, High,
     };
 wire_args(Op, [Key, Timeout]) when Op =:= partition_cutover; Op =:= partition_head ->
     #{<<"partition_key">> => Key, <<"timeout_ms">> => timeout(Timeout)};
+wire_args(Op, [Data, _]) when Op =:= projection_progress; Op =:= projection_submit ->
+    msg_journal_projection_remote:args(Data);
 wire_args(read_partition_page, [Key, From, Limit, Timeout]) ->
     #{
         <<"partition_key">> => Key,
@@ -816,6 +818,8 @@ trim(Line) ->
     string:trim(Line, both, "\r\n\t ").
 
 %% leader_query 族的 Reply 带 {{Index, Term}, Value} 包装；其余按通用还原。
+restore_op(Op, Result) when Op =:= projection_progress; Op =:= projection_submit ->
+    msg_journal_projection_remote:restore(Op, Result);
 restore_op(Op, Result) when
     Op =:= overview;
     Op =:= list_partitions;

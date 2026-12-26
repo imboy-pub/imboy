@@ -28,7 +28,7 @@ init([]) ->
     {ok, {Pid, Ref, {pending, Root, Request, identity}}}.
 
 handle_call({project, {C, _} = K}, {Pid, _}, {Pid, _, {Root, C, Id}} = State) ->
-    Reply = with_grant(Root, K, Id, fun run/3, {error, missing_projection_grant}),
+    Reply = project_bound(Root, K, Id),
     {reply, Reply, State};
 handle_call({caught_up, {C, _} = K}, _, {_, _, {Root, C, Id}} = State) ->
     Ready = with_grant(Root, K, Id, fun msg_journal_decision_relay:caught_up/3, false),
@@ -36,13 +36,32 @@ handle_call({caught_up, {C, _} = K}, _, {_, _, {Root, C, Id}} = State) ->
 handle_call(_, _, State) ->
     {reply, {error, not_projector}, State}.
 
+%% A missing provider, timeout or stale capability must never count as a
+%% witnessed rejection of a live non-owner. Only a rooted Ra read can do so.
+project_bound(Root, K, Id) ->
+    try
+        {ok, Root} = application:get_env(imboy_journal, projection_authority),
+        {ok, S} = msg_journal_projection_remote:server(),
+        case msg_journal_decision_relay:progress(S, K) of
+            {ok, {Root, {active, {Id, _, _}, _}, _, _, _}, _} ->
+                with_grant(Root, K, Id, fun run/3, {error, missing_projection_grant});
+            {ok, {Root, {active, {Other, _, _}, _}, _, _, _}, _} when
+                is_binary(Other), Other =/= <<>>, Other =/= Id
+            ->
+                {error, not_projection_owner};
+            _ ->
+                {error, owned_projection_unconfirmed}
+        end
+    catch
+        _:_ -> {error, owned_projection_unconfirmed}
+    end.
+
 %% Only the deployment's trusted local provider may supply a reader and
 %% signing capability. A request never selects a provider, key or generation.
 with_grant(Root, K, Id, Fun, Failure) ->
     try
-        local = msg_journal_route:mode(),
         {ok, Root} = application:get_env(imboy_journal, projection_authority),
-        {ok, S} = imboy_journal_cluster:server_id(),
+        {ok, S} = msg_journal_projection_remote:server(),
         {ok, Provider} = application:get_env(imboy, projection_grant_provider),
         {ok, #{server := S, authority := Root} = Ctx, #{instance := Id, authority := Root} = Auth} =
             Provider:grant(Root, K, Id),

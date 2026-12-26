@@ -27,7 +27,7 @@ init(
     is_pid(W), is_pid(R), W =/= R, is_function(F, 1)
 ->
     {ok, Root} = application:get_env(imboy_journal, projection_authority),
-    {ok, Server} = imboy_journal_cluster:server_id(),
+    {ok, Server} = msg_journal_projection_remote:server(),
     [monitor(process, P) || P <- [Parent, W, R]],
     {ok, {Parent, Ctx, #{}}}.
 

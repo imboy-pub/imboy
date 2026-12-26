@@ -3,6 +3,8 @@
 -module(msg_journal_decision_relay).
 -export([step/2, step_owned/3, progress/2, transition/5, caught_up/3]).
 
+progress(remote, K) ->
+    msg_journal_projection_remote:progress(K);
 progress(Server, K) ->
     ra:consistent_query(Server, {imboy_journal_decision_machine, progress, [K]}, 5000).
 
@@ -34,7 +36,7 @@ dispatch(
             Op ->
                 Payload = {imboy_projection_v1, Domain, K, Actor, Op},
                 Signature = Sign(term_to_binary(Payload, [deterministic])),
-                case ra:process_command(Server, {projection_decision, Payload, Signature}, 5000) of
+                case submit(Server, Payload, Signature) of
                     {ok, Result, _} -> Result;
                     _ -> {error, decision_outcome_unknown}
                 end
@@ -42,6 +44,11 @@ dispatch(
     catch
         _:_ -> {error, decision_unavailable}
     end.
+
+submit(remote, Payload, Signature) ->
+    msg_journal_projection_remote:submit(Payload, Signature);
+submit(Server, Payload, Signature) ->
+    ra:process_command(Server, {projection_decision, Payload, Signature}, 5000).
 
 permitted(coordinator, _, _, _) -> true;
 permitted({worker, A}, {active, A, _}, <<"ACTIVE">>, A) -> true;
