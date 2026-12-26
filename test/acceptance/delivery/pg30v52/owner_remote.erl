@@ -178,10 +178,42 @@ slot_op({deny, Auth, N, Id}, _, Conn) ->
 
 pool_connection() -> {ok, connect("imboy")}.
 
+compete(Root, Blue, Green, BI, GI) ->
+    K = {element(1, ?K), <<"c2c:3:4">>},
+    Plans = [
+        {Blue, grant({BI, 1, <<"race-b">>}, Root)}, {Green, grant({GI, 1, <<"race-g">>}, Root)}
+    ],
+    Parent = self(),
+    Ref = make_ref(),
+    Workers = [
+        spawn_link(fun() ->
+            receive
+                Ref -> Parent ! {Ref, Auth, ask(Peer, {install_read, K, Auth})}
+            end
+        end)
+     || {Peer, Auth} <- Plans
+    ],
+    [Pid ! Ref || Pid <- Workers],
+    Results = [
+        receive
+            {Ref, Auth, Result} -> {Result, Auth}
+        after 22000 -> error(race_timeout)
+        end
+     || _ <- Workers
+    ],
+    [{ok, Winner}, {{error, installation_requires_reconciliation}, Loser}] = lists:sort(Results),
+    Owner = actor(Winner),
+    {ok, {Root, {active, Owner, 0}, 0, 0, 0}, remote} = ?R:progress(K),
+    {error, {error, error, <<"55000">>, _, _, _}} =
+        admit(connect("imboy"), K, Loser, 0, <<"race">>),
+    {ok, {Root, {active, Owner, 0}, 0, 0, 0}, remote} = ?R:progress(K),
+    Winner.
+
 rotate(S, #{authority := Root} = Ctx, Priv, Blue, Green) ->
     {BI, BP} = ask(Blue, identity),
     {GI, GP} = ask(Green, identity),
     true = BI =/= GI,
+    Race = compete(Root, Blue, Green, BI, GI),
     A = {BI, 1, <<"one">>},
     B = {GI, 2, <<"two">>},
     C = {BI, 3, <<"three">>},
@@ -196,6 +228,7 @@ rotate(S, #{authority := Root} = Ctx, Priv, Blue, Green) ->
         S, {activate_partition_cutover, element(2, ?K), <<"t">>, 1, 1, 1, 0}
     ),
     roundtrip(S, Ctx, Priv, AuthA, AuthB, none, Blue, Green),
+    denied = ask(Blue, {deny, Race, 1, <<"foreign">>}),
     roundtrip(S, Ctx, Priv, AuthB, AuthA, AuthA, Green, Blue),
     roundtrip(S, Ctx, Priv, AuthC, AuthB, AuthB, Blue, Green),
     %% Same blue identity, stale generation, otherwise legal next sequence.
@@ -269,12 +302,14 @@ grant({I, E, H}, Root) ->
 
 actor(#{instance := I, epoch := E, handoff := H}) -> {I, E, H}.
 
-admit(Conn, Auth, N, Id) ->
+admit(Conn, Auth, N, Id) -> admit(Conn, ?K, Auth, N, Id).
+
+admit(Conn, {Consumer, Part}, Auth, N, Id) ->
     {I, E, H} = actor(Auth),
     epgsql:equery(
         Conn,
-        "SELECT public.fn_msg_journal_owner_admit('postgres-projector-v1','c2c:1:2',$1,$2,$3,$4,$5,$6,$7,'lab','t','line1')",
-        [I, E, H, N, N + 1, maps:get(capability, Auth), Id]
+        "SELECT public.fn_msg_journal_owner_admit($8,$9,$1,$2,$3,$4,$5,$6,$7,'lab','t','line1')",
+        [I, E, H, N, N + 1, maps:get(capability, Auth), Id, Consumer, Part]
     ).
 
 roundtrip(S, #{authority := Root} = Ctx, Priv, Auth, Denied, Prev, Conn, OtherConn) ->
@@ -302,6 +337,17 @@ roundtrip(S, #{authority := Root} = Ctx, Priv, Auth, Denied, Prev, Conn, OtherCo
         S, {append_if_owner_and_lease, 1, proof(S, 1, 2), E}
     ),
     {error, projector_identity_mismatch} = ask(OtherConn, {install, Prev, Auth}),
+    case N of
+        1 ->
+            ok = msg_journal_decision_relay:transition(Ctx, ?K, freeze, Prev, 0),
+            {ok, {Root, {frozen, Other, N}, N, 0, Next}, remote} = ?R:progress(?K),
+            {ok, {error, decision_rejected}, remote} =
+                send(Priv, Other, {commit, Other, Id, N, Next, Id, Next}),
+            denied = ask(OtherConn, {deny, Prev, N, Id}),
+            {ok, {Root, {frozen, Other, N}, N, 0, Next}, remote} = ?R:progress(?K);
+        _ ->
+            ok
+    end,
     ok = ask(Conn, {install, Prev, Auth}),
     {ok, {Root, {active, Owner, N}, N, 0, Next}, remote} = ?R:progress(?K),
     {ok, Page, _} = ?R:page(remote, <<"c2c:1:2">>, Next, 5000),

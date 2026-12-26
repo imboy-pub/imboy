@@ -80,6 +80,7 @@ GRANT v5_app_runtime TO imboy;
 INSERT INTO public.msg_journal_c2c_cutover(partition_key,cutover_epoch,journal_start_seq,conv_start_seq,
   legacy_high_water_seq,state,activated_at) VALUES ('c2c:1:2',1,1,1,0,'active',clock_timestamp());
 INSERT INTO public.msg_journal_projector_scope VALUES ('postgres-projector-v1','c2c:1:2','lab','t','line1');
+INSERT INTO public.msg_journal_projector_scope VALUES ('postgres-projector-v1','c2c:3:4','lab','t','line1');
 INSERT INTO public.msg_journal_projector_scope VALUES ('postgres-projector-v1','c2cmut:2:1','lab','t','line1');
 INSERT INTO public."user"(id,password,account,account_type,status,reg_ip,reg_cosv)
   VALUES (90001,'x','ownfixture1',0,1,'127.0.0.1','x'), (90002,'x','ownfixture2',0,1,'127.0.0.1','x');
