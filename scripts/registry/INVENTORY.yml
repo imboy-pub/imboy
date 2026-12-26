@@ -2926,7 +2926,7 @@
   category: core
   disposition: keep
   purpose: "P2-05 门禁自测（当前一致 + 篡改必败 + 文档清单钩子）"
-  evidence: "scripts/check_compose_manifest.py; scripts/test/fixtures/compose_manifest.json"
+  evidence: "scripts/checks/operations/check_compose_manifest.py; test/scripts/imboy/fixtures/compose_manifest.json; backend-runtime.yml"
 
 - path: test/scripts/imboy/test_compose_profile_matrix.py
   category: core
@@ -3214,6 +3214,18 @@
   disposition: keep
   purpose: "真实 WebSocket C2C 停库验收探针（外部控制隔离 PG）"
   evidence: "MVP 0.3 acceptance; test/README.md"
+
+- path: test/acceptance/delivery/prepare_prefix_a5.sh
+  category: acceptance
+  disposition: keep
+  purpose: "离线构建 A5 隔离演练输入（钉定 backend/journal 提交，不触库不启服）"
+  evidence: "3f4768caf delivery lane; d1540714d 同族补登记"
+
+- path: test/acceptance/delivery/prepare_prefix_dualslot.sh
+  category: acceptance
+  disposition: keep
+  purpose: "离线导出双槽变量前缀探针（绑定 blue/green 候选提交，不更新 ref）"
+  evidence: "d1540714d（commit 即证据）；同族 prepare_prefix_a5.sh 补登记"
 
 - path: test/scripts/test_c2c_pg_outage.py
   category: acceptance
