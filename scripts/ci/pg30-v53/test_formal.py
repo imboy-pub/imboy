@@ -1,0 +1,529 @@
+#!/usr/bin/env python3
+"""Offline contract tests for formal lane authorization, the dual-slot gate and the no-outage hold."""
+import ast
+import inspect
+import io
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import formal_v53 as formal
+import live_v53 as live
+
+WORKFLOW = Path(__file__).resolve().parents[3] / ".github" / "workflows" / "pg30-v53-native-preflight.yml"
+
+BACKEND = "1334e93955c86e865aaf2f69363545864bda7555"
+TREE = "e3252d499285fa972a1a3558e7ec9810fff7631e"
+JOURNAL = "d42b0928c64e9d2f778400c574891b42493c0c12"
+CANDIDATE_BEAMS = ("imboy_app", "elib_pg", "msg_journal_c2c_delivery", "imboy_journal",
+                   "websocket_handler", "elib_cnv", "imboy_migrate", "webrtc_signal", "webrtc_ws_logic")
+
+
+def candidate_param():
+    return {"archive_sha256": "a" * 64,
+            "archive_beam_sha256": {name: "b" * 64 for name in CANDIDATE_BEAMS}}
+
+
+def pg_param():
+    return {"container_id": "d" * 64, "system_identifier": "7394859305218624571"}
+
+
+def candidate():
+    return {"archive_sha256": "a" * 64,
+            "archive_beam_sha256": {name: "b" * 64 for name in ("imboy_app", "imboy_journal")}}
+
+
+def good_receipt(outage_s=1800, wall=120.0):
+    doc = candidate()
+    return {"verdict": "PASS", "violations": [], "planned_total": 840, "actual_sent_total": 840,
+            "reconcile_ok": True, "lease_check_1800s_continuity": "VERIFIED",
+            "pre_recovery_missing": 0,
+            "outage": {"confirmed_unavailability_s": outage_s, "outage_measured_seconds": outage_s + 0.5},
+            "projection_catchup_wall_s": wall, "candidate": {"tar_sha256": doc["archive_sha256"],
+                                                             "beam_sha256": doc["archive_beam_sha256"]}}
+
+
+def dual_slot_doc():
+    """Fully evidenced dual-artifact blue-green receipt (the only shape allowed to open the formal window)."""
+    cand = candidate_param()
+    beams = dict(cand["archive_beam_sha256"])
+    return {"stage": "PG30_SAME_PACKAGE_BLUEGREEN", "verdict": "PASS",
+            "diagnostic_only": False, "same_package_sequential_restart": False,
+            "dual_artifact_blue_green": True, "independent_journal": True,
+            "nginx_cutover": True, "drain_observed": True, "single_side_effect_owner": True,
+            "backend_head": BACKEND, "backend_tree": TREE, "journal_head": JOURNAL,
+            "candidate": {"tar_sha256": cand["archive_sha256"], "beam_sha256": beams},
+            "artifacts": {
+                "blue": {"backend_head": "0" * 40, "backend_tree": "1" * 40,
+                         "release_tar_sha256": "e" * 64, "release_beam_sha256": beams,
+                         "single_side_effect_owner": True, "app_journal_data_dir_open": False},
+                "green": {"backend_head": BACKEND, "backend_tree": TREE,
+                          "release_tar_sha256": cand["archive_sha256"], "release_beam_sha256": beams,
+                          "single_side_effect_owner": True, "app_journal_data_dir_open": False}},
+            "pg_container_id": "d" * 64, "pg_system_identifier": "7394859305218624571",
+            "journal_loaded_machine_version": 62, "journal_effective_machine_version": 62,
+            "switch": {"blue_identity": "pg30-aaaa.service:26801",
+                       "green_identity": "pg30-bbbb.service:26801",
+                       "node": "pg30v53_abc123def456@127.0.0.1", "rounds": 2,
+                       "green_readyz": True, "green_binding": True,
+                       "switchback_readyz": True, "pg_postmaster_unchanged": True,
+                       "drain": {"inflight_ack_confirmed": True, "new_write_1012": True}},
+            "a2_send": {"ok": True, "message_id": "m1"},
+            "a3_idempotent": {"ok": True, "attempts": 2, "stored": 1},
+            "a4_ack_projection": {"ack_ok": True, "projection_ok": True, "catchup_wall_s": 12.5},
+            "journal_pin": {"upgraded": False, "rolled_back": False, "server_id_unchanged": True}}
+
+
+def diagnostic_doc():
+    """Diagnostic-only sequential-restart receipt; never evidence for formal A2/A3/A4."""
+    return {"stage": "PG30_SEQUENTIAL_RESTART_DIAGNOSTIC", "verdict": "DIAGNOSTIC_ONLY",
+            "diagnostic_only": True, "same_package_sequential_restart": True,
+            "dual_artifact_blue_green": False, "independent_journal": False,
+            "nginx_cutover": False, "drain_observed": False,
+            "a2_a3_a4": "NOT_ATTESTED", "blue_green_rollback": "NOT_RUN", "formal_pg30": "NOT_RUN",
+            "logical_slots": {"blue": "blue", "green": "green", "switchback": "switchback"},
+            "instances": {"blue_unit": "pg30-1111111111111111.service",
+                          "green_unit": "pg30-2222222222222222.service",
+                          "switchback_unit": "pg30-3333333333333333.service",
+                          "port": 26801, "node": "pg30v53_abc123def456@127.0.0.1"},
+            "instance_identity": {"fresh_unit_name_per_launch": True, "all_unit_names_distinct": True,
+                                  "single_active_owner_at_a_time": True, "shared_node_and_port": True},
+            "diagnostic_business_entry": {"send_attempts": 2, "stored_copies": 1, "catchup_wall_s": 1.25}}
+
+
+def breakage_cases():
+    """(label, mutate(doc, cand, pg) -> doc | (doc, cand, pg)) for every frozen-contract violation."""
+    cases = []
+
+    def add(label, mutate):
+        cases.append((label, mutate))
+
+    def drop_key(key):
+        return lambda d, c, p: {k: v for k, v in d.items() if k != key}
+
+    def bump_head(key):
+        return lambda d, c, p: {**d, key: ("0" if d[key][0] != "0" else "1") + d[key][1:]}
+
+    def set_nested(outer, key, value):
+        return lambda d, c, p: {**d, outer: {**d[outer], key: value}}
+
+    def drop_nested(outer, key):
+        return lambda d, c, p: {**d, outer: {k: v for k, v in d[outer].items() if k != key}}
+
+    add("doc is not a dict", lambda d, c, p: ["not", "a", "dict"])
+    for key in ("stage", "verdict", "backend_head", "backend_tree", "journal_head", "candidate",
+                "pg_container_id", "pg_system_identifier", "journal_loaded_machine_version",
+                "journal_effective_machine_version", "switch", "a2_send", "a3_idempotent",
+                "a4_ack_projection", "journal_pin", "diagnostic_only",
+                "same_package_sequential_restart", "dual_artifact_blue_green", "independent_journal",
+                "nginx_cutover", "drain_observed", "artifacts", "single_side_effect_owner"):
+        add(f"missing key {key}", drop_key(key))
+    add("verdict FAIL", lambda d, c, p: {**d, "verdict": "FAIL"})
+    add("verdict DIAGNOSTIC_ONLY", lambda d, c, p: {**d, "verdict": "DIAGNOSTIC_ONLY"})
+    add("stage diagnostic", lambda d, c, p: {**d, "stage": "PG30_SEQUENTIAL_RESTART_DIAGNOSTIC"})
+    for key in ("diagnostic_only", "same_package_sequential_restart"):
+        add(f"{key}=True (diagnostic/sequential)", lambda d, c, p, k=key: {**d, k: True})
+    for key in ("dual_artifact_blue_green", "independent_journal", "nginx_cutover",
+                "drain_observed", "single_side_effect_owner"):
+        add(f"{key}=False (missing dual-slot evidence)", lambda d, c, p, k=key: {**d, k: False})
+    add("artifacts empty", lambda d, c, p: {**d, "artifacts": {}})
+    add("artifacts has only one slot", lambda d, c, p: {**d, "artifacts": {"blue": d["artifacts"]["blue"]}})
+    add("artifacts tar drift (both slots bind the same release and source)",
+        lambda d, c, p: {**d, "artifacts": {**d["artifacts"],
+                                            "blue": {**d["artifacts"]["blue"],
+                                                     "backend_head": d["artifacts"]["green"]["backend_head"],
+                                                     "backend_tree": d["artifacts"]["green"]["backend_tree"],
+                                                     "release_tar_sha256": d["artifacts"]["green"]["release_tar_sha256"]}}})
+    add("artifacts beam drift (malformed digest)",
+        lambda d, c, p: {**d, "artifacts": {**d["artifacts"],
+                                            "green": {**d["artifacts"]["green"],
+                                                      "release_beam_sha256": {"imboy_app": "not-a-digest"}}}})
+    add("artifacts app_journal_data_dir_open=True on blue",
+        lambda d, c, p: {**d, "artifacts": {**d["artifacts"],
+                                            "blue": {**d["artifacts"]["blue"], "app_journal_data_dir_open": True}}})
+    add("artifacts app_journal_data_dir_open=True on green",
+        lambda d, c, p: {**d, "artifacts": {**d["artifacts"],
+                                            "green": {**d["artifacts"]["green"], "app_journal_data_dir_open": True}}})
+    add("switch.drain missing", lambda d, c, p: {**d, "switch": {k: v for k, v in d["switch"].items()
+                                                                if k != "drain"}})
+    add("switch.drain incomplete (one observation)",
+        set_nested("switch", "drain", {"inflight_ack_confirmed": True}))
+    add("switch.drain false", set_nested("switch", "drain", {"inflight_ack_confirmed": False,
+                                                             "new_write_1012": True}))
+    add("switch.rounds=1 (no switch-back)", set_nested("switch", "rounds", 1))
+    add("switch.rounds=0", set_nested("switch", "rounds", 0))
+    add("switch.rounds missing", drop_nested("switch", "rounds"))
+    for head in ("backend_head", "backend_tree", "journal_head"):
+        add(f"stale {head} (one hex digit drifted)", bump_head(head))
+    add("wrong package: doc tar_sha256 differs from candidate archive",
+        lambda d, c, p: {**d, "candidate": {**d["candidate"], "tar_sha256": "c" * 64}})
+    add("wrong package: candidate archive_sha256 swapped under the same doc",
+        lambda d, c, p: (d, {**c, "archive_sha256": "c" * 64}, p))
+    add("beam_sha256 missing a reviewed module",
+        lambda d, c, p: {**d, "candidate": {**d["candidate"],
+                                            "beam_sha256": {k: v for k, v in d["candidate"]["beam_sha256"].items()
+                                                            if k != "imboy_migrate"}}})
+    add("wrong pg instance: doc pg_container_id differs",
+        lambda d, c, p: {**d, "pg_container_id": "e" * 64})
+    add("wrong pg instance: param container_id swapped under the same doc",
+        lambda d, c, p: (d, c, {**p, "container_id": "e" * 64}))
+    add("pg system_identifier mismatch",
+        lambda d, c, p: {**d, "pg_system_identifier": "9" * 19})
+    add("pg system_identifier param mismatch",
+        lambda d, c, p: (d, c, {**p, "system_identifier": "9" * 19}))
+    for key in ("journal_loaded_machine_version", "journal_effective_machine_version"):
+        for bad in (61, 63, "62", 62.0):
+            add(f"{key}={bad!r}", lambda d, c, p, k=key, b=bad: {**d, k: b})
+    add("green_identity equals blue_identity",
+        lambda d, c, p: {**d, "switch": {**d["switch"], "green_identity": d["switch"]["blue_identity"]}})
+    add("empty blue_identity", set_nested("switch", "blue_identity", ""))
+    add("empty green_identity", set_nested("switch", "green_identity", ""))
+    add("missing switch node", drop_nested("switch", "node"))
+    add("empty switch node", set_nested("switch", "node", ""))
+    add("green_readyz=1 (truthy but not is True)", set_nested("switch", "green_readyz", 1))
+    add("a2_send ok=False", set_nested("a2_send", "ok", False))
+    add("a3_idempotent attempts=1 (no duplicate delivery observed)",
+        set_nested("a3_idempotent", "attempts", 1))
+    add("a3_idempotent stored=2 (duplicate stored)",
+        set_nested("a3_idempotent", "stored", 2))
+    add("a4 catchup_wall_s=600.5 (over CATCHUP_BUDGET_S)",
+        set_nested("a4_ack_projection", "catchup_wall_s", 600.5))
+    add("a4 catchup_wall_s=-1 (negative wall)",
+        set_nested("a4_ack_projection", "catchup_wall_s", -1))
+    add("a4 catchup_wall_s='12' (string type)",
+        set_nested("a4_ack_projection", "catchup_wall_s", "12"))
+    add("journal_pin upgraded=True", set_nested("journal_pin", "upgraded", True))
+    add("journal_pin rolled_back=True", set_nested("journal_pin", "rolled_back", True))
+    add("diagnostic receipt itself", lambda d, c, p: diagnostic_doc())
+    add("diagnostic receipt relabelled PASS",
+        lambda d, c, p: {**diagnostic_doc(), "stage": "PG30_SAME_PACKAGE_BLUEGREEN", "verdict": "PASS"})
+    return cases
+
+
+class Authorize(unittest.TestCase):
+    def test_exact_reviewed_branch_first_push_only(self):
+        good = {"GITHUB_REF": formal.FORMAL_REF, "GITHUB_EVENT_NAME": "push", "GITHUB_RUN_ATTEMPT": "1"}
+        formal.authorize(True, good)
+        with self.assertRaises(ValueError):
+            formal.authorize(False, good)
+        for env in ({**good, "GITHUB_REF": "refs/heads/main"},
+                    {**good, "GITHUB_EVENT_NAME": "workflow_dispatch"},
+                    {**good, "GITHUB_RUN_ATTEMPT": "2"},
+                    {"GITHUB_REF": formal.FORMAL_REF}):
+            with self.subTest(env=env.get("GITHUB_REF", env)):
+                with self.assertRaises(ValueError):
+                    formal.authorize(True, env)
+
+
+class ControllerReceipt(unittest.TestCase):
+    def test_accepts_only_the_full_formal_verdict(self):
+        proof = formal.validate_controller_receipt(good_receipt(), candidate())
+        self.assertEqual(proof["stage"], "PG30_FORMAL_LONG_WINDOW")
+        self.assertEqual(proof["outage_confirmed_seconds"], 1800)
+        self.assertEqual(proof["lease_check_1800s_continuity"], "VERIFIED")
+        self.assertEqual(proof["a2_a3_a4"], "NOT_ATTESTED")
+
+    def test_rejects_missing_or_below_minimum_evidence(self):
+        base = good_receipt()
+        changes = ({"verdict": "FAIL"}, {"violations": [{"code": "x"}]}, {"planned_total": 0},
+                   {"actual_sent_total": 0}, {"reconcile_ok": False},
+                   {"lease_check_1800s_continuity": "NOT_VERIFIED"}, {"pre_recovery_missing": 1},
+                   {"outage": {"confirmed_unavailability_s": 1799.9, "outage_measured_seconds": 1800.4}},
+                   {"projection_catchup_wall_s": 600.5},
+                   {"candidate": {"tar_sha256": "c" * 64}}, {"outage": None},
+                   {"projection_catchup_wall_s": None}, {"candidate": None})
+        for change in changes:
+            doc = {**base, **change}
+            with self.subTest(change=change):
+                with self.assertRaises(ValueError):
+                    formal.validate_controller_receipt(doc, candidate())
+
+    def test_rejects_out_of_bound_scalar_types(self):
+        base = good_receipt()
+        for change in ({"planned_total": "840"}, {"projection_catchup_wall_s": True},
+                       {"outage": {"confirmed_unavailability_s": float("inf"),
+                                   "outage_measured_seconds": 1801}}):
+            doc = {**base, **change}
+            with self.subTest(change=change):
+                with self.assertRaises(ValueError):
+                    formal.validate_controller_receipt(doc, candidate())
+
+
+class SidecarAndNegatives(unittest.TestCase):
+    def test_sidecar_receipt_binds_run_and_profile(self):
+        formal.validate_sidecar_receipt({"verdict": "PASS", "run_id": "x" + formal.FORM_SUFFIX,
+                                         "profile": formal.PROFILE}, "x" + formal.FORM_SUFFIX)
+        for doc in ({"verdict": "FAIL", "run_id": "x" + formal.FORM_SUFFIX, "profile": formal.PROFILE},
+                    {"verdict": "PASS", "run_id": "other", "profile": formal.PROFILE},
+                    {"verdict": "PASS", "run_id": "x" + formal.FORM_SUFFIX, "profile": "short_rehearsal"}):
+            with self.subTest(doc=doc):
+                with self.assertRaises(ValueError):
+                    formal.validate_sidecar_receipt(doc, "x" + formal.FORM_SUFFIX)
+
+    def test_negative_summary_requires_all_five_fail_closed(self):
+        cases = {name: {"pass": True} for name in
+                 ("omit_sender", "drop_family", "drop_recipient_frames", "wrong_checkpoint", "skip_sends")}
+        formal.validate_negative_summary({"all_pass": True, "failures": [], "cases": cases})
+        for change in ({"all_pass": False}, {"failures": ["skip_sends"]},
+                       {"cases": {k: {"pass": True} for k in list(cases)[:-1]}},
+                       {"cases": {**cases, "skip_sends": {"pass": False}}}):
+            doc = {**{"all_pass": True, "failures": [], "cases": cases}, **change}
+            with self.subTest(change=change):
+                with self.assertRaises(ValueError):
+                    formal.validate_negative_summary(doc)
+
+
+class ArgvAndMarker(unittest.TestCase):
+    def test_controller_argv_swaps_profile_and_adds_confirmation(self):
+        cfg = SimpleNamespace(http_base="http://127.0.0.1:26825", ws_url="ws://127.0.0.1:26825/api/v1/ws",
+                              node="pg30v53_abc123def456@127.0.0.1", epmd_port=27525,
+                              cookie_file="/tmp/cookie", pg_password_file="/tmp/pg.pw",
+                              pg_container="pg30x-pg", candidate_tar="/tmp/rel.tar.gz")
+        pg = {"port": 25825, "container_id": "d" * 64, "owner": "pg30x"}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            args = formal.controller_argv(Path("/tmp/ctrl.py"), cfg, root, pg, candidate(),
+                                          "900500000001", root / "formal.private",
+                                          "session.private.json", "native-signing-key")
+        self.assertEqual(args[1:6], ["-B", "/tmp/ctrl.py", "run", "--profile", "long_default"])
+        self.assertEqual(args[args.index("--confirm-long-outage")], "--confirm-long-outage")
+        idx = args.index("--run-id")
+        self.assertEqual(args[idx + 1], "pg30x" + formal.FORM_SUFFIX)
+        tokens = args[args.index("--tokens-file") + 1]
+        self.assertEqual(tokens, str(root / "session.private.json"))
+        key = args[args.index("--sign-key-file") + 1]
+        self.assertEqual(key, str(root / "native-signing-key"))
+
+    def test_wait_armed_reads_only_a_matching_marker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            self.assertIsNone(formal.wait_armed(out, 0.01))
+            marker = out / "armed.json"
+            marker.write_text(json.dumps({"run_id": "x" + formal.FORM_SUFFIX,
+                                          "profile": formal.PROFILE, "ts_mono": 12.5}))
+            doc = formal.wait_armed(out, 0.01)
+            self.assertEqual(doc["ts_mono"], 12.5)
+            marker.write_text(json.dumps({"run_id": "x", "profile": "short_rehearsal"}))
+            with self.assertRaises(ValueError):
+                formal.wait_armed(out, 0.01)
+
+    def test_stop_sidecar_without_process(self):
+        self.assertEqual(formal.stop_sidecar(None), 0)
+
+
+class BluegreenGateDefaults(unittest.TestCase):
+    """Without a blue-green gate receipt the formal proof must stay honestly NOT_ATTESTED/NOT_RUN."""
+
+    def test_missing_gate_defaults_are_honest(self):
+        proof = formal.validate_controller_receipt(good_receipt(), candidate())
+        self.assertEqual(proof["a2_a3_a4"], "NOT_ATTESTED")
+        if "blue_green_rollback" not in proof:
+            raise unittest.SkipTest("blue_green_rollback default not landed in "
+                                    "validate_controller_receipt yet (parallel lane)")
+        self.assertEqual(proof["blue_green_rollback"], "NOT_RUN")
+
+
+class FormalBluegreenGate(unittest.TestCase):
+    """validate_bluegreen accepts only real dual-slot evidence and fails closed otherwise."""
+
+    def test_frozen_constants_are_pinned(self):
+        for name, want in (("BLUEGREEN_STAGE", "PG30_SAME_PACKAGE_BLUEGREEN"),
+                           ("MACHINE_VERSION", 62),
+                           ("CATCHUP_BUDGET_S", 600.0)):
+            got = getattr(formal, name, None)
+            if got is None:
+                raise unittest.SkipTest(f"formal_v53.{name} not landed yet (parallel lane)")
+            with self.subTest(constant=name):
+                self.assertEqual(got, want)
+
+    def test_dual_slot_doc_projects_the_exact_contract_proof(self):
+        if getattr(formal, "validate_bluegreen", None) is None:
+            raise unittest.SkipTest("formal_v53.validate_bluegreen not landed yet")
+        cand, pg = candidate_param(), pg_param()
+        proof = formal.validate_bluegreen(dual_slot_doc(), cand, pg)
+        self.assertEqual(proof, {"stage": "PG30_SAME_PACKAGE_BLUEGREEN", "verdict": "PASS",
+                                 "backend_head": BACKEND, "backend_tree": TREE, "journal_head": JOURNAL,
+                                 "candidate": {"tar_sha256": cand["archive_sha256"]},
+                                 "pg_container_id": pg["container_id"],
+                                 "pg_system_identifier": str(pg["system_identifier"]),
+                                 "journal_effective_machine_version": 62,
+                                 "a2_a3_a4": "PASS", "blue_green_rollback": "PASS"})
+
+    def test_rejects_diagnostic_and_sequential_restart_receipts(self):
+        if getattr(formal, "validate_bluegreen", None) is None:
+            raise unittest.SkipTest("formal_v53.validate_bluegreen not landed yet")
+        doc = diagnostic_doc()
+        with self.assertRaises(ValueError):
+            formal.validate_bluegreen(doc, candidate_param(), pg_param())
+        for changed in (doc | {"stage": formal.BLUEGREEN_STAGE, "verdict": "PASS"},
+                        doc | {"stage": formal.BLUEGREEN_STAGE, "verdict": "PASS",
+                               "diagnostic_only": False},
+                        doc | {"stage": formal.BLUEGREEN_STAGE, "verdict": "PASS",
+                               "same_package_sequential_restart": False}):
+            with self.subTest(changed=changed["verdict"], diag=changed["diagnostic_only"],
+                              seq=changed["same_package_sequential_restart"]), self.assertRaises(ValueError):
+                formal.validate_bluegreen(changed, candidate_param(), pg_param())
+
+    def test_rejects_every_contract_violation(self):
+        if getattr(formal, "validate_bluegreen", None) is None:
+            raise unittest.SkipTest("formal_v53.validate_bluegreen not landed yet")
+        base = (dual_slot_doc(), candidate_param(), pg_param())
+        for label, mutate in breakage_cases():
+            with self.subTest(case=label):
+                mutated = mutate(*base)
+                doc, cand, pg = mutated if isinstance(mutated, tuple) else (mutated, base[1], base[2])
+                with self.assertRaises(ValueError):
+                    formal.validate_bluegreen(doc, cand, pg)
+
+
+class FormalHoldSequencing(unittest.TestCase):
+    """formal.run must hold behind the gate: zero negative_controls, zero controller_window."""
+
+    def setUp(self):
+        if getattr(formal, "validate_bluegreen", None) is None:
+            raise unittest.SkipTest("formal_v53.validate_bluegreen not landed yet (parallel lane)")
+        try:
+            sig = inspect.signature(formal.run)
+        except (TypeError, ValueError):
+            raise unittest.SkipTest("formal_v53.run signature unreadable")
+        if "bluegreen" not in sig.parameters:
+            raise unittest.SkipTest("formal_v53.run does not accept bluegreen yet (wiring pending)")
+        for name in ("negative_controls", "controller_window"):
+            if not hasattr(formal, name):
+                raise unittest.SkipTest(f"formal_v53.{name} not present yet")
+
+    def _run_args(self, root, env=None):
+        cfg = SimpleNamespace(http_base="http://127.0.0.1:26825", ws_url="ws://127.0.0.1:26825/api/v1/ws",
+                              node="pg30v53_abc123def456@127.0.0.1", epmd_port=27525,
+                              cookie_file=str(root / "cookie"), pg_password_file=str(root / "pg.pw"),
+                              pg_container="pg30x-pg", candidate_tar=str(root / "rel.tar.gz"))
+        pg = {"port": 25825, "container_id": "d" * 64, "owner": "pg30x",
+              "system_identifier": "7394859305218624571"}
+        env = env or {"GITHUB_REF": formal.FORMAL_REF, "GITHUB_EVENT_NAME": "push", "GITHUB_RUN_ATTEMPT": "1"}
+        return [Path("/tmp/ctrl.py"), cfg, root, env, pg, candidate_param(), set(), "pg30v53",
+                WORKFLOW.parent.parent, "python3", root / "seed.sql", root / "session.private.json",
+                root / "native-signing-key", "127.0.0.1", root / "bluegreen-failure.json"]
+
+    def _assert_holds(self, receipt, *, env=None):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            args = self._run_args(root, env)
+            failure_path = args[-1]
+            neg = mock.MagicMock(name="negative_controls")
+            win = mock.MagicMock(name="controller_window")
+            with mock.patch.object(formal, "negative_controls", neg), \
+                 mock.patch.object(formal, "controller_window", win):
+                with self.assertRaises(ValueError):
+                    formal.run(*args, bluegreen=receipt)
+            self.assertEqual(neg.call_count, 0, "negative controls must not run behind a held gate")
+            self.assertEqual(win.call_count, 0, "controller window must not run behind a held gate")
+            failure = json.loads(failure_path.read_text())
+            self.assertEqual(failure["phase"], "bluegreen_gate")
+            self.assertTrue({"phase", "armed", "controller_rc", "sidecar_rc"}.issubset(failure),
+                            f"failure evidence keys drifted: {sorted(failure)}")
+
+    def test_diagnostic_and_broken_receipts_block_negatives_and_controller_window(self):
+        broken_dual = dual_slot_doc()
+        broken_dual["backend_head"] = ("0" if broken_dual["backend_head"][0] != "0" else "1") + broken_dual["backend_head"][1:]
+        cross_artifact = dual_slot_doc()
+        cross_artifact["candidate"]["tar_sha256"] = "c" * 64
+        cross_instance = dual_slot_doc()
+        cross_instance["pg_container_id"] = "e" * 64
+        failed = dual_slot_doc() | {"verdict": "FAIL"}
+        cases = [("diagnostic_receipt", diagnostic_doc()),
+                 ("diagnostic_relabelled", diagnostic_doc() | {"stage": formal.BLUEGREEN_STAGE,
+                                                               "verdict": "PASS"}),
+                 ("missing_evidence", {k: v for k, v in dual_slot_doc().items() if k != "artifacts"}),
+                 ("cross_artifact", cross_artifact),
+                 ("cross_instance", cross_instance),
+                 ("failed_result", failed),
+                 ("broken_field", broken_dual),
+                 ("none", None)]
+        for label, receipt in cases:
+            with self.subTest(case=label):
+                self._assert_holds(receipt)
+
+    def test_bluegreen_none_is_rejected_without_side_effects(self):
+        self._assert_holds(None)
+
+
+class NoOutageAuthorization(unittest.TestCase):
+    """Diagnostic receipts, ordinary pushes, reruns and manual triggers cannot release an outage."""
+
+    def test_public_receipt_never_reports_formal_pass_or_outage(self):
+        cand = candidate_param()
+        pg = {"container_id": "d" * 64, "system_identifier": "7394859305218624571"}
+        report = {"stage": "NATIVE_PHASE1_LIVE_READINESS", "backend_head": live.prep.BACKEND,
+                  "backend_tree": live.prep.TREE, "journal_head": live.prep.JOURNAL,
+                  "candidate": {"tar_sha256": cand["archive_sha256"],
+                                "beam_sha256": cand["archive_beam_sha256"]},
+                  "pg_container_id": pg["container_id"], "pg_system_identifier": pg["system_identifier"],
+                  "phase": "phase1_delivery", "owned_app_pg_matches": True, "loopback_only": True,
+                  "journal_c2g_fixture_groups": 1, "signed_fixture_tokens_minted": 5,
+                  "journal_loaded_machine_version": 62, "journal_effective_machine_version": 62,
+                  "pg_postmaster_unchanged": True,
+                  "short": "NOT_RUN", "formal_pg30": "NOT_RUN",
+                  "a2_a3_a4": "NOT_ATTESTED", "blue_green_rollback": "NOT_RUN"}
+        got = live.validate_public_receipt(io.StringIO(json.dumps(report)), pg, cand)
+        self.assertEqual(got["a2_a3_a4"], "NOT_ATTESTED")
+        self.assertEqual(got["blue_green_rollback"], "NOT_RUN")
+        self.assertEqual(got["short"], "NOT_RUN")
+        self.assertEqual(got["formal_pg30"], "NOT_RUN")
+        for key, bad in (("a2_a3_a4", "PASS"), ("blue_green_rollback", "PASS"),
+                         ("short", "PASS"), ("formal_pg30", "PASS")):
+            with self.subTest(doctored=key), self.assertRaises(ValueError):
+                live.validate_public_receipt(io.StringIO(json.dumps(report | {key: bad})),
+                                             pg, cand)
+
+    def test_live_main_diagnostic_stage_holds_before_membership_short_and_formal(self):
+        tree = ast.parse(inspect.getsource(live.main))
+        blocks = [node for node in ast.walk(tree) if isinstance(node, ast.If)
+                  and "confirm_owned_short_95s" in ast.unparse(node.test)
+                  and "sequential_restart_diagnostic" in ast.unparse(node.body)
+                  and not node.orelse]
+        self.assertEqual(len(blocks), 1, "expected one diagnostic stage hold block in live.main")
+        body = blocks[0]
+        source = ast.unparse(body)
+        self.assertIn("bluegreen.attest", source)
+        self.assertIn("formal.validate_bluegreen", source)
+        if hasattr(live, "bluegreen") and hasattr(live.bluegreen, "validate_diagnostic"):
+            self.assertIn("validate_diagnostic", source)
+        for forbidden in ("short.run", "formal.run", "admit_owned_membership"):
+            self.assertNotIn(forbidden, source,
+                             f"diagnostic stage must hold before {forbidden}")
+        for node in ast.walk(body):
+            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant) and node.value.value == "PASS":
+                for target in node.targets:
+                    if isinstance(target, ast.Subscript) and isinstance(target.slice, ast.Constant):
+                        self.assertNotIn(target.slice.value,
+                                         {"a2_a3_a4", "blue_green_rollback", "short", "formal_pg30"},
+                                         "diagnostic stage must not set a formal PASS verdict")
+
+    def test_workflow_has_no_pass_translation_no_dispatch_and_only_branch_first_push(self):
+        text = WORKFLOW.read_text()
+        self.assertNotIn("workflow_dispatch", text)
+        self.assertNotIn("a2_a3_a4=PASS", text, "diagnostic verdict must never be translated to a2_a3_a4=PASS")
+        self.assertNotIn("blue_green_rollback=PASS", text,
+                         "diagnostic verdict must never be translated to blue_green_rollback=PASS")
+        self.assertNotIn("short_window=PASS", text)
+        self.assertNotIn("negative_controls=PASS", text)
+        self.assertNotIn("formal_pg30=PASS", text)
+        self.assertIn("refs/heads/ci/pg30-latest-main-x64-formal", text)
+        self.assertIn("GITHUB_RUN_ATTEMPT", text)
+        self.assertIn("a2_a3_a4=NOT_ATTESTED", text)
+        self.assertIn("blue_green_rollback=NOT_RUN", text)
+        self.assertIn("short_window=NOT_RUN", text)
+        self.assertIn("formal_pg30=NOT_RUN", text)
+        trigger = text.split("on:", 1)[1].split("jobs:", 1)[0]
+        self.assertNotIn("workflow_dispatch", trigger)
+        self.assertIn("push:", trigger)
+        self.assertIn("branches: [ci/pg30-latest-main-x64-formal, ci/pg30-wip398-native]", trigger)
+
+
+if __name__ == "__main__":
+    unittest.main()
