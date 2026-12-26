@@ -244,6 +244,53 @@ sealed_authority_replay_revalidation_fails_closed_test() ->
         end
     ).
 
+sealed_authority_pending_same_digest_returns_idempotency_conflict_test() ->
+    with_sealed_departure_mocks(
+        #{
+            find =>
+                {ok, #{
+                    <<"request_digest">> => <<"digest">>,
+                    <<"expired">> => false
+                }}
+        },
+        fun() ->
+            Body = #{<<"action">> => <<"remove">>, <<"external_user_id">> => <<"staff-42">>},
+            ?assertEqual(
+                {rollback, {internal_error_code, <<"idempotency_conflict">>}},
+                enterprise_workspace_member_command:write(
+                    ctx(), governance, <<"key">>, <<"digest">>, 27, Body
+                )
+            ),
+            Events = events(),
+            ?assertEqual(0, count_events(member_removed, Events)),
+            ?assertEqual(0, count_events(complete_tx, Events))
+        end
+    ).
+
+sealed_authority_unexpected_begin_decision_fails_closed_test() ->
+    with_sealed_departure_mocks(
+        #{
+            find =>
+                {ok, #{
+                    <<"request_digest">> => <<"digest">>,
+                    <<"response_code">> => 200,
+                    <<"response_body">> => <<"{\"replayed\":true}">>,
+                    <<"expired">> => false
+                }},
+            begin_result => {ok, inserted}
+        },
+        fun() ->
+            Body = #{<<"action">> => <<"remove">>, <<"external_user_id">> => <<"staff-42">>},
+            ?assertEqual(
+                {rollback, {internal_error_code, <<"idempotency_conflict">>}},
+                enterprise_workspace_member_command:write(
+                    ctx(), governance, <<"key">>, <<"digest">>, 27, Body
+                )
+            ),
+            ?assertEqual(0, count_events(member_removed, events()))
+        end
+    ).
+
 with_sealed_departure_mocks(Config, Test) ->
     Modules = [
         elib_pg,
