@@ -813,8 +813,7 @@ sent_offline_msg(Uid, DID, Type, [Row | Tail]) ->
     %% msg_c2c/msg_c2g 的 `id` 是数据库内部 TSID，`msg_id` 才是客户端
     %% 受保护头绑定的业务消息 ID。离线帧必须沿用后者，否则 PFv3
     %% 接收侧会稳定命中 context_mismatch_id。
-    MsgId = offline_message_id(Row),
-    Msg = offline_envelope(Type, Row),
+    #{<<"id">> := MsgId} = Msg = offline_envelope(Type, Row),
 
     ok = ?DEBUG_LOG({sent_offline_msg, MsgId, maps:get(<<"from">>, Msg, <<>>)}),
 
@@ -838,7 +837,7 @@ sent_offline_msg(Uid, DID, Type, [Row | Tail]) ->
 offline_envelope(Type, Row) ->
     % 统一从 from_id 和 to_id 获取（确保是 integer）
     %% 优先使用业务 msg_id；兼容没有独立 msg_id 的旧系统消息行时回退 id。
-    MsgId = offline_message_id(Row),
+    MsgId = maps:get(<<"msg_id">>, Row, maps:get(<<"id">>, Row)),
     FromId = maps:get(<<"from_id">>, Row),
     ToId = maps:get(<<"to_id">>, Row),
     Payload = maps:get(<<"payload">>, Row),
@@ -1490,5 +1489,3 @@ adm_scope_sql(s2c, _Tbc2c, _Tbc2g, _Tbc2s, Tbs2c, _TbTimeline) ->
         <<"AND ($7::text IS NULL OR payload::text ILIKE $7::text) ">>,
         <<"AND ($8::text IS NULL OR msg_id::text = $8::text)">>
     ]).
-
-offline_message_id(Row) -> maps:get(<<"msg_id">>, Row, maps:get(<<"id">>, Row)).
