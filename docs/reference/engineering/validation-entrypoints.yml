@@ -471,6 +471,23 @@ entrypoints:
     ci_mapping:
       - {workflow: .github/workflows/backend-ci.yml, job: cleanup-db-postgres}
 
+  - id: compose-manifest-gate
+    purpose: "P2-05 compose structural manifest consistency gate plus its tampering/divergence mirror self-test (#327)."
+    command: "python3 test/scripts/imboy/test_compose_manifest_gate.py"
+    working_dir: "."
+    prerequisites:
+      docker: "engine + Compose v2 (render-only; no containers, no image pulls)"
+      tools: "python3 on PATH"
+    toolchain: "python3 + docker compose"
+    resource_class: needs-docker
+    isolation: tmpdir
+    shared_resources: []
+    concurrency: parallel-safe
+    cleanup: {mode: self, detail: "Render-only; mirror and env files live in mktemp dirs removed by the test."}
+    evidence_outputs: ["== PASS: compose manifest matches fixture ...", "unittest OK line"]
+    ci_mapping:
+      - {workflow: .github/workflows/backend-runtime.yml, job: runtime}
+
 # Ratchet of repository-referencing commands invoked by CI workflows that are
 # NOT validation entrypoints. The checker fails on any workflow command that is
 # neither declared above nor listed here, and on ratchet lines whose command no

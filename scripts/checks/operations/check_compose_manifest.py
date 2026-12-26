@@ -5,7 +5,7 @@ Parses `docker compose config --format json` for a canonical set of profile
 combinations, extracts structural fields (services / ports / volumes /
 resource limits / security posture / container names / networks / volumes /
 configs), and compares them against the controlled fixture
-`scripts/test/fixtures/compose_manifest.json`.
+`test/scripts/imboy/fixtures/compose_manifest.json`.
 
 * Any structural drift (new/removed service, changed port, volume, limit,
   security field, container name) fails the gate until the fixture is
