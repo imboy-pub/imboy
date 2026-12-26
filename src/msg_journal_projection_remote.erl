@@ -22,6 +22,8 @@ page(S, P, From, Timeout) ->
     local = msg_journal_route_dispatch:mode(),
     imboy_journal:read_partition_page(S, P, From, 1, Timeout).
 
+args({{imboy_projection_v2, Domain, K, A, Op, Until}, Sig}) ->
+    (args({{imboy_projection_v1, Domain, K, A, Op}, Sig}))#{<<"lease_until_ms">> => Until};
 args({{imboy_projection_v1, {D, T, L}, K, A, Op}, Sig}) ->
     (args(K))#{
         <<"domain">> => [enc(X) || X <- [D, T, L]],

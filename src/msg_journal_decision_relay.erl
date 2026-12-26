@@ -24,7 +24,7 @@ dispatch(
         {ok, {Authority, Owner, J, R, Head}, _} = progress(Server, K),
         true = is_integer(R) andalso R >= 0 andalso R =< J,
         Evidence = read(Reader, Domain, K, J),
-        {Phase, Actor, P, Valid, Receipt} = Evidence,
+        {Phase, Actor, P, Valid, Receipt, Until} = Evidence,
         true = J =< P andalso P =< Head,
         %% Repeat the caller fence on the exact evidence used for signing.
         %% A previously checked worker must never sign on behalf of a successor.
@@ -35,7 +35,7 @@ dispatch(
             invalid ->
                 {error, decision_fence};
             Op ->
-                Payload = {imboy_projection_v1, Domain, K, Actor, Op},
+                Payload = payload(Domain, K, Actor, Op, Phase, Until),
                 Signature = Sign(term_to_binary(Payload, [deterministic])),
                 %% Signing may block. Revalidate before handing an ACTIVE command to Ra.
                 case submit_current(Ctx, K, J, Evidence, Payload, Signature) of
@@ -54,11 +54,21 @@ dispatch(
         _:_ -> {error, decision_unavailable}
     end.
 
+payload(Domain, K, Actor, Op, Phase, Until) ->
+    case {Phase, application:get_env(imboy_journal, projection_deadline)} of
+        {<<"ACTIVE">>, {ok, true}} when is_integer(Until), Until > 0 ->
+            {imboy_projection_v2, Domain, K, Actor, Op, Until};
+        {<<"ACTIVE">>, undefined} ->
+            {imboy_projection_v1, Domain, K, Actor, Op};
+        {Other, _} when Other =/= <<"ACTIVE">> ->
+            {imboy_projection_v1, Domain, K, Actor, Op}
+    end.
+
 submit_current(
     #{server := Server, reader := Reader, authority := {Domain, _}},
     K,
     J,
-    {<<"ACTIVE">>, _, _, true, _} = Evidence,
+    {<<"ACTIVE">>, _, _, true, _, _} = Evidence,
     Payload,
     Signature
 ) ->
@@ -76,7 +86,7 @@ confirm_applied(Server, Reader, {Domain, _} = Root, K, Actor, Receipt, P, Seq) -
     try
         {ok, {Root, {active, Actor, Seq}, Seq, R, Head}, _} = progress(Server, K),
         true = is_integer(R) andalso R >= 0 andalso R =< Seq andalso Seq =< P andalso P =< Head,
-        {<<"ACTIVE">>, Actor, P, true, Receipt} = read(Reader, Domain, K, Seq - 1),
+        {<<"ACTIVE">>, Actor, P, true, Receipt, _} = read(Reader, Domain, K, Seq - 1),
         {ok, checkpointed, Seq}
     catch
         _:_ -> {error, decision_outcome_unknown}
@@ -121,10 +131,19 @@ action(_, _, _, _, _, _, _) ->
 %% One statement snapshot. An empty or discontinuous receipt chain cannot
 %% authorize a restore. Never borrow the business connection for this read.
 read(Reader, {D, T, L}, {C, Part}, J) ->
+    Deadline =
+        case application:get_env(imboy_journal, projection_deadline) of
+            {ok, true} ->
+                <<"public.fn_msg_journal_reader_deadline(o.consumer_id,o.partition_key)">>;
+            undefined ->
+                <<"NULL::bigint">>
+        end,
     SQL = <<
         "SELECT o.phase,o.instance_id,o.epoch,o.handoff_id,p.last_partition_seq,"
         "public.fn_msg_journal_reader_live(o.consumer_id,o.partition_key),"
-        "d.instance_id,d.epoch,d.handoff_id,d.decision_id::text,d.event_id "
+        "d.instance_id,d.epoch,d.handoff_id,d.decision_id::text,d.event_id,",
+        Deadline/binary,
+        " "
         "FROM public.msg_journal_projector_scope s "
         "JOIN public.msg_journal_projector_owner o USING(consumer_id,partition_key) "
         "JOIN public.msg_journal_projector_checkpoint p USING(consumer_id,partition_key) "
@@ -141,9 +160,9 @@ read(Reader, {D, T, L}, {C, Part}, J) ->
         "AND x.deployment=s.deployment AND x.tenant=s.tenant AND x.lineage=s.lineage "
         "AND x.protocol=2 AND x.through_seq<=p.last_partition_seq) "
     >>,
-    {ok, _, [{Phase, I, E, H, P, Valid, OI, OE, OH, Id, Event}]} =
+    {ok, _, [{Phase, I, E, H, P, Valid, OI, OE, OH, Id, Event, Until}]} =
         epgsql:equery(Reader, SQL, [D, T, L, C, Part, J]),
-    {Phase, {I, E, H}, P, Valid, {{OI, OE, OH}, Id, Event}}.
+    {Phase, {I, E, H}, P, Valid, {{OI, OE, OH}, Id, Event}, Until}.
 
 %% One serialized coordinator per K. Writer uses a dedicated autocommit
 %% connection. A transport error is ambiguous: reconcile with step/2 before
@@ -197,7 +216,7 @@ transition(
                 ok = dispatch(Ctx, K, {transition, Id, Required})
         end,
         {ok, {Authority, {Target, Id, Floor}, J2, R2, Head2}, _} = progress(S, K),
-        {Phase, Id, P, Live, _} = read(maps:get(reader, Ctx), {D, T, L}, K, J2),
+        {Phase, Id, P, Live, _, _} = read(maps:get(reader, Ctx), {D, T, L}, K, J2),
         true = R2 =< J2 andalso J2 =< Floor andalso Floor =< P andalso P =< Head2,
         true = confirmed(Target, Phase, Live, Floor, P),
         ok
@@ -228,7 +247,7 @@ caught_up(
 ) ->
     try
         {ok, {Root, {active, {I, E, H}, J}, J, R, J}, _} = progress(S, K),
-        {<<"ACTIVE">>, {I, E, H}, J, true, _} = read(Reader, Domain, K, J),
+        {<<"ACTIVE">>, {I, E, H}, J, true, _, _} = read(Reader, Domain, K, J),
         R =< J
     catch
         _:_ -> false

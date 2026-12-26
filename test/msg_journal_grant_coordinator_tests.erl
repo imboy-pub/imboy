@@ -83,7 +83,7 @@ post_apply_lease_test_() ->
             Applied = {ok, {Root, {active, A, 1}, 1, 0, 1}, remote},
             Row =
                 {<<"ACTIVE">>, <<"blue">>, 1, <<"h">>, 1, true, <<"blue">>, 1, <<"h">>, <<"id">>,
-                    <<"e">>},
+                    <<"e">>, 1001},
             Ctx = #{
                 server => remote,
                 reader => reader,

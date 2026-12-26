@@ -442,6 +442,8 @@ def owner_gate():
                   "owner fixture drift")
     args = ["bash", script, source / "deps/imboy_journal", blue / "slot/lib",
             root() / "wip-green/build/slot/lib", receipt["image_id"]]
+    if formal_pair():
+        args.append("--signed-deadline")
     result = subprocess.run(args, check=True, stdout=subprocess.PIPE, text=True, timeout=300)
     p.require(result.stdout.splitlines()[-1:] == ["REMOTE_SIGNED_HANDOFF_OK"]
               and verify_pair() == pair, "incomplete owner gate")

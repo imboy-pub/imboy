@@ -1127,6 +1127,13 @@ def journal_witness_body(journal_node=JOURNAL_NODE):
     )
 
 
+def deadline_witness(node):
+    if not ci.formal_pair():
+        return ""
+    prep.require(node in (BLUE_NODE, GREEN_NODE, JOURNAL_NODE), "invalid deadline witness node")
+    return f"{{ok,true}} = rpc:call('{node}',application,get_env,[imboy_journal,projection_deadline],5000), "
+
+
 def verify_journal_witness(otp_dir, epmd_port, cookie, machine_digest, timeout=25):
     out = remote_eval(otp_dir, epmd_port, cookie, JOURNAL_NODE,
                       journal_witness_body(), timeout=timeout).strip()
@@ -1138,6 +1145,7 @@ def verify_journal_witness(otp_dir, epmd_port, cookie, machine_digest, timeout=2
         f"{{ok, #{{effective_machine_version := {MACHINE_VERSION}}}, Server}} = rpc:call(N, ra, member_overview, [Server, 5000], 8000), "
         f'io:format("{MACHINE_VERSION}|{MACHINE_VERSION}~n")'
     )
+    body_v = deadline_witness(JOURNAL_NODE) + body_v
     out_v = remote_eval(otp_dir, epmd_port, cookie, JOURNAL_NODE, body_v, timeout=timeout)
     prep.require(out_v == f"{MACHINE_VERSION}|{MACHINE_VERSION}\n", "Journal machine versions disagree with candidate")
     return MACHINE_VERSION, MACHINE_VERSION
@@ -1316,7 +1324,8 @@ class FixtureAuthority:
     def configure(self, text, node, owner):
         anchor = journal_lease_anchor(owner)
         journal = "{imboy_journal, ["
-        text = _replace_once(text, journal, journal + "\n{projection_authority," + erlang_term(self.root) + "},")
+        deadline = "{projection_deadline,true}," if ci.formal_pair() else ""
+        text = _replace_once(text, journal, journal + deadline + "\n{projection_authority," + erlang_term(self.root) + "},")
         return _replace_once(text, anchor, anchor +
                              "{projection_grant_provider,msg_journal_grant_coordinator},\n"
                              "{projection_controller,pg30_slot_authority},\n"
@@ -1382,6 +1391,8 @@ def start_journal(stack, job_root, otp_dir, blue_release, ports, cookie, certs, 
         authority = certs["authority"]
         proplist[0][1][-1][1][Atom("role_ops")] = {b"backend": authority.ops}
         proplist[0][1].append((Atom("projection_authority"), authority.root))
+        if ci.formal_pair():
+            proplist[0][1].append((Atom("projection_deadline"), True))
     # erlang_term treats dict keys via Atom -> map keys become atoms (enabled/port/...).
     prep.write_private(cfg_path, erlang_sys_config(proplist))
 
@@ -2301,7 +2312,7 @@ def _checkpoint_max_seq(admin_sql):
 
 def _remote_owner(otp, epmd, cookie, node, key):
     prep.require(node in (BLUE_NODE, GREEN_NODE) and PART_KEY_RE.fullmatch(key), "invalid owner target")
-    body = (
+    body = deadline_witness(node) + (
         f'N = \'{node}\', K = {{<<"{PROJECTOR_CONSUMER}">>, <<"{key}">>}}, '
         'S = rpc:call(N,msg_journal_projector,status,[],5000), '
         'Root = rpc:call(N,application,get_env,[imboy_journal,projection_authority],5000), '

@@ -51,7 +51,17 @@ setup(Peer, Root) ->
         role_ops => #{<<"fixture">> => Ops}
     },
     ok = peer:call(Peer, application, set_env, [imboy_journal, transport, Server]),
+    case os:getenv("PG30_TEST_SIGNED_DEADLINE") of
+        "1" ->
+            ok = peer:call(Peer, application, set_env, [imboy_journal, projection_deadline, true]);
+        false ->
+            ok
+    end,
     ok = peer:call(Peer, application, set_env, [imboy_journal, projection_authority, Root]),
+    case os:getenv("PG30_TEST_SIGNED_DEADLINE") of
+        "1" -> ok = application:set_env(imboy_journal, projection_deadline, true);
+        false -> ok
+    end,
     application:set_env(imboy_journal, projection_authority, Root),
     ok = peer:call(Peer, application, set_env, [imboy_journal, required_consumers, [element(1, ?K)]]),
     {ok, _} = peer:call(Peer, application, ensure_all_started, [imboy_journal], 20000),
@@ -108,7 +118,21 @@ delayed_checkpoint(#{authority := Root, reader := Reader, sign := Sign} = Ctx, A
     Delayed = fun(Bytes) ->
         Sig = Sign(Bytes),
         true = grant_live(Reader, Actor),
-        self() ! {Ref, binary_to_term(Bytes, [safe]), Sig},
+        Payload = binary_to_term(Bytes, [safe]),
+        case os:getenv("PG30_TEST_SIGNED_DEADLINE") of
+            "1" ->
+                {imboy_projection_v2, ?D, ?K, Actor, {commit, Actor, _, 0, 1, _, 1}, Until} =
+                    Payload,
+                {ok, _, [{Until}]} = epgsql:equery(
+                    Reader,
+                    "SELECT public.fn_msg_journal_reader_deadline($1,$2)",
+                    tuple_to_list(?K)
+                ),
+                true = crypto:verify(eddsa, none, Bytes, Sig, [element(2, Root), ed25519]);
+            false ->
+                ok
+        end,
+        self() ! {Ref, Payload, Sig},
         timer:sleep(4100),
         false = grant_live(Reader, Actor),
         Sig
@@ -124,6 +148,7 @@ delayed_checkpoint(#{authority := Root, reader := Reader, sign := Sign} = Ctx, A
     io:format("lease_stage=relay_refused_expired~n"),
     case {submit(Cmd), ?R:progress(?K)} of
         {{ok, {error, decision_rejected}, remote}, Before} ->
+            false = grant_live(Reader, Actor),
             io:format("lease_stage=journal_refused_expired~n");
         {{ok, {ok, checkpointed, 1}, remote}, {ok, {Root, {active, Actor, 1}, 1, _, 1}, remote}} ->
             false = grant_live(Reader, Actor),
@@ -255,6 +280,10 @@ slot(Label, Config, Root, Priv, Expected) ->
 start_slot(Config, Root, Priv, Expected) ->
     ok = application:load(imboy_journal),
     {ok, _} = application:ensure_all_started(ssl),
+    case os:getenv("PG30_TEST_SIGNED_DEADLINE") of
+        "1" -> ok = application:set_env(imboy_journal, projection_deadline, true);
+        false -> ok
+    end,
     application:set_env(imboy_journal, projection_authority, Root),
     application:set_env(imboy_journal, required_consumers, [element(1, ?K)]),
     application:set_env(imboy, journal_transport_remote, Config),

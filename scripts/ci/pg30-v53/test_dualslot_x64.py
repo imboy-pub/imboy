@@ -40,6 +40,18 @@ class GrantTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 dsl._machine_beam_sha(path)
 
+    def test_signed_deadline_required_on_all_formal_nodes(self):
+        with patch.object(dsl.ci, "formal_pair", return_value=True):
+            for node in (dsl.BLUE_NODE, dsl.GREEN_NODE, dsl.JOURNAL_NODE):
+                witness = dsl.deadline_witness(node)
+                self.assertIn(node, witness)
+                self.assertIn("{ok,true}", witness)
+                self.assertIn("projection_deadline", witness)
+            with self.assertRaises(ValueError):
+                dsl.deadline_witness("other")
+        with patch.object(dsl.ci, "formal_pair", return_value=False):
+            self.assertEqual(dsl.deadline_witness(dsl.BLUE_NODE), "")
+
     def test_rejected_install_does_not_advance_or_change_partition(self):
         with tempfile.TemporaryDirectory() as path:
             authority = object.__new__(dsl.FixtureAuthority)

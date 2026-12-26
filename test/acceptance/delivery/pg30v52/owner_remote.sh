@@ -13,6 +13,11 @@ if [[ ${!#} == --lease-apply ]]; then
   entry=run_expiry
   set -- "${@:1:$#-1}"
 fi
+unset PG30_TEST_SIGNED_DEADLINE
+if [[ ${!#} == --signed-deadline ]]; then
+  export PG30_TEST_SIGNED_DEADLINE=1
+  set -- "${@:1:$#-1}"
+fi
 if [[ $# == 4 ]]; then
   [[ $4 =~ ^sha256:[0-9a-f]{64}$ ]]
   image=$4

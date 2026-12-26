@@ -24,7 +24,11 @@ Ra 在创建命令时记录时间，应用时把日志中的 `ts` 映射为 `sys
 
 中继在签名前从主库读取已提交回执。对 ACTIVE 命令，签名返回后、向 Ra 提交前再次核对原始回执、代次、持有者、P 与租约，漂移时拒绝提交。在 Ra 确认后先一致读回同 K、同实例同代、精确 J，再以 READ COMMITTED 重新核对主库的有效租约、P 和原始决策。以 PG 时钟不回拨且同代过期不可复活为前提，成功回执覆盖这次观测到的推进区间。丢应答、换代、重读失败或回执漂移只能返回结果未知。该检查不撤销已复制命令，也不能在 Ra 应用前拒绝队列中已过期的命令。未解决该项之前，正式所有权仍为 HOLD。
 
-在独立临时库运行 `bash test/acceptance/delivery/pg30v52/owner_remote.sh <Journal目录> --lease-apply` 可检查延迟交付。夹具先实际提交业务投影，待主库确认同一代租约自然过期，要求中继拒绝发送，再将此前签好的同一命令通过 mTLS 送达独立 Journal。仅明确拒绝且原始 J、回收位置与实例均保持不变时通过。`lease_stage=expired_checkpoint_advanced` 表示状态机已接受过期命令，正式准入必须失败。该负例检查不替代应用时有效性的协议证明，也不覆盖所有 Ra 排队时序。
+新建 v63 隔离库须在所有 Journal 成员及两槽同时配置 `imboy_journal.projection_deadline=true`。该模式锁定到新库。中继使用 `fn_msg_journal_reader_deadline` 获取有效主库截止值，向下取整到 Unix 毫秒。激活、提交、恢复使用包含该截止值的 v2 签名。安装与冻结使用 v1。旧库保持原语义。两版旧 398 必须在全分区冻结后使用 `scripts/ops/migration/upgrade_owner398.py` 对已审核原 SQL 渲染事务升级，核实没有扩大只读角色的列权限。原冻结包不具备新函数或协议。
+
+签名截止值与 Ra 创建时间的比较要求两端时钟可比。它能拒绝创建时已过期的命令，不能解决应用前的排队时延。即使下列负例通过，仍不得将应用时证明记为通过。
+
+在独立临时库运行 `bash test/acceptance/delivery/pg30v52/owner_remote.sh <Journal目录> --signed-deadline --lease-apply` 可检查延迟交付。夹具先实际提交业务投影，待主库确认同一代租约自然过期，要求中继拒绝发送，再将此前签好的同一命令通过 mTLS 送达独立 Journal。仅明确拒绝且原始 J、回收位置与实例均保持不变时通过。`lease_stage=expired_checkpoint_advanced` 表示状态机已接受过期命令，正式准入必须失败。该负例检查不替代应用时有效性的协议证明，也不覆盖所有 Ra 排队时序。
 
 ## 交接与故障恢复
 
