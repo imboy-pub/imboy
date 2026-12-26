@@ -69,6 +69,7 @@ mutation_page_and_device_ack_test() ->
         ?assertEqual(
             nomatch, binary:match(iolist_to_binary(json:encode(ReadPayload)), <<"private-device">>)
         ),
+        check_reclaimed_source(Auth, ReadEvent, Partition, ReadPayload),
         ok = meck:expect(imboy_journal, append_s2c_device_ack, fun(Key, P, _) when
             Key =:= Id, P =:= Proof
         ->
@@ -80,3 +81,19 @@ mutation_page_and_device_ack_test() ->
     after
         lists:foreach(fun meck:unload/1, Modules)
     end.
+
+check_reclaimed_source(Auth, ReadEvent, Partition, Expected) ->
+    ok = meck:expect(imboy_journal, c2c_read_source_positions, fun(E, _) when E =:= ReadEvent ->
+        {ok, {ok, Partition, [{<<"target">>, 7}]}, leader}
+    end),
+    Page = fun(Reason) ->
+        ok = meck:expect(imboy_journal, read_partition_page, fun(P, 7, 1, _) when P =:= Partition ->
+            {ok, {error, Reason}, leader}
+        end),
+        msg_journal_s2c_delete_offline:c2c_mutations(Auth, <<"wal:20">>, 1)
+    end,
+    ?assertEqual({error, unavailable}, Page(timeout)),
+    ?assertEqual({error, unavailable}, Page({sequence_reclaimed, 6})),
+    ?assertEqual({error, unavailable}, Page({sequence_reclaimed, undefined})),
+    ?assertMatch({ok, #{<<"list">> := [#{<<"payload">> := Expected}]}},
+        Page({sequence_reclaimed, 7})).

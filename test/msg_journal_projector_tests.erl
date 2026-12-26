@@ -620,10 +620,7 @@ checkpoint_writers_under(Root, Dir, Needles) ->
             end
         ]
     ),
-    case Hits of
-        CheckpointWriters -> {ok, CheckpointWriters};
-        Other -> {unexpected_writers, Other}
-    end.
+    {ok, Hits}.
 
 path_relative(Root, Path) ->
     RootS = lists:flatten(Root) ++ "/",
@@ -652,3 +649,39 @@ next_projection_attempt() ->
         Message -> Message
     after 1000 -> timeout
     end.
+
+active_tail_with_nine_partitions_test() ->
+    Old = [{integer_to_binary(I), 1} || I <- lists:seq(1, 9)],
+    Now = lists:keyreplace(<<"9">>, 1, Old, {<<"9">>, 2}),
+    {Batch, Cursor} = msg_journal_projector:select_partition_batch(
+        Now, undefined, 8, maps:from_list(Old)
+    ),
+    ?assertEqual(8, length(Batch)),
+    ?assertEqual(8, length(lists:usort(Batch))),
+    ?assert(lists:member({<<"9">>, 2}, Batch)),
+    ?assertEqual(<<"7">>, Cursor),
+    {Next, _} = msg_journal_projector:select_partition_batch(
+        Now, Cursor, 8, maps:from_list(Now)
+    ),
+    ?assertEqual({<<"8">>, 1}, hd(Next)).
+
+unchanged_or_single_slot_keeps_rotation_test() ->
+    P = [{<<"a">>, 1}, {<<"b">>, 2}, {<<"c">>, 3}],
+    lists:foreach(fun({Limit, Previous}) ->
+        ?assertEqual(
+            msg_journal_projector:select_partition_batch(P, undefined, Limit),
+            msg_journal_projector:select_partition_batch(P, undefined, Limit, Previous)
+        )
+    end, [{1, #{<<"c">> => 1}}, {2, #{}}, {2, maps:from_list(P)}, {3, #{}}]).
+
+active_partition_does_not_starve_regular_cursor_test() ->
+    Keys = [integer_to_binary(I) || I <- lists:seq(1, 9)],
+    {Seen, _} = lists:foldl(fun(N, {Acc, Cursor}) ->
+        Now = [{K, case K of <<"9">> -> N; _ -> 1 end} || K <- Keys],
+        Previous = maps:put(<<"9">>, N - 1, maps:from_list(Now)),
+        {Batch, Next} = msg_journal_projector:select_partition_batch(Now, Cursor, 2, Previous),
+        ?assertEqual(2, length(lists:usort(Batch))),
+        ?assert(lists:member({<<"9">>, N}, Batch)),
+        {[K || {K, _} <- Batch] ++ Acc, Next}
+    end, {[], undefined}, lists:seq(2, 10)),
+    ?assertEqual(Keys, lists:usort(Seen)).

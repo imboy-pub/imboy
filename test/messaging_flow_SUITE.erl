@@ -8,21 +8,13 @@
 %%%   ct_run -dir test -suite messaging_flow_SUITE
 %%%   make ct-messaging_flow
 %%%
-%%% 说明：本 suite 已按当前生产 API 重写。历史 API 漂移记录：
-%%%   - msg_c2c_logic:c2c/4 仍存在（兼容入口），但返回 ok | {reply, Map}；
-%%%     非好友时返回 {reply, #{<<"action">> := <<"not_a_friend">>}} 而非 ok，
-%%%     故 c2c 用例先经 user_friend 建立好友关系。
-%%%   - msg_c2g_logic:c2g/4（已删）-> c2g/3，参数为 Data map（含 <<"to">>=Gid、
-%%%     <<"payload">>、<<"created_at">> 等）；非成员发送不返回 error，而是
-%%%     self() ! {reply, #{<<"code">> := 403}} 后返回 ok。
+%%% 单聊和群聊使用真实设备租约，验证 Journal 投影后的持久消息。
+%%% 撤回、重试与 ACK 的旧存储夹具单独使用未切换的会话。
 %%%   - msg_c2c_logic:recall/3（已删）-> c2c_revoke/3(MsgId, CurrentUid, Data)，
 %%%     Data 含 <<"to">>/<<"from">>/<<"payload">>{<<"original_msg_id">>}；
 %%%     成功返回 {reply, message_revoke_ack}，超 2 分钟返回 message_revoke_error，
 %%%     非属主返回 permission_denied。撤回时限常量 REVOKE_TIMEOUT_MS=120000。
 %%%   - msg_ack_logic:ack/3（已删）-> client_ack/4(Type, MsgId, CurrentUid, DID)。
-%%%   - msg_c2c_repo:find_by_msg_id/1（已删）-> find_msg_by_id/1（主表）；
-%%%     msg_store_ds:find_staged/2 查同步落库的 staging 行。
-%%%   - msg_c2c 表无 is_recall 列；撤回是插入一条 message_revoke_ack 通知行。
 %%%   - 用固定高位测试 UID（88880001..88880009）+ 直接 SQL 建关系，避开 signup
 %%%     的 License 配额门与密码哈希开销；测试隔离靠范围幂等前置 DELETE。
 %%%===================================================================
@@ -44,6 +36,7 @@
     c2c_message_saved_to_db/1,
     c2c_message_delivered_to_recipient/1,
     c2c_message_with_attachment_succeeds/1,
+    c2c_confirmed_file/1,
     %% 群聊消息
     send_c2g_message_successfully/1,
     c2g_message_delivered_to_all_members/1,
@@ -93,11 +86,23 @@ groups() ->
 
 init_per_suite(Config) ->
     ct:log("开始消息发送流程测试套件"),
-    eunit_runner:ct_suite_setup(Config).
+    Ready = eunit_runner:ct_suite_setup(Config),
+    {ok, 5} = elib_pg:execute(
+        <<"INSERT INTO public.\"user\" (id,password,account,reg_ip,reg_cosv,status) "
+          "SELECT uid,'x','ct_mf_' || uid,'127.0.0.1','ct_messaging',1 "
+          "FROM generate_series($1::bigint,$2::bigint) AS uid">>,
+        [?U_FROM, ?U_OUT]
+    ),
+    Ready.
 
 end_per_suite(Config) ->
     ct:log("结束消息发送流程测试套件"),
     cleanup_all_test_data(),
+    {ok, 5} = elib_pg:execute(
+        <<"DELETE FROM public.\"user\" WHERE id BETWEEN $1 AND $2 "
+          "AND account='ct_mf_' || id AND reg_cosv='ct_messaging'">>,
+        [?U_FROM, ?U_OUT]
+    ),
     eunit_runner:ct_suite_cleanup(Config).
 
 init_per_group(_Group, Config) ->
@@ -117,7 +122,8 @@ c2c_test_cases() ->
         send_c2c_message_successfully,
         c2c_message_saved_to_db,
         c2c_message_delivered_to_recipient,
-        c2c_message_with_attachment_succeeds
+        c2c_message_with_attachment_succeeds,
+        c2c_confirmed_file
     ].
 
 c2g_test_cases() ->
@@ -155,69 +161,86 @@ send_c2c_message_successfully(_Config) ->
     cleanup_all_test_data(),
     mk_friends(?U_FROM, ?U_TO),
 
-    MsgId = <<"mf_c2c_send">>,
-    Payload = #{<<"msg_type">> => <<"text">>, <<"body">> => <<"你好"/utf8>>},
+    MsgId = elib_id:gen("mf_c2c_send"),
+    Payload = #{<<"text">> => <<"你好"/utf8>>},
 
-    Result = msg_c2c_logic:c2c(
-        MsgId, ?U_FROM, integer_to_binary(?U_TO), jsone:encode(Payload)
-    ),
+    Result = send_c2c(MsgId, Payload),
 
-    %% 好友之间发送成功返回 ok（非好友会返回 {reply, not_a_friend}）
     ?assertEqual(ok, Result),
     {comment, "发送单聊消息成功"}.
 
 c2c_message_saved_to_db(_Config) ->
-    ct:log("测试单聊消息同步落 staging"),
+    ct:log("测试单聊消息异步落库"),
     cleanup_all_test_data(),
     mk_friends(?U_FROM, ?U_TO),
 
-    MsgId = <<"mf_c2c_saved">>,
+    MsgId = elib_id:gen("mf_c2c_saved"),
     Payload = #{<<"text">> => <<"测试消息"/utf8>>},
 
-    ok = msg_c2c_logic:c2c(
-        MsgId, ?U_FROM, integer_to_binary(?U_TO), jsone:encode(Payload)
-    ),
+    ok = send_c2c(MsgId, Payload),
 
-    %% c2c 同步写入 msg_store_staging（异步再移入 msg_c2c），故用 find_staged 确定性校验
-    Staged = msg_store_ds:find_staged(<<"c2c">>, MsgId),
-    ?assertMatch({ok, #{<<"msg_id">> := MsgId}}, Staged),
-    {comment, "单聊消息保存到 staging 成功"}.
+    %% 校验 WAL 投影后的持久消息。
+    {ok, Stored} = stored_c2c(MsgId),
+    ?assertMatch(#{<<"text">> := <<"测试消息"/utf8>>},
+        jsone:decode(maps:get(<<"payload">>, Stored))),
+    {comment, "单聊消息保存到消息表成功"}.
 
 c2c_message_delivered_to_recipient(_Config) ->
-    ct:log("测试单聊消息进入投递管道（staging 记录 from/to）"),
+    ct:log("测试单聊消息进入投递管道（消息表记录 from/to）"),
     cleanup_all_test_data(),
     mk_friends(?U_FROM, ?U_TO),
 
-    MsgId = <<"mf_c2c_deliver">>,
+    MsgId = elib_id:gen("mf_c2c_deliver"),
     Payload = #{<<"text">> => <<"投递测试"/utf8>>},
 
-    ok = msg_c2c_logic:c2c(
-        MsgId, ?U_FROM, integer_to_binary(?U_TO), jsone:encode(Payload)
-    ),
+    ok = send_c2c(MsgId, Payload),
 
-    {ok, Msg} = msg_store_ds:find_staged(<<"c2c">>, MsgId),
+    {ok, Msg} = stored_c2c(MsgId),
     ?assertEqual(?U_FROM, maps:get(<<"from_id">>, Msg)),
     ?assertEqual(?U_TO, maps:get(<<"to_id">>, Msg)),
     {comment, "单聊消息进入投递管道成功"}.
+
+c2c_confirmed_file(_Config) ->
+    cleanup_all_test_data(),
+    mk_friends(?U_FROM, ?U_TO),
+    {Key, Size, Sha} = c2c_image_ct:confirmed_file(?U_FROM, ?U_TO),
+    {Other, _, _} = c2c_image_ct:confirmed_file(?U_FROM, ?U_M1),
+    File = #{<<"msg_type">> => <<"file">>, <<"uri">> => Key, <<"size">> => Size,
+        <<"file_hash256">> => Sha, <<"name">> => <<"demo.txt">>,
+        <<"text">> => <<"demo.txt">>, <<"mime_type">> => <<"text/plain">>},
+    lists:foreach(fun(Bad) ->
+        Id = elib_id:gen("mf_invalid_file"),
+        ?assertMatch({reply, #{<<"id">> := Id, <<"action">> := <<"service_unavailable">>}},
+            send_c2c(Id, Bad))
+    end, [File#{<<"uri">> => Other}, File#{<<"size">> => Size + 1},
+        File#{<<"file_hash256">> => binary:copy(<<"f">>, 64)},
+        File#{<<"name">> => <<"../demo.txt">>, <<"text">> => <<"../demo.txt">>},
+        File#{<<"unknown">> => true}, maps:remove(<<"file_hash256">>, File)]),
+    MsgId = elib_id:gen("mf_file"),
+    ok = send_c2c(MsgId, File),
+    {ok, #{<<"msg_type">> := <<"file">>, <<"payload">> := Saved}} = stored_c2c(MsgId),
+    ?assertMatch(#{<<"uri">> := Key, <<"file_hash256">> := Sha}, jsone:decode(Saved)).
 
 c2c_message_with_attachment_succeeds(_Config) ->
     ct:log("测试发送带附件的单聊消息"),
     cleanup_all_test_data(),
     mk_friends(?U_FROM, ?U_TO),
 
-    MsgId = <<"mf_c2c_attach">>,
-    Payload = #{
-        <<"msg_type">> => <<"image">>,
-        <<"body">> => <<"[图片]"/utf8>>,
-        <<"attachment_id">> => <<"att_001">>
-    },
+    MsgId = elib_id:gen("mf_c2c_attach"),
+    {Key, Size} = c2c_image_ct:confirmed(?U_FROM, ?U_TO),
+    Payload = #{<<"msg_type">> => <<"image">>, <<"uri">> => Key,
+        <<"width">> => 1, <<"height">> => 1, <<"size">> => Size},
 
-    Result = msg_c2c_logic:c2c(
-        MsgId, ?U_FROM, integer_to_binary(?U_TO), jsone:encode(Payload)
-    ),
-
-    ?assertEqual(ok, Result),
-    ?assertMatch({ok, _}, msg_store_ds:find_staged(<<"c2c">>, MsgId)),
+    {Other, _} = c2c_image_ct:confirmed(?U_FROM, ?U_M1),
+    lists:foreach(fun(Bad) ->
+        BadId = elib_id:gen("mf_invalid_image"),
+        ?assertMatch({reply, #{<<"id">> := BadId, <<"action">> := <<"service_unavailable">>}},
+            send_c2c(BadId, Bad))
+    end, [Payload#{<<"uri">> => Other}, Payload#{<<"size">> => Size + 1},
+        Payload#{<<"attachment_id">> => <<"att_001">>}, Payload#{<<"uri">> => <<"missing">>}]),
+    ok = send_c2c(MsgId, Payload),
+    {ok, #{<<"msg_type">> := <<"image">>, <<"payload">> := Saved}} = stored_c2c(MsgId),
+    ?assertMatch(#{<<"uri">> := Key, <<"size">> := Size}, jsone:decode(Saved)),
     {comment, "发送带附件的单聊消息成功"}.
 
 %% ===================================================================
@@ -230,12 +253,12 @@ send_c2g_message_successfully(_Config) ->
     Gid = next_id(),
     mk_group(Gid, ?U_FROM, [?U_M1]),
 
-    MsgId = <<"mf_c2g_send">>,
-    Result = msg_c2g_logic:c2g(MsgId, ?U_M1, c2g_data(Gid, <<"群消息"/utf8>>)),
+    MsgId = elib_id:gen("mf_c2g_send"),
+    Result = send_c2g(MsgId, ?U_M1, Gid, <<"群消息"/utf8>>),
 
     %% 群成员发送成功返回 ok
     ?assertEqual(ok, Result),
-    ?assertMatch({ok, #{<<"msg_id">> := MsgId}}, msg_store_ds:find_staged(<<"c2g">>, MsgId)),
+    ?assertMatch({ok, #{<<"msg_id">> := MsgId}}, stored_c2g(MsgId)),
     {comment, "发送群聊消息成功"}.
 
 c2g_message_delivered_to_all_members(_Config) ->
@@ -247,11 +270,11 @@ c2g_message_delivered_to_all_members(_Config) ->
     %% 群主 + 2 成员 = 3 人
     ?assertEqual(3, length(group_ds:member_uids(Gid))),
 
-    MsgId = <<"mf_c2g_all">>,
-    ok = msg_c2g_logic:c2g(MsgId, ?U_FROM, c2g_data(Gid, <<"大家好"/utf8>>)),
+    MsgId = elib_id:gen("mf_c2g_all"),
+    ok = send_c2g(MsgId, ?U_FROM, Gid, <<"大家好"/utf8>>),
 
-    %% 群聊消息同步落 staging（type=c2g），异步扇出到各成员
-    ?assertMatch({ok, #{<<"msg_id">> := MsgId}}, msg_store_ds:find_staged(<<"c2g">>, MsgId)),
+    %% 群聊消息异步落库（type=c2g），异步扇出到各成员
+    ?assertMatch({ok, #{<<"msg_id">> := MsgId}}, stored_c2g(MsgId)),
     {comment, "群聊消息投递给所有成员成功"}.
 
 non_member_cannot_send_c2g_message_fails(_Config) ->
@@ -261,18 +284,14 @@ non_member_cannot_send_c2g_message_fails(_Config) ->
     %% U_OUT 不在群组中
     mk_group(Gid, ?U_FROM, [?U_M1]),
 
-    MsgId = <<"mf_c2g_denied">>,
-    %% 非成员发送：c2g_send 走 self() ! {reply, #{code=>403}} 后返回 ok
-    Result = msg_c2g_logic:c2g(MsgId, ?U_OUT, c2g_data(Gid, <<"未授权消息"/utf8>>)),
-    ?assertEqual(ok, Result),
-
-    %% 校验进程邮箱收到 403 拒绝回执
-    receive
-        {reply, #{<<"code">> := 403}} ->
-            ok
-    after 2000 ->
-        ct:fail("未收到非成员发送的 403 拒绝回执")
-    end,
+    MsgId = elib_id:gen("mf_c2g_denied"),
+    %% Journal 成员校验失败时只返回统一的不可用回执。
+    Result = send_c2g(MsgId, ?U_OUT, Gid, <<"未授权消息"/utf8>>),
+    ?assertMatch({reply, #{<<"id">> := MsgId, <<"type">> := <<"S2C">>,
+        <<"action">> := <<"service_unavailable">>}}, Result),
+    {ok, [#{<<"count">> := 0}]} = elib_pg:query(
+        <<"SELECT count(*) AS count FROM msg_c2g WHERE msg_id=$1">>, [MsgId]
+    ),
     {comment, "非成员无法发送群聊消息"}.
 
 %% ===================================================================
@@ -283,12 +302,12 @@ recall_message_within_time_limit_succeeds(_Config) ->
     ct:log("测试在时间限制内撤回消息成功"),
     cleanup_all_test_data(),
 
-    OrigMsgId = <<"mf_recall_orig1">>,
-    insert_c2c(OrigMsgId, ?U_FROM, ?U_TO, elib_dt:now()),
+    OrigMsgId = elib_id:gen("mf_recall_orig1"),
+    insert_c2c(OrigMsgId, ?U_M1, ?U_M2, elib_dt:now()),
 
-    RevokeMsgId = <<"mf_recall_rev1">>,
+    RevokeMsgId = elib_id:gen("mf_recall_rev1"),
     Result = msg_c2c_logic:c2c_revoke(
-        RevokeMsgId, ?U_FROM, revoke_data(?U_FROM, ?U_TO, OrigMsgId)
+        RevokeMsgId, ?U_M1, revoke_data(?U_M1, ?U_M2, OrigMsgId)
     ),
 
     %% 未超时限内撤回返回 message_revoke_ack 回执
@@ -299,13 +318,13 @@ recall_message_after_time_limit_fails(_Config) ->
     ct:log("测试超过时间限制无法撤回消息"),
     cleanup_all_test_data(),
 
-    OrigMsgId = <<"mf_recall_orig2">>,
+    OrigMsgId = elib_id:gen("mf_recall_orig2"),
     %% 原消息 created_at 设为 2020 年（远超 2 分钟撤回窗口）
-    insert_c2c(OrigMsgId, ?U_FROM, ?U_TO, <<"2020-01-01T00:00:00.000+00:00">>),
+    insert_c2c(OrigMsgId, ?U_M1, ?U_M2, <<"2020-01-01T00:00:00.000+00:00">>),
 
-    RevokeMsgId = <<"mf_recall_rev2">>,
+    RevokeMsgId = elib_id:gen("mf_recall_rev2"),
     Result = msg_c2c_logic:c2c_revoke(
-        RevokeMsgId, ?U_FROM, revoke_data(?U_FROM, ?U_TO, OrigMsgId)
+        RevokeMsgId, ?U_M1, revoke_data(?U_M1, ?U_M2, OrigMsgId)
     ),
 
     %% 超过撤回时间限制返回 message_revoke_error
@@ -316,20 +335,21 @@ recalled_message_marked_as_recalled(_Config) ->
     ct:log("测试撤回覆盖原消息 payload（对端离线路径，隐藏原文）"),
     cleanup_all_test_data(),
 
-    OrigMsgId = <<"mf_recall_orig3">>,
-    insert_c2c(OrigMsgId, ?U_FROM, ?U_TO, elib_dt:now()),
+    OrigMsgId = elib_id:gen("mf_recall_orig3"),
+    insert_c2c(OrigMsgId, ?U_M1, ?U_M2, elib_dt:now()),
 
-    RevokeMsgId = <<"mf_recall_rev3">>,
+    RevokeMsgId = elib_id:gen("mf_recall_rev3"),
     {reply, _} = msg_c2c_logic:c2c_revoke(
-        RevokeMsgId, ?U_FROM, revoke_data(?U_FROM, ?U_TO, OrigMsgId)
+        RevokeMsgId, ?U_M1, revoke_data(?U_M1, ?U_M2, OrigMsgId)
     ),
 
-    %% 对端离线撤回会用撤回内容覆盖原消息 payload（update_payload_by_msg_id），
-    %% 避免离线接收方上线仍收到完整原文 → 原文行标记为已撤回
-    Sql = <<"SELECT payload FROM msg_c2c WHERE msg_id = $1">>,
-    {ok, [#{<<"payload">> := Payload}]} = elib_pg:query(Sql, [OrigMsgId]),
-    ?assertNotEqual(nomatch, binary:match(Payload, <<"message_revoke_ack">>)),
-    {comment, "撤回覆盖原消息 payload 成功"}.
+    %% 历史记录和投递读取共享撤回投影，原始存储行保持不变。
+    Sql = <<"SELECT msg_id,from_id,to_id,payload FROM msg_c2c WHERE msg_id = $1">>,
+    {ok, [Row]} = elib_pg:query(Sql, [OrigMsgId]),
+    [#{<<"payload">> := Payload}] = c2c_action_receipt_repo:project_visible_rows(undefined, [Row]),
+    ?assertMatch(#{<<"action">> := <<"message_revoke_ack">>,
+        <<"original_msg_id">> := OrigMsgId, <<"content">> := <<>>}, jsone:decode(Payload)),
+    {comment, "撤回后可见消息不再包含原文"}.
 
 %% ===================================================================
 %% 消息重试测试
@@ -339,7 +359,7 @@ message_retry_on_delivery_failure(_Config) ->
     ct:log("测试投递失败不崩溃（对端离线时优雅返回，留待重试）"),
     cleanup_all_test_data(),
 
-    MsgId = <<"mf_retry_offline">>,
+    MsgId = elib_id:gen("mf_retry_offline"),
     %% Mock 传输层：接收方无在线设备（离线）
     meck:new(imboy_syn, [unstick, passthrough]),
     meck:expect(imboy_syn, list_by_uid, fun(_) -> [] end),
@@ -347,7 +367,7 @@ message_retry_on_delivery_failure(_Config) ->
     Msg = <<"{\"id\":\"", MsgId/binary, "\"}">>,
     MsLi = elib_retry_config:intervals(<<"c2c">>),
     %% 离线投递应优雅返回 ok（进入重试/离线存储路径），不崩溃
-    Result = message_ds:send_next(?U_TO, MsgId, Msg, MsLi),
+    Result = message_ds:send_next(?U_M2, MsgId, Msg, MsLi),
     ?assertEqual(ok, Result),
 
     meck:unload(imboy_syn),
@@ -357,9 +377,9 @@ message_retry_reaches_max_attempts(_Config) ->
     ct:log("测试重试耗尽后消息以离线消息形式留存"),
     cleanup_all_test_data(),
 
-    MsgId = <<"mf_retry_max">>,
+    MsgId = elib_id:gen("mf_retry_max"),
     %% 重试终态 = 离线存储：接收方上线时仍可拉取
-    insert_c2c(MsgId, ?U_FROM, ?U_TO, elib_dt:now()),
+    insert_c2c(MsgId, ?U_M1, ?U_M2, elib_dt:now()),
 
     Sql = <<"SELECT COUNT(*) AS count FROM msg_c2c WHERE msg_id = $1">>,
     {ok, [#{<<"count">> := Count}]} = elib_pg:query(Sql, [MsgId]),
@@ -374,11 +394,11 @@ message_ack_confirmed_by_recipient(_Config) ->
     ct:log("测试接收者确认消息"),
     cleanup_all_test_data(),
 
-    MsgId = <<"mf_ack_ok">>,
-    insert_c2c(MsgId, ?U_FROM, ?U_TO, elib_dt:now()),
+    MsgId = elib_id:gen("mf_ack_ok"),
+    insert_c2c(MsgId, ?U_M1, ?U_M2, elib_dt:now()),
 
     %% client_ack/4(Type, MsgId, CurrentUid, DID)
-    Result = msg_ack_logic:client_ack(<<"c2c">>, MsgId, ?U_TO, <<"device_001">>),
+    Result = msg_ack_logic:client_ack(<<"c2c">>, MsgId, ?U_M2, <<"device_001">>),
     ?assertEqual(ok, Result),
     {comment, "接收者确认消息成功"}.
 
@@ -386,14 +406,14 @@ message_ack_clears_retry_timer(_Config) ->
     ct:log("测试消息 ACK 清理主行（全部活跃设备确认后删除）"),
     cleanup_all_test_data(),
 
-    MsgId = <<"mf_ack_clear">>,
-    insert_c2c(MsgId, ?U_FROM, ?U_TO, elib_dt:now()),
+    MsgId = elib_id:gen("mf_ack_clear"),
+    insert_c2c(MsgId, ?U_M1, ?U_M2, elib_dt:now()),
 
     %% staging 卸载为异步旁路，mock 掉避免真实依赖
     meck:new(msg_store_ds, [unstick, passthrough]),
     meck:expect(msg_store_ds, unstage, 2, ok),
 
-    ok = msg_ack_logic:client_ack(<<"c2c">>, MsgId, ?U_TO, <<"device_001">>),
+    ok = msg_ack_logic:client_ack(<<"c2c">>, MsgId, ?U_M2, <<"device_001">>),
 
     %% 无注册在线设备时，ack 视为全部设备已确认 → 主行被清理
     Sql = <<"SELECT COUNT(*) AS count FROM msg_c2c WHERE msg_id = $1">>,
@@ -409,18 +429,33 @@ message_ack_clears_retry_timer(_Config) ->
 
 %% 生成不与真实数据冲突的高位 bigint（不依赖 TSID 初始化）
 next_id() ->
-    100_000_000_000_000 + erlang:unique_integer([positive, monotonic]).
+    elib_tsid:generate(group_info).
 
-%% 构造群聊消息 Data map（c2g/3 入参）
-c2g_data(Gid, Text) ->
-    #{
-        <<"to">> => integer_to_binary(Gid),
-        <<"payload">> => #{<<"text">> => Text},
-        <<"created_at">> => elib_dt:now(),
-        <<"msg_type">> => <<"text">>,
-        <<"action">> => <<>>,
-        <<"e2ee">> => null
-    }.
+send_c2c(MsgId, Payload) ->
+    Wal = wal_eunit_support:install([?U_FROM]),
+    try
+        Type = maps:get(<<"msg_type">>, Payload, <<"text">>),
+        wal_eunit_support:send_c2c(MsgId, ?U_FROM, ?U_TO, maps:remove(<<"msg_type">>, Payload),
+            Wal, #{<<"msg_type">> => Type})
+    after
+        wal_eunit_support:cleanup(Wal)
+    end.
+
+send_c2g(MsgId, From, Gid, Text) ->
+    Wal = wal_eunit_support:install([From]),
+    try
+        wal_eunit_support:send_c2g(MsgId, From, Gid, #{<<"text">> => Text}, Wal)
+    after
+        wal_eunit_support:cleanup(Wal)
+    end.
+
+stored_c2c(MsgId) ->
+    ok = wal_eunit_support:wait_c2c(MsgId),
+    msg_c2c_repo:find_msg_by_id(MsgId).
+
+stored_c2g(MsgId) ->
+    ok = wal_eunit_support:wait_c2g(MsgId),
+    msg_c2g_repo:find_msg_by_id(MsgId).
 
 %% 构造撤回消息 Data map（c2c_revoke/3 入参）
 revoke_data(FromUid, ToUid, OrigMsgId) ->
@@ -430,14 +465,14 @@ revoke_data(FromUid, ToUid, OrigMsgId) ->
         <<"payload">> => #{<<"original_msg_id">> => OrigMsgId}
     }.
 
-%% 建立单向好友行（check_relationship 双向查询，一行即可判定好友）
+%% Journal 租约要求双方均有有效的好友关系。
 mk_friends(A, B) ->
-    elib_pg:execute(
+    {ok, 2} = elib_pg:execute(
         <<
             "INSERT INTO user_friend (id, from_user_id, to_user_id, status, created_at)\n"
-            "VALUES ($1, $2, $3, 1, NOW())"
+            "VALUES ($1, $2, $3, 1, NOW()), ($4, $3, $2, 1, NOW())"
         >>,
-        [next_id(), A, B]
+        [elib_tsid:generate(friend), A, B, elib_tsid:generate(friend)]
     ).
 
 %% 直接建群 + 群成员（c2g 的 is_member/member_uids/check_mute 均纯读 group_member）
@@ -458,7 +493,7 @@ add_member(Gid, Uid, Role) ->
             "INSERT INTO group_member (id, group_id, user_id, role, is_join, status, created_at)\n"
             "VALUES ($1, $2, $3, $4, true, 1, NOW())"
         >>,
-        [next_id(), Gid, Uid, Role]
+        [elib_tsid:generate(group_member), Gid, Uid, Role]
     ).
 
 %% 直接插入一条 msg_c2c 主表消息行（撤回/离线/ACK 用例的确定性前置）

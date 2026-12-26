@@ -356,6 +356,29 @@ print(json.dumps({
             handle.write('EUNIT_OWNED_EB_PROOF_PASSWORD=%s\n' % canary('EBPROOF'))
         return root
 
+    def test_owned_attv5_matches_manifest_and_rejects_wrong_clone(self):
+        root = self.make_eb_root().resolve()
+        tag, module = 'p123abc', 'attachment_lifecycle_v5_w601_w2_pending_tests'
+        db = 'attv5_chain_imboy_quality_w601w2p_' + tag
+        manifest = root / 'talk_owned/runtime/attv5' / tag / (module + '.json')
+        config = root / 'talk_owned' / ('timing_' + tag) / ('attv5_' + module + '.config')
+        for path in (manifest, config):
+            path.parent.mkdir(parents=True)
+        manifest.write_text(json.dumps({'database': db}))
+        config.write_text('[].')
+        env = {'IMBOY_EUNIT_ATTV5_MODULE': module, 'V5_INTTEST_DB': db,
+               'W403_RESOURCE_MANIFEST': str(manifest), 'W403_CONFIG_PATH': str(config)}
+        probe = ('test "$W601_PROOF_QUEUE" = "$EB_TEST_PROOF_QUEUE" && '
+                 'test -d "$W601_PROOF_QUEUE" && '
+                 'echo "$PGDATABASE $IMBOY_PG_DATABASE $IMBOY_PG_DB $W202_GARAGE_BUCKET"')
+        result = self.run_script('run', '--root', str(root), '--', 'bash', '-c', probe, env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), f'{db} {db} {db} imboy-w403-{tag}')
+        for key, bad in [('V5_INTTEST_DB', 'imboy_v1'), ('W403_CONFIG_PATH', str(manifest)),
+                         ('W403_RESOURCE_MANIFEST', str(config))]:
+            denied = self.run_script('run', '--root', str(root), '--', 'true', env={**env, key: bad})
+            self.assertNotEqual(denied.returncode, 0, key)
+
     def test_run_gives_tests_the_proof_queue_and_worker_but_never_the_login(self):
         root = self.make_eb_root()
         result = self.run_script('run', '--root', str(root), '--',

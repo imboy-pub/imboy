@@ -32,7 +32,8 @@
     binary_frame_ignored_on_json_connection/1,
     %% 消息收发
     receive_real_time_messages/1,
-    c2c_to_non_friend_receives_not_a_friend_reply/1,
+    receive_confirmed_image/1,
+    c2c_to_non_friend_receives_lease_denial/1,
     invalid_json_receives_invalid_json_error/1,
     client_ack_receives_confirm/1,
     %% 断线重连
@@ -81,7 +82,7 @@ groups() ->
 
 init_per_suite(Config) ->
     ct:log("开始 WebSocket 连接流程测试套件"),
-    Config1 = eunit_runner:ct_suite_setup(Config),
+    Config1 = eunit_runner:ct_suite_setup([{msg_store_worker_tick_ms, 1000} | Config]),
     %% 独立 ephemeral listener：不依赖主 HTTP listener 的端口配置
     %% dispatch 须为 {Host, [{Path, Handler, Opts}]} 编译形态（与 imboy_app 一致），
     %% 裸 Path 规则会被当作 Host 匹配失败 → cowboy_router 直接 400
@@ -150,7 +151,8 @@ heartbeat_test_cases() ->
 message_test_cases() ->
     [
         receive_real_time_messages,
-        c2c_to_non_friend_receives_not_a_friend_reply,
+        receive_confirmed_image,
+        c2c_to_non_friend_receives_lease_denial,
         invalid_json_receives_invalid_json_error,
         client_ack_receives_confirm
     ].
@@ -188,8 +190,8 @@ establish_connection_with_valid_token_succeeds(Config) ->
     ct:log("测试使用有效 token 建立 WebSocket 连接成功"),
     Port = proplists:get_value(ws_port, Config),
     Uid = create_test_user(Config),
-    Token = token_ds:encrypt_token(Uid),
     Did = unique_did(),
+    Token = device_token(Uid, Did),
 
     {ok, WS} = ws_connect(Port, [{<<"token">>, Token}, {<<"did">>, Did}], []),
 
@@ -263,8 +265,8 @@ handshake_without_subprotocol_returns_400(Config) ->
     ct:log("测试未声明子协议的握手返回 400"),
     Port = proplists:get_value(ws_port, Config),
     Uid = create_test_user(Config),
-    Token = token_ds:encrypt_token(Uid),
     Did = unique_did(),
+    Token = device_token(Uid, Did),
 
     %% websocket_ds:check_subprotocols(undefined) → 400：
     %% 服务端要求客户端显式声明 imboy.v2/imboy-protobuf/imboy-json/text 之一
@@ -283,9 +285,8 @@ heartbeat_keep_connection_alive(Config) ->
     ct:log("测试应用层心跳保持连接活跃"),
     Port = proplists:get_value(ws_port, Config),
     Uid = create_test_user(Config),
-    Token = token_ds:encrypt_token(Uid),
 
-    {ok, WS0} = ws_connect(Port, [{<<"token">>, Token}, {<<"did">>, unique_did()}], []),
+    {ok, WS0} = ws_connect(Port, device_query(Uid, unique_did()), []),
 
     %% 应用层心跳契约：text "ping" → "pong"，"PING" → "PONG"
     ok = ws_send_text(WS0, <<"ping">>),
@@ -301,9 +302,8 @@ binary_frame_ignored_on_json_connection(Config) ->
     ct:log("测试 JSON 协议连接忽略 binary 帧"),
     Port = proplists:get_value(ws_port, Config),
     Uid = create_test_user(Config),
-    Token = token_ds:encrypt_token(Uid),
 
-    {ok, WS0} = ws_connect(Port, [{<<"token">>, Token}, {<<"did">>, unique_did()}], []),
+    {ok, WS0} = ws_connect(Port, device_query(Uid, unique_did()), []),
 
     %% imboy-json 连接收到 binary 帧：忽略不回包，连接保持可用
     ok = ws_send_binary(WS0, <<"not-json-binary">>),
@@ -327,10 +327,10 @@ receive_real_time_messages(Config) ->
     {UidA, UidB} = create_two_friends(Config),
 
     {ok, WSA0} = ws_connect(
-        Port, [{<<"token">>, token_ds:encrypt_token(UidA)}, {<<"did">>, unique_did()}], []
+        Port, device_query(UidA, unique_did()), []
     ),
     {ok, WSB0} = ws_connect(
-        Port, [{<<"token">>, token_ds:encrypt_token(UidB)}, {<<"did">>, unique_did()}], []
+        Port, device_query(UidB, unique_did()), []
     ),
     true = wait_online(UidA, true),
     true = wait_online(UidB, true),
@@ -351,7 +351,7 @@ receive_real_time_messages(Config) ->
     %% A 的连接在投递窗口内收到同 id 的 C2C 帧（跳过在线通知等噪声帧）
     {ok, Frame, WSA} = recv_json_matching(
         WSA0,
-        fun(#{<<"id">> := Id, <<"type">> := <<"C2C">>}) -> Id =:= MsgId end,
+        fun(#{<<"id">> := Id, <<"type">> := <<"C2C">>}) -> Id =:= MsgId; (_) -> false end,
         8000
     ),
     #{<<"id">> := MsgId, <<"type">> := <<"C2C">>} = Frame,
@@ -361,17 +361,49 @@ receive_real_time_messages(Config) ->
     cleanup_users([UidA, UidB]),
     {comment, "接收实时消息成功"}.
 
-c2c_to_non_friend_receives_not_a_friend_reply(Config) ->
-    ct:log("测试非好友单聊收到 not_a_friend 回执"),
+receive_confirmed_image(Config) ->
+    Port = proplists:get_value(ws_port, Config),
+    {From, To} = create_two_friends(Config),
+    {Key, Size} = c2c_image_ct:confirmed(From, To),
+    Sender = device_query(From, unique_did()),
+    Recipient = device_query(To, unique_did()),
+    {ok, A} = ws_connect(Port, Sender, []),
+    {ok, B} = ws_connect(Port, Recipient, []),
+    try
+        true = wait_online(To, true),
+        Id = unique_msgid(),
+        Peer = integer_to_binary(To),
+        Body = #{<<"uri">> => Key, <<"size">> => Size, <<"width">> => 1,
+            <<"height">> => 1, <<"peer_id">> => Peer, <<"client_send_ts">> => elib_dt:millisecond()},
+        Msg = #{<<"id">> => Id, <<"from">> => integer_to_binary(From), <<"to">> => Peer,
+            <<"type">> => <<"C2C">>, <<"msg_type">> => <<"image">>, <<"payload">> => Body,
+            <<"created_at">> => elib_dt:millisecond()},
+        ok = ws_send_text(A, jsone:encode(Msg)),
+        {ok, #{<<"type">> := <<"C2C_SERVER_ACK">>, <<"conv_seq">> := Seq}, _} =
+            recv_json_matching(A, reply_for(Id), 5000),
+        Match = fun(M) -> maps:get(<<"id">>, M, undefined) =:= Id end,
+        {ok, #{<<"type">> := <<"C2C">>, <<"msg_type">> := <<"image">>, <<"conv_seq">> := Seq,
+            <<"payload">> := #{<<"uri">> := Key, <<"size">> := Size}}, _} =
+            recv_json_matching(B, Match, 8000),
+        {ok, #{<<"list">> := [#{<<"id">> := Id, <<"payload">> := #{<<"uri">> := Key}}]}} =
+            device_page(Recipient)
+    after
+        ws_close(A),
+        ws_close(B),
+        cleanup_users([From, To])
+    end.
+
+c2c_to_non_friend_receives_lease_denial(Config) ->
+    ct:log("测试非好友单聊收到租约拒绝回执"),
     Port = proplists:get_value(ws_port, Config),
     [UidA, UidC] = create_n_users(Config, 2),
 
     {ok, WS0} = ws_connect(
-        Port, [{<<"token">>, token_ds:encrypt_token(UidC)}, {<<"did">>, unique_did()}], []
+        Port, device_query(UidC, unique_did()), []
     ),
     true = wait_online(UidC, true),
 
-    %% C → A（非好友）：message_policy 拒发并回 S2C 错误帧给发送方
+    %% C → A（非好友）：Journal 租约拒发并回 S2C 错误帧给发送方
     MsgId = unique_msgid(),
     Msg = #{
         <<"id">> => MsgId,
@@ -385,9 +417,9 @@ c2c_to_non_friend_receives_not_a_friend_reply(Config) ->
     ok = ws_send_text(WS0, jsone:encode(Msg, [native_utf8])),
 
     {ok, Reply, WS1} = recv_json_matching(
-        WS0, fun(#{<<"action">> := <<"not_a_friend">>}) -> true end, 5000
+        WS0, fun(Frame) -> maps:get(<<"id">>, Frame, undefined) =:= MsgId end, 5000
     ),
-    #{<<"type">> := <<"S2C">>, <<"action">> := <<"not_a_friend">>} = Reply,
+    #{<<"type">> := <<"S2C">>, <<"action">> := <<"service_unavailable">>, <<"id">> := MsgId} = Reply,
 
     ws_close(WS1),
     cleanup_users([UidA, UidC]),
@@ -397,13 +429,12 @@ invalid_json_receives_invalid_json_error(Config) ->
     ct:log("测试非法 JSON 收到 invalid_json 错误帧"),
     Port = proplists:get_value(ws_port, Config),
     Uid = create_test_user(Config),
-    Token = token_ds:encrypt_token(Uid),
 
-    {ok, WS0} = ws_connect(Port, [{<<"token">>, Token}, {<<"did">>, unique_did()}], []),
+    {ok, WS0} = ws_connect(Port, device_query(Uid, unique_did()), []),
 
     ok = ws_send_text(WS0, <<"{this is not json">>),
     {ok, Reply, WS1} = recv_json_matching(
-        WS0, fun(#{<<"action">> := <<"invalid_json">>}) -> true end, 5000
+        WS0, fun(#{<<"action">> := <<"invalid_json">>}) -> true; (_) -> false end, 5000
     ),
     #{<<"type">> := <<"S2C">>, <<"action">> := <<"invalid_json">>} = Reply,
 
@@ -414,28 +445,35 @@ invalid_json_receives_invalid_json_error(Config) ->
 client_ack_receives_confirm(Config) ->
     ct:log("测试 CLIENT_ACK 收到确认回执"),
     Port = proplists:get_value(ws_port, Config),
-    Uid = create_test_user(Config),
-    Token = token_ds:encrypt_token(Uid),
+    {Uid, Sender} = create_two_friends(Config),
     Did = unique_did(),
-
-    {ok, WS0} = ws_connect(Port, [{<<"token">>, Token}, {<<"did">>, Did}], []),
-
-    %% CLIENT_ACK,type,msgid,did：did 必须与连接的 did 一致
+    {ok, RecipientWS} = ws_connect(Port, device_query(Uid, Did), []),
+    {ok, SenderWS} = ws_connect(Port, device_query(Sender, unique_did()), []),
+    true = wait_online(Uid, true),
     MsgId = unique_msgid(),
+    {ok, #{<<"type">> := <<"C2C_SERVER_ACK">>}, SenderWS1} =
+        send_c2c_for_ack(SenderWS, Sender, Uid, MsgId, elib_dt:millisecond(), <<"ct-ack">>),
+    Matches = fun
+        (#{<<"type">> := <<"C2C">>, <<"id">> := Id}) -> Id =:= MsgId;
+        (_) -> false
+    end,
+    {ok, _, WS0} = recv_json_matching(RecipientWS, Matches, 8000),
     Ack = <<"CLIENT_ACK,C2C,", MsgId/binary, ",", Did/binary>>,
     ok = ws_send_text(WS0, Ack),
 
     {ok, Reply, WS1} = recv_json_matching(
         WS0,
         fun(#{<<"type">> := <<"CLIENT_ACK_CONFIRM">>, <<"in_reply_to">> := Id}) ->
-            Id =:= MsgId
+            Id =:= MsgId;
+            (_) -> false
         end,
         5000
     ),
     #{<<"type">> := <<"CLIENT_ACK_CONFIRM">>, <<"in_reply_to">> := MsgId} = Reply,
 
     ws_close(WS1),
-    cleanup_user(Uid),
+    ws_close(SenderWS1),
+    cleanup_users([Uid, Sender]),
     {comment, "CLIENT_ACK 收到确认回执"}.
 
 %% ===================================================================
@@ -446,8 +484,8 @@ reconnection_after_disconnect_succeeds(Config) ->
     ct:log("测试断线后重连成功"),
     Port = proplists:get_value(ws_port, Config),
     Uid = create_test_user(Config),
-    Token = token_ds:encrypt_token(Uid),
     Did = unique_did(),
+    Token = device_token(Uid, Did),
 
     {ok, WS1} = ws_connect(Port, [{<<"token">>, Token}, {<<"did">>, Did}], []),
     true = wait_online(Uid, true),
@@ -466,15 +504,13 @@ reconnection_with_new_token_succeeds(Config) ->
     ct:log("测试使用新 token 重连成功"),
     Port = proplists:get_value(ws_port, Config),
     Uid = create_test_user(Config),
-    Token1 = token_ds:encrypt_token(Uid),
 
-    {ok, WS1} = ws_connect(Port, [{<<"token">>, Token1}, {<<"did">>, unique_did()}], []),
+    {ok, WS1} = ws_connect(Port, device_query(Uid, unique_did()), []),
     true = wait_online(Uid, true),
     ws_close(WS1),
     true = wait_online(Uid, false),
 
-    Token2 = token_ds:encrypt_token(Uid),
-    {ok, WS2} = ws_connect(Port, [{<<"token">>, Token2}, {<<"did">>, unique_did()}], []),
+    {ok, WS2} = ws_connect(Port, device_query(Uid, unique_did()), []),
     true = wait_online(Uid, true),
 
     ws_close(WS2),
@@ -485,8 +521,8 @@ reconnection_delivers_one_offline_c2c(Config) ->
     Port = proplists:get_value(ws_port, Config),
     {Recipient, Sender} = create_two_friends(Config),
     Did = unique_did(),
-    RecipientQuery = [{<<"token">>, token_ds:encrypt_token(Recipient)}, {<<"did">>, Did}],
-    SenderQuery = [{<<"token">>, token_ds:encrypt_token(Sender)}, {<<"did">>, unique_did()}],
+    RecipientQuery = device_query(Recipient, Did),
+    SenderQuery = device_query(Sender, unique_did()),
     {ok, WS0} = ws_connect(Port, RecipientQuery, []),
     {ok, SenderWS0} = ws_connect(Port, SenderQuery, []),
     true = wait_online(Recipient, true),
@@ -515,14 +551,13 @@ reconnection_delivers_one_offline_c2c(Config) ->
     ?assert(is_integer(Seq) andalso Seq > 0),
     ?assertEqual(elib_dt:rfc3339_to(CreatedAt, millisecond), Cursor),
 
+    %% 原生设备的 ACK 记在 Journal，按 msg_handler 使用的同一设备分页核验。
+    {ok, #{<<"list">> := [#{<<"id">> := MsgId, <<"conv_seq">> := Seq}],
+        <<"total">> := 1, <<"has_more">> := false}} = device_page(RecipientQuery),
     {ok, WS1} = ws_connect(Port, RecipientQuery, []),
     WS2 = verify_offline_c2c_ack(WS1, MsgId, Did, Seq, ServerTs, Text),
-    #{
-        <<"list">> := [],
-        <<"total">> := 0,
-        <<"has_more">> := false,
-        <<"next_last_msg_at">> := Cursor
-    } = offline_c2c(Recipient, Did, Cursor),
+    {ok, #{<<"list">> := [], <<"total">> := 0, <<"has_more">> := false,
+        <<"next_cursor">> := <<"wal:start">>}} = device_page(RecipientQuery),
     ct:log(
         "重连离线 C2C id=~p conv_seq=~p cursor=~p sender_ack=~p recipient_ack=~p",
         [MsgId, Seq, Cursor, <<"C2C_SERVER_ACK">>, <<"CLIENT_ACK_CONFIRM">>]
@@ -560,7 +595,7 @@ offline_c2c_snapshot_pending(
     _Seq
 ) ->
     true;
-%% COUNT 在 SELECT 之前执行，异步落库时可能先读到 0，再读到预期消息。
+%% 分页读取与计数为独立查询，等待两者一致。
 offline_c2c_snapshot_pending(
     #{
         <<"list">> := [#{<<"msg_id">> := MsgId, <<"conv_seq">> := Seq}],
@@ -577,6 +612,12 @@ offline_c2c_snapshot_pending(_Snapshot, _MsgId, _Seq) ->
 offline_c2c(Uid, Did, Cursor) ->
     #{<<"c2c">> := C2C} = messaging_logic:offline(Uid, 10, Cursor, 0, 0, Did),
     C2C.
+
+device_page(Query) ->
+    Token = proplists:get_value(<<"token">>, Query),
+    {ok, Identity} = auth_ds:native_journal_identity(<<"Bearer ", Token/binary>>),
+    {ok, Auth} = msg_journal_ws_session:authorize_http(Identity),
+    msg_journal_c2c_offline:page(Auth, <<"wal:start">>, 10).
 
 reply_for(MsgId) ->
     fun(Frame) -> maps:get(<<"in_reply_to">>, Frame, undefined) =:= MsgId end.
@@ -617,13 +658,12 @@ multiple_connections_from_same_user(Config) ->
     ct:log("测试同一用户建立多个设备连接"),
     Port = proplists:get_value(ws_port, Config),
     Uid = create_test_user(Config),
-    Token = token_ds:encrypt_token(Uid),
 
     Did1 = unique_did(),
     Did3 = unique_did(),
-    {ok, WS1} = ws_connect(Port, [{<<"token">>, Token}, {<<"did">>, Did1}], []),
-    {ok, WS2} = ws_connect(Port, [{<<"token">>, Token}, {<<"did">>, unique_did()}], []),
-    {ok, WS3} = ws_connect(Port, [{<<"token">>, Token}, {<<"did">>, Did3}], []),
+    {ok, WS1} = ws_connect(Port, device_query(Uid, Did1), []),
+    {ok, WS2} = ws_connect(Port, device_query(Uid, unique_did()), []),
+    {ok, WS3} = ws_connect(Port, device_query(Uid, Did3), []),
 
     %% 三台设备同时在线
     3 = wait_online_count(Uid, 3),
@@ -657,8 +697,8 @@ connection_limit_enforced(Config) ->
     ct:log("测试同设备握手限流被强制执行"),
     Port = proplists:get_value(ws_port, Config),
     Uid = create_test_user(Config),
-    Token = token_ds:encrypt_token(Uid),
     Did = unique_did(),
+    Token = device_token(Uid, Did),
 
     %% throttle_ws：同 did 10/秒 + 22/分钟。25 次快速握手全部落在同一个
     %% 60s 窗口内（远短于 1s），per-minute 上限必然触发至少 3 次 429。
@@ -696,31 +736,29 @@ connection_cleanup_on_logout(Config) ->
     ct:log("测试登出时从在线注册表清理连接"),
     Port = proplists:get_value(ws_port, Config),
     Uid = create_test_user(Config),
-    Token = token_ds:encrypt_token(Uid),
     Did = unique_did(),
+    Token = device_token(Uid, Did),
 
     {ok, WS0} = ws_connect(Port, [{<<"token">>, Token}, {<<"did">>, Did}], []),
     true = wait_online(Uid, true),
 
-    %% 登出契约：auth_logic:logout 从 imboy_syn 移除该设备（消息不再投递），
-    %% 但不主动关闭 socket——连接本身仍可收发（如收到登出确认）
+    %% 设备登出后，下一次心跳必须返回会话已撤销的关闭帧。
     {ok, <<"success">>} = auth_logic:logout(Uid, Did),
     true = wait_online(Uid, false),
 
     ok = ws_send_text(WS0, <<"ping">>),
-    {ok, <<"pong">>, WS1} = recv_text_matching(WS0, fun(P) -> P =:= <<"pong">> end, 3000),
+    {ok, 8, <<4001:16, "session_revoked">>, WS1} = recv_logout_close(WS0),
 
     ws_close(WS1),
     cleanup_user(Uid),
-    {comment, "登出后用户离线，连接保持到客户端主动断开"}.
+    {comment, "登出后用户离线，心跳确认会话撤销"}.
 
 abrupt_close_marks_user_offline(Config) ->
     ct:log("测试客户端异常断开后用户标记离线"),
     Port = proplists:get_value(ws_port, Config),
     Uid = create_test_user(Config),
-    Token = token_ds:encrypt_token(Uid),
 
-    {ok, {ws, Sock, _}} = ws_connect(Port, [{<<"token">>, Token}, {<<"did">>, unique_did()}], []),
+    {ok, {ws, Sock, _}} = ws_connect(Port, device_query(Uid, unique_did()), []),
     true = wait_online(Uid, true),
 
     %% 不发 close 帧直接断 TCP：cowboy terminate → user_logic:offline
@@ -859,13 +897,13 @@ admission_cap_full_rejects_with_503(Config) ->
     DidB = unique_did(),
 
     {ok, WSA} = ws_connect(
-        Port, [{<<"token">>, token_ds:encrypt_token(UidA)}, {<<"did">>, DidA}], []
+        Port, device_query(UidA, DidA), []
     ),
     true = wait_online(UidA, true),
 
     %% 满载：第二条连接升级前被 503 拒绝（D5 语义）
     {rejected, 503, Headers, Body} = ws_connect(
-        Port, [{<<"token">>, token_ds:encrypt_token(UidB)}, {<<"did">>, DidB}], []
+        Port, device_query(UidB, DidB), []
     ),
     <<"5">> = proplists:get_value(<<"retry-after">>, Headers),
     #{<<"code">> := 503, <<"msg">> := <<"ws_capacity_full">>} =
@@ -878,7 +916,7 @@ admission_cap_full_rejects_with_503(Config) ->
     ws_close(WSA),
     true = wait_online(UidA, false),
     {ok, WSB} = ws_connect(
-        Port, [{<<"token">>, token_ds:encrypt_token(UidB)}, {<<"did">>, DidB}], []
+        Port, device_query(UidB, DidB), []
     ),
     ws_close(WSB),
     cleanup_user(UidA),
@@ -897,7 +935,7 @@ admission_slot_released_on_auth_failure(Config) ->
     ),
 
     {ok, WS} = ws_connect(
-        Port, [{<<"token">>, token_ds:encrypt_token(Uid)}, {<<"did">>, unique_did()}], []
+        Port, device_query(Uid, unique_did()), []
     ),
     ws_close(WS),
     cleanup_user(Uid),
@@ -1018,7 +1056,7 @@ recv_json_text(WS, Timeout) ->
 
 %% @doc 跳过无关帧（在线通知、离线补偿投递等噪声）直到 Pred(JSON) 为 true。
 recv_json_matching(WS, Pred, Timeout) ->
-    recv_json_matching(WS, Pred, Timeout, Timeout).
+    recv_json_matching(WS, Pred, Timeout, erlang:monotonic_time(millisecond) + Timeout).
 
 recv_json_matching(WS, Pred, Timeout, Deadline) ->
     case recv_json_text(WS, Timeout) of
@@ -1027,27 +1065,21 @@ recv_json_matching(WS, Pred, Timeout, Deadline) ->
                 true ->
                     {ok, Frame, WS2};
                 false ->
-                    ct:log("跳过无关帧: ~p", [Frame]),
-                    recv_json_matching(WS2, Pred, Timeout, Deadline)
+                    case Deadline - erlang:monotonic_time(millisecond) of
+                        Remaining when Remaining > 0 ->
+                            recv_json_matching(WS2, Pred, Remaining, Deadline);
+                        _ ->
+                            {error, timeout}
+                    end
             end;
         {error, Reason} ->
             {error, Reason}
     end.
 
-recv_text_matching(WS, Pred, Timeout) ->
-    case ws_recv_frame(WS, Timeout) of
-        {ok, 16#1, Payload, WS2} ->
-            case Pred(Payload) of
-                true ->
-                    {ok, Payload, WS2};
-                false ->
-                    ct:log("跳过无关文本帧: ~p", [Payload]),
-                    recv_text_matching(WS2, Pred, Timeout)
-            end;
-        {ok, _OtherOpcode, _Payload, WS2} ->
-            recv_text_matching(WS2, Pred, Timeout);
-        {error, Reason} ->
-            {error, Reason}
+recv_logout_close(WS) ->
+    case ws_recv_frame(WS, 3000) of
+        {ok, 1, Text, Next} when Text =/= <<"pong">> -> recv_logout_close(Next);
+        Frame -> Frame
     end.
 
 ws_recv_frame({ws, Sock, Buf}, Timeout) ->
@@ -1123,3 +1155,14 @@ trim_leading(<<" ", Rest/binary>>) ->
     trim_leading(Rest);
 trim_leading(Bin) ->
     Bin.
+
+device_query(Uid, Did) ->
+    [{<<"token">>, device_token(Uid, Did)}, {<<"did">>, Did}].
+
+device_token(Uid, Did) ->
+    {ok, _} = user_device_ds:save(elib_dt:now(), Uid, Did, #{
+        <<"cos">> => <<"android">>, <<"dvsn">> => <<"ct">>, <<"dname">> => <<"ct">>
+    }),
+    {ok, Epoch} = auth_session_ds:current_epoch(Uid),
+    #{<<"token">> := Token} = token_ds:issue_device_session(Uid, Did, Epoch),
+    Token.

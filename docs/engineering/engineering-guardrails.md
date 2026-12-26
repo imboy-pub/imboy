@@ -1,6 +1,6 @@
 # 工程守则（跨车道硬规则 / engineering-guardrails）
 
-> 版本 1.3 | 2026-11-25 首版（R0 容量治理车道 P1-1 实证）| 2026-12-06 增补 §5（MVP03 WAL-only 车道实证）| 2026-12-15 增补 §6（生产发布停机事故实证：同目录 [deploy-outage-2026-12-14.md](./deploy-outage-2026-12-14.md)）| 2026-12-16 增补 §7（共享 PG 数据卷事故实证）
+> 版本 1.4 | 2026-12-26 增补 §8（真机初始化配置）| 2026-11-25 首版（R0 容量治理车道 P1-1 实证）| 2026-12-06 增补 §5（MVP03 WAL-only 车道实证）| 2026-12-15 增补 §6（生产发布停机事故实证：同目录 [deploy-outage-2026-12-14.md](./deploy-outage-2026-12-14.md)）| 2026-12-16 增补 §7（共享 PG 数据卷事故实证）
 > 证据链：同目录 `r0-capacity-remediation-design.md`（§11 勘误）、`r0-capacity-test-results.md`（六态总账）、`r0-capacity-status.json`；实施 PR #78（merge commit `62ebb54ed`）。
 > 根级 `AGENTS.md`「AI 使用指引」第 9 条指向本文件。修改任一条前先复核证据是否仍然成立。
 
@@ -94,3 +94,23 @@
 - 放行只有两条口径：人审场景 `IMBOY_ALLOW_SHARED_PG=1`（自担风险；AI 车道禁止设置）；CI runner `GITHUB_ACTIONS=true` 豁免（CI 的 4323 是 job 自建一次性容器 `imboy_pg_eunit`，不是共享 dev 库）。
 - eunit relay（`pg_relay.py`，VM 连 15432 → 转发 4323）属于共享库使用：同样需要 `IMBOY_ALLOW_SHARED_PG=1` 显式放行； relay 存在的意义（楔死 fork 子进程的按进程拦截）不能替代隔离库。
 - DB-backed 套件一律走 `inttest_marker_db:provision`（env 前缀 + 一次性 marker 库 + release 整库 DROP）；禁止硬编码 dev 库 4323 账号与钉名库（两个 cs 套件已不再使用钉名库；共享 dev PG 内的残留库 `attv5_chain_cs15cap` 仍在，待属主授权删除）。残留清理属属主授权操作，测试只增删自己 lifecycle 内的 marker 库。
+
+<a id="qa-init-decryption"></a>
+
+## 8. 真机 QA 启动报「配置解密失败」
+
+**识别**　App 显示「配置解密失败：应用与服务端安全密钥不一致」，或日志出现 `initConfig`、`initConfigDecryptFailed`、`InvalidCipherTextException` 时，先查初始化。即使 `/healthz`、`/readyz` 和 `/api/v1/init` 都返回 200，也要单独验证 App 能解密并解析配置。两台设备同时失败时优先查共用的构建参数和服务端配置。单凭异常不能判定密钥错误。
+
+1. **确定目标。** 核实真机实际安装的 QA 包名、APK 哈希、编译环境、API 与 WS 地址。使用回环地址时逐台检查 ADB reverse 与目标节点。确认请求到达本轮隔离节点。若没有响应，先排查路由和服务可用性。
+2. **检查有效配置。** 查看节点启动日志中的 `solidified_key not set` 或 `solidified_key_iv not set`。开发环境留空会触发本地派生，换节点名可能改变结果，不能假定与 Flutter 一致。核对启动进程实际加载的配置和环境变量，尤其是 release 外部配置、容器和清空环境的启动脚本。只记录配置来源、是否设置和长度校验结果。
+3. **对齐本轮隔离 QA。** 从同一份私有临时配置向后端和 App 分别传入下表对应值。为本轮独立随机生成，例如分别取 16 和 8 个随机字节编码成十六进制文本。后端重启本轮节点，App 用 `APP_ENV=local` 和 `--dart-define-from-file` 重新构建。仅更新签名匹配的 QA 包，签名不同用独立 QA 包名并存。热重载不能改变编译参数。
+
+| 后端进程环境变量 | Flutter local 编译参数 | 文本字节数 |
+|---|---|---|
+| `IMBOY_SOLIDIFIED_KEY` | `SOLIDIFIED_KEY_OVERRIDE` | 32 |
+| `IMBOY_SOLIDIFIED_KEY_IV` | `SOLIDIFIED_KEY_IV_OVERRIDE` | 16 |
+
+4. **分层验收。** 两机冷启动，分别核实初始化解析成功、正常账号登录、WS 连接、首条消息到达。若配置一致仍失败，检查实际响应结构、版本、截断与客户端异常类别。GCM 自带 nonce，不能把 GCM 失败直接归因于旧版 IV。只有初始化通过后，才把后续问题归入登录或消息链路。
+5. **保护数据。** 不使用生产配置，不清数据、不卸载正式包、不跳过校验或回退加密协议。临时文件仅当前用户可读，用后销毁。禁止在仓库、日志、截图或交接记录中保存密钥、令牌、原始响应或完整编译参数。QA 编译产物按含测试配置处理。
+
+实现依据见后端 `src/lib/imboy_secret_policy.erl` 的 `ensure_solidified_keys/0`、`src/lib/imboy_env.erl`，以及 App 的 `lib/config/env_local.dart`、`lib/config/init.dart`。其他 flavor 或环境先核实实际实现，不直接套用 local 覆盖参数。

@@ -247,13 +247,16 @@ read_msg(ToUid, Limit, Ts) ->
 -spec read_msg_for_device(any(), binary(), integer(), undefined | integer() | binary()) -> [map()].
 read_msg_for_device(ToUid, DID, Limit, Ts) ->
     {Where, Params} = device_read_filter(ToUid, DID, Ts),
-    read_msg_filter(Where, Limit, Params).
+    read_msg_filter(Where, Limit, Params, fun read_device_rows/4).
+
+read_device_rows(Where, Columns, Limit, Params) ->
+    msg_c2c_repo:read_msg(Where, msg_c2c_repo:offline_columns(Columns), Limit, Params).
 
 %% REST must distinguish a storage failure from a fully drained device queue.
 -spec read_offline_page(integer(), binary(), pos_integer(), undefined | binary()) -> [map()].
 read_offline_page(ToUid, DID, Limit, Ts) ->
     {Where, Params} = device_read_filter(ToUid, DID, Ts),
-    case read_msg_result(Where, Limit, Params, fun msg_c2c_repo:read_msg/4) of
+    case read_msg_result(Where, Limit, Params, fun read_device_rows/4) of
         {ok, Rows} -> Rows;
         {error, Reason} -> error({offline_read_failed, Reason})
     end.

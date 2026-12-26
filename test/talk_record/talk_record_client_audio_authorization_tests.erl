@@ -98,8 +98,6 @@ with_domain(F) ->
         talk_record_client_gate,
         talk_record_client_repo,
         talk_record_client_audio_repo,
-        user_device_ds,
-        auth_session_ds,
         attachment_derived_artifact
     ],
     lists:foreach(
@@ -146,10 +144,14 @@ setup_domain() ->
             throw:E -> {rollback, E}
         end
     end),
-    meck:expect(user_device_ds, is_active, fun(10, <<"synthetic-device">>) ->
-        get(audio_device_active)
+    meck:expect(talk_record_client_audio_repo, active_epoch_tx, fun(
+        conn, 10, <<"synthetic-device">>
+    ) ->
+        case get(audio_device_active) of
+            true -> {ok, get(audio_epoch)};
+            false -> {error, audio_source_denied}
+        end
     end),
-    meck:expect(auth_session_ds, current_epoch, fun(10) -> {ok, get(audio_epoch)} end),
     meck:expect(talk_record_client_gate, record_tx, fun(
         conn, #{uid := 10, did := <<"synthetic-device">>}, 7, write
     ) ->

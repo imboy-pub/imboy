@@ -20,7 +20,7 @@
 -export([pending_add/4, pending_remove/1, pending_cleanup/1]).
 -export([status_lookup/1, renew_capability/3, register_content_pin/2]).
 -export([find_by_path_and_uid/2]).
--export([find_by_path/1]).
+-export([find_by_path/1, confirmed_chat_image/4, confirmed_chat_attachment/5]).
 -export([find_created_at_ms/1]).
 -export([bind_moment_scope_ref/4]).
 
@@ -406,4 +406,13 @@ resolve_avatar_snapshot(Alias) ->
             end;
         _ ->
             {error, forbidden}
+    end.
+
+confirmed_chat_image(Key, From, To, Size) ->
+    confirmed_chat_attachment(Key, From, To, Size, image).
+
+confirmed_chat_attachment(Key, From, To, Size, Proof) ->
+    case conv_key_vo:c2c(From, To) of
+        {ok, Conv} -> msg_c2c_image_repo:confirmed(Key, From, conv_key_vo:value(Conv), Size, Proof);
+        _ -> false
     end.

@@ -448,7 +448,7 @@ same_key(S, cs_widget) ->
         ),
         ?assertEqual(409, maps:get(status, Competing)),
         ?assertMatch([_], cid_rows(Fixture, Cid)),
-        ?WH:assert_widget_direct_confirmation(S, Key, Grant, ?BODY),
+        ?WH:put_and_confirm_widget(S, Key, Grant, ?BODY),
         Asset = linked_asset(Key),
         ?assert(?F:success(widget_send_asset(S, Asset))),
         assert_widget_readable(S, Asset, ?BODY),

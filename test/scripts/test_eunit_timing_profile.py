@@ -43,7 +43,7 @@ out = os.environ['IMBOY_EUNIT_PROFILE_OUT']
 names = sorted(k for k in os.environ if k.startswith('TALK_OWNED_') or k in (
     'TALK_RECORD_PRIVATE_GARAGE_CONFIG', 'TALK_HTTP_AAC_FIXTURE', 'IMBOYENV', 'ERL_FLAGS',
     'TEXTGUARD_TEST_BINARY', 'IMBOY_HIRD_BIN', 'IMBOY_TEST_CONFIG', 'IMBOY_EUNIT_MARKER_TEMPLATE',
-    'AG31_PG_DB', 'TEST_HTTP_PORT'))
+    'AG31_PG_DB', 'TEST_HTTP_PORT', 'IMBOY_EUNIT_ATTV5_MODULE'))
 dump = {k: os.environ[k] for k in names}
 # What make was told on its command line: the private config and the selection.
 dump['ARGS'] = {'EUNIT_CONFIG': next((a[len('EUNIT_CONFIG='):] for a in args if a.startswith('EUNIT_CONFIG=')), None),
@@ -73,6 +73,10 @@ print('All tests passed.')
 
 
 class PureLogicTests(unittest.TestCase):
+    def test_idle_cleanup_keeps_preprovisioned_attachment_clones(self):
+        self.assertNotIn('attv5', profile_tool.DROP_IDLE_DBS)
+        self.assertIn('inttest', profile_tool.DROP_IDLE_DBS)
+
     def test_parse_listener_keeps_only_integer_milliseconds_of_schema_1(self):
         path = Path(tempfile.mkdtemp()) / 't.json'
         self.addCleanup(shutil.rmtree, path.parent, ignore_errors=True)
@@ -404,6 +408,15 @@ class CollectTests(unittest.TestCase):
         self.prepared['workers'] = {'0': '/synthetic/elsewhere/w0'}
         with self.assertRaises(SystemExit):
             self.collect({'ordinary': ['r1'], 'excluded': []}, {'r1': 10})
+
+    def test_only_the_manifest_owner_gets_the_attachment_binding(self):
+        path = str(self.stack.resolve() / 'talk_owned' / 'timing' / 'e1')
+        self.prepared['contracts'] = {'e1': {'config': path,
+                                             'env': {'W403_RESOURCE_MANIFEST': path + '.json'}}}
+        with mock.patch.dict(os.environ, {'IMBOY_EUNIT_ATTV5_MODULE': 'stale'}):
+            self.collect({'ordinary': ['r1'], 'excluded': ['e1', 'e2']}, {'r1': 10, 'e1': 10, 'e2': 10})
+        self.assertEqual(self.vm('x-e1')['IMBOY_EUNIT_ATTV5_MODULE'], 'e1')
+        self.assertNotIn('IMBOY_EUNIT_ATTV5_MODULE', self.vm('x-e2'))
 
     def test_collect_applies_the_exclusive_contract_of_a_root(self):
         # A contracted exclusive root runs on its own clone and config with its env;

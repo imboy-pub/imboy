@@ -14,7 +14,8 @@ project_history_result(Error) ->
     Error.
 
 project_history_rows(Conn, Rows, Floor) ->
-    PersonalRows = c2c_action_receipt_repo:project_visible_rows(Conn, Rows),
+    Visible = c2c_action_receipt_repo:project_visible_rows(Conn, Rows),
+    PersonalRows = project_personal_reads(Conn, Visible),
     case
         lists:usort([
             {Gid, Id, history_row_floor(Floor, Gid)}
@@ -27,6 +28,49 @@ project_history_rows(Conn, Rows, Floor) ->
             {Revokes, Edits} = load_group_history_facts(Conn, Targets),
             [project_group_history_row(Row, Revokes, Edits) || Row <- PersonalRows]
     end.
+
+%% Only return a boolean for a confirmed read in the original direction.
+project_personal_reads(Conn, Rows) ->
+    case lists:usort([K || Row <- Rows, K <- read_key(Row)]) of
+        [] ->
+            Rows;
+        Keys ->
+            {Ids, Senders, Recipients} = lists:unzip3(Keys),
+            Sql = <<
+                "SELECT t.msg_id,t.from_id,t.to_id FROM "
+                "unnest($1::varchar[],$2::bigint[],$3::bigint[]) AS t(msg_id,from_id,to_id) "
+                "WHERE EXISTS (SELECT 1 FROM public.msg_read r WHERE r.msg_id=t.msg_id "
+                "AND r.from_uid=t.from_id AND r.to_uid=t.to_id AND r.read_at IS NOT NULL)"
+            >>,
+            Facts = query_facts(Conn, Sql, [Ids, Senders, Recipients]),
+            Reads = maps:from_keys(
+                [
+                    {Id, From, To}
+                 || #{<<"msg_id">> := Id, <<"from_id">> := From, <<"to_id">> := To} <- Facts
+                ],
+                true
+            ),
+            [apply_read(Row, read_key(Row), Reads) || Row <- Rows]
+    end.
+
+read_key(#{history_action := revoke}) ->
+    [];
+read_key(#{
+    <<"chat_type">> := <<"c2c">>,
+    <<"msg_id">> := Id,
+    <<"from_id">> := From,
+    <<"to_id">> := To
+}) when
+    is_binary(Id), is_integer(From), is_integer(To)
+->
+    [{Id, From, To}];
+read_key(_) ->
+    [].
+
+apply_read(Row, [Key], Reads) when is_map_key(Key, Reads) ->
+    Row#{<<"c2c_read">> => true};
+apply_read(Row, _, _) ->
+    Row.
 
 history_row_floor(Floors, Gid) when is_map(Floors) ->
     maps:get(Gid, Floors, 0);

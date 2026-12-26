@@ -1,6 +1,26 @@
 -module(talk_record_client_audio_repo).
 -moduledoc "Read-only exact assembly source metadata; never accepts a URL, path or storage location.".
--export([run_identity_tx/4, assembly_tx/2, artifact_tx/3, consent_tx/4, source_authority_tx/2]).
+-export([
+    active_epoch_tx/3,
+    run_identity_tx/4,
+    assembly_tx/2,
+    artifact_tx/3,
+    consent_tx/4,
+    source_authority_tx/2
+]).
+
+%% Reuse the caller's transaction even when device and epoch caches are cold.
+%% A missing epoch row starts at 1, matching auth_session_ds:current_epoch/1.
+active_epoch_tx(C, Uid, Did) when is_integer(Uid), Uid > 0, is_binary(Did), byte_size(Did) > 0 ->
+    Sql = <<
+        "SELECT CASE WHEN e.user_id IS NULL THEN 1 ELSE e.epoch END AS epoch"
+        " FROM public.user_device d LEFT JOIN public.user_auth_epoch e ON e.user_id=d.user_id"
+        " WHERE d.status=1 AND d.user_id=$1 AND d.device_id=$2"
+    >>,
+    case one(C, Sql, [Uid, Did]) of
+        {ok, #{<<"epoch">> := Epoch}} when is_integer(Epoch), Epoch >= 1 -> {ok, Epoch};
+        _ -> {error, audio_source_denied}
+    end.
 
 run_identity_tx(C, Rid, Jid, RunId) ->
     one(

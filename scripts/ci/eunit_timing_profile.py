@@ -118,7 +118,8 @@ end.
 
 DROP_IDLE_DBS = (
     "select format('DROP DATABASE IF EXISTS %I;', datname) from pg_database d "
-    "where (datname like 'inttest\\_%' or datname like 'attv5\\_%') "
+    # attv5 clones are prebuilt for later VMs and remain owned until stack teardown.
+    "where datname like 'inttest\\_%' "
     "and not exists (select 1 from pg_stat_activity a where a.datname = d.datname)")
 
 # The exclusive lane's resources, provisioned the way imboy_quality_env:prepare/3
@@ -689,6 +690,9 @@ def run_item(item, roots, kind, cfg, env, lane, pass_no, note):
     if len(roots) == 1:
         merged.update(single_env(cfg, item))
     merged.update(overlay)
+    merged.pop('IMBOY_EUNIT_ATTV5_MODULE', None)
+    if len(roots) == 1 and 'W403_RESOURCE_MANIFEST' in overlay:
+        merged['IMBOY_EUNIT_ATTV5_MODULE'] = roots[0]
     if config:
         # The tests consult the very file make hands to the VM.
         merged['IMBOY_TEST_CONFIG'] = config

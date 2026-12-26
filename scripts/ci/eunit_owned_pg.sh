@@ -635,7 +635,7 @@ eb_proof_env() {
     (
         cd "$REPO" &&
             W601_PROOF_QUEUE="$EB_PROOF_QUEUE" IMBOY_WORKER_TMPDIR="$EB_PROOF_QUEUE" \
-            EB_PROOF_PG_HOST=127.0.0.1 EB_PROOF_PG_PORT="$EUNIT_OWNED_PG_PORT" EB_PROOF_PG_DB="$PG_DB" \
+            EB_PROOF_PG_HOST=127.0.0.1 EB_PROOF_PG_PORT="$EUNIT_OWNED_PG_PORT" EB_PROOF_PG_DB="$PGDATABASE" \
             EB_PROOF_PG_USER=imboy_eb_proof_worker EB_PROOF_PG_PASSWORD="$EB_PROOF_PASSWORD" EB_PROOF_PG_SSL=false \
             EB_PROOF_STORAGE_NAMESPACE="$EB_TEST_PROOF_NAMESPACE" EB_PROOF_STORAGE_ENDPOINT="$W202_GARAGE_ENDPOINT" \
             EB_PROOF_STORAGE_CONTAINER="$W202_GARAGE_BUCKET" EB_PROOF_STORAGE_ACCESS_KEY="$W202_GARAGE_ACCESS_KEY" \
@@ -728,6 +728,37 @@ end.' 2>>"$ROOT/template.log"
     fi
 }
 
+# A timing run provisions one attv5 clone per module. Bind the app and the
+# independent proof worker to that same clone, never to an ambient PG endpoint.
+bind_owned_attv5() {
+    local db tag
+    db=$(python3 - "$ROOT" "$IMBOY_EUNIT_ATTV5_MODULE" <<'PYBIND'
+import json, os, re, sys
+from pathlib import Path
+
+root = Path(sys.argv[1]).resolve() / "talk_owned"
+module = sys.argv[2]
+db = os.environ.get("V5_INTTEST_DB", "")
+match = re.fullmatch(r"attv5_chain_imboy_quality_[a-z0-9_]+_(p[0-9a-f]{6})", db)
+if not match or not re.fullmatch(r"[a-z][a-z0-9_]+", module):
+    sys.exit("invalid attachment fixture identity")
+tag = match.group(1)
+manifest = root / "runtime/attv5" / tag / (module + ".json")
+config = root / ("timing_" + tag) / ("attv5_" + module + ".config")
+for key, path in (("W403_RESOURCE_MANIFEST", manifest), ("W403_CONFIG_PATH", config)):
+    if not path.is_file() or path.resolve() != path or os.environ.get(key) != str(path):
+        sys.exit("attachment fixture path mismatch: " + key)
+if json.loads(manifest.read_text()).get("database") != db:
+    sys.exit("attachment fixture database mismatch")
+print(db)
+PYBIND
+    ) || die "unverified attachment fixture"
+    tag=${db##*_}
+    export PGDATABASE="$db" IMBOY_PG_DATABASE="$db" IMBOY_PG_DB="$db"
+    export W202_GARAGE_BUCKET="imboy-w403-$tag"
+    export EUNIT_CONFIG="${W403_CONFIG_PATH%.config}"
+}
+
 cmd_run() {
     load_root
     [ -f "$ROOT/secret.env" ] || die "secret.env missing in $ROOT"
@@ -776,7 +807,13 @@ cmd_run() {
     unset IMBOY_ATTACHMENT_REGISTRY
     # 真 Garage gate 链夹具的 A0_* 约定（与 tools/imboy_quality 的 worker env 同名同源）。
     export A0_ENDPOINT="$W202_GARAGE_ENDPOINT" A0_AK="$EUNIT_OWNED_GARAGE_ACCESS_KEY" A0_SK="$EUNIT_OWNED_GARAGE_SECRET_KEY"
+    if [ -n "${IMBOY_EUNIT_ATTV5_MODULE:-}" ]; then
+        bind_owned_attv5
+    fi
     eb_proof_env
+    if [ -n "${IMBOY_EUNIT_ATTV5_MODULE:-}" ] && [ -n "${EB_PROOF_QUEUE:-}" ]; then
+        export W601_PROOF_QUEUE="$EB_PROOF_QUEUE"
+    fi
 
     # 0700/0600 只属于运行根；交给被测命令的构建产物（beam、.erlang.mk）用常规权限。
     umask 022

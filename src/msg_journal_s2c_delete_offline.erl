@@ -192,6 +192,12 @@ read_mutation_source(Sender, Reader, MsgId, Partition, Seq, Start, Base, Deadlin
                 {ok, Row} -> {true, Row};
                 expired -> false
             end;
+        %% The verified receipt survives retention of its optional source.
+        %% Only a watermark covering this exact position proves reclamation.
+        {ok, {error, {sequence_reclaimed, Through}}, _} when
+            is_integer(Through), Seq > 0, Through >= Seq
+        ->
+            false;
         {ok, {ok, []}, _} ->
             false;
         {ok, {ok, [#{partition_seq := Later}]}, _} when Later > Seq -> false

@@ -21,7 +21,9 @@ avatar_pg_garage_test_() ->
     end.
 
 avatar_fixture() ->
-    {setup, fun setup/0, fun teardown/1, fun(S) -> ?_test(run(S)) end}.
+    %% The peer runs a nested EUnit suite. Its default 5 s leaf timeout
+    %% cannot cover the two 30 s copy waits plus real Garage and scan I/O.
+    {setup, fun setup/0, fun teardown/1, fun(S) -> {timeout, 120, ?_test(run(S))} end}.
 
 avatar_lane_env_set(DbPrefix) ->
     Db = os:getenv("T05_PG_DB"),

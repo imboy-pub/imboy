@@ -114,8 +114,7 @@ load(
     Headers,
     Config
 ) ->
-    true = user_device_ds:is_active(Uid, Did),
-    Epoch = require(auth_session_ds:current_epoch(Uid)),
+    Epoch = require(talk_record_client_audio_repo:active_epoch_tx(C, Uid, Did)),
     R = talk_record_client_gate:record_tx(C, Context, Rid, write),
     J = require(talk_record_client_repo:lock_job_tx(C, Rid, Jid)),
     _ = talk_record_client_gate:pins_tx(C, R, J),

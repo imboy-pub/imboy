@@ -7,7 +7,7 @@
 -include("log.hrl").
 
 -export([tablename/0]).
--export([read_msg/4]).
+-export([read_msg/4, offline_columns/1]).
 -export([read_latest_for_conversation/4]).
 -export([find_msg_by_id/1]).
 -export([write_msg/8]).
@@ -93,6 +93,15 @@ read_msg(Where, Column, Limit, Params) ->
             " ORDER BY id ASC LIMIT ", LimitPlaceholder/binary>>,
     % 将参数列表合并：先传递WHERE条件的参数，最后是LIMIT参数
     elib_pg:query(Sql, Params ++ [Limit]).
+
+%% An account read is independent of this installation's delivery ACK.
+offline_columns(Columns) ->
+    <<
+        Columns/binary,
+        ", EXISTS (SELECT 1 FROM public.msg_read r WHERE r.msg_id=msg_c2c.msg_id "
+        "AND r.from_uid=msg_c2c.from_id AND r.to_uid=msg_c2c.to_id "
+        "AND r.read_at IS NOT NULL) AS c2c_read"
+    >>.
 
 %% @doc 读取会话列表所需的每个 C2C 对端最新消息。
 %%      先按对端分组取 server_ts 最大的一条，再按最新时间排序并限制会话数；
