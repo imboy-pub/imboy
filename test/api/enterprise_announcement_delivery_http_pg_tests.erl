@@ -10,14 +10,18 @@
 announcement_delivery_http_test_() ->
     {timeout, 900,
         {setup, fun ?H:setup_all/0, fun cleanup/1, fun(State) ->
-            [
+            {inorder, [
                 {"system delivers each authorized target once and records its receipt", fun() ->
                     delivery(State)
                 end},
                 {"group target sends a committed online frame once", fun() ->
                     online_group_delivery(State)
-                end}
-            ]
+                end},
+                {"sealed authority policy rejection is non-retryable and never reopens its claim",
+                    fun() ->
+                        sealed_policy_rejection(State)
+                    end}
+            ]}
         end}}.
 
 cleanup(State) ->
@@ -150,6 +154,74 @@ online_group_delivery(#{conn := C, port := Port} = State) ->
     after
         ok = imboy_syn:leave(Reader, self())
     end.
+
+sealed_policy_rejection(#{conn := C} = State) ->
+    Org = ?H:fixture(org_a, State),
+    Group = ?H:fixture(grp_human, State),
+    Channel = ?H:fixture(chn_a1, State),
+    {System, Credential} = ?G:source(C, Org, <<"int66-sealed-rejection">>),
+    ok = enterprise_announcement_target_grant_repo:replace_tx(
+        C, System, Org, [{group, Group}, {channel, Channel}]
+    ),
+    ok = meck:new(enterprise_internal_signature_repo, [passthrough, no_link]),
+    try
+        ok = meck:expect(enterprise_internal_signature_repo, authority_for_revocation_tx, fun(_) ->
+            {ok, {ra, 7}}
+        end),
+        Path = <<"/api/internal/v1/announcements/int66-sealed-policy">>,
+        Params = #{
+            <<"title">> => <<"Sealed notice">>,
+            <<"body">> => <<"Sealed authority rejects link_card delivery">>,
+            <<"url">> => <<"https://oa.example.test/sealed">>,
+            <<"targets">> => [target(<<"group">>, Group), target(<<"channel">>, Channel)]
+        },
+        First = send(State, Credential, Path, Params, <<"sealed-first">>),
+        assert_sealed_rejections(First),
+        Replay = send(State, Credential, Path, Params, <<"sealed-replay">>),
+        assert_sealed_rejections(Replay),
+        ?assertEqual(
+            2,
+            count(
+                C,
+                <<
+                    "SELECT count(*) AS count FROM enterprise_announcement_delivery"
+                    " WHERE system_id=$1 AND announcement_id='int66-sealed-policy'"
+                >>,
+                System
+            )
+        ),
+        ?assertEqual(
+            2,
+            count(
+                C,
+                <<
+                    "SELECT count(*) AS count FROM enterprise_audit_event"
+                    " WHERE action='announcement.delivery.decided' AND (detail->>'system_id')::bigint=$1"
+                    " AND detail->>'announcement_id'='int66-sealed-policy'"
+                >>,
+                System
+            )
+        )
+    after
+        meck:unload(enterprise_internal_signature_repo)
+    end.
+
+assert_sealed_rejections(Targets) ->
+    Sorted = lists:sort(
+        fun(A, B) -> maps:get(<<"target_id">>, A) =< maps:get(<<"target_id">>, B) end, Targets
+    ),
+    [
+        #{
+            <<"state">> := <<"failed">>,
+            <<"failure_code">> := <<"security_gate_closed">>,
+            <<"retryable">> := false
+        },
+        #{
+            <<"state">> := <<"failed">>,
+            <<"failure_code">> := <<"security_gate_closed">>,
+            <<"retryable">> := false
+        }
+    ] = Sorted.
 
 assert_online_group_frame(C, RowId, Group) ->
     #{<<"msg_id">> := WireId} = ?H:one(C, <<"SELECT msg_id FROM msg_c2g WHERE id=$1">>, [RowId]),

@@ -92,8 +92,12 @@ attempt(Conn, Ctx, {_, _, _, Type, Target} = Key, Digest, Content) ->
     case enterprise_announcement_send_scope:authorize_tx(Conn, Ctx, Type, Target) of
         ok ->
             case pg_message_write_allowed(Conn, Type) of
-                true -> write(Conn, Ctx, Key, Digest, Content);
-                false -> finish(Conn, Key, Digest, {failed, <<"security_gate_closed">>})
+                true ->
+                    write(Conn, Ctx, Key, Digest, Content);
+                false ->
+                    %% Non-transient WAL ownership policy rejection: never reopen
+                    %% the claim or advertise a retry that cannot succeed.
+                    finish(Conn, Key, Digest, {failed, <<"security_gate_closed">>, false})
             end;
         {error, denied} ->
             finish(Conn, Key, Digest, {failed, ?DENIED});
@@ -193,7 +197,9 @@ message_row({error, {Code, _}}) -> {error, Code}.
 finish(Conn, Key, Digest, {succeeded, Id}) ->
     finish_with_audit(Conn, Key, Digest, ?REPO:succeed_tx(Conn, Key, Id));
 finish(Conn, Key, Digest, {failed, Code}) ->
-    finish_with_audit(Conn, Key, Digest, ?REPO:fail_tx(Conn, Key, Code, true)).
+    finish(Conn, Key, Digest, {failed, Code, true});
+finish(Conn, Key, Digest, {failed, Code, Retryable}) ->
+    finish_with_audit(Conn, Key, Digest, ?REPO:fail_tx(Conn, Key, Code, Retryable)).
 
 finish_with_audit(Conn, {System, Org, Announcement, Type, Target}, Digest, {ok, Row}) ->
     Keys = #{
