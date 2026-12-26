@@ -613,6 +613,35 @@ def evaluate_overlap_chain(audit_rows, consumer_id=PROJECTOR_CONSUMER, partition
     }
 
 
+def _gap_matches(gap, start, end):
+    if start is None:
+        return gap is None
+    return (isinstance(gap, dict) and gap.get("from_seq") == start and gap.get("through_seq") == end
+            and all(type(gap.get(k)) is int and gap[k] >= 0
+                    for k in ("previous_commits", "current_commits", "from_seq", "through_seq"))
+            and gap["previous_commits"] + gap["current_commits"] == end - start
+            and isinstance(gap.get("chain_sha256"), str) and bool(prep.HEX64.fullmatch(gap["chain_sha256"])))
+
+
+def _window_matches(w, writer, slot):
+    other = "green" if slot == "blue" else "blue"
+    epoch = writer.get("epoch")
+    count = writer.get("receipt_count")
+    sample = dict(phase="ACTIVE", generation=epoch, lease_valid=True)
+    return (type(epoch) is int and 0 < epoch < 2**63
+            and type(w.get("lease_generation")) is int and w["lease_generation"] == epoch
+            and w.get("owner398") == [sample, sample]
+            and all(type(s["generation"]) is int and s["lease_valid"] is True for s in w["owner398"])
+            and w.get("attempts398") == {slot: ["run_ok"]*3, other: ["non_owner"]*3}
+            and w.get("run_once_ok_calls") == 3 and w.get("nginx_target_matches_expected") is True
+            and w.get("burst_stored_once_count") == w.get("burst_message_count") == OVERLAP_BURST_MSGS
+            and type(count) is int and count >= OVERLAP_BURST_MSGS
+            and w.get("advancing_commits") == w.get(slot + "_advancing_commits") == count
+            and w.get(other + "_advancing_commits") == w.get("unattributed_advancing_commits") == 0
+            and isinstance(w.get("audit_commit_chain_sha256"), str)
+            and bool(prep.HEX64.fullmatch(w["audit_commit_chain_sha256"])))
+
+
 def _two_round_writers(windows):
     expected = [("pre_cutover_overlap", "blue", BLUE_NODE)] + [
         ("cutover_overlap", "green", GREEN_NODE), ("switchback_overlap", "blue", BLUE_NODE)
@@ -625,17 +654,21 @@ def _two_round_writers(windows):
             or not all(type(v) is str and prep.HEX64.fullmatch(v) for v in instances.values())
             or instances["blue"] == instances["green"]):
         return False
-    last_epoch, last_seq, seen = None, 0, set()
+    last_epoch, last_seq, seen = None, None, set()
     for w, (name, slot, node) in zip(windows, expected):
         writer = w.get("writer398")
         if (not writer or w["window_name"] != name or w["nginx_target_node"] != node
                 or writer.get("slot_instances") != instances or writer.get("instance_sha256") != instances[slot]
                 or type(writer.get("handoff_sha256")) is not str or not prep.HEX64.fullmatch(writer["handoff_sha256"])
-                or type(writer.get("receipt_count")) is not int or writer["receipt_count"] <= 0
+                or not _window_matches(w, writer, slot)
+                or not all(type(w.get(k)) is int and 0 <= w[k] < 2**63
+                           for k in ("checkpoint_seq_before", "checkpoint_seq_after"))
+                or not _gap_matches(w.get("handoff_gap398"), last_seq, w["checkpoint_seq_before"])
                 or writer["receipt_count"] != w["checkpoint_seq_after"] - w["checkpoint_seq_before"]
                 or writer["slot"] != slot or writer["handoff_sha256"] in seen
-                or w["checkpoint_seq_before"] < last_seq or not w["both_slots_lifecycle_ready"]
-                or not w["port_sets_disjoint"] or not w["checkpoint_advanced"]
+                or not all(w.get(k) is True for k in ("both_slots_lifecycle_ready", "port_sets_disjoint",
+                                                       "checkpoint_advanced", "both_slots_online",
+                                                       "chain_contiguous", "no_double_write_observed"))
                 or (last_epoch is not None and writer["epoch"] != last_epoch + 1)):
             return False
         seen.add(writer["handoff_sha256"])
@@ -2328,6 +2361,50 @@ WHERE a.consumer_id='{PROJECTOR_CONSUMER}' AND a.partition_key='{key}' AND d.pro
     return result
 
 
+def _handoff_gap(sql, key, previous, writer, position, audit_id, ports):
+    """Account for advances between bursts, including traffic during each Nginx reload."""
+    if not previous or not previous["writer"] or not writer:
+        return None
+    start, lo = previous["audit_id"], previous["position"]
+    if audit_id < start or position < lo or not PART_KEY_RE.fullmatch(key):
+        return None
+    stable = [a & b for a, b in zip(previous["ports"], ports)]
+    if (previous["ports"][0] | ports[0]) & (previous["ports"][1] | ports[1]):
+        return None
+    raw = sql(f"SELECT seq_id, consumer_id, partition_key, old_seq, new_seq, COALESCE(client_port,-1) "
+              f"FROM {AUDIT_TABLE} WHERE consumer_id='{PROJECTOR_CONSUMER}' AND partition_key='{key}' "
+              f"AND seq_id>{start} AND seq_id<={audit_id} ORDER BY seq_id")
+    rows = parse_checkpoint_audit_lines(raw, *stable)
+    receipts = _writer_receipts(sql, key, start, audit_id)
+    if len(receipts) != position - lo:
+        return None
+    grants = (previous["writer"], writer)
+    identities = [(g["instance_sha256"], g["epoch"], g["handoff_sha256"]) for g in grants]
+    phase, cursor, prior_id = 0, lo, start
+    counts, chain = [0, 0], []
+    for row in rows:
+        idx = row["seq_id"]
+        if (not prior_id < idx <= audit_id or not row["consumer_matches"] or row["partition_key"] != key
+                or row["old_seq"] != cursor or row["new_seq"] not in (cursor, cursor + 1)):
+            return None
+        prior_id = idx
+        if row["new_seq"] == cursor:
+            continue
+        decision = receipts.get(idx)
+        if decision not in identities or identities.index(decision) < phase:
+            return None
+        phase = identities.index(decision)
+        if row["slot"] != grants[phase]["slot"]:
+            return None
+        counts[phase] += 1
+        cursor += 1
+        chain.append((idx, cursor, decision, row["slot"]))
+    if cursor != position:
+        return None
+    return dict(from_seq=lo, through_seq=position, previous_commits=counts[0], current_commits=counts[1],
+                chain_sha256=hashlib.sha256(json.dumps(chain, separators=(",", ":")).encode()).hexdigest())
+
+
 def _writer_binding(before, after, first, last, lo, hi, rows, receipts, ports, attempts):
     # One window is only a witness. It cannot satisfy the sixteen ownership gates.
     if not all(before + after) or first != last or not first["lease_valid"] or hi <= lo:
@@ -2417,7 +2494,7 @@ async def _nginx_burst_async(controller_mod, domain_ws, tokens, signing_key, raw
 
 def _run_overlap_window(window_name, partition_key, nginx_expected_node, blue, green,
                         admin_sql, sql_run, otp_dir, epmd_port, cookie, pg_port,
-                        controller_mod, domain_ws, domain_base, tokens, signing_key, raw_dir, tag):
+                        controller_mod, domain_ws, domain_base, tokens, signing_key, raw_dir, tag, previous):
     prep.require(window_name in ("pre_cutover_overlap", "cutover_overlap", "switchback_overlap"),
                  "unexpected overlap window name")
     blue_ports_pre = set(slot_pg_client_ports(blue["unit"], None, pg_port))
@@ -2509,6 +2586,10 @@ def _run_overlap_window(window_name, partition_key, nginx_expected_node, blue, g
         evidence = {"owner398": [owner_before, owner_after], "attempts398": attempts,
                     "writer398": _writer_binding(prior, post, owner_before, owner_after, seq_before,
                                                  seq_after, target_rows, receipts, stable, attempts)}
+        evidence["handoff_gap398"] = _handoff_gap(admin_sql, partition_key, previous, evidence["writer398"],
+                                                   seq_before, seq_start, (blue_ports_pre, green_ports_pre))
+        previous.update(writer=evidence["writer398"], position=seq_after, audit_id=seq_end,
+                        ports=(blue_post, green_post))
     return {
         "window_name": window_name,
         "partition_key": partition_key,
@@ -2898,12 +2979,14 @@ def _rehearse_inner(args, job_root, stack, state, base):
     single_owner_public = None
     transitions = []
 
+    previous_window = {}
+
     def overlap(name, node, tag):
         state["phase"] = "single_owner_overlap"
         overlap_windows.append(_run_overlap_window(
             name, partition_key, node, blue, green, admin_sql, sql_run,
             otp_dir, ports["epmd"], cookie, pg["port"], controller_mod, domain_ws,
-            domain_base, tokens, signing_key, raw_dir, tag))
+            domain_base, tokens, signing_key, raw_dir, tag, previous_window))
 
     def transition(old, new, round_no):
         nonlocal inflight_public, current_upstream

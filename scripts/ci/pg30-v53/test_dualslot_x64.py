@@ -120,6 +120,33 @@ class ProjectionSampleTests(unittest.TestCase):
             with self.subTest(index=idx):
                 self.assertIsNone(dsl._writer_binding(*args[:idx], value, *args[idx+1:]))
 
+    def test_gap_requires_every_decision_and_no_return_to_old_generation(self):
+        key = "c2c:1:2"
+        old = dict(slot="blue", epoch=41, instance_sha256="a"*64, handoff_sha256="c"*64)
+        new = dict(slot="green", epoch=42, instance_sha256="b"*64, handoff_sha256="d"*64)
+        actors = [(old["instance_sha256"], 41, old["handoff_sha256"]),
+                  (new["instance_sha256"], 42, new["handoff_sha256"])]
+        previous = dict(writer=old, position=4, audit_id=9, ports=({4100}, {4200}))
+        audit = ["10|postgres-projector-v1|c2c:1:2|4|5|4100", "11|postgres-projector-v1|c2c:1:2|5|6|4200"]
+
+        def check(lines, receipts, ports=({4100}, {4200})):
+            def sql(query):
+                if "JOIN public.msg_journal_projector_decision" in query:
+                    return "\n".join(f"{idx}|{a}|{e}|{h}" for idx, (a, e, h) in receipts.items())
+                return "\n".join(lines)
+            return dsl._handoff_gap(sql, key, previous, new, 6, 11, ports)
+
+        both = dict(zip((10, 11), actors))
+        gap = check(audit, both)
+        self.assertEqual((gap["previous_commits"], gap["current_commits"]), (1, 1))
+        for rows, proofs in ((audit, {10: actors[0]}), (audit[:1], both),
+                             (audit, {10: actors[1], 11: actors[0]}),
+                             ([audit[0].replace("4100", "4200"), audit[1].replace("4200", "4100")],
+                              {10: actors[1], 11: actors[0]}),
+                             ([audit[0], audit[1].replace("|5|6|", "|4|6|")], both)):
+            self.assertIsNone(check(rows, proofs))
+        self.assertIsNone(check(audit, both, ({4111}, {4200})))
+
     def test_two_rotations_are_partial_evidence(self):
         windows = []
         for i in range(5):
@@ -130,9 +157,19 @@ class ProjectionSampleTests(unittest.TestCase):
             writer = dict(slot=slot, epoch=41+i, handoff_sha256=str(i)*64,
                           instance_sha256=instances[slot], slot_instances=instances, receipt_count=1)
             snap = {"ownership_verified": True}
+            writer["receipt_count"] = 4
+            sample = dict(phase="ACTIVE", generation=41+i, lease_valid=True)
+            attempts = {slot: ["run_ok"]*3, ("blue" if i % 2 else "green"): ["non_owner"]*3}
+            gap = dict(previous_commits=1, current_commits=0, from_seq=i*5-1, through_seq=i*5,
+                       chain_sha256="e"*64) if i else None
             windows.append(dict(window_name=name if i else "pre_cutover_overlap", partition_key="c2c:1:2",
                                 nginx_target_node=node, writer398=writer, blue_after=snap, green_after=snap,
-                                checkpoint_seq_before=i, checkpoint_seq_after=i+1, both_slots_online=True,
+                                checkpoint_seq_before=i*5, checkpoint_seq_after=i*5+4, both_slots_online=True,
+                                lease_generation=41+i, owner398=[sample, sample], attempts398=attempts,
+                                handoff_gap398=gap, advancing_commits=4, unattributed_advancing_commits=0,
+                                blue_advancing_commits=0 if i % 2 else 4, green_advancing_commits=4 if i % 2 else 0,
+                                burst_message_count=4, burst_stored_once_count=4, run_once_ok_calls=3,
+                                audit_commit_chain_sha256="a"*64, nginx_target_matches_expected=True,
                                 both_slots_lifecycle_ready=True, no_double_write_observed=True,
                                 chain_contiguous=True, port_sets_disjoint=True, checkpoint_advanced=True))
         result = dsl.evaluate_single_projection_owner([], windows)
@@ -150,6 +187,13 @@ class ProjectionSampleTests(unittest.TestCase):
                        dict(receipt_count=2), dict(handoff_sha256="bad")):
             altered = windows[:-1] + [dict(windows[-1], writer398=windows[-1]["writer398"] | update)]
             self.assertFalse(dsl._two_round_writers(altered))
+        last = windows[-1]
+        for invalid in (dict(owner398=[]), dict(attempts398={}), dict(handoff_gap398=None),
+                        dict(handoff_gap398=dict(last["handoff_gap398"], previous_commits=0)),
+                        dict(lease_generation=True), dict(unattributed_advancing_commits=1),
+                        dict(blue_advancing_commits=3), dict(burst_stored_once_count=3)):
+            with self.subTest(keys=list(invalid)):
+                self.assertFalse(dsl._two_round_writers(windows[:-1]+[last | invalid]))
         windows[-1]["writer398"]["epoch"] = 41
         self.assertFalse(dsl._two_round_writers(windows))
 
