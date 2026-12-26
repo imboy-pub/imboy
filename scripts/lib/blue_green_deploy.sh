@@ -269,11 +269,15 @@ fi
   || { echo "LOCAL_SRC_DIR 必须是存在的绝对目录 / invalid LOCAL_SRC_DIR" >&2; exit 1; }
 case "$SALES_RELEASE" in true|false) ;; *) echo "IMBOY_DEPLOY_SALES_RELEASE 只能为 true/false" >&2; exit 1 ;; esac
 case "$E2EE_MODE" in disabled|optional|required|compliance) ;; *) echo "IMBOY_DEPLOY_E2EE_MODE 非法" >&2; exit 1 ;; esac
+matches_release_node() {
+  [[ "$2" =~ ^prod_([0-9a-f]{9,40})@127\.0\.0\.1$ && "$1" == "${BASH_REMATCH[1]}"* ]]
+}
+
 if [ "$ROLLBACK" -eq 0 ]; then
   [[ "$SOURCE_HEAD" =~ ^[0-9a-f]{40}$ ]] \
     || { echo "IMBOY_DEPLOY_SOURCE_HEAD 必须是 40 位 Git SHA" >&2; exit 1; }
-  [[ "$NODE_NAME" == "prod_${SOURCE_HEAD:0:9}" && "$NODE_HOST" == 127.0.0.1 ]] \
-    || { echo "节点身份必须由原始发布提交派生：prod_${SOURCE_HEAD:0:9}@127.0.0.1" >&2; exit 1; }
+  matches_release_node "$SOURCE_HEAD" "$NODE_NAME@$NODE_HOST" \
+    || { echo "节点身份必须由原始发布提交派生：prod_<SHA 前 9–40 位>@127.0.0.1" >&2; exit 1; }
   [[ "${IMBOY_DEPLOY_OFFLINE_WORKTREE:-0}" == 0 ]] \
     || { echo "禁止未提交的 release 工作区来源" >&2; exit 1; }
   case "$LEGACY_NAME_MIGRATION" in 0|1) ;; *) echo "无效历史节点迁移状态" >&2; exit 1 ;; esac
@@ -765,8 +769,7 @@ slot_binding_script() {
       printf '%s\n' "$2" | grep -Eq '^[0-9a-f]{40}$' || return 2
       [ "$(readlink -f -- "$1")" = "$1" ] || return 2
       binding=$(read_release_identity "$1") || return 2
-      node="prod_$(printf '%.9s' "$2")@127.0.0.1"
-      [ "$binding" = "$2 $node" ] || return 2
+      [ "$binding" = "$2 $3@127.0.0.1" ] || return 2
       hashes=$(fingerprint "$1") || return 2
       printf '%s' "$hashes" | sha256sum | awk '{print $1}'
     }
@@ -790,8 +793,10 @@ managed_release_identity() {
   local dir=$1 expected=${2:-} identity head
   identity="$(read_installed_release_identity "$dir")" || return 2
   head=${identity%% *}
-  [ "${identity#* }" = "prod_${head:0:9}@127.0.0.1" ] || return 2
-  [ -z "$expected" ] || [ "$head" = "$expected" ] || return 2
+  matches_release_node "$head" "${identity#* }" || return 2
+  if [ -n "$expected" ]; then
+    [ "$identity" = "$expected $NODE_NAME@127.0.0.1" ] || return 2
+  fi
   printf '%s\n' "$identity"
 }
 
@@ -830,11 +835,8 @@ diagnose_historical_fixed_active_node() {
   if [ "$OFFLINE_UPGRADE" -ne 1 ]; then
     HISTORICAL_VERIFY_FAIL_REASON="offline_required"; return 1
   fi
-  if [[ ! "$ACTIVE_NODE_FULL" =~ ^prod_[0-9a-f]{9}@127\.0\.0\.1$ ]]; then
+  if [[ ! "$ACTIVE_NODE_FULL" =~ ^prod_[0-9a-f]{9,40}@127\.0\.0\.1$ ]]; then
     HISTORICAL_VERIFY_FAIL_REASON="active_node_shape_invalid"; return 1
-  fi
-  if [ "${#ACTIVE_NODE_SHORT}" -ne "${#NODE_NAME}" ]; then
-    HISTORICAL_VERIFY_FAIL_REASON="node_name_length_mismatch"; return 1
   fi
   if [ "$NODE_NAME" = "$ACTIVE_NODE_SHORT" ]; then
     HISTORICAL_VERIFY_FAIL_REASON="candidate_node_name_unchanged"; return 1
@@ -844,7 +846,7 @@ diagnose_historical_fixed_active_node() {
   fi
   origin_prefix=${ACTIVE_NODE_SHORT#prod_}
   origin_sha="$(git -C "$LOCAL_SRC_DIR" rev-parse --verify --quiet "$origin_prefix^{commit}" 2>/dev/null || true)"
-  if [[ ! "$origin_sha" =~ ^[0-9a-f]{40}$ ]] || [ "${origin_sha:0:9}" != "$origin_prefix" ]; then
+  if [[ ! "$origin_sha" =~ ^[0-9a-f]{40}$ ]] || [ "${origin_sha:0:${#origin_prefix}}" != "$origin_prefix" ]; then
     HISTORICAL_VERIFY_FAIL_REASON="node_prefix_not_commit"; return 1
   fi
   if ! git -C "$LOCAL_SRC_DIR" merge-base --is-ancestor "$origin_sha" "$ACTIVE_SOURCE_HEAD" 2>/dev/null; then
@@ -1722,7 +1724,7 @@ candidate_release_binding() {
     : imboy-candidate-binding
     set -eu
     $(slot_binding_script)
-    binding=\$(release_token '$dir' '$SOURCE_HEAD')
+    binding=\$(release_token '$dir' '$SOURCE_HEAD' '$NODE_NAME')
     if [ -n '$attempt' ]; then
       marker='$dir/log/deploy-attempt-$attempt'
       [ -f \"\$marker\" ] && [ ! -L \"\$marker\" ] \\
@@ -1778,7 +1780,7 @@ start_candidate() {
     : imboy-bounded-launch
     set -eu
     $(slot_binding_script)
-    test \"\$(release_token '$RELEASE_DIR' '$SOURCE_HEAD')\" = '$CANDIDATE_BOUND_SHA'
+    test \"\$(release_token '$RELEASE_DIR' '$SOURCE_HEAD' '$NODE_NAME')\" = '$CANDIDATE_BOUND_SHA'
     listeners=\$(ss -tlnH 'sport = :$port')
     test -z \"\$listeners\"
     cd '$RELEASE_DIR'
@@ -2339,12 +2341,12 @@ if [ "$CURRENT_COLOR" != none ]; then
   ACTIVE_SOURCE_HEAD=${ACTIVE_IDENTITY%% *}
   ACTIVE_NODE_FULL=${ACTIVE_IDENTITY#* }
   ACTIVE_EXPECTED_NODE="prod_${ACTIVE_SOURCE_HEAD:0:9}@127.0.0.1"
-  if [ "$ACTIVE_NODE_FULL" != "$ACTIVE_EXPECTED_NODE" ]; then
+  if ! matches_release_node "$ACTIVE_SOURCE_HEAD" "$ACTIVE_NODE_FULL"; then
     ACTIVE_NODE_SHORT=${ACTIVE_NODE_FULL%@*}
     HISTORICAL_VERIFY_FAIL_REASON=""
     ACTIVE_IDENTITY_DIAGNOSTIC=""
     ACTIVE_IDENTITY_HINT=""
-    if [[ "$ACTIVE_NODE_SHORT" =~ ^prod_[0-9a-f]{9}$ ]]; then
+    if [[ "$ACTIVE_NODE_SHORT" =~ ^prod_[0-9a-f]{9,40}$ ]]; then
       ACTIVE_IDENTITY_DIAGNOSTIC="historical_fixed_name_unverified"
       if diagnose_historical_fixed_active_node; then
         HISTORICAL_VERIFY_FAIL_REASON="artifact_and_recovery_evidence_required"

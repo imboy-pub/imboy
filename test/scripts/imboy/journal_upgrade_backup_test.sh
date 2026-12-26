@@ -84,7 +84,7 @@ export PATH="$SHIM:$PATH"
 # ---------- 提取待测 shell 函数 ----------
 FUNCS="$TMP_ROOT/functions.sh"
 {
-  for fn in slot_binding_script read_installed_release_identity managed_release_identity release_effective_inputs_check require_release_runtime_inputs; do
+  for fn in matches_release_node slot_binding_script read_installed_release_identity managed_release_identity release_effective_inputs_check require_release_runtime_inputs; do
     awk -v fn="$fn" '$0 == fn "() {" {f=1} f{print} f && /^}$/{exit}' "$DEPLOY"
   done
   awk '/^backup_journal_before_upgrade\(\) \{/{f=1} f{print} f && /^}$/{exit}' "$DEPLOY"
