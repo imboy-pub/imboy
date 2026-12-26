@@ -2458,6 +2458,8 @@ def _rehearse_inner(args, job_root, stack, state, base):
     head = 398 if pair else 397
     if pair:
         ci.check_migration(mig, pair)
+        if ci.paired():
+            base["isolated_owner_receipt_sha256"] = ci.check_owner_evidence(pg["image_id"])
         base["wip398"] = ci.binding(pair)
         base["pins"]["candidate_pin_note"] = "slot commit pins are naming bases only; runtime identity is wip398"
         base["pins"]["fixture_journal_pin"] = base["pins"].pop("journal_sha")

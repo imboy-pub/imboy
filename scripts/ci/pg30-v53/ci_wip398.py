@@ -27,12 +27,12 @@ PINS = {"blue": (p.BACKEND, p.TREE),
 ARCHIVES = {"blue": w.BLUE_SHA256,
             "green": w.GREEN_SHA256}
 JOURNAL_DIGEST = "6c2d0bde7c539d30bac3833592e380cbc3bfd7009cf00999c4cc595c9121527a"
-SQL_DIGEST = "ce8a2167c27bbac7349c6f0f6920a62ffa4384be6181e7d061a874f57376acfe"
+SQL_DIGEST = "09242ab53054acc1a654bae0501d21d12abfb760d13d2a30b6032172b94e7a0e"
 SQL398 = {
-    f"imboy/priv/migrations/{w.MIGRATION}.up.sql": "d62bc02a7e6c6788e43a291815b87bebe6e86e84d02513daa5de3f038e99d92d",
-    f"imboy/priv/migrations/{w.MIGRATION}.down.sql": "2b78f06dba9de45833f3656ea3e3c47cdbaaeea9f3a881255e68d0d10804abbe",
+    f"imboy/priv/migrations/{w.MIGRATION}.up.sql": "c563ef8cceff25ae617bae086b6bddddd61e366e0bdb34ef34a4dec08d05f018",
+    f"imboy/priv/migrations/{w.MIGRATION}.down.sql": "bede1bc14ff648087f4a148a2feb4b844222e094377bff79be1d930f1cf1412d",
 }
-SOURCE_TREES = {"blue": "1aa977a01783283fb27597c0077474a0361fd24a", "green": "653e6763e6b4950042a80c007a55486e051b4b7c"}
+SOURCE_TREES = {"blue": "1aa977a01783283fb27597c0077474a0361fd24a", "green": "c20e59635ee1b7bb9fde27399f0c12a2f71ccaf9"}
 
 
 def paired():
@@ -361,9 +361,25 @@ def owner_gate():
     result = subprocess.run(args, check=True, stdout=subprocess.PIPE, text=True, timeout=300)
     p.require(result.stdout.splitlines()[-1:] == ["REMOTE_SIGNED_HANDOFF_OK"]
               and verify_pair() == pair, "incomplete owner gate")
-    p.write_json(root() / "evidence/owner-handoff.json", {
-        "pair_sha256": os.environ["PG30_PAIR_SHA256"], "fixture_image": receipt["image_id"],
-        "isolated_business_outbox_handoff": "PASS", "ownership_contract": "NOT_ATTESTED"})
+    path = root() / "evidence/owner-handoff.json"
+    p.write_json(path, owner_evidence(receipt["image_id"]))
+    with Path(os.environ["GITHUB_ENV"]).open("a") as stream:
+        stream.write("PG30_HANDOFF_SHA256=" + p.digest(path) + "\n")
+
+
+def owner_evidence(image):
+    return {"pair_sha256": os.environ["PG30_PAIR_SHA256"], "fixture_image": image,
+            "journal_base": w.PAIR_BASES["journal"], "effective_machine_version": 63,
+            "migration_files_sha256": SQL_DIGEST, "same_epoch_renewal": "PASS",
+            "isolated_business_outbox_handoff": "PASS", "ownership_contract": "NOT_ATTESTED"}
+
+
+def check_owner_evidence(image):
+    path = p.regular(root() / "evidence/owner-handoff.json")
+    expected = os.environ.get("PG30_HANDOFF_SHA256")
+    p.require(paired() and p.digest(path) == expected and json.loads(path.read_text()) == owner_evidence(image),
+              "owner proof does not match this pair and fixture image")
+    return expected
 
 
 def main():

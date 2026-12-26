@@ -343,7 +343,7 @@ class Actions398(unittest.TestCase):
             (root / "migration-receipt.json").write_text(json.dumps(receipt))
             (root / "evidence").mkdir()
             result = root / "evidence/owner-handoff.json"
-            env = dict(PG30_ROOT=td, PG30_OWNED_DIR=td, GITHUB_WORKSPACE=td,
+            env = dict(PG30_ROOT=td, PG30_OWNED_DIR=td, GITHUB_WORKSPACE=td, GITHUB_ENV=str(root / "env"),
                        PG30_PAIR_SHA256="b"*64, GITHUB_REF=ci.PAIR_REF)
             with (patch.dict(os.environ, env), patch.object(ci.p, "git_candidate"),
                   patch.object(ci.p, "admission"), patch.object(ci, "check_migration"),
@@ -363,6 +363,18 @@ class Actions398(unittest.TestCase):
                 proof = json.loads(result.read_text())
                 self.assertEqual(proof["ownership_contract"], "NOT_ATTESTED")
                 self.assertEqual(proof["pair_sha256"], env["PG30_PAIR_SHA256"])
+                key, value = (root / "env").read_text().strip().split("=")
+                self.assertEqual(key, "PG30_HANDOFF_SHA256")
+                with patch.dict(os.environ, {key: value}):
+                    self.assertEqual(ci.check_owner_evidence("image"), value)
+                    with self.assertRaises(ValueError):
+                        ci.check_owner_evidence("other-image")
+                    with patch.dict(os.environ, PG30_PAIR_SHA256="a" * 64):
+                        with self.assertRaises(ValueError):
+                            ci.check_owner_evidence("image")
+                    result.write_text(json.dumps(proof | {"ownership_contract": "ATTESTED"}))
+                    with self.assertRaises(ValueError):
+                        ci.check_owner_evidence("image")
                 script.write_text("changed")
                 with self.assertRaises(ValueError):
                     ci.owner_gate()
@@ -394,13 +406,13 @@ class Actions398(unittest.TestCase):
                     self.assertIn(f"candidate-{slot}.tar\\n' \"$expected\" | sha256sum -c -", text)
             self.assertLess(text.index("--format=%P HEAD"), text.index("secrets.PG30_WIP398_BASES_URL"))
             self.assertIn(ci.PUBLIC_PARENT, text)
-            self.assertIn("--max-filesize 1645467 " if label == "native-r2" else "--max-filesize 633015 ", text)
+            self.assertIn("--max-filesize 1645467 " if label == "native-r2" else "--max-filesize 649668 ", text)
             if label == "native-r2":
                 self.assertIn('candidate.tar\\n\' "$PG30_WIP398_SHA256" | sha256sum -c -', text)
             self.assertRegex(ci.CONTENT, "^[0-9a-f]{64}$")
             pack = ("f2940917ebfe370878cd5840d5c54f90929850ebfb646fd44a885282da8e177c"
                     if label == "native-r2" else
-                    "cff7ac6dc318b09438f92b3a518e0043205225e9f707db920a15eba7e8f6184f")
+                    "6b22ea80f831f177de431aee65cef63f333ba0270d0b3c83b03c6d2816ff8a6e")
             self.assertIn(pack, text)
             self.assertLess(text.index("sha256sum -c -"), text.index("index-pack --strict --stdin"))
             self.assertLess(text.index("index-pack --strict --stdin"), text.index("Verify Ubuntu"))
