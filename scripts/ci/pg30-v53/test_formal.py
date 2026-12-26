@@ -669,9 +669,20 @@ class PairedFormalAdmission(unittest.TestCase):
         pins = dict(binding, migration_head=398, pg_container_id=pg["container_id"],
                     pg_system_identifier=pg["system_identifier"])
         doc = dict(native, bindings=pins, formal_window="NOT_RUN", journal_stopped_or_restarted_during_rehearsal=False,
-                   witnesses=witnesses, summary=summary)
+                   witnesses=witnesses, summary=summary,
+                   negative_controls=dict(cutover_negative_nginx_t_refused=True, ingress_preserved=True,
+                                          read_only_op_allowed_contract_false=True, read_only_mtls_write_rejected=True))
         with mock.patch.object(formal, "_rounds") as rounds:
             formal._pair_receipts(doc, native, pg, binding, dual)
+            controls = doc["negative_controls"]
+            for key in controls:
+                for value in (False, 1, "true", None):
+                    with self.subTest(key=key, value=value), mock.patch.dict(controls, {key: value}):
+                        with self.assertRaisesRegex(ValueError, "dual negative"):
+                            formal._pair_receipts(doc, native, pg, binding, dual)
+            for partial in (None, {}, {"ingress_preserved": True}):
+                with mock.patch.dict(doc, negative_controls=partial), self.assertRaisesRegex(ValueError, "dual negative"):
+                    formal._pair_receipts(doc, native, pg, binding, dual)
             rounds.assert_called_once()
         for obj, key, value in ((pins, "migration_head", 397), (pins, "pg_container_id", "e"*64),
                                 (pins, "pair_sha256", "e"*64), (native, "audit_cleanup_verified", False),

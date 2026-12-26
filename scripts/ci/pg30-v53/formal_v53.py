@@ -238,6 +238,7 @@ def _pair_receipts(doc, native, pg, binding, dual):
                  "stale_lease_fence_rejected", "cutover_all_200", "cross_slot_stored_once", "a2_send_ok",
                  "a4_ack_confirmed", "inflight_persistent_ack_attested", "single_projection_owner_attested"))
                  and doc["summary"]["a3_stored_copies"] == 1, "incomplete rehearsal")
+    dual.require_negative_controls(doc.get("negative_controls"))
     _rounds(doc, native, dual)
 
 

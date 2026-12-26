@@ -1825,6 +1825,13 @@ class NginxIngress:
         return True
 
 
+def require_negative_controls(controls):
+    required = {"cutover_negative_nginx_t_refused", "ingress_preserved",
+                "read_only_op_allowed_contract_false", "read_only_mtls_write_rejected"}
+    prep.require(isinstance(controls, dict) and set(controls) == required
+                 and all(value is True for value in controls.values()), "dual negative controls incomplete")
+
+
 def _bad_nginx_negative(ingress, domain_base, expected_active_node):
     bad_conf = ingress.prefix / "bad-cutover.private.conf"
     bad_text = nginx_config_text(ingress.http_port, 1, ingress.user_name, ingress.prefix)
@@ -3142,6 +3149,8 @@ def _rehearse_inner(args, job_root, stack, state, base):
     state["phase"] = "negative_controls"
     neg_nginx = _bad_nginx_negative(ingress, domain_base, BLUE_NODE)
     neg_ro = _read_only_mtls_negative(otp_dir, blue_src, ports, certs)
+    controls = {**neg_ro, **neg_nginx}
+    require_negative_controls(controls)
 
     state["phase"] = "final_witness"
     final_postmaster = admin_sql(postmaster_q, live.NATIVE_USER, app_key).strip()
@@ -3251,7 +3260,7 @@ def _rehearse_inner(args, job_root, stack, state, base):
         "bindings": bindings, "slots": slots_public, "journal": journal_public,
         "lease_and_projector": lease_public, "rounds": rounds_public,
         "witnesses": witnesses, "summary": summary,
-        "negative_controls": {**neg_ro, **neg_nginx},
+        "negative_controls": controls,
         "inflight_persistent_ack": inflight_public if inflight_public is not None else _unmeasured_inflight_ack(),
         "single_projection_owner": (
             single_owner_public if single_owner_public is not None
