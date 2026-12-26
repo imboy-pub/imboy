@@ -475,18 +475,34 @@ def _bound_run(controller, directory, profile, run_id, group, cfg, pg, seen, fau
     return receipt, plan, events, meta
 
 
+def _omitted_sender(doc, events, meta, seen):
+    skipped = _one(events, "role_skipped_fault")
+    others = ["bob", "carol", "dave"]
+    prep.require(doc.get("candidate") == seen and doc.get("outage") == {}
+                 and meta["missing_roles"] == ["alice"] and meta["roles_started"] == others
+                 and meta["checks"]["token_expired_early"] is None
+                 and skipped["role"] == "alice" and skipped["fault"] == "omit-sender:alice"
+                 and _one(events, "pg_target_bound")["seq"] < skipped["seq"]
+                 and [e["role"] for e in events if e["event"] == "role_connected"] == others
+                 and not any(e["event"] in ("schedule_started", "role_connect_failed", "role_missing_token",
+                                             "role_token_mismatch", "pg_down_detected") for e in events),
+                 "unexpected failure alongside intentionally omitted sender")
+
+
 def _validate_negatives(controller, ev, summary, cfg, pg, seen, group):
     proof = validate_negative_summary(summary)
     receipts = {}
     for name, (fault, codes) in NEGATIVES.items():
         directory = ev / name
         run_id = "neg-" + name + "-" + pg["owner"]
-        doc, _, events, _ = _bound_run(controller, directory, "negative_control", run_id, group, cfg, pg, seen, fault)
+        doc, _, events, meta = _bound_run(controller, directory, "negative_control", run_id, group, cfg, pg, seen, fault)
         case = summary["cases"][name]
         observed = {v["code"] for v in doc["violations"]}
         prep.require(case["rc"] == (3 if name == "omit_sender" else 1) and case["verdict"] == "FAIL"
                      and sorted(observed) == case["codes"] and codes <= observed,
                      "negative control failed for the wrong reason")
+        if name == "omit_sender":
+            _omitted_sender(doc, events, meta, seen)
         if name == "drop_recipient_frames":
             pre = _one(events, "pre_recovery_check")
             prep.require(pre["missing_deliveries"] and pre["seq"] < _one(events, "pg_restart_command_started")["seq"],

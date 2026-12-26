@@ -2392,7 +2392,7 @@ async def run_controller(cfg, plan: dict) -> int:
         ledger.close()
         return 2
 
-    # Container guard only when outage will actually be executed.
+    # A packaged early refusal must attest the same target without entering the outage schedule.
     long_run = plan["profile"] == "long_default"
     if not checked_early:
         safe_endpoints(cfg)
@@ -2416,7 +2416,7 @@ async def run_controller(cfg, plan: dict) -> int:
             pending = rtc_read_pending(sidecar_dir, run_dir, binding)
         except OSError:
             raise ValueError("RTC manifest or waiting handoff is absent or inaccessible") from None
-    if not fault.get("omit_sender"):
+    if not fault.get("omit_sender") or cfg.candidate_tar:
         if pending:
             container_info, pg_sysid = find_pg_target(cfg, pg, long_run)
         if not await asyncio.to_thread(wait_http_readyz, cfg.http_base, cfg.node, 8.0, **tls_args):
@@ -2525,6 +2525,7 @@ async def run_controller(cfg, plan: dict) -> int:
             "planned_digest": plan["planned_digest"], "fault": cfg.fault,
             "verdict": "FAIL", "violations": ev["violations"], "counts": ev["counts"],
             "planned_total": ev["planned_total"], "actual_sent_total": ev["actual_sent_total"],
+            **({"candidate": candidate} if candidate is not None else {}),
             "outage": {}, "offline_catchup": {}, "reconcile_ok": None,
             "projection_catchup_wall_s": None, "pre_recovery_missing": 0,
             "lease_check_1800s_continuity": "NOT_RUN", "raw_logs": {"ledger": str(ledger.path)},

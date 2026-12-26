@@ -281,6 +281,53 @@ class SidecarAndNegatives(unittest.TestCase):
 
 
 class BoundRunTests(unittest.TestCase):
+    def test_signed_omit_sender_produces_bound_early_refusal(self):
+        import asyncio
+        from contextlib import redirect_stdout
+        directory = WORKFLOW.parents[2] / "test/acceptance/delivery/pg30v52"
+        with mock.patch.object(sys, "path", [str(directory), *sys.path]):
+            import pg30v52_controller as stock
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            run = root / "omit_sender"
+            pg = dict(pg_param(), port=25825, owner="pg30v53-isolated")
+            cfg = SimpleNamespace(run_dir=str(run), node="test@127.0.0.1", epmd_port=27525,
+                                  pg_owner=pg["owner"], pg_container="fixture", pg_container_id=pg["container_id"],
+                                  pg_host="127.0.0.1", pg_port=pg["port"], pg_db=formal.prep.PG_DB, pg_user="imboy",
+                                  pg_password_file="unused", cookie_file="unused", candidate_tar="unused",
+                                  candidate_sha256="a"*64, sign_key_file=str(root / "key"),
+                                  tokens_file=str(root / "tokens"), fault="omit-sender:alice",
+                                  http_base="http://127.0.0.1:26825", ws_url="ws://127.0.0.1:26825/api/v1/ws")
+            (root / "key").write_bytes(b"x"*48)
+            (root / "key").chmod(0o600)
+            claims = dict(uid=1, did="test", exp=4102444800)
+            (root / "tokens").write_text(json.dumps({r: dict(claims, token="fixture") for r in stock.ROLES}))
+            seen = dict(tar_sha256=cfg.candidate_sha256, beam_sha256={"app": "b"*64})
+            run_id = "neg-omit_sender-" + pg["owner"]
+            plan = stock.build_plan(stock.load_json(stock.DEFAULT_MATRIX), "negative_control", run_id, "1", str(run))
+            target = ({"Id": pg["container_id"]}, pg["system_identifier"])
+            client = SimpleNamespace(connect=mock.AsyncMock(), close=mock.AsyncMock())
+            with (mock.patch.object(stock, "PG"), mock.patch.object(stock, "WSClient", return_value=client),
+                  mock.patch.object(stock, "decode_token_claims", return_value=claims),
+                  mock.patch.object(stock, "wait_http_readyz", return_value=True),
+                  mock.patch.object(stock, "find_pg_target", return_value=target),
+                  mock.patch.object(stock, "probe_candidate_db") as probe,
+                  mock.patch.object(stock, "bind_runtime_candidate", return_value=seen),
+                  mock.patch.object(stock, "RunCtx", side_effect=AssertionError("unexpected schedule")),
+                  redirect_stdout(io.StringIO())):
+                self.assertEqual(asyncio.run(stock.run_controller(cfg, plan)), 3)
+            doc, _, events, meta = formal._bound_run(stock, run, "negative_control", run_id, "1", cfg, pg, seen, cfg.fault)
+            probe.assert_called_once_with(cfg, pg["system_identifier"])
+            formal._omitted_sender(doc, events, meta, seen)
+            for item, changes in ((doc, {"candidate": None}), (meta, {"missing_roles": ["alice", "bob"]}),
+                                  (meta["checks"], {"token_expired_early": ["bob"]})):
+                with mock.patch.dict(item, changes), self.assertRaises(ValueError):
+                    formal._omitted_sender(doc, events, meta, seen)
+            self.assertEqual(meta["missing_roles"], ["alice"])
+            self.assertEqual(doc["candidate"], seen)
+            self.assertEqual([r["role"] for r in events if r["event"] == "role_skipped_fault"], ["alice"])
+            self.assertNotIn("pg_stop_command_started", [r["event"] for r in events])
+
     def test_signed_target_and_canonical_ledger_required_even_for_early_refusal(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
