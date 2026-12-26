@@ -14,6 +14,7 @@ usage() {
     --sha cb95fa72f9bc617d0f30ddd6b98da51f39cfd2af --out /abs/path/new-build [--jobs 4]
 
   bash tools/build-backend.sh --wip-tar /abs/candidate.tar --wip-sha256 TRUSTED_DIGEST --out /abs/new
+正式双槽 WIP 另需 --pro-manifest-sha256 指定已审核的产品特性清单摘要。
 WIP 仅限技术验收，摘要必须来自独立可信的冻结记录，禁止按提交封包。
 
 发布方在目标同发行版/架构的 Linux 主机运行；需事先装好 Erlang/OTP 29、
@@ -26,7 +27,7 @@ Git、GNU make、编译工具、curl、jq、file、binutils 等依赖。
 EOF
 }
 
-repo='' sha='' out='' jobs=2 wip='' expected=''
+repo='' sha='' out='' jobs=2 wip='' expected='' profile=phase1_delivery pro_sha=''
 make_args=()
 while (($#)); do
   case "$1" in
@@ -34,10 +35,16 @@ while (($#)); do
       (($# >= 2)) || payload_die "选项缺参数: $1"
       case "$1" in --wip-tar) wip=$2;; --wip-sha256) expected=$2;; --repo) repo=$2;; --sha) sha=$2;; --out) out=$2;; --jobs) jobs=$2;; esac
       shift 2 ;;
+    --pro-manifest-sha256)
+      [[ $# -ge 2 && -z $pro_sha && $2 =~ ^[0-9a-f]{64}$ ]] || payload_die 'Pro 清单摘要缺失、重复或格式错误'
+      pro_sha=$2
+      profile=pro
+      shift 2 ;;
     --help|-h) usage; exit 0 ;;
     *) payload_die "未知参数: $1" ;;
   esac
 done
+[[ -z $pro_sha || -n $wip ]] || payload_die 'Pro 清单仅限正式双槽 WIP'
 [[ -n $out ]] || { usage >&2; exit 2; }
 if [[ -n $wip || -n $expected ]]; then
   [[ -z $repo && -z $sha && -f $wip && ! -L $wip && $expected =~ ^[0-9a-f]{64}$ ]] ||
@@ -92,8 +99,13 @@ version=$(tr -d '\r\n' < "$build_dir/VERSION")
 grep -Fq "{release, {imboy, \"$version\"}" "$build_dir/relx.config" || payload_die 'VERSION 与 relx.config 不一致；不要假设 RELX_REL_VSN 能覆盖'
 grep -Eq '^\{dev_mode,[[:space:]]*false\}\.' "$build_dir/relx.config" || payload_die 'relx 必须 dev_mode=false'
 grep -Eq '^\{include_erts,[[:space:]]*true\}\.' "$build_dir/relx.config" || payload_die 'relx 必须 include_erts=true'
-[[ $(jq -er .profile "$build_dir/config/product-feature-manifest.json") == phase1_delivery ]] || payload_die '只支持已冻结的 phase1_delivery 编译档'
-grep -Fq '<<"phase1_delivery">>' "$build_dir/include/generated/imboy_product_features.hrl" || payload_die '编译档与已生成 Erlang 特性头不一致'
+manifest=$build_dir/config/product-feature-manifest.json
+[[ $(jq -er .profile "$manifest") == "$profile" ]] || payload_die '产品编译档不匹配'
+grep -Fq "<<\"$profile\">>" "$build_dir/include/generated/imboy_product_features.hrl" || payload_die '编译档与已生成 Erlang 特性头不一致'
+if [[ -n $pro_sha ]]; then
+  printf '%s  %s\n' "$pro_sha" "$manifest" | sha256sum --quiet -c -
+  jq -e '.selected_features | index("rtc") != null' "$manifest" >/dev/null || payload_die '正式 Pro 必须启用 RTC'
+fi
 cp "$build_dir/config/sys.config.example" "$build_dir/config/sys.config"
 
 # These guards make forbidden transitive calls fail instead of silently adding
@@ -164,7 +176,7 @@ ARCH=$PAYLOAD_ARCH
 OTP_RELEASE=$otp
 OTP_VERSION=$otp_version
 ERTS_VERSION=$erts_version
-PRODUCT_PROFILE=phase1_delivery
+PRODUCT_PROFILE=$profile
 BUILD_TEST_STATUS=NOT_RUN
 EOF
 payload_check_tree "$backend"

@@ -86,6 +86,9 @@ def check_archives(repo):
         for path in ("deploy/native-shell/tools/build-backend.sh", "deploy/native-shell/tools/lib-payload.sh",
                      "scripts/ci/pg30-v53/prepare_v53.py", "scripts/ci/pg30-v53/pg_readiness.py"):
             p.require(p.digest(repo / path) == files["imboy/" + path], "frozen build tool mismatch")
+        if formal_pair():
+            p.require(files.get("imboy/config/product-feature-manifest.json") == pro_manifest_pin(),
+                      "frozen Pro feature manifest mismatch")
         check_shared_files(files)
         inputs[label] = shared_inputs(files)
         w.check_sql([Path(key).name for key in files
@@ -172,9 +175,16 @@ def check_history(repo, slots):
         p.require(not diff, "slot naming bases have different runtime sources")
 
 
+def pro_manifest_pin():
+    pin = os.environ.get("PG30_PRO_MANIFEST_SHA256", "")
+    p.require(p.HEX64.fullmatch(pin), "independently reviewed Pro feature manifest required")
+    return pin
+
+
 def build_slot(repo, label, image):
     # Identical in-container paths prevent source path drift in Journal debug info.
     r = root()
+    recipe = pro_manifest_pin() if formal_pair() else None
     dest = r / ("wip-" + label)
     pg = "/opt/imboy/runtime"
     cid = r / f"build-{label}.cid"
@@ -190,6 +200,8 @@ def build_slot(repo, label, image):
              "-e", f"LD_LIBRARY_PATH={pg}/postgresql/lib", image, "bash",
              "/controller/deploy/native-shell/tools/build-backend.sh",
              "--wip-tar", "/candidate.tar", "--wip-sha256", source_sha(label), "--out", "/job/build", "--jobs", "3"]
+    if recipe:
+        args += ["--pro-manifest-sha256", recipe]
     subprocess.run(args, check=True)
     return dest / "build"
 
@@ -315,7 +327,10 @@ def check_controller(repo):
 def verify_slot_build(out, label, manifest_sha):
     # The reviewed lane selects the required profile, never the supplied RTC manifest.
     profile = "pro" if formal_pair() else "phase1_delivery"
-    return w.verify(out, source_sha(label), manifest_sha, profile=profile)
+    build = w.verify(out, source_sha(label), manifest_sha, profile=profile)
+    if profile == "pro":
+        build["product_contract"] = w.pro_contract(out, pro_manifest_pin(), root() / "otp/bin/erl")
+    return build
 
 
 def verify_pair():
@@ -523,6 +538,10 @@ def binding(pair):
     identity = {"wip_sha256": FROZEN, "backend_base": w.BASES["imboy"]}
     if paired():
         identity = pair_identity()
+        if formal_pair():
+            blue, green = (pair["slots"][label]["build"]["product_contract"] for label in ("blue", "green"))
+            p.require(blue == green and blue["manifest_sha256"] == pro_manifest_pin(), "different Pro contracts")
+            identity["product_contract"] = blue
     return {**identity, "pair_sha256": os.environ["PG30_PAIR_SHA256"],
             "slot_manifests": {k: v["slot_manifest"] for k, v in pair["slots"].items()},
             "migration_pair": sides,

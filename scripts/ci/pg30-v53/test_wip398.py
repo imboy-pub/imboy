@@ -1,5 +1,8 @@
 """Offline tests only. No native, migration or runner attestations."""
 import hashlib
+import json
+import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -88,6 +91,42 @@ class BindingTest(unittest.TestCase):
                     data.replace("29.2.1", "29.2"), data + "SOURCE_SHA=abcd\n", data * 2]:
             with self.assertRaises(ValueError):
                 w.check_receipt(bad, sha)
+
+    def test_pro_compiler_inputs_and_real_packaged_beam(self):
+        g = w.feature_generator()
+        source = self.root / "work/imboy"
+        meta = self.root / "backend/delivery-build"
+        ebin = self.root / "backend/lib/imboy-test/ebin"
+        for path in (meta, ebin, source / "include/generated", source / "config", source / "src/lib"):
+            path.mkdir(parents=True)
+        for name in ("imboy_feature", "imboy_plugin_registry", "imboy_policy_catalog"):
+            rel = f"src/lib/{name}.erl"
+            shutil.copyfile(g.ROOT / rel, source / rel)
+        recipe = source / "config/product-feature-manifest.json"
+        manifest = g.read_manifest(g.ROOT / "config/product-feature-manifest.json")
+        # Synthetic recipe only. Never install it in a workspace or pin it as an approved product.
+        manifest.update(profile="pro", selected_features=["rtc"])
+        recipe.write_text(json.dumps(manifest))
+        shutil.copyfile(recipe, meta / recipe.name)
+        pin = w.digest(recipe)
+        contract = g.validate(manifest, g.source_catalog(source))
+        for path, text in g.render(contract).items():
+            if path.parent == g.ROOT / "include/generated":
+                (source / "include/generated" / path.name).write_text(text)
+        header = source / "include/generated/imboy_product_features.hrl"
+        shutil.copyfile(header, meta / header.name)
+        compile_args = ["erlc", "-o", ebin, "-I", source / "include", "-I", g.ROOT / "include",
+                        source / "src/lib/imboy_feature.erl"]
+        subprocess.run(compile_args, check=True, cwd=self.root)
+        self.assertEqual(w.pro_contract(self.root, pin, "erl")["contract_hash"], contract["manifest_hash"])
+        with self.assertRaises(ValueError):
+            w.pro_contract(self.root, "0"*64, "erl")
+        subprocess.run(compile_args[:3] + compile_args[5:], check=True, cwd=self.root)
+        with self.assertRaisesRegex(ValueError, "compiled Pro"):
+            w.pro_contract(self.root, pin, "erl")
+        header.write_text("stale")
+        with self.assertRaisesRegex(ValueError, "compiler input"):
+            w.pro_contract(self.root, pin, "erl")
 
     def test_beams(self):
         left, right = self.roots.values()

@@ -4,6 +4,7 @@
 import argparse
 import hashlib
 import io
+import importlib.util
 import json
 import os
 import re
@@ -198,6 +199,46 @@ def build(archive, expected, out):
     subprocess.run(["bash", tools / "build-backend.sh", "--wip-tar", archive,
                     "--wip-sha256", expected, "--out", out], check=True, stdout=sys.stderr)
     return verify(out, expected, digest(out / "backend/BUILD_FILES.sha256"))
+
+
+def feature_generator():
+    path = Path(__file__).resolve().parents[2] / "checks/features/generate_product_features.py"
+    spec = importlib.util.spec_from_file_location("pg30_features", prep.regular(path))
+    generator = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(generator)
+    return generator
+
+
+def pro_contract(out, pin, erl):
+    """Verify the frozen feature recipe, compiler inputs and packaged OTP module independently."""
+    source = out / "work/imboy"
+    release = out / "backend"
+    meta = release / "delivery-build"
+    recipe = source / "config/product-feature-manifest.json"
+    require(digest(recipe) == pin == digest(meta / recipe.name), "unreviewed Pro recipe")
+    generator = feature_generator()
+    manifest = generator.read_manifest(recipe)
+    generator.require_profile(manifest, "pro")
+    contract = generator.validate(manifest, generator.source_catalog(source))
+    require("rtc" in contract["compiled_features"], "Pro acceptance requires RTC")
+    rendered = generator.render(contract)
+    for name in ("imboy_product_features.hrl", "imboy_product_features_erlc.mk"):
+        rel = Path("include/generated") / name
+        require(prep.regular(source / rel).read_bytes() == rendered[generator.ROOT / rel].encode(),
+                "generated Pro compiler input mismatch")
+    require(digest(source / "include/generated/imboy_product_features.hrl")
+            == digest(meta / "imboy_product_features.hrl"), "packaged Pro header mismatch")
+    beams = list(release.glob("lib/imboy-*/ebin/imboy_feature.beam"))
+    require(len(beams) == 1, "expected one packaged feature module")
+    module = prep.regular(beams[0]).with_suffix("")
+    probe = ('[Path] = init:get_plain_arguments(), {module,imboy_feature} = code:load_abs(Path), '
+             'Fs = [atom_to_binary(F) || F <- imboy_feature:compiled_features()], '
+             'io:put_chars(json:encode([imboy_feature:manifest_hash(),Fs])), halt().')
+    result = prep.command([str(erl), "+S", "2:2", "-noshell", "-noinput", "-eval", probe, "-extra", str(module)],
+                          "packaged Pro feature probe", cwd=out, env=prep.env_clean())
+    require(json.loads(result) == [contract["manifest_hash"], contract["compiled_features"]],
+            "compiled Pro contract differs from reviewed manifest")
+    return {"manifest_sha256": pin, "contract_hash": contract["manifest_hash"]}
 
 
 def verify(out, expected, manifest_sha, *, profile="phase1_delivery"):

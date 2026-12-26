@@ -72,11 +72,24 @@ class Actions398(unittest.TestCase):
     def test_formal_pair_requires_pro_on_each_slot(self):
         from formal_v53 import FORMAL_REF
         for ref, profile in ((FORMAL_REF, "pro"), (ci.PAIR_REF, "phase1_delivery")):
-            with patch.dict(os.environ, GITHUB_REF=ref, PG30_FORMAL_PAIR="398-v63"), patch.object(
+            with patch.dict(os.environ, GITHUB_REF=ref, PG30_FORMAL_PAIR="398-v63",
+                            PG30_PRO_MANIFEST_SHA256="b"*64), patch.object(ci.w, "pro_contract") as check, patch.object(
                     ci.w, "verify") as verify:
                 for label in ("blue", "green"):
                     ci.verify_slot_build(Path(label), label, "a"*64)
                     verify.assert_called_with(Path(label), ci.source_sha(label), "a"*64, profile=profile)
+                self.assertEqual(check.call_count, 2 if profile == "pro" else 0)
+
+    def test_formal_build_uses_only_reviewed_feature_pin(self):
+        from formal_v53 import FORMAL_REF
+        with patch.dict(os.environ, GITHUB_REF=FORMAL_REF, PG30_FORMAL_PAIR="398-v63",
+                        PG30_PRO_MANIFEST_SHA256=""), patch.object(ci.subprocess, "run") as run:
+            with self.assertRaisesRegex(ValueError, "Pro feature manifest"):
+                ci.build_slot(ROOT, "blue", "image")
+            run.assert_not_called()
+            os.environ["PG30_PRO_MANIFEST_SHA256"] = "a"*64
+            ci.build_slot(ROOT, "green", "image")
+            self.assertEqual(run.call_args.args[0][-2:], ["--pro-manifest-sha256", "a"*64])
 
     def test_sql_must_be_clean_at_expected_head_with_all_tables(self):
         def query(sql):
