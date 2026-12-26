@@ -48,7 +48,8 @@ unknown; this process does not exit when the Journal is unavailable.
 -export([call/3, guarded_call/3]).
 -export([valid_wire_timeout/1, known_server/0]).
 -export([lines_within_limit/3]).
--export([op_class/1]).
+-export([op_class/1, op_class/2]).
+-export_type([operation_class/0]).
 
 %% facade 同签名 API（msg_journal_route 逐 op 转发）。
 
@@ -362,128 +363,146 @@ new_epoch() ->
 % 纯委托 op 按 op_class 记录的原 call/guarded_call 风格直发。
 -spec call_op(atom(), [term()]) -> term().
 call_op(Op, Args) ->
-    case op_class(Op) of
+    case op_class(Op, length(Args)) of
+        invalid -> {error, invalid_operation};
         special -> apply(msg_journal_transport_ops, Op, Args);
-        call -> call(Op, Args, lists:last(Args));
+        call -> call(Op, Args, deadline(Op, Args));
         guarded_call -> guarded_call(Op, Args, lists:last(Args))
     end.
 
-% op 分流表（单一真源）：special=型化守卫 op；call/guarded_call=原纯委托
-% 风格。未知 op 归入 guarded_call（fail-safe：先验超时再上 wire）。
--spec op_class(atom()) -> special | call | guarded_call.
-op_class(activate_partition_cutover) -> call;
-op_class(admit_channel_group_member) -> guarded_call;
-op_class(append_c2c_action) -> special;
-op_class(append_c2c_mutation) -> special;
-op_class(append_device_ack) -> special;
-op_class(append_fenced_event) -> special;
-op_class(append_group_action) -> special;
-op_class(append_group_device_ack) -> special;
-op_class(append_group_with_sequence) -> special;
-op_class(append_s2c_delete) -> special;
-op_class(append_s2c_device_ack) -> special;
-op_class(channel_audience) -> special;
-op_class(expiring_grant) -> special;
-op_class(fenced_event_receipt) -> special;
-op_class(fenced_partition_progress) -> special;
-op_class(group_action_recipients) -> special;
-op_class(group_member_status_batch) -> special;
-op_class(group_send_context) -> special;
-op_class(partition_owner) -> special;
-op_class(revoke_group_parent_member) -> guarded_call;
-op_class(scheduled_recipient_mutation) -> call;
-op_class(set_lease_fence) -> special;
-op_class(verify_fenced_event) -> special;
-op_class(verify_s2c_delete) -> special;
-op_class(verify_s2c_device_ack) -> special;
-op_class(append_c2c_message_ack) -> call;
-op_class(append_if_owner_and_lease) -> call;
-op_class(append_recipient) -> call;
-op_class(append_recipient_at) -> call;
-op_class(c2c_mutation_accepted_at) -> call;
-op_class(c2c_projected_read_source_positions) -> call;
-op_class(c2c_replay_refs) -> call;
-op_class(check_c2c_lease) -> call;
-op_class(check_session_lease) -> call;
-op_class(checkpoint) -> call;
-op_class(checkpoint_position) -> call;
-op_class(complete_recipient_hint) -> call;
-op_class(confirmed_c2c_devices) -> call;
-op_class(current_lease_versions) -> call;
-op_class(due_recipient_hints) -> call;
-op_class(ensure_lease_versions) -> call;
-op_class(get_event) -> call;
-op_class(group_member_status) -> call;
-op_class(health) -> call;
-op_class(list_partitions) -> call;
-op_class(overview) -> call;
-op_class(partition_cutover) -> call;
-op_class(partition_head) -> call;
-op_class(read_partition_page) -> call;
-op_class(scheduled_recipient_holds) -> call;
-op_class(verify_c2c_mutation) -> call;
-op_class(verify_recipient) -> call;
-op_class(activate_group_baseline) -> guarded_call;
-op_class(activate_parent_group_baseline) -> guarded_call;
-op_class(append) -> guarded_call;
-op_class(append_authorized_group_mute) -> guarded_call;
-op_class(append_cs_device_ack) -> guarded_call;
-op_class(append_cs_widget_event) -> guarded_call;
-op_class(append_enterprise_c2c) -> guarded_call;
-op_class(append_enterprise_channel) -> guarded_call;
-op_class(append_enterprise_group) -> guarded_call;
-op_class(append_group_alias) -> guarded_call;
-op_class(append_group_mute) -> guarded_call;
-op_class(append_group_role_change) -> guarded_call;
-op_class(append_rtc_signal) -> guarded_call;
-op_class(c2c_mutation_replay_refs) -> guarded_call;
-op_class(c2c_read_source_positions) -> guarded_call;
-op_class(check_group_action_replay) -> guarded_call;
-op_class(check_group_alias_notice) -> guarded_call;
-op_class(check_group_mute_notice) -> guarded_call;
-op_class(check_group_parent_authority) -> guarded_call;
-op_class(check_group_replay_tenure) -> guarded_call;
-op_class(check_group_role_notice) -> guarded_call;
-op_class(check_rtc_delivery_leases) -> guarded_call;
-op_class(check_rtc_sender_at_head) -> guarded_call;
-op_class(check_rtc_sibling_leases) -> guarded_call;
-op_class(check_s2c_group_recipient) -> guarded_call;
-op_class(claim_external_enterprise_receipt) -> guarded_call;
-op_class(cs_conversation_replay) -> guarded_call;
-op_class(cs_conversation_response) -> guarded_call;
-op_class(cs_legacy_reservation) -> guarded_call;
-op_class(cs_widget_receipt) -> guarded_call;
-op_class(cs_widget_replay) -> guarded_call;
-op_class(cs_widget_response) -> guarded_call;
-op_class(dissolve_group) -> guarded_call;
-op_class(enable_group_encryption) -> guarded_call;
-op_class(enterprise_group_send_context) -> guarded_call;
-op_class(enterprise_nonce_cutover) -> guarded_call;
-op_class(enterprise_receipt_cutover) -> guarded_call;
-op_class(group_action_replay_ranges) -> guarded_call;
-op_class(group_alias_member_context) -> guarded_call;
-op_class(group_parent_departure_ready) -> guarded_call;
-op_class(group_parent_departure_snapshot) -> guarded_call;
-op_class(group_rejoin_context) -> guarded_call;
-op_class(group_replay_ranges) -> guarded_call;
-op_class(group_role_receipt) -> guarded_call;
-op_class(hold_group_parent_authority) -> guarded_call;
-op_class(leave_group) -> guarded_call;
-op_class(parent_group_moderation_roles_ready) -> guarded_call;
-op_class(peer_leave_status) -> guarded_call;
-op_class(personal_group_scope_ready) -> guarded_call;
-op_class(publish_enterprise_resource) -> guarded_call;
-op_class(publish_group_parent_authority) -> guarded_call;
-op_class(read_rtc_call) -> guarded_call;
-op_class(record_personal_group_scope) -> guarded_call;
-op_class(rejoin_group) -> guarded_call;
-op_class(reserve_enterprise_nonce) -> guarded_call;
-op_class(revision_fence) -> guarded_call;
-op_class(s2c_group_recipient_status) -> guarded_call;
-op_class(s2c_replay_refs) -> guarded_call;
-op_class(set_group_member) -> guarded_call;
-op_class(settle_external_enterprise_receipt) -> guarded_call;
-op_class(supports_channel_admission) -> guarded_call;
-op_class(supports_read_only_group_parent) -> guarded_call;
-op_class(verify_cs_device_ack) -> guarded_call;
-op_class(_) -> guarded_call.
+%% These facade calls do not carry a timeout. The partition is data, not a deadline.
+deadline(checkpoint_position, _) -> ?DEFAULT_TIMEOUT_MS;
+deadline(_, []) -> ?DEFAULT_TIMEOUT_MS;
+deadline(_, Args) -> lists:last(Args).
+
+-type operation_class() :: special | call | guarded_call | invalid.
+
+-spec op_class(atom()) -> operation_class().
+op_class(Op) ->
+    {_, Class} = operation(Op),
+    Class.
+
+-spec op_class(atom(), non_neg_integer()) -> operation_class().
+op_class(Op, Arity) ->
+    case operation(Op) of
+        {Arity, Class} -> Class;
+        _ -> invalid
+    end.
+
+%% Keep exported arity and transport policy together for both routing modes.
+operation(activate_partition_cutover) -> {7, call};
+operation(admit_channel_group_member) -> {8, guarded_call};
+operation(append_c2c_action) -> {4, special};
+operation(append_c2c_mutation) -> {4, special};
+operation(append_device_ack) -> {4, special};
+operation(append_fenced_event) -> {3, special};
+operation(append_group_action) -> {5, special};
+operation(append_group_device_ack) -> {5, special};
+operation(append_group_with_sequence) -> {6, special};
+operation(append_s2c_delete) -> {6, special};
+operation(append_s2c_device_ack) -> {3, special};
+operation(channel_audience) -> {3, special};
+operation(expiring_grant) -> {3, special};
+operation(fenced_event_receipt) -> {3, special};
+operation(fenced_partition_progress) -> {3, special};
+operation(group_action_recipients) -> {4, special};
+operation(group_member_status_batch) -> {4, special};
+operation(group_send_context) -> {4, special};
+operation(partition_owner) -> {2, special};
+operation(revoke_group_parent_member) -> {8, guarded_call};
+operation(scheduled_recipient_mutation) -> {6, call};
+operation(set_lease_fence) -> {4, special};
+operation(verify_fenced_event) -> {2, special};
+operation(verify_s2c_delete) -> {2, special};
+operation(verify_s2c_device_ack) -> {2, special};
+operation(append_c2c_message_ack) -> {3, call};
+operation(append_if_owner_and_lease) -> {4, call};
+operation(append_recipient) -> {5, call};
+operation(append_recipient_at) -> {6, call};
+operation(c2c_mutation_accepted_at) -> {2, call};
+operation(c2c_projected_read_source_positions) -> {2, call};
+operation(c2c_replay_refs) -> {4, call};
+operation(check_c2c_lease) -> {2, call};
+operation(check_session_lease) -> {2, call};
+operation(checkpoint) -> {4, call};
+operation(checkpoint_position) -> {2, call};
+operation(complete_recipient_hint) -> {3, call};
+operation(confirmed_c2c_devices) -> {5, call};
+operation(current_lease_versions) -> {3, call};
+operation(due_recipient_hints) -> {2, call};
+operation(ensure_lease_versions) -> {3, call};
+operation(get_event) -> {2, call};
+operation(group_member_status) -> {5, call};
+operation(health) -> {0, call};
+operation(list_partitions) -> {0, call};
+operation(overview) -> {0, call};
+operation(partition_cutover) -> {2, call};
+operation(partition_head) -> {2, call};
+operation(read_partition_page) -> {4, call};
+operation(scheduled_recipient_holds) -> {4, call};
+operation(verify_c2c_mutation) -> {2, call};
+operation(verify_recipient) -> {2, call};
+operation(activate_group_baseline) -> {6, guarded_call};
+operation(activate_parent_group_baseline) -> {7, guarded_call};
+operation(append) -> {2, guarded_call};
+operation(append_authorized_group_mute) -> {4, guarded_call};
+operation(append_cs_device_ack) -> {3, guarded_call};
+operation(append_cs_widget_event) -> {3, guarded_call};
+operation(append_enterprise_c2c) -> {5, guarded_call};
+operation(append_enterprise_channel) -> {4, guarded_call};
+operation(append_enterprise_group) -> {7, guarded_call};
+operation(append_group_alias) -> {6, guarded_call};
+operation(append_group_mute) -> {5, guarded_call};
+operation(append_group_role_change) -> {4, guarded_call};
+operation(append_rtc_signal) -> {4, guarded_call};
+operation(c2c_mutation_replay_refs) -> {4, guarded_call};
+operation(c2c_read_source_positions) -> {2, guarded_call};
+operation(check_group_action_replay) -> {5, guarded_call};
+operation(check_group_alias_notice) -> {8, guarded_call};
+operation(check_group_mute_notice) -> {8, guarded_call};
+operation(check_group_parent_authority) -> {5, guarded_call};
+operation(check_group_replay_tenure) -> {5, guarded_call};
+operation(check_group_role_notice) -> {5, guarded_call};
+operation(check_rtc_delivery_leases) -> {4, guarded_call};
+operation(check_rtc_sender_at_head) -> {3, guarded_call};
+operation(check_rtc_sibling_leases) -> {4, guarded_call};
+operation(check_s2c_group_recipient) -> {5, guarded_call};
+operation(claim_external_enterprise_receipt) -> {4, guarded_call};
+operation(cs_conversation_replay) -> {3, guarded_call};
+operation(cs_conversation_response) -> {3, guarded_call};
+operation(cs_legacy_reservation) -> {4, guarded_call};
+operation(cs_widget_receipt) -> {3, guarded_call};
+operation(cs_widget_replay) -> {3, guarded_call};
+operation(cs_widget_response) -> {3, guarded_call};
+operation(dissolve_group) -> {5, guarded_call};
+operation(enable_group_encryption) -> {5, guarded_call};
+operation(enterprise_group_send_context) -> {4, guarded_call};
+operation(enterprise_nonce_cutover) -> {3, guarded_call};
+operation(enterprise_receipt_cutover) -> {3, guarded_call};
+operation(group_action_replay_ranges) -> {2, guarded_call};
+operation(group_alias_member_context) -> {3, guarded_call};
+operation(group_parent_departure_ready) -> {5, guarded_call};
+operation(group_parent_departure_snapshot) -> {7, guarded_call};
+operation(group_rejoin_context) -> {5, guarded_call};
+operation(group_replay_ranges) -> {2, guarded_call};
+operation(group_role_receipt) -> {4, guarded_call};
+operation(hold_group_parent_authority) -> {6, guarded_call};
+operation(leave_group) -> {5, guarded_call};
+operation(parent_group_moderation_roles_ready) -> {5, guarded_call};
+operation(peer_leave_status) -> {8, guarded_call};
+operation(personal_group_scope_ready) -> {4, guarded_call};
+operation(publish_enterprise_resource) -> {3, guarded_call};
+operation(publish_group_parent_authority) -> {7, guarded_call};
+operation(read_rtc_call) -> {3, guarded_call};
+operation(record_personal_group_scope) -> {4, guarded_call};
+operation(rejoin_group) -> {9, guarded_call};
+operation(reserve_enterprise_nonce) -> {4, guarded_call};
+operation(revision_fence) -> {3, guarded_call};
+operation(s2c_group_recipient_status) -> {6, guarded_call};
+operation(s2c_replay_refs) -> {4, guarded_call};
+operation(set_group_member) -> {6, guarded_call};
+operation(settle_external_enterprise_receipt) -> {4, guarded_call};
+operation(supports_channel_admission) -> {1, guarded_call};
+operation(supports_read_only_group_parent) -> {1, guarded_call};
+operation(verify_cs_device_ack) -> {2, guarded_call};
+operation(_) -> {undefined, invalid}.
