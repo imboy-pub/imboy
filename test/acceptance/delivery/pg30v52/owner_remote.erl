@@ -1,5 +1,5 @@
 -module(owner_remote).
--export([run/0, start_slot/3, slot_request/1]).
+-export([run/0, start_slot/3, slot_request/1, pool_connection/0]).
 -define(K, {<<"postgres-projector-v1">>, <<"c2c:1:2">>}).
 -define(D, {<<"lab">>, <<"t">>, <<"line1">>}).
 -define(R, msg_journal_projection_remote).
@@ -33,6 +33,7 @@ setup(Peer, Root) ->
     ok = gen_tcp:close(L),
     Base = #{port => Port, cacertfile => "ca.pem"},
     Ops = [
+        <<"verify_c2c_mutation">>,
         <<"projection_progress">>,
         <<"projection_submit">>,
         <<"read_partition_page">>,
@@ -113,9 +114,18 @@ start_slot(Config, Root, Priv) ->
         ready(Root, 50),
         undefined = whereis(imboy_journal_cluster),
         {ok, _} = msg_journal_grant_coordinator:start_link(context(Root, Priv)),
+        ok = application:set_env(imboy, sql_driver, pgsql),
+        {ok, _} = application:ensure_all_started(pooler),
+        {ok, _} = pooler:new_pool(#{
+            name => pgsql,
+            init_count => 1,
+            max_count => 1,
+            start_mfa => {?MODULE, pool_connection, []}
+        }),
+        ok = elib_tsid:init(#{dc_id => 0, node_id => 1}),
         {ok, _} = msg_journal_projector:start_link(),
         {ok, _} = msg_journal_owned_lane:start_link(),
-        Conn = connect("v5_app_runtime"),
+        Conn = connect("imboy"),
         Parent ! ready,
         loop(Conn)
     end),
@@ -137,25 +147,21 @@ loop(Conn) ->
     end.
 
 slot_op(identity, I, Conn) ->
-    {I, backend(Conn)};
+    true = is_pid(Conn),
+    {I, elib_pg:with_conn(fun backend/1)};
 slot_op({install, Prev, Auth}, _, _) ->
     msg_journal_grant_coordinator:install(?K, Prev, Auth, 60000);
+slot_op({install_read, K, Auth}, _, _) ->
+    msg_journal_grant_coordinator:install(K, none, Auth, 60000);
+slot_op({run_read, K}, _, _) ->
+    msg_journal_projector:run_partition_once(element(2, K));
 slot_op(run, _, _) ->
     msg_journal_projector:run_partition_once(element(2, ?K));
 slot_op({deny, Auth, N, Id}, _, Conn) ->
     {error, {error, error, <<"55000">>, _, _, _}} = admit(Conn, Auth, N, Id),
-    denied;
-slot_op({commit, #{instance := I} = Auth, N, Id}, I, Conn) ->
-    Next = N + 1,
-    {ok, [], []} = epgsql:squery(Conn, "BEGIN"),
-    {ok, _, [_]} = admit(Conn, Auth, N, Id),
-    {ok, 1} = epgsql:equery(
-        Conn,
-        "UPDATE public.msg_journal_projector_checkpoint SET last_partition_seq=$1 WHERE consumer_id='postgres-projector-v1' AND partition_key='c2c:1:2'",
-        [Next]
-    ),
-    {ok, [], []} = epgsql:squery(Conn, "COMMIT"),
-    ok.
+    denied.
+
+pool_connection() -> {ok, connect("imboy")}.
 
 rotate(S, #{authority := Root} = Ctx, Priv, Blue, Green) ->
     {BI, BP} = ask(Blue, identity),
@@ -171,6 +177,9 @@ rotate(S, #{authority := Root} = Ctx, Priv, Blue, Green) ->
     AuthD = grant({GI, 4, <<"four">>}, Root),
     Last = {BI, 5, <<"five">>},
     AuthE = grant(Last, Root),
+    {ok, {ok, _}, _} = command(
+        S, {activate_partition_cutover, element(2, ?K), <<"t">>, 1, 1, 1, 0}
+    ),
     roundtrip(S, Ctx, Priv, AuthA, AuthB, none, Blue, Green),
     roundtrip(S, Ctx, Priv, AuthB, AuthA, AuthA, Green, Blue),
     roundtrip(S, Ctx, Priv, AuthC, AuthB, AuthB, Blue, Green),
@@ -188,9 +197,17 @@ rotate(S, #{authority := Root} = Ctx, Priv, Blue, Green) ->
         {5, BP, BI, 5}
     ]} =
         epgsql:equery(connect("postgres"), "SELECT * FROM fixture_audit ORDER BY seq", []),
+    {ok, _, [{5}]} = epgsql:equery(
+        connect("postgres"),
+        "SELECT count(*) FROM public.msg_store_staging s JOIN public.msg_journal_projector_decision d "
+        "ON s.conv_seq=d.through_seq AND s.xmin::text=d.commit_xid::text "
+        "WHERE s.msg_id='owner-'||s.conv_seq AND s.from_id=1 AND s.to_id=2",
+        []
+    ),
+    read_outbox(S, Root, Blue, Green, BI),
     io:format("owner_stage=freeze~n"),
     ok = msg_journal_decision_relay:transition(Ctx, ?K, freeze, AuthE, 0),
-    {ok, {Root, {frozen, Last, 5}, 5, 5, 5}, remote} = ?R:progress(?K),
+    {ok, {Root, {frozen, Last, 5}, 5, 0, 5}, remote} = ?R:progress(?K),
     ok.
 
 ready(_, 0) ->
@@ -207,11 +224,15 @@ ready(Root, N) ->
 connect(Role) ->
     {ok, Conn} = epgsql:connect(
         "127.0.0.1",
-        "postgres",
+        case Role of
+            "imboy" -> "imboy";
+            _ -> "postgres"
+        end,
         os:getenv("POSTGRES_PASSWORD"),
         #{
             port => list_to_integer(os:getenv("FIXTURE_PORT")),
-            database => "postgres",
+            database => "imboy_pg30_isolated",
+            codecs => [{epgsql_codec_rfc3339_bin, []}],
             timeout => 5000
         }
     ),
@@ -247,22 +268,27 @@ roundtrip(S, #{authority := Root} = Ctx, Priv, Auth, Denied, Prev, Conn, OtherCo
     N = maps:get(epoch, Auth) - 1,
     Next = N + 1,
     io:format("owner_stage=generation_~B~n", [Next]),
-    Id = integer_to_binary(Next),
-    E = #{
-        event_id => Id,
-        partition_key => <<"c2c:1:2">>,
-        schema_version => 1,
-        payload => <<"synthetic">>,
-        idempotency_key => Id,
-        event_type => <<"message.created">>
-    },
-    {Peer, Server} = S,
-    {ok, {ok, committed, Id, _, Next}, _} = peer:call(
-        Peer, ra, process_command, [Server, {append, E}, 5000], 10000
+    Ts = elib_dt:now(),
+    Msg = <<"owner-", (integer_to_binary(Next))/binary>>,
+    {ok, #{event_id := Id} = Encoded} = msg_journal_c2c_event:encode(#{
+        from_id => 1,
+        to_id => 2,
+        msg_id => Msg,
+        sender_did => <<"fixture">>,
+        msg_type => <<"text">>,
+        action => <<"message">>,
+        payload_json => <<"{}">>,
+        created_at => Ts,
+        server_ts => Ts,
+        accepted_at => Ts
+    }),
+    E = Encoded#{event_type => <<"message.c2c.accepted">>},
+    {ok, {ok, committed, Id, _, Next}, _} = command(
+        S, {append_if_owner_and_lease, 1, proof(S, 1, 2), E}
     ),
     {error, projector_identity_mismatch} = ask(OtherConn, {install, Prev, Auth}),
     ok = ask(Conn, {install, Prev, Auth}),
-    {ok, {Root, {active, Owner, N}, N, N, Next}, remote} = ?R:progress(?K),
+    {ok, {Root, {active, Owner, N}, N, 0, Next}, remote} = ?R:progress(?K),
     {ok, Page, _} = ?R:page(remote, <<"c2c:1:2">>, Next, 5000),
     [#{event_id := Id, partition_seq := Next, partition_key := <<"c2c:1:2">>}] =
         case Page of
@@ -272,17 +298,78 @@ roundtrip(S, #{authority := Root} = Ctx, Priv, Auth, Denied, Prev, Conn, OtherCo
     {error, not_projection_owner} = ask(OtherConn, run),
     Op = fun(A) -> {commit, A, Id, N, Next, Id, Next} end,
     {ok, {error, decision_rejected}, remote} = send(Priv, Other, Op(Other)),
-    {ok, {Root, {active, Owner, N}, N, N, Next}, remote} = ?R:progress(?K),
+    {ok, {Root, {active, Owner, N}, N, 0, Next}, remote} = ?R:progress(?K),
     denied = ask(OtherConn, {deny, Denied, N, Id}),
     denied = ask(OtherConn, {deny, Auth#{instance => element(1, Other)}, N, Id}),
-    ok = ask(Conn, {commit, Auth, N, Id}),
+    ok = ask(Conn, run),
     {error, _} = msg_journal_decision_relay:step_owned(Ctx, ?K, Denied),
     ok = ask(Conn, run),
     true = msg_journal_decision_relay:caught_up(Ctx, ?K, Auth),
     false = msg_journal_decision_relay:caught_up(Ctx, ?K, Denied),
-    {ok, {Root, {active, Owner, Next}, Next, Next, Next}, remote} = ?R:progress(?K).
+    {ok, {Root, {active, Owner, Next}, Next, 0, Next}, remote} = ?R:progress(?K).
 
 send(Priv, Actor, Op) ->
     Payload = {imboy_projection_v1, ?D, ?K, Actor, Op},
     Sig = crypto:sign(eddsa, none, term_to_binary(Payload, [deterministic]), [Priv, ed25519]),
     ?R:submit(Payload, Sig).
+
+command({Peer, Server}, Cmd) ->
+    peer:call(Peer, ra, process_command, [Server, Cmd, 5000], 10000).
+
+proof(S, A, B) ->
+    I = #{
+        tenant => <<"t">>,
+        actor => A,
+        subject => B,
+        device => <<"fixture">>,
+        session => <<"session">>
+    },
+    {ok, {ok, V}, _} = command(S, {ensure_lease_versions, c2c_send, I}),
+    Now = erlang:system_time(millisecond),
+    I#{aud => c2c_send, versions => V, issued_at_ms => Now, expires_at_ms => Now + 60000}.
+
+read_outbox(S, Root, Blue, Green, BI) ->
+    io:format("owner_stage=outbox~n"),
+    Conn = connect("postgres"),
+    {ok, 1} = epgsql:equery(
+        Conn,
+        "INSERT INTO public.enterprise_message_origin "
+        "(id,conversation_kind,organization_id,application_id,sender_kind,msg_row_id,msg_id,origin_kind) "
+        "SELECT 90005,'direct',90003,90004,'application',id,msg_id,'enterprise_application' FROM public.msg_store_staging WHERE msg_id='owner-1'",
+        []
+    ),
+    Proof = proof(S, 2, 1),
+    Req = #{kind => read, target => [<<"owner-1">>], request_id => <<"read-1">>, content => <<>>},
+    {ok, #{partition_key := P} = Event} = imboy_journal_c2c_mutation:event(1, Req, Proof),
+    {ok, {ok, committed, _, P, 1}, _} = command(S, {append_c2c_mutation, 1, Req, Proof, Event}),
+    K = {element(1, ?K), P},
+    Auth = grant({BI, 1, <<"read">>}, Root),
+    ok = ask(Blue, {install_read, K, Auth}),
+    {error, not_projection_owner} = ask(Green, {run_read, K}),
+    {error, owned_projection_unconfirmed} = ask(Blue, {run_read, K}),
+    {ok, {Root, {active, {BI, 1, <<"read">>}, 0}, 0, 0, 1}, remote} = ?R:progress(K),
+    outbox_counts(Conn, 1, 0),
+    ok = ask(Blue, {run_read, K}),
+    ok = ask(Blue, {run_read, K}),
+    outbox_counts(Conn, 2, 1),
+    {ok, {Root, {active, {BI, 1, <<"read">>}, 1}, 1, 0, 1}, remote} = ?R:progress(K),
+    {ok, _, [{1}]} = epgsql:equery(
+        Conn,
+        "SELECT count(*) FROM public.msg_read r "
+        "JOIN public.bot_delivery b ON b.xmin=r.xmin JOIN public.msg_journal_projector_decision d "
+        "ON d.commit_xid::text=r.xmin::text WHERE r.msg_id='owner-1' AND b.status='pending' "
+        "AND b.event_type='message.enterprise.read' AND b.ewh_owner_application_id=90004 "
+        "AND d.partition_key='c2cmut:2:1' AND d.instance_id=$1",
+        [BI]
+    ).
+
+outbox_counts(Conn, Attempts, N) ->
+    {ok, _, [{Attempts, true, N, N, N, N}]} = epgsql:equery(
+        Conn,
+        "SELECT last_value,is_called,(SELECT count(*) FROM public.msg_read WHERE msg_id='owner-1'),"
+        "(SELECT count(*) FROM public.bot_delivery WHERE event_type='message.enterprise.read'),"
+        "(SELECT count(*) FROM public.msg_journal_projector_decision WHERE partition_key='c2cmut:2:1'),"
+        "(SELECT last_partition_seq FROM public.msg_journal_projector_checkpoint WHERE partition_key='c2cmut:2:1') "
+        "FROM public.fixture_outbox_attempt",
+        []
+    ).

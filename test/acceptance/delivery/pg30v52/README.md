@@ -53,7 +53,7 @@ bash test/acceptance/delivery/pg30v52/owner_remote.sh "$JOURNAL"
 
 脚本在回环地址上运行一次性 PG18、独立单成员 Ra 和两个投影进程所在的独立 BEAM。仅对测试证书角色显式开放 `projection_progress` 和 `projection_submit`，已有角色默认权限保持不变。签名根仅用于新建的测试存储。控制器将授权计划绑定到运行中的实例，五个连续代次完成两轮蓝绿往返。每个阶段核对错误安装、非所有者拒绝、实际写入连接、同事务回执和 Ra 位置。
 
-`REMOTE_SIGNED_HANDOFF_OK` 仅涵盖合成 WAL 事件、测试事务及真实投影进程确认回执的路径。业务表与 outbox、原生双制品和完整 OWN-01 至 OWN-16 仍须独立取证。禁止向已有 Ra 存储直接切换机器版本。
+`REMOTE_SIGNED_HANDOFF_OK` 覆盖隔离库中的 msg_store_staging、企业已读 msg_read 与 bot_delivery 入箱、首次入箱失败回滚、重试和重复投影。核对事务号及检查点，不启动投递器。原生双制品和完整 OWN-01 至 OWN-16 仍须独立取证。禁止向已有 Ra 存储直接切换机器版本。
 
 ### PG30 migration 398 — uncommitted build inputs
 

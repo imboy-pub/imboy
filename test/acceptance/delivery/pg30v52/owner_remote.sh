@@ -23,8 +23,9 @@ for n in client server; do
 done
 openssl x509 -in client.pem -outform DER -out client.der
 POSTGRES_PASSWORD=$(openssl rand -hex 32)
-export POSTGRES_PASSWORD
-cid=$(docker run --rm --pull=never -d -e POSTGRES_PASSWORD -p 127.0.0.1::5432 imboy/pg18:3.7.0-2)
+export POSTGRES_PASSWORD IMBOYENV=test
+cid=$(docker run --rm --pull=never -d -e POSTGRES_PASSWORD -p 127.0.0.1::5432 imboy/pg18:3.7.0-2 \
+  postgres -c shared_preload_libraries=pg_jieba,timescaledb,pg_stat_statements)
 endpoint=$(docker port "$cid" 5432/tcp)
 [[ $endpoint =~ ^127\.0\.0\.1:([0-9]+)$ ]]
 export FIXTURE_PORT="${BASH_REMATCH[1]}"
@@ -32,12 +33,54 @@ for _ in {1..60}; do
   if docker exec "$cid" pg_isready -h 127.0.0.1 -U postgres >/dev/null; then break; fi
   sleep 1
 done
-{
-  echo 'CREATE ROLE v5_fn_owner; CREATE ROLE v5_app_runtime; CREATE ROLE imboy_journal_role_projector;'
-  cat "$base"/priv/migrations/00000314*.up.sql "$base"/priv/migrations/00000398*.up.sql
-  echo
-  cat <<'SQL'
+docker exec -i "$cid" psql -Xq -v ON_ERROR_STOP=1 -U postgres <<SQL
+CREATE ROLE imboy LOGIN SUPERUSER PASSWORD '$POSTGRES_PASSWORD';
+CREATE DATABASE imboy_pg30_isolated OWNER imboy;
+SQL
+export PGDATABASE=imboy_pg30_isolated
+export PYTHONPATH="$base/scripts/ci/pg30-v53"
+sql() { docker exec -i "$cid" psql -XqAt -v ON_ERROR_STOP=1 -U postgres -d "$PGDATABASE"; }
+python3 -B - "$base" <<'PYEXT' | sql
+import sys
+from pathlib import Path
+from prepare_v53 import extensions
+for name in extensions(Path(sys.argv[1])):
+    print(f'CREATE EXTENSION IF NOT EXISTS "{name}";')
+PYEXT
+PGHOST=127.0.0.1 PGPORT="$FIXTURE_PORT" PGUSER=imboy PGPASSWORD="$POSTGRES_PASSWORD" \
+  IMBOY_DIR="$base" escript "$base/scripts/ops/migration/drill_migrate.escript" up >migration.log 2>&1 || {
+  echo 'fixture migration failed' >&2
+  exit 1
+}
+[[ $(sql <<<"SELECT version || '|' || dirty FROM public.schema_migrations") == '398|false' ]]
+sql <<'SQL'
+ALTER ROLE imboy NOSUPERUSER;
+GRANT v5_app_runtime TO imboy;
+INSERT INTO public.msg_journal_c2c_cutover(partition_key,cutover_epoch,journal_start_seq,conv_start_seq,
+  legacy_high_water_seq,state,activated_at) VALUES ('c2c:1:2',1,1,1,0,'active',clock_timestamp());
 INSERT INTO public.msg_journal_projector_scope VALUES ('postgres-projector-v1','c2c:1:2','lab','t','line1');
+INSERT INTO public.msg_journal_projector_scope VALUES ('postgres-projector-v1','c2cmut:2:1','lab','t','line1');
+INSERT INTO public."user"(id,password,account,account_type,status,reg_ip,reg_cosv)
+  VALUES (90001,'x','ownfixture1',0,1,'127.0.0.1','x'), (90002,'x','ownfixture2',0,1,'127.0.0.1','x');
+INSERT INTO public.organization(id,name,owner_id,status,branding,settings,created_at,updated_at)
+  VALUES (90003,'owner-fixture',90001,'active','{}','{}',now(),now());
+INSERT INTO public.enterprise_application(id,organization_id,principal_user_id,application_key,name)
+  VALUES (90004,90003,90002,'owner-fixture','owner fixture');
+INSERT INTO public.bot(user_id,name,username,owner_uid,webhook_url,events,is_public,status,created_at,updated_at)
+  VALUES (90002,'fixture','eapp_owner_fixture',90002,'http://127.0.0.1:1/fixture',
+          '["message.enterprise.read"]',false,1,now(),now());
+-- A nontransactional counter proves the rejected INSERT was actually reached.
+CREATE SEQUENCE public.fixture_outbox_attempt;
+CREATE FUNCTION public.fixture_fail_first() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
+SET search_path=pg_catalog AS $$
+BEGIN
+  IF nextval('public.fixture_outbox_attempt')=1 THEN
+    RAISE EXCEPTION 'fixture_outbox_failure';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER fixture_first AFTER INSERT ON public.bot_delivery
+FOR EACH ROW WHEN (NEW.event_type='message.enterprise.read') EXECUTE FUNCTION public.fixture_fail_first();
 CREATE TABLE fixture_audit(seq bigint PRIMARY KEY, writer integer, actor text, epoch bigint);
 CREATE FUNCTION fixture_audit_writer() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
 SET search_path=pg_catalog AS $$
@@ -46,17 +89,16 @@ BEGIN
   RETURN NEW;
 END $$;
 CREATE TRIGGER fixture_writer AFTER INSERT ON public.msg_journal_projector_decision
-FOR EACH ROW EXECUTE FUNCTION fixture_audit_writer();
+FOR EACH ROW WHEN (NEW.partition_key='c2c:1:2') EXECUTE FUNCTION fixture_audit_writer();
 SQL
-} | docker exec -i "$cid" psql -Xq -v ON_ERROR_STOP=1 -U postgres
-export PYTHONPATH="$base/scripts/ci/pg30-v53"
+
 python3 -B -c 'import dualslot_x64 as d; d._install_checkpoint_audit(print)' |
-  docker exec -i "$cid" psql -Xq -v ON_ERROR_STOP=1 -U postgres
+  sql
 erlc -Werror "$base/test/acceptance/delivery/pg30v52/owner_remote.erl"
 # OTP exceptions can include capability-bearing call arguments. Keep raw output private.
-if ! erl -noshell -no_dot_erlang -pa "$base"/deps/epgsql/ebin "$base"/ebin "$journal"/_build/test/lib/*/ebin \
+if ! erl -noshell -no_dot_erlang -pa "$base"/deps/*/ebin "$base"/ebin "$journal"/_build/test/lib/*/ebin \
     -s owner_remote run -s init stop >fixture.log 2>&1; then
-  grep -E '^owner_stage=(setup|slots|generation_[1-5]|freeze)$' fixture.log >&2 || true
+  grep -E '^owner_stage=(setup|slots|outbox|generation_[1-5]|freeze)$' fixture.log >&2 || true
   echo "remote owner rehearsal failed" >&2
   exit 1
 fi
@@ -69,7 +111,7 @@ import dualslot_x64 as d
 
 def query(sql):
     return subprocess.check_output(
-        ["docker", "exec", "-i", sys.argv[1], "psql", "-XqAt", "-v", "ON_ERROR_STOP=1", "-U", "postgres"],
+        ["docker", "exec", "-i", sys.argv[1], "psql", "-XqAt", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "imboy_pg30_isolated"],
         input=sql, text=True)
 
 
