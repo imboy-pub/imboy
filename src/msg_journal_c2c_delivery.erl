@@ -652,13 +652,8 @@ card_eligible(Body, To, Did) ->
         <<"title">>,
         <<"record_id">>
     ],
-    ToBinary = integer_to_binary(To),
-    Peer = maps:get(<<"peer_id">>, Body, ToBinary),
-    map_size(maps:without(Allowed, Body)) =:= 0 andalso
-        msg_c2c_journal_payload:valid_talk_record_card(Body) andalso
-        (Peer =:= ToBinary orelse Peer =:= To) andalso
-        maps:get(<<"sender_did">>, Body, Did) =:= Did andalso
-        is_binary(maps:get(<<"sender_dtype">>, Body, <<>>)).
+    plain_body_envelope(Body, To, Did, Allowed) andalso
+        msg_c2c_journal_payload:valid_talk_record_card(Body).
 
 enterprise_text(
     #{<<"text">> := Text, <<"content">> := Text, <<"origin">> := Origin} = Body,
@@ -814,17 +809,22 @@ extended_text(Body, To, Did) ->
 
 eligible_text(Body, To, Did, TextKeys, Metadata) ->
     Allowed = [<<"peer_id">>, <<"sender_did">>, <<"sender_dtype">> | TextKeys] ++ Metadata,
-    ToBinary = integer_to_binary(To),
-    Peer = maps:get(<<"peer_id">>, Body, ToBinary),
     case maps:values(maps:with(TextKeys, Body)) of
         [Text] when is_binary(Text), byte_size(Text) > 0 ->
-            map_size(maps:without(Allowed, Body)) =:= 0 andalso
-                (Peer =:= ToBinary orelse Peer =:= To) andalso
-                maps:get(<<"sender_did">>, Body, Did) =:= Did andalso
-                is_binary(maps:get(<<"sender_dtype">>, Body, <<>>));
+            plain_body_envelope(Body, To, Did, Allowed);
         _ ->
             false
     end.
+
+%% 受理白名单的信封复核（键集、peer 配对、sender 回声一致性）——
+%% text/quote/卡片三族共用一份（#325 的 card_eligible 与 eligible_text 同构）。
+plain_body_envelope(Body, To, Did, Allowed) ->
+    ToBinary = integer_to_binary(To),
+    Peer = maps:get(<<"peer_id">>, Body, ToBinary),
+    map_size(maps:without(Allowed, Body)) =:= 0 andalso
+        (Peer =:= ToBinary orelse Peer =:= To) andalso
+        maps:get(<<"sender_did">>, Body, Did) =:= Did andalso
+        is_binary(maps:get(<<"sender_dtype">>, Body, <<>>)).
 
 %% This runs INSIDE the selected native Cowboy connection. The registered DID
 %% is a routing hint; match it against the authenticated socket and the signed
