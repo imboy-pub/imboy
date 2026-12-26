@@ -1753,6 +1753,15 @@ window11_all65_wire_args_journal_decode_and_exports_test() ->
             %% client 侧完整性=op_class 对每个 wire op 已知（未知 op 由
             %% op_class 显式崩溃，fail-loud 语义与拆族前 undef 一致）。
             ?assert(class_known(Op)),
+            {module, imboy_journal} = code:ensure_loaded(imboy_journal),
+            ?assert(erlang:function_exported(imboy_journal, Op, length(Args))),
+            BadArgs = lists:droplast(Args) ++ [0],
+            ?assertEqual(
+                {error, invalid_timeout}, msg_journal_transport_client:call_op(Op, BadArgs)
+            ),
+            ?assertEqual(
+                {error, invalid_operation}, msg_journal_route_dispatch:dispatch(Op, tl(Args))
+            ),
             ?assert(erlang:function_exported(msg_journal_transport_client, call_op, 2))
         end,
         Cases
@@ -1780,8 +1789,44 @@ route_family_modules() ->
         msg_journal_route_s2c
     ].
 
-%% op_class 已知判定：special/call/guarded_call 任一已知类即真；未知 op
-%% 在 op_class 处直接 erlang:error，不会走到本判定。
+%% Only registered operations have a known transport class.
 class_known(Op) ->
     Class = msg_journal_transport_client:op_class(Op),
     lists:member(Class, [special, call, guarded_call]).
+
+remote_default_deadlines_test_() ->
+    pure_mock_fixture:isolated(fun() ->
+        persistent_term:put({msg_journal_route, mode}, remote),
+        Server = spawn_link(fun echo_requests/0),
+        true = register(msg_journal_transport_client, Server),
+        try
+            ?assertEqual({health, [], 5000}, msg_journal_route_ops:health()),
+            ?assertEqual({overview, [], 5000}, msg_journal_route_ops:overview()),
+            ?assertEqual({list_partitions, [], 5000}, msg_journal_route_ops:list_partitions()),
+            ?assertEqual(
+                {checkpoint_position, [<<"consumer">>, <<"partition">>], 5000},
+                msg_journal_route_lease:checkpoint_position(<<"consumer">>, <<"partition">>)
+            ),
+            ?assertEqual(
+                {get_event, [<<"key">>, 250], 250}, msg_journal_route_ops:get_event(<<"key">>, 250)
+            ),
+            ?assertEqual(
+                {error, invalid_operation},
+                msg_journal_transport_client:call_op(unknown_operation, [250])
+            ),
+            ?assertEqual(
+                {error, invalid_operation}, msg_journal_route_dispatch:dispatch(health, [250])
+            )
+        after
+            Server ! stop
+        end
+    end).
+
+echo_requests() ->
+    receive
+        {'$gen_call', From, {call, Op, Args, Wait}} ->
+            gen_server:reply(From, {Op, Args, Wait}),
+            echo_requests();
+        stop ->
+            ok
+    end.

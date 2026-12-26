@@ -31,6 +31,11 @@ mode() ->
 
 dispatch(Op, Args) ->
     case mode() of
-        local -> apply(imboy_journal, Op, Args);
-        remote -> msg_journal_transport_client:call_op(Op, Args)
+        local ->
+            case msg_journal_transport_client:op_class(Op, length(Args)) of
+                invalid -> {error, invalid_operation};
+                _ -> apply(imboy_journal, Op, Args)
+            end;
+        remote ->
+            msg_journal_transport_client:call_op(Op, Args)
     end.
