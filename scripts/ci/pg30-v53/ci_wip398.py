@@ -32,7 +32,7 @@ SQL398 = {
     f"imboy/priv/migrations/{w.MIGRATION}.up.sql": "c563ef8cceff25ae617bae086b6bddddd61e366e0bdb34ef34a4dec08d05f018",
     f"imboy/priv/migrations/{w.MIGRATION}.down.sql": "bede1bc14ff648087f4a148a2feb4b844222e094377bff79be1d930f1cf1412d",
 }
-SOURCE_TREES = {"blue": "1aa977a01783283fb27597c0077474a0361fd24a", "green": "c20e59635ee1b7bb9fde27399f0c12a2f71ccaf9"}
+SOURCE_TREES = {"blue": "1aa977a01783283fb27597c0077474a0361fd24a", "green": "0ce5257311440f15f977a221a5cc86ecdd0907a7"}
 
 
 def paired():

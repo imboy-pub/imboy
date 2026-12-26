@@ -77,9 +77,9 @@ jobs:
           [[ "$BASES_URL" == https://* ]]
           pack=$(mktemp "$RUNNER_TEMP/pg30-bases-XXXXXXXX")
           trap 'rm -f -- "$pack"' EXIT
-          curl -q --fail --silent --proto '=https' --max-time 90 --max-filesize 649668 \
+          curl -q --fail --silent --proto '=https' --max-time 90 --max-filesize 657486 \
             --output "$pack" "$BASES_URL"
-          printf '%s  %s\n' 6b22ea80f831f177de431aee65cef63f333ba0270d0b3c83b03c6d2816ff8a6e "$pack" | sha256sum -c -
+          printf '%s  %s\n' 4eb81351d32fb4a964aaf27f1721eb53a95f25aa6fb668ac13239a2c591f8425 "$pack" | sha256sum -c -
           git -C "$GITHUB_WORKSPACE/acceptance-lane" index-pack --strict --stdin < "$pack"
 
       - name: Verify Ubuntu x64, branch, both pins, and local object availability
@@ -122,7 +122,7 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          expected=01da19129819eee40694d23b576038d9dd14e7352749742def21cf5638e16d7d
+          expected=d3445424ac46d726d994ab583b6bcb33e38ec9d8af2a6a92fa56a713c085d571
           [[ "$ARCHIVE_URL" == https://* ]]
           curl -q --fail --silent --proto '=https' --max-time 300 --max-filesize 134217728 \
             --output "$PG30_ROOT/candidate-blue.tar" "$ARCHIVE_URL"
@@ -137,7 +137,7 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          expected=f7b91ed365ccda10fd99262e52147ca2b6a322568719f79da64d312f1f8c5746
+          expected=4aa49b3bb14f33dc7d573995c6b5c250a02d4e1d70b57f352d290d9ea2214236
           [[ "$ARCHIVE_URL" == https://* ]]
           curl -q --fail --silent --proto '=https' --max-time 300 --max-filesize 134217728 \
             --output "$PG30_ROOT/candidate-green.tar" "$ARCHIVE_URL"

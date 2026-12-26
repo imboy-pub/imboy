@@ -406,13 +406,13 @@ class Actions398(unittest.TestCase):
                     self.assertIn(f"candidate-{slot}.tar\\n' \"$expected\" | sha256sum -c -", text)
             self.assertLess(text.index("--format=%P HEAD"), text.index("secrets.PG30_WIP398_BASES_URL"))
             self.assertIn(ci.PUBLIC_PARENT, text)
-            self.assertIn("--max-filesize 1645467 " if label == "native-r2" else "--max-filesize 649668 ", text)
+            self.assertIn("--max-filesize 1645467 " if label == "native-r2" else "--max-filesize 657486 ", text)
             if label == "native-r2":
                 self.assertIn('candidate.tar\\n\' "$PG30_WIP398_SHA256" | sha256sum -c -', text)
             self.assertRegex(ci.CONTENT, "^[0-9a-f]{64}$")
             pack = ("f2940917ebfe370878cd5840d5c54f90929850ebfb646fd44a885282da8e177c"
                     if label == "native-r2" else
-                    "6b22ea80f831f177de431aee65cef63f333ba0270d0b3c83b03c6d2816ff8a6e")
+                    "4eb81351d32fb4a964aaf27f1721eb53a95f25aa6fb668ac13239a2c591f8425")
             self.assertIn(pack, text)
             self.assertLess(text.index("sha256sum -c -"), text.index("index-pack --strict --stdin"))
             self.assertLess(text.index("index-pack --strict --stdin"), text.index("Verify Ubuntu"))

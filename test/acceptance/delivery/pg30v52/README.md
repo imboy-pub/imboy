@@ -91,9 +91,9 @@ do not update either frozen candidate.
 
 | Actions secret | Content | SHA-256 |
 | --- | --- | --- |
-| PG30_WIP398_BLUE_ARCHIVE_URL | Blue, historical 9788374e9 delta on f47ad3f1e | 01da19129819eee40694d23b576038d9dd14e7352749742def21cf5638e16d7d |
-| PG30_WIP398_GREEN_ARCHIVE_URL | Green, Backend f47ad3f1e | f7b91ed365ccda10fd99262e52147ca2b6a322568719f79da64d312f1f8c5746 |
-| PG30_WIP398_BASES_URL | Historical Git objects | 6b22ea80f831f177de431aee65cef63f333ba0270d0b3c83b03c6d2816ff8a6e |
+| PG30_WIP398_BLUE_ARCHIVE_URL | Blue, historical 9788374e9 delta on d90ab3616 | d3445424ac46d726d994ab583b6bcb33e38ec9d8af2a6a92fa56a713c085d571 |
+| PG30_WIP398_GREEN_ARCHIVE_URL | Green, Backend d90ab3616 | 4aa49b3bb14f33dc7d573995c6b5c250a02d4e1d70b57f352d290d9ea2214236 |
+| PG30_WIP398_BASES_URL | Historical Git objects | 4eb81351d32fb4a964aaf27f1721eb53a95f25aa6fb668ac13239a2c591f8425 |
 
 Use temporary read-only HTTPS URLs. Keep downloads outside the repository
 and public evidence. The isolated controller must directly inherit the pinned

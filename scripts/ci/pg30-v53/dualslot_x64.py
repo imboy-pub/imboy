@@ -2114,9 +2114,13 @@ def _remote_owner(otp, epmd, cookie, node, key):
         f'N = \'{node}\', K = {{<<"{PROJECTOR_CONSUMER}">>, <<"{key}">>}}, '
         'S = rpc:call(N,msg_journal_projector,status,[],5000), '
         'Root = rpc:call(N,application,get_env,[imboy_journal,projection_authority],5000), '
-        'case {S,Root} of '
+        'Grant = rpc:call(N,erlang,whereis,[msg_journal_grant_coordinator],5000), '
+        'Lane = rpc:call(N,erlang,whereis,[msg_journal_owned_lane],5000), '
+        'Provider = rpc:call(N,application,get_env,[imboy,projection_grant_provider],5000), '
+        'case {S,Root,Grant,Lane,Provider} of '
         '{#{managed:=true,callback_is_owned:=true,instance:=I,consumer_id:=C,halted:=false},'
-        '{ok,A}} when C =:= element(1,K) -> '
+        '{ok,A},G,L,{ok,msg_journal_grant_coordinator}} '
+        'when C =:= element(1,K), is_pid(G), is_pid(L), G =/= L -> '
         'case rpc:call(N,msg_journal_projection_remote,progress,[K],10000) of '
         '{ok,{A,{active,{O,E,H},J},J,R,J},remote} when R =< J -> '
         'Hash = fun(X) -> binary:encode_hex(crypto:hash(sha256,X),lowercase) end, '
@@ -2131,6 +2135,25 @@ def _remote_owner(otp, epmd, cookie, node, key):
                  "invalid remote owner witness")
     local, owner, epoch, handoff, pos = raw.split("|")
     return local, owner, int(epoch), handoff, int(pos)
+
+
+def require_live_owner(sql, key, target, snapshots, position):
+    """Match the actual owner in this PG to both live remote observations."""
+    prep.require(target in (BLUE_NODE, GREEN_NODE) and PART_KEY_RE.fullmatch(key)
+                 and len(snapshots) == 2 and all(snapshots), "live controller witness missing")
+    blue, green = snapshots
+    actor = blue[0] if target == BLUE_NODE else green[0]
+    prep.require(blue[0] != green[0] and blue[1:] == green[1:] and blue[1] == actor
+                 and blue[4] == position, "slot authority or progress mismatch")
+    row = sql(
+        "SELECT encode(sha256(convert_to(o.instance_id,'UTF8')),'hex'),o.epoch,"
+        "encode(sha256(convert_to(o.handoff_id,'UTF8')),'hex'),s.committed_p "
+        "FROM public.msg_journal_projector_owner o CROSS JOIN LATERAL "
+        "public.fn_msg_journal_owner_status(o.consumer_id,o.partition_key) s "
+        f"WHERE o.consumer_id='{PROJECTOR_CONSUMER}' AND o.partition_key='{key}' "
+        "AND s.phase='ACTIVE' AND s.generation=o.epoch AND s.lease_valid "
+        "AND current_setting('track_commit_timestamp')='on' AND NOT pg_is_in_recovery()")
+    prep.require(row.strip() == "|".join(map(str, blue[1:])), "live primary grant mismatch")
 
 
 def _writer_receipts(sql, key, start, end):
@@ -2265,6 +2288,8 @@ def _run_overlap_window(window_name, partition_key, nginx_expected_node, blue, g
                     for node in (BLUE_NODE, GREEN_NODE)]
 
     prior = witness()
+    if pair:
+        require_live_owner(admin_sql, partition_key, nginx_expected_node, prior, seq_before)
 
     mids = asyncio.run(_nginx_burst_async(
         controller_mod, domain_ws, tokens, signing_key, raw_dir, OVERLAP_BURST_MSGS, tag))
@@ -2296,6 +2321,8 @@ def _run_overlap_window(window_name, partition_key, nginx_expected_node, blue, g
     seq_end = _checkpoint_max_seq(admin_sql)
     seq_after, owner_after = _projection_sample(admin_sql, partition_key, pair)
     post = witness()
+    if pair:
+        require_live_owner(admin_sql, partition_key, nginx_expected_node, post, seq_after)
     blue_after = projector_slot_snapshot(otp_dir, epmd_port, cookie, BLUE_NODE)
     green_after = projector_slot_snapshot(otp_dir, epmd_port, cookie, GREEN_NODE)
     blue_post = set(slot_pg_client_ports(blue["unit"], None, pg_port))

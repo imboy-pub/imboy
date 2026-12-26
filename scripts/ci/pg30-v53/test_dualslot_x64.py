@@ -27,6 +27,24 @@ DEDICATED_BRANCH = "ci/pg30-x64-dualslot-rehearsal"
 
 
 class ProjectionSampleTests(unittest.TestCase):
+    def test_live_grant_requires_matching_primary_and_both_slots(self):
+        a, b, handoff = "a"*64, "b"*64, "d"*64
+        grants = [(i, a, 4, handoff, 7) for i in (a, b)]
+        row = f"{a}|4|{handoff}|7"
+
+        def check(pair, result=row, target=dsl.BLUE_NODE):
+            dsl.require_live_owner(lambda _: result, "c2c:1:2", target, pair, 7)
+
+        check(grants)
+        for other in (None, grants[0], (b, a, 5, handoff, 7), (b, a, 4, handoff, 6)):
+            with self.assertRaises(ValueError):
+                check([grants[0], other])
+        for bad in ("", row.replace(a, b), row.replace("4", "5"), row + "\n" + row):
+            with self.assertRaises(ValueError):
+                check(grants, bad)
+        with self.assertRaises(ValueError):
+            check(grants, target=dsl.GREEN_NODE)
+
     def test_legacy_and_398(self):
         key = "c2c:1:2"
         self.assertEqual(dsl._projection_sample(lambda _: "5", key, None), (5, None))
