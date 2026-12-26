@@ -17,7 +17,7 @@
 # =============================================================================
 set -uo pipefail
 
-cd "$(dirname "$0")/../.." || exit 1
+cd "$(dirname "$0")/../../.." || exit 1
 
 TMP_ROOT="$(mktemp -d /tmp/imboy_cs_deploy_test.XXXXXX)"
 MOCK_BIN="$TMP_ROOT/bin"
@@ -55,7 +55,7 @@ cat >"$TEST_SCRIPTS/lib/blue_green_deploy.sh" <<'STUB'
 #!/usr/bin/env bash
 # CSD-CLI-01 测试桩：只记录被调用与参数，可注入失败。
 printf 'BLUEGREEN %s\n' "$*" >>"$MOCK_LOG"
-[ "${MOCK_FAIL_AT:-}" != "backend" ] || exit 1
+[ "${MOCK_FAIL_AT:-}" != "backend" ] || { echo FAIL_BACKEND >>"$MOCK_LOG"; exit 1; }
 exit 0
 STUB
 chmod +x "$TEST_SCRIPTS/lib/blue_green_deploy.sh"
@@ -459,7 +459,7 @@ case "$*" in
   install*)
     exit 0 ;;
   *"build:widget"*)
-    [ "${MOCK_FAIL_AT:-}" = "build" ] && exit 1
+    [ "${MOCK_FAIL_AT:-}" != "build" ] || { log_event FAIL_WIDGET; exit 1; }
     D="$PWD/dist-widget"
     mkdir -p "$D/widget" "$D/assets" "$D/widget-assets"
     printf 'loader-js\n' >"$D/loader.js"
@@ -472,6 +472,7 @@ case "$*" in
     log_event BUN_BUILD_WIDGET
     exit 0 ;;
   *"build"*)
+    [ "${MOCK_FAIL_AT:-}" != "admin" ] || { log_event FAIL_ADMIN; exit 1; }
     mkdir -p "$PWD/dist"
     printf '<html>admin-ok</html>\n' >"$PWD/dist/index.html"
     log_event BUN_BUILD_ADMIN
@@ -491,6 +492,7 @@ for a in "$@"; do
   [ "$prev" = "--output" ] && out="$a"
   prev="$a"
 done
+[ "${MOCK_FAIL_AT:-}" != "web" ] || { log_event FAIL_WEB; exit 1; }
 mkdir -p "$out"
 printf '<html>web-ok</html>\n' >"$out/index.html"
 printf 'console.log(1);\n' >"$out/main.dart.js"
@@ -1066,6 +1068,26 @@ if [ -n "$bg_line" ] && [ -n "$admin_line" ] && [ -n "$widget_line" ] && [ -n "$
 else
   bad "all -l 总顺序错误" "bg=$bg_line admin=$admin_line widget=$widget_line swap=$swap_line web=$web_line readiness=$readiness_line"
 fi
+# Only the completed stages and the injected failure may appear, in order.
+for stage in backend admin build web; do
+  setup_fake_fs upgrade; write_env
+  printf 'DEPLOY_NODE_NAME=prod_%.10s\n' "$TEST_SOURCE_HEAD" >>"$ENV_FILE"
+  MOCK_FAIL_AT="$stage" run_component all -l -v --env-file "$ENV_FILE"
+  rc=$?
+  case "$stage" in
+    backend) expected="BLUEGREEN FAIL_BACKEND" ;;
+    admin) expected="BLUEGREEN FAIL_ADMIN" ;;
+    build) expected="BLUEGREEN BUN_BUILD_ADMIN FAIL_WIDGET" ;;
+    web) expected="BLUEGREEN BUN_BUILD_ADMIN BUN_BUILD_WIDGET SWAP_SYMLINK FAIL_WEB" ;;
+  esac
+  actual="$(awk '$1 ~ /^(BLUEGREEN|BUN_BUILD_ADMIN|BUN_BUILD_WIDGET|SWAP_SYMLINK|FLUTTER_BUILD|WEB_ACTIVATE|READINESS|FAIL_.*)$/ {print $1}' "$MOCK_LOG" | paste -sd ' ' -)"
+  if [ "$rc" -ne 0 ] && [ "$actual" = "$expected" ]; then
+    ok "all -l -v stops at $stage ($actual)"
+  else
+    bad "all -l -v unexpected failure sequence for $stage" "rc=$rc events=$actual $(tail -2 "$OUT")"
+  fi
+done
+
 # all 现在包含 web（本地 Flutter 构建）：不带 -l 必须在任何远端调用之前拒绝。
 setup_fake_fs upgrade; write_env
 run_component all --env-file "$ENV_FILE"
