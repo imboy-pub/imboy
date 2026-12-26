@@ -5,6 +5,26 @@ umask 077
 cd "$(dirname "$0")/../../../.."
 base=$PWD
 journal=$(cd "${1:?local Journal checkout required}" && pwd)
+unset FIXTURE_BLUE FIXTURE_GREEN
+image=imboy/pg18:3.7.0-2
+paths=("$base"/deps/*/ebin "$base"/ebin "$journal"/_build/test/lib/*/ebin)
+if [[ $# == 4 ]]; then
+  [[ $4 =~ ^sha256:[0-9a-f]{64}$ ]]
+  image=$4
+  FIXTURE_BLUE=$(cd "$2" && pwd)
+  FIXTURE_GREEN=$(cd "$3" && pwd)
+  export FIXTURE_BLUE FIXTURE_GREEN
+  paths=("$FIXTURE_BLUE"/*/ebin)
+  python3 -B - "$FIXTURE_BLUE" "$FIXTURE_GREEN" <<'PYBEAM'
+from pathlib import Path
+import sys
+def client(root):
+    path, = Path(root).glob("imboy-*/ebin/msg_journal_transport_client.beam")
+    return path.read_bytes()
+if client(sys.argv[1]) == client(sys.argv[2]):
+    raise SystemExit("identical transport clients")
+PYBEAM
+elif [[ $# != 1 ]]; then exit 2; fi
 work=$(mktemp -d)
 cid=
 cleanup() {
@@ -22,24 +42,25 @@ for n in client server; do
     -extfile "$n.ext" -days 1 -out "$n.pem" 2>/dev/null
 done
 openssl x509 -in client.pem -outform DER -out client.der
-POSTGRES_PASSWORD=$(openssl rand -hex 32)
+POSTGRES_PASSWORD=$(openssl rand -hex 24)
 export POSTGRES_PASSWORD IMBOYENV=test
-cid=$(docker run --rm --pull=never -d -e POSTGRES_PASSWORD -p 127.0.0.1::5432 imboy/pg18:3.7.0-2 \
-  postgres -c shared_preload_libraries=pg_jieba,timescaledb,pg_stat_statements)
+cid=$(docker run --rm --pull=never -d -e POSTGRES_PASSWORD -e POSTGRES_USER=pg30_bootstrap -e POSTGRES_DB=imboy_pg30_isolated -p 127.0.0.1::5432 "$image" \
+  postgres -c "listen_addresses=*" -c timescaledb.telemetry_level=off -c shared_preload_libraries=pg_jieba,timescaledb,pg_stat_statements)
 endpoint=$(docker port "$cid" 5432/tcp)
 [[ $endpoint =~ ^127\.0\.0\.1:([0-9]+)$ ]]
 export FIXTURE_PORT="${BASH_REMATCH[1]}"
 for _ in {1..60}; do
-  if docker exec "$cid" pg_isready -h 127.0.0.1 -U postgres >/dev/null; then break; fi
+  if docker exec "$cid" pg_isready -h 127.0.0.1 -U pg30_bootstrap >/dev/null; then break; fi
   sleep 1
 done
-docker exec -i "$cid" psql -Xq -v ON_ERROR_STOP=1 -U postgres <<SQL
+docker exec -i "$cid" psql -Xq -v ON_ERROR_STOP=1 -U pg30_bootstrap -d postgres <<SQL
 CREATE ROLE imboy LOGIN SUPERUSER PASSWORD '$POSTGRES_PASSWORD';
-CREATE DATABASE imboy_pg30_isolated OWNER imboy;
+SELECT 'CREATE DATABASE imboy_pg30_isolated' WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname='imboy_pg30_isolated') \gexec
+ALTER DATABASE imboy_pg30_isolated OWNER TO imboy;
 SQL
 export PGDATABASE=imboy_pg30_isolated
 export PYTHONPATH="$base/scripts/ci/pg30-v53"
-sql() { docker exec -i "$cid" psql -XqAt -v ON_ERROR_STOP=1 -U postgres -d "$PGDATABASE"; }
+sql() { docker exec -i "$cid" psql -XqAt -v ON_ERROR_STOP=1 -U pg30_bootstrap -d "$PGDATABASE"; }
 python3 -B - "$base" <<'PYEXT' | sql
 import sys
 from pathlib import Path
@@ -96,7 +117,7 @@ python3 -B -c 'import dualslot_x64 as d; d._install_checkpoint_audit(print)' |
   sql
 erlc -Werror "$base/test/acceptance/delivery/pg30v52/owner_remote.erl"
 # OTP exceptions can include capability-bearing call arguments. Keep raw output private.
-if ! erl -noshell -no_dot_erlang -pa "$base"/deps/*/ebin "$base"/ebin "$journal"/_build/test/lib/*/ebin \
+if ! erl -noshell -no_dot_erlang -pa "${paths[@]}" \
     -s owner_remote run -s init stop >fixture.log 2>&1; then
   grep -E '^owner_stage=(setup|slots|outbox|generation_[1-5]|freeze)$' fixture.log >&2 || true
   echo "remote owner rehearsal failed" >&2
@@ -111,7 +132,7 @@ import dualslot_x64 as d
 
 def query(sql):
     return subprocess.check_output(
-        ["docker", "exec", "-i", sys.argv[1], "psql", "-XqAt", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "imboy_pg30_isolated"],
+        ["docker", "exec", "-i", sys.argv[1], "psql", "-XqAt", "-v", "ON_ERROR_STOP=1", "-U", "pg30_bootstrap", "-d", "imboy_pg30_isolated"],
         input=sql, text=True)
 
 

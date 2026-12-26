@@ -78,9 +78,9 @@ context(Root, Priv) ->
 exercise(Peer, Root, Priv) ->
     {ok, Server} = peer:call(Peer, imboy_journal_cluster, server_id, []),
     {ok, Config} = application:get_env(imboy, journal_transport_remote),
-    Blue = slot(Config, Root, Priv),
+    Blue = slot("BLUE", Config, Root, Priv),
     try
-        Green = slot(Config, Root, Priv),
+        Green = slot("GREEN", Config, Root, Priv),
         try
             rotate({Peer, Server}, context(Root, Priv), Priv, Blue, Green)
         after
@@ -90,11 +90,26 @@ exercise(Peer, Root, Priv) ->
         peer:stop(Blue)
     end.
 
-slot(Config, Root, Priv) ->
+slot(Label, Config, Root, Priv) ->
     {ok, P, _} = peer:start_link(#{
         connection => standard_io, args => ["-no_dot_erlang", "+S", "2:2"]
     }),
     true = peer:call(P, code, set_path, [[filename:absname(X) || X <- code:get_path()], cache]),
+    Lib = os:getenv("FIXTURE_" ++ Label),
+    case Lib of
+        false ->
+            ok;
+        _ ->
+            [Dir] = filelib:wildcard(Lib ++ "/imboy-*/ebin"),
+            true = peer:call(P, code, replace_path, [imboy, Dir]),
+            lists:foreach(
+                fun(Mod) ->
+                    {module, Mod} = peer:call(P, code, ensure_loaded, [Mod]),
+                    Dir = filename:dirname(peer:call(P, code, which, [Mod]))
+                end,
+                [msg_journal_projector, msg_journal_transport_client, message_ds]
+            )
+    end,
     ok = peer:call(P, ?MODULE, start_slot, [Config, Root, Priv], 20000),
     P.
 
@@ -196,9 +211,9 @@ rotate(S, #{authority := Root} = Ctx, Priv, Blue, Green) ->
         {4, GP, GI, 4},
         {5, BP, BI, 5}
     ]} =
-        epgsql:equery(connect("postgres"), "SELECT * FROM fixture_audit ORDER BY seq", []),
+        epgsql:equery(connect("pg30_bootstrap"), "SELECT * FROM fixture_audit ORDER BY seq", []),
     {ok, _, [{5}]} = epgsql:equery(
-        connect("postgres"),
+        connect("pg30_bootstrap"),
         "SELECT count(*) FROM public.msg_store_staging s JOIN public.msg_journal_projector_decision d "
         "ON s.conv_seq=d.through_seq AND s.xmin::text=d.commit_xid::text "
         "WHERE s.msg_id='owner-'||s.conv_seq AND s.from_id=1 AND s.to_id=2",
@@ -226,7 +241,7 @@ connect(Role) ->
         "127.0.0.1",
         case Role of
             "imboy" -> "imboy";
-            _ -> "postgres"
+            _ -> "pg30_bootstrap"
         end,
         os:getenv("POSTGRES_PASSWORD"),
         #{
@@ -330,7 +345,7 @@ proof(S, A, B) ->
 
 read_outbox(S, Root, Blue, Green, BI) ->
     io:format("owner_stage=outbox~n"),
-    Conn = connect("postgres"),
+    Conn = connect("pg30_bootstrap"),
     {ok, 1} = epgsql:equery(
         Conn,
         "INSERT INTO public.enterprise_message_origin "
