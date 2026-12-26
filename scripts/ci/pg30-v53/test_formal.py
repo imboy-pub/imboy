@@ -269,13 +269,63 @@ class SidecarAndNegatives(unittest.TestCase):
         cases = {name: {"pass": True} for name in
                  ("omit_sender", "drop_family", "drop_recipient_frames", "wrong_checkpoint", "skip_sends")}
         formal.validate_negative_summary({"all_pass": True, "failures": [], "cases": cases})
-        for change in ({"all_pass": False}, {"failures": ["skip_sends"]},
+        renamed = dict(cases)
+        renamed["not_reviewed"] = renamed.pop("drop_family")
+        for change in ({"all_pass": False}, {"failures": ["skip_sends"]}, {"cases": renamed},
                        {"cases": {k: {"pass": True} for k in list(cases)[:-1]}},
                        {"cases": {**cases, "skip_sends": {"pass": False}}}):
             doc = {**{"all_pass": True, "failures": [], "cases": cases}, **change}
             with self.subTest(change=change):
                 with self.assertRaises(ValueError):
                     formal.validate_negative_summary(doc)
+
+
+class BoundRunTests(unittest.TestCase):
+    def test_signed_target_and_canonical_ledger_required_even_for_early_refusal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = SimpleNamespace(node="blue", pg_container="fixture", epmd_port=25050,
+                                  ws_url="ws://127.0.0.1", http_base="http://127.0.0.1")
+            pg = dict(container_id="d"*64, system_identifier="721", owner="fixture", port=25150)
+            seen = dict(tar_sha256="a"*64, beam_sha256={"app": "b"*64})
+            fault = "omit-sender:alice"
+            plan = dict(profile="negative_control", run_id="neg-omit_sender-fixture", group_id="1",
+                        matrix_id="matrix", planned_digest="c"*64, outage_seconds=30)
+            meta = dict(plan, **vars(cfg), fault=fault, candidate=seen, pg_host="127.0.0.1",
+                        pg_port=pg["port"], pg_db=formal.prep.PG_DB, pg_user="imboy", pg_container_id="d"*64)
+            for name, data in (("plan", plan), ("meta", meta), ("receipt", dict(plan, fault=fault, verdict="FAIL"))):
+                (root / (name + ".json")).write_text(json.dumps(data))
+            (root / "ledger.jsonl").touch()
+            rows = [dict(plan, event="run_start", seq=1, fault=fault),
+                    dict(event="pg_target_bound", seq=2, candidate=seen, signed_client_requests=True,
+                         owner="fixture", container="fixture", container_id="d"*64, pg_system_id="721",
+                         pg_database=formal.prep.PG_DB), dict(event="run_finished", seq=3, verdict="FAIL")]
+            controller = mock.Mock()
+            controller.read_ledger.return_value = rows
+            controller.build_plan.return_value = plan
+
+            def check():
+                formal._bound_run(controller, root, plan["profile"], plan["run_id"], "1", cfg, pg, seen, fault)
+
+            check()
+            for field, value in (("container_id", "e"*64), ("pg_system_id", "722"), ("candidate", {}),
+                                 ("signed_client_requests", False), ("seq", 3)):
+                with mock.patch.dict(rows[1], {field: value}), self.assertRaises(ValueError):
+                    check()
+            with mock.patch.dict(rows[0], {"fault": "skip-sends"}), self.assertRaises(ValueError):
+                check()
+            controller.read_ledger.return_value = rows[:2] + [
+                dict(event="pg_stop_command_started", seq=3), dict(rows[-1], seq=4)]
+            with self.assertRaises(ValueError):
+                check()
+
+    def test_wrong_negative_cause_is_rejected(self):
+        cases = {name: {"pass": True, "rc": 3, "verdict": "FAIL", "codes": ["other"]}
+                 for name in formal.NEGATIVES}
+        with mock.patch.object(formal, "_bound_run", return_value=(
+                {"violations": [{"code": "other"}]}, {}, [], {})), self.assertRaisesRegex(ValueError, "wrong reason"):
+            formal._validate_negatives(None, Path("."), dict(all_pass=True, failures=[], cases=cases),
+                                       None, {"owner": "fixture"}, {}, "1")
 
 
 class ArgvAndMarker(unittest.TestCase):
@@ -447,6 +497,21 @@ class FormalHoldSequencing(unittest.TestCase):
         for label, receipt in cases:
             with self.subTest(case=label):
                 self._assert_holds(receipt)
+
+    def test_short_failure_precedes_all_other_windows(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            args = self._run_args(Path(tmp))
+            args[6] = dual_slot_doc()["candidate"]
+            args[-2] = lambda: args[6]
+            with (mock.patch.dict(formal.os.environ, args[3]), mock.patch.object(formal.prep, "native_actions"),
+                  mock.patch.object(formal, "_short_gate", side_effect=ValueError("short refused")),
+                  mock.patch.object(formal, "negative_controls") as neg,
+                  mock.patch.object(formal, "controller_window") as window,
+                  self.assertRaisesRegex(ValueError, "short refused")):
+                formal.run(*args, bluegreen=dual_slot_doc())
+            neg.assert_not_called()
+            window.assert_not_called()
+            self.assertEqual(json.loads(args[-1].read_text())["phase"], "short_rehearsal")
 
     def test_bluegreen_none_is_rejected_without_side_effects(self):
         self._assert_holds(None)

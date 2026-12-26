@@ -8,6 +8,7 @@ lane, this module only orchestrates, observes bounded evidence and refuses on
 any missing proof.
 """
 import json
+import os
 import re
 import subprocess
 import time
@@ -37,7 +38,7 @@ RTC_SEED = "test/acceptance/delivery/pg30v52/rtc_fixture_seed.sql"
 SIDECAR_SCRIPT = "test/acceptance/delivery/pg30v52/pg30v52_rtc_sidecar.py"
 MINT_SCRIPT = "test/acceptance/delivery/pg30acc/mint_token.escript"
 RTC_ROLES = {"rtc_a": (900201, "88111"), "rtc_b": (900202, "88112")}
-FAILURE_PHASES = frozenset({"bluegreen_gate", "negative_controls", "rtc_fixture_seed", "rtc_tokens",
+FAILURE_PHASES = frozenset({"bluegreen_gate", "short_rehearsal", "negative_controls", "rtc_fixture_seed", "rtc_tokens",
                             "sidecar_arm", "controller_launch", "controller_result", "sidecar_result",
                             "receipt"})
 
@@ -241,10 +242,118 @@ def validate_sidecar_receipt(doc, run_id):
     return {"verdict": "PASS", "profile": PROFILE}
 
 
+NEGATIVES = {
+    "omit_sender": ("omit-sender:alice", {"sender_or_recipient_not_started"}),
+    "drop_family": ("drop-family:c2g", {"actual_sends_zero", "accepted_below_expected"}),
+    "drop_recipient_frames": ("drop-recipient-frames:bob", {"message_missing"}),
+    "wrong_checkpoint": ("wrong-checkpoint", {"recovery_projection_not_caught_up"}),
+    "skip_sends": ("skip-sends", {"actual_sends_zero", "accepted_below_expected"}),
+}
+
+
+def _one(events, name):
+    rows = [row for row in events if row.get("event") == name]
+    prep.require(len(rows) == 1, "missing or repeated stock ledger marker: " + name)
+    return rows[0]
+
+
+def _bound_run(controller, directory, profile, run_id, group, cfg, pg, seen, fault=None):
+    """Read only the original run directory and rebuild its canonical plan."""
+    prep.require(directory.is_dir() and not directory.is_symlink(), "invalid stock evidence directory")
+    plan = json.loads(prep.regular(directory / "plan.json").read_text())
+    receipt = json.loads(prep.regular(directory / "receipt.json").read_text())
+    events = controller.read_ledger(prep.regular(directory / "ledger.jsonl"))
+    matrix = controller.load_json(controller.DEFAULT_MATRIX)
+    expected = controller.build_plan(matrix, profile, run_id, group, str(directory))
+    prep.require(plan == expected and all(type(r.get("seq")) is int and r["seq"] == n
+                                         for n, r in enumerate(events, 1)), "stock plan or ledger changed")
+    controller.validate_run_plan(plan, fault)
+    start, bound, end = (_one(events, k) for k in ("run_start", "pg_target_bound", "run_finished"))
+    verdict = "FAIL" if fault else "PASS"
+    prep.require(start is events[0] and end is events[-1] and end["verdict"] == receipt["verdict"] == verdict
+                 and start["outage_seconds"] == plan["outage_seconds"] and start["group_id"] == plan["group_id"]
+                 and all(row.get("fault") == fault and all(row.get(k) == plan[k] for k in
+                         ("run_id", "profile", "matrix_id", "planned_digest")) for row in (start, receipt)),
+                 "stock run, profile, fault or verdict mismatch")
+    prep.require(bound["candidate"] == seen and bound["signed_client_requests"] is True
+                 and bound["container"] == cfg.pg_container and bound["container_id"] == pg["container_id"]
+                 and bound["owner"] == pg["owner"] and bound["pg_database"] == prep.PG_DB
+                 and bound["pg_system_id"] == pg["system_identifier"], "stock target drift")
+    meta = json.loads(prep.regular(directory / "meta.json").read_text())
+    live = dict(run_id=run_id, profile=profile, fault=fault, candidate=seen, node=cfg.node,
+                http_base=cfg.http_base, ws_url=cfg.ws_url, epmd_port=cfg.epmd_port, group_id=str(group),
+                pg_host="127.0.0.1", pg_port=pg["port"], pg_db=prep.PG_DB, pg_user="imboy",
+                pg_container=cfg.pg_container, pg_container_id=pg["container_id"])
+    prep.require(all(meta[k] == value for k, value in live.items()), "run metadata belongs to another target")
+    if fault == "omit-sender:alice":
+        prep.require(not any(r["event"] in ("pg_stop_command_started", "pg_restart_command_started")
+                             for r in events), "missing sender must fail before outage")
+    else:
+        stop, down, restart, ready = (_one(events, k) for k in (
+            "pg_stop_command_started", "pg_down_detected", "pg_restart_command_started", "pg_ready"))
+        prep.require(receipt.get("candidate") == seen and bound["seq"] < stop["seq"] < down["seq"]
+                     < restart["seq"] < ready["seq"] < end["seq"] and down["pg_status"] == "NO_RESPONSE"
+                     and ready["pg_system_id"] == pg["system_identifier"]
+                     and all(row["container_id"] == pg["container_id"] and row["container"] == cfg.pg_container
+                             for row in (stop, restart)), "stock outage target or order mismatch")
+    return receipt, plan, events, meta
+
+
+def _validate_negatives(controller, ev, summary, cfg, pg, seen, group):
+    proof = validate_negative_summary(summary)
+    receipts = {}
+    for name, (fault, codes) in NEGATIVES.items():
+        directory = ev / name
+        run_id = "neg-" + name + "-" + pg["owner"]
+        doc, _, events, _ = _bound_run(controller, directory, "negative_control", run_id, group, cfg, pg, seen, fault)
+        case = summary["cases"][name]
+        observed = {v["code"] for v in doc["violations"]}
+        prep.require(case["rc"] == (3 if name == "omit_sender" else 1) and case["verdict"] == "FAIL"
+                     and sorted(observed) == case["codes"] and codes <= observed,
+                     "negative control failed for the wrong reason")
+        if name == "drop_recipient_frames":
+            pre = _one(events, "pre_recovery_check")
+            prep.require(pre["missing_deliveries"] and pre["seq"] < _one(events, "pg_restart_command_started")["seq"],
+                         "negative loss was not detected before recovery")
+        if name == "wrong_checkpoint":
+            rec = json.loads(prep.regular(directory / "reconcile.json").read_text())
+            prep.require(rec["ok"] is False and rec["wrong_checkpoint_bias"] > 0, "checkpoint negative missing")
+        if name == "drop_family":
+            prep.require(any(v.get("family") == "c2g" for v in doc["violations"]), "C2G negative missing")
+        if name == "skip_sends":
+            prep.require(doc["actual_sent_total"] == 0 and
+                         sum(r["event"] == "role_connected" for r in events) == 4, "skip-sends negative missing")
+        receipts[name] = prep.digest(directory / "receipt.json")
+    return dict(proof, receipt_sha256=receipts)
+
+
+def _verify_success(controller, directory, profile, run_id, group, cfg, pg, seen):
+    doc, plan, events, meta = _bound_run(controller, directory, profile, run_id, group, cfg, pg, seen)
+    rec = json.loads(prep.regular(directory / "reconcile.json").read_text())
+    pre = _one(events, "pre_recovery_check")
+    prep.require(pre["seq"] < _one(events, "pg_restart_command_started")["seq"]
+                 and not pre["missing_deliveries"] and rec["ok"] is True and doc["fault"] is None,
+                 "missing pre-recovery or reconciliation proof")
+    errors = []
+    timing = controller.check_observation(events, lambda *args: errors.append(args),
+                                          minimum=plan["outage_seconds"], require_candidate=True)
+    prep.require(not errors and timing is not None and doc["outage"] == meta["outage"]
+                 and rec["failures"] == [] and rec["checkpoint_lag"] == [] and rec["journal_domain_partitions"]
+                 and doc["pg_ready_to_reconcile_s"] == rec["pg_ready_to_reconcile_s"]
+                 and bounded_seconds(rec["pg_ready_to_reconcile_s"], PROJECTION_BUDGET_S) is not None,
+                 "unconfirmed continuous outage or incomplete recovery")
+    checked = controller.evaluate_acceptance(plan, events[:-1], rec, meta, meta["pre_recovery"])
+    prep.require(checked["verdict"] == "PASS" and all(doc[k] == v for k, v in checked.items())
+                 and doc["planned_total"] == plan["planned_send_total"]
+                 and doc["projection_catchup_wall_s"] == rec["projection_catchup_wall_s"],
+                 "stock verdict cannot be reproduced")
+    return doc, plan, events
+
+
 def validate_negative_summary(doc):
     prep.require(isinstance(doc, dict) and doc.get("all_pass") is True and
                  doc.get("failures") == [] and isinstance(doc.get("cases"), dict) and
-                 len(doc["cases"]) == 5 and
+                 set(doc["cases"]) == set(NEGATIVES) and
                  all(isinstance(case, dict) and case.get("pass") is True
                      for case in doc["cases"].values()),
                  "negative controls did not fail closed in all five reviewed cases")
@@ -331,21 +440,23 @@ def stop_sidecar(proc):
     return proc.returncode
 
 
-def negative_controls(env, python, repo, cfg, pg, root, tokens_path, key_path):
+def negative_controls(env, python, repo, cfg, pg, root, tokens_path, key_path, controller, seen, group):
     # The reviewed stock script owns every case assertion and the summary verdict.
     ev = root / "negative.private"
-    extra = []
+    extra = ["--candidate-tar", str(cfg.candidate_tar), "--candidate-sha256", seen["tar_sha256"],
+             "--group-id", str(group)]
     for key, value in (("--cookie-file", cfg.cookie_file), ("--epmd-port", str(cfg.epmd_port)),
                        ("--pg-port", str(pg["port"])), ("--pg-user", "imboy"), ("--pg-db", prep.PG_DB),
                        ("--pg-password-file", cfg.pg_password_file), ("--pg-owner", pg["owner"]),
                        ("--tokens-file", str(root / tokens_path)), ("--sign-key-file", str(root / key_path)),
                        ("--http-base", cfg.http_base), ("--ws-url", cfg.ws_url)):
         extra += [key, str(value)]
-    script_env = dict(env, PY=str(python), EV_DIR=str(ev), PG30V52_CONTAINER=cfg.pg_container,
+    script_env = dict(env, PY=str(python), PG30V52_NEG_SUFFIX=pg["owner"], EV_DIR=str(ev), PG30V52_CONTAINER=cfg.pg_container,
                       PG30V52_CONTAINER_ID=pg["container_id"], PG30V52_NODE=cfg.node)
     prep.command(["bash", str(repo / NEG_SCRIPT), *extra], "reviewed negative controls",
                  env=script_env, timeout=1500)
-    return validate_negative_summary(json.loads(prep.regular(ev / "summary.json").read_text()))
+    summary = json.loads(prep.regular(ev / "summary.json").read_text())
+    return _validate_negatives(controller, ev, summary, cfg, pg, seen, group)
 
 
 def controller_window(controller, cfg, root, env, pg, candidate, seen, group, repo, python,
@@ -365,7 +476,8 @@ def controller_window(controller, cfg, root, env, pg, candidate, seen, group, re
             run = subprocess.run(args, cwd=str(repo), env=env, capture_output=True,
                                  text=True, timeout=CLI_BUDGET_S, check=False)
             prep.require(run.returncode == 0, f"controller exited {run.returncode}")
-            receipt = json.loads(prep.regular(run_dir / "receipt.json").read_text())
+            receipt, _, _ = _verify_success(controller, run_dir, PROFILE, pg["owner"] + FORM_SUFFIX,
+                                             group, cfg, pg, seen)
             proof = validate_controller_receipt(receipt, candidate)
             sidecar_rc = stop_sidecar(sidecar)
             sidecar = None
@@ -373,9 +485,26 @@ def controller_window(controller, cfg, root, env, pg, candidate, seen, group, re
             validate_sidecar_receipt(json.loads(prep.regular(out_dir / "receipt.json").read_text()),
                                      pg["owner"] + FORM_SUFFIX)
             prep.require(bind() == seen, "candidate binding changed during the formal window")
+            proof["stock_receipt_sha256"] = prep.digest(run_dir / "receipt.json")
+            proof["rtc_receipt_sha256"] = prep.digest(out_dir / "receipt.json")
             return proof
         finally:
             stop_sidecar(sidecar)
+
+
+def _short_gate(controller, cfg, root, env, pg, candidate, seen, group, tokens_path, key_path, bind):
+    import short_v53 as short
+    from live_v53 import TARGET_ROLES
+    result = short.run(controller, cfg, root, env, pg, candidate, seen, group, TARGET_ROLES,
+                       tokens_path, key_path, bind, root / short.SHORT_FAILURE)
+    directory = root / "short.private"
+    receipt, plan, events = _verify_success(controller, directory, short.PROFILE, pg["owner"] + short.RUN_SUFFIX,
+                                            group, cfg, pg, seen)
+    short.session_records(events, TARGET_ROLES, pg, seen)
+    digest = prep.digest(directory / "receipt.json")
+    prep.require(result == short.public_short(receipt, digest, plan, pg, seen, events),
+                 "short summary differs from original signed run")
+    return digest
 
 
 def run(controller, cfg, root, env, pg, candidate, seen, group, repo, python, seed_sql,
@@ -386,12 +515,22 @@ def run(controller, cfg, root, env, pg, candidate, seen, group, repo, python, se
         # tree, package and PG instance, nothing runs and no side effect happens.
         prep.require(bluegreen is not None, "formal lane runs only with same-package bluegreen evidence")
         gate = validate_bluegreen(bluegreen, candidate, pg)
+        authorize(True, os.environ)
+        prep.native_actions()
+        prep.require(seen == {"tar_sha256": candidate["archive_sha256"],
+                              "beam_sha256": candidate["archive_beam_sha256"]} and bind() == seen,
+                     "live candidate differs before rehearsal")
+        state["phase"] = "short_rehearsal"
+        short_digest = _short_gate(controller, cfg, root, env, pg, candidate, seen, group, tokens_path, key_path, bind)
         run_dir = root / "formal.private"
         out_dir = root / "rtc-formal.private"
         log_dir = root / "formal-logs.private"
         state["phase"] = "negative_controls"
         log_dir.mkdir(mode=0o700)
-        negatives = negative_controls(env, python, repo, cfg, pg, root, tokens_path, key_path)
+        prep.require(bind() == seen, "candidate drift before negative controls")
+        negatives = negative_controls(env, python, repo, cfg, pg, root, tokens_path, key_path,
+                                      controller, seen, group)
+        prep.require(bind() == seen, "candidate drift after negative controls")
         state["phase"] = "rtc_fixture_seed"
         seed_rtc_fixture(repo, seed_sql, pg)
         state["phase"] = "rtc_tokens"
@@ -402,7 +541,8 @@ def run(controller, cfg, root, env, pg, candidate, seen, group, repo, python, se
         proof = controller_window(controller, cfg, root, env, pg, candidate, seen, group, repo,
                                   python, run_dir, out_dir, log_dir, tokens_path, key_path,
                                   rtc_tokens, bind)
-        proof["negative_controls"] = "PASS" if negatives["all_pass"] else "FAIL"
+        proof.update(short_receipt_sha256=short_digest, negative_receipts=negatives["receipt_sha256"],
+                     negative_controls="PASS", short_window="PASS")
         proof["rtc_sidecar"] = "PASS"
         proof["a2_a3_a4"] = gate["a2_a3_a4"]
         proof["blue_green_rollback"] = gate["blue_green_rollback"]
