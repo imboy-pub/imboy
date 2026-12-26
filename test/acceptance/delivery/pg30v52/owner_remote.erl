@@ -1,5 +1,5 @@
 -module(owner_remote).
--export([init/1, run/0, start_slot/3, slot_request/1, pool_connection/0]).
+-export([init/1, run/0, start_slot/4, slot_request/1, pool_connection/0]).
 -define(K, {<<"postgres-projector-v1">>, <<"c2c:1:2">>}).
 -define(D, {<<"lab">>, <<"t">>, <<"line1">>}).
 -define(R, msg_journal_projection_remote).
@@ -61,7 +61,7 @@ setup(Peer, Root) ->
     }),
     persistent_term:put({msg_journal_route, mode}, remote),
     {ok, _} = msg_journal_transport_client:start_link(),
-    ready(Root, 50).
+    ready(Root, {none, 0, 0, 0}, 50).
 
 context(Root, Priv) ->
     Writer = connect("imboy_journal_decision_coordinator"),
@@ -82,21 +82,60 @@ exercise(Peer, Root, Priv) ->
         Peer, ra, member_overview, [Server, 5000], 10000
     ),
     {ok, Config} = application:get_env(imboy, journal_transport_remote),
-    Blue = slot("BLUE", Config, Root, Priv),
-    try
-        Green = slot("GREEN", Config, Root, Priv),
+    Ctx = context(Root, Priv),
+    Blue = slot("BLUE", Config, Root, Priv, {none, 0, 0, 0}),
+    {Node, Old} =
         try
-            rotate({Peer, Server}, context(Root, Priv), Priv, Blue, Green)
+            Green = slot("GREEN", Config, Root, Priv, {none, 0, 0, 0}),
+            try
+                Plan = rotate({Peer, Server}, Ctx, Priv, Blue, Green),
+                {peer:call(Blue, erlang, node, []), Plan}
+            after
+                peer:stop(Green)
+            end
         after
-            peer:stop(Green)
-        end
+            peer:stop(Blue)
+        end,
+    restart_blue(Node, Old, Config, Root, Priv, Ctx).
+
+restart_blue(Node, Old, Config, Root, Priv, Ctx) ->
+    Previous = actor(Old),
+    Expected = {{active, Previous, 5}, 5, 0, 5},
+    New = slot("BLUE", Config, Root, Priv, Expected),
+    try
+        'pg30_owner_BLUE@127.0.0.1' = Node = peer:call(New, erlang, node, []),
+        {I, _} = ask(New, identity),
+        true = I =/= element(1, Previous),
+        {error, projector_identity_mismatch} = ask(New, {install, none, Old}),
+        {error, stale_renewal} = ask(New, {renew, Old, 120000}),
+        {error, not_projection_owner} = ask(New, run),
+        {ok, {Root, {active, Previous, 5}, 5, 0, 5}, remote} = ?R:progress(?K),
+        Next = {I, 6, <<"restart-six">>},
+        Auth = grant(Next, Root),
+        ok = ask(New, {install, Old, Auth}),
+        ok = ask(New, run),
+        denied = ask(New, {deny, Old, 5, <<"stale">>}),
+        io:format("owner_stage=freeze~n"),
+        ok = msg_journal_decision_relay:transition(Ctx, ?K, freeze, Auth, 0),
+        {ok, {Root, {frozen, Next, 5}, 5, 0, 5}, remote} = ?R:progress(?K)
     after
-        peer:stop(Blue)
+        peer:stop(New)
     end.
 
-slot(Label, Config, Root, Priv) ->
+slot(Label, Config, Root, Priv, Expected) ->
     {ok, P, _} = peer:start_link(#{
-        connection => standard_io, args => ["-no_dot_erlang", "+S", "2:2"]
+        connection => standard_io,
+        args => [
+            "-no_dot_erlang",
+            "+S",
+            "2:2",
+            "-name",
+            "pg30_owner_" ++ Label ++ "@127.0.0.1",
+            "-start_epmd",
+            "false",
+            "-dist_listen",
+            "false"
+        ]
     }),
     true = peer:call(P, code, set_path, [[filename:absname(X) || X <- code:get_path()], cache]),
     Lib = os:getenv("FIXTURE_" ++ Label),
@@ -114,10 +153,10 @@ slot(Label, Config, Root, Priv) ->
                 [msg_journal_projector, msg_journal_transport_client, message_ds]
             )
     end,
-    ok = peer:call(P, ?MODULE, start_slot, [Config, Root, Priv], 20000),
+    ok = peer:call(P, ?MODULE, start_slot, [Config, Root, Priv, Expected], 20000),
     P.
 
-start_slot(Config, Root, Priv) ->
+start_slot(Config, Root, Priv, Expected) ->
     {ok, _} = application:ensure_all_started(ssl),
     application:set_env(imboy_journal, projection_authority, Root),
     application:set_env(imboy_journal, required_consumers, [element(1, ?K)]),
@@ -130,7 +169,7 @@ start_slot(Config, Root, Priv) ->
     spawn(fun() ->
         true = register(owner_fixture, self()),
         {ok, _} = msg_journal_transport_client:start_link(),
-        ready(Root, 50),
+        ready(Root, Expected, 50),
         undefined = whereis(imboy_journal_cluster),
         ok = application:set_env(imboy, projection_controller, owner_fixture),
         ok = application:set_env(imboy, sql_driver, pgsql),
@@ -289,10 +328,7 @@ rotate(S, #{authority := Root} = Ctx, Priv, Blue, Green) ->
         []
     ),
     read_outbox(S, Root, Blue, Green, BI),
-    io:format("owner_stage=freeze~n"),
-    ok = msg_journal_decision_relay:transition(Ctx, ?K, freeze, AuthE, 0),
-    {ok, {Root, {frozen, Last, 5}, 5, 0, 5}, remote} = ?R:progress(?K),
-    ok.
+    AuthE.
 
 check_renewal(Blue, Green, Root, Auth) ->
     Id = actor(Auth),
@@ -315,15 +351,15 @@ check_renewal(Blue, Green, Root, Auth) ->
     {ok, {Root, {active, Id, 1}, 1, 0, 1}, remote} = ?R:progress(?K),
     epgsql:close(Db).
 
-ready(_, 0) ->
+ready(_, _, 0) ->
     error(remote_unavailable);
-ready(Root, N) ->
+ready(Root, {Owner, J, R, Head} = Expected, N) ->
     case ?R:progress(?K) of
-        {ok, {Root, none, 0, 0, 0}, remote} ->
+        {ok, {Root, Owner, J, R, Head}, remote} ->
             ok;
         _ ->
             timer:sleep(100),
-            ready(Root, N - 1)
+            ready(Root, Expected, N - 1)
     end.
 
 connect(Role) ->
@@ -451,7 +487,15 @@ roundtrip(S, #{authority := Root} = Ctx, Priv, Auth, Denied, Prev, Conn, OtherCo
             {ok, {Root, {frozen, Other, N}, N, 0, Next}, remote} = ?R:progress(?K),
             {ok, {error, decision_rejected}, remote} = submit(Delayed),
             denied = ask(OtherConn, {deny, Prev, N, Id}),
-            {ok, {Root, {frozen, Other, N}, N, 0, Next}, remote} = ?R:progress(?K);
+            {ok, {Root, {frozen, Other, N}, N, 0, Next}, remote} = ?R:progress(?K),
+            ok = msg_journal_decision_relay:transition(Ctx, ?K, freeze, Prev, 0),
+            ok = msg_journal_decision_relay:transition(Ctx, ?K, reserve, Auth, 0),
+            ok = msg_journal_decision_relay:transition(Ctx, ?K, reserve, Auth, 0),
+            {ok, {Root, {installed, Owner, N}, N, 0, Next}, remote} = ?R:progress(?K),
+            denied = ask(Conn, {deny, Auth, N, Id}),
+            denied = ask(OtherConn, {deny, Prev, N, Id}),
+            {ok, {error, decision_rejected}, remote} = submit(Delayed),
+            {ok, {Root, {installed, Owner, N}, N, 0, Next}, remote} = ?R:progress(?K);
         _ ->
             ok
     end,
