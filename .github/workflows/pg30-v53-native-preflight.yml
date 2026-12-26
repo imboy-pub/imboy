@@ -8,7 +8,7 @@ name: PG30 latest main native x64 formal admission
 # first push is admitted, and reruns are rejected.
 on:
   push:
-    branches: [ci/pg30-latest-main-x64-formal]
+    branches: [ci/pg30-latest-main-x64-formal, ci/pg30-wip398-native-r2]
 
 permissions:
   contents: read
@@ -26,6 +26,7 @@ jobs:
       run:
         working-directory: backend-frozen
     env:
+      PG30_WIP398_SHA256: ${{ vars.PG30_WIP398_SHA256 }}
       CANDIDATE_SHA: 1334e93955c86e865aaf2f69363545864bda7555
       CANDIDATE_TREE: e3252d499285fa972a1a3558e7ec9810fff7631e
       JOURNAL_SHA: d42b0928c64e9d2f778400c574891b42493c0c12
@@ -40,6 +41,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           path: acceptance-lane
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Check out exact latest-main candidate
@@ -49,13 +51,38 @@ jobs:
           path: backend-frozen
           persist-credentials: false
 
+      - name: Require a single controller commit directly on the reviewed public main
+        if: github.ref == 'refs/heads/ci/pg30-wip398-native-r2'
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_WORKSPACE/acceptance-lane"
+          [[ "$(git -C "$repo" rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          [[ "$(git -C "$repo" show -s --format=%P HEAD)" == "bd83f6723508ceb6e8ca1a8c814f258e069c436a" ]]
+
+      - name: Restore reviewed history objects without updating refs
+        if: github.ref == 'refs/heads/ci/pg30-wip398-native-r2'
+        shell: bash
+        env:
+          BASES_URL: ${{ secrets.PG30_WIP398_BASES_URL }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$BASES_URL" == https://* ]]
+          pack=$(mktemp "$RUNNER_TEMP/pg30-bases-XXXXXXXX")
+          trap 'rm -f -- "$pack"' EXIT
+          curl -q --fail --silent --proto '=https' --max-time 90 --max-filesize 1645467 \
+            --output "$pack" "$BASES_URL"
+          printf '%s  %s\n' f2940917ebfe370878cd5840d5c54f90929850ebfb646fd44a885282da8e177c "$pack" | sha256sum -c -
+          git -C "$GITHUB_WORKSPACE/acceptance-lane" index-pack --strict --stdin < "$pack"
+
       - name: Verify Ubuntu x64, candidate tree, and socket isolation
         shell: bash
         run: |
           set -euo pipefail
           umask 077
           . /etc/os-release
-          [[ "$GITHUB_REF" == refs/heads/ci/pg30-latest-main-x64-formal &&
+          [[ ( "$GITHUB_REF" == refs/heads/ci/pg30-latest-main-x64-formal || "$GITHUB_REF" == refs/heads/ci/pg30-wip398-native-r2 ) &&
              "$GITHUB_EVENT_NAME" == push && "$GITHUB_RUN_ATTEMPT" == 1 ]]
           [[ "$ID:$VERSION_ID:$(uname -m):$RUNNER_ARCH" == ubuntu:24.04:x86_64:X64 ]]
           [[ "$(git rev-parse HEAD)" == "$CANDIDATE_SHA" ]]
@@ -89,40 +116,20 @@ jobs:
             df -Pk "$root"
           } | tee "$root/evidence/admission.txt"
 
-      - name: Verify CI guards and materialize the stock short and long plans
+      - name: Receive only the reviewed private WIP398 source archive
+        if: github.ref == 'refs/heads/ci/pg30-wip398-native-r2'
         shell: bash
+        env:
+          ARCHIVE_URL: ${{ secrets.PG30_WIP398_ARCHIVE_URL }}
         run: |
           set -euo pipefail
           umask 077
-          lane="$GITHUB_WORKSPACE/acceptance-lane/scripts/ci/pg30-v53"
-          python3 -B -m unittest discover -s "$lane" -p 'test_*.py' > "$PG30_ROOT/helper-tests.private.log" 2>&1
-          python3 -B test/scripts/test_pg30v52_controller.py > "$PG30_ROOT/controller-tests.private.log" 2>&1
-          python3 -B test/acceptance/delivery/pg30v52/pg30v52_controller.py plan \
-            --profile short_rehearsal --run-id "pg30v53-plan-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
-            --run-dir "$PG30_ROOT/controller-plan" > "$PG30_ROOT/short-plan.private-summary.json"
-          python3 -B test/acceptance/delivery/pg30v52/pg30v52_controller.py plan \
-            --profile long_default --run-id "pg30v53-longplan-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
-            --run-dir "$PG30_ROOT/controller-long-plan" > "$PG30_ROOT/long-plan.private-summary.json"
-          python3 - "$PG30_ROOT" "$PG30_EVIDENCE" <<'PY'
-          import json, pathlib, re, sys
-          root, evidence = map(pathlib.Path, sys.argv[1:])
-          short = json.loads((root / "short-plan.private-summary.json").read_text())
-          long = json.loads((root / "long-plan.private-summary.json").read_text())
-          assert short["profile"] == "short_rehearsal" and short["units"] > 0 and short["planned_send_total"] > 0
-          assert long["profile"] == "long_default" and long["units"] > 0 and long["planned_send_total"] > 0
-          def count(name):
-              log = (root / name).read_text()
-              matches = re.findall(r"(?m)^Ran ([0-9]+) tests? ", log)
-              assert len(matches) == 1 and re.search(r"(?m)^OK$", log)
-              return int(matches[0])
-          report = {"stage":"OFFLINE_PLANS_ONLY", "profile":"short_rehearsal+long_default",
-                    "short_outage":"NOT_RUN", "formal_pg30":"NOT_RUN",
-                    "planned_units":short["units"], "planned_sends":short["planned_send_total"],
-                    "long_planned_units":long["units"], "long_planned_sends":long["planned_send_total"],
-                    "helper_offline_tests":count("helper-tests.private.log"),
-                    "controller_offline_tests":count("controller-tests.private.log")}
-          (evidence / "short-plan.json").write_text(json.dumps(report, sort_keys=True) + "\n")
-          PY
+          [[ "$PG30_WIP398_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$ARCHIVE_URL" == https://* ]]
+          curl -q --fail --silent --proto '=https' --max-time 300 --max-filesize 134217728 \
+            --output "$PG30_ROOT/candidate.tar" "$ARCHIVE_URL"
+          cd "$PG30_ROOT"
+          printf '%s  candidate.tar\n' "$PG30_WIP398_SHA256" | sha256sum -c -
 
       - name: Install auxiliary host tools for SQL admission and migration
         shell: bash
@@ -202,6 +209,41 @@ jobs:
           pg30_capture live_wheels "$PG30_ROOT/live-wheel-check.private.log" \
             "$PG30_ROOT/live-venv/bin/python" -B -m pip check
 
+      - name: Verify CI guards and materialize the stock short and long plans
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          lane="$GITHUB_WORKSPACE/acceptance-lane/scripts/ci/pg30-v53"
+          "$PG30_ROOT/live-venv/bin/python" -B -m unittest discover -s "$lane" -p 'test_*.py' > "$PG30_ROOT/helper-tests.private.log" 2>&1
+          python3 -B test/scripts/test_pg30v52_controller.py > "$PG30_ROOT/controller-tests.private.log" 2>&1
+          python3 -B test/acceptance/delivery/pg30v52/pg30v52_controller.py plan \
+            --profile short_rehearsal --run-id "pg30v53-plan-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            --run-dir "$PG30_ROOT/controller-plan" > "$PG30_ROOT/short-plan.private-summary.json"
+          python3 -B test/acceptance/delivery/pg30v52/pg30v52_controller.py plan \
+            --profile long_default --run-id "pg30v53-longplan-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            --run-dir "$PG30_ROOT/controller-long-plan" > "$PG30_ROOT/long-plan.private-summary.json"
+          python3 - "$PG30_ROOT" "$PG30_EVIDENCE" <<'PY'
+          import json, pathlib, re, sys
+          root, evidence = map(pathlib.Path, sys.argv[1:])
+          short = json.loads((root / "short-plan.private-summary.json").read_text())
+          long = json.loads((root / "long-plan.private-summary.json").read_text())
+          assert short["profile"] == "short_rehearsal" and short["units"] > 0 and short["planned_send_total"] > 0
+          assert long["profile"] == "long_default" and long["units"] > 0 and long["planned_send_total"] > 0
+          def count(name):
+              log = (root / name).read_text()
+              matches = re.findall(r"(?m)^Ran ([0-9]+) tests? ", log)
+              assert len(matches) == 1 and re.search(r"(?m)^OK$", log)
+              return int(matches[0])
+          report = {"stage":"OFFLINE_PLANS_ONLY", "profile":"short_rehearsal+long_default",
+                    "short_outage":"NOT_RUN", "formal_pg30":"NOT_RUN",
+                    "planned_units":short["units"], "planned_sends":short["planned_send_total"],
+                    "long_planned_units":long["units"], "long_planned_sends":long["planned_send_total"],
+                    "helper_offline_tests":count("helper-tests.private.log"),
+                    "controller_offline_tests":count("controller-tests.private.log")}
+          (evidence / "short-plan.json").write_text(json.dumps(report, sort_keys=True) + "\n")
+          PY
+
       - name: Build pinned native dependencies and Backend in the reviewed root without starting services
         shell: bash
         run: |
@@ -262,6 +304,18 @@ jobs:
             exit 1
           fi
 
+      - name: Build and independently verify WIP398 in the pinned x64 root
+        if: github.ref == 'refs/heads/ci/pg30-wip398-native-r2'
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          lane="$GITHUB_WORKSPACE/acceptance-lane/scripts/ci/pg30-v53"
+          export PG30_DIAGNOSTICS_FILE="$PG30_EVIDENCE/fixture-stages.tsv"
+          source "$lane/diagnostics.sh"
+          pg30_capture wip_release "$PG30_ROOT/wip-build.private.log" \
+            python3 -B "$lane/ci_wip398.py"
+
       - name: Run all pinned migrations and verify seeded non-superuser fixture
         shell: bash
         run: |
@@ -272,14 +326,22 @@ jobs:
           export LD_LIBRARY_PATH="$pg/lib"
           export PG30_DIAGNOSTICS_FILE="$PG30_EVIDENCE/fixture-stages.tsv"
           source "$lane/diagnostics.sh"
+          build="$PG30_ROOT/backend-out/work/imboy"
+          if [[ "$GITHUB_REF" == refs/heads/ci/pg30-wip398-native-r2 ]]; then
+            build="$PG30_ROOT/wip-blue/build/work/imboy"
+          fi
           pg30_capture fixture_migrations "$PG30_ROOT/migration-stage.private.log" \
             python3 -B "$lane/migrate_v53.py" --repo "$GITHUB_WORKSPACE/backend-frozen" \
-            --build "$PG30_ROOT/backend-out/work/imboy" --owned "$PG30_OWNED_DIR" \
+            --build "$build" --owned "$PG30_OWNED_DIR" \
             --psql "$pg/bin/psql" --escript "$PG30_ROOT/otp/bin/escript"
           cp -- "$PG30_OWNED_DIR/migration-receipt.json" "$PG30_EVIDENCE/migration-receipt.json"
           printf 'phase1_live_readiness=NOT_RUN\nshort_window=NOT_RUN\nformal_pg30=NOT_RUN\nblue_green_rollback=NOT_RUN\na2_a3_a4=NOT_ATTESTED\n' > "$PG30_EVIDENCE/verdict.txt"
+          if [[ "$GITHUB_REF" == refs/heads/ci/pg30-wip398-native-r2 ]]; then
+            printf 'wip398_build=VERIFIED\nmigration_head=398\nfixture_base_only=397\n' >> "$PG30_EVIDENCE/verdict.txt"
+          fi
 
       - name: Verify readiness and collect the sequential-restart diagnostic (formal HOLD)
+        if: github.ref == 'refs/heads/ci/pg30-latest-main-x64-formal'
         shell: bash
         run: |
           set -euo pipefail
@@ -393,6 +455,7 @@ jobs:
             ${{ env.PG30_EVIDENCE }}/build.txt
             ${{ env.PG30_EVIDENCE }}/candidate-binding.json
             ${{ env.PG30_EVIDENCE }}/pg-prep-receipt.json
+            ${{ env.PG30_EVIDENCE }}/wip398-binding.json
             ${{ env.PG30_EVIDENCE }}/migration-receipt.json
             ${{ env.PG30_EVIDENCE }}/live-readiness.json
             ${{ env.PG30_EVIDENCE }}/live-readyz-diagnostic.json

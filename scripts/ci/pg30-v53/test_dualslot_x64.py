@@ -11,6 +11,7 @@ import tempfile
 import unittest
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from websockets.asyncio.server import serve
@@ -25,7 +26,177 @@ OLD_WORKFLOW = ROOT / ".github/workflows/pg30-v53-native-preflight.yml"
 DEDICATED_BRANCH = "ci/pg30-x64-dualslot-rehearsal"
 
 
+class OtpPreflightTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.prefix = self.root / "otp"
+        self.public = self.prefix / "bin"
+        self.internal = self.prefix / "lib/erlang/bin"
+        self.public.mkdir(parents=True)
+        self.internal.mkdir(parents=True)
+        for name in ("erl", "escript"):
+            target = self.internal / name
+            target.touch(mode=0o700)
+            (self.public / name).symlink_to("../lib/erlang/bin/" + name)
+
+    def test_install_links_and_regular_executables(self):
+        for name in ("erl", "escript"):
+            dsl._otp_entry(self.prefix, name)
+            entry = self.public / name
+            with self.assertRaises(ValueError):
+                dsl.prep.regular(entry)
+            entry.unlink()
+            entry.touch(mode=0o700)
+            dsl._otp_entry(self.prefix, name)
+            entry.chmod(0o600)
+            with self.assertRaises(ValueError):
+                dsl._otp_entry(self.prefix, name)
+
+    def test_reject_wrong_name_external_loop_and_absolute(self):
+        entry = self.public / "erl"
+        for link in ("../lib/erlang/bin/escript", "../../outside", "erl", self.internal / "erl"):
+            entry.unlink()
+            entry.symlink_to(link)
+            with self.subTest(link=link), self.assertRaises(ValueError):
+                dsl._otp_entry(self.prefix, "erl")
+
+    def test_reject_missing_chained_and_redirected_target(self):
+        target = self.internal / "erl"
+        target.unlink()
+        with self.assertRaises(ValueError):
+            dsl._otp_entry(self.prefix, "erl")
+        target.symlink_to("escript")
+        with self.assertRaises(ValueError):
+            dsl._otp_entry(self.prefix, "erl")
+        target.unlink()
+        target.touch(mode=0o700)
+        self.internal.rename(self.root / "other")
+        self.internal.symlink_to(self.root / "other")
+        with self.assertRaises(ValueError):
+            dsl._otp_entry(self.prefix, "erl")
+
+    def test_public_failure_has_only_bounded_check(self):
+        args = SimpleNamespace(repo=ROOT, otp=self.prefix, out=self.root / "out")
+        for name in ("escript", "erl"):
+            entry = self.public / name
+            entry.unlink()
+            entry.symlink_to("sensitive-example")
+            with patch.dict(dsl.os.environ, RUNNER_TEMP=str(self.root)), patch.object(
+                    dsl, "controller", object()), patch("builtins.print"):
+                self.assertEqual(dsl._run(args), dsl.EXIT_FAIL)
+            raw = (args.out / "dualslot-failure.json").read_text()
+            doc = json.loads(raw)
+            self.assertEqual(doc["preflight_check"], "otp_" + name)
+            self.assertFalse(doc["cutover_attempted"])
+            self.assertNotIn(str(self.root), raw)
+            self.assertNotIn("sensitive-example", raw)
+            for change in ({"preflight_check": "arbitrary"}, {"phase": "fixture_attest"}):
+                with self.assertRaises(ValueError):
+                    dsl.validate_public_receipt(doc | change)
+
+
+class ReadinessTests(unittest.TestCase):
+    def test_both_slots_use_shared_client_and_verify_fence_before_projector(self):
+        for node in (dsl.BLUE_NODE, dsl.GREEN_NODE):
+            state = {}
+            with patch.object(dsl, "remote_eval", side_effect=["fence_ok", "proj_ok|2"]) as rpc:
+                result = dsl.lease_fence_and_projector_proof(None, 0, "", node, 990001, state=state)
+            self.assertEqual(result["projector_checkpoint_positions"], 2)
+            self.assertEqual(state["readiness_check"], "projector_ownership")
+            expr = rpc.call_args_list[0].args[4]
+            self.assertIn(node, expr)
+            self.assertEqual(expr.count("msg_journal_transport_client, call_op, [set_lease_fence,"), 3)
+            self.assertIn(dsl.JOURNAL_NODE, expr)
+            self.assertIn("{ok, {error, stale_lease_fence}, Leader} = R3", expr)
+
+    def test_wrong_fence_or_unverified_projector_cannot_pass(self):
+        for replies, expected in ((["ok"], "lease_fence"), (["fence_ok"], "projector_ownership")):
+            state = {}
+            with (patch.object(dsl, "remote_eval", side_effect=replies),
+                  patch.object(dsl.time, "monotonic", side_effect=[0, 61]),
+                  self.assertRaises(ValueError)):
+                dsl.lease_fence_and_projector_proof(None, 0, "", dsl.BLUE_NODE, 990001, state=state)
+            self.assertEqual(state["readiness_check"], expected)
+
+    def test_missing_or_unreadable_fd_witness_fails_closed(self):
+        for error in (FileNotFoundError, PermissionError):
+            with (patch.object(dsl, "_unit_main_pid", return_value=23),
+                  patch.object(dsl, "_unit_cgroup_pids", return_value=[23]),
+                  patch.object(Path, "iterdir", side_effect=error),
+                  self.assertRaises((PermissionError, ValueError))):
+                dsl._open_journal_data_fds("unit", "/journal")
+
+    def test_public_readiness_diagnostics_are_bounded(self):
+        def fail(args, root, stack, state, base):
+            state.update(phase="readiness", readiness_check="lease_fence")
+            raise ValueError("private-probe-data")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            args = SimpleNamespace(out=Path(tmp) / "out")
+            with (patch.dict(dsl.os.environ, RUNNER_TEMP=tmp),
+                  patch.object(dsl, "_rehearse_inner", fail), patch("builtins.print")):
+                self.assertEqual(dsl._run(args), dsl.EXIT_FAIL)
+            raw = (args.out / "dualslot-failure.json").read_text()
+            self.assertNotIn("private-probe-data", raw)
+            doc = json.loads(raw)
+            self.assertEqual(doc["readiness_check"], "lease_fence")
+            for name in dsl.READINESS_CHECKS:
+                dsl.validate_public_receipt(doc | {"readiness_check": name})
+            for change in ({"readiness_check": "unknown"}, {"phase": "slot_start"}):
+                with self.assertRaises(ValueError):
+                    dsl.validate_public_receipt(doc | change)
+
+
 class PureFunctionTests(unittest.TestCase):
+    def test_prepare_slot_uses_its_own_http_port(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "src"
+            version = src / "releases/1"
+            version.mkdir(parents=True)
+            (src / "BUILD_FILES.sha256").touch()
+            (src / "releases/start_erl.data").write_text("17 1")
+            for name in ("sys.config", "vm.args"):
+                (version / name).touch()
+            for name in ("login_rsa_priv.pem", "login_rsa_pub.pem"):
+                (root / name).touch()
+            manifests = dict.fromkeys(("blue", "green"), dsl.prep.digest(src / "BUILD_FILES.sha256"))
+            shared = dict(repo=ROOT, rsa_dir=root, signing="test", epmd_port=19090, cookie="test",
+                          cleanup_notes=[], secrets=dict(JWT_SECRET="a", POSTGRE_AES_KEY="b"),
+                          wip398={"slot_manifests": manifests})
+
+            def render(cmd, *args, **kwargs):
+                if cmd[0] == "bash":
+                    conf = Path(cmd[-1])
+                    (conf / "sys.config").write_text("\n        {listen_ip, {127, 0, 0, 1}},")
+                    (conf / "vm.args").touch()
+                    (conf / "backend.env").write_text("IMBOY_JWT_KEY=a\nIMBOY_POSTGRE_AES_KEY=b\n")
+
+            with (patch.object(dsl.prep, "command", render), patch.object(dsl.ci, "check_slot"),
+                  patch.object(dsl.ci.w, "check_release"), patch.object(live, "scoped_config"),
+                  patch.object(dsl, "inject_remote_transport", return_value="test"),
+                  patch.object(dsl, "build_vm_args", return_value="test"),
+                  patch.object(live, "plugin_trust_file", return_value="test"),
+                  patch.object(dsl, "launch_unit", return_value="unit")):
+                for port, label in enumerate(("blue", "green"), 18900):
+                    sha = dsl.ci.PINS[label][0]
+                    result = dsl.prepare_slot(None, root, label, src, sha, f"prod_{sha[:9]}@127.0.0.1",
+                                              port, 19100, 19000, {"port": 15432, "owner": "test"}, ("a", "b", "c"),
+                                              ("a", "b", 19001), ("cert", "key"), "ca", shared, root)
+                    lines = (root / label / "conf/backend.private.env").read_text().splitlines()
+                    self.assertEqual(result["base_url"], f"http://127.0.0.1:{port}")
+                    self.assertIn("IMBOY_BASE_URL=" + result["base_url"], lines)
+                    self.assertIn(f"IMBOY_WS_URL=ws://127.0.0.1:{port}/api/v1/ws", lines)
+
+    def test_starting_slot_is_bounded(self):
+        doc = dsl.make_public_receipt("FAIL", "READINESS_FAIL", "slot_start", {"starting_slot": "blue"})
+        for change in ({"starting_slot": "other"}, {"phase": "readiness"}):
+            with self.assertRaises(ValueError):
+                dsl.validate_public_receipt(doc | change)
+
+
     def test_pins_distinguish_workflow_pin_from_updated_candidate(self):
         pins = dsl.pins_block()
         self.assertEqual(pins["workflow_pinned_sha"], dsl.BLUE_SHA)
@@ -139,9 +310,9 @@ class WorkflowAndHoldSplitTests(unittest.TestCase):
         text = NEW_WORKFLOW.read_text()
         self.assertNotIn("work" + "flow_dispatch", text)
         trigger = text.split("on:", 1)[1].split("jobs:", 1)[0]
-        self.assertIn("branches: [ci/pg30-x64-dualslot-rehearsal]", trigger)
+        self.assertIn("branches: [ci/pg30-x64-dualslot-rehearsal, ci/pg30-wip398-dualslot-r4]", trigger)
         self.assertIn("refs/heads/ci/pg30-x64-dualslot-rehearsal", text)
-        self.assertIn("branches: [ci/pg30-x64-dualslot-rehearsal]", text)
+        self.assertIn("branches: [ci/pg30-x64-dualslot-rehearsal, ci/pg30-wip398-dualslot-r4]", text)
         self.assertNotIn("ci/pg30-latest-main-x64-formal]", trigger)
         self.assertIn("github.event.created", text)
         self.assertIn("!github.event.forced", text)

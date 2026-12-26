@@ -39,6 +39,7 @@ for _candidate in (_HERE, _HERE.parents[2] / "test/acceptance/delivery/pg30v52")
         sys.path.insert(0, str(_candidate))
 
 import prepare_v53 as prep  # noqa: E402
+import ci_wip398 as ci  # noqa: E402
 import live_v53 as live  # noqa: E402
 
 try:  # Runner PYTHONPATH or sibling fixture path; resolved from --repo in main as well.
@@ -749,10 +750,26 @@ def _walk_public(value):
         raise ValueError("public receipt contains unsupported value type")
 
 
+READINESS_CHECKS = frozenset({
+    "blue_http", "green_http", "loaded_beams", "blue_isolation", "green_isolation",
+    "epmd", "lease_fence", "projector_ownership", "pg_before_contracts",
+    "blue_manifest", "green_manifest", "contracts", "pg_after_contracts",
+})
+
+
 def validate_public_receipt(doc):
     prep.require(isinstance(doc, dict) and doc.get("stage") == STAGE, "receipt stage mismatch")
     prep.require((doc.get("verdict"), doc.get("kind")) in VERDICT_KINDS, "invalid verdict/kind pair")
     prep.require(doc.get("phase") in PHASES, "phase is not in bounded vocabulary")
+    if "preflight_check" in doc:
+        prep.require(doc["phase"] == "preflight" and doc["kind"] == "READINESS_FAIL"
+                     and doc["preflight_check"] in PREFLIGHT_CHECKS, "invalid preflight check")
+    if "readiness_check" in doc:
+        prep.require(doc["phase"] == "readiness" and doc["kind"] == "READINESS_FAIL"
+                     and doc["readiness_check"] in READINESS_CHECKS, "invalid readiness check")
+    if "starting_slot" in doc:
+        prep.require(doc["phase"] == "slot_start" and doc["kind"] == "READINESS_FAIL"
+                     and doc["starting_slot"] in ("blue", "green"), "invalid starting slot")
     _walk_public(doc)
     encoded = json.dumps(doc, sort_keys=True, separators=(",", ":"))
     prep.require(len(encoded) <= 65536, "public receipt exceeds 64KiB bound")
@@ -858,16 +875,19 @@ def _unit_cgroup_pids(unit, fallback_pid):
 def _open_journal_data_fds(unit, journal_data_dir):
     base = str(Path(journal_data_dir))
     targets = set()
-    for pid in _unit_cgroup_pids(unit, _unit_main_pid(unit)):
+    main_pid = _unit_main_pid(unit)
+    prep.require(main_pid > 0, "missing slot process")
+    for pid in _unit_cgroup_pids(unit, main_pid):
         fd_dir = Path(f"/proc/{pid}/fd")
         try:
             entries = list(fd_dir.iterdir())
-        except OSError:
+        except FileNotFoundError:
+            prep.require(pid != main_pid, "slot process disappeared")
             continue
         for entry in entries:
             try:
                 target = os.readlink(entry)
-            except OSError:
+            except FileNotFoundError:
                 continue
             if target == base or target.startswith(base + "/"):
                 targets.add(target)
@@ -1032,21 +1052,26 @@ def journal_server_repr(otp_dir, epmd_port, cookie):
     return remote_eval(otp_dir, epmd_port, cookie, JOURNAL_NODE, body).strip()
 
 
-def lease_fence_and_projector_proof(otp_dir, epmd_port, cookie, active_node, key_uid):
+def lease_fence_and_projector_proof(otp_dir, epmd_port, cookie, active_node, key_uid, *, state=None):
+    if state is not None:
+        state["readiness_check"] = "lease_fence"
     prep.require(isinstance(key_uid, int) and 0 < key_uid < 10**9, "synthetic fence uid out of range")
     key = f'{{user, <<"dualslot_rehearsal">>, {key_uid}}}'
     body_fence = (
         f"N = '{active_node}', Key = {key}, "
-        "R1 = rpc:call(N, msg_journal_transport_client, set_lease_fence, [Key, 1, active, 5000], 10000), "
-        "R2 = rpc:call(N, msg_journal_transport_client, set_lease_fence, [Key, 2, active, 5000], 10000), "
-        "R3 = rpc:call(N, msg_journal_transport_client, set_lease_fence, [Key, 1, active, 5000], 10000), "
-        "Mono = (R1 =:= ok orelse R1 =:= <<\"ok\">>) andalso (R2 =:= ok orelse R2 =:= <<\"ok\">>), "
-        "Stale = (R3 =:= {error, stale_lease_fence} orelse R3 =:= {error, <<\"stale_lease_fence\">>}), "
-        "true = Mono, true = Stale, io:format(\"fence_ok~n\")"
+        "R1 = rpc:call(N, msg_journal_transport_client, call_op, [set_lease_fence, [Key, 1, active, 5000]], 10000), "
+        "R2 = rpc:call(N, msg_journal_transport_client, call_op, [set_lease_fence, [Key, 2, active, 5000]], 10000), "
+        "R3 = rpc:call(N, msg_journal_transport_client, call_op, [set_lease_fence, [Key, 1, active, 5000]], 10000), "
+        f"Leader = {{imboy_journal, '{JOURNAL_NODE}'}}, "
+        "{ok, ok, Leader} = R1, {ok, ok, Leader} = R2, "
+        "{ok, {error, stale_lease_fence}, Leader} = R3, "
+        'io:format("fence_ok~n")'
     )
     prep.require(remote_eval(otp_dir, epmd_port, cookie, active_node, body_fence).strip() == "fence_ok",
                  "lease fence monotonic/stale proof failed")
 
+    if state is not None:
+        state["readiness_check"] = "projector_ownership"
     deadline = time.monotonic() + 60.0
     positions = None
     body_proj = (
@@ -1241,17 +1266,27 @@ def prepare_slot(stack, job_root, label, source_release, sha, node, http_port, d
     prep.command(["sha256sum", "--quiet", "-c", "BUILD_FILES.sha256"],
                  f"{label} release BUILD_FILES manifest", cwd=source_release,
                  env={"PATH": "/usr/bin:/bin"}, timeout=120)
-    source_lines = prep.regular(source_release / "delivery-build/source.txt").read_text().splitlines()
-    prep.require(bool(source_lines) and source_lines[0] == sha,
-                 f"{label} release delivery-build source.txt does not bind expected commit")
-    build_env = dict(line.split("=", 1) for line in
-                     prep.regular(source_release / "delivery-build/build.env").read_text().splitlines()
-                     if "=" in line and not line.startswith("#"))
-    prep.require(build_env.get("SOURCE_SHA") == sha
-                 and build_env.get("PRODUCT_PROFILE") == "phase1_delivery",
-                 f"{label} release delivery-build build.env SOURCE_SHA/profile mismatch")
+    pair = shared.get("wip398")
+    if pair:
+        prep.require(sha == ci.PINS[label][0] and node == f"prod_{sha[:9]}@127.0.0.1",
+                     "WIP slot naming base mismatch")
+        ci.check_slot(source_release, label, pair["slot_manifests"][label])
+    else:
+        source_lines = prep.regular(source_release / "delivery-build/source.txt").read_text().splitlines()
+        prep.require(bool(source_lines) and source_lines[0] == sha,
+                     f"{label} release delivery-build source.txt does not bind expected commit")
+        build_env = dict(line.split("=", 1) for line in
+                         prep.regular(source_release / "delivery-build/build.env").read_text().splitlines()
+                         if "=" in line and not line.startswith("#"))
+        prep.require(build_env.get("SOURCE_SHA") == sha
+                     and build_env.get("PRODUCT_PROFILE") == "phase1_delivery",
+                     f"{label} release delivery-build build.env SOURCE_SHA/profile mismatch")
     release = slot_root / "release"
     shutil.copytree(source_release, release, symlinks=False)
+    if pair:
+        ci.w.check_release(release)
+        prep.require(prep.digest(release / "BUILD_FILES.sha256") == pair["slot_manifests"][label],
+                     "copied WIP release changed")
 
     conf = slot_root / "conf"
     keys_dir = conf / "keys"
@@ -1312,7 +1347,10 @@ def prepare_slot(stack, job_root, label, source_release, sha, node, http_port, d
     vm_path.unlink()
     prep.write_private(vm_path, vm)
     (release / "etc").mkdir(mode=0o700, exist_ok=True)
-    _write_private_replace(release / "etc/source-head", sha + "\n")
+    if pair:
+        prep.write_json(release / "etc/wip398.json", pair)
+    else:
+        _write_private_replace(release / "etc/source-head", sha + "\n")
 
     env_lines = (conf / "backend.env").read_text().splitlines()
     parsed = dict(line.split("=", 1) for line in env_lines if line and not line.startswith("#") and "=" in line)
@@ -1320,7 +1358,7 @@ def prepare_slot(stack, job_root, label, source_release, sha, node, http_port, d
                  and parsed.get("IMBOY_POSTGRE_AES_KEY") == shared["secrets"]["POSTGRE_AES_KEY"],
                  "rendered shared secrets do not match backend.env")
     retained = {k: v for k, v in parsed.items() if not k.startswith("IMBOY_PG_")}
-    base = f"http://127.0.0.1:{ports[label]}"
+    base = f"http://127.0.0.1:{http_port}"
     trust_path = conf / "keys/phase1-plugin-trust.ed25519.pub"
     retained.update({
         "IMBOY_PLUGIN_TRUSTED_PUBLIC_KEY_FILES": live.plugin_trust_file(otp_dir / "bin/erl", trust_path),
@@ -1338,7 +1376,7 @@ def prepare_slot(stack, job_root, label, source_release, sha, node, http_port, d
     unit = launch_unit(stack, [release / "bin/imboy", "foreground"], release, envfile,
                        slot_root / "backend.private.log", shared["cleanup_notes"])
     return {
-        "slot": label, "node": node, "unit": unit, "release": release,
+        "slot": label, "node": node, "unit": unit, "release": release, "wip398": pair,
         "manifest_sha256": prep.digest(source_release / "BUILD_FILES.sha256"),
         "http_port": http_port, "base_url": base,
         "ws_url": f"ws://127.0.0.1:{http_port}/api/v1/ws",
@@ -1679,6 +1717,27 @@ def _identity(client):
     return client.ws, client.ws.transport, client.reader_task
 
 
+def _loaded_wip(slot, otp_dir, epmd_port, cookie):
+    modules = ("imboy_app", "imboy_sup", "msg_journal_projector", "msg_journal_transport_client")
+    library = slot["release"] / "lib"
+    expected = {}
+    for mod in modules:
+        paths = list(library.glob(f"imboy-*/ebin/{mod}.beam"))
+        prep.require(len(paths) == 1, "missing WIP runtime module")
+        expected[mod] = prep.digest(paths[0])
+    body = (f"N = '{slot['node']}', "
+            "lists:foreach(fun(M) -> "
+            "{file, Path} = rpc:call(N, code, is_loaded, [M], 5000), "
+            "{M, Bytes, Path} = rpc:call(N, code, get_object_code, [M], 5000), "
+            "{ok, {M, MD}} = beam_lib:md5(Bytes), "
+            "MD = rpc:call(N, M, module_info, [md5], 5000), "
+            'io:format("~s~n", [binary:encode_hex(crypto:hash(sha256, Bytes), lowercase)]) '
+            "end, [" + ",".join(modules) + "])")
+    observed = remote_eval(otp_dir, epmd_port, cookie, slot["node"], body).splitlines()
+    prep.require(observed == list(expected.values()), "loaded WIP BEAM mismatch")
+    return expected
+
+
 def _slot_artifact(slot, otp_dir, epmd_port, cookie):
     """Bind the observed Nginx upstream listener to the running release, not /readyz."""
     node = slot["node"]
@@ -1708,7 +1767,15 @@ def _slot_artifact(slot, otp_dir, epmd_port, cookie):
             continue
     else:
         raise ValueError("observed upstream not owned by node")
-    sha = prep.regular(release / "delivery-build/source.txt").read_text().splitlines()[0]
+    if slot.get("wip398"):
+        desc = json.loads(prep.regular(release / "delivery-build/slot.json").read_text())
+        sha = desc["base_sha"]
+        row = slot["wip398"]["slot_manifests"][slot["slot"]]
+        prep.require(row == slot["manifest_sha256"] and desc["slot"] == slot["slot"]
+                     and desc["source_sha256"] == ci.source_sha(slot["slot"])
+                     and slot["wip398"]["sources"] == ci.sources(), "WIP runtime identity mismatch")
+    else:
+        sha = prep.regular(release / "delivery-build/source.txt").read_text().splitlines()[0]
     digest = prep.digest(release / "BUILD_FILES.sha256")
     prep.require(sha == SLOT_PINS[node] and digest == slot["manifest_sha256"],
                  "running slot artifact differs from verified build")
@@ -2188,17 +2255,41 @@ def _wait_slot_ready(controller_mod, slot_info):
     return True
 
 
+PREFLIGHT_CHECKS = frozenset({
+    "controller", "otp_prefix", "otp_erl", "otp_escript", "checkout", "pg_receipt",
+    "migration_receipt", "pair", "migration_binding", "candidate", "slots", "journal_machine",
+})
+
+
+def _otp_entry(prefix, name):
+    """Accept OTP 29 make/install_bin links only at the public entry point."""
+    entry = prefix / "bin" / name
+    prep.require(not entry.parent.is_symlink(), "unexpected OTP bin link")
+    target = entry
+    if entry.is_symlink():
+        prep.require(os.readlink(entry) == f"../lib/erlang/bin/{name}", "unexpected OTP link")
+        target = prefix / "lib/erlang/bin" / name
+        prep.require(target.parent.resolve(strict=True) == target.parent, "redirected OTP directory")
+    prep.regular(target)
+    prep.require(os.access(target, os.X_OK), "OTP entry is not executable")
+
+
 def _rehearse_inner(args, job_root, stack, state, base):
     global controller
+    state["preflight_check"] = "controller"
     repo = args.repo.resolve(strict=True)
     if controller is None:
         sys.path.insert(0, str(repo / FIXTURE_REL))
         import importlib
         controller = importlib.import_module("pg30v52_controller")
     controller_mod = controller
+    state["preflight_check"] = "otp_prefix"
     otp_dir = args.otp.resolve(strict=True)
-    prep.regular(otp_dir / "bin/erl")
-    prep.regular(otp_dir / "bin/escript")
+    state["preflight_check"] = "otp_erl"
+    _otp_entry(otp_dir, "erl")
+    state["preflight_check"] = "otp_escript"
+    _otp_entry(otp_dir, "escript")
+    state["preflight_check"] = "checkout"
     prep.regular(repo / "deploy/native-shell/lib/render.sh")
     prep.regular(repo / "scripts/imboy_ctl")
     prep.regular(repo / "test/acceptance/delivery/pg30acc/mint_token.escript")
@@ -2207,6 +2298,7 @@ def _rehearse_inner(args, job_root, stack, state, base):
                  "module pins differ from frozen checkout pins")
     mod = prep.admission(repo)
 
+    state["preflight_check"] = "pg_receipt"
     owned = args.owned.resolve(strict=True)
     pg_raw = json.loads(prep.regular(owned / "pg-prep-receipt.json").read_text())
     pg = dict(pg_raw)
@@ -2219,10 +2311,21 @@ def _rehearse_inner(args, job_root, stack, state, base):
     base["pg_container_id"] = pg["container_id"]
     base["pg_system_identifier"] = pg["system_identifier"]
 
+    state["preflight_check"] = "migration_receipt"
     mig = json.loads(prep.regular(owned / "migration-receipt.json").read_text())
-    prep.require(mig.get("migration_head") == 397 and mig.get("dirty") is False
+    state["preflight_check"] = "pair"
+    pair = ci.verify_pair() if ci.active() else None
+    state["preflight_check"] = "migration_binding"
+    head = 398 if pair else 397
+    if pair:
+        ci.check_migration(mig, pair)
+        base["wip398"] = ci.binding(pair)
+        base["pins"]["candidate_pin_note"] = "slot commit pins are naming bases only; runtime identity is wip398"
+        base["pins"]["fixture_journal_pin"] = base["pins"].pop("journal_sha")
+    prep.require(mig.get("migration_head") == head and mig.get("dirty") is False
                  and str(mig.get("system_identifier")) == pg["system_identifier"]
                  and mig.get("container_id") == pg["container_id"], "migration receipt binding mismatch")
+    state["preflight_check"] = "candidate"
     cand_binding_path = prep.regular(owned / "candidate-binding.json")
     cand_binding = json.loads(cand_binding_path.read_text())
     prep.require(cand_binding.get("backend_head") == BLUE_SHA
@@ -2231,11 +2334,17 @@ def _rehearse_inner(args, job_root, stack, state, base):
                  "candidate-binding.json does not bind blue and journal SHAs")
 
     cleanup_notes = []
+    state["preflight_check"] = "slots"
     blue_src = args.blue_release.resolve(strict=True)
     green_src = args.green_release.resolve(strict=True)
     prep.require(blue_src != green_src and blue_src.is_dir() and green_src.is_dir(),
                  "blue and green release directories must differ and exist")
 
+    if pair:
+        prep.require(set(pair["slots"]) == {"blue", "green"}
+                     and blue_src == ci.root() / "wip-blue/build/slot"
+                     and green_src == ci.root() / "wip-green/build/slot", "wrong WIP releases")
+    state["preflight_check"] = "journal_machine"
     machine_digest = _machine_beam_sha(blue_src)
     prep.require(_machine_beam_sha(green_src) == machine_digest,
                  "blue and green Journal machine BEAM sha256 differ")
@@ -2244,7 +2353,7 @@ def _rehearse_inner(args, job_root, stack, state, base):
     psql = Path("/opt/imboy/runtime/postgresql/bin/psql")
     prep.require(args.psql.resolve(strict=True) == psql, "psql must be native fixture psql path")
     gateway = live.same_owned_bridge(mod, pg)
-    app_key, control_key, projector_key, admin_sql = live.attest_pg(owned, pg, psql, gateway)
+    app_key, control_key, projector_key, admin_sql = live.attest_pg(owned, pg, psql, gateway, head=head)
     probe_root = job_root / "pg-probe"
     probe_root.mkdir(mode=0o700)
     prep.require(live.scoped_pg_connectivity(psql, job_root, probe_root, pg, app_key, projector_key) is True,
@@ -2311,27 +2420,38 @@ def _rehearse_inner(args, job_root, stack, state, base):
 
     state["phase"] = "slot_start"
     shared = {
-        "cookie": cookie, "signing": signing, "repo": repo, "rsa_dir": shared_rsa_dir,
+        "cookie": cookie, "signing": signing, "repo": repo, "wip398": base.get("wip398"), "rsa_dir": shared_rsa_dir,
         "secrets": {k: secrets.token_hex(sz) for k, sz in SHARED_SECRET_SIZES.items()},
         "cleanup_notes": cleanup_notes, "epmd_port": ports["epmd"],
     }
     pg_keys = (app_key, control_key, projector_key)
+    state["starting_slot"] = "blue"
     blue = prepare_slot(stack, job_root, "blue", blue_src, BLUE_SHA, BLUE_NODE,
                         ports["http_blue"], ports["dist_blue"], ports["j_tls"],
                         pg, pg_keys, garage_tuple,
                         (certs["blue_cert"], certs["blue_key"]), certs["ca"], shared, otp_dir)
+    state["starting_slot"] = "green"
     green = prepare_slot(stack, job_root, "green", green_src, GREEN_SHA, GREEN_NODE,
                          ports["http_green"], ports["dist_green"], ports["j_tls"],
                          pg, pg_keys, garage_tuple,
                          (certs["green_cert"], certs["green_key"]), certs["ca"], shared, otp_dir)
 
     state["phase"] = "readiness"
+    state["readiness_check"] = "blue_http"
     _wait_slot_ready(controller_mod, blue)
+    state["readiness_check"] = "green_http"
     _wait_slot_ready(controller_mod, green)
+    state["readiness_check"] = "loaded_beams"
+    if pair:
+        base["loaded_wip_beams"] = {
+            slot["slot"]: _loaded_wip(slot, otp_dir, ports["epmd"], cookie) for slot in (blue, green)}
+    state["readiness_check"] = "blue_isolation"
     blue_iso = _slot_fd_and_app_witness(blue, journal_data_dir, otp_dir, ports["epmd"], cookie, pg["owner"])
+    state["readiness_check"] = "green_isolation"
     green_iso = _slot_fd_and_app_witness(green, journal_data_dir, otp_dir, ports["epmd"], cookie, pg["owner"])
     blue_initial_fds, green_initial_fds = blue_iso["open_journal_data_fds"], green_iso["open_journal_data_fds"]
 
+    state["readiness_check"] = "epmd"
     epmd_out = prep.command([str(otp_dir / "bin/epmd"), "-port", str(ports["epmd"]), "-names"],
                             "owned EPMD registrations", env=base_env, timeout=10)
     epmd_pairs = set(re.findall(r"(?m)^name ([A-Za-z0-9_]+) at port ([0-9]+)$", epmd_out))
@@ -2342,19 +2462,25 @@ def _rehearse_inner(args, job_root, stack, state, base):
     }
     prep.require(expected_epmd.issubset(epmd_pairs), "EPMD does not have both app slots and Journal registered")
 
-    lease_initial = lease_fence_and_projector_proof(otp_dir, ports["epmd"], cookie, BLUE_NODE, 990001)
+    lease_initial = lease_fence_and_projector_proof(otp_dir, ports["epmd"], cookie, BLUE_NODE, 990001, state=state)
+    state["readiness_check"] = "pg_before_contracts"
     prep.require(admin_sql(postmaster_q, live.NATIVE_USER, app_key).strip() == initial_postmaster,
                  "PG postmaster restarted before readiness completion")
 
+    state["readiness_check"] = "blue_manifest"
     st_bm, bm = _http_json(blue["base_url"] + "/api/v1/app/manifest", 5.0)
+    prep.require(st_bm == 200, "blue manifest endpoint not HTTP 200")
+    state["readiness_check"] = "green_manifest"
     st_gm, gm = _http_json(green["base_url"] + "/api/v1/app/manifest", 5.0)
-    prep.require(st_bm == 200 and st_gm == 200, "manifest endpoint not HTTP 200 on both slots")
+    prep.require(st_gm == 200, "green manifest endpoint not HTTP 200")
+    state["readiness_check"] = "contracts"
     mc_b, mc_g = (bm or {}).get("message_contracts"), (gm or {}).get("message_contracts")
     if not isinstance(mc_b, dict) or "journal_c2c_text" not in mc_b or not isinstance(mc_g, dict) or "journal_c2c_text" not in mc_g:
         state["phase"] = "readiness"
         raise HoldPrecondition("optional journal_c2c_text contract missing from manifest")
     compat, contract_keys, contracts_sha = contracts_compatible(bm, gm)
     prep.require(compat is True and contract_keys, "blue/green message contracts incompatible")
+    state["readiness_check"] = "pg_after_contracts"
     prep.require(admin_sql(postmaster_q, live.NATIVE_USER, app_key).strip() == initial_postmaster,
                  "PG postmaster restarted during contract comparison")
 
@@ -2638,10 +2764,18 @@ def _rehearse_inner(args, job_root, stack, state, base):
         "blue_sha": BLUE_SHA, "blue_tree": BLUE_TREE, "green_sha": GREEN_SHA, "green_tree": GREEN_TREE,
         "journal_sha": JOURNAL_SHA, "journal_beam_sha256": machine_digest,
         "candidate_binding_sha256": prep.digest(cand_binding_path),
-        "migration_head": 397, "pg_container_id": pg["container_id"],
+        "migration_head": head, "pg_container_id": pg["container_id"],
         "pg_system_identifier": pg["system_identifier"], "contracts_compatible": True,
         "manifest_contract_sha256": contracts_sha, "manifest_contract_keys": contract_keys,
     }
+    if pair:
+        bindings["fixture_journal_pin"] = bindings.pop("journal_sha")
+        bindings["fixture_binding_sha256"] = bindings.pop("candidate_binding_sha256")
+        bindings["pair_sha256"] = base["wip398"]["pair_sha256"]
+        ci.clean_schema(admin_sql, head)
+        for slot in (blue, green):
+            prep.require(_loaded_wip(slot, otp_dir, ports["epmd"], cookie)
+                         == base["loaded_wip_beams"][slot["slot"]], "WIP modules changed")
     slots_public = {
         "blue": {"node": BLUE_NODE, "http_port": blue["http_port"], "unit": blue["unit"],
                  "open_journal_data_fds": blue_initial_fds, "imboy_journal_app_started": False,
@@ -2911,6 +3045,12 @@ def _run(args):
         }
         phase = state["phase"] if state["phase"] in PHASES else "preflight"
         kind = "STAGE_FAIL" if state["cutover_started"] else "READINESS_FAIL"
+        if phase == "readiness" and state.get("readiness_check") in READINESS_CHECKS:
+            sections["readiness_check"] = state["readiness_check"]
+        if phase == "slot_start" and state.get("starting_slot") in ("blue", "green"):
+            sections["starting_slot"] = state["starting_slot"]
+        if phase == "preflight" and state.get("preflight_check") in PREFLIGHT_CHECKS:
+            sections["preflight_check"] = state["preflight_check"]
         try:
             doc = make_public_receipt("FAIL", kind, phase, base, sections)
         except Exception:

@@ -1,0 +1,123 @@
+"""Offline tests only. No native, migration or runner attestations."""
+import hashlib
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import wip398 as w
+
+
+class BindingTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.roots = {k: self.root / k for k in w.BASES}
+        for root in self.roots.values():
+            root.mkdir()
+            (root / "tracked").write_text("working bytes")
+            (root / "new").write_text("untracked")
+        self.approved = {"journal/new", "imboy/new"}
+
+    @staticmethod
+    def git(root, *args):
+        if args[0] == "rev-parse":
+            return str(root) if args[-1] == "--show-toplevel" else w.BASES[root.name]
+        return "new\0" if "--others" in args else "tracked\0"
+
+    @patch.object(w, "check_sql", lambda names: None)
+    def test_freeze(self):
+        def pack(name):
+            with patch.object(w, "git", self.git):
+                return w.freeze(self.roots, self.approved, self.root / name)["sha256"]
+        first = pack("one")
+        self.assertEqual(first, pack("two"))
+        (self.roots["journal"] / "new").write_text("different")
+        self.assertNotEqual(first, pack("three"))
+        with self.assertRaises(ValueError):
+            w.archive_inputs(self.root / "three", first)
+        files = w.archive_inputs(self.root / "one", first)
+        self.assertEqual(files["imboy/tracked"], hashlib.sha256(b"working bytes").hexdigest())
+
+    def test_unreviewed_or_external_input(self):
+        with patch.object(w, "git", self.git):
+            with self.assertRaisesRegex(ValueError, "reviewed"):
+                w.inputs(self.roots, set())
+            f = self.roots["journal"] / "new"
+            f.unlink()
+            f.symlink_to("../imboy/new")
+            with self.assertRaisesRegex(ValueError, "link"):
+                w.inputs(self.roots, self.approved)
+
+    def test_migrations(self):
+        names = {f"{i:08d}_fixture.{s}.sql" for i in range(1, 398) for s in ("up", "down")}
+        with self.assertRaises(ValueError):
+            w.check_sql(names)
+        names.update(f"{w.MIGRATION}.{s}.sql" for s in ("up", "down"))
+        w.check_sql(names)
+        with self.assertRaises(ValueError):
+            w.check_sql(names | {"00000399_next.up.sql"})
+        with self.assertRaises(ValueError):
+            w.check_sql(names - {w.MIGRATION + ".down.sql"})
+
+    def test_sql_bytes(self):
+        sql = self.root / "test.sql"
+        sql.write_text("original")
+        files = {"imboy/priv/migrations/test.sql": w.digest(sql)}
+        with patch.object(w, "check_sql"):
+            self.assertEqual(1, w.verify_sql(files, self.root))
+            sql.write_text("replaced")
+            with self.assertRaises(ValueError):
+                w.verify_sql(files, self.root)
+
+    def test_receipt(self):
+        sha = "1" * 64
+        data = ("BUILD_FORMAT=PG30_WIP_398\nWIP_SHA256=" + sha + "\nOS_ID=ubuntu\n"
+                "OS_VERSION_ID=24.04\nARCH=x86_64\nOTP_VERSION=29.2.1\nERTS_VERSION=17.1.4\n"
+                "PRODUCT_PROFILE=phase1_delivery\nBUILD_TEST_STATUS=NOT_RUN\nBACKEND_VERSION=1.2\n")
+        self.assertEqual("1.2", w.check_receipt(data, sha))
+        for bad in [data.replace(sha, "2"*64), data.replace("x86_64", "arm64"),
+                    data.replace("29.2.1", "29.2"), data + "SOURCE_SHA=abcd\n", data * 2]:
+            with self.assertRaises(ValueError):
+                w.check_receipt(bad, sha)
+
+    def test_beams(self):
+        left, right = self.roots.values()
+        for root in (left, right):
+            (root / "a.beam").write_bytes(b"module")
+        self.assertEqual(1, w.check_beams(left, right))
+        (right / "a.beam").write_bytes(b"stale")
+        with self.assertRaises(ValueError):
+            w.check_beams(left, right)
+
+    def test_build_requires_native_actions_before_execution(self):
+        with patch.object(w.prep, "native_actions", side_effect=ValueError("native required")), \
+                patch.object(w.subprocess, "run") as command:
+            with self.assertRaisesRegex(ValueError, "native"):
+                w.build(self.root / "missing.tar", "0" * 64, self.root / "output")
+            command.assert_not_called()
+
+    def test_unlisted_release_file(self):
+        (self.root / "BUILD_FILES.sha256").write_text("")
+        with self.assertRaisesRegex(ValueError, "file set"):
+            w.check_release(self.root)
+
+    def test_input_drift(self):
+        path = self.root / "sample.tar"
+        with w.tarfile.open(path, "w") as archive:
+            w.add_bytes(archive, "imboy/tracked", b"working bytes")
+        f = self.roots["imboy"] / "tracked"
+        files = {"imboy/tracked": w.digest(f)}
+        w.check_work(self.root, files, path)
+        f.chmod(0o755)
+        with self.assertRaisesRegex(ValueError, "drift"):
+            w.check_work(self.root, files, path)
+
+    def test_manifest_digest_must_be_independent(self):
+        out = self.root / "out"
+        (out / "backend").mkdir(parents=True)
+        (out / "backend/BUILD_FILES.sha256").write_text("other build")
+        with patch.object(w.prep, "native_actions"):
+            with self.assertRaisesRegex(ValueError, "artifact manifest"):
+                w.verify(out, "0" * 64, "1" * 64)

@@ -12,10 +12,17 @@ EXPECTED_HEADER = "stage\tstatus\texit\tcode\n"
 
 
 class FixtureDiagnostics(unittest.TestCase):
-    def exe(self, stage, body, rc):
+    def exe(self, stage, body, rc, nested=None, link=False):
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
             receipt, private = d / "safe.tsv", d / "private.log"
+            if nested:
+                log = d / nested / "build.log"
+                log.parent.mkdir(parents=True)
+                target = d / "target" if link else log
+                target.write_text("No rule to make target /" + MARKER + "/erlang.mk")
+                if link:
+                    log.symlink_to(target)
             receipt.write_text(EXPECTED_HEADER)
             env = dict(os.environ, PG30_DIAGNOSTICS_FILE=str(receipt))
             cp = subprocess.run(["bash", "-c",
@@ -27,6 +34,30 @@ class FixtureDiagnostics(unittest.TestCase):
             for emitted in (cp.stdout, cp.stderr, receipt.read_text()):
                 self.assertNotIn(MARKER, emitted)
             return receipt.read_text().splitlines()
+
+    def test_private_release_logs(self):
+        for stage, folder in (("baseline_release", "backend-out"),
+                              ("wip_release", "wip-blue/build"),
+                              ("wip_release", "wip-green/build")):
+            rows = self.exe(stage, "make: *** Error 2", 2, folder)
+            self.assertEqual(rows[-1], f"{stage}\tFAIL\t2\tdep_makefile")
+            rows = self.exe(stage, MARKER, 17, folder, link=True)
+            self.assertEqual(rows[-1], f"{stage}\tFAIL\t17\tunclassified_in_stage")
+
+    def test_wip_pair_errors_preserve_specific_reason(self):
+        for detail, code in (
+            ("identical raw builds cannot be distinguished by slot labels", "wip_raw_duplicate"),
+            ("duplicate slot manifests", "wip_slot_duplicate"),
+            ("duplicate build invocation", "wip_invocation_duplicate"),
+            ("build origin mismatch", "wip_origin_invalid"),
+            ("identical release payloads", "wip_payload_duplicate"),
+        ):
+            rows = self.exe("wip_release", MARKER + "\nValueError: " + detail, 1)
+            self.assertEqual(rows[-1], "wip_release\tFAIL\t1\t" + code)
+
+    def test_native_transport(self):
+        rows = self.exe("native_deps", "Could not resolve host " + MARKER, 6)
+        self.assertEqual(rows[-1], "native_deps\tFAIL\t6\tdep_transport")
 
     def test_exact_apt_failure_fails_closed_and_hides_package_log(self):
         rows = self.exe("fixture_image", "E: Version 'x-1' for 'sample' was not found; " + MARKER, 50)

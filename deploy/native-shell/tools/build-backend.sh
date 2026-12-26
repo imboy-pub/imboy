@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build a native relx artifact from an immutable local Git commit.
+# Build a native relx artifact from an immutable commit or a separately pinned PG30 WIP snapshot.
 # The source checkout is read-only. All writes occur in a new output directory.
 set -Eeuo pipefail
 umask 077
@@ -13,6 +13,9 @@ usage() {
   bash tools/build-backend.sh --repo /abs/path/imboy \
     --sha cb95fa72f9bc617d0f30ddd6b98da51f39cfd2af --out /abs/path/new-build [--jobs 4]
 
+  bash tools/build-backend.sh --wip-tar /abs/candidate.tar --wip-sha256 TRUSTED_DIGEST --out /abs/new
+WIP 仅限技术验收，摘要必须来自独立可信的冻结记录，禁止按提交封包。
+
 发布方在目标同发行版/架构的 Linux 主机运行；需事先装好 Erlang/OTP 29、
 Git、GNU make、编译工具、curl、jq、file、binutils 等依赖。
 不运行 Python 或容器、不修改源仓，不启动应用或连接数据库。
@@ -23,29 +26,37 @@ Git、GNU make、编译工具、curl、jq、file、binutils 等依赖。
 EOF
 }
 
-repo= sha= out= jobs=2
+repo='' sha='' out='' jobs=2 wip='' expected=''
+make_args=()
 while (($#)); do
   case "$1" in
-    --repo|--sha|--out|--jobs)
+    --repo|--sha|--out|--jobs|--wip-tar|--wip-sha256)
       (($# >= 2)) || payload_die "选项缺参数: $1"
-      case "$1" in --repo) repo=$2;; --sha) sha=$2;; --out) out=$2;; --jobs) jobs=$2;; esac
+      case "$1" in --wip-tar) wip=$2;; --wip-sha256) expected=$2;; --repo) repo=$2;; --sha) sha=$2;; --out) out=$2;; --jobs) jobs=$2;; esac
       shift 2 ;;
     --help|-h) usage; exit 0 ;;
     *) payload_die "未知参数: $1" ;;
   esac
 done
-[[ -n $repo && -n $sha && -n $out ]] || { usage >&2; exit 2; }
-[[ $sha =~ ^[0-9a-f]{40}$ ]] || payload_die '--sha 必须为完整小写40位 commit SHA'
+[[ -n $out ]] || { usage >&2; exit 2; }
+if [[ -n $wip || -n $expected ]]; then
+  [[ -z $repo && -z $sha && -f $wip && ! -L $wip && $expected =~ ^[0-9a-f]{64}$ ]] ||
+    payload_die 'WIP 需要独立 SHA256、常规归档文件，不能与提交模式混用'
+else
+  [[ -n $repo && $sha =~ ^[0-9a-f]{40}$ ]] || payload_die '需要源仓及完整 commit SHA'
+fi
 [[ $jobs =~ ^[1-9][0-9]?$ ]] || payload_die '--jobs 必须为 1..99'
 for cmd in bash git make erl erlc tar cp sed awk grep find sort sha256sum realpath readlink file ldd jq curl cmp install cut; do payload_need "$cmd"; done
 payload_os
-repo=$(payload_absolute_existing "$repo")
 out=$(realpath -m -- "$out")
-payload_safe_path "$repo"
 payload_safe_path "$out"
 [[ ! -e $out && ! -L $out ]] || payload_die "输出目录已存在，拒绝覆盖: $out"
-[[ $out != "$repo" && $out != "$repo"/* ]] || payload_die '输出不能放在源仓内'
-[[ $(git -C "$repo" rev-parse --verify "$sha^{commit}") == "$sha" ]] || payload_die '本地仓找不到指定 commit'
+if [[ -z $wip ]]; then
+  repo=$(payload_absolute_existing "$repo")
+  payload_safe_path "$repo"
+  [[ $out != "$repo" && $out != "$repo"/* ]] || payload_die '输出不能放在源仓内'
+  [[ $(git -C "$repo" rev-parse --verify "$sha^{commit}") == "$sha" ]] || payload_die '本地仓找不到指定 commit'
+fi
 otp=$(erl -noshell -eval 'io:format("~s", [erlang:system_info(otp_release)]), halt().' 2>/dev/null)
 [[ $otp == 29 ]] || payload_die "需要 OTP 29；实际 $otp"
 otp_root=$(erl -noshell -eval 'io:format("~s", [code:root_dir()]), halt().' 2>/dev/null)
@@ -54,9 +65,27 @@ otp_version=$(tr -d '\r\n' < "$otp_root/releases/29/OTP_VERSION")
 erts_version=$(erl -noshell -eval 'io:format("~s", [erlang:system_info(version)]), halt().' 2>/dev/null)
 [[ $otp_version == 29.2.1 && $erts_version == 17.1.4 ]] || payload_die "需要 OTP 29.2.1 / ERTS 17.1.4；实际 OTP $otp_version / ERTS $erts_version"
 
+mkdir -p -- "$(dirname "$out")"
+mkdir -- "$out"
 mkdir -p -- "$out/work/imboy" "$out/no-interpreters"
-trap 'rc=$?; if ((rc)); then printf "构建失败（退出码 %s），已保留 %s；未修改源仓。\n" "$rc" "$out" >&2; fi' EXIT
-git -C "$repo" archive --format=tar "$sha" | tar -xf - -C "$out/work/imboy"
+report_failure() {
+  local rc=$?
+  if ((rc)); then
+    printf '构建失败（退出码 %s），已保留 %s；未修改源仓。\n' "$rc" "$out" >&2
+  fi
+}
+trap report_failure EXIT
+if [[ -n $wip ]]; then
+  [[ $PAYLOAD_OS_ID == ubuntu && $PAYLOAD_OS_VERSION_ID == 24.04 ]] || payload_die 'PG30 WIP 需要 Ubuntu 24.04'
+  cp -- "$wip" "$out/input.tar"
+  (cd "$out" && printf '%s  input.tar\n' "$expected" | sha256sum -c -)
+  tar --no-same-owner -xf "$out/input.tar" -C "$out/work"
+  (cd "$out/work" && sha256sum --quiet -c INPUTS.sha256)
+  [[ ! -e $out/work/imboy/deps ]] || payload_die 'WIP 禁止预置依赖'
+  make_args+=("dep_imboy_journal=cp $out/work/journal")
+else
+  git -C "$repo" archive --format=tar "$sha" | tar -xf - -C "$out/work/imboy"
+fi
 build_dir=$out/work/imboy
 version=$(tr -d '\r\n' < "$build_dir/VERSION")
 [[ $version =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$ ]] || payload_die 'VERSION 非法'
@@ -81,13 +110,13 @@ done
 # Use include/deps.mk and erlang.mk's rebar compatibility path, as Docker/CI do.
 # erlang_pay is now pinned to its canonical GitHub release; no Gitee bootstrap.
 
-printf '构建固定 commit %s，版本 %s；日志保存在新输出目录。\n' "$sha" "$version"
+printf '构建固定输入 %s，版本 %s；日志保存在新输出目录。\n' "${expected:-$sha}" "$version"
 (
   cd "$build_dir"
   export PATH="$out/no-interpreters:$PATH"
   # This archived tree contains only the public example, never local config.
   unset IMBOYENV
-  make -j "$jobs" rel RELX_TAR=0
+  make -j "$jobs" rel RELX_TAR=0 "${make_args[@]}"
 ) > "$out/build.log" 2>&1 || payload_die "make rel 失败；查阅 $out/build.log（分享前脱敏）"
 
 [[ -x $build_dir/_rel/imboy/bin/imboy ]] || payload_die '构建没有生成 bin/imboy'
@@ -105,18 +134,29 @@ mkdir -p "$backend/delivery-build"
 cp "$build_dir/config/product-feature-manifest.json" "$backend/delivery-build/product-feature-manifest.json"
 cp "$build_dir/include/generated/imboy_product_features.hrl" "$backend/delivery-build/imboy_product_features.hrl"
 cp "$build_dir/LICENSE" "$backend/delivery-build/LICENSE"
-git -C "$repo" show -s --format='%H%n%cs%n%s' "$sha" > "$backend/delivery-build/source.txt"
+if [[ -n $wip ]]; then
+  (cd "$out/work" && sha256sum --quiet -c INPUTS.sha256)
+  # erlang.mk normalizes the application descriptor during rebar autopatching.
+  diff -r -x imboy_journal.app.src "$out/work/journal/src" "$build_dir/deps/imboy_journal/src"
+  diff -r "$build_dir/priv/migrations" "$backend/lib/imboy-$version/priv/migrations"
+  cp "$out/work/BASES" "$backend/delivery-build/source.txt"
+  identity=$(printf 'BUILD_FORMAT=PG30_WIP_398\nWIP_SHA256=%s' "$expected")
+else
+  git -C "$repo" show -s --format='%H%n%cs%n%s' "$sha" > "$backend/delivery-build/source.txt"
+  identity=$(printf 'BUILD_FORMAT=1\nSOURCE_SHA=%s' "$sha")
+fi
 for dep in "$build_dir"/deps/*; do
   [[ -d $dep ]] || continue
-  if [[ -d $dep/.git || -f $dep/.git ]]; then
+  if [[ -n $wip && ${dep##*/} == imboy_journal ]]; then
+    printf 'imboy_journal\twip-archive-sha256:%s\n' "$expected"
+  elif [[ -d $dep/.git || -f $dep/.git ]]; then
     printf '%s\t%s\n' "${dep##*/}" "$(git -C "$dep" rev-parse HEAD)"
   else
     printf '%s\thex-or-transitive-content-pinned-by-BUILD_FILES\n' "${dep##*/}"
   fi
 done > "$backend/delivery-build/dependency-commits.tsv"
 cat > "$backend/delivery-build/build.env" <<EOF
-BUILD_FORMAT=1
-SOURCE_SHA=$sha
+$identity
 BACKEND_VERSION=$version
 OS_ID=$PAYLOAD_OS_ID
 OS_VERSION_ID=$PAYLOAD_OS_VERSION_ID
@@ -138,4 +178,9 @@ payload_normalize_permissions "$backend"
 payload_hash_tree "$backend" BUILD_FILES.sha256
 payload_verify_hashes "$backend" BUILD_FILES.sha256
 payload_check_permissions "$backend"
+if [[ -n $wip ]]; then
+  sha256sum "$backend/BUILD_FILES.sha256"
+  printf 'WIP 构建完成，须由 wip398.py verify 验证，禁止作为提交版封包。\n'
+  exit 0
+fi
 printf '原生后端构建完成: %s\n未运行真实数据库/业务/干净机验收。下一步用 prepare-payload.sh 封包。\n' "$backend"

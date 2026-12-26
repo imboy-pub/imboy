@@ -1,0 +1,268 @@
+#!/usr/bin/env python3
+"""Freeze reviewed PG30 worktrees or verify a native build on its trusted runner."""
+
+import argparse
+import hashlib
+import io
+import json
+import os
+import re
+import subprocess
+import tarfile
+from pathlib import Path
+
+import prepare_v53 as prep
+from prepare_v53 import digest, require
+
+BASES = {"imboy": "3435b00e95e6ecad5f5b9b5e06c694ddc7f11f76",
+         "journal": "2da48f114220e55537737cacca58da4db885d281"}
+BASE_TEXT = "".join(f"{k} {v}\n" for k, v in BASES.items())
+MIGRATION = "00000398_msg_journal_projector_owner"
+
+
+def git(root, *args):
+    return subprocess.check_output(["git", "-C", root, *args]).decode().rstrip("\n")
+
+
+def inputs(roots, approved):
+    files, extras = {}, set()
+    for name, root in roots.items():
+        require(git(root, "rev-parse", "--show-toplevel") == str(root)
+                and git(root, "rev-parse", "HEAD") == BASES[name], f"unexpected {name} base")
+        for flag in ("--cached", "--others"):
+            for rel in git(root, "ls-files", "-z", flag, "--exclude-standard").split("\0"):
+                if not rel:
+                    continue
+                key, src = f"{name}/{rel}", root / rel
+                require(not any(c in key for c in "\r\n\\") and src.parent.resolve() == src.parent,
+                        "invalid input path")
+                if flag == "--others":
+                    extras.add(key)
+                    require(not src.is_symlink(), "untracked link")
+                if src.is_symlink():
+                    require(not Path(os.readlink(src)).is_absolute()
+                            and src.resolve(strict=True).is_relative_to(root), "external link")
+                    files[key] = (os.readlink(src), None)
+                else:
+                    files[key] = (digest(src), bool(src.stat().st_mode & 0o111))
+    require(extras == approved, "untracked paths differ from reviewed list")
+    require(not any(k.startswith(("imboy/deps/", "imboy/_rel/", "journal/ebin/"))
+                    for k in files), "prebuilt inputs refused")
+    require("imboy/config/sys.config" not in files, "local configuration refused")
+    check_sql({k.split("/")[-1] for k in files if k.startswith("imboy/priv/migrations/")
+               and k.endswith(".sql")})
+    return files
+
+
+def check_sql(names):
+    latest = {f"{MIGRATION}.{side}.sql" for side in ("up", "down")}
+    require(len(names) > 700 and all(re.match(r"^[0-9]{8}_", n) for n in names)
+            and {n for n in names if n[:8] >= "00000398"} == latest,
+            "expected exact 398 pair and no newer migration")
+
+
+def add_bytes(tar, name, data, executable=False):
+    entry = tarfile.TarInfo(name)
+    entry.size = len(data)
+    entry.mode = 0o755 if executable else 0o644
+    tar.addfile(entry, io.BytesIO(data))
+
+
+def freeze(roots, approved, output):
+    require(all(not output.resolve().is_relative_to(root) for root in roots.values()),
+            "archive must be outside both repositories")
+    files = inputs(roots, approved)
+    sums = []
+    with tarfile.open(output, "x") as tar:
+        add_bytes(tar, "BASES", BASE_TEXT.encode())
+        for name, (value, executable) in sorted(files.items()):
+            if executable is None:
+                link = tarfile.TarInfo(name)
+                link.type, link.linkname = tarfile.SYMTYPE, value
+                tar.addfile(link)
+                continue
+            repo, rel = name.split("/", 1)
+            data = (roots[repo] / rel).read_bytes()
+            require(hashlib.sha256(data).hexdigest() == value, "input changed during freeze")
+            add_bytes(tar, name, data, executable)
+            sums.append(f"{value}  {name}\n")
+        add_bytes(tar, "INPUTS.sha256", "".join(sums).encode())
+    require(files == inputs(roots, approved), "worktrees changed during freeze")
+    return {"stage": "SOURCE_ONLY", "sha256": digest(output), "files": len(files), "bases": BASES}
+
+
+BLUE_SHA256 = "984d81d0498ef1c0488e41e25336325510ce4a0e19f035a20a36c7ae88f759db"
+BLUE_BASE = "9788374e9de7d92de9d477f6a5407162a1e21e79"
+
+
+def bases_for(expected):
+    return dict(BASES, imboy=BLUE_BASE) if expected == BLUE_SHA256 else dict(BASES)
+
+
+def base_text(expected):
+    return "".join(f"{k} {v}\n" for k, v in bases_for(expected).items())
+
+
+def archive_inputs(path, expected):
+    require(prep.HEX64.fullmatch(expected) and digest(path) == expected, "untrusted archive")
+    with tarfile.open(path, "r:") as tar:
+        require(tar.extractfile("BASES").read().decode() == base_text(expected), "base mismatch")
+        rows = tar.extractfile("INPUTS.sha256").read().decode().splitlines()
+        regular = {m.name for m in tar if m.isfile()} - {"BASES", "INPUTS.sha256"}
+    files = {row[66:]: row[:64] for row in rows}
+    require(len(files) == len(rows) and files.keys() == regular, "incomplete source manifest")
+    return files
+
+
+def verify_sql(files, directory):
+    prefix = "imboy/priv/migrations/"
+    expected = {k.removeprefix(prefix): v for k, v in files.items()
+                if k.startswith(prefix) and k.endswith(".sql")}
+    check_sql(expected)
+    require(expected == {f.name: digest(f) for f in directory.glob("*.sql")},
+            "migration corpus mismatch")
+    return len(expected)
+
+
+def check_receipt(receipt, expected):
+    fields = {}
+    for line in receipt.splitlines():
+        key, value = line.split("=", 1)
+        require(key not in fields, "duplicate receipt field")
+        fields[key] = value
+    required = dict(prep.RUNTIME, BUILD_FORMAT="PG30_WIP_398", WIP_SHA256=expected,
+                    PRODUCT_PROFILE="phase1_delivery", BUILD_TEST_STATUS="NOT_RUN")
+    del required["SOURCE_SHA"]
+    require("SOURCE_SHA" not in fields and required.items() <= fields.items(),
+            "not a matching native WIP receipt")
+    version = fields["BACKEND_VERSION"]
+    require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", version), "bad release version")
+    return version
+
+
+def check_beams(compiled, packaged):
+    expected = {p.name: digest(p) for p in compiled.glob("*.beam")}
+    require(expected and expected == {p.name: digest(p) for p in packaged.glob("*.beam")},
+            "packaged BEAM set differs from build")
+    return len(expected)
+
+
+def check_release(release):
+    manifest = prep.regular(release / "BUILD_FILES.sha256")
+    rows = manifest.read_text().splitlines()
+    require(all(re.fullmatch(r"[0-9a-f]{64}  \./[^\r\n]+", line) for line in rows), "bad manifest")
+    paths = list(release.rglob("*"))
+    require(not any(p.is_symlink() for p in paths), "unexpected release link")
+    present = {p.relative_to(release).as_posix() for p in paths if p.is_file() and p != manifest}
+    require(len(rows) == len(present) and {r[68:] for r in rows} == present, "release file set changed")
+    subprocess.run(["sha256sum", "--quiet", "-c", manifest.name], cwd=release, check=True)
+    with prep.regular(release / "erts-17.1.4/bin/beam.smp").open("rb") as stream:
+        header = stream.read(20)
+    require(header[:6] == b"\x7fELF\x02\x01" and header[18:] == b"\x3e\x00", "expected x64 ERTS")
+
+
+def check_work(work, files, archive):
+    with tarfile.open(archive, "r:") as tar:
+        for entry in tar:
+            path = work / entry.name
+            if entry.issym():
+                require(path.is_symlink() and os.readlink(path) == entry.linkname, "link changed")
+            elif entry.name in files:
+                require(digest(path) == files[entry.name] and
+                        bool(path.stat().st_mode & 0o111) == bool(entry.mode & 0o111), "input drift")
+    for prefix in ("imboy/src/", "journal/src/", "imboy/include/"):
+        current = {p.relative_to(work).as_posix() for p in (work / prefix).rglob("*")
+                   if p.suffix in (".erl", ".hrl")}
+        require(current == {k for k in files if k.startswith(prefix) and k.endswith((".erl", ".hrl"))},
+                "source set changed")
+
+
+def build(archive, expected, out):
+    prep.native_actions()
+    files = archive_inputs(archive, expected)
+    repo = Path(__file__).resolve().parents[3]
+    tools = repo / "deploy/native-shell/tools"
+    require(not out.is_relative_to(repo), "output must be outside the controller checkout")
+    for script in (Path(__file__).resolve(), Path(prep.__file__).resolve(),
+                   Path(__file__).resolve().with_name("pg_readiness.py"),
+                   tools / "build-backend.sh", tools / "lib-payload.sh"):
+        require(digest(script) == files["imboy/" + script.relative_to(repo).as_posix()],
+                "controller differs from frozen input")
+    subprocess.run(["bash", tools / "build-backend.sh", "--wip-tar", archive,
+                    "--wip-sha256", expected, "--out", out], check=True, stdout=sys.stderr)
+    return verify(out, expected, digest(out / "backend/BUILD_FILES.sha256"))
+
+
+def verify(out, expected, manifest_sha):
+    prep.native_actions()
+    require(digest(out / "backend/BUILD_FILES.sha256") == manifest_sha, "unexpected artifact manifest")
+    files = archive_inputs(out / "input.tar", expected)
+    release, work = out / "backend", out / "work"
+    source = work / "imboy"
+    meta = release / "delivery-build"
+    require((meta / "source.txt").read_text() == base_text(expected), "receipt base mismatch")
+    version = check_receipt((meta / "build.env").read_text(), expected)
+    require(digest(source / "VERSION") == files["imboy/VERSION"]
+            and (source / "VERSION").read_text().strip() == version, "release version mismatch")
+    check_release(release)
+    pins = (meta / "dependency-commits.tsv").read_text().splitlines()
+    require([line for line in pins if line.startswith("imboy_journal\t")] ==
+            [f"imboy_journal\twip-archive-sha256:{expected}"], "unbound Journal dependency")
+    app = release / "lib" / f"imboy-{version}"
+    journals = list((release / "lib").glob("imboy_journal-*"))
+    require(len(journals) == 1, "expected one Journal")
+    check_work(work, files, out / "input.tar")
+    verify_sql(files, source / "priv/migrations")
+    actual = source / "deps/imboy_journal"
+    require({p.name for p in (actual / "src").glob("*.erl")} ==
+            {Path(k).name for k in files if k.startswith("journal/src/") and k.endswith(".erl")},
+            "unexpected Journal source set")
+    for path, value in files.items():
+        if path.startswith("journal/src/") and path.endswith(".erl"):
+            require(digest(actual / path.removeprefix("journal/")) == value
+                    and (actual / "ebin" / Path(path).with_suffix(".beam").name).is_file(),
+                    "Journal source or module mismatch")
+    critical = ("msg_journal_grant_coordinator", "msg_journal_decision_relay",
+                "msg_journal_owned_lane", "msg_journal_projector")
+    for module in critical:
+        prep.regular(app / "ebin" / f"{module}.beam")
+    return {"stage": "NATIVE_WIP_BUILD_ONLY", "bases": bases_for(expected), "wip_sha256": expected,
+            "migration_pair": {k: v for k, v in files.items() if k.startswith("imboy/priv/migrations/00000398_")},
+            "migration_head_expected": 398, "migration_applied": "NOT_RUN",
+            "sql_files": verify_sql(files, app / "priv/migrations"),
+            "backend_beams": check_beams(source / "ebin", app / "ebin"),
+            "journal_beams": check_beams(actual / "ebin", journals[0] / "ebin"),
+            "manifest_sha256": digest(release / "BUILD_FILES.sha256"), "formal_pg30": "NOT_RUN"}
+
+
+def main():
+    os.umask(0o077)
+    cli = argparse.ArgumentParser(description=__doc__)
+    commands = cli.add_subparsers(dest="command", required=True)
+    pack = commands.add_parser("freeze")
+    for name in ("repo", "journal", "approved", "output"):
+        pack.add_argument("--" + name, type=Path, required=True)
+    native = commands.add_parser("build")
+    native.add_argument("--archive", type=Path, required=True)
+    native.add_argument("--sha256", required=True)
+    native.add_argument("--out", type=Path, required=True)
+    check = commands.add_parser("verify")
+    check.add_argument("--out", type=Path, required=True)
+    check.add_argument("--sha256", required=True)
+    check.add_argument("--manifest-sha256", required=True)
+    args = cli.parse_args()
+    try:
+        if args.command == "freeze":
+            roots = {"imboy": args.repo.resolve(), "journal": args.journal.resolve()}
+            result = freeze(roots, set(args.approved.read_text().splitlines()), args.output)
+        elif args.command == "build":
+            result = build(args.archive, args.sha256, args.out.resolve())
+        else:
+            result = verify(args.out.resolve(), args.sha256, args.manifest_sha256)
+    except (OSError, ValueError, KeyError, tarfile.TarError, subprocess.CalledProcessError) as exc:
+        cli.exit(2, f"WIP_REFUSED: {exc}\n")
+    print(json.dumps(result, sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()

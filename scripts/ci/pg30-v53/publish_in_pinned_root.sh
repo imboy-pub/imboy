@@ -24,9 +24,13 @@ export PATH="$root/otp/bin:$PATH" LD_LIBRARY_PATH="$pg/lib"
 backend="$root/backend-out/backend"
 if [[ "$phase" == build ]]; then
     # No services, local DB, credential mounts or old payload.
-    bash "$repo/deploy/native-shell/tools/build-native-dependencies.sh" --repo "$repo" \
+    export PG30_DIAGNOSTICS_FILE="$root/evidence/fixture-stages.tsv"
+    source "$(dirname "$0")/diagnostics.sh"
+    pg30_capture native_deps "$root/native-deps.private.log" \
+        bash "$repo/deploy/native-shell/tools/build-native-dependencies.sh" --repo "$repo" \
         --sha "$sha" --work "$root/native-deps" --otp-prefix "$root/otp" --pg-prefix "$pg" --jobs 1
-    bash "$repo/deploy/native-shell/tools/build-backend.sh" --repo "$repo" \
+    pg30_capture baseline_release "$root/baseline-release.private.log" \
+        bash "$repo/deploy/native-shell/tools/build-backend.sh" --repo "$repo" \
         --sha "$sha" --out "$root/backend-out" --jobs 3
     (cd "$backend" && sha256sum --quiet -c BUILD_FILES.sha256)
     pg_version=$("$pg/bin/postgres" --version)

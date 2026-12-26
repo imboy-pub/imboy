@@ -21,3 +21,70 @@ The core caller also supplies --http-base https://127.0.0.1:<port> and --ws-url 
 
 
 Offline tool checks: `python3 -B test/scripts/test_pg30v52_controller.py`. The two shell wrappers expose the short and negative profiles; their explicit fixture name, full ID and unique evidence directory are required. Set `PG30V52_NODE` to the isolated release node and pass non-default ports, URLs and credential-file paths as additional flags.
+
+## P02 — 单一投影所有者基线红测
+
+按 [P01 合同](../../../../docs/engineering/pg30-projection-ownership.md) 分别观察 OWN-08、OWN-09 的旧接口。两项均为独立诊断，不接入正式窗口。以下从 Backend 仓根执行，两条测试命令分别读取退出码。
+
+```bash
+suite="$PWD/test/acceptance/delivery/pg30v52"
+bash "$suite/owner_pg_red.sh"
+echo "PG rc=$?"
+(
+  tmp=$(mktemp -d) || exit 2
+  trap 'rm -f "$tmp/imboy_journal_wal_machine.erl"; rmdir "$tmp"' EXIT
+  git -C ../../imboy-journal show d42b0928c64e9d2f778400c574891b42493c0c12:src/imboy_journal_wal_machine.erl > "$tmp/imboy_journal_wal_machine.erl" || exit 2
+  escript "$suite/owner_journal_red.escript" "$tmp/imboy_journal_wal_machine.erl"
+)
+echo "Journal rc=$?"
+```
+
+PG 只使用本机已有的 Docker 镜像 imboy/pg18:3.7.0-2、独占临时文件系统和容器内 Unix socket。Journal 只在本地 VM 中运行固定源码。蓝 41、绿 42 是测试调度标签，当前产品没有对应的权威代次。只在退出 1 且存在明确的旧写入成功证据时判红。其他异常、超时或源码漂移均视为无法裁决。
+
+修复后必须在真实授权交接下补验当前代成功、旧代明确拒绝、业务副作用和双端位置保持不变。改动源码导致提取失败或旧命令无法构造，均不能算通过。
+
+### PG30 migration 398 — uncommitted build inputs
+
+Use `scripts/ci/pg30-v53/wip398.py` from the reviewed controller checkout.
+This lane binds the two base commits named in `BASES` and the working bytes
+(including staged and unstaged changes). The private approval file lists each
+reviewed untracked file on its own line as `imboy/<path>` or `journal/<path>`.
+Ignored files and Git metadata are excluded. Keep the archive outside both
+repositories. The archive contains source and is not a public CI artifact.
+
+```bash
+python3 -B scripts/ci/pg30-v53/wip398.py freeze --repo "$BACKEND" --journal "$JOURNAL" \
+  --approved "$REVIEWED_PATHS" --output "$ARCHIVE"
+# On the trusted Ubuntu 24.04 x64 Actions runner, with the independently approved freeze digest
+python3 -B scripts/ci/pg30-v53/wip398.py build --archive "$ARCHIVE" --sha256 "$FROZEN_SHA256" --out "$NEW_OUT"
+# For later verification keep the complete output and the trusted build receipt separately
+python3 -B scripts/ci/pg30-v53/wip398.py verify --out "$NEW_OUT" --sha256 "$FROZEN_SHA256" \
+  --manifest-sha256 "$BUILD_MANIFEST_SHA256"
+```
+
+The Journal source comes from the archive through erlang.mk's local copy
+method. The checked-in dependency pin is unchanged. The WIP receipt has no
+commit release identity. The legacy 397 workflow, commit-derived deployment
+names and publisher remain separate. A verified build proves SQL inclusion
+through 398 only. Applying the migrations on the owned PG fixture, proving the
+runtime identity, dual-slot rehearsal and business acceptance remain separate gates.
+
+### Frozen WIP398 Actions lanes
+
+The historical native-r2 lane used one archive. Dualslot-r4 binds two private
+archives with common Journal base `2da48f114`. Local commits and rebases
+do not update either frozen candidate.
+
+| Actions secret | Content | SHA-256 |
+| --- | --- | --- |
+| PG30_WIP398_BLUE_ARCHIVE_URL | Blue, Backend 9788374e9 | 984d81d0498ef1c0488e41e25336325510ce4a0e19f035a20a36c7ae88f759db |
+| PG30_WIP398_GREEN_ARCHIVE_URL | Green, Backend 3435b00e9 | 0abcfe3365021004b9668ac170fd789860cb7daccccd70afaf34a7dfbca5e3ef |
+| PG30_WIP398_BASES_URL | Historical Git objects | f2940917ebfe370878cd5840d5c54f90929850ebfb646fd44a885282da8e177c |
+
+Use temporary read-only HTTPS URLs. Keep downloads outside the repository
+and public evidence. The isolated controller must directly inherit the pinned
+public parent and match the reviewed PG30_WIP398_CONTROLLER_TREE variable.
+Only a separately authorized first push to a fresh dedicated ref may run.
+Retain both first-push and attempt checks when updating the ref and tests.
+Verify both builds, shared migration 398, runtime identities, in-flight ACK
+and exclusive ownership. Neither lane starts a short or formal outage.

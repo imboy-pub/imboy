@@ -11,7 +11,7 @@ name: PG30 non-stop native x64 dual-slot blue-green rehearsal
 # that creates refs/heads/ci/pg30-x64-dualslot-rehearsal runs (attempt == 1).
 on:
   push:
-    branches: [ci/pg30-x64-dualslot-rehearsal]
+    branches: [ci/pg30-x64-dualslot-rehearsal, ci/pg30-wip398-dualslot-r4]
 
 permissions:
   contents: read
@@ -33,6 +33,7 @@ jobs:
       BLUE_TREE: e3252d499285fa972a1a3558e7ec9810fff7631e
       GREEN_SHA: 6ea04775699d5cf07d79f57e8a3fdb0f2f10b2d2
       GREEN_TREE: fa8db3253e4408ecb756f8e3ce7d78c33af19b07
+      PG30_CONTROLLER_TREE: ${{ vars.PG30_WIP398_CONTROLLER_TREE }}
       CANDIDATE_SHA: 1334e93955c86e865aaf2f69363545864bda7555
       CANDIDATE_TREE: e3252d499285fa972a1a3558e7ec9810fff7631e
       JOURNAL_SHA: d42b0928c64e9d2f778400c574891b42493c0c12
@@ -54,13 +55,40 @@ jobs:
           path: backend-frozen
           persist-credentials: false
 
+      - name: Require a single controller commit directly on the reviewed public main
+        if: github.ref == 'refs/heads/ci/pg30-wip398-dualslot-r4'
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_WORKSPACE/acceptance-lane"
+          [[ "$PG30_CONTROLLER_TREE" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$(git -C "$repo" rev-parse 'HEAD^{tree}')" == "$PG30_CONTROLLER_TREE" ]]
+          [[ "$(git -C "$repo" rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          [[ "$(git -C "$repo" show -s --format=%P HEAD)" == "bd83f6723508ceb6e8ca1a8c814f258e069c436a" ]]
+
+      - name: Restore reviewed history objects without updating refs
+        if: github.ref == 'refs/heads/ci/pg30-wip398-dualslot-r4'
+        shell: bash
+        env:
+          BASES_URL: ${{ secrets.PG30_WIP398_BASES_URL }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$BASES_URL" == https://* ]]
+          pack=$(mktemp "$RUNNER_TEMP/pg30-bases-XXXXXXXX")
+          trap 'rm -f -- "$pack"' EXIT
+          curl -q --fail --silent --proto '=https' --max-time 90 --max-filesize 1645467 \
+            --output "$pack" "$BASES_URL"
+          printf '%s  %s\n' f2940917ebfe370878cd5840d5c54f90929850ebfb646fd44a885282da8e177c "$pack" | sha256sum -c -
+          git -C "$GITHUB_WORKSPACE/acceptance-lane" index-pack --strict --stdin < "$pack"
+
       - name: Verify Ubuntu x64, branch, both pins, and local object availability
         shell: bash
         run: |
           set -euo pipefail
           umask 077
           . /etc/os-release
-          [[ "$GITHUB_REF" == refs/heads/ci/pg30-x64-dualslot-rehearsal &&
+          [[ ( "$GITHUB_REF" == refs/heads/ci/pg30-x64-dualslot-rehearsal || "$GITHUB_REF" == refs/heads/ci/pg30-wip398-dualslot-r4 ) &&
              "$GITHUB_EVENT_NAME" == push && "$GITHUB_RUN_ATTEMPT" == 1 ]]
           [[ "$ID:$VERSION_ID:$(uname -m):$RUNNER_ARCH" == ubuntu:24.04:x86_64:X64 ]]
           [[ "$(git -C "$GITHUB_WORKSPACE/backend-frozen" rev-parse HEAD)" == "$BLUE_SHA" ]]
@@ -69,7 +97,7 @@ jobs:
           [[ "$(git -C "$lane_repo" rev-parse --verify "$GREEN_SHA^{commit}")" == "$GREEN_SHA" ]]
           [[ "$(git -C "$lane_repo" rev-parse "$GREEN_SHA^{tree}")" == "$GREEN_TREE" ]]
           [[ "$(git -C "$lane_repo" rev-parse --verify "$BLUE_SHA^{commit}")" == "$BLUE_SHA" ]]
-          # Both slots must have identical runtime code; only commit/tree provenance differ.
+          # The 397 naming bases must match. The two WIP398 build inputs are checked separately.
           diff_empty=$(git -C "$lane_repo" diff --stat "$BLUE_SHA" "$GREEN_SHA" -- src include config priv deploy/native-shell)
           [[ -z "$diff_empty" ]]
           root=$(mktemp -d "$RUNNER_TEMP/pg30-dsl-XXXXXXXX")
@@ -85,6 +113,44 @@ jobs:
             printf 'journal_sha=%s\nsrc_diff_between_slots=empty\npg_policy=NEVER_STOP\njournal_policy=START_ONCE_NEVER_RESTART\n' "$JOURNAL_SHA"
             printf 'short_window=NOT_RUN\nformal_window=NOT_RUN\n'
           } | tee "$root/evidence/admission.txt"
+
+      - name: Receive only the reviewed private blue WIP398 source archive
+        if: github.ref == 'refs/heads/ci/pg30-wip398-dualslot-r4'
+        shell: bash
+        env:
+          ARCHIVE_URL: ${{ secrets.PG30_WIP398_BLUE_ARCHIVE_URL }}
+        run: |
+          set -euo pipefail
+          umask 077
+          expected=984d81d0498ef1c0488e41e25336325510ce4a0e19f035a20a36c7ae88f759db
+          [[ "$ARCHIVE_URL" == https://* ]]
+          curl -q --fail --silent --proto '=https' --max-time 300 --max-filesize 134217728 \
+            --output "$PG30_ROOT/candidate-blue.tar" "$ARCHIVE_URL"
+          cd "$PG30_ROOT"
+          printf '%s  candidate-blue.tar\n' "$expected" | sha256sum -c -
+
+      - name: Receive only the reviewed private green WIP398 source archive
+        if: github.ref == 'refs/heads/ci/pg30-wip398-dualslot-r4'
+        shell: bash
+        env:
+          ARCHIVE_URL: ${{ secrets.PG30_WIP398_GREEN_ARCHIVE_URL }}
+        run: |
+          set -euo pipefail
+          umask 077
+          expected=0abcfe3365021004b9668ac170fd789860cb7daccccd70afaf34a7dfbca5e3ef
+          [[ "$ARCHIVE_URL" == https://* ]]
+          curl -q --fail --silent --proto '=https' --max-time 300 --max-filesize 134217728 \
+            --output "$PG30_ROOT/candidate-green.tar" "$ARCHIVE_URL"
+          cd "$PG30_ROOT"
+          printf '%s  candidate-green.tar\n' "$expected" | sha256sum -c -
+
+      - name: Verify both frozen sources before native compilation
+        if: github.ref == 'refs/heads/ci/pg30-wip398-dualslot-r4'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/acceptance-lane"
+          python3 -B scripts/ci/pg30-v53/ci_wip398.py --check-pair
 
       - name: Install auxiliary host tools and mask host Nginx before and after install
         shell: bash
@@ -179,6 +245,8 @@ jobs:
             -e "HOME=$PG30_ROOT/build-home" -e PG30_APT_SNAPSHOT "$image" \
             bash "$lane/publish_in_pinned_root.sh" "$blue_repo" "$BLUE_SHA" "$PG30_ROOT" "$pg" build
           cp -- "$PG30_ROOT/publisher-proof/build.txt" "$PG30_EVIDENCE/build.txt"
+          # The 397 publisher supplies only the fresh fixture in WIP mode.
+          if [[ "$GITHUB_REF" == refs/heads/ci/pg30-wip398-dualslot-r4 ]]; then exit 0; fi
           # Green artifact: same root, same OTP prefix and PG lib, archived from GREEN_SHA.
           # --out must be a fresh non-existent path for build-backend.sh.
           test ! -e "$PG30_ROOT/green-build"
@@ -251,7 +319,20 @@ jobs:
             exit 1
           fi
 
-      - name: Apply all migrations on the running owned PG fixture to head 397
+      - name: Build and independently verify WIP398 in the pinned x64 root
+        if: github.ref == 'refs/heads/ci/pg30-wip398-dualslot-r4'
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          lane="$GITHUB_WORKSPACE/acceptance-lane/scripts/ci/pg30-v53"
+          "$PG30_ROOT/live-venv/bin/python" -B -m unittest discover -s "$lane" -p 'test_*.py' > "$PG30_ROOT/wip-tests.private.log" 2>&1
+          export PG30_DIAGNOSTICS_FILE="$PG30_EVIDENCE/fixture-stages.tsv"
+          source "$lane/diagnostics.sh"
+          pg30_capture wip_release "$PG30_ROOT/wip-build.private.log" \
+            python3 -B "$lane/ci_wip398.py"
+
+      - name: Apply all migrations on the running owned PG fixture to pinned head 397 or 398
         shell: bash
         run: |
           set -euo pipefail
@@ -261,9 +342,13 @@ jobs:
           export LD_LIBRARY_PATH="$pg/lib"
           export PG30_DIAGNOSTICS_FILE="$PG30_EVIDENCE/fixture-stages.tsv"
           source "$lane/diagnostics.sh"
+          build="$PG30_ROOT/backend-out/work/imboy"
+          if [[ "$GITHUB_REF" == refs/heads/ci/pg30-wip398-dualslot-r4 ]]; then
+            build="$PG30_ROOT/wip-blue/build/work/imboy"
+          fi
           pg30_capture fixture_migrations "$PG30_ROOT/migration-stage.private.log" \
             python3 -B "$lane/migrate_v53.py" --repo "$GITHUB_WORKSPACE/backend-frozen" \
-            --build "$PG30_ROOT/backend-out/work/imboy" --owned "$PG30_OWNED_DIR" \
+            --build "$build" --owned "$PG30_OWNED_DIR" \
             --psql "$pg/bin/psql" --escript "$PG30_ROOT/otp/bin/escript"
           cp -- "$PG30_OWNED_DIR/migration-receipt.json" "$PG30_EVIDENCE/migration-receipt.json"
           printf 'dualslot=NOT_RUN\nreadiness=NOT_RUN\nstage=NOT_RUN\nformal_pg30=NOT_RUN\nshort_window=NOT_RUN\npg_stopped_or_restarted=false\njournal_stopped_or_restarted=false\n' \
@@ -286,22 +371,29 @@ jobs:
           python="$PG30_ROOT/live-venv/bin/python"
           export PG30_ROOT LD_LIBRARY_PATH="$pg/lib"
           export PATH="$PG30_ROOT/otp/bin:$PATH"
+          blue="$PG30_ROOT/backend-out/backend"
+          green="$PG30_ROOT/green-build/backend"
+          if [[ "$GITHUB_REF" == refs/heads/ci/pg30-wip398-dualslot-r4 ]]; then
+            blue="$PG30_ROOT/wip-blue/build/slot"
+            green="$PG30_ROOT/wip-green/build/slot"
+          fi
           rc=0
           "$python" -B "$lane/dualslot_x64.py" \
             --repo "$repo" \
-            --blue-release "$PG30_ROOT/backend-out/backend" \
-            --green-release "$PG30_ROOT/green-build/backend" \
+            --blue-release "$blue" \
+            --green-release "$green" \
             --owned "$PG30_OWNED_DIR" \
             --otp "$PG30_ROOT/otp" \
             --psql "$pg/bin/psql" \
             --out "$PG30_EVIDENCE" > "$PG30_ROOT/dualslot.private.log" 2>&1 || rc=$?
-          rc_out=$(python3 - "$lane" "$PG30_EVIDENCE" "$rc" "$PG30_OWNED_DIR" <<'PY'
+          rc_out=$("$python" -B - "$lane" "$PG30_EVIDENCE" "$rc" "$PG30_OWNED_DIR" <<'PY'
           import json, sys
           from pathlib import Path
           lane, ev = Path(sys.argv[1]), Path(sys.argv[2])
           rc = int(sys.argv[3])
           sys.path.insert(0, str(lane))
           import dualslot_x64 as dsl
+          import ci_wip398 as ci
 
           def read_valid(name):
               try:
@@ -329,6 +421,8 @@ jobs:
           if rc == 0:
               doc = read_valid("dualslot-proof.json") or {}
               nat = read_valid("dualslot-native-evidence.json") or {}
+              if ci.active():
+                  ci.check_verdict(doc, nat, ci.verify_pair())
               s = doc.get("summary", {})
               w = doc.get("witnesses", {})
               assert doc.get("verdict") == "PASS" and doc.get("kind") == "DUALSLOT_PASS"
@@ -364,6 +458,9 @@ jobs:
                             "formal_pg30=NOT_RUN"]
                   exit_rc = 2
               else:
+                  if ci.active():
+                      ci.check_verdict(doc, nat or {}, ci.verify_pair())
+                      assert nat.get("verdict") == "HOLD" and nat.get("kind") == "HOLD"
                   cut = "true" if doc.get("cutover_attempted") is True else "false"
                   lines += ["dualslot=HOLD", "dualslot_kind=HOLD", "readiness=PASS",
                             "dualslot_rehearsal=HOLD", "cutover_attempted=" + cut,
@@ -412,6 +509,9 @@ jobs:
             ${{ env.PG30_EVIDENCE }}/build.txt
             ${{ env.PG30_EVIDENCE }}/candidate-binding.json
             ${{ env.PG30_EVIDENCE }}/pg-prep-receipt.json
+            ${{ env.PG30_EVIDENCE }}/wip398-binding.json
+            ${{ env.PG30_EVIDENCE }}/wip398-origin-blue.json
+            ${{ env.PG30_EVIDENCE }}/wip398-origin-green.json
             ${{ env.PG30_EVIDENCE }}/migration-receipt.json
             ${{ env.PG30_EVIDENCE }}/publisher-lock.txt
             ${{ env.PG30_EVIDENCE }}/dualslot-proof.json

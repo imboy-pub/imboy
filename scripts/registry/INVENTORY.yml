@@ -3269,6 +3269,18 @@
   purpose: "Synthetic identities, devices and group fixture for the PG30 core matrix"
   evidence: "test/acceptance/delivery/pg30v52/README.md; test/scripts/test_pg30v52_controller.py"
 
+- path: test/acceptance/delivery/pg30v52/owner_journal_red.escript
+  category: acceptance
+  disposition: keep
+  purpose: "Replay a legacy checkpoint against the pinned Journal state machine"
+  evidence: "test/acceptance/delivery/pg30v52/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v52/owner_pg_red.sh
+  category: acceptance
+  disposition: keep
+  purpose: "Exercise the unfenced projector checkpoint SQL in disposable PG18"
+  evidence: "test/acceptance/delivery/pg30v52/README.md; docs/engineering/pg30-projection-ownership.md"
+
 - path: test/acceptance/delivery/pg30v52/pg30v52_admission.py
   category: acceptance
   disposition: keep
@@ -3771,3 +3783,39 @@
   purpose: "Offline pure-function and workflow contract tests for non-stop dual-slot rehearsal, diagnostic HOLD vs readiness FAIL separation, in-flight ACK and single projection owner NOT_ATTESTED rules"
   evidence: "scripts/ci/pg30-v53/dualslot_x64.py; .github/workflows/pg30-x64-dualslot-rehearsal.yml"
   notes: "Offline only; no services, Docker, database, nginx runtime or outage; proves new-connection drain cannot substitute in-flight ACK and sequential ownership_verified cannot attest exclusive lease owner"
+
+- path: scripts/ci/pg30-v53/wip398.py
+  category: acceptance
+  disposition: keep
+  purpose: "Freeze reviewed dual-worktree inputs and verify native PG30 migration 398 build receipts"
+  evidence: "scripts/ci/pg30-v53/test_wip398.py"
+
+- path: scripts/ci/pg30-v53/test_wip398.py
+  category: acceptance
+  disposition: keep
+  purpose: "Check PG30 WIP snapshot, source, receipt and migration identity"
+  evidence: "scripts/ci/pg30-v53/wip398.py"
+
+- path: scripts/ci/pg30-v53/ci_wip398.py
+  category: acceptance
+  disposition: keep
+  purpose: "Bind reviewed PG30 WIP398 inputs, native build receipts, migration and dual-slot runtime"
+  evidence: ".github/workflows/pg30-v53-native-preflight.yml; .github/workflows/pg30-x64-dualslot-rehearsal.yml"
+
+- path: scripts/ci/pg30-v53/test_ci_wip398.py
+  category: acceptance
+  disposition: keep
+  purpose: "Offline tests of PG30 WIP398 workflow scope, slot identity, migration and evidence checks"
+  evidence: "scripts/ci/pg30-v53/ci_wip398.py"
+
+- path: test/acceptance/delivery/prepare_prefix_a5.sh
+  category: acceptance
+  disposition: keep
+  purpose: "Build isolated A5 inputs from pinned Backend and Journal revisions"
+  evidence: "test/acceptance/delivery/prepare_prefix_a5.sh"
+
+- path: test/acceptance/delivery/prepare_prefix_dualslot.sh
+  category: acceptance
+  disposition: keep
+  purpose: "Export the two pinned revisions for offline native dual-slot prefix checks"
+  evidence: "test/acceptance/delivery/prepare_prefix_dualslot.sh"

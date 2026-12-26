@@ -12,6 +12,7 @@ import subprocess
 from pathlib import Path
 
 import prepare_v53 as p
+import ci_wip398 as ci
 
 RUNTIME_ROLE = "imboy"
 MIGRATE = "scripts/ops/migration/drill_migrate.escript"
@@ -96,7 +97,15 @@ def build_live_fixture(args):
     repo = p.git_candidate(args.repo)
     mod = p.admission(repo)
     use, receipt = owned_fixture(args, mod)
-    build = migration_source_check(repo, args.build)
+    pair = ci.verify_pair() if ci.active() else None
+    head = 398 if pair else 397
+    if pair:
+        build = args.build.resolve(strict=True)
+        p.require(build == ci.root() / "wip-blue/build/work/imboy" and
+                  p.digest(build / MIGRATE) == p.digest(repo / MIGRATE),
+                  "wrong WIP migration entrypoint")
+    else:
+        build = migration_source_check(repo, args.build)
     pwfile = p.regular(use / "pg-bootstrap-password")
     p.require(pwfile.stat().st_uid == os.getuid() and pwfile.stat().st_mode & 0o077 == 0,
               "ephemeral bootstrap password file is not private")
@@ -141,8 +150,7 @@ def build_live_fixture(args):
         p.require(res.returncode == 0, "native strict migration failed; private log excluded from artifacts")
     p.require(sql("SELECT NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls) FROM pg_roles "
                   "WHERE rolname='imboy'") == "t\n", "runtime role remains privileged")
-    p.require(sql("SELECT version || '|' || dirty FROM public.schema_migrations") in ("397|false\n", "397|f\n"),
-              "working candidate migration head is not clean 397")
+    ci.clean_schema(sql, head)
     sql(f"GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO {RUNTIME_ROLE}")
     p.require(sql(bind, RUNTIME_ROLE, pw) == expected, "runtime SQL identity query is not admitted")
     bind_runtime_c2g_reader(sql, pw)
@@ -161,7 +169,7 @@ def build_live_fixture(args):
                 RUNTIME_ROLE, pw)
     p.require(probe == "4|5|1|4|12\n", "fresh PG30 seed or extension count differs")
     result = {"stage": "MIGRATED_AND_SEEDED_FIXTURE_ONLY", "backend_head": p.BACKEND,
-              "pg_version": receipt["pg_version"], "migration_head": 397, "dirty": False,
+              "pg_version": receipt["pg_version"], "migration_head": head, "dirty": False,
               "runtime_role_non_superuser": True, "runtime_sql_matches": True,
               "runtime_c2g_fence_acl_verified": True,
               "container_id": receipt["container_id"], "system_identifier": receipt["system_identifier"],
@@ -169,6 +177,10 @@ def build_live_fixture(args):
               "synthetic_users": 4, "synthetic_devices": 5, "synthetic_groups": 1, "extensions": 12,
               "app_startup": "NOT_RUN", "live_app_pool": "NOT_RUN", "journal_cutover": "NOT_RUN",
               "short_window": "NOT_RUN", "formal_pg30": "NOT_RUN"}
+    if pair:
+        result["fixture_base_sha"] = result.pop("backend_head")
+        result["wip398"] = ci.binding(pair)
+        ci.check_migration(result, pair)
     p.write_json(use / "migration-receipt.json", result)
     print(json.dumps(result, sort_keys=True))
 

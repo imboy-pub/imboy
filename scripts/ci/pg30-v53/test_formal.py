@@ -522,7 +522,7 @@ class NoOutageAuthorization(unittest.TestCase):
         trigger = text.split("on:", 1)[1].split("jobs:", 1)[0]
         self.assertNotIn("workflow_dispatch", trigger)
         self.assertIn("push:", trigger)
-        self.assertIn("branches: [ci/pg30-latest-main-x64-formal]", trigger)
+        self.assertIn("branches: [ci/pg30-latest-main-x64-formal, ci/pg30-wip398-native-r2]", trigger)
 
 
 if __name__ == "__main__":

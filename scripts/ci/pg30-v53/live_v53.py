@@ -279,7 +279,7 @@ admin_token = "{secrets.token_hex(32)}"
     return access[0], secret[0]
 
 
-def attest_pg(owned, pg, psql, gateway):
+def attest_pg(owned, pg, psql, gateway, *, head=397):
     prep.require(psql == Path("/opt/imboy/runtime/postgresql/bin/psql"), "native psql path is not admitted")
     env = dict(prep.env_clean(), PGSSLMODE="disable", PGPASSFILE="/dev/null", PGCONNECT_TIMEOUT="3")
     args = [str(psql), "-XqAtw", "-v", "ON_ERROR_STOP=1", "-h", "127.0.0.1",
@@ -296,10 +296,11 @@ def attest_pg(owned, pg, psql, gateway):
         prep.require(len(rows) == 1 and rows[0] in {f"{user}|{prep.PG_DB}|{ident}|{source}"
                                                    for source in (gateway, "127.0.0.1")},
                      "PG runtime roles no longer bind to the same fixture/bridge")
-    prep.require(sql("SELECT version || '|' || dirty FROM public.schema_migrations") in ("397|false\n", "397|f\n") and
-                 sql(f'SELECT (SELECT count(*) FROM public."group")=1 AND '
+    from ci_wip398 import clean_schema
+    clean_schema(sql, head)
+    prep.require(sql(f'SELECT (SELECT count(*) FROM public."group")=1 AND '
                      f'(SELECT count(*) FROM public."group" WHERE id={GROUP})=1;') == "t\n",
-                 "fixture must contain only the stock synthetic group on clean schema 397")
+                 f"fixture must contain only the stock synthetic group on clean schema {head}")
     prep.require(sql(f"SELECT count(*) FROM pg_roles WHERE rolname='{PROJECTOR}'") == "0\n",
                  "only a fresh projector-role fixture is admitted")
     projector = secrets.token_hex(24)
