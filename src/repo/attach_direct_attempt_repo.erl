@@ -19,6 +19,7 @@
 -export([record_proof_tx/5]).
 -export([transition_tx/6]).
 -export([winner_pin_tx/5]).
+-export([winner_staging_reclaim_tx/2]).
 -export([list_for_session/1]).
 -export([direct_profile_digest/0]).
 -export([get_tx/3]).
@@ -121,6 +122,22 @@ winner_pin_tx(Conn, ObjectKey, AttemptNo, PhysicalKey, LocatorSha256) ->
         {error, #error{code = <<"23510">>}} -> {error, winner_conflict};
         {error, #error{code = <<"P0002">>}} -> {error, not_found};
         {error, #error{code = <<"40001">>}} -> {error, winner_race_lost};
+        {error, R} -> {error, R}
+    end.
+
+%% @doc 暂存对象入清理账（#326，迁移 00000410）：与 winner_pin 同事务调用，
+%% 把全部 attempt 的 staging source（WINNER 与否）与非 WINNER candidate 入账，
+%% 由 attachment_direct_cleanup_worker 按既有墓碑语义收敛（迟到 PUT 由 done
+%% 墓碑周期重扫兜底）。失败即中止 confirm 事务——回收滞后不可接受，
+%% 暂存对象在落定瞬间必须已受账。
+-spec winner_staging_reclaim_tx(any(), binary()) -> ok | {error, term()}.
+winner_staging_reclaim_tx(Conn, ObjectKey) ->
+    case
+        elib_pg:query(
+            Conn, <<"SELECT fn_dv1_winner_staging_reclaim($1)">>, [ObjectKey]
+        )
+    of
+        {ok, _} -> ok;
         {error, R} -> {error, R}
     end.
 

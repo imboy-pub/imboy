@@ -19,7 +19,8 @@ quota_gc_test_() ->
         fun gc_claim_then_winner_rejected/0,
         fun cancel_captures_physical_identities/0,
         fun session_quota_fail_closed/0,
-        fun cleanup_claim_ack_flow/0
+        fun cleanup_claim_ack_flow/0,
+        fun winner_reclaim_tombstones_staging_sources/0
     ]}.
 
 setup() ->
@@ -127,6 +128,13 @@ attempt_target(Key, No) ->
     ),
     T.
 
+attempt_source(Key, No) ->
+    {ok, [#{<<"source_key">> := S}]} = elib_pg:query(
+        <<"SELECT source_key FROM attach_direct_attempt WHERE object_key=$1 AND attempt_no=$2">>,
+        [Key, No]
+    ),
+    S.
+
 %% ---------------------------------------------------------------- cases
 
 gc_claim_after_winner_rejected() ->
@@ -218,6 +226,66 @@ gc_claim_then_winner_rejected() ->
     ),
     ?assertEqual([attempt_target(Key, No2)], [maps:get(<<"physical_key">>, R) || R <- Rows]),
     _ = No1,
+    ok.
+
+%% #326：落定即入账——WINNER attempt 的 staging source（reason=winner_staging，
+%% copy 验真后暂存副本即冗余存储）与全部非 WINNER attempt 的
+%% staging+candidate（reason=staging_reclaim）在 confirm 同事务内入清理账；
+%% WINNER 的 candidate 是 live attachment 物理键，永不可入账。存量孤儿由
+%% 迁移 00000410 的 staging_backfill 补齐。
+winner_reclaim_tombstones_staging_sources() ->
+    Sha = hex64(16#E1),
+    {Key, No1} = new_session(Sha),
+    {ok, #{attempt_id := No2}} = attach_direct_logic:renew_grant(Key, Sha),
+    %% finalize 内部走 dispatch→copy→verify→winner 全链（attempt 保持
+    %% CREATED 供其 CAS 推进；勿提前 bring_to_proof_verified）。
+    ok = meck:new(attachment_storage_garage, [passthrough, no_link]),
+    ok = meck:expect(
+        attachment_storage_garage,
+        copy_dispatch,
+        4,
+        fun(_N, _C, _S, _T) -> {ok, #{}} end
+    ),
+    ok = meck:expect(
+        attachment_storage_garage,
+        head_bounded,
+        3,
+        fun(_N, _C, _T) -> {ok, #{size => 10}} end
+    ),
+    ok = meck:new(attachment_worker_port, [passthrough, no_link]),
+    ok = meck:expect(attachment_worker_port, verify_location, fun(_Loc, _Sha, _Size) -> ok end),
+    try
+        {ok, #{state := <<"CONFIRMED">>}} = attach_direct_logic:finalize(Key, No1)
+    after
+        meck:unload(attachment_storage_garage),
+        meck:unload(attachment_worker_port)
+    end,
+    {ok, Rows} = elib_pg:query(
+        <<
+            "SELECT physical_key, reason FROM attach_direct_cleanup"
+            " WHERE object_key=$1 ORDER BY physical_key"
+        >>,
+        [Key]
+    ),
+    WinnerSource = attempt_source(Key, No1),
+    WinnerTarget = attempt_target(Key, No1),
+    LoserSource = attempt_source(Key, No2),
+    LoserTarget = attempt_target(Key, No2),
+    ?assertEqual(
+        lists:sort([
+            {WinnerSource, <<"winner_staging">>},
+            {LoserSource, <<"staging_reclaim">>},
+            {LoserTarget, <<"staging_reclaim">>}
+        ]),
+        lists:sort([
+            {maps:get(<<"physical_key">>, R), maps:get(<<"reason">>, R)}
+         || R <- Rows
+        ])
+    ),
+    %% live attachment 的物理键永不可入账
+    ?assertNot(
+        lists:member(WinnerTarget, [maps:get(<<"physical_key">>, R) || R <- Rows])
+    ),
     ok.
 
 cancel_captures_physical_identities() ->
