@@ -8,9 +8,11 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -167,7 +169,7 @@ class EunitOwnedPgTests(unittest.TestCase):
                'TALK_OWNED_PG_HOST', 'TALK_OWNED_PG_PORT', 'TALK_OWNED_PG_USER',
                'TALK_OWNED_PG_PASSWORD', 'TALK_OWNED_MAINT_DB', 'A0_ENDPOINT', 'A0_AK', 'A0_SK',
                'W202_GARAGE_ENDPOINT', 'W202_GARAGE_BUCKET', 'W202_GARAGE_ACCESS_KEY',
-               'W202_GARAGE_SECRET_KEY']
+               'W202_GARAGE_SECRET_KEY', 'EB_TEST_PROOF_NAMESPACE', 'EB_TEST_PROOF_QUEUE']
 
     def talk_owned_contract(self, root, **changes):
         contract = {
@@ -212,7 +214,9 @@ class EunitOwnedPgTests(unittest.TestCase):
             'A0_SK': canary('GARAGE'),
             # The real-Garage gate chains read either set; both name this stack.
             'W202_GARAGE_ENDPOINT': 'http://127.0.0.1:15498', 'W202_GARAGE_BUCKET': 'imboy',
-            'W202_GARAGE_ACCESS_KEY': 'GKID123', 'W202_GARAGE_SECRET_KEY': canary('GARAGE')},
+            'W202_GARAGE_ACCESS_KEY': 'GKID123', 'W202_GARAGE_SECRET_KEY': canary('GARAGE'),
+            # A run root without the EB proof login exports nothing for that fixture.
+            'EB_TEST_PROOF_NAMESPACE': None, 'EB_TEST_PROOF_QUEUE': None},
             json.loads(result.stdout))
         self.assertNotIn(canary('GARAGE'), result.stderr)
 
@@ -322,6 +326,168 @@ printf 'binding=%s\\n' "${IMBOY_EUNIT_MARKER_TEMPLATE:-}"
         self.assertIn('binding=' + binding, result.stdout)
         self.assertNotIn('candidate template', result.stdout)
 
+    # ------------------------------------------------------ EB proof worker
+    # The enterprise direct-asset fixture fails closed without EB_TEST_PROOF_QUEUE /
+    # EB_TEST_PROOF_NAMESPACE and a proof worker on its own restricted login. The command
+    # under test only enqueues asset IDs: the proof login stays with the worker (the
+    # same boundary as the nightly --with-eb-proof wrapper).
+    EB_PROBE = '''
+import json, os
+queue = os.environ['EB_TEST_PROOF_QUEUE']
+pid = int(open(os.path.join(queue, 'worker.pid')).read())
+# A proof killed mid-run leaves its task directory behind; cleanup must take it too.
+task = os.path.join(queue, 'imboy-worker-1-abc', 'worker.task')
+os.makedirs(os.path.dirname(task), exist_ok=True)
+open(task, 'w').write('synthetic task')
+try:
+    os.kill(pid, 0)
+    alive = True
+except ProcessLookupError:
+    alive = False
+print(json.dumps({
+    'queue': queue, 'namespace': os.environ.get('EB_TEST_PROOF_NAMESPACE'), 'worker_pid': pid,
+    'worker_alive': alive, 'proof_env': sorted(n for n in os.environ if n.startswith('EB_PROOF_')),
+    'login': os.environ.get('EUNIT_OWNED_EB_PROOF_PASSWORD')}))
+'''
+
+    def make_eb_root(self):
+        root = self.make_root()
+        with (root / 'secret.env').open('a', encoding='utf-8') as handle:
+            handle.write('EUNIT_OWNED_EB_PROOF_PASSWORD=%s\n' % canary('EBPROOF'))
+        return root
+
+    def test_run_gives_tests_the_proof_queue_and_worker_but_never_the_login(self):
+        root = self.make_eb_root()
+        result = self.run_script('run', '--root', str(root), '--',
+                                 sys.executable, '-c', self.EB_PROBE)
+        self.assertEqual(0, result.returncode, result.stderr)
+        seen = json.loads(result.stdout)
+        self.assertEqual('w403-garage', seen['namespace'])
+        # The queue lives in the run root: a killed run leaves nothing outside it.
+        queue = Path(seen['queue'])
+        self.assertEqual(os.path.realpath(root), str(queue.parent))
+        self.assertTrue(queue.name.startswith('eb-proof.'), queue.name)
+        self.assertTrue(seen['worker_alive'])
+        self.assertEqual([], seen['proof_env'])
+        self.assertIsNone(seen['login'])
+        self.assertNotIn(canary('EBPROOF'), result.stdout + result.stderr)
+        # Worker and queue (nested task directory included) live exactly as long as the command.
+        self.assertFalse(queue.exists())
+        with self.assertRaises(ProcessLookupError):
+            os.kill(seen['worker_pid'], 0)
+
+    def test_run_keeps_the_command_status_and_still_stops_the_worker(self):
+        root = self.make_eb_root()
+        result = self.run_script('run', '--root', str(root), '--',
+                                 'sh', '-c', 'echo "$EB_TEST_PROOF_QUEUE"; exit 7')
+        self.assertEqual(7, result.returncode)
+        queue = Path(result.stdout.strip())
+        self.assertEqual(os.path.realpath(root), str(queue.parent))
+        self.assertTrue(queue.name.startswith('eb-proof.'))
+        self.assertFalse(queue.exists())
+        self.assertNotIn(canary('EBPROOF'), result.stdout + result.stderr)
+
+    def await_queue(self, root):
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            for path in root.glob('eb-proof.*'):
+                if (path / 'worker.pid').exists():
+                    return path
+            time.sleep(0.05)
+        self.fail('the proof queue never appeared')
+
+    def test_run_passes_a_signal_sent_to_the_wrapper_on_to_the_command_and_cleans_up(self):
+        # With `exec` the signalled pid was the command itself. Now the wrapper is the
+        # parent, so a signal that reaches only its pid must still stop the command -
+        # and must not orphan the worker or leave the queue behind.
+        for sig, status in [(signal.SIGTERM, 143), (signal.SIGINT, 130)]:
+            with self.subTest(signal=sig.name):
+                root = self.make_eb_root()
+                merged = {k: v for k, v in os.environ.items() if not k.startswith('IMBOY_EUNIT_')}
+                proc = subprocess.Popen(['bash', str(SCRIPT), 'run', '--root', str(root), '--',
+                                         'sh', '-c', 'echo $$; exec sleep 30'],
+                                        env=merged, text=True, stdout=subprocess.PIPE,
+                                        stderr=subprocess.PIPE, start_new_session=True)
+                self.addCleanup(proc.kill)
+                queue = self.await_queue(root)
+                worker = int((queue / 'worker.pid').read_text(encoding='utf-8'))
+                proc.send_signal(sig)
+                out, err = proc.communicate(timeout=30)
+                self.assertEqual(status, proc.returncode, err)
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(int(out.strip()), 0)
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(worker, 0)
+                self.assertEqual([], [p for p in root.glob('eb-proof.*')])
+                self.assertNotIn(canary('EBPROOF'), out + err)
+
+    # ------------------------------------------------------------- up: EB
+    def stub_docker_sql(self, role='eb_direct_proof_worker'):
+        """A docker that owns the pg container and records every exec: its argv, and
+        the statement fed on stdin when `-i`; `-Atc` queries are answered with `role`."""
+        stub = Path(tempfile.mkdtemp(prefix='imboy-eunit-owned-sql.'))
+        self.addCleanup(shutil.rmtree, stub, ignore_errors=True)
+        sql = stub / 'sql'
+        sql.mkdir()
+        (stub / 'docker').write_text(
+            '#!/usr/bin/env bash\n'
+            'case "$1" in\n'
+            '  ps) printf \'0123456789abcdef0123\\n\' ;;\n'
+            '  exec)\n'
+            '    n=$(ls "$STUB_SQL_DIR" | wc -l | tr -d " ")\n'
+            '    printf \'%s\\n\' "$*" > "$STUB_SQL_DIR/$n.argv"\n'
+            '    case "$*" in *-Atc*) printf \'%s\' "$STUB_ROLE" ;; *) [ "$2" != -i ] || cat > "$STUB_SQL_DIR/$n.stdin" ;; esac ;;\n'
+            'esac\n'
+            'exit 0\n', encoding='utf-8')
+        (stub / 'docker').chmod(0o755)
+        return {'PATH': str(stub) + os.pathsep + os.environ['PATH'],
+                'STUB_SQL_DIR': str(sql), 'STUB_ROLE': role}, sql
+
+    def up_function(self, call, env):
+        """Run one `up` helper against the stub docker on a synthetic root."""
+        body = definitions_only() + '\nROOT="$1"\n' + call + '\n'
+        root = self.make_root()
+        result = subprocess.run(['bash', '-c', body, str(SCRIPT), 'run', str(root)],
+                                env=env, text=True, capture_output=True, timeout=120)
+        return root, result
+
+    def test_up_provisions_the_restricted_eb_proof_login_off_the_command_line(self):
+        env, sql = self.stub_docker_sql()
+        root, result = self.up_function('provision_eb_proof_login', env)
+        self.assertEqual(0, result.returncode, result.stderr)
+        password = re.search(r'^EUNIT_OWNED_EB_PROOF_PASSWORD=([0-9a-f]{64})$',
+                             (root / 'secret.env').read_text(encoding='utf-8'), re.M).group(1)
+        statements = [path.read_text(encoding='utf-8') for path in sql.glob('*.stdin')]
+        self.assertEqual(1, len(statements))
+        self.assertEqual(
+            "CREATE ROLE imboy_eb_proof_worker LOGIN NOINHERIT PASSWORD '%s';\n"
+            'GRANT eb_direct_proof_worker TO imboy_eb_proof_worker;\n' % password,
+            statements[0])
+        # The password travels on stdin only: never in an argv, stdout or stderr.
+        for path in sql.glob('*.argv'):
+            self.assertNotIn(password, path.read_text(encoding='utf-8'), path.name)
+        self.assertNotIn(password, result.stdout + result.stderr)
+        self.assertIn('EB proof worker login provisioned', result.stdout)
+
+    def test_up_leaves_the_eb_proof_login_out_without_the_migrated_role(self):
+        env, sql = self.stub_docker_sql(role='')
+        root, result = self.up_function('provision_eb_proof_login', env)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual([], list(sql.glob('*.stdin')))
+        self.assertNotIn('EUNIT_OWNED_EB_PROOF_PASSWORD',
+                         (root / 'secret.env').read_text(encoding='utf-8'))
+        self.assertIn('not provisioned', result.stdout)
+
+    def test_up_creates_the_bucket_the_enterprise_garage_checks_name(self):
+        env, sql = self.stub_docker_sql()
+        _, result = self.up_function('ensure_enterprise_bucket fedcba9876543210fedc', env)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(
+            ['exec fedcba9876543210fedc /garage bucket allow synthetic-enterprise-assets '
+             '--read --write --key eunit-owned-rw',
+             'exec fedcba9876543210fedc /garage bucket create synthetic-enterprise-assets'],
+            sorted(path.read_text(encoding='utf-8').strip() for path in sql.glob('*.argv')))
+
     # -------------------------------------------------------------- teardown
     SECRET_PATHS = ['secret.env', 'compose.json', 'sys.config', 'garage/garage.toml']
     # Garage writes its node key and its key table under its state directory.
@@ -381,6 +547,19 @@ printf 'binding=%s\\n' "${IMBOY_EUNIT_MARKER_TEMPLATE:-}"
         # compose.json is gone now; a repeated down stays a no-op instead of failing.
         again = self.run_script('down', '--root', str(root), env=env)
         self.assertEqual(0, again.returncode, again.stderr)
+
+    def test_down_sweeps_a_proof_queue_left_by_a_killed_run(self):
+        # SIGKILL runs no trap: the worker's queue (also its IMBOY_WORKER_TMPDIR, holding a
+        # task file with the throwaway Garage key) stays in the run root until down.
+        root = self.make_root()
+        self.write_secret_files(root)
+        task = root / 'eb-proof.AbC12345' / 'imboy-worker-1-abc' / 'worker.task'
+        task.parent.mkdir(parents=True)
+        task.write_text(canary('EBPROOF'), encoding='utf-8')
+        result = self.run_script('down', '--root', str(root), env=self.stub_docker())
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertFalse((root / 'eb-proof.AbC12345').exists())
+        self.assertNotIn(canary('EBPROOF'), result.stdout + result.stderr)
 
     def test_down_keeps_what_a_retry_needs_when_resources_remain(self):
         root = self.make_root()
