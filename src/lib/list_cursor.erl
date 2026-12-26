@@ -63,7 +63,8 @@ sort_version() -> ?SORT_VERSION.
 -spec canonical_q(term()) -> binary().
 canonical_q(Q) when is_binary(Q) ->
     case elib_str:trunc(string:trim(Q), 64) of
-        Normalized when is_binary(Normalized) -> Normalized
+        Normalized when is_binary(Normalized) -> Normalized;
+        Unexpected -> erlang:error({case_clause, Unexpected})
     end;
 canonical_q(_) ->
     <<>>.

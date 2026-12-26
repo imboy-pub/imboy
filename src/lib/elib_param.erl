@@ -39,7 +39,8 @@ page(Req) ->
 -spec page_param(atom(), cowboy_req:req(), integer()) -> integer().
 page_param(Key, Req, Default) ->
     case int(Key, Req, Default) of
-        {ok, Value} when is_integer(Value) -> Value
+        {ok, Value} when is_integer(Value) -> Value;
+        Unexpected -> erlang:error({case_clause, Unexpected})
     end.
 
 %% @doc 从 query string 提取分页参数，size 上限 ?PAGE_SIZE_MAX

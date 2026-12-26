@@ -6,6 +6,7 @@
 
 %% @doc 加解密工具模块
 %% 提供 AES 加密和 RSA 加密/解密功能
+-export_type([otp_iv_cipher/0]).
 -export([
     aes_encrypt/3,
     aes_decrypt/3

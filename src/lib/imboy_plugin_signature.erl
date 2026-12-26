@@ -61,7 +61,8 @@
 -spec generate_keypair() -> {ok, public_key(), private_key()}.
 generate_keypair() ->
     case crypto:generate_key(eddsa, ed25519) of
-        {Pub, Priv} when is_binary(Pub), is_binary(Priv) -> {ok, Pub, Priv}
+        {Pub, Priv} when is_binary(Pub), is_binary(Priv) -> {ok, Pub, Priv};
+        Unexpected -> erlang:error({case_clause, Unexpected})
     end.
 
 %% @doc 用 Ed25519 私钥签名任意数据。

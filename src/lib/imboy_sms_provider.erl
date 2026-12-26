@@ -25,6 +25,7 @@
 %% Owner 激活短信 provider 合同。
 %% 实现方返回 ok | {error, Reason}；Reason 可安全记录，不含手机号。
 -type provider_failure() :: binary() | simulated_failure.
+-export_type([dispatch_failure/0]).
 -type dispatch_failure() :: provider_failure() | provider_crashed | not_configured | invalid_args.
 -callback send_activation(
     Mobile :: binary(),

@@ -350,7 +350,8 @@ generate(Name) when is_atom(Name) ->
     #{combined_node := NodeId} = Handle,
     Budget = maps:get(capacity_wait_timeout_ms, Handle),
     case reserve(Handle, Idx, 1, Budget) of
-        First when is_integer(First) -> slot_to_id(First, NodeId)
+        First when is_integer(First) -> slot_to_id(First, NodeId);
+        Unexpected -> erlang:error({case_clause, Unexpected})
     end.
 
 %% @doc 指定 Namespace 批量生成 N 个 TSID (有序)

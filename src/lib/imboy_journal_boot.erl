@@ -26,6 +26,7 @@ journal_ready/0 供 imboy_app:readiness/0 聚合。
 
 -define(ROUTE_MODE_KEY, {msg_journal_route, mode}).
 
+-export_type([mode/0]).
 -type mode() :: local | remote.
 
 %% 读部署配置而不是 persistent_term：rekey 守卫在 start_journal/0 之前
@@ -47,11 +48,7 @@ start_journal() ->
     end.
 
 start_embedded() ->
-    case application:load(imboy_journal) of
-        ok -> ok;
-        {error, {already_loaded, imboy_journal}} -> ok;
-        {error, LoadReason} -> erlang:error({journal_load_failed, LoadReason})
-    end,
+    ok = load_journal(),
     ok = validate_journal_runtime_config(),
     case application:ensure_all_started(imboy_journal) of
         {ok, _Started} -> ok;
@@ -60,11 +57,7 @@ start_embedded() ->
 
 %% 独立 Journal：本节点只借用 imboy_journal 的纯函数，不启动它。
 start_remote() ->
-    case application:load(imboy_journal) of
-        ok -> ok;
-        {error, {already_loaded, imboy_journal}} -> ok;
-        {error, LoadReason} -> erlang:error({journal_load_failed, LoadReason})
-    end,
+    ok = load_journal(),
     %% 走到这里端点配置已由 validate_transport_config/0 在迁移前校验过；
     %% 保留一次是为了让直接调用 start_journal/0 的路径同样 fail-fast。
     _ = msg_journal_transport_client:load_config(),
@@ -138,4 +131,11 @@ journal_ready() ->
             true;
         _ ->
             false
+    end.
+
+load_journal() ->
+    case application:load(imboy_journal) of
+        ok -> ok;
+        {error, {already_loaded, imboy_journal}} -> ok;
+        {error, LoadReason} -> erlang:error({journal_load_failed, LoadReason})
     end.

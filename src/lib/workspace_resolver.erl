@@ -482,15 +482,14 @@ guard_group_notice_id(Uid, NoticeId) ->
 -spec group_scope(term()) -> {ok, integer()} | personal | {error, not_found}.
 group_scope(Gid) ->
     %% "group" 是保留字表名，SQL 中必须双引号（T3-④）
-    case row_scope(<<"\"group\"">>, Gid) of
-        {ok, <<"workspace">>, WsId} when WsId =/= null -> {ok, db_workspace_id(WsId)};
-        {ok, _, _} -> personal;
-        Else -> Else
-    end.
+    resolve_scope(<<"\"group\"">>, Gid).
 
 -spec channel_scope(term()) -> {ok, integer()} | personal | {error, not_found}.
 channel_scope(ChannelId) ->
-    case row_scope(<<"channel">>, ChannelId) of
+    resolve_scope(<<"channel">>, ChannelId).
+
+resolve_scope(Table, Id) ->
+    case row_scope(Table, Id) of
         {ok, <<"workspace">>, WsId} when WsId =/= null -> {ok, db_workspace_id(WsId)};
         {ok, _, _} -> personal;
         Else -> Else
