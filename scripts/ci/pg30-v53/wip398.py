@@ -18,6 +18,7 @@ from prepare_v53 import digest, require
 BASES = {"imboy": "3435b00e95e6ecad5f5b9b5e06c694ddc7f11f76",
          "journal": "2da48f114220e55537737cacca58da4db885d281"}
 MIGRATION = "00000398_msg_journal_projector_owner"
+MIGRATION411 = "00000411_msg_journal_projector_owner"
 
 
 # Shared source pins for the signed-deadline lane. Archive pins remain separate.
@@ -30,14 +31,17 @@ FORMAL_SQL398 = {
     f"imboy/priv/migrations/{MIGRATION}.down.sql": "b653c7167cfb4d3baaf4376f46d95c483f86cded1a9684a89f3e5f2734142dca",
 }
 
+FORMAL_SQL411_DIGEST = "ab6862b6c1543cc539128281c4ef7c0e23c28df83bbc83a2b903ba08b9e1a06e"
+FORMAL_SQL411 = {name.replace(MIGRATION, MIGRATION411): digest for name, digest in FORMAL_SQL398.items()}
 
-def check_corpus(files, journal_digest, sql_digest, migration):
+
+def check_corpus(files, journal_digest, sql_digest, migration, *, sql_count=768):
     for prefix, count, expected in (("journal/", 112, journal_digest),
-                                    ("imboy/priv/migrations/", 768, sql_digest)):
+                                    ("imboy/priv/migrations/", sql_count, sql_digest)):
         subset = {name: sha for name, sha in files.items() if name.startswith(prefix)}
         actual = hashlib.sha256(json.dumps(subset, sort_keys=True).encode()).hexdigest()
         require(len(subset) == count and actual == expected, f"shared source corpus mismatch: {prefix}")
-    require(all(files.get(name) == sha for name, sha in migration.items()), "wrong migration 398")
+    require(all(files.get(name) == sha for name, sha in migration.items()), "wrong migration pair")
 
 
 def check_formal_sources(roots, bases, files):
@@ -45,14 +49,14 @@ def check_formal_sources(roots, bases, files):
             git(roots["journal"], "rev-parse", "HEAD^{tree}") == FORMAL_JOURNAL_TREE,
             "unexpected formal Journal revision")
     check_corpus({k: value for k, (value, mode) in files.items() if mode is not None},
-                 FORMAL_JOURNAL_DIGEST, FORMAL_SQL_DIGEST, FORMAL_SQL398)
+                 FORMAL_JOURNAL_DIGEST, FORMAL_SQL411_DIGEST, FORMAL_SQL411, sql_count=770)
 
 
 def git(root, *args):
     return subprocess.check_output(["git", "-C", root, *args]).decode().rstrip("\n")
 
 
-def inputs(roots, approved, bases=BASES):
+def inputs(roots, approved, bases=BASES, *, formal=False):
     files, extras = {}, set()
     for name, root in roots.items():
         require(git(root, "rev-parse", "--show-toplevel") == str(root)
@@ -77,13 +81,22 @@ def inputs(roots, approved, bases=BASES):
     require(not any(k.startswith(("imboy/deps/", "imboy/_rel/", "journal/ebin/"))
                     for k in files), "prebuilt inputs refused")
     require("imboy/config/sys.config" not in files, "local configuration refused")
-    check_sql({k.split("/")[-1] for k in files if k.startswith("imboy/priv/migrations/")
-               and k.endswith(".sql")})
+    sql = {k.split("/")[-1] for k in files if k.startswith("imboy/priv/migrations/") and k.endswith(".sql")}
+    if formal:
+        check_sql(sql, migration=MIGRATION411)
+    else:
+        check_sql(sql)
     return files
 
 
-def check_sql(names):
-    latest = {f"{MIGRATION}.{side}.sql" for side in ("up", "down")}
+def check_sql(names, *, migration=MIGRATION):
+    latest = {f"{migration}.{side}.sql" for side in ("up", "down")}
+    if migration == MIGRATION411:
+        expected = latest | {f"00000410_direct_staging_reclaim.{side}.sql" for side in ("up", "down")}
+        require(len(names) == 770 and all(re.match(r"^[0-9]{8}_", n) for n in names)
+                and {n for n in names if n[:8] > "00000397"} == expected,
+                "expected exact 410 and 411 pairs after migration 397")
+        return
     require(len(names) > 700 and all(re.match(r"^[0-9]{8}_", n) for n in names)
             and {n for n in names if n[:8] >= "00000398"} == latest,
             "expected exact 398 pair and no newer migration")
@@ -106,7 +119,7 @@ def freeze(roots, approved, output, *, formal=None):
         require(prep.HEX64.fullmatch(pin), "reviewed Pro manifest digest required")
     require(all(not output.resolve().is_relative_to(root) for root in roots.values()),
             "archive must be outside both repositories")
-    files = inputs(roots, approved, bases)
+    files = inputs(roots, approved, bases, formal=formal is not None)
     if formal is not None:
         check_formal_sources(roots, bases, files)
         contract = pro_inputs(roots["imboy"], pin)
@@ -130,10 +143,10 @@ def freeze(roots, approved, output, *, formal=None):
             add_bytes(tar, name, data, executable)
             sums.append(f"{value}  {name}\n")
         add_bytes(tar, "INPUTS.sha256", "".join(sums).encode())
-    require(files == inputs(roots, approved, bases), "worktrees changed during freeze")
+    require(files == inputs(roots, approved, bases, formal=formal is not None), "worktrees changed during freeze")
     result = {"stage": "SOURCE_ONLY", "sha256": digest(output), "files": len(files), "bases": bases}
     if formal is not None:
-        result.update(manifest_sha256=pin, contract_hash=contract["manifest_hash"])
+        result.update(manifest_sha256=pin, contract_hash=contract["manifest_hash"], migration_head_expected=411)
     return result
 
 

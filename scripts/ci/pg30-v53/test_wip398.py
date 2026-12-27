@@ -55,6 +55,19 @@ class BindingTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "link"):
                 w.inputs(self.roots, self.approved)
 
+    def test_formal_411_sql_requires_exact_successors(self):
+        old = {f"{i:08d}_fixture.{side}.sql" for i in range(14, 397) for side in ("up", "down")}
+        extra = {f"{name}.{side}.sql" for name in ("00000410_direct_staging_reclaim", w.MIGRATION411)
+                 for side in ("up", "down")}
+        names = old | extra
+        w.check_sql(names, migration=w.MIGRATION411)
+        for bad in (names | {w.MIGRATION + ".up.sql"}, names - {w.MIGRATION411 + ".down.sql"},
+                    old | {n.replace("00000410", "00000409") for n in extra}):
+            with self.assertRaisesRegex(ValueError, "410 and 411"):
+                w.check_sql(bad, migration=w.MIGRATION411)
+        with self.assertRaises(ValueError):
+            w.check_sql(names)
+
     def test_migrations(self):
         names = {f"{i:08d}_fixture.{s}.sql" for i in range(1, 398) for s in ("up", "down")}
         with self.assertRaises(ValueError):
