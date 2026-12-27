@@ -27,6 +27,25 @@ DEDICATED_BRANCH = "ci/pg30-x64-dualslot-rehearsal"
 
 
 class GrantTests(unittest.TestCase):
+    def test_no_outage_entry_prepares_t6_only_after_pass(self):
+        args = [item for name in ("repo", "blue-release", "green-release", "owned", "otp", "psql", "out")
+                for item in ("--" + name, "/fixture")]
+        with patch.object(dsl.ci, "formal_pair", return_value=True), \
+                patch.object(dsl.ci, "check_formal_selection"), patch.object(dsl, "_run") as run, \
+                patch.object(dsl.ci, "prepare_formal_review", return_value=(None, {})) as review, \
+                patch.object(dsl.ci, "root", return_value=Path("/private")), \
+                patch.object(dsl.prep, "write_json") as write, patch.object(dsl.os, "umask"):
+            run.return_value = dsl.EXIT_HOLD
+            self.assertEqual(dsl.main(args + ["--prepare-formal-review"]), dsl.EXIT_HOLD)
+            review.assert_not_called()
+            run.return_value = 0
+            self.assertEqual(dsl.main(args + ["--prepare-formal-review"]), 0)
+            review.assert_called_once_with(dsl.controller, Path("/fixture").resolve())
+            write.assert_called_once_with(Path("/private/formal-review-pending.private.json"), {})
+            with self.assertRaisesRegex(ValueError, "full no-outage"):
+                dsl.main(args + ["--prepare-formal-review", "--hold-after-ready"])
+            self.assertEqual(run.call_count, 2)
+
     def test_machine_binding(self):
         expected = (63, "imboy_journal_decision_machine") if dsl.ci.paired() else (62, "imboy_journal_wal_machine")
         self.assertEqual((dsl.MACHINE_VERSION, dsl.MACHINE_MODULE), expected)

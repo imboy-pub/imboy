@@ -3627,9 +3627,19 @@ def main(argv=None):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--hold-after-ready", action="store_true",
                         help="after blue+green+Journal readiness, emit HOLD (exit 3) before any cutover")
+    parser.add_argument("--prepare-formal-review", action="store_true",
+                        help="write private T6 inputs after successful no-outage formal dual-slot rehearsal")
     args = parser.parse_args(argv)
     os.umask(0o077)
-    return _run(args)
+    if args.prepare_formal_review:
+        prep.require(ci.formal_pair() and not args.hold_after_ready,
+                     "T6 preparation requires a full no-outage formal pair rehearsal")
+        ci.check_formal_selection()
+    rc = _run(args)
+    if rc == 0 and args.prepare_formal_review:
+        _, candidate = ci.prepare_formal_review(controller, args.out.resolve())
+        prep.write_json(ci.root() / "formal-review-pending.private.json", candidate)
+    return rc
 
 
 if __name__ == "__main__":

@@ -67,7 +67,7 @@ class PairedObserver(unittest.TestCase):
     def test_private_formal_review_uses_exact_blue_slot(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(
                 os.environ, PG30_ROOT=tmp, GITHUB_REF=formal.FORMAL_REF, PG30_FORMAL_PAIR="398-v63",
-                GITHUB_SHA=self.doc["controller_sha"]):
+                GITHUB_SHA=self.doc["controller_sha"]), patch.object(ci, "check_review_receipts"):
             slot = ci.root() / "wip-blue/build/slot"
             files = {"delivery-build/slot.json": json.dumps(self.doc["slot_descriptor"]).encode(),
                      "etc/source-head": (self.doc["backend_head"] + "\n").encode(),
@@ -84,15 +84,15 @@ class PairedObserver(unittest.TestCase):
             pins = self.doc["wip398"]
             pins["slot_manifests"]["blue"] = ci.p.digest(manifest)
             with patch.object(ci, "verify_pair", side_effect=ValueError("unverified pair")), self.assertRaises(ValueError):
-                ci.prepare_formal_review(ctrl)
+                ci.prepare_formal_review(ctrl, Path(tmp))
             self.assertFalse((ci.root() / "formal-blue.private.tar.gz").exists())
             with patch.object(ci, "verify_pair", return_value={}), patch.object(ci, "binding", return_value=pins):
-                archive, doc = ci.prepare_formal_review(ctrl)
+                archive, doc = ci.prepare_formal_review(ctrl, Path(tmp))
                 self.assertEqual(doc["archive_sha256"], ci.p.digest(archive))
                 self.assertEqual(set(doc["archive_beam_sha256"]), set(ctrl.CANDIDATE_BEAMS))
                 self.assertEqual(archive.stat().st_mode & 0o777, 0o600)
                 stamp = archive.stat().st_mtime_ns
-                self.assertEqual(ci.prepare_formal_review(ctrl), (archive, doc))
+                self.assertEqual(ci.prepare_formal_review(ctrl, Path(tmp)), (archive, doc))
                 self.assertEqual(archive.stat().st_mtime_ns, stamp)
                 self.assertNotIn("t6_reviewed_manifest_sha256", doc)
                 duplicate = ci.root() / "second.tar.gz"
@@ -101,7 +101,7 @@ class PairedObserver(unittest.TestCase):
                     ci.p.archive_evidence(archive, doc["archive_sha256"], ctrl.CANDIDATE_BEAMS, backend_head="0"*40)
                 archive.write_bytes(b"unrelated")
                 with self.assertRaises((ValueError, ci.tarfile.ReadError)):
-                    ci.prepare_formal_review(ctrl)
+                    ci.prepare_formal_review(ctrl, Path(tmp))
                 self.assertEqual(archive.read_bytes(), b"unrelated")
 
     def test_profiles_have_separate_directories_and_same_tls_manifest(self):

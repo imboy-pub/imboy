@@ -435,10 +435,24 @@ def _review_archive(release, manifest_sha, target):
     return digest
 
 
-def prepare_formal_review(controller):
+def check_review_receipts(evidence, pair, pins):
+    from formal_v53 import _pair_receipts
+    import dualslot_x64 as dual
+
+    doc = json.loads(p.regular(evidence / "dualslot-proof.json").read_text())
+    native = json.loads(p.regular(evidence / "dualslot-native-evidence.json").read_text())
+    owned = Path(os.environ["PG30_OWNED_DIR"])
+    pg = json.loads(p.regular(owned / "pg-prep-receipt.json").read_text())
+    check_verdict(doc, native, pair)
+    _pair_receipts(doc, native, pg, pins, dual)
+
+
+def prepare_formal_review(controller, evidence):
     """Return private inputs for independent T6 review. This grants no execution approval."""
     p.require(formal_pair(), "formal pair required for review")
-    pins = binding(verify_pair())
+    pair = verify_pair()
+    pins = binding(pair)
+    check_review_receipts(evidence, pair, pins)
     blue = pins["sources"]["blue"]
     release = root() / "wip-blue/build/slot"
     target = root() / "formal-blue.private.tar.gz"
@@ -523,7 +537,7 @@ def main():
     if sys.argv[1:] == ["--prepare-formal-review"]:
         sys.path.insert(0, str(repo / "test/acceptance/delivery/pg30v52"))
         import pg30v52_controller as controller
-        _, candidate = prepare_formal_review(controller)
+        _, candidate = prepare_formal_review(controller, Path(os.environ["PG30_EVIDENCE"]))
         p.write_json(root() / "formal-review-pending.private.json", candidate)
         return
     if sys.argv[1:] == ["--owner-gate"]:

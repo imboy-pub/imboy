@@ -50,6 +50,22 @@ class Actions398(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "manifest"):
             fingerprint(valid=False)
 
+    def test_review_stops_before_packaging_without_native_pass(self):
+        with patch.object(ci, "formal_pair", return_value=True), patch.object(ci, "verify_pair") as pair, \
+                patch.object(ci, "binding"), patch.object(ci, "check_verdict") as check, \
+                patch("formal_v53._pair_receipts", side_effect=ValueError("native pair not fully attested")), \
+                patch.object(ci, "_review_archive") as archive, \
+                patch.dict(os.environ, PG30_OWNED_DIR=str(self.root)):
+            (self.root / "dualslot-native-evidence.json").write_text('{"verdict":"HOLD"}')
+            (self.root / "pg-prep-receipt.json").write_text("{}")
+            with self.assertRaisesRegex(ValueError, "regular"):
+                ci.prepare_formal_review(None, self.root)
+            (self.root / "dualslot-proof.json").write_text('{"verdict":"PASS"}')
+            with self.assertRaisesRegex(ValueError, "native pair not fully attested"):
+                ci.prepare_formal_review(None, self.root)
+            check.assert_called_once_with({"verdict": "PASS"}, {"verdict": "HOLD"}, pair.return_value)
+            archive.assert_not_called()
+
     def test_formal_journal_tree_is_verified_and_bound(self):
         repo = Path("/fixture")
         inputs = {label: {"bases": {"journal": ci.w.FORMAL_JOURNAL}}
