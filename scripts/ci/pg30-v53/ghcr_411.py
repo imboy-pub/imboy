@@ -145,9 +145,14 @@ def unpack(root, output, role, sha, pin, pair="", controller=""):
         os.link(path, output / NAMES[role])
 
 
+def package_for(role):
+    require(role in NAMES, "unknown role")
+    return "ghcr.io/imboy-pub/" + ("pg30-t6" if role == "t6" else "pg30-inputs")
+
+
 def transfer_plan(package, role, pin, layout, incoming):
     """Produce argv for later review only. Never contact the registry."""
-    require(re.fullmatch(r"ghcr[.]io/imboy-pub/pg30-[a-z0-9]+(?:-[a-z0-9]+)*", package)
+    require(package == package_for(role)
             and role in NAMES and re.fullmatch("sha256:[0-9a-f]{64}", pin), "invalid GHCR binding")
     require(not incoming.exists() and not incoming.is_symlink(), "download destination exists")
     require(all(not any(c in str(path.resolve()) for c in ":\r\n") for path in (layout, incoming)),

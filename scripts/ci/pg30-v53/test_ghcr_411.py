@@ -46,13 +46,15 @@ class OfflineLayout(unittest.TestCase):
 
     def test_plan_never_uses_mutable_readback(self):
         pin = g.pack(self.root, self.layout, "blue", self.sha)
-        package = "ghcr.io/imboy-pub/pg30-example"
+        package = "ghcr.io/imboy-pub/pg30-inputs"
         incoming = self.root / "new"
         plan = g.transfer_plan(package, "blue", pin, self.layout, incoming)
         self.assertEqual(plan["readback"][-2], package + "@" + pin)
         self.assertEqual(plan["publish"][-1], package + ":blue-" + pin[7:])
         self.assertFalse(incoming.exists())
-        for invalid in ("ghcr.io/imboy-pub/imboy-backend", package + ":latest", "other/pg30-demo"):
+        with self.assertRaises(ValueError):
+            g.transfer_plan(package, "t6", pin, self.layout, incoming)
+        for invalid in ("ghcr.io/imboy-pub/pg30-t6", "ghcr.io/imboy-pub/imboy-backend", package + ":latest", "other/pg30-demo"):
             with self.assertRaises(ValueError):
                 g.transfer_plan(invalid, "blue", pin, self.layout, incoming)
 
@@ -109,7 +111,7 @@ class OfflineLayout(unittest.TestCase):
     def oras_copy(self, layout, role, pin):
         store = self.root / "offline-store"
         received = self.root / ("incoming-" + role)
-        plan = g.transfer_plan("ghcr.io/imboy-pub/pg30-example", role, pin, layout, received)
+        plan = g.transfer_plan(g.package_for(role), role, pin, layout, received)
         tag = plan["publish"][-1].split(":")[-1]
         for src, dst in [(plan["publish"][-2], f"{store}:{tag}"),
                          (f"{store}@{pin}", plan["readback"][-1])]:
