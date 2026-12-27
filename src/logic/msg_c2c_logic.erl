@@ -130,14 +130,14 @@ commit_bot_wal(MsgId, To, Context, Event, Mapping, Proof, Timeout) ->
             {FromId, ToId} = {maps:get(from_id, Context), maps:get(to_id, Context)},
             {MsgType, Payload} = {maps:get(msg_type, Context), maps:get(payload_json, Context)},
             push_notification_logic:maybe_push_for_c2c(FromId, ToId, MsgType, Payload),
-            journal_c2c_committed(new, MsgId, To, Partition, JournalSeq, Event, Mapping);
+            journal_c2c_committed(new, Context, To, Partition, JournalSeq, Event, Mapping);
         {ok, duplicate, Partition, JournalSeq} ->
             %% Ra returns the original receipt for a duplicate. Recheck authority
             %% before exposing it in case revocation raced with the retry.
             case bot_lease_active(Proof, Timeout) of
                 true ->
                     journal_c2c_committed(
-                        duplicate, MsgId, To, Partition, JournalSeq, Event, Mapping
+                        duplicate, Context, To, Partition, JournalSeq, Event, Mapping
                     );
                 false ->
                     journal_c2c_unavailable(MsgId, To)
@@ -159,22 +159,18 @@ c2c_send(MsgId, CurrentUid, To, ToId, Data) ->
                 MsgId, CurrentUid, To, ToId, Data
             );
         false ->
-            case journal_cutover_route(CurrentUid, ToId) of
+            Attachment = lists:member(maps:get(<<"msg_type">>, Data, <<>>), [
+                <<"image">>, <<"file">>
+            ]),
+            Allowed = not Attachment orelse msg_c2c_image_logic:admit(CurrentUid, ToId, Data),
+            case Allowed andalso journal_cutover_route(CurrentUid, ToId) of
                 {journal, Mapping} ->
                     journal_owned_c2c_send(MsgId, CurrentUid, To, ToId, Data, Mapping);
                 unowned ->
-                    send_with_new_cutover(MsgId, CurrentUid, To, ToId, Data);
-                unavailable ->
+                    send_personal_with_new_cutover(MsgId, CurrentUid, To, ToId, Data);
+                _ ->
                     journal_c2c_unavailable(MsgId, To)
             end
-    end.
-
-send_with_new_cutover(MsgId, Uid, To, Peer, Data) ->
-    case organization_direct_conversation_message_logic:owns_frame(Data) of
-        true ->
-            organization_direct_conversation_message_logic:send(MsgId, Uid, To, Peer, Data);
-        false ->
-            send_personal_with_new_cutover(MsgId, Uid, To, Peer, Data)
     end.
 
 send_personal_with_new_cutover(MsgId, _Uid, To, _Peer, #{journal_only := true}) ->
@@ -191,7 +187,11 @@ send_personal_with_new_cutover(MsgId, Uid, To, Peer, Data) ->
         }
     of
         {Type, <<>>, null, #{current_uid := Uid}} when
-            Type =:= <<"text">>; Type =:= <<"quote">>; Type =:= <<"talk_record_card">>
+            Type =:= <<"text">>;
+            Type =:= <<"quote">>;
+            Type =:= <<"image">>;
+            Type =:= <<"file">>;
+            Type =:= <<"talk_record_card">>
         ->
             case msg_journal_c2c_lease_cache:get(Auth, Peer, Timeout) of
                 {ok, _, _} ->
@@ -267,13 +267,10 @@ journal_timeout() ->
         _ -> 5000
     end.
 
-%% Journal-owned scope in this first cutover: ordinary plaintext text, the
-%% quote/burn metadata classes (reply_to / expire_secs) and the talk-record
-%% share card (#325, controlled locator payload). Unsupported message
-%% classes still fail closed; they must not fall through to the fenced
-%% PostgreSQL writer.
+%% Personal attachments have already passed the Direct V1 check in c2c_send/5.
+%% Unsupported classes never fall through to the PostgreSQL writer.
 journal_owned_c2c_send(MsgId, CurrentUid, To, ToId, Data, Mapping) ->
-    case journal_text_context(MsgId, CurrentUid, ToId, Data) of
+    case journal_context(MsgId, CurrentUid, ToId, Data) of
         {ok, Context, Event} ->
             Auth = maps:get(journal_auth_context, Data, #{}),
             Timeout = journal_timeout(),
@@ -287,11 +284,11 @@ journal_owned_c2c_send(MsgId, CurrentUid, To, ToId, Data, Mapping) ->
                                 CurrentUid, ToId, MsgType, Payload
                             ),
                             journal_c2c_committed(
-                                new, MsgId, To, Partition, JournalSeq, Event, Mapping
+                                new, Context, To, Partition, JournalSeq, Event, Mapping
                             );
                         {ok, duplicate, Partition, JournalSeq} ->
                             journal_c2c_committed(
-                                duplicate, MsgId, To, Partition, JournalSeq, Event, Mapping
+                                duplicate, Context, To, Partition, JournalSeq, Event, Mapping
                             );
                         {error, outcome_unknown} ->
                             journal_c2c_unavailable(MsgId, To);
@@ -320,7 +317,14 @@ journal_owned_c2c_send(MsgId, CurrentUid, To, ToId, Data, Mapping) ->
 %% 引用同会话校验：journal 受理路径不查 PG（停库场景无 PG 可用，受理契约本就是 WAL-only），
 %% reply_to_from_id/reply_snippet 置 null 透传 reply_to_msg_id；引用摘要由客户端 payload
 %% 自带（quote_msg 等键），同会话完整性由 PG 读取面 visible_reply_snippet_sql 的会话配对约束兜底。
+journal_text_context(_, _, _, #{<<"msg_type">> := Type}) when
+    Type =:= <<"image">>; Type =:= <<"file">>
+->
+    {error, unsupported_journal_c2c_message};
 journal_text_context(MsgId, CurrentUid, ToId, Data) ->
+    journal_context(MsgId, CurrentUid, ToId, Data).
+
+journal_context(MsgId, CurrentUid, ToId, Data) ->
     {From, Payload, MsgType, Action, E2EE, Timestamps} = prepare_c2c_data(CurrentUid, Data),
     PayloadMap = compat_payload_map(Payload),
     {JournalPayload, CanonicalPayload} =
@@ -338,22 +342,11 @@ journal_text_context(MsgId, CurrentUid, ToId, Data) ->
         expire_at_rfc := ExpireAt
     } = Timestamps,
     ValidReply = Reply =:= none orelse msg_c2c_journal_payload:is_ok_reply_reference(Reply),
-    MessageClass =
-        MsgType =:= <<"text">> orelse MsgType =:= <<"quote">> orelse
-            MsgType =:= <<"talk_record_card">>,
-    %% #325：面聊记录卡片（T17 分享卡）走纯定位形态——不带引用/焚毁元数据。
-    %% 投递回放面对卡片只认该形态，带元数据的卡片会落定却永不可达，
-    %% 受理面必须直接拒绝（与 E2EE/action 同级的 fail-closed）。
-    CardAdmitted =
-        MsgType =/= <<"talk_record_card">> orelse
-            (Reply =:= none andalso
-                maps:get(<<"expire_secs">>, Data, undefined) =:= undefined andalso
-                msg_c2c_journal_payload:valid_talk_record_card(JournalPayload)),
+    ValidBody = valid_journal_body(MsgType, JournalPayload, Data, ToId, SenderDid, Reply, ExpireAt),
     ConversationKeys = msg_c2c_journal_payload:conversation_context_keys(Data),
     case
         ConversationKeys =/= error andalso
-            journal_plain_text(validation_payload(JournalPayload, Data), ToId, SenderDid) andalso
-            MessageClass andalso CardAdmitted andalso Action =:= <<>> andalso E2EE =:= null andalso
+            ValidBody andalso Action =:= <<>> andalso E2EE =:= null andalso
             ValidReply andalso
             is_binary(SenderDid) andalso byte_size(SenderDid) > 0
     of
@@ -388,6 +381,19 @@ journal_text_context(MsgId, CurrentUid, ToId, Data) ->
         false ->
             {error, unsupported_journal_c2c_message}
     end.
+
+valid_journal_body(<<"talk_record_card">>, Body, Data, Peer, Did, none, null) ->
+    maps:get(<<"expire_secs">>, Data, undefined) =:= undefined andalso
+        msg_c2c_journal_payload:valid_talk_record_card(Body) andalso
+        journal_plain_text(validation_payload(Body, Data), Peer, Did);
+valid_journal_body(Type, _, _, _, _, none, null) when Type =:= <<"image">>; Type =:= <<"file">> ->
+    true;
+valid_journal_body(Type, Body, Data, Peer, Did, _, _) when
+    Type =:= <<"text">>; Type =:= <<"quote">>
+->
+    journal_plain_text(validation_payload(Body, Data), Peer, Did);
+valid_journal_body(_, _, _, _, _, _, _) ->
+    false.
 
 %% Forward metadata is generated by msg_forward_logic after source and target
 %% checks. Keep it in the event, but never admit these keys from a client frame.
@@ -425,7 +431,8 @@ journal_plain_text(Payload, ToId, SenderDid) ->
         maps:get(<<"sender_did">>, Payload, SenderDid) =:= SenderDid andalso
         is_binary(maps:get(<<"sender_dtype">>, Payload, <<>>)).
 
-journal_c2c_committed(Kind, MsgId, To, Partition, JournalSeq, Event, Mapping) ->
+journal_c2c_committed(Kind, Context, To, Partition, JournalSeq, Event, Mapping) ->
+    #{msg_id := MsgId, server_ts := ServerTs} = Context,
     case
         msg_journal_c2c_sequence:map(
             JournalSeq,
@@ -434,12 +441,8 @@ journal_c2c_committed(Kind, MsgId, To, Partition, JournalSeq, Event, Mapping) ->
         )
     of
         {ok, ConvSeq} ->
-            self() !
-                {journal_commit_ack, (message_policy:build_server_ack(
-                    MsgId, elib_dt:millisecond()
-                ))#{
-                    <<"conv_seq">> => ConvSeq
-                }},
+            Ack = message_policy:build_server_ack(MsgId, elib_dt:rfc3339_to(ServerTs, millisecond)),
+            self() ! {journal_commit_ack, Ack#{<<"conv_seq">> => ConvSeq}},
             _ =
                 case Kind of
                     new ->

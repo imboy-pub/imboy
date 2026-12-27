@@ -28,6 +28,7 @@ so callback writes must be idempotent by event_id.
     validate_event_page/3,
     retry_delay/3,
     select_partition_batch/3,
+    select_partition_batch/4,
     partition_retry/4,
     partition_retry_due/3,
     c2c_domain_partitions/1
@@ -98,7 +99,7 @@ init_projector(ConsumerId) ->
     {ok, State}.
 
 handle_call(status, _From, State) ->
-    {reply, maps:without([callback], State), State};
+    {reply, maps:without([callback, previous_watermarks], State), State};
 handle_call({run_partition, Partition}, _From, State0) ->
     case maps:get(halted, State0, false) of
         true ->
@@ -186,7 +187,8 @@ poll_partitions(State) ->
             {Selected, NextCursor} = select_partition_batch(
                 Partitions,
                 maps:get(partition_cursor, State0, undefined),
-                maps:get(max_partitions_per_poll, State0)
+                maps:get(max_partitions_per_poll, State0),
+                maps:get(previous_watermarks, State0, #{})
             ),
             NewState0 = lists:foldl(
                 fun({Partition, HighSeq}, AccState) ->
@@ -196,7 +198,7 @@ poll_partitions(State) ->
                         false -> project_partition_if_due(Partition, HighSeq, AccState)
                     end
                 end,
-                State0#{running => true},
+                State0#{running => true, previous_watermarks => maps:from_list(Partitions)},
                 Selected
             ),
             NewState1 = NewState0#{partition_cursor => NextCursor},
@@ -586,6 +588,30 @@ select_partition_batch(Partitions, Cursor, Limit) when
             _ -> element(1, lists:last(Selected))
         end,
     {Selected, NextCursor}.
+
+%% Reserve at most the last slot for a newly advanced partition. Keep
+%% the cursor on the regular prefix so the displaced partition goes first
+%% next time. Watermarks are scheduling hints only, never checkpoints.
+select_partition_batch(Partitions, Cursor, Limit, Previous) when
+    Limit > 1, map_size(Previous) > 0, length(Partitions) > Limit
+->
+    Rotated = rotate_after_cursor(Partitions, Cursor),
+    {Prefix, [Last | Tail]} = lists:split(Limit - 1, Rotated),
+    case
+        lists:search(
+            fun({Key, High}) ->
+                is_integer(High) andalso High > maps:get(Key, Previous, 0)
+            end,
+            [Last | Tail]
+        )
+    of
+        {value, Active} when Active =/= Last ->
+            {Prefix ++ [Active], element(1, lists:last(Prefix))};
+        _ ->
+            {Prefix ++ [Last], element(1, Last)}
+    end;
+select_partition_batch(Partitions, Cursor, Limit, _Previous) ->
+    select_partition_batch(Partitions, Cursor, Limit).
 
 rotate_after_cursor(Partitions, undefined) ->
     Partitions;

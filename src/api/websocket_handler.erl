@@ -62,7 +62,12 @@ init_admitted(Req0, State0) ->
             undefined -> proplists:get_value(<<"did">>, Qs, undefined);
             _ -> DIDHeader
         end,
-    DType = cowboy_req:header(<<"cos">>, Req0, proplists:get_value(<<"cos">>, Qs, undefined)),
+    %% imboy_syn:list_by_uid/1 requires binary metadata even when cos is omitted.
+    DType =
+        case cowboy_req:header(<<"cos">>, Req0, proplists:get_value(<<"cos">>, Qs)) of
+            OS when is_binary(OS) -> OS;
+            _ -> <<>>
+        end,
     AuthHeader = cowboy_req:header(<<"authorization">>, Req0, undefined),
     Auth =
         case AuthHeader of

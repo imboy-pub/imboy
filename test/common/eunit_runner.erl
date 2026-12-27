@@ -75,7 +75,12 @@ ct_suite_setup(Config) ->
     ProjectRoot = project_root_dir(OldCwd),
     case file:set_cwd(ProjectRoot) of
         ok ->
-            SetupState = eunit_setup(),
+            %% Journal 只写 staging 的路径依赖定时转存。仅真实投递套件按需开启。
+            Tick = proplists:get_value(msg_store_worker_tick_ms, Config, 0),
+            ok = application:set_env(imboy, ct_store_tick_ms, Tick),
+            SetupState = try eunit_setup()
+                after application:unset_env(imboy, ct_store_tick_ms)
+                end,
             [{setup_state, SetupState}, {old_cwd, OldCwd} | Config];
         {error, Reason} ->
             {skip,
@@ -413,7 +418,8 @@ do_boot() ->
             %% num_calls(elib_pg, query, 2) 期望 0）。正常发送路径 stage 后
             %% enqueue 必发 kick，集成套件的真实异步转正不受影响；须在 app
             %% 启动前 set_env，worker init 读取后决定是否武装 tick 定时器。
-            application:set_env(imboy, msg_store_worker_tick_ms, 0),
+            Tick = application:get_env(imboy, ct_store_tick_ms, 0),
+            application:set_env(imboy, msg_store_worker_tick_ms, Tick),
             %% mock 轨道空 schema 免迁移启动：C10 起 ensure_table_exists 由
             %% 动态建表改为只读校验（生产 fail-fast 正确），但 eunit-local
             %% 全 mock 门（vanilla PG、AUTO_MIGRATE=false）会因此 boot 失败

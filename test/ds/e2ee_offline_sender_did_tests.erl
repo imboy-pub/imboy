@@ -84,6 +84,7 @@ read_msg_for_device_selects_sender_did_test() ->
         end),
         _ = msg_c2c_ds:read_msg_for_device(1, ?DID, 10, undefined),
         Column = persistent_term:get({?MODULE, column}),
+        ?assert(binary:match(Column, <<"AS c2c_read">>) =/= nomatch),
         ?assert(binary:match(Column, <<"sender_did">>) =/= nomatch),
         %% 对照：既有列一个都不能丢（收紧列集不得误删）
         [
@@ -380,3 +381,14 @@ migration_guards_absent_staging_comment_test() ->
     ?assert(
         binary:match(Migration, <<"to_regclass('public.msg_store_staging')">>) =/= nomatch
     ).
+
+offline_read_projection_test() ->
+    Row = row(#{<<"c2c_read">> => true}),
+    ?assertMatch(#{<<"c2c_read">> := true}, message_ds:offline_envelope(<<"C2C">>, Row)),
+    lists:foreach(fun({Type, Input}) ->
+        ?assertNot(maps:is_key(<<"c2c_read">>, message_ds:offline_envelope(Type, Input)))
+    end, [
+        {<<"C2G">>, Row},
+        {<<"C2C">>, row(#{<<"payload">> => #{<<"c2c_read">> => true}})},
+        {<<"C2C">>, row(#{<<"c2c_read">> => false})}
+    ]).

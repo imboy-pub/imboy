@@ -868,17 +868,11 @@ offline_envelope(Type, Row) ->
         <<"created_at">> => maps:get(<<"created_at">>, Row2, CreatedAtRaw),
         <<"server_ts">> => maps:get(<<"server_ts">>, Row2, ServerTsRaw)
     }),
-    %% encode_websocket_message/1 是白名单，sender_did 必须在其后单独并入。
-    %% 与 with_sender_device/2 同一原则：**没有就不补**——补 <<>> 会让接收侧
-    %% 把「服务端没提供」误判成「设备 ID 是空串」，两者失败语义不同。
-    %% 旧行（迁移 48 之前落库）与非 C2C 类型的列值为 null，走此分支。
+    %% 白名单编码后由 enrich 补 sender_did，旧行或非 C2C 缺值时保持键缺失。
     WithSequence =
         case {Type, maps:get(<<"conv_seq">>, Row, null)} of
             {<<"C2C">>, Seq} when is_integer(Seq), Seq > 0 ->
-                %% GAP-4（M08 冻结稿 §2）：committed_seq 与 conv_seq 同级并入——
-                %% 投递时观测的分区高水位映射值（在线投递由
-                %% msg_journal_c2c_delivery 注入 Row）。与 sender_did 同原则：
-                %% 没有观测值就不补（legacy 行/未供给路径缺键，不得伪造 0）。
+                %% M08 §2 仅透传投递时观测的 committed_seq，缺失时不得伪造 0。
                 case maps:get(<<"committed_seq">>, Row, null) of
                     Committed when is_integer(Committed), Committed > 0 ->
                         Msg#{<<"conv_seq">> => Seq, <<"committed_seq">> => Committed};
@@ -888,7 +882,11 @@ offline_envelope(Type, Row) ->
             _ ->
                 Msg
         end,
-    message_conversation_envelope:enrich(WithSequence, Row).
+    Envelope = message_conversation_envelope:enrich(WithSequence, Row),
+    case {Type, Row} of
+        {<<"C2C">>, #{<<"c2c_read">> := true}} -> Envelope#{<<"c2c_read">> => true};
+        _ -> Envelope
+    end.
 
 -spec e2ee_relay_action(term()) -> binary().
 e2ee_relay_action(E2EE) when is_map(E2EE) ->

@@ -5,7 +5,7 @@
 %   * winner 与 GC claim 同锁互斥（先到先得，后者 fail-closed）；
 %   * cancel 捕获全部未 WINNER attempt 的 staging+candidate 物理身份；
 %   * 每 subject 并发 live 会话 ≤4；
-%   * cleanup claim/ack：龄期预算 + lease 互斥 + done。
+%   * cleanup claim/ack：调度时刻 + lease 互斥 + 墓碑保留。
 %%%
 
 -include_lib("eunit/include/eunit.hrl").
@@ -334,62 +334,68 @@ session_quota_fail_closed() ->
 cleanup_claim_ack_flow() ->
     {Key, _No} = new_session(hex64(16#E1)),
     ok = cancel(Key),
-    %% 270 跨域守卫（23510 physical tombstone permanent）令清理账行不可
-    %% DELETE：中断运行留下的 ready 残留常驻全局队列（claim 按 created_at
-    %% 取最老一行）。龄期预算断言因此收敛到本 run 命名空间——本 run 新行
-    %% created_at 最新，不被立即领走。
-    {ok, [#{<<"target_namespace">> := OwnNs}]} =
-        elib_pg:query(
-            <<
-                "SELECT target_namespace FROM attach_direct_cleanup"
-                " WHERE object_key=$1 ORDER BY created_at DESC LIMIT 1"
-            >>,
-            [Key]
-        ),
-    {ok, Claimed0} = elib_pg:query(<<"SELECT * FROM fn_dv1_cleanup_claim($1)">>, [
-        elib_uuid:gen_v7()
-    ]),
-    ?assert(
-        lists:all(
-            fun(R) -> maps:get(<<"out_namespace">>, R) =/= OwnNs end,
-            Claimed0
-        )
-    ),
-    %% 龄期预算：本 run 行置为一年前（immutable 守卫允许非身份列 UPDATE），
-    %% 循环 claim 直到领到本 run 行——先前 run 同样 1y 龄期的行 created_at
-    %% 更早会先被领走，每次被领都 +1 attempts（<8 才可领），有限步内退役。
-    {ok, _} = elib_pg:query(
+    %% The production worker uses tombstones (267/270), not the retired
+    %% created_at claim (202). Change only this fixture's due time.
+    {ok, Deferred} = elib_pg:query(
         <<
-            "UPDATE attach_direct_cleanup SET created_at = now() - interval '1 year'"
-            " WHERE object_key=$1 RETURNING 1"
+            "UPDATE attach_direct_cleanup SET next_scan_at=clock_timestamp()+interval '1 hour'"
+            " WHERE object_key=$1 RETURNING id"
         >>,
         [Key]
     ),
-    {T1, Id} = claim_until_own(OwnNs, 256),
-    %% lease 互斥语义：同一行不会被再次发出（其余 aged 行可被后续 claim 领走）
-    {ok, All2} = elib_pg:query(<<"SELECT * FROM fn_dv1_cleanup_claim($1)">>, [elib_uuid:gen_v7()]),
-    ?assert(lists:all(fun(R) -> maps:get(<<"out_id">>, R) =/= Id end, All2)),
+    Ids = [maps:get(<<"id">>, Row) || Row <- Deferred],
+    ?assertEqual(2, length(Ids)),
+    {ok, BeforeDue} = claim_tombstone(elib_uuid:gen_v7()),
+    ?assertNot(lists:any(fun(R) -> lists:member(maps:get(<<"out_id">>, R), Ids) end, BeforeDue)),
+    {ok, Due} = elib_pg:query(
+        <<
+            "UPDATE attach_direct_cleanup SET next_scan_at=clock_timestamp()-interval '1 year'"
+            " WHERE object_key=$1 RETURNING id"
+        >>,
+        [Key]
+    ),
+    ?assertEqual(lists:sort(Ids), lists:sort([maps:get(<<"id">>, R) || R <- Due])),
+    {T1, Id} = claim_until_own(Key, 256),
+    ?assert(lists:member(Id, Ids)),
+    {ok, Concurrent} = claim_tombstone(elib_uuid:gen_v7()),
+    ?assertNot(lists:any(fun(R) -> maps:get(<<"out_id">>, R) =:= Id end, Concurrent)),
     {ok, [#{<<"job_state">> := <<"leased">>, <<"lease_token">> := T1}]} =
         elib_pg:query(<<"SELECT job_state, lease_token FROM attach_direct_cleanup WHERE id=$1">>, [
             Id
         ]),
-    %% ack done
     ?assertEqual(
-        {ok, [#{<<"fn_dv1_cleanup_ack">> => <<"done">>}]},
-        elib_pg:query(<<"SELECT fn_dv1_cleanup_ack($1,$2,true)">>, [Id, T1])
+        {ok, [#{<<"state">> => <<"stale_token">>}]}, ack_tombstone(Id, elib_uuid:gen_v7())
     ),
-    ok.
+    ?assertEqual({ok, [#{<<"state">> => <<"done">>}]}, ack_tombstone(Id, T1)),
+    ?assertEqual(
+        {ok, [#{<<"job_state">> => <<"done">>, <<"retained">> => true, <<"scheduled">> => true}]},
+        elib_pg:query(
+            <<
+                "SELECT job_state, completed_at IS NOT NULL AS retained,"
+                " next_scan_at > clock_timestamp() AS scheduled"
+                " FROM attach_direct_cleanup WHERE id=$1"
+            >>,
+            [Id]
+        )
+    ).
 
-%% @doc 循环 claim 直到领到本 run 命名空间的行；返回 {Token, Id}。
-claim_until_own(_OwnNs, 0) ->
+claim_tombstone(Token) ->
+    elib_pg:query(<<"SELECT * FROM fn_dv1_tombstone_claim($1)">>, [Token]).
+
+ack_tombstone(Id, Token) ->
+    elib_pg:query(<<"SELECT fn_dv1_tombstone_ack($1,$2,true) AS state">>, [Id, Token]).
+
+claim_until_own(_Key, 0) ->
     erlang:error(claim_own_row_not_reached);
-claim_until_own(OwnNs, N) ->
+claim_until_own(Key, N) ->
     Token = elib_uuid:gen_v7(),
-    case elib_pg:query(<<"SELECT * FROM fn_dv1_cleanup_claim($1)">>, [Token]) of
-        {ok, [#{<<"out_id">> := Id, <<"out_namespace">> := OwnNs}]} ->
+    case claim_tombstone(Token) of
+        {ok, [#{<<"out_id">> := Id, <<"out_object_key">> := Key}]} ->
             {Token, Id};
-        {ok, _} ->
-            claim_until_own(OwnNs, N - 1);
+        {ok, []} ->
+            erlang:error(own_tombstone_not_eligible);
+        {ok, [_]} ->
+            claim_until_own(Key, N - 1);
         {error, Reason} ->
             erlang:error({cleanup_claim_failed, Reason})
     end.

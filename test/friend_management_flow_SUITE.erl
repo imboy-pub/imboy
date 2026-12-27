@@ -141,8 +141,7 @@ send_friend_request_to_valid_user_succeeds(_Config) ->
     ?assertEqual(ok, Result),
 
     % 验证 S2C 消息已存储
-    {ok, S2cMsgs} = msg_s2c_repo:read(Uid2, 10),
-    ?assert(length(S2cMsgs) > 0),
+    ok = await_friend_notice(Uid1, Uid2, 100),
 
     cleanup_users([Uid1, Uid2]),
     {comment, "向有效用户发送好友请求成功"}.
@@ -552,4 +551,15 @@ cleanup_all_test_users() ->
             end, Rows);
         _ ->
             ok
+    end.
+
+await_friend_notice(From, To, Attempts) ->
+    {ok, Messages} = msg_s2c_repo:read(To, 10),
+    case [M || M = #{<<"action">> := <<"apply_friend">>, <<"from_id">> := Id} <- Messages,
+               Id =:= From] of
+        [_] -> ok;
+        [] when Attempts > 1 ->
+            timer:sleep(50),
+            await_friend_notice(From, To, Attempts - 1);
+        Matches -> ct:fail({friend_notice_count, length(Matches)})
     end.

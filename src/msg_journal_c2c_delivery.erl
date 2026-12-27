@@ -244,7 +244,7 @@ route_shape(
         false ->
             {error, unsupported_committed_delivery}
     end;
-%% 形态一：plain text（现状契约，逐键不变）。
+%% 形态一：普通文本或已确认的个人图片。
 route_shape(
     Destination,
     Envelope,
@@ -254,7 +254,7 @@ route_shape(
         <<"to_id">> := To,
         <<"msg_id">> := Id,
         <<"sender_did">> := Did,
-        <<"msg_type">> := <<"text">>,
+        <<"msg_type">> := Type,
         <<"action">> := <<>>,
         <<"e2ee">> := null,
         <<"expire_at">> := null,
@@ -263,7 +263,7 @@ route_shape(
         <<"reply_snippet">> := null
     } = Row
 ) when
-    byte_size(Did) > 0
+    byte_size(Did) > 0, Type =:= <<"text">> orelse Type =:= <<"image">> orelse Type =:= <<"file">>
 ->
     verified_notify(Destination, Envelope, ConvSeq, Row, From, To, Id, Did);
 %% 形态二：reply/quote（reply_to_msg_id 非空且三键结构合法；expire_at 不钉
@@ -507,20 +507,7 @@ build_personal_envelope(To, Row, ConvSeq, Committed) ->
     Body = jsone:decode(maps:get(<<"payload_json">>, Row), [{object_format, map}]),
     case eligible_body(Body, To, maps:get(<<"sender_did">>, Row), Row) of
         true ->
-            Created = elib_dt:rfc3339_to(maps:get(<<"created_at">>, Row), millisecond),
-            Server = elib_dt:rfc3339_to(maps:get(<<"server_ts">>, Row), millisecond),
-            case is_integer(Created) andalso is_integer(Server) of
-                true ->
-                    Msg = message_ds:offline_envelope(<<"C2C">>, Row#{
-                        <<"id">> => maps:get(<<"msg_id">>, Row),
-                        <<"payload">> => Body,
-                        <<"conv_seq">> => ConvSeq,
-                        <<"committed_seq">> => Committed
-                    }),
-                    {ok, Msg#{<<"created_at">> => Created, <<"server_ts">> => Server}};
-                false ->
-                    {error, invalid_delivery_timestamp}
-            end;
+            delivery_envelope(Body, Row, ConvSeq, Committed);
         false ->
             {error, unsupported_committed_delivery}
     end.
@@ -528,22 +515,25 @@ build_personal_envelope(To, Row, ConvSeq, Committed) ->
 build_organization_envelope(To, Row, ConvSeq, Committed) ->
     case organization_payload(To, Row) of
         {ok, Body} ->
-            Created = elib_dt:rfc3339_to(maps:get(<<"created_at">>, Row), millisecond),
-            Server = elib_dt:rfc3339_to(maps:get(<<"server_ts">>, Row), millisecond),
-            case is_integer(Created) andalso is_integer(Server) of
-                true ->
-                    Msg = message_ds:offline_envelope(<<"C2C">>, Row#{
-                        <<"id">> => maps:get(<<"msg_id">>, Row),
-                        <<"payload">> => Body,
-                        <<"conv_seq">> => ConvSeq,
-                        <<"committed_seq">> => Committed
-                    }),
-                    {ok, Msg#{<<"created_at">> => Created, <<"server_ts">> => Server}};
-                false ->
-                    {error, invalid_delivery_timestamp}
-            end;
+            delivery_envelope(Body, Row, ConvSeq, Committed);
         error ->
             {error, unsupported_committed_delivery}
+    end.
+
+delivery_envelope(Body, Row, ConvSeq, Committed) ->
+    Created = elib_dt:rfc3339_to(maps:get(<<"created_at">>, Row), millisecond),
+    Server = elib_dt:rfc3339_to(maps:get(<<"server_ts">>, Row), millisecond),
+    case is_integer(Created) andalso is_integer(Server) of
+        true ->
+            Msg = message_ds:offline_envelope(<<"C2C">>, Row#{
+                <<"id">> => maps:get(<<"msg_id">>, Row),
+                <<"payload">> => Body,
+                <<"conv_seq">> => ConvSeq,
+                <<"committed_seq">> => Committed
+            }),
+            {ok, Msg#{<<"created_at">> => Created, <<"server_ts">> => Server}};
+        false ->
+            {error, invalid_delivery_timestamp}
     end.
 
 %% Plaintext bodies are decoded and checked against the text contract; E2EE
@@ -624,6 +614,13 @@ reply_shape_ok(Row) ->
 %% 判定 OR burn 判定。加密与 action 元数据在这里先钉死排除：route_committed
 %% 的解码层已排除，停库积压补投直调 notify 时没有解码层，此处兜同一道门；
 %% 绝不 reinterpret 加密或 action 元数据（保持原注释精神）。
+eligible_body(Body, To, Did, #{<<"msg_type">> := Type, <<"from_id">> := From} = Row) when
+    Type =:= <<"image">>; Type =:= <<"file">>
+->
+    maps:get(<<"conversation_kind">>, Row, null) =:= null andalso
+        maps:get(<<"action">>, Row, <<>>) =:= <<>> andalso
+        maps:get(<<"e2ee">>, Row, null) =:= null andalso
+        msg_c2c_image_logic:valid_body(Type, Body, From, To, Did);
 eligible_body(Body, To, Did, Row) when is_map(Body) ->
     MetadataOrdinary =
         maps:get(<<"e2ee">>, Row, null) =:= null andalso

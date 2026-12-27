@@ -184,6 +184,8 @@ complete_same_key_concurrent_replay_test_() ->
     end).
 
 parallel_complete(Uid, Rid, Cid, Key) ->
+    %% 固定请求体，避免两个 worker 各自上传音频，造成同键不同请求。
+    Body = talk_record_t12_support:complete_build_body(Uid, Rid, Cid, 1),
     Parent = self(),
     Ref = make_ref(),
     Workers = [
@@ -193,7 +195,7 @@ parallel_complete(Uid, Rid, Cid, Key) ->
                 {Ref, go} ->
                     Result =
                         try
-                            talk_record_t12_support:complete(Uid, Rid, Cid, Key)
+                            talk_record_job_logic:complete(Uid, Rid, <<"\"1\"">>, Key, Body)
                         catch
                             Class:Reason -> {worker_exception, Class, Reason}
                         end,

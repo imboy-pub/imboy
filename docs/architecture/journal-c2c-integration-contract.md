@@ -132,6 +132,14 @@ The lease is signed under a dedicated HMAC purpose derived from the existing aut
 
 `verify(Lease, State, Purpose)` returns an authenticated proof. Consumption requires the matching ordered Journal check, followed by a final expiry check before the operation. Durable message acceptance additionally requires an expiry- and revocation-safe append contract. The issuer alone supplies neither a send acknowledgment nor online delivery.
 
+### Confirmed personal images and files
+
+A single unencrypted personal image requires both the normal peer-bound plaintext send lease and a live Direct V1 upload confirmed for that sender and conversation. The payload carries the logical object key in `uri` and its byte count in `size`. The server verifies the winning upload, message purpose, ownership, exact C2C scope, byte count and image MIME type before cutover or append. PostgreSQL must be available for this additional check. The message itself uses Journal ordering, online delivery and per-device replay. Attachment downloads still require authorization at read time.
+
+A personal file uses the same lease, owner, conversation, size, live state and Direct V1 winner checks. It requires upload purpose `attachment`, stored MIME `application/octet-stream` and an exact match between `file_hash256` and the stored SHA-256. The display name can differ from the generated object name. The payload MIME is a display hint only. Playback checks the committed shape without opening another database transaction.
+
+Both paths exclude quotes, expiry, forwarded metadata, sealed content and organization or bot sends. The controlled CT fixture needs the owned loopback Garage endpoint and bucket supplied by `scripts/ci/eunit_owned_pg.sh run`.
+
 ### Native session heartbeat during a PostgreSQL outage
 
 On an instance explicitly bound to a dedicated tenant through `journal_lease_tenant`, native WebSocket sessions use Journal leases for outage liveness; the `web_human` surface is excluded. Without that tenant binding, existing PostgreSQL-backed authentication and session liveness remain unchanged. Set `journal_lease_tenant` only on an instance exclusively bound to that tenant. The trusted controller must register the user, device and token-specific session versions. A missing version, a committed revocation, an unhealthy authority or an ineligible token prevents enrollment. The application does not create or re-enable control records during handshake or heartbeat.
