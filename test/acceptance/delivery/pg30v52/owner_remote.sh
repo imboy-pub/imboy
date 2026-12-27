@@ -9,6 +9,10 @@ unset FIXTURE_BLUE FIXTURE_GREEN
 image=imboy/pg18:3.7.0-2
 paths=("$base"/deps/*/ebin "$base"/ebin "$journal"/_build/test/lib/*/ebin)
 entry=run
+if [[ $# == 2 && $2 == --receipt-quorum ]]; then
+  entry=receipt_quorum
+  set -- "$1"
+fi
 if [[ ${!#} == --lease-apply ]]; then
   entry=run_expiry
   set -- "${@:1:$#-1}"
@@ -123,6 +127,17 @@ END $$;
 CREATE TRIGGER fixture_writer AFTER INSERT ON public.msg_journal_projector_decision
 FOR EACH ROW WHEN (NEW.partition_key='c2c:1:2') EXECUTE FUNCTION fixture_audit_writer();
 SQL
+
+if [[ $entry == receipt_quorum ]]; then
+  erlc -Werror "$base/src/msg_journal_decision_relay.erl" "$base/test/acceptance/delivery/pg30v52/receipt_quorum.erl"
+  erl +S 2:2 -noshell -no_dot_erlang -name "receipt_$$@127.0.0.1" -kernel inet_dist_use_interface '{127,0,0,1}' \
+    -pa "$base"/deps/epgsql/ebin "$journal"/_build/default/lib/*/ebin "$work" \
+    -eval 'try receipt_quorum:run() of ok -> halt(0) catch _:R:St ->
+        [{M,F,_,Info}|_] = St, io:format("failure ~p ~p:~p line ~p~n",[is_atom(R) andalso R,M,F,proplists:get_value(line,Info)]),halt(2) end.' \
+    >fixture.log 2>&1 || { grep -E '^(receipt_stage=|failure )' fixture.log; exit 2; }
+  grep -Fx RECEIPT_QUORUM_OK fixture.log
+  exit 0
+fi
 
 python3 -B -c 'import dualslot_x64 as d; d._install_checkpoint_audit(print)' |
   sql

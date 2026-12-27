@@ -86,7 +86,13 @@ confirm_applied(Server, Reader, {Domain, _} = Root, K, Actor, Receipt, P, Seq) -
     try
         {ok, {Root, {active, Actor, Seq}, Seq, R, Head}, _} = progress(Server, K),
         true = is_integer(R) andalso R >= 0 andalso R =< Seq andalso Seq =< P andalso P =< Head,
-        {<<"ACTIVE">>, Actor, P, true, Receipt, _} = read(Reader, Domain, K, Seq - 1),
+        %% A committed receipt survives natural expiry. This read confirms only
+        %% the exact operation already applied. It grants no new write or renewal.
+        {<<"ACTIVE">>, Actor, P, Live, Receipt, Deadline} = read(Reader, Domain, K, Seq - 1),
+        true =
+            Live =:= true orelse
+                (Live =:= false andalso Deadline =:= null andalso
+                    application:get_env(imboy_journal, projection_deadline) =:= {ok, true}),
         {ok, checkpointed, Seq}
     catch
         _:_ -> {error, decision_outcome_unknown}
