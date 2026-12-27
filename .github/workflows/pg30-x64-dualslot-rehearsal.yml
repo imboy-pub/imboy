@@ -543,6 +543,9 @@ jobs:
           cd "$GITHUB_WORKSPACE/acceptance-lane"
           python3 -B scripts/ci/pg30-v53/t6_handoff.py seal "$PG30_ROOT" "$PG30_ROOT/t6.age" \
             --recipient "$T6_RECIPIENT" --pair "${PG30_PAIR_SHA256:?}" --controller "$GITHUB_SHA"
+          sealed=$(sha256sum "$PG30_ROOT/t6.age" | cut -d' ' -f1)
+          python3 -B scripts/ci/pg30-v53/ghcr_411.py pack t6 "$PG30_ROOT" "$PG30_ROOT/t6.oci" \
+            --sha256 "$sealed" --pair "${PG30_PAIR_SHA256:?}" --controller "$GITHUB_SHA"
           # No transport is authorized here. Keep the envelope outside public artifacts.
 
       - name: Print public verdict summary
