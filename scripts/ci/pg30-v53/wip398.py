@@ -10,6 +10,7 @@ import os
 import re
 import subprocess
 import tarfile
+import tempfile
 from pathlib import Path
 
 import prepare_v53 as prep
@@ -179,7 +180,62 @@ def add_bytes(tar, name, data, executable=False):
     tar.addfile(entry, io.BytesIO(data))
 
 
-def freeze(roots, approved, output, *, formal=None, journal_from_commit=False, integration=None):
+BLUE_DELTA = "211519db140e8edc3605122fcfb0566a0c248c28813cc802aa5435064a672a6e"
+
+
+def merge_blue(current, base, historical):
+    with tempfile.TemporaryDirectory() as tmp:
+        paths = [Path(tmp) / name for name in ("current", "base", "historical")]
+        for path, data in zip(paths, (current, base, historical)):
+            path.write_bytes(data)
+        return subprocess.check_output(["git", "merge-file", "-p", *paths])
+
+
+def historical_blue(directory, root, files, overlay):
+    """Reuse only the reviewed Erlang delta. Never copy old SQL, Journal or build files."""
+    path = directory / "candidate-blue.tar"
+    blue = archive_inputs(path, BLUE_SHA256)
+    green = archive_inputs(directory / "candidate-green.tar", GREEN_SHA256)
+    delta = sorted(k for k in blue.keys() | green.keys() if blue.get(k) != green.get(k))
+    require(len(delta) == 91, "unexpected historical delta")
+    changes, hashes = {}, {}
+    with tarfile.open(path, "r:") as archive:
+        for key in delta:
+            require(re.fullmatch(r"imboy/src/(?:[A-Za-z0-9_]+/)*[A-Za-z0-9_]+[.]erl", key)
+                    and key in green and key in files and files[key][1] is False,
+                    "unexpected historical source")
+            base = prep.regular(root / key.removeprefix("imboy/")).read_bytes()
+            require(hashlib.sha256(base).hexdigest() == green[key], "green source drift")
+            if key not in blue:
+                require(key not in overlay, "deleted blue source changed in integration")
+                hashes[key] = "absent"
+                continue
+            data = archive.extractfile(key).read()
+            require(hashlib.sha256(data).hexdigest() == blue[key], "historical blob mismatch")
+            if key in overlay:
+                data = merge_blue(overlay[key][0], base, data)
+            hashes[key] = hashlib.sha256(data).hexdigest()
+            changes[key] = (data, False)
+    require(hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest() == BLUE_DELTA,
+            "unreviewed blue integration result")
+    return changes, hashes
+
+
+def slot_inputs(roots, files, overlay, blue_history):
+    files = files.copy()
+    pinned_backend = overlay.copy()
+    if blue_history:
+        changes, hashes = historical_blue(blue_history, roots["imboy"], files, overlay)
+        pinned_backend.update(changes)
+        for name, value in hashes.items():
+            if value == "absent":
+                del files[name]
+            else:
+                files[name] = (value, False)
+    return files, pinned_backend
+
+
+def freeze(roots, approved, output, *, formal=None, journal_from_commit=False, integration=None, blue_history=None):
     bases = BASES
     if formal is not None:
         backend, journal, pin = formal
@@ -194,6 +250,9 @@ def freeze(roots, approved, output, *, formal=None, journal_from_commit=False, i
     require(not integration or journal_from_commit, "integration requires committed Journal")
     overlay = integration_blobs(roots["imboy"], bases["imboy"], *integration) if integration else {}
     files = inputs(roots, approved, bases, formal=formal is not None, journal_blobs=blobs, overlay=overlay)
+    original = files
+    require(not blue_history or integration, "blue history requires reviewed integration")
+    files, pinned_backend = slot_inputs(roots, original, overlay, blue_history)
     if formal is not None:
         check_formal_sources(roots, bases, files)
         contract = pro_inputs(roots["imboy"], pin)
@@ -212,7 +271,7 @@ def freeze(roots, approved, output, *, formal=None, journal_from_commit=False, i
                 tar.addfile(link)
                 continue
             repo, rel = name.split("/", 1)
-            pinned = overlay if repo == "imboy" else blobs
+            pinned = pinned_backend if repo == "imboy" else blobs
             data = pinned[name][0] if pinned and name in pinned else (roots[repo] / rel).read_bytes()
             require(hashlib.sha256(data).hexdigest() == value, "input changed during freeze")
             add_bytes(tar, name, data, executable)
@@ -221,11 +280,13 @@ def freeze(roots, approved, output, *, formal=None, journal_from_commit=False, i
     if integration:
         require(overlay == integration_blobs(roots["imboy"], bases["imboy"], *integration),
                 "integration changed during freeze")
-    require(files == inputs(roots, approved, bases, formal=formal is not None, journal_blobs=blobs, overlay=overlay),
+    require(original == inputs(roots, approved, bases, formal=formal is not None, journal_blobs=blobs, overlay=overlay),
             "worktrees changed during freeze")
     result = {"stage": "SOURCE_ONLY", "sha256": digest(output), "files": len(files), "bases": bases}
     if formal is not None:
         result.update(manifest_sha256=pin, contract_hash=contract["manifest_hash"], migration_head_expected=411)
+    if blue_history:
+        result.update(blue_delta_sha256=BLUE_DELTA)
     if integration:
         result.update(integration_main=integration[0], integration_tree=integration[1])
     return result
@@ -465,6 +526,7 @@ def main():
         pack.add_argument("--" + name, type=Path, required=True)
     pack.add_argument("--journal-from-commit", action="store_true",
                       help="freeze only the pinned Journal commit, leaving local test edits untouched")
+    pack.add_argument("--blue-history", type=Path, help="verified historical pair directory for blue only")
     pack.add_argument("--integration", nargs=2, metavar=("MAIN_SHA", "PREVIEW_TREE"))
     pack.add_argument("--formal", nargs=3, metavar=("BACKEND_SHA", "JOURNAL_SHA", "PRO_SHA256"))
     native = commands.add_parser("build")
@@ -480,7 +542,8 @@ def main():
         if args.command == "freeze":
             roots = {"imboy": args.repo.resolve(), "journal": args.journal.resolve()}
             result = freeze(roots, set(args.approved.read_text().splitlines()), args.output,
-                            formal=args.formal, journal_from_commit=args.journal_from_commit, integration=args.integration)
+                            formal=args.formal, journal_from_commit=args.journal_from_commit, integration=args.integration,
+                            blue_history=args.blue_history)
         elif args.command == "build":
             result = build(args.archive, args.sha256, args.out.resolve())
         else:

@@ -45,6 +45,34 @@ class BindingTest(unittest.TestCase):
         files = w.archive_inputs(self.root / "one", first)
         self.assertEqual(files["imboy/tracked"], hashlib.sha256(b"working bytes").hexdigest())
 
+    def test_only_reviewed_blue_erlang_delta_is_applied(self):
+        root = self.roots["imboy"]
+        (root / "src").mkdir()
+        sha = lambda data: hashlib.sha256(data).hexdigest()
+        keys = [f"imboy/src/m{i}.erl" for i in range(91)]
+        green = {k: sha(b"green") for k in keys}
+        blue = {k: sha(b"blue") for k in keys[:-1]}
+        for key in keys:
+            (root / key[6:]).write_bytes(b"green")
+        with tarfile.open(self.root / "candidate-blue.tar", "w") as tar:
+            for key in blue:
+                w.add_bytes(tar, key, b"blue")
+        files = {k: (v, False) for k, v in green.items()}
+        files["journal/source"] = ("current", False)
+        expected = sha(json.dumps({**blue, keys[-1]: "absent"}, sort_keys=True).encode())
+        with patch.object(w, "archive_inputs", side_effect=[blue, green] * 3):
+            with self.assertRaisesRegex(ValueError, "unreviewed blue"):
+                w.historical_blue(self.root, root, files, {})
+            with patch.object(w, "BLUE_DELTA", expected):
+                result, pinned = w.slot_inputs(self.roots, files, {}, self.root)
+                self.assertEqual(result["journal/source"], ("current", False))
+                self.assertNotIn(keys[-1], result)
+                self.assertIn(keys[-1], files)
+                self.assertEqual(pinned[keys[0]], (b"blue", False))
+                (root / "src/m0.erl").write_bytes(b"local")
+                with self.assertRaisesRegex(ValueError, "green source drift"):
+                    w.historical_blue(self.root, root, files, {})
+
     def test_integration_reads_only_reviewed_changes(self):
         root = self.roots["imboy"]
         head, main, tree = "a"*40, "b"*40, "c"*40
