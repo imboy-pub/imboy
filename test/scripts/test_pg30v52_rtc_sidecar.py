@@ -125,7 +125,9 @@ class Fixture(unittest.TestCase):
         blue = dict(sha256="1"*64, bases=dict(imboy="2"*40, journal="3"*40), backend_tree="4"*40)
         green = dict(sha256="5"*64, bases=dict(imboy="6"*40, journal="3"*40), backend_tree="7"*40)
         pair = dict(sources=dict(blue=blue, green=green), slot_manifests=dict(blue="a"*64, green="b"*64),
-                    journal_base="3"*40, journal_files_sha256="8"*64, migration_files_sha256="9"*64,
+                    journal_base="3"*40, journal_tree="0"*40,
+                    product_contract=dict(manifest_sha256="7"*64, contract_hash="sha256:"+"8"*64),
+                    journal_files_sha256="8"*64, migration_files_sha256="9"*64,
                     migration_pair=dict(up="c"*64, down="d"*64), pair_sha256="e"*64, controller_tree="f"*40)
         slot = dict(slot="blue", base_sha=self.head, base_tree="a"*40, source_sha256=blue["sha256"],
                     build_manifest="b"*64)
@@ -145,6 +147,8 @@ class Fixture(unittest.TestCase):
                             (("slot_descriptor", "slot"), "green"), (("backend_tree",), "9"*40),
                             (("wip398", "sources", "green", "bases", "journal"), "9"*40),
                             (("wip398", "slot_manifests", "green"), "a"*64),
+                            (("wip398", "journal_tree"), "0"*39),
+                            (("wip398", "product_contract", "contract_hash"), "8"*64),
                             (("slot_descriptor", "source_sha256"), "5"*64)):
             changed = copy.deepcopy(doc)
             parent = changed

@@ -520,13 +520,16 @@ def rtc_pair_identity(doc):
         sources, slots = pair["sources"], pair["slot_manifests"]
         blue, green = sources["blue"], sources["green"]
         heads = [doc["controller_sha"], pair["controller_tree"], desc["base_sha"], desc["base_tree"],
-                 pair["journal_base"], blue["bases"]["imboy"], green["bases"]["imboy"],
+                 pair["journal_base"], pair["journal_tree"], blue["bases"]["imboy"], green["bases"]["imboy"],
                  blue["backend_tree"], green["backend_tree"]]
-        hashes = [pair["pair_sha256"], pair["journal_files_sha256"], pair["migration_files_sha256"],
+        product = pair["product_contract"]
+        hashes = [product["manifest_sha256"], pair["pair_sha256"], pair["journal_files_sha256"], pair["migration_files_sha256"],
                   pair["migration_pair"]["up"], pair["migration_pair"]["down"], desc["build_manifest"],
                   blue["sha256"], green["sha256"], slots["blue"], slots["green"]]
         if not (doc["migration_head_expected"] == 398 and doc["journal_machine_version"] == 63
                 and all(exact(v, 40) for v in heads) and all(exact(v, 64) for v in hashes)
+                and isinstance(product["contract_hash"], str)
+                and re.fullmatch(r"sha256:[0-9a-f]{64}", product["contract_hash"])
                 and set(sources) == set(slots) == {"blue", "green"} and desc["slot"] == "blue"
                 and blue["bases"]["journal"] == green["bases"]["journal"] == pair["journal_base"] == doc["journal_head"]
                 and blue["bases"]["imboy"] == doc["backend_head"] and blue["backend_tree"] == doc["backend_tree"]
