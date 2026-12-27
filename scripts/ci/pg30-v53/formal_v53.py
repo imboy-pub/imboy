@@ -260,7 +260,7 @@ def _runtime398(doc, cfg, candidate, binding, ci, dual):
         prep.require(slot["node"] == node and slot["open_journal_data_fds"] == []
                      and slot["imboy_journal_app_started"] is False and slot["ra_app_started"] is False
                      and dual._machine_beam_sha(release) == machine
-                     and dual._loaded_wip(dict(node=node, release=release), otp, cfg.epmd_port, cookie)
+                     and dual._loaded_wip(dict(node=node, release=release, wip398=binding), otp, cfg.epmd_port, cookie)
                      == doc["loaded_wip_beams"][label], "live slot changed")
     _check_archive(cfg.candidate_tar, cfg.candidate_sha256, ci.root() / "wip-blue/build/slot",
                    binding["slot_manifests"]["blue"])

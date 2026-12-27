@@ -1,6 +1,7 @@
 """Offline tests only. No native, migration or runner attestations."""
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import tarfile
@@ -119,6 +120,36 @@ class BindingTest(unittest.TestCase):
                              "".join(f"{k} {v}\n" for k,v in heads.items()))
         with self.assertRaisesRegex(ValueError, "base mismatch"):
             w.archive_inputs(archive, result["sha256"])
+
+    def test_runtime_feature_probe_with_real_otp(self):
+        import dualslot_x64 as dual
+        from formal_v53 import FORMAL_REF
+        g = w.feature_generator()
+        header = self.root / "generated/imboy_product_features.hrl"
+        header.parent.mkdir()
+        with patch.dict(os.environ, GITHUB_REF=FORMAL_REF, PG30_FORMAL_PAIR="398-v63",
+                        PG30_PRO_MANIFEST_SHA256="a"*64):
+            self.assertIn("imboy_feature", dual.ci.runtime_modules())
+            with self.assertRaisesRegex(ValueError, "runtime feature contract"):
+                dual._product_probe(None)
+            for selected in (["rtc"], []):
+                manifest = g.read_manifest(g.ROOT / "config/product-feature-manifest.json")
+                manifest.update(profile="pro", selected_features=selected)
+                contract = g.validate(manifest, g.source_catalog(g.ROOT))
+                header.write_text(g.render(contract)[g.ROOT / "include" / header.relative_to(self.root)])
+                subprocess.run(["erlc", "-o", self.root, "-I", self.root, "-I", g.ROOT / "include",
+                                g.ROOT / "src/lib/imboy_feature.erl"], cwd=self.root, check=True)
+                for digest in (contract["manifest_hash"], "sha256:" + "0"*64):
+                    product = dict(manifest_sha256="a"*64, contract_hash=digest)
+                    probe = dual._product_probe(dict(product_contract=product))
+                    expr = ("true = imboy_feature:compiled(rtc), try N = node()" + probe +
+                            ", halt(0) catch error:{badmatch,_} -> halt(2) end.")
+                    run = subprocess.run(["erl", "+S", "2:2", "-noshell", "-pa", self.root,
+                                          "-eval", expr], cwd=self.root)
+                    self.assertEqual(run.returncode, 0 if selected and digest == contract["manifest_hash"] else 2)
+        with patch.dict(os.environ, GITHUB_REF=dual.ci.PAIR_REF):
+            self.assertNotIn("imboy_feature", dual.ci.runtime_modules())
+            self.assertEqual(dual._product_probe(None), "")
 
     def test_pro_compiler_inputs_and_real_packaged_beam(self):
         g = w.feature_generator()

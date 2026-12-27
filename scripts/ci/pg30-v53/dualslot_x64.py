@@ -1943,8 +1943,22 @@ def _identity(client):
     return client.ws, client.ws.transport, client.reader_task
 
 
+def _product_probe(binding):
+    if not ci.formal_pair():
+        return ""
+    contract = (binding or {}).get("product_contract", {})
+    expected = contract.get("contract_hash")
+    prep.require(contract.get("manifest_sha256") == ci.pro_manifest_pin()
+                 and isinstance(expected, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", expected),
+                 "missing reviewed runtime feature contract")
+    # compiled(rtc) may be true for an unselected runtime domain.
+    return (f', <<"{expected}">> = rpc:call(N, imboy_feature, manifest_hash, [], 5000), '
+            'Fs = rpc:call(N, imboy_feature, compiled_features, [], 5000), '
+            'true = lists:member(rtc, Fs)')
+
+
 def _loaded_wip(slot, otp_dir, epmd_port, cookie):
-    modules = ("imboy_app", "imboy_sup", "msg_journal_projector", "msg_journal_transport_client")
+    modules = ci.runtime_modules()
     library = slot["release"] / "lib"
     expected = {}
     for mod in modules:
@@ -1959,6 +1973,7 @@ def _loaded_wip(slot, otp_dir, epmd_port, cookie):
             "MD = rpc:call(N, M, module_info, [md5], 5000), "
             'io:format("~s~n", [binary:encode_hex(crypto:hash(sha256, Bytes), lowercase)]) '
             "end, [" + ",".join(modules) + "])")
+    body += _product_probe(slot.get("wip398"))
     observed = remote_eval(otp_dir, epmd_port, cookie, slot["node"], body).splitlines()
     prep.require(observed == list(expected.values()), "loaded WIP BEAM mismatch")
     return expected

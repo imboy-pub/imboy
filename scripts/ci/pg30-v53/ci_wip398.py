@@ -583,6 +583,11 @@ def check_migration(mig, pair):
               "migration does not belong to this WIP pair")
 
 
+def runtime_modules():
+    base = ("imboy_app", "imboy_sup", "msg_journal_projector", "msg_journal_transport_client")
+    return base + ("imboy_feature",) if formal_pair() else base
+
+
 def check_verdict(doc, native, pair):
     expected = binding(pair)
     if doc.get("verdict") == "PASS" or doc.get("cutover_completed"):
@@ -597,7 +602,7 @@ def check_verdict(doc, native, pair):
         key = "msg_journal_transport_client"
         p.require(loaded["blue"].get(key) != loaded["green"].get(key), "duplicate running client")
     for slot, hashes in loaded.items():
-        p.require(set(hashes) == {"imboy_app", "imboy_sup", "msg_journal_projector", "msg_journal_transport_client"},
+        p.require(set(hashes) == set(runtime_modules()),
                   "missing WIP module")
         for mod, value in hashes.items():
             candidates = list((root() / f"wip-{slot}/build/slot/lib").glob(f"imboy-*/ebin/{mod}.beam"))
