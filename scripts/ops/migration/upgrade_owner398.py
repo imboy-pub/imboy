@@ -4,7 +4,10 @@ from pathlib import Path
 import re
 import sys
 
-SOURCE = Path("priv/migrations/00000398_msg_journal_projector_owner.up.sql")
+SOURCE = Path("priv/migrations/00000411_msg_journal_projector_owner.up.sql")
+if not SOURCE.is_file():
+    # Frozen 398 workflows still use the original source path.
+    SOURCE = Path("priv/migrations/00000398_msg_journal_projector_owner.up.sql")
 OLD = "d62bc02a7e6c6788e43a291815b87bebe6e86e84d02513daa5de3f038e99d92d"
 RENEWAL = "c563ef8cceff25ae617bae086b6bddddd61e366e0bdb34ef34a4dec08d05f018"
 
