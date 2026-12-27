@@ -62,11 +62,43 @@ def git(root, *args):
     return subprocess.check_output(["git", "-C", root, *args]).decode().rstrip("\n")
 
 
-def inputs(roots, approved, bases=BASES, *, formal=False):
+def committed_journal(root, rev):
+    """Read the reviewed Git blobs, never experimental files in the working copy."""
+    require(rev == FORMAL_JOURNAL and git(root, "rev-parse", rev + "^{tree}") == FORMAL_JOURNAL_TREE,
+            "unexpected committed Journal tree")
+    entries = []
+    for record in git(root, "ls-tree", "-rz", rev).split("\0"):
+        if not record:
+            continue
+        meta, path = record.split("\t", 1)
+        mode, kind, oid = meta.split()
+        require(kind == "blob" and mode in ("100644", "100755") and
+                not any(c in path for c in "\r\n\t\\") and ".." not in Path(path).parts
+                and not Path(path).is_absolute(), "invalid Journal tree entry")
+        entries.append(("journal/" + path, mode == "100755", oid))
+    batch = "".join(oid + "\n" for _, _, oid in entries).encode()
+    stream = io.BytesIO(subprocess.check_output(["git", "-C", root, "cat-file", "--batch"], input=batch))
+    blobs = {}
+    for key, executable, oid in entries:
+        actual, kind, length = stream.readline().decode().split()
+        require(actual == oid and kind == "blob", "unexpected Journal blob")
+        data = stream.read(int(length))
+        require(len(data) == int(length) and stream.read(1) == b"\n", "truncated Journal blob")
+        blobs[key] = (data, executable)
+    require(not stream.read(1) and len(blobs) == len(entries), "ambiguous Journal input")
+    return blobs
+
+
+def inputs(roots, approved, bases=BASES, *, formal=False, journal_blobs=None):
     files, extras = {}, set()
     for name, root in roots.items():
         require(git(root, "rev-parse", "--show-toplevel") == str(root)
                 and git(root, "rev-parse", "HEAD") == bases[name], f"unexpected {name} base")
+        if name == "journal" and journal_blobs is not None:
+            require(formal, "committed Journal requires formal freeze")
+            files.update({k: (hashlib.sha256(data).hexdigest(), executable)
+                          for k, (data, executable) in journal_blobs.items()})
+            continue
         for flag in ("--cached", "--others"):
             for rel in git(root, "ls-files", "-z", flag, "--exclude-standard").split("\0"):
                 if not rel:
@@ -115,7 +147,7 @@ def add_bytes(tar, name, data, executable=False):
     tar.addfile(entry, io.BytesIO(data))
 
 
-def freeze(roots, approved, output, *, formal=None):
+def freeze(roots, approved, output, *, formal=None, journal_from_commit=False):
     bases = BASES
     if formal is not None:
         backend, journal, pin = formal
@@ -125,7 +157,9 @@ def freeze(roots, approved, output, *, formal=None):
         require(prep.HEX64.fullmatch(pin), "reviewed Pro manifest digest required")
     require(all(not output.resolve().is_relative_to(root) for root in roots.values()),
             "archive must be outside both repositories")
-    files = inputs(roots, approved, bases, formal=formal is not None)
+    require(not journal_from_commit or formal is not None, "committed Journal requires formal freeze")
+    blobs = committed_journal(roots["journal"], bases["journal"]) if journal_from_commit else None
+    files = inputs(roots, approved, bases, formal=formal is not None, journal_blobs=blobs)
     if formal is not None:
         check_formal_sources(roots, bases, files)
         contract = pro_inputs(roots["imboy"], pin)
@@ -144,12 +178,13 @@ def freeze(roots, approved, output, *, formal=None):
                 tar.addfile(link)
                 continue
             repo, rel = name.split("/", 1)
-            data = (roots[repo] / rel).read_bytes()
+            data = blobs[name][0] if repo == "journal" and blobs is not None else (roots[repo] / rel).read_bytes()
             require(hashlib.sha256(data).hexdigest() == value, "input changed during freeze")
             add_bytes(tar, name, data, executable)
             sums.append(f"{value}  {name}\n")
         add_bytes(tar, "INPUTS.sha256", "".join(sums).encode())
-    require(files == inputs(roots, approved, bases, formal=formal is not None), "worktrees changed during freeze")
+    require(files == inputs(roots, approved, bases, formal=formal is not None, journal_blobs=blobs),
+            "worktrees changed during freeze")
     result = {"stage": "SOURCE_ONLY", "sha256": digest(output), "files": len(files), "bases": bases}
     if formal is not None:
         result.update(manifest_sha256=pin, contract_hash=contract["manifest_hash"], migration_head_expected=411)
@@ -368,6 +403,8 @@ def main():
     pack = commands.add_parser("freeze")
     for name in ("repo", "journal", "approved", "output"):
         pack.add_argument("--" + name, type=Path, required=True)
+    pack.add_argument("--journal-from-commit", action="store_true",
+                      help="freeze only the pinned Journal commit, leaving local test edits untouched")
     pack.add_argument("--formal", nargs=3, metavar=("BACKEND_SHA", "JOURNAL_SHA", "PRO_SHA256"))
     native = commands.add_parser("build")
     native.add_argument("--archive", type=Path, required=True)
@@ -381,7 +418,8 @@ def main():
     try:
         if args.command == "freeze":
             roots = {"imboy": args.repo.resolve(), "journal": args.journal.resolve()}
-            result = freeze(roots, set(args.approved.read_text().splitlines()), args.output, formal=args.formal)
+            result = freeze(roots, set(args.approved.read_text().splitlines()), args.output,
+                            formal=args.formal, journal_from_commit=args.journal_from_commit)
         elif args.command == "build":
             result = build(args.archive, args.sha256, args.out.resolve())
         else:

@@ -45,6 +45,22 @@ class BindingTest(unittest.TestCase):
         files = w.archive_inputs(self.root / "one", first)
         self.assertEqual(files["imboy/tracked"], hashlib.sha256(b"working bytes").hexdigest())
 
+    def test_committed_journal_reads_blobs_without_touching_wip(self):
+        root = self.roots["journal"]
+        w.git(root, "init", "-q")
+        (root / "tracked").chmod(0o755)
+        w.git(root, "add", "tracked")
+        tree = w.git(root, "write-tree")
+        (root / "tracked").write_bytes(b"experimental")
+        with patch.object(w, "FORMAL_JOURNAL", tree), patch.object(w, "FORMAL_JOURNAL_TREE", tree):
+            self.assertEqual(w.committed_journal(root, tree), {"journal/tracked": (b"working bytes", True)})
+            with self.assertRaises(ValueError):
+                w.committed_journal(root, "0"*40)
+        self.assertEqual((root / "tracked").read_bytes(), b"experimental")
+        with patch.object(w, "git", self.git), patch.object(w, "check_sql"):
+            with self.assertRaisesRegex(ValueError, "requires formal"):
+                w.freeze(self.roots, self.approved, self.root / "invalid.tar", journal_from_commit=True)
+
     def test_unreviewed_or_external_input(self):
         with patch.object(w, "git", self.git):
             with self.assertRaisesRegex(ValueError, "reviewed"):
@@ -148,6 +164,14 @@ class BindingTest(unittest.TestCase):
                     w.freeze(roots, set(), archive, formal=bad)
                 self.assertFalse(archive.exists())
             result = w.freeze(roots, set(), archive, formal=(*heads.values(), pin))
+            frozen = self.root / "committed.tar"
+            blobs = {"journal/tracked": (b"reviewed", True)}
+            with patch.object(w, "committed_journal", return_value=blobs):
+                w.freeze(roots, set(), frozen, formal=(*heads.values(), pin), journal_from_commit=True)
+            with tarfile.open(frozen) as tar:
+                self.assertEqual(tar.extractfile("journal/tracked").read(), b"reviewed")
+                self.assertEqual(tar.getmember("journal/tracked").mode, 0o755)
+                self.assertNotIn("journal/new", tar.getnames())
         self.assertEqual(result["stage"], "SOURCE_ONLY")
         self.assertEqual(result["contract_hash"], expected)
         self.assertEqual(result["manifest_sha256"], pin)
