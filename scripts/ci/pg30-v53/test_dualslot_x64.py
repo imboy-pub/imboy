@@ -648,11 +648,16 @@ class WorkflowAndHoldSplitTests(unittest.TestCase):
         text = NEW_WORKFLOW.read_text()
         self.assertNotIn("ci/pg30-411-v63-dualslot", OLD_WORKFLOW.read_text())
         self.assertIn("PG30_FORMAL_PAIR: ${{ github.ref == '" + dsl.ci.REVIEW_REF + "' && '411-v63' || '' }}", text)
-        self.assertLess(text.index("--review-pins"), text.index("secrets["))
-        for key in ("BASES_URL", "BLUE_ARCHIVE_URL", "GREEN_ARCHIVE_URL"):
-            self.assertIn("secrets[github.ref == '" + dsl.ci.REVIEW_REF + "' && 'PG30_411_" + key + "'", text)
-        for key in ("PACK", "BLUE", "GREEN"):
-            self.assertIn("expected=${PG30_411_" + key + ":?}", text)
+        self.assertLess(text.index("--review-pins"), text.index("secrets.PG30_411_INPUTS_READ"))
+        self.assertLess(text.index('$APPROVED_SHA'), text.index("secrets.PG30_411_INPUTS_READ"))
+        self.assertIn('[[ "$fingerprint" == "$RECIPIENT_PIN" ]]', text)
+        for key in ("BASES", "BLUE", "GREEN"):
+            self.assertIn(f"vars.PG30_411_{key}_OCI", text)
+            self.assertNotIn(f"PG30_411_{key}_URL", text)
+        self.assertEqual(text.count("secrets.PG30_411_INPUTS_READ"), 1)
+        self.assertEqual(text.count("secrets.PG30_411_T6_WRITE"), 1)
+        self.assertLess(text.index("ghcr_411.py pack t6"), text.index("secrets.PG30_411_T6_WRITE"))
+        self.assertIn("vars.PG30_411_T6_APPROVED_SHA == github.sha", text)
         self.assertIn('review+=(--prepare-formal-review)', text)
         self.assertIn('dualslot_x64.py" "${review[@]}"', text)
         public = text.split("- name: Upload allowlisted", 1)[1]

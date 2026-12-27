@@ -34,6 +34,9 @@ jobs:
       GREEN_SHA: 6ea04775699d5cf07d79f57e8a3fdb0f2f10b2d2
       GREEN_TREE: fa8db3253e4408ecb756f8e3ce7d78c33af19b07
       PG30_FORMAL_PAIR: ${{ github.ref == 'refs/heads/ci/pg30-411-v63-dualslot' && '411-v63' || '' }}
+      PG30_READER: ${{ vars.PG30_411_READER }}
+      PG30_WRITER: ${{ vars.PG30_411_WRITER }}
+      PG30_ORAS_SHA256: ${{ vars.PG30_411_ORAS_BINARY_SHA256 }}
       T6_RECIPIENT: ${{ vars.PG30_411_T6_AGE_RECIPIENT }}
       PG30_PRO_MANIFEST_SHA256: ${{ vars.PG30_411_PRO_MANIFEST_SHA256 }}
       PG30_CONTROLLER_TREE: ${{ vars[github.ref == 'refs/heads/ci/pg30-411-v63-dualslot' && 'PG30_411_CONTROLLER_TREE' || 'PG30_WIP398_CONTROLLER_TREE'] }}
@@ -75,14 +78,44 @@ jobs:
         run: |
           set -euo pipefail
           cd "$GITHUB_WORKSPACE/acceptance-lane"
+          [[ "$APPROVED_SHA" == "$GITHUB_SHA" ]]
           [[ "$T6_RECIPIENT" =~ ^age1[a-z0-9]{58}$ ]]
           python3 -B scripts/ci/pg30-v53/ci_wip398.py --review-pins >> "$GITHUB_ENV"
 
-      - name: Restore reviewed history objects without updating refs
-        if: github.ref == 'refs/heads/ci/pg30-wip398-dualslot-r5' || github.ref == 'refs/heads/ci/pg30-411-v63-dualslot'
+          fingerprint=$(printf '%s' "$T6_RECIPIENT" | sha256sum | cut -d' ' -f1)
+          [[ "$fingerprint" == "$RECIPIENT_PIN" ]]
+          [[ "$ORAS_ARCHIVE" =~ ^[a-f0-9]{64}$ ]]
+          curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 90 --max-filesize 50000000 \
+            https://github.com/oras-project/oras/releases/download/v1.5.0/oras_1.5.0_linux_amd64.tar.gz -o "$RUNNER_TEMP/oras.tgz"
+          printf '%s  %s\n' "$ORAS_ARCHIVE" "$RUNNER_TEMP/oras.tgz" | sha256sum -c -
+          tar -xOf "$RUNNER_TEMP/oras.tgz" oras > "$RUNNER_TEMP/pg30-oras"
+          chmod 700 "$RUNNER_TEMP/pg30-oras"
+        env:
+          APPROVED_SHA: ${{ vars.PG30_411_T6_APPROVED_SHA }}
+          RECIPIENT_PIN: ${{ vars.PG30_411_T6_RECIPIENT_SHA256 }}
+          ORAS_ARCHIVE: ${{ vars.PG30_411_ORAS_ARCHIVE_SHA256 }}
+
+      - name: Read private 411 inputs by OCI digest
+        if: github.ref == 'refs/heads/ci/pg30-411-v63-dualslot'
         shell: bash
         env:
-          BASES_URL: ${{ secrets[github.ref == 'refs/heads/ci/pg30-411-v63-dualslot' && 'PG30_411_BASES_URL' || 'PG30_WIP398_BASES_URL'] }}
+          GH_TOKEN: ${{ secrets.PG30_411_INPUTS_READ }}
+          BASES_OCI: ${{ vars.PG30_411_BASES_OCI }}
+          BLUE_OCI: ${{ vars.PG30_411_BLUE_OCI }}
+          GREEN_OCI: ${{ vars.PG30_411_GREEN_OCI }}
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/acceptance-lane"
+          bash scripts/ci/pg30-v53/ghcr_411_lane.sh inputs
+          pack="$RUNNER_TEMP/pg30-verified/bases.pack"
+          printf '%s  %s\n' "${PG30_411_PACK:?}" "$pack" | sha256sum -c -
+          git index-pack --strict --stdin < "$pack"
+
+      - name: Restore reviewed history objects without updating refs
+        if: github.ref == 'refs/heads/ci/pg30-wip398-dualslot-r5'
+        shell: bash
+        env:
+          BASES_URL: ${{ secrets.PG30_WIP398_BASES_URL }}
         run: |
           set -euo pipefail
           umask 077
@@ -91,10 +124,6 @@ jobs:
           trap 'rm -f -- "$pack"' EXIT
           expected=ea1ec7c79c96043883a9fc27b4cbbbc1c7d325c979c2cd42ed867771c021ad9d
           limit=663207
-          if [[ "$PG30_FORMAL_PAIR" == 411-v63 ]]; then
-            expected=${PG30_411_PACK:?}
-            limit=134217728
-          fi
           curl -q --fail --silent --proto '=https' --max-time 90 --max-filesize "$limit" \
             --output "$pack" "$BASES_URL"
           printf '%s  %s\n' "$expected" "$pack" | sha256sum -c -
@@ -120,6 +149,11 @@ jobs:
           [[ -z "$diff_empty" ]]
           root=$(mktemp -d "$RUNNER_TEMP/pg30-dsl-XXXXXXXX")
           mkdir -m 700 "$root/evidence"
+          if [[ "$PG30_FORMAL_PAIR" == 411-v63 ]]; then
+            for slot in blue green; do
+              mv "$RUNNER_TEMP/pg30-verified/candidate-$slot.tar" "$root/"
+            done
+          fi
           {
             printf 'PG30_ROOT=%s\n' "$root"
             printf 'PG30_EVIDENCE=%s\n' "$root/evidence"
@@ -136,15 +170,14 @@ jobs:
           } | tee "$root/evidence/admission.txt"
 
       - name: Receive only the reviewed private blue paired source archive
-        if: github.ref == 'refs/heads/ci/pg30-wip398-dualslot-r5' || github.ref == 'refs/heads/ci/pg30-411-v63-dualslot'
+        if: github.ref == 'refs/heads/ci/pg30-wip398-dualslot-r5'
         shell: bash
         env:
-          ARCHIVE_URL: ${{ secrets[github.ref == 'refs/heads/ci/pg30-411-v63-dualslot' && 'PG30_411_BLUE_ARCHIVE_URL' || 'PG30_WIP398_BLUE_ARCHIVE_URL'] }}
+          ARCHIVE_URL: ${{ secrets.PG30_WIP398_BLUE_ARCHIVE_URL }}
         run: |
           set -euo pipefail
           umask 077
           expected=d5ee01bc32bbcd82774bc753c81e42400650e302a0797c2793ef98618e9222b1
-          if [[ "$PG30_FORMAL_PAIR" == 411-v63 ]]; then expected=${PG30_411_BLUE:?}; fi
           [[ "$ARCHIVE_URL" == https://* ]]
           curl -q --fail --silent --proto '=https' --max-time 300 --max-filesize 134217728 \
             --output "$PG30_ROOT/candidate-blue.tar" "$ARCHIVE_URL"
@@ -152,15 +185,14 @@ jobs:
           printf '%s  candidate-blue.tar\n' "$expected" | sha256sum -c -
 
       - name: Receive only the reviewed private green paired source archive
-        if: github.ref == 'refs/heads/ci/pg30-wip398-dualslot-r5' || github.ref == 'refs/heads/ci/pg30-411-v63-dualslot'
+        if: github.ref == 'refs/heads/ci/pg30-wip398-dualslot-r5'
         shell: bash
         env:
-          ARCHIVE_URL: ${{ secrets[github.ref == 'refs/heads/ci/pg30-411-v63-dualslot' && 'PG30_411_GREEN_ARCHIVE_URL' || 'PG30_WIP398_GREEN_ARCHIVE_URL'] }}
+          ARCHIVE_URL: ${{ secrets.PG30_WIP398_GREEN_ARCHIVE_URL }}
         run: |
           set -euo pipefail
           umask 077
           expected=82fe5768d9150f17343c21c07013add796dda8550a181dca2e76593fd0e85f69
-          if [[ "$PG30_FORMAL_PAIR" == 411-v63 ]]; then expected=${PG30_411_GREEN:?}; fi
           [[ "$ARCHIVE_URL" == https://* ]]
           curl -q --fail --silent --proto '=https' --max-time 300 --max-filesize 134217728 \
             --output "$PG30_ROOT/candidate-green.tar" "$ARCHIVE_URL"
@@ -536,6 +568,7 @@ jobs:
           exit "$rc_out"
 
       - name: Seal pending T6 inputs locally for private handoff
+        id: sealed
         if: success() && github.ref == 'refs/heads/ci/pg30-411-v63-dualslot'
         shell: bash
         run: |
@@ -544,9 +577,21 @@ jobs:
           python3 -B scripts/ci/pg30-v53/t6_handoff.py seal "$PG30_ROOT" "$PG30_ROOT/t6.age" \
             --recipient "$T6_RECIPIENT" --pair "${PG30_PAIR_SHA256:?}" --controller "$GITHUB_SHA"
           sealed=$(sha256sum "$PG30_ROOT/t6.age" | cut -d' ' -f1)
-          python3 -B scripts/ci/pg30-v53/ghcr_411.py pack t6 "$PG30_ROOT" "$PG30_ROOT/t6.oci" \
-            --sha256 "$sealed" --pair "${PG30_PAIR_SHA256:?}" --controller "$GITHUB_SHA"
-          # No transport is authorized here. Keep the envelope outside public artifacts.
+          pin=$(python3 -B scripts/ci/pg30-v53/ghcr_411.py pack t6 "$PG30_ROOT" "$PG30_ROOT/t6.oci" \
+            --sha256 "$sealed" --pair "${PG30_PAIR_SHA256:?}" --controller "$GITHUB_SHA")
+          printf 'pin=%s\nsha=%s\n' "$pin" "$sealed" >> "$GITHUB_OUTPUT"
+
+      - name: Publish only sealed T6 and verify private readback
+        if: success() && github.ref == 'refs/heads/ci/pg30-411-v63-dualslot' && vars.PG30_411_T6_APPROVED_SHA == github.sha
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.PG30_411_T6_WRITE }}
+          T6_OCI: ${{ steps.sealed.outputs.pin }}
+          SEALED_SHA: ${{ steps.sealed.outputs.sha }}
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/acceptance-lane"
+          bash scripts/ci/pg30-v53/ghcr_411_lane.sh t6
 
       - name: Print public verdict summary
         if: always() && env.PG30_EVIDENCE != ''

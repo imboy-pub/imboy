@@ -572,19 +572,19 @@ class Actions398(unittest.TestCase):
                 self.assertNotIn("secrets.PG30_WIP398_ARCHIVE_URL", text)
                 self.assertLess(text.index("--check-pair"), text.index("Install auxiliary"))
                 for slot, digest in ci.ARCHIVES.items():
-                    self.assertIn(f"secrets[github.ref == '{ci.REVIEW_REF}' && 'PG30_411_{slot.upper()}_ARCHIVE_URL'"
-                                  f" || 'PG30_WIP398_{slot.upper()}_ARCHIVE_URL']", text)
+                    self.assertIn(f"secrets.PG30_WIP398_{slot.upper()}_ARCHIVE_URL", text)
+                    self.assertIn(f"vars.PG30_411_{slot.upper()}_OCI", text)
                     self.assertIn("expected=" + digest, text)
                     self.assertIn(f"candidate-{slot}.tar\\n' \"$expected\" | sha256sum -c -", text)
-            bases_key = ("secrets.PG30_WIP398_BASES_URL" if label == "native-r2" else
-                         f"secrets[github.ref == '{ci.REVIEW_REF}' && 'PG30_411_BASES_URL' || 'PG30_WIP398_BASES_URL']")
+            bases_key = "secrets.PG30_WIP398_BASES_URL"
             self.assertLess(text.index("--format=%P HEAD"), text.index(bases_key))
             self.assertIn(ci.PUBLIC_PARENT, text)
             if label == "native-r2":
                 self.assertIn("--max-filesize 1645467 ", text)
             else:
-                self.assertIn('limit=663207\n          if [[ "$PG30_FORMAL_PAIR" == 411-v63 ]]; then', text)
-                self.assertIn('limit=134217728', text)
+                self.assertIn("limit=663207", text)
+                self.assertIn("vars.PG30_411_BASES_OCI", text)
+                self.assertIn("ghcr_411_lane.sh inputs", text)
                 self.assertIn('--max-filesize "$limit"', text)
             if label == "native-r2":
                 self.assertIn('candidate.tar\\n\' "$PG30_WIP398_SHA256" | sha256sum -c -', text)
