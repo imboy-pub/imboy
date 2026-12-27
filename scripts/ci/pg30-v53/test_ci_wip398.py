@@ -156,6 +156,23 @@ class Actions398(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Journal source identity"):
                 ci.check_formal_selection()
 
+    @patch.object(ci.w, "FORMAL_SLOTS", FORMAL_TEST_SLOTS)
+    @patch.object(ci.p, "native_actions")
+    def test_private_411_admission(self, native):
+        event = self.root / "private.json"
+        repo = dict(full_name=ci.PRIVATE_REPO, id=ci.PRIVATE_ID, private=True)
+        data = dict(created=True, forced=False, deleted=False, ref=ci.REVIEW_REF, after="b"*40)
+        with patch.dict(os.environ, GITHUB_EVENT_PATH=str(event), GITHUB_EVENT_NAME="push",
+                        GITHUB_REPOSITORY=ci.PRIVATE_REPO, GITHUB_REPOSITORY_ID=str(ci.PRIVATE_ID),
+                        GITHUB_RUN_ATTEMPT="1", GITHUB_SHA="b"*40, GITHUB_REF=ci.REVIEW_REF,
+                        PG30_CONTROLLER_TREE="c"*40, PG30_FORMAL_PAIR="411-v63", PG30_PRO_MANIFEST_SHA256="a"*64):
+            event.write_text(json.dumps(data | dict(repository=repo)))
+            self.assertEqual(ci.admission(), ("blue", "green"))
+            for change in (dict(private=False), dict(id=1), dict(full_name="imboy-pub/imboy")):
+                event.write_text(json.dumps(data | dict(repository=repo | change)))
+                with self.assertRaisesRegex(ValueError, "private controller"):
+                    ci.admission()
+
     def test_only_dedicated_first_push(self):
         event = self.root / "push.json"
         with patch.object(ci.p, "native_actions"), patch.dict(
@@ -563,6 +580,8 @@ class Actions398(unittest.TestCase):
     def test_workflows_keep_archives_private_and_require_frozen_input(self):
         for filename, label in (("v53-native-preflight", "native-r2"), ("x64-dualslot-rehearsal", "dualslot-r5")):
             text = (ROOT / f".github/workflows/pg30-{filename}.yml").read_text()
+            if label == "dualslot-r5":
+                text = (ROOT / ".github/workflows/pg30-rehearsal-job.yml").read_text()
             self.assertIn("refs/heads/ci/pg30-wip398-" + label, text)
             if label == "native-r2":
                 self.assertIn("vars.PG30_WIP398_SHA256", text)

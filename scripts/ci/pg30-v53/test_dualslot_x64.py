@@ -23,6 +23,7 @@ import dualslot_x64 as dsl  # noqa: E402
 import live_v53 as live  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[3]
+JOB = ROOT / ".github/workflows/pg30-rehearsal-job.yml"
 NEW_WORKFLOW = ROOT / ".github/workflows/pg30-x64-dualslot-rehearsal.yml"
 OLD_WORKFLOW = ROOT / ".github/workflows/pg30-v53-native-preflight.yml"
 DEDICATED_BRANCH = "ci/pg30-x64-dualslot-rehearsal"
@@ -610,7 +611,7 @@ class PureFunctionTests(unittest.TestCase):
 
 class WorkflowAndHoldSplitTests(unittest.TestCase):
     def test_new_workflow_is_dedicated_branch_first_push_only_and_non_outage(self):
-        text = NEW_WORKFLOW.read_text()
+        text = NEW_WORKFLOW.read_text() + JOB.read_text()
         self.assertNotIn("work" + "flow_dispatch", text)
         trigger = text.split("on:", 1)[1].split("jobs:", 1)[0]
         self.assertIn("branches: [ci/pg30-x64-dualslot-rehearsal, ci/pg30-wip398-dualslot-r5, ci/pg30-411-v63-dualslot]", trigger)
@@ -647,19 +648,37 @@ class WorkflowAndHoldSplitTests(unittest.TestCase):
         self.assertIn("systemctl is-active --quiet nginx.service", text)
 
     def test_review_lane_pins_sources_before_download_and_keeps_t6_private(self):
-        text = NEW_WORKFLOW.read_text()
+        text = JOB.read_text()
+        caller = NEW_WORKFLOW.read_text()
         self.assertNotIn("ci/pg30-411-v63-dualslot", OLD_WORKFLOW.read_text())
         self.assertIn("PG30_FORMAL_PAIR: ${{ github.ref == '" + dsl.ci.REVIEW_REF + "' && '411-v63' || '' }}", text)
-        self.assertLess(text.index("--review-pins"), text.index("secrets.PG30_411_INPUTS_READ"))
-        self.assertLess(text.index('$APPROVED_SHA'), text.index("secrets.PG30_411_INPUTS_READ"))
+        self.assertLess(text.index("--review-pins"), text.index("GH_TOKEN: ${{ github.token }}"))
+        self.assertLess(text.index('$APPROVED_SHA'), text.index("GH_TOKEN: ${{ github.token }}"))
         self.assertIn('[[ "$fingerprint" == "$RECIPIENT_PIN" ]]', text)
         for key in ("BASES", "BLUE", "GREEN"):
             self.assertIn(f"vars.PG30_411_{key}_OCI", text)
             self.assertNotIn(f"PG30_411_{key}_URL", text)
-        self.assertEqual(text.count("secrets.PG30_411_INPUTS_READ"), 1)
-        self.assertEqual(text.count("secrets.PG30_411_T6_WRITE"), 1)
-        self.assertLess(text.index("ghcr_411.py pack t6"), text.index("secrets.PG30_411_T6_WRITE"))
-        self.assertIn("vars.PG30_411_T6_APPROVED_SHA == github.sha", text)
+        self.assertNotIn("secrets.PG30_411", caller + text)
+        self.assertIn("vars.PG30_411_T6_APPROVED_SHA == github.sha", caller)
+        legacy, private = caller.split("  private-411:", 1)
+        reader, writer = private.split("  publish-t6:", 1)
+        writer, receipt = writer.split("  receipt:", 1)
+        self.assertNotIn("packages:", legacy)
+        self.assertIn("packages: read", reader)
+        self.assertIn("packages: write", writer)
+        self.assertIn("permissions: {}", receipt)
+        self.assertIn("needs: private-411", writer)
+        self.assertIn("needs: [private-411, publish-t6]", receipt)
+        for part in (reader, writer, receipt):
+            self.assertIn("github.repository_id == '1513367854'", part)
+            self.assertIn("github.event.repository.private", part)
+        self.assertEqual(text.count("GH_TOKEN: ${{ github.token }}"), 1)
+        self.assertEqual(writer.count("GH_TOKEN: ${{ github.token }}"), 1)
+        self.assertNotIn("ghcr_411_lane.sh inputs", writer)
+        self.assertNotIn("ghcr_411_lane.sh t6", text)
+        self.assertIn("path: ${{ runner.temp }}/pg30-sealed/t6.age", text)
+        self.assertIn('[[ "$pin" == "$T6_OCI" ]]', writer)
+        self.assertIn("retention-days: 1", text)
         self.assertIn('review+=(--prepare-formal-review)', text)
         self.assertIn('dualslot_x64.py" "${review[@]}"', text)
         public = text.split("- name: Upload allowlisted", 1)[1]
@@ -690,7 +709,8 @@ class WorkflowAndHoldSplitTests(unittest.TestCase):
                 receipt = Path(tmp) / "verdict.txt"
                 original = f"dualslot_rehearsal={rehearsal}\nformal_pg30=NOT_RUN\n"
                 receipt.write_text(original)
-                env = dict(PG30_EVIDENCE=tmp, SEAL_RESULT=sealed, TRANSFER_RESULT=transfer,
+                env = dict(PG30_EVIDENCE=tmp, GITHUB_STEP_SUMMARY=tmp + "/summary",
+                           REHEARSAL="success" if rehearsal == "PASS" else "failure", SEAL_RESULT=sealed, TRANSFER_RESULT=transfer,
                            T6_OCI="sha256:" + pin, SEALED_SHA="b"*64)
                 run = subprocess.run(["bash", "-c", script], env=env, capture_output=True)
                 self.assertEqual(run.returncode, 0 if expected == "PASS" else 1, run.stderr)

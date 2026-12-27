@@ -12,7 +12,7 @@ LANE = Path(__file__).with_name("ghcr_411_lane.sh")
 GH = """#!/bin/sh
 set -eu
 case "$*" in
-  *"GET --include user"*) printf 'HTTP/2 200 OK\\r\\nX-OAuth-Scopes: %s\\r\\n\\r\\n{"login":"%s"}' "$SCOPES" "$ACCOUNT";;
+  *"GET repos/imboy-pub/pg30-ci") printf '{"id":1513367854,"private":%s,"full_name":"imboy-pub/pg30-ci","fork":false}' "$PRIVATE";;
   *"GET orgs/imboy-pub/packages/container/$PACKAGE")
     printf '{"owner":{"login":"imboy-pub"},"name":"%s","visibility":"%s","package_type":"container","repository":%s}' \
       "$PACKAGE" "$VISIBILITY" "$LINK";;
@@ -54,10 +54,11 @@ class Lane(unittest.TestCase):
             path.write_text(data)
             path.chmod(0o700)
         self.env = dict(PATH=str(self.root) + os.pathsep + os.environ["PATH"], REAL_ORAS=shutil.which("oras"),
-                        RUNNER_TEMP=str(self.root), GITHUB_REPOSITORY="imboy-pub/imboy", PG30_FORMAL_PAIR="411-v63",
+                        RUNNER_TEMP=str(self.root), GITHUB_REPOSITORY="imboy-pub/pg30-ci", PG30_FORMAL_PAIR="411-v63",
                         GITHUB_REF="refs/heads/ci/pg30-411-v63-dualslot", GITHUB_EVENT_NAME="push",
-                        GITHUB_RUN_ATTEMPT="1", PG30_READER="reader", PG30_WRITER="writer", GH_TOKEN="dummy",
-                        ACCOUNT="reader", SCOPES="read:packages", PACKAGE="pg30-inputs", VISIBILITY="private", LINK="null",
+                        GITHUB_RUN_ATTEMPT="1", GITHUB_ACTOR="initiator", GITHUB_REPOSITORY_ID="1513367854",
+                        PRIVATE="true", PG30_APPROVED_SHA="b"*40, GITHUB_SHA="b"*40, GH_TOKEN="dummy",
+                        GITHUB_JOB="dualslot-rehearsal", PACKAGE="pg30-inputs", VISIBILITY="private", LINK="null",
                         PG30_ORAS_SHA256=g.digest(self.root / "pg30-oras"))
 
     def lane(self, role, **extra):
@@ -74,8 +75,9 @@ class Lane(unittest.TestCase):
             subprocess.run([self.env["REAL_ORAS"], "cp", "--from-oci-layout", "--to-oci-layout",
                             f"{self.root / role}:{role}", f"{self.root}/store:{role}"], check=True,
                            stdout=subprocess.DEVNULL)
-        for bad in (dict(ACCOUNT="writer"), dict(PG30_WRITER="Reader"),
-                    dict(SCOPES="repo, read:packages"), dict(SCOPES="write:packages, read:packages"), dict(VISIBILITY="public"),
+        for bad in (dict(GITHUB_JOB="publish-t6"), dict(PRIVATE="false"),
+                    dict(GITHUB_REPOSITORY="imboy-pub/imboy"), dict(GITHUB_REPOSITORY_ID="0"),
+                    dict(VISIBILITY="public"),
                     dict(LINK="{}"), dict(GITHUB_RUN_ATTEMPT="2"), dict(PG30_ORAS_SHA256="0"*64)):
             self.assertNotEqual(self.lane("inputs", **bad).returncode, 0)
             self.assertFalse((self.root / "pg30-verified").exists())
@@ -92,10 +94,10 @@ class Lane(unittest.TestCase):
         sealed.write_bytes(subprocess.check_output(["age", "-r", pub], input=b"synthetic"))
         sha = g.digest(sealed)
         pin = g.pack(self.root, self.root / "t6.oci", "t6", sha, "a"*64, "b"*40)
-        self.env.update(PACKAGE="pg30-t6", ACCOUNT="writer", SCOPES="read:packages, write:packages", T6_OCI=pin, PG30_ROOT=str(self.root),
+        self.env.update(PACKAGE="pg30-t6", GITHUB_JOB="publish-t6", T6_OCI=pin, PG30_ROOT=str(self.root),
                         PG30_PAIR_SHA256="a"*64, GITHUB_SHA="b"*40, SEALED_SHA=sha)
-        for bad in (dict(ACCOUNT="reader"), dict(VISIBILITY="public"),
-                    dict(SCOPES="read:packages"), dict(SCOPES="delete:packages, write:packages"), dict(PG30_PAIR_SHA256="0"*64)):
+        for bad in (dict(GITHUB_JOB="dualslot-rehearsal"), dict(VISIBILITY="public"),
+                    dict(PRIVATE="false"), dict(PG30_APPROVED_SHA="0"*40), dict(PG30_PAIR_SHA256="0"*64)):
             self.assertNotEqual(self.lane("t6", **bad).returncode, 0)
             self.assertFalse((self.root / "store").exists())
         result = self.lane("t6")

@@ -19,6 +19,8 @@ PUBLIC_PARENT = "bd83f6723508ceb6e8ca1a8c814f258e069c436a"
 PRE_REBASE = "9788374e9de7d92de9d477f6a5407162a1e21e79"
 BASE_TREE = "3a97843375f77f74d21c03df23df831d12b7924c"
 LEGACY_PACK = "ea1ec7c79c96043883a9fc27b4cbbbc1c7d325c979c2cd42ed867771c021ad9d"
+PRIVATE_REPO = "imboy-pub/pg30-ci"
+PRIVATE_ID = 1513367854
 REVIEW_REF = "refs/heads/ci/pg30-411-v63-dualslot"
 PAIR_REF = "refs/heads/ci/pg30-wip398-dualslot-r5"
 REFS = {"refs/heads/ci/pg30-wip398-native-r2": ("blue",),
@@ -150,10 +152,17 @@ def admission():
     check_formal_selection()
     p.native_actions()
     env = os.environ
-    p.require(active() and env["GITHUB_REPOSITORY"] == "imboy-pub/imboy"
+    review = env.get("GITHUB_REF") == REVIEW_REF
+    expected_repo = PRIVATE_REPO if review else "imboy-pub/imboy"
+    p.require(active() and env["GITHUB_REPOSITORY"] == expected_repo
               and env["GITHUB_EVENT_NAME"] == "push" and env["GITHUB_RUN_ATTEMPT"] == "1",
               "expected dedicated first push")
     event = json.loads(Path(env["GITHUB_EVENT_PATH"]).read_text())
+    if review:
+        repo = event.get("repository", {})
+        p.require(env.get("GITHUB_REPOSITORY_ID") == str(PRIVATE_ID) and repo.get("id") == PRIVATE_ID
+                  and repo.get("private") is True and repo.get("full_name") == PRIVATE_REPO,
+                  "expected private controller identity")
     p.require(event.get("created") is True and event.get("forced") is False
               and event.get("deleted") is False and event["after"] == env["GITHUB_SHA"]
               and event["ref"] == env["GITHUB_REF"], "wrong push identity")

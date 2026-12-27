@@ -2,15 +2,15 @@
 # Only the reviewed no-outage workflow supplies credentials. No default registry profile.
 set -euo pipefail
 umask 077
-[[ ${GITHUB_REPOSITORY:-} == imboy-pub/imboy && ${GITHUB_REF:-} == refs/heads/ci/pg30-411-v63-dualslot &&
+[[ ${GITHUB_REPOSITORY:-} == imboy-pub/pg30-ci && ${GITHUB_REPOSITORY_ID:-} == 1513367854 && ${GITHUB_REF:-} == refs/heads/ci/pg30-411-v63-dualslot &&
    ${PG30_FORMAL_PAIR:-} == 411-v63 && ${GITHUB_RUN_ATTEMPT:-} == 1 && ${GITHUB_EVENT_NAME:-} == push ]]
-lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
-[[ "$(lower "${PG30_READER:?}")" != "$(lower "${PG30_WRITER:?}")" ]]
+user=${GITHUB_ACTOR:?}
+[[ ${PG30_APPROVED_SHA:?} == "${GITHUB_SHA:?}" && $GITHUB_SHA =~ ^[a-f0-9]{40}$ ]]
 lane=$(cd "$(dirname "$0")" && pwd)
 oras="${RUNNER_TEMP:?}/pg30-oras"
 case "${1:-}" in
-  inputs) package=pg30-inputs; user=$PG30_READER ;;
-  t6) package=pg30-t6; user=$PG30_WRITER ;;
+  inputs) [[ ${GITHUB_JOB:-} == dualslot-rehearsal ]]; package=pg30-inputs ;;
+  t6) [[ ${GITHUB_JOB:-} == publish-t6 ]]; package=pg30-t6 ;;
   *) exit 2 ;;
 esac
 registry="ghcr.io/imboy-pub/$package"
@@ -21,19 +21,9 @@ private_package() {
     jq -e --arg name "$package" '.name==$name and .visibility=="private" and
       .package_type=="container" and .owner.login=="imboy-pub" and .repository==null' >/dev/null
 }
-# Validate the effective classic-token scopes without printing response headers or profile data.
-actual=$(gh api --hostname github.com --method GET --include user | python3 -c '
-import json, sys
-headers, body = sys.stdin.read().replace("\r\n", "\n").split("\n\n", 1)
-line, = [h for h in headers.splitlines() if h.lower().startswith("x-oauth-scopes:")]
-scopes = {s.strip() for s in line.split(":", 1)[1].split(",")}
-allowed = {"read:packages"} if sys.argv[1] == "inputs" else {"read:packages", "write:packages"}
-required = "read:packages" if sys.argv[1] == "inputs" else "write:packages"
-if required not in scopes or not scopes <= allowed:
-    sys.exit("package scope mismatch")
-print(json.loads(body)["login"])
-' "$1")
-[[ "$(lower "$actual")" == "$(lower "$user")" ]]
+# Installation tokens are job-scoped. Confirm that the repository is still private.
+gh api --hostname github.com --method GET repos/imboy-pub/pg30-ci |
+  jq -e '.id==1513367854 and .private==true and .full_name=="imboy-pub/pg30-ci" and .fork==false' >/dev/null
 private_package
 tmp=$(mktemp -d "$RUNNER_TEMP/pg30-auth-XXXXXXXX")
 auth="$tmp/config.json"
