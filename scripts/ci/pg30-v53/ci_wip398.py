@@ -93,6 +93,8 @@ def journal_base():
 
 
 def check_shared_files(files):
+    if formal_pair():
+        return w.check_formal_corpus(files)
     w.check_corpus(files, *shared_pins())
 
 

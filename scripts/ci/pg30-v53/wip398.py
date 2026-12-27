@@ -22,15 +22,16 @@ MIGRATION411 = "00000411_msg_journal_projector_owner"
 
 
 # Shared source pins for the signed-deadline lane. Archive pins remain separate.
-FORMAL_JOURNAL = "592cb6f0409d930ba9367db7717cfa1fb3969099"
-FORMAL_JOURNAL_TREE = "4b97b38f6f72e79ec66125b9b1c23300bb696cf1"
-FORMAL_JOURNAL_DIGEST = "d73b969ea81e703183ac826ecfff01689c747fdbf3e33e3f3004133bd0b5c71c"
+FORMAL_JOURNAL = "afac0b2fba1ddd8c62d1252782708f0b56547b7b"
+FORMAL_JOURNAL_TREE = "f598bf86765c1fea19ec1a91f957d826dd451673"
+FORMAL_JOURNAL_DIGEST = "c5aabf7da19ac9f25f89c43806e8338c179d595dd0c9a4db93f01f0c29253536"
 FORMAL_SQL_DIGEST = "ad3e965b14d3673465518d497fe8177d71992e8306a594c79088db4541091487"
 FORMAL_SQL398 = {
     f"imboy/priv/migrations/{MIGRATION}.up.sql": "c0e73a44641f633f5e7566df973af408db3430f9292d49f4687b2edbc891b0c6",
     f"imboy/priv/migrations/{MIGRATION}.down.sql": "b653c7167cfb4d3baaf4376f46d95c483f86cded1a9684a89f3e5f2734142dca",
 }
 
+FORMAL_RELAY_DIGEST = "8611bd14f1c3cddee454444fd7624ab492b2fea2fb4739aa38cd7173b0392072"
 FORMAL_SQL411_DIGEST = "ab6862b6c1543cc539128281c4ef7c0e23c28df83bbc83a2b903ba08b9e1a06e"
 FORMAL_SQL411 = {name.replace(MIGRATION, MIGRATION411): digest for name, digest in FORMAL_SQL398.items()}
 
@@ -48,8 +49,13 @@ def check_formal_sources(roots, bases, files):
     require(bases["journal"] == FORMAL_JOURNAL and
             git(roots["journal"], "rev-parse", "HEAD^{tree}") == FORMAL_JOURNAL_TREE,
             "unexpected formal Journal revision")
-    check_corpus({k: value for k, (value, mode) in files.items() if mode is not None},
-                 FORMAL_JOURNAL_DIGEST, FORMAL_SQL411_DIGEST, FORMAL_SQL411, sql_count=770)
+    check_formal_corpus({k: value for k, (value, mode) in files.items() if mode is not None})
+
+
+def check_formal_corpus(files):
+    check_corpus(files, FORMAL_JOURNAL_DIGEST, FORMAL_SQL411_DIGEST, FORMAL_SQL411, sql_count=770)
+    require(files.get("imboy/src/msg_journal_decision_relay.erl") == FORMAL_RELAY_DIGEST,
+            "unreviewed transactional receipt relay")
 
 
 def git(root, *args):

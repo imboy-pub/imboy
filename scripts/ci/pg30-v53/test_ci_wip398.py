@@ -30,6 +30,30 @@ class Actions398(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
 
+    def test_formal_archive_uses_770_files_and_the_reviewed_receipt_relay(self):
+        from formal_v53 import FORMAL_REF
+        relay = "imboy/src/msg_journal_decision_relay.erl"
+        journal = {f"journal/{i}": "a"*64 for i in range(112)}
+        sql = {f"imboy/priv/migrations/{i}.sql": "b"*64 for i in range(768)}
+        sql.update(ci.w.FORMAL_SQL411)
+        files = {**journal, **sql, relay: ci.w.FORMAL_RELAY_DIGEST}
+
+        def digest(rows):
+            return ci.hashlib.sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest()
+
+        with patch.dict(os.environ, GITHUB_REF=FORMAL_REF, PG30_FORMAL_PAIR="411-v63"), \
+                patch.object(ci.w, "FORMAL_JOURNAL_DIGEST", digest(journal)), \
+                patch.object(ci.w, "FORMAL_SQL411_DIGEST", digest(sql)):
+            ci.check_shared_files(files)
+            for name in (relay, next(iter(journal)), next(iter(sql))):
+                with self.subTest(name=name), self.assertRaises(ValueError):
+                    ci.check_shared_files({**files, name: "0"*64})
+            with self.assertRaises(ValueError):
+                ci.check_shared_files({**journal, **sql})
+            short = dict(list(sql.items())[2:])
+            with patch.object(ci.w, "FORMAL_SQL411_DIGEST", digest(short)), self.assertRaises(ValueError):
+                ci.check_shared_files({**journal, **short, relay: files[relay]})
+
     def test_reviewed_content_binds_bytes_modes_and_links(self):
         import tarfile
         archive = self.root / "check.tar"
