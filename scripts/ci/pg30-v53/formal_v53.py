@@ -225,7 +225,7 @@ def _pair_receipts(doc, native, pg, binding, dual):
                  and native.get("loaded_journal_beams") == modules
                  and modules.get("imboy_journal_decision_machine") == pins["journal_beam_sha256"],
                  "Journal runtime receipts disagree")
-    prep.require(doc["formal_window"] == "NOT_RUN" and pins["migration_head"] == 398
+    prep.require(doc["formal_window"] == "NOT_RUN" and pins["migration_head"] == binding.get("migration_head_expected", 398)
                  and pins["pg_container_id"] == pg["container_id"]
                  and str(pins["pg_system_identifier"]) == str(pg["system_identifier"])
                  and pins["pair_sha256"] == binding["pair_sha256"]
@@ -278,8 +278,8 @@ def _pair_gate(controller, doc, native, candidate, pg, cfg, sql):
     from rtc_handoff_v53 import review_pin
     import ci_wip398 as ci
     import dualslot_x64 as dual
-    prep.require(ci.formal_pair() and candidate.get("migration_head_expected") == 398
-                 and isinstance(native, dict) and callable(sql), "formal 398 pair inputs required")
+    prep.require(ci.formal_pair() and candidate.get("migration_head_expected") == 411
+                 and isinstance(native, dict) and callable(sql), "formal 411 pair inputs required")
     pin = review_pin(controller, cfg, candidate)
     pair = ci.verify_pair()
     binding = ci.binding(pair)
@@ -301,10 +301,10 @@ def _pair_gate(controller, doc, native, candidate, pg, cfg, sql):
                  and str(mig["system_identifier"]) == str(pg["system_identifier"])
                  and doc["isolated_owner_receipt_sha256"] == ci.check_owner_evidence(pg["image_id"]),
                  "fixture or owner receipt mismatch")
-    ci.clean_schema(sql, 398)
+    ci.clean_schema(sql, 411)
     _runtime398(doc, cfg, candidate, binding, ci, dual)
     raw = json.dumps([doc, native, candidate, mig], sort_keys=True, allow_nan=False).encode()
-    return dict(wip398=binding, controller_sha=candidate["controller_sha"], migration_head=398,
+    return dict(wip398=binding, controller_sha=candidate["controller_sha"], migration_head=411,
                 t6_reviewed_manifest_sha256=pin,
                 journal_effective_machine_version=63, admission_sha256=hashlib.sha256(raw).hexdigest(),
                 pg_container_id=pg["container_id"], pg_system_identifier=str(pg["system_identifier"]),
@@ -674,7 +674,7 @@ def controller_window(controller, cfg, root, env, pg, candidate, seen, group, re
     ctrl = controller.DEFAULT_MATRIX.with_name("pg30v52_controller.py")
     args = controller_argv(ctrl, cfg, root, pg, candidate, group, run_dir, tokens_path, key_path)
     with (log_dir / "sidecar.private.log").open("xb") as log:
-        if candidate.get("migration_head_expected") == 398:
+        if candidate.get("migration_head_expected") in (398, 411):
             from rtc_handoff_v53 import observe
             observer = observe(controller, args, candidate, python, repo / SIDECAR_SCRIPT, rtc_tokens, log)
         else:
@@ -726,7 +726,7 @@ def run(controller, cfg, root, env, pg, candidate, seen, group, repo, python, se
         prep.require(bluegreen is not None, "formal lane runs only with same-package bluegreen evidence")
         import ci_wip398 as ci
         prep.require("PG30_FORMAL_PAIR" not in os.environ or ci.formal_pair(), "invalid pair selection")
-        paired = ci.formal_pair() or native is not None or candidate.get("migration_head_expected") == 398
+        paired = ci.formal_pair() or native is not None or candidate.get("migration_head_expected") in (398, 411)
         if paired:
             gate = _pair_gate(controller, bluegreen, native, candidate, pg, cfg, schema_sql)
             rehearsal, cases = _stock_preflight(controller, cfg, root, pg, candidate, group, tokens_path, key_path)

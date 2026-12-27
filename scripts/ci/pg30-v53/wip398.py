@@ -178,11 +178,11 @@ def archive_inputs(path, expected):
     return files
 
 
-def verify_sql(files, directory):
+def verify_sql(files, directory, *, migration=MIGRATION):
     prefix = "imboy/priv/migrations/"
     expected = {k.removeprefix(prefix): v for k, v in files.items()
                 if k.startswith(prefix) and k.endswith(".sql")}
-    check_sql(expected)
+    check_sql(expected, migration=migration)
     require(expected == {f.name: digest(f) for f in directory.glob("*.sql")},
             "migration corpus mismatch")
     return len(expected)
@@ -195,7 +195,7 @@ def check_receipt(receipt, expected, *, profile="phase1_delivery"):
         key, value = line.split("=", 1)
         require(key not in fields, "duplicate receipt field")
         fields[key] = value
-    required = dict(prep.RUNTIME, BUILD_FORMAT="PG30_WIP_398", WIP_SHA256=expected,
+    required = dict(prep.RUNTIME, BUILD_FORMAT="PG30_WIP_411" if profile == "pro" else "PG30_WIP_398", WIP_SHA256=expected,
                     BUILD_TEST_STATUS="NOT_RUN")
     del required["SOURCE_SHA"]
     require(fields.get("PRODUCT_PROFILE") == profile, "native WIP product profile mismatch")
@@ -338,10 +338,11 @@ def verify(out, expected, manifest_sha, *, profile="phase1_delivery"):
                 "msg_journal_owned_lane", "msg_journal_projector")
     for module in critical:
         prep.regular(app / "ebin" / f"{module}.beam")
+    migration = MIGRATION411 if profile == "pro" else MIGRATION
     return {"stage": "NATIVE_WIP_BUILD_ONLY", "bases": bases_for(expected), "wip_sha256": expected,
-            "migration_pair": {k: v for k, v in files.items() if k.startswith("imboy/priv/migrations/00000398_")},
-            "migration_head_expected": 398, "migration_applied": "NOT_RUN",
-            "sql_files": verify_sql(files, app / "priv/migrations"),
+            "migration_pair": {k: v for k, v in files.items() if k.startswith(f"imboy/priv/migrations/{migration}.")},
+            "migration_head_expected": int(migration[:8]), "migration_applied": "NOT_RUN",
+            "sql_files": verify_sql(files, app / "priv/migrations", migration=migration),
             "backend_beams": check_beams(source / "ebin", app / "ebin"),
             "journal_beams": check_beams(actual / "ebin", journals[0] / "ebin"),
             "manifest_sha256": digest(release / "BUILD_FILES.sha256"), "formal_pg30": "NOT_RUN"}

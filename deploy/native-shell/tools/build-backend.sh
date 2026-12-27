@@ -99,6 +99,15 @@ version=$(tr -d '\r\n' < "$build_dir/VERSION")
 grep -Fq "{release, {imboy, \"$version\"}" "$build_dir/relx.config" || payload_die 'VERSION 与 relx.config 不一致；不要假设 RELX_REL_VSN 能覆盖'
 grep -Eq '^\{dev_mode,[[:space:]]*false\}\.' "$build_dir/relx.config" || payload_die 'relx 必须 dev_mode=false'
 grep -Eq '^\{include_erts,[[:space:]]*true\}\.' "$build_dir/relx.config" || payload_die 'relx 必须 include_erts=true'
+migration_head=398
+if [[ $profile == pro ]]; then migration_head=411; fi
+  if [[ $profile == pro ]]; then
+    for side in up down; do
+      [[ -f "$build_dir/priv/migrations/00000411_msg_journal_projector_owner.$side.sql" &&
+         ! -e "$build_dir/priv/migrations/00000398_msg_journal_projector_owner.$side.sql" ]] ||
+        payload_die '正式 Pro 需要迁移 411'
+    done
+  fi
 manifest=$build_dir/config/product-feature-manifest.json
 [[ $(jq -er .profile "$manifest") == "$profile" ]] || payload_die '产品编译档不匹配'
 grep -Fq "<<\"$profile\">>" "$build_dir/include/generated/imboy_product_features.hrl" || payload_die '编译档与已生成 Erlang 特性头不一致'
@@ -152,7 +161,7 @@ if [[ -n $wip ]]; then
   diff -r -x imboy_journal.app.src "$out/work/journal/src" "$build_dir/deps/imboy_journal/src"
   diff -r "$build_dir/priv/migrations" "$backend/lib/imboy-$version/priv/migrations"
   cp "$out/work/BASES" "$backend/delivery-build/source.txt"
-  identity=$(printf 'BUILD_FORMAT=PG30_WIP_398\nWIP_SHA256=%s' "$expected")
+  identity=$(printf 'BUILD_FORMAT=PG30_WIP_%s\nWIP_SHA256=%s' "$migration_head" "$expected")
 else
   git -C "$repo" show -s --format='%H%n%cs%n%s' "$sha" > "$backend/delivery-build/source.txt"
   identity=$(printf 'BUILD_FORMAT=1\nSOURCE_SHA=%s' "$sha")

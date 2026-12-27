@@ -95,9 +95,10 @@ class BindingTest(unittest.TestCase):
                 "OS_VERSION_ID=24.04\nARCH=x86_64\nOTP_VERSION=29.2.1\nERTS_VERSION=17.1.4\n"
                 "PRODUCT_PROFILE=phase1_delivery\nBUILD_TEST_STATUS=NOT_RUN\nBACKEND_VERSION=1.2\n")
         self.assertEqual("1.2", w.check_receipt(data, sha))
-        pro = data.replace("phase1_delivery", "pro")
+        old_pro = data.replace("phase1_delivery", "pro")
+        pro = old_pro.replace("PG30_WIP_398", "PG30_WIP_411")
         self.assertEqual("1.2", w.check_receipt(pro, sha, profile="pro"))
-        for raw, profile in ((data, "pro"), (pro, "phase1_delivery"),
+        for raw, profile in ((old_pro, "pro"), (data, "pro"), (pro, "phase1_delivery"),
                              (pro.replace("=pro", "=other"), "other"),
                              (data + "PRODUCT_PROFILE=pro\n", "pro")):
             with self.subTest(profile=profile), self.assertRaises(ValueError):
@@ -140,7 +141,7 @@ class BindingTest(unittest.TestCase):
         g = w.feature_generator()
         header = self.root / "generated/imboy_product_features.hrl"
         header.parent.mkdir()
-        with patch.dict(os.environ, GITHUB_REF=FORMAL_REF, PG30_FORMAL_PAIR="398-v63",
+        with patch.dict(os.environ, GITHUB_REF=FORMAL_REF, PG30_FORMAL_PAIR="411-v63",
                         PG30_PRO_MANIFEST_SHA256="a"*64):
             self.assertIn("imboy_feature", dual.ci.runtime_modules())
             with self.assertRaisesRegex(ValueError, "runtime feature contract"):

@@ -526,7 +526,8 @@ def rtc_pair_identity(doc):
         hashes = [product["manifest_sha256"], pair["pair_sha256"], pair["journal_files_sha256"], pair["migration_files_sha256"],
                   pair["migration_pair"]["up"], pair["migration_pair"]["down"], desc["build_manifest"],
                   blue["sha256"], green["sha256"], slots["blue"], slots["green"]]
-        if not (doc["migration_head_expected"] == 398 and doc["journal_machine_version"] == 63
+        if not (doc["migration_head_expected"] in (398, 411)
+                and doc["migration_head_expected"] == pair.get("migration_head_expected", 398) and doc["journal_machine_version"] == 63
                 and all(exact(v, 40) for v in heads) and all(exact(v, 64) for v in hashes)
                 and isinstance(product["contract_hash"], str)
                 and re.fullmatch(r"sha256:[0-9a-f]{64}", product["contract_hash"])
@@ -564,7 +565,7 @@ def rtc_release_binding(manifest_path, manifest_sha, archive_sha, run_id, profil
         raise ValueError("rtc_handoff_run_profile_invalid")
     doc = rtc_read_object(manifest_path, digest=manifest_sha)
     source = doc.get("backend_head")
-    pair_fields = "wip398" in doc or "slot_descriptor" in doc or doc.get("migration_head_expected") == 398
+    pair_fields = "wip398" in doc or "slot_descriptor" in doc or doc.get("migration_head_expected") in (398, 411)
     identity = rtc_pair_identity(doc) if pair_fields else None
     negative = {}
     if profile == "negative_control":

@@ -98,7 +98,7 @@ def build_live_fixture(args):
     mod = p.admission(repo)
     use, receipt = owned_fixture(args, mod)
     pair = ci.verify_pair() if ci.active() else None
-    head = 398 if pair else 397
+    head = ci.migration_head() if pair else 397
     if pair:
         build = args.build.resolve(strict=True)
         p.require(build == ci.root() / "wip-blue/build/work/imboy" and

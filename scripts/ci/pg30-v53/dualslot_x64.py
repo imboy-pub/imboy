@@ -2820,7 +2820,7 @@ def _rehearse_inner(args, job_root, stack, state, base):
     state["preflight_check"] = "pair"
     pair = ci.verify_pair() if ci.active() else None
     state["preflight_check"] = "migration_binding"
-    head = 398 if pair else 397
+    head = ci.migration_head() if pair else 397
     if pair:
         ci.check_migration(mig, pair)
         if ci.paired():

@@ -86,9 +86,9 @@ class Actions398(unittest.TestCase):
     def test_formal_selection_fails_before_fixture_with_legacy_inputs(self):
         from formal_v53 import FORMAL_REF
         checks = (
-            (FORMAL_REF, "", "branch and 398-v63"),
-            (ci.PAIR_REF, "398-v63", "branch and 398-v63"),
-            (FORMAL_REF, "398-v63", "Pro feature manifest"),
+            (FORMAL_REF, "", "branch and 411-v63"),
+            (ci.PAIR_REF, "411-v63", "branch and 411-v63"),
+            (FORMAL_REF, "411-v63", "Pro feature manifest"),
         )
         for ref, marker, message in checks:
             with patch.dict(os.environ, GITHUB_REF=ref, PG30_FORMAL_PAIR=marker,
@@ -96,7 +96,7 @@ class Actions398(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, message):
                     ci.admission()
                 native.assert_not_called()
-        with patch.dict(os.environ, GITHUB_REF=FORMAL_REF, PG30_FORMAL_PAIR="398-v63",
+        with patch.dict(os.environ, GITHUB_REF=FORMAL_REF, PG30_FORMAL_PAIR="411-v63",
                         PG30_PRO_MANIFEST_SHA256="a"*64):
             with self.assertRaisesRegex(ValueError, "Journal source identity"):
                 ci.check_formal_selection()
@@ -123,7 +123,7 @@ class Actions398(unittest.TestCase):
     def test_formal_pair_requires_pro_on_each_slot(self):
         from formal_v53 import FORMAL_REF
         for ref, profile in ((FORMAL_REF, "pro"), (ci.PAIR_REF, "phase1_delivery")):
-            with patch.dict(os.environ, GITHUB_REF=ref, PG30_FORMAL_PAIR="398-v63",
+            with patch.dict(os.environ, GITHUB_REF=ref, PG30_FORMAL_PAIR="411-v63",
                             PG30_PRO_MANIFEST_SHA256="b"*64), patch.object(ci.w, "pro_contract") as check, patch.object(
                     ci.w, "verify") as verify:
                 for label in ("blue", "green"):
@@ -133,7 +133,7 @@ class Actions398(unittest.TestCase):
 
     def test_formal_build_uses_only_reviewed_feature_pin(self):
         from formal_v53 import FORMAL_REF
-        with patch.dict(os.environ, GITHUB_REF=FORMAL_REF, PG30_FORMAL_PAIR="398-v63",
+        with patch.dict(os.environ, GITHUB_REF=FORMAL_REF, PG30_FORMAL_PAIR="411-v63",
                         PG30_PRO_MANIFEST_SHA256=""), patch.object(ci.subprocess, "run") as run:
             with self.assertRaisesRegex(ValueError, "Pro feature manifest"):
                 ci.build_slot(ROOT, "blue", "image")
@@ -338,14 +338,18 @@ class Actions398(unittest.TestCase):
             slots = self.pinned_pair()["slots"]
             ci.check_pair_builds(slots)
             self.assertEqual(ci.shared_pins(), (ci.JOURNAL_DIGEST, ci.SQL_DIGEST, ci.SQL398))
-            with patch.dict(os.environ, GITHUB_REF=FORMAL_REF, PG30_FORMAL_PAIR="398-v63"):
+            with patch.dict(os.environ, GITHUB_REF=FORMAL_REF, PG30_FORMAL_PAIR="411-v63"):
                 self.assertEqual(ci.journal_base(), ci.w.FORMAL_JOURNAL)
                 self.assertNotEqual(ci.shared_pins()[0], ci.JOURNAL_DIGEST)
                 self.assertNotEqual(ci.shared_pins()[1], ci.SQL_DIGEST)
                 with self.assertRaisesRegex(ValueError, "Journal source identity"):
                     ci.pair_identity()
                 for row in slots.values():
-                    row["build"]["migration_pair"] = ci.w.FORMAL_SQL398
+                    row["build"]["migration_pair"] = ci.w.FORMAL_SQL411
+                with self.assertRaisesRegex(ValueError, "source or migration count"):
+                    ci.check_pair_builds(slots)
+                for row in slots.values():
+                    row["build"].update(migration_head_expected=411, sql_files=770)
                 with self.assertRaisesRegex(ValueError, "Journal build base"):
                     ci.check_pair_builds(slots)
 

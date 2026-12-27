@@ -698,8 +698,8 @@ class PairedFormalAdmission(unittest.TestCase):
 
     def test_pair_selector_requires_exact_ref_and_opt_in(self):
         import ci_wip398 as ci
-        for ref, selector, expected in ((ci.PAIR_REF, "398-v63", False), (formal.FORMAL_REF, "", False),
-                                        (formal.FORMAL_REF, "398-v63", True)):
+        for ref, selector, expected in ((ci.PAIR_REF, "411-v63", False), (formal.FORMAL_REF, "", False),
+                                        (formal.FORMAL_REF, "411-v63", True)):
             with mock.patch.dict(formal.os.environ, GITHUB_REF=ref, PG30_FORMAL_PAIR=selector):
                 self.assertEqual(ci.formal_pair(), expected)
                 self.assertEqual(ci.paired(), expected or ref == ci.PAIR_REF)

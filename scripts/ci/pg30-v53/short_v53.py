@@ -208,7 +208,7 @@ def cli_args(ctrl, cfg, root, pg, candidate, group, tokens_path, key_path, run_d
     args = [sys.executable, "-B", str(ctrl), "run", "--profile", PROFILE]
     for key, value in params:
         args.extend(["--" + key, str(value)])
-    if candidate.get("migration_head_expected") == 398:
+    if candidate.get("migration_head_expected") in (398, 411):
         from rtc_handoff_v53 import core_args
         args.extend(core_args(cfg, run_dir))
     return args  # All other stock options (including probe timeouts) remain unmodified.
@@ -311,7 +311,7 @@ def public_short(receipt, receipt_hash, plan, pg, candidate, events, observation
                  "stock short measured window differs")
     verify_counts(plan, receipt, events, observation)
     identity = {"backend_head": prep.BACKEND, "backend_tree": prep.TREE, "journal_head": prep.JOURNAL}
-    if source and source.get("migration_head_expected") == 398:
+    if source and source.get("migration_head_expected") in (398, 411):
         identity = {key: source[key] for key in (*identity, "wip398", "controller_sha")}
     return {"stage": "NATIVE_PHASE1_FIXED_95S_SHORT", "profile": PROFILE, "verdict": "PASS",
             **identity,
@@ -471,7 +471,7 @@ def execute(ctrl_mod, cfg, root, docker_env, pg, candidate_source, candidate, gr
     prep.require(code == 0, "short controller failed")
     state["phase"] = "candidate_recovery"
     transport = {}
-    if candidate_source.get("migration_head_expected") == 398:
+    if candidate_source.get("migration_head_expected") in (398, 411):
         from rtc_handoff_v53 import binding
         transport["fixture_tls"] = binding(ctrl_mod, cli, candidate_source)[2]
     prep.require(ctrl_mod.wait_http_readyz(cfg.http_base, cfg.node, 10, **transport) and bind() == candidate,

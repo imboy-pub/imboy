@@ -25,6 +25,9 @@ class PairedObserver(unittest.TestCase):
         self.fixture.setUp()
         self.addCleanup(self.fixture.doCleanups)
         self.doc = self.fixture.paired_manifest()
+        self.doc["migration_head_expected"] = 411
+        self.doc["wip398"]["migration_head_expected"] = 411
+        self.fixture.write_manifest(self.doc)
         cfg = self.cfg = self.fixture.cfg
         self.root = cfg.run_dir.parent
         cfg.http_base = f"https://127.0.0.1:{cfg.port}"
@@ -37,6 +40,13 @@ class PairedObserver(unittest.TestCase):
         script = ctrl.DEFAULT_MATRIX.with_name("pg30v52_controller.py")
         self.short = short.cli_args(script, *self.args, "sessions", "key", self.root / "short.private")
         self.long = formal.controller_argv(script, *self.args, self.root / "formal.private", "sessions", "key")
+
+    def test_formal_411_never_admits_old_398_candidate(self):
+        legacy = self.doc | {"migration_head_expected": 398}
+        with patch.object(ci, "formal_pair", return_value=True), patch.object(ci, "verify_pair") as pair:
+            with self.assertRaisesRegex(ValueError, "formal 411 pair inputs required"):
+                formal._pair_gate(ctrl, {}, {}, legacy, {}, self.cfg, lambda _: "")
+            pair.assert_not_called()
 
     def test_formal_gate_checks_review_before_pair_probes(self):
         with patch.dict(os.environ, PG30_T6_REVIEWED_SHA256=""), patch.object(
@@ -66,7 +76,7 @@ class PairedObserver(unittest.TestCase):
 
     def test_private_formal_review_uses_exact_blue_slot(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(
-                os.environ, PG30_ROOT=tmp, GITHUB_REF=formal.FORMAL_REF, PG30_FORMAL_PAIR="398-v63",
+                os.environ, PG30_ROOT=tmp, GITHUB_REF=formal.FORMAL_REF, PG30_FORMAL_PAIR="411-v63",
                 GITHUB_SHA=self.doc["controller_sha"]), patch.object(ci, "check_review_receipts"):
             slot = ci.root() / "wip-blue/build/slot"
             files = {"delivery-build/slot.json": json.dumps(self.doc["slot_descriptor"]).encode(),

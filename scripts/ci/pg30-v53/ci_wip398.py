@@ -39,7 +39,11 @@ SOURCE_TREES = {"blue": "1aa977a01783283fb27597c0077474a0361fd24a", "green": "e0
 
 def formal_pair():
     from formal_v53 import FORMAL_REF
-    return os.getenv("GITHUB_REF") == FORMAL_REF and os.getenv("PG30_FORMAL_PAIR") == "398-v63"
+    return os.getenv("GITHUB_REF") == FORMAL_REF and os.getenv("PG30_FORMAL_PAIR") == "411-v63"
+
+
+def migration_head():
+    return 411 if formal_pair() else 398
 
 
 def check_formal_selection():
@@ -47,7 +51,7 @@ def check_formal_selection():
     selected = os.getenv("GITHUB_REF") == FORMAL_REF
     marker = os.getenv("PG30_FORMAL_PAIR")
     p.require(formal_pair() if selected else marker in (None, ""),
-              "formal branch and 398-v63 pair marker must agree")
+              "formal branch and 411-v63 pair marker must agree")
     if selected:
         pro_manifest_pin()
         # Current legacy archives must not enter the formal lane.
@@ -80,7 +84,7 @@ def shared_inputs(files):
 
 def shared_pins():
     if formal_pair():
-        return w.FORMAL_JOURNAL_DIGEST, w.FORMAL_SQL_DIGEST, w.FORMAL_SQL398
+        return w.FORMAL_JOURNAL_DIGEST, w.FORMAL_SQL411_DIGEST, w.FORMAL_SQL411
     return JOURNAL_DIGEST, SQL_DIGEST, SQL398
 
 
@@ -117,7 +121,8 @@ def check_archives(repo):
         check_shared_files(files)
         inputs[label] = shared_inputs(files)
         w.check_sql([Path(key).name for key in files
-                     if key.startswith("imboy/priv/migrations/") and key.endswith(".sql")])
+                     if key.startswith("imboy/priv/migrations/") and key.endswith(".sql")],
+                    migration=w.MIGRATION411 if formal_pair() else w.MIGRATION)
     p.require(inputs["blue"] == inputs["green"], "Journal, migration or runtime inputs differ")
     return inputs["blue"]
 
@@ -270,6 +275,7 @@ def pair_identity():
                 "migration_files_sha256": sql, "controller_tree": os.environ["PG30_CONTROLLER_TREE"]}
     if formal_pair():
         identity["journal_tree"] = w.FORMAL_JOURNAL_TREE
+        identity["migration_head_expected"] = migration_head()
     return identity
 
 
@@ -277,7 +283,7 @@ def context():
     identity = pair_identity() if paired() else {"wip_sha256": FROZEN}
     return {**identity, "run_id": os.environ["GITHUB_RUN_ID"], "run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
             "controller_sha": os.environ["GITHUB_SHA"], "ref": os.environ["GITHUB_REF"],
-            "migration_head_expected": 398}
+            "migration_head_expected": migration_head()}
 
 
 def receipt_path():
@@ -458,7 +464,7 @@ def prepare_formal_review(controller, evidence):
     target = root() / "formal-blue.private.tar.gz"
     digest = _review_archive(release, pins["slot_manifests"]["blue"], target)
     beams = p.archive_evidence(target, digest, controller.CANDIDATE_BEAMS, backend_head=blue["bases"]["imboy"])
-    candidate = dict(profile="pro", migration_head_expected=398, journal_machine_version=63,
+    candidate = dict(profile="pro", migration_head_expected=migration_head(), journal_machine_version=63,
                      wip398=pins, backend_head=blue["bases"]["imboy"], backend_tree=blue["backend_tree"],
                      journal_head=pins["journal_base"], controller_sha=os.environ["GITHUB_SHA"],
                      slot_descriptor=json.loads(p.regular(release / "delivery-build/slot.json").read_text()),
@@ -568,14 +574,14 @@ def main():
 
 
 def clean_schema(sql, head):
-    p.require(head in (397, 398), "unrecognized migration head")
+    p.require(head in (397, 398, 411), "unrecognized migration head")
     state = sql("SELECT version || '|' || dirty FROM public.schema_migrations")
     p.require(state in (f"{head}|false\n", f"{head}|f\n"), f"fixture migration not clean {head}")
-    if head == 398:
+    if head in (398, 411):
         for name in ("scope", "owner", "decision"):
             table = "msg_journal_projector_" + name
             p.require(sql(f"SELECT to_regclass('public.{table}') IS NOT NULL") == "t\n",
-                      "migration 398 table absent")
+                      "projector ownership migration table absent")
 
 
 def check_pair_builds(slots):
@@ -583,7 +589,7 @@ def check_pair_builds(slots):
     for label, digest in ARCHIVES.items():
         build = slots[label]["build"]
         p.require(build.get("wip_sha256") == digest and build.get("bases") == w.bases_for(digest)
-                  and build.get("migration_head_expected") == 398 and build.get("sql_files") == 768,
+                  and build.get("migration_head_expected") == migration_head() and build.get("sql_files") == (770 if formal_pair() else 768),
                   "wrong slot source or migration count")
         p.require(build["bases"]["journal"] == journal_base(), "wrong Journal build base")
         p.require(build.get("migration_pair") == shared_pins()[2],
@@ -594,7 +600,8 @@ def binding(pair):
     if paired():
         check_pair_builds(pair["slots"])
     migration = pair["slots"]["blue"]["build"]["migration_pair"]
-    sides = {side: migration[f"imboy/priv/migrations/{w.MIGRATION}.{side}.sql"]
+    migration_name = w.MIGRATION411 if formal_pair() else w.MIGRATION
+    sides = {side: migration[f"imboy/priv/migrations/{migration_name}.{side}.sql"]
              for side in ("up", "down")}
     p.require(len(migration) == 2 and all(p.HEX64.fullmatch(v) for v in sides.values()),
               "invalid migration pair")
@@ -612,7 +619,7 @@ def binding(pair):
 
 
 def check_migration(mig, pair):
-    p.require(mig.get("fixture_base_sha") == p.BACKEND and mig.get("migration_head") == 398 and mig.get("dirty") is False
+    p.require(mig.get("fixture_base_sha") == p.BACKEND and mig.get("migration_head") == migration_head() and mig.get("dirty") is False
               and mig.get("wip398") == binding(pair)
               and mig.get("stage") == "MIGRATED_AND_SEEDED_FIXTURE_ONLY"
               and mig.get("runtime_role_non_superuser") is True
@@ -629,7 +636,7 @@ def check_verdict(doc, native, pair):
     expected = binding(pair)
     if doc.get("verdict") == "PASS" or doc.get("cutover_completed"):
         data = doc.get("bindings", {})
-        p.require(data.get("migration_head") == 398 and data.get("pair_sha256") == expected["pair_sha256"]
+        p.require(data.get("migration_head") == migration_head() and data.get("pair_sha256") == expected["pair_sha256"]
                   and all(data.get(k) == doc.get(k) for k in ("pg_system_identifier", "pg_container_id")),
                   "cutover bindings disagree with fixture or pair")
     loaded = doc.get("loaded_wip_beams", {})
