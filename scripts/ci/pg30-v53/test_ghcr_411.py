@@ -91,6 +91,33 @@ class OfflineLayout(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("age") and shutil.which("age-keygen"), "requires age")
     def test_t6_real_age_round_trip(self):
+        self.t6_round_trip(False)
+
+    @unittest.skipUnless(all(shutil.which(x) for x in ("oras", "age", "age-keygen")), "requires ORAS and age")
+    def test_oras_offline_digest_readback(self):
+        for role in ("blue", "green", "bases"):
+            src = self.root / g.NAMES[role]
+            src.write_bytes(role.encode() * 1031)
+            sha = g.digest(src)
+            layout = self.root / role
+            pin = g.pack(self.root, layout, role, sha)
+            received = self.oras_copy(layout, role, pin)
+            g.unpack(received, self.dest, role, sha, pin)
+            self.assertEqual(g.digest(self.dest / g.NAMES[role]), sha)
+        self.t6_round_trip(True)
+
+    def oras_copy(self, layout, role, pin):
+        store = self.root / "offline-store"
+        received = self.root / ("incoming-" + role)
+        plan = g.transfer_plan("ghcr.io/imboy-pub/pg30-example", role, pin, layout, received)
+        tag = plan["publish"][-1].split(":")[-1]
+        for src, dst in [(plan["publish"][-2], f"{store}:{tag}"),
+                         (f"{store}@{pin}", plan["readback"][-1])]:
+            subprocess.run(["oras", "cp", "--from-oci-layout", "--to-oci-layout", src, dst],
+                           check=True, stdout=subprocess.DEVNULL, timeout=30)
+        return received
+
+    def t6_round_trip(self, via_oras):
         key = self.root / "local"
         subprocess.run(["age-keygen", "-o", key], check=True, capture_output=True)
         recipient = subprocess.check_output(["age-keygen", "-y", key], text=True).strip()
@@ -100,6 +127,8 @@ class OfflineLayout(unittest.TestCase):
             wip398=dict(pair_sha256=self.pair, migration_head_expected=411))))
         sha = t.seal(self.root, self.root / "t6.age", recipient, self.pair, self.controller)
         pin = g.pack(self.root, self.layout, "t6", sha, self.pair, self.controller)
+        if via_oras:
+            self.layout = self.oras_copy(self.layout, "t6", pin)
         for pair, head in [("0"*64, self.controller), (self.pair, "0"*40)]:
             with self.assertRaises(ValueError):
                 g.unpack(self.layout, self.dest, "t6", sha, pin, pair, head)
