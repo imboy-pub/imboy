@@ -45,6 +45,29 @@ class BindingTest(unittest.TestCase):
         files = w.archive_inputs(self.root / "one", first)
         self.assertEqual(files["imboy/tracked"], hashlib.sha256(b"working bytes").hexdigest())
 
+    def test_integration_reads_only_reviewed_changes(self):
+        root = self.roots["imboy"]
+        head, main, tree = "a"*40, "b"*40, "c"*40
+        raw = ":100644 100755 old new M\0tracked\0:000000 100644 zero added A\0added\0"
+
+        def git(repo, *args):
+            return {"rev-parse": head if args[-1] == "HEAD" else main, "merge-tree": tree,
+                    "diff": "", "diff-tree": raw}[args[0]]
+
+        def blob(cmd):
+            return {"old": b"working bytes", "new": b"updated", "added": b"migration"}[cmd[-1]]
+
+        with patch.object(w, "git", git), patch.object(subprocess, "check_output", blob):
+            self.assertEqual(w.integration_blobs(root, head, main, tree),
+                             {"imboy/tracked": (b"updated", True), "imboy/added": (b"migration", False)})
+            self.assertFalse((root / "added").exists())
+            with self.assertRaisesRegex(ValueError, "preview mismatch"):
+                w.integration_blobs(root, head, main, "d"*40)
+            (root / "tracked").write_text("local edits")
+            with self.assertRaisesRegex(ValueError, "overlaps"):
+                w.integration_blobs(root, head, main, tree)
+            self.assertEqual((root / "tracked").read_text(), "local edits")
+
     def test_committed_journal_reads_blobs_without_touching_wip(self):
         root = self.roots["journal"]
         w.git(root, "init", "-q")
@@ -168,6 +191,16 @@ class BindingTest(unittest.TestCase):
             blobs = {"journal/tracked": (b"reviewed", True)}
             with patch.object(w, "committed_journal", return_value=blobs):
                 w.freeze(roots, set(), frozen, formal=(*heads.values(), pin), journal_from_commit=True)
+            merged = self.root / "merged.tar"
+            preview = ("d"*40, "e"*40)
+            with patch.object(w, "committed_journal", return_value=blobs), patch.object(
+                    w, "integration_blobs", return_value={"imboy/added": (b"migration", False)}):
+                receipt = w.freeze(roots, set(), merged, formal=(*heads.values(), pin),
+                                   journal_from_commit=True, integration=preview)
+            self.assertEqual(receipt["integration_tree"], preview[1])
+            with tarfile.open(merged) as tar:
+                self.assertEqual(tar.extractfile("imboy/added").read(), b"migration")
+                self.assertEqual(tar.extractfile("journal/tracked").read(), b"reviewed")
             with tarfile.open(frozen) as tar:
                 self.assertEqual(tar.extractfile("journal/tracked").read(), b"reviewed")
                 self.assertEqual(tar.getmember("journal/tracked").mode, 0o755)

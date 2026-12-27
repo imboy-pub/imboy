@@ -89,7 +89,35 @@ def committed_journal(root, rev):
     return blobs
 
 
-def inputs(roots, approved, bases=BASES, *, formal=False, journal_blobs=None):
+def integration_blobs(root, head, main, tree):
+    """Overlay only unchanged checkout paths from an explicitly reviewed merge preview."""
+    require(all(re.fullmatch("[0-9a-f]{40}", v) for v in (head, main, tree))
+            and git(root, "rev-parse", "HEAD") == head and git(root, "rev-parse", "main") == main
+            and not git(root, "diff", "--cached", "--name-only", head)
+            and git(root, "merge-tree", "--write-tree", main, head) == tree,
+            "integration preview mismatch")
+    diff = git(root, "diff-tree", "--no-commit-id", "-r", "--raw", "--no-abbrev",
+               "--no-renames", "-z", head, tree).split("\0")
+    blobs = {}
+    for meta, path in zip(diff[:-1:2], diff[1::2], strict=True):
+        old, new, before, after, status = meta[1:].split()
+        require(status in ("A", "M") and new in ("100644", "100755")
+                and old in ("000000", "100644", "100755")
+                and not any(c in path for c in "\r\n\t\\")
+                and not Path(path).is_absolute() and ".." not in Path(path).parts,
+                "unsupported integration change")
+        src = root / path
+        require(src.parent.resolve() == src.parent and not src.is_symlink()
+                and (not src.exists() if status == "A" else
+                     src.is_file() and bool(src.stat().st_mode & 0o111) == (old == "100755")
+                     and src.read_bytes() == subprocess.check_output(["git", "-C", root, "cat-file", "blob", before])),
+                "integration overlaps local edits")
+        data = subprocess.check_output(["git", "-C", root, "cat-file", "blob", after])
+        blobs["imboy/" + path] = (data, new == "100755")
+    return blobs
+
+
+def inputs(roots, approved, bases=BASES, *, formal=False, journal_blobs=None, overlay=None):
     files, extras = {}, set()
     for name, root in roots.items():
         require(git(root, "rev-parse", "--show-toplevel") == str(root)
@@ -115,6 +143,10 @@ def inputs(roots, approved, bases=BASES, *, formal=False, journal_blobs=None):
                     files[key] = (os.readlink(src), None)
                 else:
                     files[key] = (digest(src), bool(src.stat().st_mode & 0o111))
+    if overlay:
+        require(formal, "integration requires formal freeze")
+        files.update({k: (hashlib.sha256(data).hexdigest(), executable)
+                      for k, (data, executable) in overlay.items()})
     require(extras == approved, "untracked paths differ from reviewed list")
     require(not any(k.startswith(("imboy/deps/", "imboy/_rel/", "journal/ebin/"))
                     for k in files), "prebuilt inputs refused")
@@ -147,7 +179,7 @@ def add_bytes(tar, name, data, executable=False):
     tar.addfile(entry, io.BytesIO(data))
 
 
-def freeze(roots, approved, output, *, formal=None, journal_from_commit=False):
+def freeze(roots, approved, output, *, formal=None, journal_from_commit=False, integration=None):
     bases = BASES
     if formal is not None:
         backend, journal, pin = formal
@@ -159,7 +191,9 @@ def freeze(roots, approved, output, *, formal=None, journal_from_commit=False):
             "archive must be outside both repositories")
     require(not journal_from_commit or formal is not None, "committed Journal requires formal freeze")
     blobs = committed_journal(roots["journal"], bases["journal"]) if journal_from_commit else None
-    files = inputs(roots, approved, bases, formal=formal is not None, journal_blobs=blobs)
+    require(not integration or journal_from_commit, "integration requires committed Journal")
+    overlay = integration_blobs(roots["imboy"], bases["imboy"], *integration) if integration else {}
+    files = inputs(roots, approved, bases, formal=formal is not None, journal_blobs=blobs, overlay=overlay)
     if formal is not None:
         check_formal_sources(roots, bases, files)
         contract = pro_inputs(roots["imboy"], pin)
@@ -178,16 +212,22 @@ def freeze(roots, approved, output, *, formal=None, journal_from_commit=False):
                 tar.addfile(link)
                 continue
             repo, rel = name.split("/", 1)
-            data = blobs[name][0] if repo == "journal" and blobs is not None else (roots[repo] / rel).read_bytes()
+            pinned = overlay if repo == "imboy" else blobs
+            data = pinned[name][0] if pinned and name in pinned else (roots[repo] / rel).read_bytes()
             require(hashlib.sha256(data).hexdigest() == value, "input changed during freeze")
             add_bytes(tar, name, data, executable)
             sums.append(f"{value}  {name}\n")
         add_bytes(tar, "INPUTS.sha256", "".join(sums).encode())
-    require(files == inputs(roots, approved, bases, formal=formal is not None, journal_blobs=blobs),
+    if integration:
+        require(overlay == integration_blobs(roots["imboy"], bases["imboy"], *integration),
+                "integration changed during freeze")
+    require(files == inputs(roots, approved, bases, formal=formal is not None, journal_blobs=blobs, overlay=overlay),
             "worktrees changed during freeze")
     result = {"stage": "SOURCE_ONLY", "sha256": digest(output), "files": len(files), "bases": bases}
     if formal is not None:
         result.update(manifest_sha256=pin, contract_hash=contract["manifest_hash"], migration_head_expected=411)
+    if integration:
+        result.update(integration_main=integration[0], integration_tree=integration[1])
     return result
 
 
@@ -425,6 +465,7 @@ def main():
         pack.add_argument("--" + name, type=Path, required=True)
     pack.add_argument("--journal-from-commit", action="store_true",
                       help="freeze only the pinned Journal commit, leaving local test edits untouched")
+    pack.add_argument("--integration", nargs=2, metavar=("MAIN_SHA", "PREVIEW_TREE"))
     pack.add_argument("--formal", nargs=3, metavar=("BACKEND_SHA", "JOURNAL_SHA", "PRO_SHA256"))
     native = commands.add_parser("build")
     native.add_argument("--archive", type=Path, required=True)
@@ -439,7 +480,7 @@ def main():
         if args.command == "freeze":
             roots = {"imboy": args.repo.resolve(), "journal": args.journal.resolve()}
             result = freeze(roots, set(args.approved.read_text().splitlines()), args.output,
-                            formal=args.formal, journal_from_commit=args.journal_from_commit)
+                            formal=args.formal, journal_from_commit=args.journal_from_commit, integration=args.integration)
         elif args.command == "build":
             result = build(args.archive, args.sha256, args.out.resolve())
         else:
