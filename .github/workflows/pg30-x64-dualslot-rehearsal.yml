@@ -582,6 +582,7 @@ jobs:
           printf 'pin=%s\nsha=%s\n' "$pin" "$sealed" >> "$GITHUB_OUTPUT"
 
       - name: Publish only sealed T6 and verify private readback
+        id: handoff
         if: success() && github.ref == 'refs/heads/ci/pg30-411-v63-dualslot' && vars.PG30_411_T6_APPROVED_SHA == github.sha
         shell: bash
         env:
@@ -592,6 +593,32 @@ jobs:
           set -euo pipefail
           cd "$GITHUB_WORKSPACE/acceptance-lane"
           bash scripts/ci/pg30-v53/ghcr_411_lane.sh t6
+
+      - name: Record T6 transport independently of dual-slot and approval
+        if: always() && github.ref == 'refs/heads/ci/pg30-411-v63-dualslot' && env.PG30_EVIDENCE != ''
+        shell: bash
+        env:
+          SEAL_RESULT: ${{ steps.sealed.outcome }}
+          TRANSFER_RESULT: ${{ steps.handoff.outcome }}
+          T6_OCI: ${{ steps.sealed.outputs.pin }}
+          SEALED_SHA: ${{ steps.sealed.outputs.sha }}
+        run: |
+          set -euo pipefail
+          receipt="$PG30_EVIDENCE/verdict.txt"
+          [[ ! -L "$receipt" ]]
+          result=NOT_RUN
+          if grep -qx 'dualslot_rehearsal=PASS' "$receipt" 2>/dev/null; then
+            result=BLOCKED
+            if [[ "$SEAL_RESULT" == failure || "$TRANSFER_RESULT" == failure ]]; then
+              result=FAIL
+            elif [[ "$SEAL_RESULT" == success && "$TRANSFER_RESULT" == success &&
+                    "$T6_OCI" =~ ^sha256:[0-9a-f]{64}$ && "$SEALED_SHA" =~ ^[0-9a-f]{64}$ ]]; then
+              result=PASS
+              printf 't6_manifest=%s\nt6_ciphertext_sha256=%s\n' "$T6_OCI" "$SEALED_SHA" >> "$receipt"
+            fi
+          fi
+          printf 't6_handoff=%s\nt6_independent_review=NOT_RUN\n' "$result" >> "$receipt"
+          [[ "$result" == PASS ]]
 
       - name: Print public verdict summary
         if: always() && env.PG30_EVIDENCE != ''

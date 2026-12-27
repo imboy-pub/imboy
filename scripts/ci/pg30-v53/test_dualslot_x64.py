@@ -6,6 +6,8 @@ import getpass
 import json
 import signal
 import socket
+import subprocess
+import textwrap
 import sys
 import tempfile
 import unittest
@@ -673,6 +675,30 @@ class WorkflowAndHoldSplitTests(unittest.TestCase):
         self.assertLess(text.index("exit \"$rc_out\""), text.index("t6_handoff.py seal"))
         self.assertIn("success() && github.ref == 'refs/heads/ci/pg30-411-v63-dualslot'", text)
         self.assertIn('--pair "${PG30_PAIR_SHA256:?}" --controller "$GITHUB_SHA"', text)
+
+    def test_t6_verdict_requires_successful_delivery_and_never_approves(self):
+        step = NEW_WORKFLOW.read_text().split("- name: Record T6 transport", 1)[1].split("- name:", 1)[0]
+        script = textwrap.dedent(step.split("run: |", 1)[1])
+        for rehearsal, sealed, transfer, pin, expected in (
+                ("FAIL", "skipped", "skipped", "", "NOT_RUN"),
+                ("PASS", "failure", "skipped", "", "FAIL"),
+                ("PASS", "success", "failure", "a"*64, "FAIL"),
+                ("PASS", "success", "skipped", "a"*64, "BLOCKED"),
+                ("PASS", "success", "success", "invalid", "BLOCKED"),
+                ("PASS", "success", "success", "a"*64, "PASS")):
+            with self.subTest(expected=expected, transfer=transfer), tempfile.TemporaryDirectory() as tmp:
+                receipt = Path(tmp) / "verdict.txt"
+                original = f"dualslot_rehearsal={rehearsal}\nformal_pg30=NOT_RUN\n"
+                receipt.write_text(original)
+                env = dict(PG30_EVIDENCE=tmp, SEAL_RESULT=sealed, TRANSFER_RESULT=transfer,
+                           T6_OCI="sha256:" + pin, SEALED_SHA="b"*64)
+                run = subprocess.run(["bash", "-c", script], env=env, capture_output=True)
+                self.assertEqual(run.returncode, 0 if expected == "PASS" else 1, run.stderr)
+                text = receipt.read_text()
+                self.assertTrue(text.startswith(original))
+                self.assertIn(f"t6_handoff={expected}\nt6_independent_review=NOT_RUN\n", text)
+                self.assertEqual("t6_manifest=" in text, expected == "PASS")
+                self.assertEqual("t6_ciphertext_sha256=" in text, expected == "PASS")
 
     def test_preflight_workflow_and_live_exit_code_split_hold_from_readiness_fail(self):
         self.assertEqual(live.EXIT_DIAGNOSTIC_HOLD, 3)
