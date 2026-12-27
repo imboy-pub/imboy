@@ -220,6 +220,11 @@ def _pair_receipts(doc, native, pg, binding, dual):
                      and all(receipt[k] == "NOT_RUN" for k in ("formal_pg30", "short_window", "long_default")),
                      "native pair not fully attested")
     pins = doc["bindings"]
+    modules = doc.get("loaded_journal_beams")
+    prep.require(_digest_map(modules) and set(modules) == set(dual.FORMAL_JOURNAL_MODULES)
+                 and native.get("loaded_journal_beams") == modules
+                 and modules.get("imboy_journal_decision_machine") == pins["journal_beam_sha256"],
+                 "Journal runtime receipts disagree")
     prep.require(doc["formal_window"] == "NOT_RUN" and pins["migration_head"] == 398
                  and pins["pg_container_id"] == pg["container_id"]
                  and str(pins["pg_system_identifier"]) == str(pg["system_identifier"])
@@ -253,6 +258,9 @@ def _runtime398(doc, cfg, candidate, binding, ci, dual):
                  and dual._unit_main_pid(journal["unit"]) == journal["pid"] == doc["witnesses"]["journal_pid"]
                  and dual.verify_journal_witness(otp, cfg.epmd_port, cookie, machine) == (63, 63),
                  "live Journal or active slot changed")
+    prep.require(dual.loaded_journal_beams(ci.root() / "wip-blue/build/slot",
+                                           ci.root() / "wip-green/build/slot", otp, cfg.epmd_port, cookie)
+                 == doc["loaded_journal_beams"], "live Journal modules changed")
     for label, node in (("blue", dual.BLUE_NODE), ("green", dual.GREEN_NODE)):
         release = ci.root() / f"wip-{label}/build/slot"
         slot_marker(dual, otp, cfg, cookie, node, binding)

@@ -1957,6 +1957,39 @@ def _product_probe(binding):
             'true = lists:member(rtc, Fs)')
 
 
+def _loaded_beam_body(node, modules):
+    return (f"N = '{node}', "
+            "lists:foreach(fun(M) -> "
+            "{file, Path} = rpc:call(N, code, is_loaded, [M], 5000), "
+            "{M, Bytes, Path} = rpc:call(N, code, get_object_code, [M], 5000), "
+            "{ok, {M, MD}} = beam_lib:md5(Bytes), "
+            "MD = rpc:call(N, M, module_info, [md5], 5000), "
+            'io:format("~s~n", [binary:encode_hex(crypto:hash(sha256, Bytes), lowercase)]) '
+            "end, [" + ",".join(modules) + "])")
+
+
+FORMAL_JOURNAL_MODULES = ("imboy_journal_decision_machine", "imboy_journal_projection_decision",
+                          "imboy_journal_wal_machine")
+
+
+def loaded_journal_beams(blue, green, otp_dir, epmd_port, cookie):
+    """After the first projection, verify the delegated decision and WAL code as well as v63."""
+    modules = FORMAL_JOURNAL_MODULES
+    expected = {}
+    for release in (blue, green):
+        for mod in modules:
+            paths = list(Path(release).glob(f"lib/imboy_journal-*/ebin/{mod}.beam"))
+            prep.require(len(paths) == 1, f"missing or ambiguous Journal module {mod}")
+            sha = prep.digest(prep.regular(paths[0]))
+            prep.require(expected.setdefault(mod, sha) == sha, f"Journal module differs between slots: {mod}")
+    body = _loaded_beam_body(JOURNAL_NODE, modules)
+    observed = remote_eval(otp_dir, epmd_port, cookie, JOURNAL_NODE, body).splitlines()
+    prep.require(len(observed) == len(modules), "incomplete Journal runtime evidence")
+    for mod, sha in zip(modules, observed):
+        prep.require(expected[mod] == sha, f"loaded Journal module differs: {mod}")
+    return expected
+
+
 def _loaded_wip(slot, otp_dir, epmd_port, cookie):
     modules = ci.runtime_modules()
     library = slot["release"] / "lib"
@@ -1965,14 +1998,7 @@ def _loaded_wip(slot, otp_dir, epmd_port, cookie):
         paths = list(library.glob(f"imboy-*/ebin/{mod}.beam"))
         prep.require(len(paths) == 1, "missing WIP runtime module")
         expected[mod] = prep.digest(paths[0])
-    body = (f"N = '{slot['node']}', "
-            "lists:foreach(fun(M) -> "
-            "{file, Path} = rpc:call(N, code, is_loaded, [M], 5000), "
-            "{M, Bytes, Path} = rpc:call(N, code, get_object_code, [M], 5000), "
-            "{ok, {M, MD}} = beam_lib:md5(Bytes), "
-            "MD = rpc:call(N, M, module_info, [md5], 5000), "
-            'io:format("~s~n", [binary:encode_hex(crypto:hash(sha256, Bytes), lowercase)]) '
-            "end, [" + ",".join(modules) + "])")
+    body = _loaded_beam_body(slot["node"], modules)
     body += _product_probe(slot.get("wip398"))
     observed = remote_eval(otp_dir, epmd_port, cookie, slot["node"], body).splitlines()
     prep.require(observed == list(expected.values()), "loaded WIP BEAM mismatch")
@@ -3010,6 +3036,9 @@ def _rehearse_inner(args, job_root, stack, state, base):
     initial_business = {**init_biz, "a3_stored_copies": init_poll["a3_stored_copies"],
                         "a4_catchup_wall_s": init_poll["catchup_wall_s"]}
     _require_business_summary(initial_business)
+    if ci.formal_pair():
+        base["loaded_journal_beams"] = loaded_journal_beams(
+            blue_src, green_src, otp_dir, ports["epmd"], cookie)
 
     if args.hold_after_ready:
         prep.require(admin_sql(postmaster_q, live.NATIVE_USER, app_key).strip() == initial_postmaster,
@@ -3279,6 +3308,9 @@ def _rehearse_inner(args, job_root, stack, state, base):
         bindings["fixture_binding_sha256"] = bindings.pop("candidate_binding_sha256")
         bindings["pair_sha256"] = base["wip398"]["pair_sha256"]
         ci.clean_schema(admin_sql, head)
+        if ci.formal_pair():
+            prep.require(loaded_journal_beams(blue_src, green_src, otp_dir, ports["epmd"], cookie)
+                         == base["loaded_journal_beams"], "Journal modules changed after switching")
         for slot in (blue, green):
             prep.require(_loaded_wip(slot, otp_dir, ports["epmd"], cookie)
                          == base["loaded_wip_beams"][slot["slot"]], "WIP modules changed")

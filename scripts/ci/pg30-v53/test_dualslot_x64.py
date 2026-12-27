@@ -40,6 +40,29 @@ class GrantTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 dsl._machine_beam_sha(path)
 
+    def test_loaded_journal_delegates(self):
+        with tempfile.TemporaryDirectory() as path, patch.object(dsl, "remote_eval") as rpc:
+            releases = [Path(path) / label for label in ("blue", "green")]
+            hashes = {}
+            for release in releases:
+                directory = release / "lib/imboy_journal-1/ebin"
+                directory.mkdir(parents=True)
+                for mod in dsl.FORMAL_JOURNAL_MODULES:
+                    beam = directory / (mod + ".beam")
+                    beam.write_text(mod)
+                    hashes[mod] = dsl.prep.digest(beam)
+            rpc.return_value = "\n".join(hashes.values())
+            self.assertEqual(dsl.loaded_journal_beams(*releases, None, 0, ""), hashes)
+            rpc.return_value = rpc.return_value.replace(hashes["imboy_journal_projection_decision"], "a"*64)
+            with self.assertRaisesRegex(ValueError, "loaded Journal module differs: imboy_journal_projection"):
+                dsl.loaded_journal_beams(*releases, None, 0, "")
+            beam.write_text("different WAL")
+            with self.assertRaisesRegex(ValueError, "differs between slots"):
+                dsl.loaded_journal_beams(*releases, None, 0, "")
+            beam.unlink()
+            with self.assertRaisesRegex(ValueError, "missing or ambiguous"):
+                dsl.loaded_journal_beams(*releases, None, 0, "")
+
     def test_signed_deadline_required_on_all_formal_nodes(self):
         with patch.object(dsl.ci, "formal_pair", return_value=True):
             for node in (dsl.BLUE_NODE, dsl.GREEN_NODE, dsl.JOURNAL_NODE):

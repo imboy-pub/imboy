@@ -666,7 +666,8 @@ class PairedFormalAdmission(unittest.TestCase):
                        stale_lease_fence_rejected=True, cutover_all_200=True, cross_slot_stored_once=True,
                        a2_send_ok=True, a4_ack_confirmed=True, inflight_persistent_ack_attested=True,
                        single_projection_owner_attested=True, a3_stored_copies=1)
-        pins = dict(binding, migration_head=398, pg_container_id=pg["container_id"],
+        native["loaded_journal_beams"] = dict.fromkeys(dual.FORMAL_JOURNAL_MODULES, "7"*64)
+        pins = dict(binding, migration_head=398, journal_beam_sha256="7"*64, pg_container_id=pg["container_id"],
                     pg_system_identifier=pg["system_identifier"])
         doc = dict(native, bindings=pins, formal_window="NOT_RUN", journal_stopped_or_restarted_during_rehearsal=False,
                    witnesses=witnesses, summary=summary,
@@ -686,6 +687,9 @@ class PairedFormalAdmission(unittest.TestCase):
             rounds.assert_called_once()
         for obj, key, value in ((pins, "migration_head", 397), (pins, "pg_container_id", "e"*64),
                                 (pins, "pair_sha256", "e"*64), (native, "audit_cleanup_verified", False),
+                                (pins, "journal_beam_sha256", "8"*64),
+                                (native, "loaded_journal_beams", {}),
+                                (doc, "loaded_journal_beams", {"imboy_journal_decision_machine": "7"*64}),
                                 (witnesses, "journal_machine_version_effective", 62),
                                 (summary, "journal_machine_version_loaded", 62),
                                 (summary, "journal_restarted", True), (witnesses, "pg_postmaster_unchanged", False)):
