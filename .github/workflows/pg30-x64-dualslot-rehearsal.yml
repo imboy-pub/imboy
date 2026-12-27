@@ -1,0 +1,140 @@
+name: PG30 non-stop native x64 dual-slot blue-green rehearsal
+
+# Dedicated, non-outage rehearsal lane. Proves dual-artifact coexistence, real
+# Nginx cutover/reload without master restart, drain of old connections with
+# in-flight ACKs, switchback, A2/A3/A4 business evidence, cross-slot same-ID
+# dedup, projector lease fence ownership and PG + independent Journal uptime.
+# It never stops or restarts PostgreSQL or the independent Journal, never opens
+# the Journal data directory from an app slot, and never runs the 95s window,
+# the reviewed PG-stop negative controls or the 1800s formal window.
+# Manual triggering is intentionally not configured: only the very first push
+# that creates one of the listed non-outage branches runs (attempt == 1).
+on:
+  push:
+    branches: [ci/pg30-x64-dualslot-rehearsal, ci/pg30-wip398-dualslot-r5, ci/pg30-411-v63-dualslot]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pg30-x64-dualslot-rehearsal
+  cancel-in-progress: false
+
+jobs:
+  legacy:
+    if: github.repository == 'imboy-pub/imboy' && github.ref != 'refs/heads/ci/pg30-411-v63-dualslot' && github.event.created && !github.event.forced && !github.event.deleted && github.run_attempt == 1
+    permissions:
+      contents: read
+    uses: ./.github/workflows/pg30-rehearsal-job.yml
+    secrets:
+      PG30_WIP398_BASES_URL: ${{ secrets.PG30_WIP398_BASES_URL }}
+      PG30_WIP398_BLUE_ARCHIVE_URL: ${{ secrets.PG30_WIP398_BLUE_ARCHIVE_URL }}
+      PG30_WIP398_GREEN_ARCHIVE_URL: ${{ secrets.PG30_WIP398_GREEN_ARCHIVE_URL }}
+
+  private-411:
+    if: github.repository == 'imboy-pub/pg30-ci' && github.repository_id == '1513367854' && github.event.repository.private && github.ref == 'refs/heads/ci/pg30-411-v63-dualslot' && github.event.created && !github.event.forced && !github.event.deleted && github.run_attempt == 1
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/pg30-rehearsal-job.yml
+
+  publish-t6:
+    needs: private-411
+    if: success() && github.repository == 'imboy-pub/pg30-ci' && github.repository_id == '1513367854' && github.event.repository.private && github.ref == 'refs/heads/ci/pg30-411-v63-dualslot' && github.event.created && !github.event.forced && !github.event.deleted && github.run_attempt == 1 && vars.PG30_411_T6_APPROVED_SHA == github.sha
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    env:
+      PG30_ROOT: ${{ github.workspace }}/pg30-publish
+      PG30_EVIDENCE: ${{ github.workspace }}/pg30-publish
+      PG30_FORMAL_PAIR: 411-v63
+      PG30_APPROVED_SHA: ${{ vars.PG30_411_T6_APPROVED_SHA }}
+      PG30_ORAS_SHA256: ${{ vars.PG30_411_ORAS_BINARY_SHA256 }}
+      PG30_PAIR_SHA256: ${{ needs.private-411.outputs.pair }}
+      SEALED_SHA: ${{ needs.private-411.outputs.sha }}
+      T6_OCI: ${{ needs.private-411.outputs.pin }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 2
+          sparse-checkout: scripts/ci/pg30-v53
+      - name: Verify controller and prepare isolated publisher
+        shell: bash
+        env:
+          EXPECT_TREE: ${{ vars.PG30_411_CONTROLLER_TREE }}
+          ORAS_ARCHIVE: ${{ vars.PG30_411_ORAS_ARCHIVE_SHA256 }}
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$PG30_APPROVED_SHA" && "$(git rev-parse 'HEAD^{tree}')" == "$EXPECT_TREE" ]]
+          [[ "$(git show -s --format=%P HEAD)" == "bd83f6723508ceb6e8ca1a8c814f258e069c436a" ]]
+          mkdir -m 700 "$PG30_ROOT"
+          bash scripts/ci/pg30-v53/prepare_oras.sh
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: sealed-t6-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.PG30_ROOT }}
+      - name: Independently reconstruct the pinned ciphertext layout
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$SEALED_SHA" =~ ^[a-f0-9]{64}$ && "$T6_OCI" =~ ^sha256:[a-f0-9]{64}$ ]]
+          pin=$(python3 -B scripts/ci/pg30-v53/ghcr_411.py pack t6 "$PG30_ROOT" "$PG30_ROOT/t6.oci" \
+            --sha256 "$SEALED_SHA" --pair "${PG30_PAIR_SHA256:?}" --controller "$GITHUB_SHA")
+          [[ "$pin" == "$T6_OCI" ]]
+      - name: Publish only sealed T6 and verify private readback
+        id: handoff
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/pg30-v53/ghcr_411_lane.sh t6
+
+  receipt:
+    needs: [private-411, publish-t6]
+    if: always() && github.repository == 'imboy-pub/pg30-ci' && github.repository_id == '1513367854' && github.event.repository.private && github.ref == 'refs/heads/ci/pg30-411-v63-dualslot' && github.event.created && !github.event.forced && !github.event.deleted && github.run_attempt == 1
+    permissions: {}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      PG30_EVIDENCE: ${{ github.workspace }}/receipt
+      SEALED_SHA: ${{ needs.private-411.outputs.sha }}
+      T6_OCI: ${{ needs.private-411.outputs.pin }}
+    steps:
+      - name: Record T6 transport independently of dual-slot and approval
+        if: always()
+        shell: bash
+        env:
+          REHEARSAL: ${{ needs.private-411.outputs.rehearsal }}
+          SEAL_RESULT: ${{ needs.private-411.outputs.sealed }}
+          TRANSFER_RESULT: ${{ needs.publish-t6.result }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$PG30_EVIDENCE"
+          receipt="$PG30_EVIDENCE/verdict.txt"
+          [[ ! -L "$receipt" ]]
+          result=NOT_RUN
+          if [[ "$REHEARSAL" == success ]]; then
+            result=BLOCKED
+            if [[ "$SEAL_RESULT" == failure || "$TRANSFER_RESULT" == failure ]]; then
+              result=FAIL
+            elif [[ "$SEAL_RESULT" == success && "$TRANSFER_RESULT" == success &&
+                    "$T6_OCI" =~ ^sha256:[0-9a-f]{64}$ && "$SEALED_SHA" =~ ^[0-9a-f]{64}$ ]]; then
+              result=PASS
+              printf 't6_manifest=%s\nt6_ciphertext_sha256=%s\n' "$T6_OCI" "$SEALED_SHA" >> "$receipt"
+            fi
+          fi
+          printf 't6_handoff=%s\nt6_independent_review=NOT_RUN\n' "$result" >> "$receipt"
+          cat "$receipt" >> "$GITHUB_STEP_SUMMARY"
+          [[ "$result" == PASS ]]
+
+      - name: Save transport receipt
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: t6-transport-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.PG30_EVIDENCE }}/verdict.txt
+          if-no-files-found: error
+          retention-days: 7

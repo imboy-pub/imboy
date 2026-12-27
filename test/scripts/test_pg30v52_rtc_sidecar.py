@@ -120,6 +120,62 @@ class Fixture(unittest.TestCase):
             with self.subTest(key=key, value=value), self.assertRaises(rtc.Invalid):
                 rtc.validate_target(SimpleNamespace(**{**vars(cfg), key: value}))
 
+    def paired_manifest(self):
+        doc = self.prod_manifest()
+        blue = dict(sha256="1"*64, bases=dict(imboy="2"*40, journal="3"*40), backend_tree="4"*40)
+        green = dict(sha256="5"*64, bases=dict(imboy="6"*40, journal="3"*40), backend_tree="7"*40)
+        pair = dict(sources=dict(blue=blue, green=green), slot_manifests=dict(blue="a"*64, green="b"*64),
+                    journal_base="3"*40, journal_tree="0"*40,
+                    product_contract=dict(manifest_sha256="7"*64, contract_hash="sha256:"+"8"*64),
+                    journal_files_sha256="8"*64, migration_files_sha256="9"*64,
+                    migration_pair=dict(up="c"*64, down="d"*64), pair_sha256="e"*64, controller_tree="f"*40)
+        slot = dict(slot="blue", base_sha=self.head, base_tree="a"*40, source_sha256=blue["sha256"],
+                    build_manifest="b"*64)
+        doc.update(backend_head=blue["bases"]["imboy"], backend_tree=blue["backend_tree"],
+                   migration_head_expected=398, journal_head="3"*40, controller_sha="c"*40,
+                   journal_machine_version=63, slot_descriptor=slot, wip398=pair)
+        self.write_manifest(doc)
+        return doc
+
+    def test_pair_requires_distinct_naming_and_source_proofs(self):
+        doc = self.paired_manifest()
+        binding = rtc.validate_target(self.cfg)
+        self.assertEqual(binding["source_head"], doc["backend_head"])
+        self.assertEqual(binding["pair_identity"]["node_head"], self.head)
+        self.assertEqual(binding["pair_identity"]["manifest"], "a"*64)
+        for path, value in ((("journal_machine_version",), 62), (("migration_head_expected",), 397),
+                            (("slot_descriptor", "slot"), "green"), (("backend_tree",), "9"*40),
+                            (("wip398", "sources", "green", "bases", "journal"), "9"*40),
+                            (("wip398", "slot_manifests", "green"), "a"*64),
+                            (("wip398", "journal_tree"), "0"*39),
+                            (("wip398", "product_contract", "contract_hash"), "8"*64),
+                            (("slot_descriptor", "source_sha256"), "5"*64)):
+            changed = copy.deepcopy(doc)
+            parent = changed
+            for key in path[:-1]:
+                parent = parent[key]
+            parent[path[-1]] = value
+            self.write_manifest(changed)
+            with self.subTest(path=path), self.assertRaises(rtc.Invalid):
+                rtc.validate_target(self.cfg)
+
+    def test_pair_probe_checks_all_release_files(self):
+        self.paired_manifest()
+        identity = rtc.validate_target(self.cfg)["pair_identity"]
+        self.cfg.cookie_file = self.cfg.run_dir.parent / "cookie"
+        self.cfg.cookie_file.write_text("offline")
+        self.cfg.epmd_port = 27525
+        parts = [identity[k] for k in ("marker", "source", "descriptor", "manifest")]
+        with patch.object(ctrl, "run_probe") as probe:
+            probe.return_value = ["RELEASE_PAIR\t" + "\t".join(parts)]
+            ctrl.probe_candidate_pair(self.cfg, identity)
+            for i in range(4):
+                bad = parts.copy()
+                bad[i] = "0"*64
+                probe.return_value = ["RELEASE_PAIR\t" + "\t".join(bad)]
+                with self.assertRaises(RuntimeError):
+                    ctrl.probe_candidate_pair(self.cfg, identity)
+
     def test_manifest_rejects_bad_source_archive_beams_and_duplicate_keys(self):
         doc = self.prod_manifest()
         broken_beams = dict(doc["archive_beam_sha256"])
@@ -152,6 +208,23 @@ class Fixture(unittest.TestCase):
             self.assertEqual(probe.call_args.args[0][2], "release_source_head")
         with patch.object(ctrl, "run_probe", return_value=[f"RELEASE_SOURCE_HEAD\t{self.head}"]):
             self.assertIsNone(ctrl.probe_candidate_source_head(cfg, self.head))
+
+    def test_rtc_pair_requires_live_proof_in_target_ledger(self):
+        self.paired_manifest()
+        binding = rtc.validate_target(self.cfg)
+        self.ledger()
+        pending = self.pending(binding)
+        pending["waiting_mono"] = self.t0 - 32
+        self.rows[1].update(owner=binding["pg_owner"], candidate=binding["candidate"],
+                            live_source_head=binding["source_head"], rtc_binding=pending)
+        for proof in (None, dict(binding["pair_identity"], marker="0"*64)):
+            core = rtc.Core(self.cfg, self.t0 - 32, pending)
+            core.accept(self.rows[0])
+            with self.assertRaisesRegex(rtc.Invalid, "rtc_core_binding_mismatch"):
+                core.accept(dict(self.rows[1], live_pair_identity=proof))
+        core = rtc.Core(self.cfg, self.t0 - 32, pending)
+        core.accept(self.rows[0])
+        core.accept(dict(self.rows[1], live_pair_identity=binding["pair_identity"]))
 
     def test_rtc_core_binding_checks_owner_source_beams_and_does_not_schedule_early(self):
         self.prod_manifest()
@@ -404,6 +477,60 @@ class Fixture(unittest.TestCase):
 
     def write_rows(self):
         self.core.path.write_text("".join(json.dumps(r) + "\n" for r in self.rows))
+
+    def negative_fixture(self, name):
+        self.paired_manifest()
+        cfg = self.cfg
+        cfg.profile = "negative_control"
+        cfg.fault = ctrl.RTC_NEGATIVES[name]
+        cfg.run_id = f"neg-{name}-{cfg.pg_owner}"
+        binding = rtc.validate_target(cfg)
+        self.ledger(cfg.profile)
+        cfg.run_dir.chmod(0o700)
+        pending = self.pending(binding)
+        pending["waiting_mono"] = self.t0 - 32
+        self.core = rtc.Core(cfg, self.t0 - 32, pending)
+        self.core.ready_to_schedule = True
+        self.rows[0]["fault"] = cfg.fault
+        self.rows[1].update(owner=cfg.pg_owner, candidate=binding["candidate"],
+                            live_source_head=binding["source_head"], rtc_binding=pending,
+                            live_pair_identity=binding["pair_identity"])
+        self.rows[-2]["tls_transport"] = binding["tls_transport"]
+        if name == "omit_sender":
+            self.rows = self.rows[:2] + [dict(self.rows[-1], seq=3)]
+        self.rows[-1].update(verdict="FAIL", violations=[{"code": "fixture_violation"}])
+        for filename in ("meta.json", "receipt.json"):
+            path = cfg.run_dir / filename
+            data = json.loads(path.read_text())
+            data.update(http_base=binding["http_base"], candidate=binding["candidate"],
+                        tls_transport=binding["tls_transport"], fault=cfg.fault, verdict="FAIL",
+                        violations=self.rows[-1]["violations"], outage={})
+            path.write_text(json.dumps(data))
+        self.write_rows()
+        self.core.path.chmod(0o600)
+
+    def test_negative_observer_early_refusal_has_no_schedule(self):
+        self.negative_fixture("omit_sender")
+        self.assertEqual(self.core.finish({})["fault"], "omit-sender:alice")
+        self.assertNotIn("pg_stop_command_started", self.core.marks)
+
+    def test_negative_observer_requires_bound_unavailability(self):
+        self.negative_fixture("skip_sends")
+        self.assertEqual(self.core.finish({})["fault"], "skip-sends")
+
+    def test_negative_observer_rejects_unrelated_success(self):
+        self.negative_fixture("drop_family")
+        self.rows[-1].update(verdict="PASS", violations=[])
+        self.write_rows()
+        with self.assertRaisesRegex(rtc.Invalid, "negative_core_did_not_fail"):
+            self.core.finish({})
+
+    def test_negative_observer_rejects_drift_before_arming(self):
+        self.negative_fixture("wrong_checkpoint")
+        self.rows[0]["fault"] = "skip-sends"
+        self.write_rows()
+        with self.assertRaisesRegex(rtc.Invalid, "wrong_run"):
+            self.core.poll()
 
     def test_short_complete_with_split_last_line(self):
         self.ledger()

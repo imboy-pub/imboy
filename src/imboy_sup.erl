@@ -8,10 +8,8 @@
 %% TSID-07：部署配置链合同测试直调（env > application env > 默认 的合成结果）
 -export([tsid_init_config/0]).
 
--ifdef(TEST).
-%% #145：Projector 门控合同测试直调（journal_projector_specs 同源判定）
+%% The native rehearsal starts the same projector children from the release.
 -export([journal_projector_specs/0]).
--endif.
 
 %% @doc 启动 supervisor
 -spec start_link() -> {ok, pid()} | {error, term()}.
@@ -433,16 +431,70 @@ journal_projector_specs() ->
             shutdown => 10000,
             type => worker,
             modules => [msg_journal_projector]
-        },
-        #{
-            id => group_parent_authority_recovery,
-            start => {group_parent_authority_recovery, start_link, []},
-            restart => permanent,
-            shutdown => 5000,
-            type => worker,
-            modules => [group_parent_authority_recovery]
         }
-    ].
+    ] ++ projection_lane_specs() ++
+        [
+            #{
+                id => group_parent_authority_recovery,
+                start => {group_parent_authority_recovery, start_link, []},
+                restart => permanent,
+                shutdown => 5000,
+                type => worker,
+                modules => [group_parent_authority_recovery]
+            }
+        ].
+
+%% A deployment may supply a supervised controller instead of a
+%% pre-registered local process. Load configuration without starting Ra.
+projection_controller_specs() ->
+    case application:get_env(imboy, supervised_projection_controller) of
+        undefined ->
+            [];
+        {ok, Module} when is_atom(Module) ->
+            {ok, Module} = application:get_env(imboy, projection_controller),
+            case application:load(imboy_journal) of
+                ok -> ok;
+                {error, {already_loaded, imboy_journal}} -> ok
+            end,
+            {ok, {_, <<_:256>>}} = application:get_env(imboy_journal, projection_authority),
+            [
+                #{
+                    id => Module,
+                    start => {Module, start_link, []},
+                    restart => permanent,
+                    shutdown => 10000,
+                    type => worker,
+                    modules => [Module]
+                }
+            ]
+    end.
+
+projection_lane_specs() ->
+    Controller = projection_controller_specs(),
+    case application:get_env(imboy_journal, projection_authority) of
+        undefined ->
+            [];
+        {ok, _} ->
+            Controller ++
+                [
+                    #{
+                        id => msg_journal_grant_coordinator,
+                        start => {msg_journal_grant_coordinator, start_link, []},
+                        restart => permanent,
+                        shutdown => 10000,
+                        type => worker,
+                        modules => [msg_journal_grant_coordinator]
+                    },
+                    #{
+                        id => msg_journal_owned_lane,
+                        start => {msg_journal_owned_lane, start_link, []},
+                        restart => permanent,
+                        shutdown => 10000,
+                        type => worker,
+                        modules => [msg_journal_owned_lane]
+                    }
+                ]
+    end.
 
 %% 企业公告推送 worker：TEST boot（WITH_MECKS eunit）不启动——5s tick 的
 %% 过期清扫会向 elib_pg 写公告 SQL，撞挂按 SQL 精确匹配 meck 子句的测试

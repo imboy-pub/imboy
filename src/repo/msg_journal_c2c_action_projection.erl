@@ -2,108 +2,87 @@
 -moduledoc """
 C2C action (`act:` partition) projection callback (PG30-ACTIONS-24H freeze v1).
 
-Folds `message.c2c.action.v1` events into the existing PG read models by
-replaying the live-path DS functions (contract item 3/7: reuse, no new wire or
-storage contract):
+A legacy page commits one event and its contiguous position per transaction.
+It checks that the partition is still unregistered while holding the same
+checkpoint row as registration. A failure preserves the already committed
+prefix; replay skips that prefix. Registered projections use apply_owned_tx/5
+only after the caller admits the exact event on the same connection.
 
-  - `<<"read">>`  → `msg_read_ds:save_read/5` (read cursor / unread driver) and
-    `msg_c2c_ds:read_offline_msg/5` (multi-device read-sync notice row) —
-    matching the established C2C offline-read branch;
-  - `<<"ack">>`   → `msg_operation_ds:ack_c2c_msg/3` (per-device delivery mark,
-    the existing C2C client-ack path).
-
-Monotonic idempotency: every read-model write above is deduplicating by its
-own key (WHERE NOT EXISTS / write_msg_if_absent / per-device mark), so a
-replayed batch (crash between DS apply and checkpoint commit, or a zeroed
-checkpoint rebuild) is a no-op. A duplicate deterministic event id inside one
-fold is applied once and skipped afterwards (logged).
-
-Isolation: an undecodable action event is poison for this lane only — WARN +
-skip + checkpoint advance (devack-lane precedent), never a halt of the shared
-consumer. A DS-level storage failure fails the whole batch ({error, ...}) so
-msg_journal_projector retries the partition: at-least-once is preserved and
-the idempotent replay makes it safe.
-
-Transaction shape: DS writes run first on their own pool connections (the DS
-functions own their connection lifecycle and must be reused unchanged), then
-the PG checkpoint row is advanced in one short transaction with a monotonic
-guard. This differs from the c2c/devack lanes (fold inside the locked
-checkpoint transaction) by design — the read-model logic is reused as-is, so
-the fold cannot hold the checkpoint lock; concurrent projectors converge
-because the checkpoint update only ever moves forward.
+Read cursor, offline notice, per-device ACK and revoke/edit receipt writes
+use the caller's connection. Malformed legacy payloads keep their established
+WARN-and-skip policy. Owned events additionally require a matching envelope.
 """.
 
--export([project_batch/3]).
+-export([project_batch/3, apply_owned_tx/5]).
 
 -spec project_batch(binary(), binary(), [map()]) -> ok | {error, term()}.
-project_batch(ConsumerId, <<"act:", _/binary>> = Partition, Events) when
-    is_binary(ConsumerId), byte_size(ConsumerId) > 0, is_list(Events), Events =/= []
+project_batch(Consumer, <<"act:", _/binary>> = Partition, Events) when
+    is_binary(Consumer), byte_size(Consumer) > 0, is_list(Events), Events =/= []
 ->
-    %% The projector feeds pages from journal_checkpoint+1; the fold baseline
-    %% is the durable PG checkpoint so contiguous-seq enforcement spans batches
-    %% (same contract as the c2c/devack folds that start from lock_checkpoint).
-    %% Read without FOR UPDATE — the final checkpoint tx re-locks and only
-    %% moves forward, so a concurrently advanced checkpoint converges.
-    case read_checkpoint(ConsumerId, Partition) of
-        {ok, Baseline} ->
-            case apply_events(ConsumerId, Partition, Events, Baseline) of
-                {ok, LastProjected} ->
-                    advance_checkpoint(ConsumerId, Partition, LastProjected);
-                {error, _} = Error ->
-                    Error
-            end;
-        {error, _} = Error ->
-            Error
-    end;
-project_batch(_ConsumerId, _Partition, []) ->
+    Deadline = erlang:monotonic_time(millisecond) + msg_journal_projector:timeout_ms(),
+    fold(Consumer, Partition, Events, sets:new([{version, 2}]), Deadline, 0);
+project_batch(_, _, []) ->
     ok;
 project_batch(_, _, _) ->
     {error, invalid_projector_batch}.
 
-%% ===================================================================
-%% Event fold (no outer tx: DS functions own their connections)
-%% ===================================================================
-
-apply_events(ConsumerId, Partition, Events, Baseline) ->
-    fold(ConsumerId, Partition, Events, Baseline, sets:new([{version, 2}])).
-
-fold(_ConsumerId, _Partition, [], LastSeq, _SeenIds) ->
-    {ok, LastSeq};
-fold(ConsumerId, Partition, [Event | Rest], LastSeq, SeenIds) when is_map(Event) ->
+fold(_, _, [], _, _, _) ->
+    ok;
+fold(Consumer, Partition, [Event | Rest], Seen, Deadline, Prefix) when is_map(Event) ->
     case event_position(Event, Partition) of
-        {ok, JournalSeq} when JournalSeq > LastSeq + 1 ->
-            {error, {pg_projector_sequence_gap, LastSeq, JournalSeq}};
-        {ok, JournalSeq} ->
-            EventId = event_id(Event),
-            case sets:is_element(EventId, SeenIds) of
-                true ->
-                    %% Deterministic id already applied in this fold — skip
-                    %% (monotonic idempotency, freeze v1 item 6).
-                    ok = logger:info(
-                        "[msg_journal_c2c_action_projection] skip duplicate action event "
-                        "partition=~ts seq=~p event_id=~ts",
-                        [Partition, JournalSeq, EventId]
-                    ),
-                    fold(ConsumerId, Partition, Rest, JournalSeq, SeenIds);
-                false ->
-                    case apply_one(ConsumerId, EventId, Partition, JournalSeq, Event) of
-                        ok ->
-                            fold(
-                                ConsumerId,
-                                Partition,
-                                Rest,
-                                JournalSeq,
-                                sets:add_element(EventId, SeenIds)
-                            );
-                        {error, _} = Error ->
-                            Error
-                    end
+        {ok, Seq} when Seq =< Prefix ->
+            %% This page already observed a committed prefix under the row lock.
+            %% Never use that observation to authorize a new write.
+            fold(
+                Consumer, Partition, Rest, sets:add_element(event_id(Event), Seen), Deadline, Prefix
+            );
+        {ok, Seq} ->
+            Id = event_id(Event),
+            Duplicate = Id =/= <<>> andalso sets:is_element(Id, Seen),
+            Result = elib_pg:with_tx(fun(Conn) ->
+                Remaining = Deadline - erlang:monotonic_time(millisecond),
+                msg_journal_c2c_projector_callback:set_batch_deadline(Conn, Remaining),
+                ensure_checkpoint(Conn, Consumer, Partition),
+                P = lock_checkpoint(Conn, Consumer, Partition),
+                require_unregistered(Conn, Consumer, Partition),
+                case Seq of
+                    _ when Seq =< P -> {committed, P};
+                    _ when Seq =:= P + 1 ->
+                        case Duplicate of
+                            true -> ok;
+                            false -> apply_event(Conn, Consumer, Partition, Seq, Event, legacy)
+                        end,
+                        ok = advance(Conn, Consumer, Partition, P, Seq),
+                        {committed, Seq};
+                    _ ->
+                        elib_pg:abort({rollback, {pg_projector_sequence_gap, P, Seq}})
+                end
+            end),
+            case Result of
+                {committed, Position} ->
+                    fold(Consumer, Partition, Rest, sets:add_element(Id, Seen), Deadline, Position);
+                {rollback, {pg_projector_sequence_gap, _, _} = Gap} ->
+                    {error, Gap};
+                {rollback, Why} ->
+                    {error, {act_projection_failed, Id, Why}};
+                {error, _} = Error ->
+                    Error;
+                Other ->
+                    {error, {unexpected_projector_transaction_result, Other}}
             end;
-        {error, _} = Error ->
+        Error ->
             Error
     end;
-fold(_ConsumerId, _Partition, [_ | _], _LastSeq, _SeenIds) ->
+fold(_, _, _, _, _, _) ->
     {error, invalid_journal_event}.
+
+require_unregistered(Conn, Consumer, Partition) ->
+    Sql = <<"SELECT phase FROM public.fn_msg_journal_owner_status($1::text,$2::text)">>,
+    case elib_pg:query(Conn, Sql, [Consumer, Partition]) of
+        {ok, [#{<<"phase">> := <<"UNREGISTERED">>}]} -> ok;
+        {error, Why} -> elib_pg:abort({rollback, Why});
+        _ -> elib_pg:abort({rollback, projection_owner_required})
+    end.
 
 %% Shared position guard (same contract as the c2c/devack lanes): the event
 %% must belong to the partition being projected and carry a positive integer
@@ -122,125 +101,105 @@ event_id(Event) ->
         _ -> <<>>
     end.
 
-apply_one(ConsumerId, EventId, Partition, JournalSeq, Event) ->
-    case msg_journal_c2c_action:decode_event(maps:get(payload, Event, undefined)) of
-        {ok, Action} ->
-            case apply_read_model(Action) of
-                {ok, Applied} ->
-                    ok = logger:info(
-                        "[msg_journal_c2c_action_projection] applied action event "
-                        "partition=~ts seq=~p event_id=~ts applied=~p",
-                        [Partition, JournalSeq, EventId, Applied]
-                    ),
-                    ok;
-                {error, Reason} ->
-                    {error, {act_projection_failed, EventId, Reason}}
-            end;
-        {error, _TbReason} ->
-            %% Unified act: lane (PG30-ACTIONS-24H integration): own decode
-            %% failed — fall through to the revoke/edit decode+apply inside one
-            %% short tx (business rollback -> batch retry; both idempotent).
-            case
-                elib_pg:with_tx(fun(Conn) ->
-                    msg_journal_c2c_action_revoke_edit_projection:apply_event_tx(
-                        ConsumerId, Conn, Partition, JournalSeq, Event
-                    )
-                end)
-            of
-                ok ->
-                    ok = logger:warning(
-                        "[msg_journal_c2c_action_projection] applied revoke/edit event "
-                        "via fallback tx partition=~ts seq=~p event_id=~ts",
-                        [Partition, JournalSeq, EventId]
-                    ),
-                    ok;
-                {rollback, RbReason} ->
-                    {error, {act_projection_failed, EventId, RbReason}};
-                {error, RbError} ->
-                    {error, {act_projection_failed, EventId, RbError}};
-                Other ->
-                    {error, {act_projection_failed, EventId, Other}}
-            end
+apply_owned_tx(
+    Conn,
+    Consumer,
+    <<"act:", _/binary>> = Partition,
+    Seq,
+    #{
+        partition_key := Partition,
+        partition_seq := Seq,
+        schema_version := 1,
+        event_id := Id,
+        idempotency_key := Id,
+        event_type := <<"message.c2c.action.v1">>,
+        producer_id := Producer
+    } = Event
+) when is_integer(Seq), Seq > 0, is_binary(Id), byte_size(Id) > 0 ->
+    apply_event(Conn, Consumer, Partition, Seq, Event, {owned, Producer, Id});
+apply_owned_tx(_, _, _, _, _) ->
+    elib_pg:abort({rollback, invalid_owned_action}).
+
+apply_event(Conn, Consumer, Partition, Seq, Event, Mode) ->
+    Payload = maps:get(payload, Event, undefined),
+    case msg_journal_c2c_action:decode_event(Payload) of
+        {ok, #{<<"partition_key">> := Partition} = Action} ->
+            check_identity(Mode, Action),
+            apply_read_model_tx(Conn, Action);
+        {ok, _} ->
+            elib_pg:abort({rollback, action_partition_mismatch});
+        {error, _} ->
+            check_mutation(Mode, Partition, Payload),
+            msg_journal_c2c_action_revoke_edit_projection:apply_event_tx(
+                Consumer, Conn, Partition, Seq, Event
+            )
     end.
 
-%% Replay the admission-time-judged action into the PG read models. Any
-%% storage failure fails the batch; the projector retries the partition and
-%% the idempotent replay makes re-application safe.
-apply_read_model(#{<<"action">> := <<"read">>} = Action) ->
-    Uid = maps:get(<<"uid">>, Action),
-    Peer = maps:get(<<"peer">>, Action),
-    Did = maps:get(<<"did">>, Action),
-    ReadAtRfc = elib_dt:to_rfc3339(maps:get(<<"read_at">>, Action)),
-    Targets = maps:get(<<"msg_ids">>, Action),
-    Cursors = [msg_read_ds:save_read(Target, Peer, Uid, Did, ReadAtRfc) || Target <- Targets],
-    Notices = [read_offline_notice(Target, Peer, Uid, ReadAtRfc) || Target <- Targets],
-    outcomes(Cursors ++ Notices);
-apply_read_model(#{<<"action">> := <<"ack">>} = Action) ->
-    Uid = maps:get(<<"uid">>, Action),
-    Did = maps:get(<<"did">>, Action),
-    Targets = maps:get(<<"msg_ids">>, Action),
-    outcomes([msg_operation_ds:ack_c2c_msg(Target, Uid, Did) || Target <- Targets]);
-apply_read_model(_) ->
-    {error, invalid_action_event_payload}.
+check_identity(legacy, _) ->
+    ok;
+check_identity({owned, <<"c2c_action_service">>, Id}, #{
+    <<"uid">> := Uid, <<"peer">> := Peer, <<"action">> := Kind, <<"msg_ids">> := Targets
+}) ->
+    require_identity(msg_journal_c2c_action:action_event_id(Uid, Peer, Kind, Targets) =:= Id);
+check_identity(_, _) ->
+    require_identity(false).
 
-%% The offline read-sync notice row is a best-effort legacy artifact: deduped
-%% no-op whenever the original (msg_id,to_id) row already exists, and no
-%% server-side reader — the client consumes it via pull. Under an ACTIVE
-%% journal cutover the formal allocator refuses it BY DESIGN
-%% ({journal_owns_c2c_conversation, Epoch}: the journal is the seq authority
-%% and legacy allocation must fail closed). That refusal is therefore the
-%% sanctioned skip signal — the read CURSOR (save_read above, guard-free) is
-%% the durable read-state. Every other error still fails the batch.
-read_offline_notice(Target, Peer, Uid, ReadAtRfc) ->
-    case msg_c2c_ds:read_offline_msg(Target, Peer, Uid, ReadAtRfc, <<"message_read">>) of
-        {error, {journal_owns_c2c_conversation, _Epoch}} = GuardError ->
-            ok = logger:warning(
-                "[msg_journal_c2c_action_projection] read notice sanctioned-skip "
-                "(journal owns conversation; read cursor is the authority) target=~ts",
-                [Target]
-            ),
-            GuardError;
-        Other ->
-            Other
+check_mutation(legacy, _, _) ->
+    ok;
+check_mutation({owned, <<"c2c_action_revoke_edit_service">>, Id}, Partition, Payload) ->
+    case msg_journal_c2c_action_revoke_edit:decode_event(Payload) of
+        {ok, #{
+            <<"uid">> := Uid,
+            <<"peer">> := Peer,
+            <<"action">> := Kind,
+            <<"target_msg_id">> := Target
+        }} ->
+            require_identity(
+                msg_journal_c2c_action_revoke_edit:partition_key(Uid, Peer) =:= Partition andalso
+                    msg_journal_c2c_action_revoke_edit:event_id(Uid, Peer, Kind, Target) =:= Id
+            );
+        _ ->
+            require_identity(false)
+    end;
+check_mutation(_, _, _) ->
+    require_identity(false).
+
+require_identity(true) -> ok;
+require_identity(false) -> elib_pg:abort({rollback, invalid_owned_action}).
+
+apply_read_model_tx(Conn, #{
+    <<"action">> := <<"read">>,
+    <<"uid">> := Uid,
+    <<"peer">> := Peer,
+    <<"did">> := Did,
+    <<"msg_ids">> := Targets,
+    <<"read_at">> := At
+}) ->
+    ReadAt = elib_dt:to_rfc3339(At),
+    case msg_read_repo:save_read_batch_tx(Conn, Targets, Peer, Uid, Did, ReadAt) of
+        ok ->
+            lists:foreach(
+                fun(Target) ->
+                    ok = msg_c2c_repo:project_read_notice_tx(Conn, Target, Peer, Uid, ReadAt)
+                end,
+                Targets
+            );
+        {error, Why} ->
+            elib_pg:abort({rollback, Why})
+    end;
+apply_read_model_tx(Conn, #{
+    <<"action">> := <<"ack">>,
+    <<"uid">> := Uid,
+    <<"did">> := Did,
+    <<"msg_ids">> := Targets
+}) ->
+    Days = application:get_env(imboy, msg_delivery_active_days, 30),
+    case msg_delivery_repo:mark_acked_batch_tx(Conn, <<"c2c">>, Targets, Uid, Did) of
+        {ok, _} ->
+            ok = msg_delivery_repo:delete_delivered_batch(Conn, <<"c2c">>, Targets, Uid, Days);
+        {error, Why} ->
+            elib_pg:abort({rollback, Why})
     end.
-
-%% DS success shapes: ok (save_read / read_offline_msg), {ok, N} with
-%% N >= 0 (ack_c2c_msg marks; 0 = duplicate ack = idempotent no-op), and
-%% {error, conflict_no_insert} (read_offline_msg notice row already present —
-%% the same idempotent no-op signal msg_store_worker accepts on staging drain).
-outcomes(Results) ->
-    case [R || R <- Results, is_failure(R)] of
-        [] -> {ok, length(Results)};
-        Failures -> {error, Failures}
-    end.
-
-is_failure({error, conflict_no_insert}) -> false;
-%% Ownership-guard refusal on the notice leg: sanctioned skip (see
-%% read_offline_notice/4) — the guard error IS the journal-owns signal.
-is_failure({error, {journal_owns_c2c_conversation, _}}) -> false;
-is_failure({error, _}) -> true;
-is_failure(_) -> false.
-
-%% ===================================================================
-%% PG checkpoint (short tx; monotonic guard)
-%% ===================================================================
-
-advance_checkpoint(ConsumerId, Partition, LastSeq) ->
-    tx_result(
-        elib_pg:with_tx(fun(Conn) ->
-            ensure_checkpoint(Conn, ConsumerId, Partition),
-            Current = lock_checkpoint(Conn, ConsumerId, Partition),
-            case LastSeq >= Current of
-                true ->
-                    update_checkpoint_monotonic(Conn, ConsumerId, Partition, LastSeq);
-                false ->
-                    %% Another projector already advanced past this fold; the
-                    %% DS writes were idempotent no-ops — converge quietly.
-                    ok
-            end,
-            ok
-        end)
-    ).
 
 ensure_checkpoint(Conn, Consumer, Partition) ->
     Sql =
@@ -262,38 +221,13 @@ lock_checkpoint(Conn, Consumer, Partition) ->
         {error, Reason} -> elib_pg:abort({rollback, Reason})
     end.
 
-%% Non-locking fold baseline. A missing checkpoint row (first batch for this
-%% partition) baselines at 0 — ensure_checkpoint in the final tx materializes
-%% the row.
-read_checkpoint(ConsumerId, Partition) ->
-    Sql =
-        <<"SELECT last_partition_seq FROM public.msg_journal_projector_checkpoint ",
-            "WHERE consumer_id=$1 AND partition_key=$2">>,
-    case elib_pg:query(Sql, [ConsumerId, Partition]) of
-        {ok, [#{<<"last_partition_seq">> := Seq}]} when is_integer(Seq), Seq >= 0 ->
-            {ok, Seq};
-        {ok, []} ->
-            {ok, 0};
-        {ok, _Other} ->
-            {error, invalid_projector_checkpoint};
-        {error, Reason} ->
-            {error, Reason}
-    end.
-
-%% Monotonic guard: only move forward. 0 rows means another projector already
-%% committed a higher seq for this partition — that is convergence, not an
-%% error (differs from the c2c/devack update_checkpoint which aborts on 0).
-update_checkpoint_monotonic(Conn, Consumer, Partition, LastSeq) ->
+advance(Conn, Consumer, Partition, P, Seq) ->
     Sql =
         <<"UPDATE public.msg_journal_projector_checkpoint ",
-            "SET last_partition_seq=$3,updated_at=clock_timestamp() ",
-            "WHERE consumer_id=$1 AND partition_key=$2 AND last_partition_seq < $3">>,
-    case elib_pg:execute(Conn, Sql, [Consumer, Partition, LastSeq]) of
-        {ok, _} -> ok;
-        {error, Reason} -> elib_pg:abort({rollback, Reason})
+            "SET last_partition_seq=$4,updated_at=clock_timestamp() ",
+            "WHERE consumer_id=$1 AND partition_key=$2 AND last_partition_seq=$3">>,
+    case elib_pg:execute(Conn, Sql, [Consumer, Partition, P, Seq]) of
+        {ok, 1} -> ok;
+        {error, Why} -> elib_pg:abort({rollback, Why});
+        _ -> elib_pg:abort({rollback, projector_checkpoint_not_advanced})
     end.
-
-tx_result(ok) -> ok;
-tx_result({rollback, Reason}) -> {error, Reason};
-tx_result({error, Reason}) -> {error, Reason};
-tx_result(Other) -> {error, {unexpected_projector_transaction_result, Other}}.

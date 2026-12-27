@@ -18,7 +18,7 @@ dispatch to msg_journal_c2c_action_projection, which folds read/ack actions
 into the existing PG read models (idempotent DS replay) with the same
 WARN+skip isolation for undecodable events.
 """.
--export([project_batch/3]).
+-export([project_batch/3, project_owned/4, check_legacy_prefix/3, set_batch_deadline/2]).
 
 -spec project_batch(binary(), binary(), [map()]) -> ok | {error, term()}.
 project_batch(ConsumerId, Partition, Events) when
@@ -29,41 +29,162 @@ project_batch(ConsumerId, Partition, Events) when
     is_list(Events),
     Events =/= []
 ->
+    dispatch(ConsumerId, Partition, Events, legacy);
+project_batch(_ConsumerId, _Partition, []) ->
+    ok;
+project_batch(_, _, _) ->
+    {error, invalid_projector_batch}.
+
+%% Independent primary read before projection and again after commit. The
+%% observation is never forwarded as authorization or as a Ra proof.
+check_legacy_prefix(Consumer, Partition, Minimum) ->
+    Sql = <<
+        "SELECT phase, committed_p, generation, lease_valid "
+        "FROM public.fn_msg_journal_owner_status($1::text,$2::text)"
+    >>,
+    try elib_pg:query(Sql, [Consumer, Partition]) of
+        {ok, [
+            #{
+                <<"phase">> := <<"UNREGISTERED">>,
+                <<"committed_p">> := P,
+                <<"generation">> := 0,
+                <<"lease_valid">> := false
+            }
+        ]} when
+            is_integer(P), P >= Minimum
+        ->
+            ok;
+        {ok, [#{<<"committed_p">> := P}]} when is_integer(P), P < Minimum ->
+            {error, pg_prefix_behind};
+        {ok, [#{<<"generation">> := G}]} when is_integer(G), G > 0 ->
+            {error, projection_owner_required};
+        _ ->
+            {error, projection_authority_unavailable}
+    catch
+        _:_ -> {error, projection_authority_unavailable}
+    end.
+
+%% One committed position per admission. This PG transaction result cannot
+%% authorize a Journal checkpoint.
+project_owned(
+    Consumer,
+    Partition,
+    #{partition_key := Partition, partition_seq := Seq, event_id := EventId} = Event,
+    #{
+        instance := Instance,
+        epoch := Epoch,
+        handoff := Handoff,
+        capability := Cap,
+        authority := {{D, T, L} = Domain, <<_:256>>}
+    }
+) when
+    is_binary(Consumer),
+    byte_size(Consumer) > 0,
+    is_binary(Partition),
+    byte_size(Partition) > 0,
+    is_integer(Seq),
+    Seq > 0,
+    Seq < 1 bsl 63,
+    is_binary(Instance),
+    byte_size(Instance) > 0,
+    is_integer(Epoch),
+    Epoch > 0,
+    Epoch < 1 bsl 63,
+    is_binary(Handoff),
+    byte_size(Handoff) > 0,
+    is_binary(D),
+    byte_size(D) > 0,
+    is_binary(T),
+    byte_size(T) > 0,
+    is_binary(L),
+    byte_size(L) > 0,
+    is_binary(Cap),
+    byte_size(Cap) >= 32
+->
+    case
+        is_binary(EventId) andalso byte_size(EventId) >= 1 andalso byte_size(EventId) =< 1024 andalso
+            binary:match(EventId, <<0>>) =:= nomatch andalso
+            unicode:characters_to_binary(EventId) =:= EventId
+    of
+        true ->
+            dispatch(
+                Consumer, Partition, [Event], {Instance, Epoch, Handoff, Seq, Cap, EventId, Domain}
+            );
+        false ->
+            {error, invalid_projection_authority}
+    end;
+project_owned(_, _, _, _) ->
+    {error, invalid_projection_authority}.
+
+dispatch(ConsumerId, Partition, Events, Auth) ->
     case Partition of
         <<"c2g:", _/binary>> ->
             project_ordered_batch(
-                ConsumerId, Partition, Events, fun msg_journal_c2g_projection:project/4
+                Auth,
+                ConsumerId,
+                Partition,
+                Events,
+                fun msg_journal_c2g_projection:project/4
             );
         <<"c2cack:", _/binary>> ->
             project_ordered_batch(
-                ConsumerId, Partition, Events, fun msg_journal_c2c_device_receipt:project/4
+                Auth,
+                ConsumerId,
+                Partition,
+                Events,
+                fun msg_journal_c2c_device_receipt:project/4
             );
         <<"fenced:", _/binary>> ->
             project_ordered_batch(
-                ConsumerId, Partition, Events, fun project_fenced_event/4
+                Auth,
+                ConsumerId,
+                Partition,
+                Events,
+                fun project_fenced_event/4
             );
         <<"s2cnotice:", _/binary>> ->
             project_ordered_batch(
-                ConsumerId, Partition, Events, fun msg_journal_s2c_notice_projection:project/4
+                Auth,
+                ConsumerId,
+                Partition,
+                Events,
+                fun msg_journal_s2c_notice_projection:project/4
             );
         <<"s2cack:", _/binary>> ->
             project_ordered_batch(
-                ConsumerId, Partition, Events, fun msg_journal_s2c_device_receipt:project/4, reapply
+                Auth,
+                ConsumerId,
+                Partition,
+                Events,
+                fun msg_journal_s2c_device_receipt:project/4,
+                reapply
             );
         <<"csack:", _/binary>> ->
             project_ordered_batch(
-                ConsumerId, Partition, Events, fun msg_journal_cs_device_ack_projection:project/4
+                Auth,
+                ConsumerId,
+                Partition,
+                Events,
+                fun msg_journal_cs_device_ack_projection:project/4
             );
         <<"c2gack:", _/binary>> ->
             project_ordered_batch(
-                ConsumerId, Partition, Events, fun msg_journal_c2g_device_receipt:project/4
+                Auth,
+                ConsumerId,
+                Partition,
+                Events,
+                fun msg_journal_c2g_device_receipt:project/4
             );
         <<"c2gact:", _/binary>> ->
             project_ordered_batch(
-                ConsumerId, Partition, Events, fun msg_journal_c2g_action_projection:project/4
+                Auth,
+                ConsumerId,
+                Partition,
+                Events,
+                fun msg_journal_c2g_action_projection:project/4
             );
         <<"c2gctl:", _/binary>> ->
-            project_group_control_runs(ConsumerId, Partition, Events);
+            project_group_control_runs(Auth, ConsumerId, Partition, Events);
         %% PG30-ACTIONS-24H（freeze v1 §6 统一）：act:{uid}:{peer} 分区承载
         %% read/ack（T-B）与 revoke/edit（T-C）两类动作事件——统一折叠入口
         %% msg_journal_c2c_action_projection 内部按 decode 回落分派
@@ -71,12 +192,25 @@ project_batch(ConsumerId, Partition, Events) when
         %% msg_journal_c2c_action_revoke_edit_projection:apply_event_tx/4）。
         <<"c2cmut:", _/binary>> ->
             project_ordered_batch(
+                Auth,
                 ConsumerId,
                 Partition,
                 Events,
                 fun(Conn, P, Seq, Event) ->
                     msg_journal_c2c_action_revoke_edit_projection:apply_guarded_event_tx(
                         ConsumerId, Conn, P, Seq, Event
+                    )
+                end
+            );
+        <<"act:", _/binary>> when Auth =/= legacy ->
+            project_ordered_batch(
+                Auth,
+                ConsumerId,
+                Partition,
+                Events,
+                fun(Conn, P, Seq, Event) ->
+                    msg_journal_c2c_action_projection:apply_owned_tx(
+                        Conn, ConsumerId, P, Seq, Event
                     )
                 end
             );
@@ -93,6 +227,7 @@ project_batch(ConsumerId, Partition, Events) when
         %% 的正文继续可见（2026-12-10 停库验收 P0）。
         <<"s2cdel:", _/binary>> ->
             project_ordered_batch(
+                Auth,
                 ConsumerId,
                 Partition,
                 Events,
@@ -102,14 +237,10 @@ project_batch(ConsumerId, Partition, Events) when
             );
         _ ->
             case is_devack_partition(Partition) of
-                true -> project_devack_batch(ConsumerId, Partition, Events);
-                false -> project_c2c_batch(ConsumerId, Partition, Events)
+                true -> project_devack_batch(Auth, ConsumerId, Partition, Events);
+                false -> project_c2c_batch(Auth, ConsumerId, Partition, Events)
             end
-    end;
-project_batch(_ConsumerId, _Partition, []) ->
-    ok;
-project_batch(_, _, _) ->
-    {error, invalid_projector_batch}.
+    end.
 
 project_fenced_event(Conn, Partition, Seq, Event) ->
     case msg_journal_cs_accepted_event:is_payload(maps:get(payload, Event, undefined)) of
@@ -119,15 +250,14 @@ project_fenced_event(Conn, Partition, Seq, Event) ->
 
 %% M08 / C-04 方案A §5 分型路由：`message.c2c.accepted` → 既有消息投影路径；
 %% `sync.device_ack.v1` → device_sync_cursor CAS UPSERT（同一 PG 事务）。
-%% 分型隔离硬要求：devack 事件 decode 失败 → WARN+skip 计数，绝不 halt
+%% 未登记分区隔离要求：devack 事件 decode 失败 → WARN+skip 计数，绝不 halt
 %% 消息投影；c2c 分区内事件损坏仍走既有 fail-closed halt 语义（F-M09-02）。
-project_c2c_batch(ConsumerId, Partition, Events) ->
+project_c2c_batch(Auth, ConsumerId, Partition, Events) ->
     Deadline = erlang:monotonic_time(millisecond) + msg_journal_projector:timeout_ms(),
     tx_result(
         elib_pg:with_tx(fun(Conn) ->
             set_batch_deadline(Conn, Deadline - erlang:monotonic_time(millisecond)),
-            ensure_checkpoint(Conn, ConsumerId, Partition),
-            LastCommitted = lock_checkpoint(Conn, ConsumerId, Partition),
+            LastCommitted = admit(Conn, ConsumerId, Partition, Auth),
             {LastProjected, _Mapping} = project_events(
                 Conn, Partition, Events, LastCommitted, undefined
             ),
@@ -138,9 +268,9 @@ project_c2c_batch(ConsumerId, Partition, Events) ->
 
 %% A mixed page keeps one ordered checkpoint. The role connection owns only
 %% its run and checkpoint transaction; other controls keep their existing ACL.
-project_group_control_runs(_, _, []) ->
+project_group_control_runs(_, _, _, []) ->
     ok;
-project_group_control_runs(Consumer, Partition, [First | _] = Events) ->
+project_group_control_runs(Auth, Consumer, Partition, [First | _] = Events) ->
     Role = is_group_role_event(First),
     {Run, Rest} = lists:splitwith(fun(Event) -> is_group_role_event(Event) =:= Role end, Events),
     Tx =
@@ -150,6 +280,7 @@ project_group_control_runs(Consumer, Partition, [First | _] = Events) ->
         end,
     case
         project_ordered_batch(
+            Auth,
             Consumer,
             Partition,
             Run,
@@ -158,7 +289,7 @@ project_group_control_runs(Consumer, Partition, [First | _] = Events) ->
             Tx
         )
     of
-        ok -> project_group_control_runs(Consumer, Partition, Rest);
+        ok -> project_group_control_runs(Auth, Consumer, Partition, Rest);
         {error, _} = Error -> Error
     end.
 
@@ -166,19 +297,20 @@ is_group_role_event(#{event_type := <<"group.encryption.enabled">>}) -> true;
 is_group_role_event(#{event_type := <<"group.member.role.changed">>}) -> true;
 is_group_role_event(_) -> false.
 
-project_ordered_batch(ConsumerId, Partition, Events, Project) ->
-    project_ordered_batch(ConsumerId, Partition, Events, Project, skip).
+project_ordered_batch(Auth, ConsumerId, Partition, Events, Project) ->
+    project_ordered_batch(Auth, ConsumerId, Partition, Events, Project, skip).
 
-project_ordered_batch(ConsumerId, Partition, Events, Project, Replay) ->
-    project_ordered_batch(ConsumerId, Partition, Events, Project, Replay, fun elib_pg:with_tx/1).
+project_ordered_batch(Auth, ConsumerId, Partition, Events, Project, Replay) ->
+    project_ordered_batch(
+        Auth, ConsumerId, Partition, Events, Project, Replay, fun elib_pg:with_tx/1
+    ).
 
-project_ordered_batch(ConsumerId, Partition, Events, Project, Replay, Tx) ->
+project_ordered_batch(Auth, ConsumerId, Partition, Events, Project, Replay, Tx) ->
     Deadline = erlang:monotonic_time(millisecond) + msg_journal_projector:timeout_ms(),
     tx_result(
         Tx(fun(Conn) ->
             set_batch_deadline(Conn, Deadline - erlang:monotonic_time(millisecond)),
-            ensure_checkpoint(Conn, ConsumerId, Partition),
-            Last = lock_checkpoint(Conn, ConsumerId, Partition),
+            Last = admit(Conn, ConsumerId, Partition, Auth),
             LastProjected = lists:foldl(
                 fun(Event, Previous) ->
                     Seq = validate_event_position(Event, Partition),
@@ -210,14 +342,13 @@ project_ordered_batch(ConsumerId, Partition, Events, Project, Replay, Tx) ->
 %% folds the devack event stream into it deterministically. Decode failures are
 %% isolated (WARN + skip + advance) so a corrupt ack event can never stop the
 %% message projection lane sharing this consumer loop.
-project_devack_batch(ConsumerId, Partition, Events) ->
+project_devack_batch(Auth, ConsumerId, Partition, Events) ->
     Deadline = erlang:monotonic_time(millisecond) + msg_journal_projector:timeout_ms(),
     tx_result(
         elib_pg:with_tx(fun(Conn) ->
             set_batch_deadline(Conn, Deadline - erlang:monotonic_time(millisecond)),
-            ensure_checkpoint(Conn, ConsumerId, Partition),
-            LastCommitted = lock_checkpoint(Conn, ConsumerId, Partition),
-            LastProjected = project_devack_events(Conn, Partition, Events, LastCommitted),
+            LastCommitted = admit(Conn, ConsumerId, Partition, Auth),
+            LastProjected = project_devack_events(Conn, Partition, Events, LastCommitted, Auth),
             update_checkpoint(Conn, ConsumerId, Partition, LastProjected),
             ok
         end)
@@ -241,9 +372,9 @@ validate_event_position(Event, Partition) ->
 %% Deterministic fold over the devack partition: the final cursor state depends
 %% only on the event set (CAS guard makes re-application a 0-row no-op), so a
 %% replay from a zeroed checkpoint rebuilds the same table contents.
-project_devack_events(_Conn, _Partition, [], LastSeq) ->
+project_devack_events(_Conn, _Partition, [], LastSeq, _) ->
     LastSeq;
-project_devack_events(Conn, Partition, [Event | Rest], LastSeq) when is_map(Event) ->
+project_devack_events(Conn, Partition, [Event | Rest], LastSeq, Auth) when is_map(Event) ->
     JournalSeq = validate_event_position(Event, Partition),
     case JournalSeq > LastSeq + 1 of
         true -> elib_pg:abort({rollback, {pg_projector_sequence_gap, LastSeq, JournalSeq}});
@@ -251,8 +382,11 @@ project_devack_events(Conn, Partition, [Event | Rest], LastSeq) when is_map(Even
     end,
     case msg_journal_device_ack:decode_event(maps:get(payload, Event, undefined)) of
         {ok, Ack} ->
+            validate_owned_ack(Auth, Partition, Ack),
             upsert_device_cursor(Conn, Ack),
-            project_devack_events(Conn, Partition, Rest, JournalSeq);
+            project_devack_events(Conn, Partition, Rest, JournalSeq, Auth);
+        {error, Reason} when Auth =/= legacy ->
+            elib_pg:abort({rollback, Reason});
         {error, Reason} ->
             %% 分型隔离（冻结稿 §5）：坏 ack 事件不回滚、不 halt——留痕后跳过，
             %% checkpoint 照常推进越过该位（否则同一页会永久重放失败）。
@@ -261,10 +395,31 @@ project_devack_events(Conn, Partition, [Event | Rest], LastSeq) when is_map(Even
                 "partition=~ts seq=~p reason=~p",
                 [Partition, JournalSeq, Reason]
             ),
-            project_devack_events(Conn, Partition, Rest, JournalSeq)
+            project_devack_events(Conn, Partition, Rest, JournalSeq, Auth)
     end;
-project_devack_events(_Conn, _Partition, [_ | _], _LastSeq) ->
+project_devack_events(_Conn, _Partition, [_ | _], _LastSeq, _) ->
     elib_pg:abort({rollback, invalid_journal_event}).
+
+%% A managed decision must identify the device and cursor actually written.
+validate_owned_ack(legacy, _, _) ->
+    ok;
+validate_owned_ack(
+    {_, _, _, _, _, Id, _},
+    Partition,
+    #{
+        <<"uid">> := Uid,
+        <<"did">> := Did,
+        <<"partition_key">> := Key,
+        <<"applied_seq">> := Seq
+    }
+) ->
+    case
+        msg_journal_device_ack:devack_partition_key(Uid, Did) =:= Partition andalso
+            msg_journal_device_ack:devack_event_id(Uid, Did, Key, Seq) =:= Id
+    of
+        true -> ok;
+        false -> elib_pg:abort({rollback, devack_identity_mismatch})
+    end.
 
 %% Frozen CAS UPSERT (C-04 方案A §5): monotonic guard `acked_seq < applied_seq`
 %% in the WHERE clause makes replayed/stale ack events 0-row no-ops.
@@ -311,6 +466,30 @@ set_batch_deadline(Conn, Remaining) ->
     case query(Conn, Sql, [Timeout, LockTimeout]) of
         [_, _] -> ok;
         _ -> elib_pg:abort({rollback, projector_timeouts_unavailable})
+    end.
+
+admit(Conn, Consumer, Partition, legacy) ->
+    ensure_checkpoint(Conn, Consumer, Partition),
+    lock_checkpoint(Conn, Consumer, Partition);
+admit(Conn, Consumer, Partition, {Instance, Epoch, Handoff, Seq, Cap, EventId, {D, T, L}}) ->
+    %% Avoid elib_pg query tracing of the capability. Never propagate driver
+    %% errors containing bound parameters to projector status or logs.
+    Sql = <<
+        "SELECT public.fn_msg_journal_owner_admit("
+        "$1::text,$2::text,$3::text,$4::bigint,$5::text,$6::bigint,$7::bigint,$8::text,$9::text,"
+        "$10::text,$11::text,$12::text)"
+    >>,
+    Previous = Seq - 1,
+    Args = [Consumer, Partition, Instance, Epoch, Handoff, Previous, Seq, Cap, EventId, D, T, L],
+    Result =
+        try
+            epgsql:equery(Conn, Sql, Args)
+        catch
+            _:_ -> unavailable
+        end,
+    case Result of
+        {ok, _, [{Previous}]} -> Previous;
+        _ -> elib_pg:abort({rollback, projection_admission_failed})
     end.
 
 ensure_checkpoint(Conn, Consumer, Partition) ->

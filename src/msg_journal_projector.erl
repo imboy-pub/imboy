@@ -19,6 +19,7 @@ so callback writes must be idempotent by event_id.
     start_link/0,
     status/0,
     run_partition_once/1,
+    project_owned_once/3,
     require_source_checkpoint/3,
     partition_caught_up/1,
     call_timeout_ms/0,
@@ -63,6 +64,8 @@ init([]) ->
 
 init_projector(ConsumerId) ->
     State = #{
+        instance => binary:encode_hex(crypto:strong_rand_bytes(16)),
+        managed => application:get_env(imboy_journal, projection_authority) =/= undefined,
         consumer_id => ConsumerId,
         callback => env(projector_callback, undefined),
         batch_size => env(projector_batch_size, ?DEFAULT_BATCH_SIZE),
@@ -99,7 +102,9 @@ init_projector(ConsumerId) ->
     {ok, State}.
 
 handle_call(status, _From, State) ->
-    {reply, maps:without([callback, previous_watermarks], State), State};
+    Owned = maps:get(callback, State, undefined) =:= msg_journal_c2c_projector_callback,
+    {reply, (maps:without([callback, previous_watermarks], State))#{callback_is_owned => Owned},
+        State};
 handle_call({run_partition, Partition}, _From, State0) ->
     case maps:get(halted, State0, false) of
         true ->
@@ -270,13 +275,26 @@ timeout_ms() ->
 %% Fence a subsequent PG read against an already committed WAL receipt.
 -spec partition_caught_up(binary()) -> boolean().
 partition_caught_up(Partition) ->
+    case application:get_env(imboy_journal, projection_authority) of
+        undefined ->
+            legacy_caught_up(Partition);
+        _ ->
+            msg_journal_owned_lane:caught_up({
+                env(projector_consumer_id, <<"postgres-projector-v1">>), Partition
+            })
+    end.
+
+legacy_caught_up(Partition) ->
     Consumer = env(projector_consumer_id, <<"postgres-projector-v1">>),
     try
         {ok, Head} = query_reply(msg_journal_route_lease:partition_head(Partition, timeout_ms())),
         {ok, Through} = query_reply(
             msg_journal_route_lease:checkpoint_position(Consumer, Partition)
         ),
-        is_integer(Head) andalso Head >= 0 andalso is_integer(Through) andalso Through >= Head
+        is_integer(Head) andalso Head >= 0 andalso is_integer(Through) andalso Through >= Head andalso
+            msg_journal_c2c_projector_callback:check_legacy_prefix(
+                Consumer, Partition, Through
+            ) =:= ok
     catch
         _:_ -> false
     end.
@@ -290,15 +308,58 @@ require_source_checkpoint(Consumer, Partition, Seq) ->
             elib_pg:abort({rollback, {s2c_source_checkpoint_unavailable, Other}})
     end.
 
+%% A managed worker never receives the signing key. Read the original WAL
+%% event, never a projection body supplied by the coordinator. If P > J the
+%% exact PG compare-and-set rejects this attempt before any business effect.
+project_owned_once(
+    Server,
+    {C, P} = K,
+    #{
+        instance := I,
+        epoch := E,
+        handoff := H,
+        authority := Authority
+    } = Auth
+) ->
+    case msg_journal_decision_relay:progress(Server, K) of
+        {ok, {Authority, {active, {I, E, H}, Floor}, J, R, Head}, _} when
+            R =< J, Floor =:= J, J < Head
+        ->
+            case
+                normalize_page_result(
+                    msg_journal_projection_remote:page(
+                        Server, P, J + 1, timeout_ms()
+                    )
+                )
+            of
+                {ok, [Event]} ->
+                    case validate_event_page(P, J + 1, [Event]) of
+                        ok -> msg_journal_c2c_projector_callback:project_owned(C, P, Event, Auth);
+                        Error -> Error
+                    end;
+                _ ->
+                    {error, owned_event_unavailable}
+            end;
+        _ ->
+            {error, owned_projection_not_ready}
+    end;
+project_owned_once(_, _, _) ->
+    {error, invalid_projection_authority}.
+
 project_partition(Partition, State) ->
     project_partition(Partition, unknown, State).
 
+project_partition(Partition, _, #{managed := true, consumer_id := C} = State) ->
+    case msg_journal_owned_lane:project({C, Partition}) of
+        ok -> {ok, State};
+        {error, Reason} = Error -> {Error, State#{last_error => {projection, Reason}}}
+    end;
 project_partition(Partition, HighSeq, State) ->
     Consumer = maps:get(consumer_id, State),
     case query_reply(msg_journal_route_lease:checkpoint_position(Consumer, Partition)) of
         {ok, Position} when is_integer(Position), Position >= 0 ->
             case is_integer(HighSeq) andalso Position >= HighSeq of
-                true -> {ok, State};
+                true -> confirm_idle_prefix(Consumer, Partition, Position, State);
                 false -> project_from_position(Partition, Position, State)
             end;
         Error ->
@@ -307,9 +368,19 @@ project_partition(Partition, HighSeq, State) ->
             }}
     end.
 
+%% A PG restore can roll P behind J even without a new page. Apply this to
+%% both the poll watermark shortcut and an explicit empty-page read.
+confirm_idle_prefix(Consumer, Partition, Position, State) ->
+    case msg_journal_c2c_projector_callback:check_legacy_prefix(Consumer, Partition, Position) of
+        ok ->
+            {ok, State};
+        {error, Reason} ->
+            {{error, {projection_failed, Reason}}, State#{last_error => {projection, Reason}}}
+    end.
+
 project_validated_page(Callback, Consumer, Partition, Events, State) ->
     Timeout = maps:get(timeout_ms, State),
-    case apply_projection(Callback, Consumer, Partition, Events) of
+    case project_and_confirm(Callback, Consumer, Partition, Events) of
         ok ->
             LastSeq = maps:get(partition_seq, lists:last(Events)),
             case msg_journal_route_lease:checkpoint(Consumer, Partition, LastSeq, Timeout) of
@@ -317,6 +388,11 @@ project_validated_page(Callback, Consumer, Partition, Events, State) ->
                     %% Retry/error state is cleared by clear_partition_retry/2
                     %% for this partition only; keep other partitions' errors visible.
                     {ok, State#{projected_batches => maps:get(projected_batches, State) + 1}};
+                {ok, {error, owner_required}, _Leader} ->
+                    %% The registration barrier can race the post-commit read.
+                    {{error, projection_owner_required}, State#{
+                        last_error => {journal_checkpoint, owner_required}
+                    }};
                 %% O-7：{timeout,_} = unknown-outcome，等值幂等重试——重试轮以
                 %% checkpoint_position 复核实际提交值，读取游标不前跳。
                 {timeout, _} = TimedOut ->
@@ -374,7 +450,7 @@ project_from_position(Partition, Position, State) ->
                     }}
             end;
         {ok, []} ->
-            {ok, State};
+            confirm_idle_prefix(Consumer, Partition, Position, State);
         {timeout, _} = TimedOut ->
             {{error, TimedOut}, State#{last_error => TimedOut}};
         %% 错误动作表（M06J §1）：page_size_exceeded 可自愈——按 journal
@@ -427,6 +503,19 @@ normalize_page_result({error, _} = Error) ->
     Error;
 normalize_page_result(Other) ->
     {error, {unexpected_journal_page_result, Other}}.
+
+%% v62 has no trusted authorization at Ra apply. Do not dispatch registered
+%% partitions through the legacy callback, even if PG currently reports ACTIVE.
+%% Preflight protects the business leg. The second read checks the committed
+%% prefix independently before the legacy checkpoint is submitted.
+project_and_confirm(Callback, C, P, Events) ->
+    Before = maps:get(partition_seq, hd(Events)) - 1,
+    Through = maps:get(partition_seq, lists:last(Events)),
+    maybe
+        ok ?= msg_journal_c2c_projector_callback:check_legacy_prefix(C, P, Before),
+        ok ?= apply_projection(Callback, C, P, Events),
+        msg_journal_c2c_projector_callback:check_legacy_prefix(C, P, Through)
+    end.
 
 apply_projection(Callback, Consumer, Partition, Events) when is_atom(Callback) ->
     try Callback:project_batch(Consumer, Partition, Events) of

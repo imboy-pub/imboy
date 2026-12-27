@@ -15,7 +15,7 @@
 -export([write_msg_with_sender/9]).
 -export([write_msg_with_sender/10]).
 -export([write_msg_with_sender/11]).
--export([write_msg_if_absent/8]).
+-export([write_msg_if_absent/8, project_read_notice_tx/5]).
 -export([revoke_offline_atomic/9]).
 -export([write_msg_if_absent_with_sender/9]).
 -export([write_msg_with_reply/11]).
@@ -319,6 +319,44 @@ null_if_empty(_) -> null.
     binary(), binary(), binary(), integer(), integer(), binary(), binary(), map() | null
 ) -> ok | {error, term()}.
 write_msg_if_absent(CreatedAt, Id, Payload, FromId, ToId, ServerTS, MsgType, E2EE) ->
+    {Sql, Params} = absent_message(CreatedAt, Id, Payload, FromId, ToId, ServerTS, MsgType, E2EE),
+    case personal_message_order_repo:execute_formal(FromId, ToId, Id, Sql, Params) of
+        {ok, Count} when Count > 0 -> ok;
+        {ok, 0} -> {error, conflict_no_insert};
+        {ok, _Count, _Returning} -> ok;
+        {error, Reason} -> {error, Reason}
+    end.
+
+%% A duplicate or a Journal-owned conversation suppresses only this notice.
+%% Undo the allocator's provisional counter and locks, keeping the cursor.
+project_read_notice_tx(Conn, Id, FromId, ToId, ReadAt) ->
+    Now = elib_dt:now(),
+    Payload = jsone:encode(
+        #{
+            <<"action">> => <<"message_read">>,
+            <<"read_at">> => elib_dt:rfc3339_to(ReadAt, millisecond)
+        },
+        [native_utf8]
+    ),
+    {Sql, Params} = absent_message(Now, Id, Payload, FromId, ToId, Now, <<"custom">>, null),
+    notice_savepoint(Conn, <<"SAVEPOINT act_read_notice">>),
+    try personal_message_order_repo:execute_formal_tx(Conn, FromId, ToId, Id, Sql, Params) of
+        {ok, Count} when Count > 0 -> ok
+    catch
+        throw:{rollback, formal_no_insert} ->
+            notice_savepoint(Conn, <<"ROLLBACK TO SAVEPOINT act_read_notice">>);
+        throw:{rollback, {journal_owns_c2c_conversation, _}} ->
+            notice_savepoint(Conn, <<"ROLLBACK TO SAVEPOINT act_read_notice">>)
+    end,
+    notice_savepoint(Conn, <<"RELEASE SAVEPOINT act_read_notice">>).
+
+notice_savepoint(Conn, Sql) ->
+    case epgsql:squery(Conn, Sql) of
+        {ok, [], []} -> ok;
+        _ -> elib_pg:abort({rollback, read_notice_savepoint_failed})
+    end.
+
+absent_message(CreatedAt, Id, Payload, FromId, ToId, ServerTS, MsgType, E2EE) ->
     Tb = tablename(),
     E2EEValue =
         case E2EE of
@@ -339,16 +377,7 @@ write_msg_if_absent(CreatedAt, Id, Payload, FromId, ToId, ServerTS, MsgType, E2E
         <<" WHERE msg_id = $7 AND to_id = $4)">>,
         <<" ON CONFLICT (msg_id, created_at) DO NOTHING">>
     ],
-    case
-        personal_message_order_repo:execute_formal(FromId, ToId, Id, Sql, [
-            GenId, Payload, FromId, ToId, CreatedAt, ServerTS, Id, MsgType, E2EEValue
-        ])
-    of
-        {ok, Count} when Count > 0 -> ok;
-        {ok, 0} -> {error, conflict_no_insert};
-        {ok, _Count, _Returning} -> ok;
-        {error, Reason} -> {error, Reason}
-    end.
+    {Sql, [GenId, Payload, FromId, ToId, CreatedAt, ServerTS, Id, MsgType, E2EEValue]}.
 
 -spec revoke_offline_atomic(
     binary(),

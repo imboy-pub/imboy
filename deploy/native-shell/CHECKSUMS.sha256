@@ -3,7 +3,7 @@ ce439423d55fcb05f939f5a781cc59e677e70affa98c17f0b04ee589b41fecc5  ./admin-init.s
 fe3ffcfd7e45850cba7bb4ca63c5585a643dd4549a212a355bcb1a0c551b2582  ./install.sh
 3efb598c124d7c8f1f5bba23ad5509413fbd59acc450599fc42c0bad102e6e9b  ./lib/common.sh
 f17db9ea07e080077abd04a603f8546172e4e9743a4ac7cc0f671032e05b822a  ./lib/maintenance.sh
-dfafe417216c569832d5c3a15be6775316562e43c549088fbdf7df380c727bdf  ./lib/render.sh
+2d51b40829f0e15fd02671243927838a1f58c757894416b2d8d46130cde492e0  ./lib/render.sh
 953ffffb43312e4aac2e0711fd0d0d2876ec536b5b7ea8caa2dd53d6696a0d1d  ./lib/services.sh
 9aed91b7a6e7b4b3ec9516d47fbb1a0f803326e3ebcde4f706fd2b94de22e43d  ./metadata/IMBoy-LICENSE
 a99c2a73dd504ff29440cde809c7335f826caac8f4ca52997bf6c71ffbe055b8  ./metadata/release.env
@@ -11,7 +11,7 @@ a99c2a73dd504ff29440cde809c7335f826caac8f4ca52997bf6c71ffbe055b8  ./metadata/rel
 1e1b9e336f73048f3254c9303a0d36253701135b2059c3533109043e6f1dba34  ./renew-tls.sh
 cc36278acf98aac6c862b9ee59bad25ea1793bd9d267bde6bf8a3c46e465a5d4  ./restore.sh
 3fe42b3fce261ba9d889430e66a392096f29f0a734ab9faca6deaafc420e4eb2  ./templates/acceptance.tsv
-752ffaef6d3527ec63590828aef962264573ad33463698d3834c42d6c7bfeb54  ./templates/backend.env.example
+841f5c7dfc64958a8e35736246a487e2c23333e1fcf22e1dcad6760818191def  ./templates/backend.env.example
 b299ac09c842dba779690d0cdacff2d1a8f7300a6f1d1d0fefb98b9b0f737d3d  ./templates/garage.toml.example
 2d70282f24c987db814899f4d1fd749fe056d8594ff01c77c378037eeb0a97fb  ./templates/handover-signoff.tsv
 48cde32ea9cfe259f0e52873548dacc5c955f716e461cc563dc4005e2a06ad9a  ./templates/nginx.conf.example
@@ -22,8 +22,8 @@ b3e237c7e4b826aaf7b007459126648e95b9799479701d7bfc87460dafe39c5b  ./templates/si
 65997f184bc5a5be08f7b8d8074a681ea7f4b760222e3b6d57beca20943b77f6  ./templates/systemd/imboy-backend.service
 a438770ffa1b6deb4236babc3950c40b6e06ebd8874180c8d70a4e3b5042ca60  ./templates/systemd/imboy-garage.service
 0f1bac322ac76ab47bcdbf429f8951280083fff571b331cefc3e367edc1e58d5  ./templates/systemd/imboy-postgresql.service
-a63d18884b81fa10aa0189c503f0a318e1dea012d6f966c5a7cf3c8519dfad0d  ./tests/run.sh
-3b389fae86e07dbc0e2262e74c84cfb6ecdcefd5d15ccde448eadc2c9d41340d  ./tools/build-backend.sh
+1138264e96923922c0f2fc0c7a37bd03462b4c830b3f8aaa85cbdc6eb4afec6d  ./tests/run.sh
+516e3ff8a36d83d12b2eb3be52b80f65a2467371c0d736eeb11fb45648f4f484  ./tools/build-backend.sh
 c437366669c6e1656bad3d69b41be5bae4d789a757b55801e172ae31613b4454  ./tools/build-native-dependencies.sh
 9471264975f9e91790ebce6e507daffcf1de4c5278aabdff73f7b050e7b7e84c  ./tools/lib-host-packages.sh
 1bc6934f27ddb91c12b5ddc46534dc277845d1dd0bee266ad6f727714a6b29f3  ./tools/lib-payload.sh
