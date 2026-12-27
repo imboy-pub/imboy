@@ -36,6 +36,12 @@ class Transfer(unittest.TestCase):
     def seal(self):
         return t.seal(self.root, self.file, self.recipient, self.pair, self.head)
 
+    def test_recipient_pin_requires_a_valid_public_key(self):
+        self.assertEqual(t.recipient_pin(self.recipient), t.hashlib.sha256(self.recipient.encode()).hexdigest())
+        for value in ("age1" + "a"*58, self.recipient + " ", str(self.key)):
+            with self.assertRaises(ValueError):
+                t.recipient_pin(value)
+
     def test_exact_bytes_and_no_overwrite(self):
         pin = self.seal()
         self.assertNotIn(b"synthetic", self.file.read_bytes())

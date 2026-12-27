@@ -27,6 +27,15 @@ def validate(raw, pair, controller):
     return doc["archive_sha256"]
 
 
+def recipient_pin(recipient):
+    """Validate the public recipient with age, without accessing its private identity."""
+    require(re.fullmatch("age1[a-z0-9]{58}", recipient), "expected one age X25519 recipient")
+    result = subprocess.run(["age", "-r", recipient], input=b"", stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, timeout=10)
+    require(result.returncode == 0, "invalid age recipient")
+    return hashlib.sha256(recipient.encode("ascii")).hexdigest()
+
+
 def seal(root, output, recipient, pair, controller):
     require(re.fullmatch("age1[a-z0-9]{58}", recipient), "expected one age X25519 recipient")
     review = regular(root / REVIEW)
@@ -79,6 +88,7 @@ def main():
     os.umask(0o077)
     cli = argparse.ArgumentParser(description=__doc__)
     commands = cli.add_subparsers(dest="command", required=True)
+    commands.add_parser("recipient-pin").add_argument("recipient")
     send = commands.add_parser("seal")
     read = commands.add_parser("receive")
     for cmd in (send, read):
@@ -91,12 +101,14 @@ def main():
     read.add_argument("--sha256", required=True)
     args = cli.parse_args()
     try:
-        if args.command == "seal":
+        if args.command == "recipient-pin":
+            print(recipient_pin(args.recipient))
+        elif args.command == "seal":
             print("ciphertext_sha256=" + seal(args.source, args.output, args.recipient, args.pair, args.controller))
         else:
             print("pending_review_sha256=" + receive(args.source, args.output, args.identity, args.sha256,
                                                      args.pair, args.controller))
-    except (KeyError, TypeError, OSError, ValueError):
+    except (KeyError, TypeError, OSError, ValueError, subprocess.TimeoutExpired):
         cli.exit(2, "T6 transfer refused. No approval granted.\n")
 
 
