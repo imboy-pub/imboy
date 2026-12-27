@@ -12,6 +12,10 @@ import dualslot_x64 as dsl
 ROOT = Path(__file__).resolve().parents[3]
 
 
+FORMAL_TEST_SLOTS = {"blue": ("1"*64, "2"*40, "3"*40),
+                     "green": ("4"*64, "5"*40, "6"*40)}
+
+
 def fixture():
     migration = {f"imboy/priv/migrations/{ci.w.MIGRATION}.{side}.sql": value * 64
                  for side, value in (("up", "a"), ("down", "b"))}
@@ -107,10 +111,37 @@ class Actions398(unittest.TestCase):
                 git.assert_called_with(repo, "rev-parse", "--verify", ci.w.FORMAL_JOURNAL + "^{tree}")
                 self.assertEqual(ci.pair_identity()["journal_tree"], git.return_value)
 
+    @patch.object(ci.w, "FORMAL_SLOTS", FORMAL_TEST_SLOTS)
+    def test_no_outage_branch_uses_only_pinned_411_pair(self):
+        import formal_v53
+        with patch.dict(os.environ, GITHUB_REF=ci.REVIEW_REF, PG30_FORMAL_PAIR="411-v63",
+                        PG30_CONTROLLER_TREE="f"*40, PG30_PRO_MANIFEST_SHA256="7"*64):
+            ci.check_formal_selection()
+            self.assertTrue(ci.paired())
+            self.assertEqual(ci.migration_head(), 411)
+            with patch.object(ci.w, "FORMAL_PACK_SHA256", ""), self.assertRaisesRegex(ValueError, "history pack"):
+                ci.review_pins()
+            with patch.object(ci.w, "FORMAL_PACK_SHA256", ci.LEGACY_PACK), self.assertRaisesRegex(ValueError, "history pack"):
+                ci.review_pins()
+            with patch.object(ci.w, "FORMAL_PACK_SHA256", "b"*64):
+                self.assertEqual(ci.review_pins(), {"PG30_411_PACK": "b"*64, "PG30_411_BLUE": "1"*64,
+                    "PG30_411_GREEN": "4"*64, "PG30_411_JOURNAL": ci.w.FORMAL_JOURNAL})
+            for label, (digest, commit, tree) in FORMAL_TEST_SLOTS.items():
+                self.assertEqual(ci.source_sha(label), digest)
+                self.assertEqual(ci.sources()[label], {"sha256": digest, "backend_tree": tree,
+                    "bases": {"imboy": commit, "journal": ci.w.FORMAL_JOURNAL}})
+            with self.assertRaises(ValueError):
+                formal_v53.authorize(True, dict(os.environ, GITHUB_EVENT_NAME="push", GITHUB_RUN_ATTEMPT="1"))
+            for bad in (ci.w.BLUE_SHA256, ci.w.GREEN_SHA256, "1"*64, "short"):
+                with patch.dict(ci.w.FORMAL_SLOTS, green=(bad, "a"*40, "b"*40)), self.assertRaises(ValueError):
+                    ci.check_formal_selection()
+
+    @patch.object(ci.w, "FORMAL_SLOTS", {})
     def test_formal_selection_fails_before_fixture_with_legacy_inputs(self):
         from formal_v53 import FORMAL_REF
         checks = (
             (FORMAL_REF, "", "branch and 411-v63"),
+            (ci.REVIEW_REF, "", "branch and 411-v63"),
             (ci.PAIR_REF, "411-v63", "branch and 411-v63"),
             (FORMAL_REF, "411-v63", "Pro feature manifest"),
         )
@@ -144,6 +175,7 @@ class Actions398(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "first push"):
                 ci.admission()
 
+    @patch.object(ci.w, "FORMAL_SLOTS", FORMAL_TEST_SLOTS)
     def test_formal_pair_requires_pro_on_each_slot(self):
         from formal_v53 import FORMAL_REF
         for ref, profile in ((FORMAL_REF, "pro"), (ci.PAIR_REF, "phase1_delivery")):
@@ -155,6 +187,7 @@ class Actions398(unittest.TestCase):
                     verify.assert_called_with(Path(label), ci.source_sha(label), "a"*64, profile=profile)
                 self.assertEqual(check.call_count, 2 if profile == "pro" else 0)
 
+    @patch.object(ci.w, "FORMAL_SLOTS", FORMAL_TEST_SLOTS)
     def test_formal_build_uses_only_reviewed_feature_pin(self):
         from formal_v53 import FORMAL_REF
         with patch.dict(os.environ, GITHUB_REF=FORMAL_REF, PG30_FORMAL_PAIR="411-v63",
@@ -356,6 +389,7 @@ class Actions398(unittest.TestCase):
                                 sql_files=768)
         return pair
 
+    @patch.object(ci, "archives", lambda: ci.ARCHIVES)
     def test_deadline_lane_refuses_legacy_pair_even_with_new_sql(self):
         from formal_v53 import FORMAL_REF
         with self.pair_env():
@@ -533,16 +567,25 @@ class Actions398(unittest.TestCase):
             if label == "native-r2":
                 self.assertIn("vars.PG30_WIP398_SHA256", text)
             else:
-                self.assertIn("vars.PG30_WIP398_CONTROLLER_TREE", text)
+                self.assertIn("vars[github.ref == '" + ci.REVIEW_REF +
+                              "' && 'PG30_411_CONTROLLER_TREE' || 'PG30_WIP398_CONTROLLER_TREE']", text)
                 self.assertNotIn("secrets.PG30_WIP398_ARCHIVE_URL", text)
                 self.assertLess(text.index("--check-pair"), text.index("Install auxiliary"))
                 for slot, digest in ci.ARCHIVES.items():
-                    self.assertIn(f"secrets.PG30_WIP398_{slot.upper()}_ARCHIVE_URL", text)
+                    self.assertIn(f"secrets[github.ref == '{ci.REVIEW_REF}' && 'PG30_411_{slot.upper()}_ARCHIVE_URL'"
+                                  f" || 'PG30_WIP398_{slot.upper()}_ARCHIVE_URL']", text)
                     self.assertIn("expected=" + digest, text)
                     self.assertIn(f"candidate-{slot}.tar\\n' \"$expected\" | sha256sum -c -", text)
-            self.assertLess(text.index("--format=%P HEAD"), text.index("secrets.PG30_WIP398_BASES_URL"))
+            bases_key = ("secrets.PG30_WIP398_BASES_URL" if label == "native-r2" else
+                         f"secrets[github.ref == '{ci.REVIEW_REF}' && 'PG30_411_BASES_URL' || 'PG30_WIP398_BASES_URL']")
+            self.assertLess(text.index("--format=%P HEAD"), text.index(bases_key))
             self.assertIn(ci.PUBLIC_PARENT, text)
-            self.assertIn("--max-filesize 1645467 " if label == "native-r2" else "--max-filesize 663207 ", text)
+            if label == "native-r2":
+                self.assertIn("--max-filesize 1645467 ", text)
+            else:
+                self.assertIn('limit=663207\n          if [[ "$PG30_FORMAL_PAIR" == 411-v63 ]]; then', text)
+                self.assertIn('limit=134217728', text)
+                self.assertIn('--max-filesize "$limit"', text)
             if label == "native-r2":
                 self.assertIn('candidate.tar\\n\' "$PG30_WIP398_SHA256" | sha256sum -c -', text)
             self.assertRegex(ci.CONTENT, "^[0-9a-f]{64}$")

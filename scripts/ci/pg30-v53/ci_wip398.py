@@ -18,6 +18,8 @@ CONTENT = "edc4d114ccc66a812b74751035d5bed671b0f4220212bb5cbb4245faec5072e7"
 PUBLIC_PARENT = "bd83f6723508ceb6e8ca1a8c814f258e069c436a"
 PRE_REBASE = "9788374e9de7d92de9d477f6a5407162a1e21e79"
 BASE_TREE = "3a97843375f77f74d21c03df23df831d12b7924c"
+LEGACY_PACK = "ea1ec7c79c96043883a9fc27b4cbbbc1c7d325c979c2cd42ed867771c021ad9d"
+REVIEW_REF = "refs/heads/ci/pg30-411-v63-dualslot"
 PAIR_REF = "refs/heads/ci/pg30-wip398-dualslot-r5"
 REFS = {"refs/heads/ci/pg30-wip398-native-r2": ("blue",),
         PAIR_REF: ("blue", "green")}
@@ -39,7 +41,7 @@ SOURCE_TREES = {"blue": "1aa977a01783283fb27597c0077474a0361fd24a", "green": "e0
 
 def formal_pair():
     from formal_v53 import FORMAL_REF
-    return os.getenv("GITHUB_REF") == FORMAL_REF and os.getenv("PG30_FORMAL_PAIR") == "411-v63"
+    return os.getenv("GITHUB_REF") in (FORMAL_REF, REVIEW_REF) and os.getenv("PG30_FORMAL_PAIR") == "411-v63"
 
 
 def migration_head():
@@ -48,7 +50,7 @@ def migration_head():
 
 def check_formal_selection():
     from formal_v53 import FORMAL_REF
-    selected = os.getenv("GITHUB_REF") == FORMAL_REF
+    selected = os.getenv("GITHUB_REF") in (FORMAL_REF, REVIEW_REF)
     marker = os.getenv("PG30_FORMAL_PAIR")
     p.require(formal_pair() if selected else marker in (None, ""),
               "formal branch and 411-v63 pair marker must agree")
@@ -62,8 +64,14 @@ def paired():
     return os.environ.get("GITHUB_REF") == PAIR_REF or formal_pair()
 
 
+def archives():
+    if formal_pair():
+        return {label: row[0] for label, row in w.formal_slots().items()}
+    return ARCHIVES
+
+
 def source_sha(label):
-    return ARCHIVES[label] if paired() else FROZEN
+    return archives()[label] if paired() else FROZEN
 
 
 def source_archive(label):
@@ -72,7 +80,8 @@ def source_archive(label):
 
 def sources():
     return {label: {"sha256": digest, "bases": w.bases_for(digest),
-                    "backend_tree": SOURCE_TREES[label]} for label, digest in ARCHIVES.items()}
+                    "backend_tree": w.formal_slots()[label][2] if formal_pair() else SOURCE_TREES[label]}
+            for label, digest in archives().items()}
 
 
 def shared_inputs(files):
@@ -107,12 +116,12 @@ def check_formal_journal_tree(repo):
 def check_archives(repo):
     check_formal_journal_tree(repo)
     inputs = {}
-    for label, digest in ARCHIVES.items():
+    for label, digest in archives().items():
         archive = p.regular(source_archive(label))
         files = w.archive_inputs(archive, digest)
         p.require(w.bases_for(digest)["journal"] == journal_base(), "wrong Journal archive base")
         base = w.bases_for(digest)["imboy"]
-        p.require(w.git(repo, "rev-parse", base + "^{tree}") == SOURCE_TREES[label],
+        p.require(w.git(repo, "rev-parse", base + "^{tree}") == sources()[label]["backend_tree"],
                   "source tree mismatch")
         for path in ("deploy/native-shell/tools/build-backend.sh", "deploy/native-shell/tools/lib-payload.sh",
                      "scripts/ci/pg30-v53/prepare_v53.py", "scripts/ci/pg30-v53/pg_readiness.py"):
@@ -491,7 +500,7 @@ def owner_gate():
     blue = root() / "wip-blue/build"
     source = blue / "work/imboy"
     script = source / "test/acceptance/delivery/pg30v52/owner_remote.sh"
-    files = w.archive_inputs(source_archive("blue"), ARCHIVES["blue"])
+    files = w.archive_inputs(source_archive("blue"), source_sha("blue"))
     for path in (script, script.with_suffix(".erl"), script.with_name("pg30_slot_authority.erl")):
         p.require(p.digest(p.regular(path)) == files["imboy/" + str(path.relative_to(source))],
                   "owner fixture drift")
@@ -536,11 +545,23 @@ def check_owner_evidence(image):
     return expected
 
 
+def review_pins():
+    p.require(os.getenv("GITHUB_REF") == REVIEW_REF and formal_pair(), "expected no-outage review branch")
+    check_formal_selection()
+    p.require(p.HEX64.fullmatch(w.FORMAL_PACK_SHA256) and w.FORMAL_PACK_SHA256 != LEGACY_PACK, "reviewed 411 history pack required")
+    return {"PG30_411_PACK": w.FORMAL_PACK_SHA256, "PG30_411_BLUE": source_sha("blue"),
+            "PG30_411_GREEN": source_sha("green"), "PG30_411_JOURNAL": journal_base()}
+
+
 def main():
     os.umask(0o077)
     labels = admission()
     repo = Path(__file__).resolve().parents[3]
     check_controller(repo)
+    if sys.argv[1:] == ["--review-pins"]:
+        for name, value in review_pins().items():
+            print(f"{name}={value}")
+        return
     source_check(repo, labels)
     if sys.argv[1:] == ["--prepare-formal-review"]:
         sys.path.insert(0, str(repo / "test/acceptance/delivery/pg30v52"))
@@ -588,7 +609,7 @@ def clean_schema(sql, head):
 
 def check_pair_builds(slots):
     p.require(set(slots) == set(ARCHIVES), "incomplete slot pair")
-    for label, digest in ARCHIVES.items():
+    for label, digest in archives().items():
         build = slots[label]["build"]
         p.require(build.get("wip_sha256") == digest and build.get("bases") == w.bases_for(digest)
                   and build.get("migration_head_expected") == migration_head() and build.get("sql_files") == (770 if formal_pair() else 768),

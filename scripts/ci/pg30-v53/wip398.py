@@ -198,7 +198,27 @@ BLUE_SHA256 = "d5ee01bc32bbcd82774bc753c81e42400650e302a0797c2793ef98618e9222b1"
 BLUE_BASE = "9788374e9de7d92de9d477f6a5407162a1e21e79"
 
 
+# Filled in the isolated controller only after independent Pro review and freeze.
+# label -> (archive SHA-256, Backend commit, Backend tree). Never infer from a URL.
+FORMAL_SLOTS = {}
+FORMAL_PACK_SHA256 = ""
+
+
+def formal_slots():
+    require(set(FORMAL_SLOTS) == {"blue", "green"}, "missing reviewed 411 Journal source identity")
+    seen = {BLUE_SHA256, GREEN_SHA256}
+    for digest, commit, tree in FORMAL_SLOTS.values():
+        require(prep.HEX64.fullmatch(digest) and digest not in seen
+                and all(re.fullmatch("[0-9a-f]{40}", v) for v in (commit, tree)),
+                "invalid or duplicate formal slot identity")
+        seen.add(digest)
+    return FORMAL_SLOTS
+
+
 def bases_for(expected):
+    if any(row[0] == expected for row in FORMAL_SLOTS.values()):
+        commit, = [rev for digest, rev, _ in formal_slots().values() if digest == expected]
+        return {"imboy": commit, "journal": FORMAL_JOURNAL}
     if expected == BLUE_SHA256:
         return dict(PAIR_BASES, imboy=BLUE_BASE)
     return dict(PAIR_BASES if expected == GREEN_SHA256 else BASES)

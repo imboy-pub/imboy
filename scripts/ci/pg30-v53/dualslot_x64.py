@@ -1288,7 +1288,7 @@ class FixtureAuthority:
         directory.mkdir(mode=0o700)
         work = ci.root() / "wip-blue/build/work/imboy"
         src = work / "test/acceptance/delivery/pg30v52/pg30_slot_authority.erl"
-        files = ci.w.archive_inputs(ci.source_archive("blue"), ci.ARCHIVES["blue"])
+        files = ci.w.archive_inputs(ci.source_archive("blue"), ci.source_sha("blue"))
         prep.require(prep.digest(prep.regular(src)) == files["imboy/" + str(src.relative_to(work))],
                      "authority fixture not bound to the blue archive")
         transport = work / "deps/imboy_journal/src/imboy_journal_transport.erl"

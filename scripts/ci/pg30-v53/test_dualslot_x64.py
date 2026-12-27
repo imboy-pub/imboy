@@ -611,9 +611,9 @@ class WorkflowAndHoldSplitTests(unittest.TestCase):
         text = NEW_WORKFLOW.read_text()
         self.assertNotIn("work" + "flow_dispatch", text)
         trigger = text.split("on:", 1)[1].split("jobs:", 1)[0]
-        self.assertIn("branches: [ci/pg30-x64-dualslot-rehearsal, ci/pg30-wip398-dualslot-r5]", trigger)
+        self.assertIn("branches: [ci/pg30-x64-dualslot-rehearsal, ci/pg30-wip398-dualslot-r5, ci/pg30-411-v63-dualslot]", trigger)
         self.assertIn("refs/heads/ci/pg30-x64-dualslot-rehearsal", text)
-        self.assertIn("branches: [ci/pg30-x64-dualslot-rehearsal, ci/pg30-wip398-dualslot-r5]", text)
+        self.assertIn("branches: [ci/pg30-x64-dualslot-rehearsal, ci/pg30-wip398-dualslot-r5, ci/pg30-411-v63-dualslot]", text)
         self.assertNotIn("ci/pg30-latest-main-x64-formal]", trigger)
         self.assertIn("github.event.created", text)
         self.assertIn("!github.event.forced", text)
@@ -643,6 +643,23 @@ class WorkflowAndHoldSplitTests(unittest.TestCase):
         self.assertIn("kind == \"STAGE_FAIL\"", text)
         # Host nginx.service must be inactive/masked before rehearsal.
         self.assertIn("systemctl is-active --quiet nginx.service", text)
+
+    def test_review_lane_pins_sources_before_download_and_keeps_t6_private(self):
+        text = NEW_WORKFLOW.read_text()
+        self.assertNotIn("ci/pg30-411-v63-dualslot", OLD_WORKFLOW.read_text())
+        self.assertIn("PG30_FORMAL_PAIR: ${{ github.ref == '" + dsl.ci.REVIEW_REF + "' && '411-v63' || '' }}", text)
+        self.assertLess(text.index("--review-pins"), text.index("secrets["))
+        for key in ("BASES_URL", "BLUE_ARCHIVE_URL", "GREEN_ARCHIVE_URL"):
+            self.assertIn("secrets[github.ref == '" + dsl.ci.REVIEW_REF + "' && 'PG30_411_" + key + "'", text)
+        for key in ("PACK", "BLUE", "GREEN"):
+            self.assertIn("expected=${PG30_411_" + key + ":?}", text)
+        self.assertIn('review+=(--prepare-formal-review)', text)
+        self.assertIn('dualslot_x64.py" "${review[@]}"', text)
+        public = text.split("- name: Upload allowlisted", 1)[1]
+        for name in ("formal-review-pending.private.json", "formal-blue.private.tar.gz"):
+            self.assertIn(name, text)
+            self.assertNotIn(name, public)
+        self.assertNotIn("PG30_ROOT", public)
 
     def test_preflight_workflow_and_live_exit_code_split_hold_from_readiness_fail(self):
         self.assertEqual(live.EXIT_DIAGNOSTIC_HOLD, 3)
