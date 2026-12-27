@@ -311,6 +311,14 @@ def pro_contract(out, pin, erl):
     return {"manifest_sha256": pin, "contract_hash": contract["manifest_hash"]}
 
 
+def verify_migrations(files, source, app, profile):
+    require(profile in ("phase1_delivery", "pro"), "unknown migration profile")
+    migration = MIGRATION411 if profile == "pro" else MIGRATION
+    verify_sql(files, source / "priv/migrations", migration=migration)
+    count = verify_sql(files, app / "priv/migrations", migration=migration)
+    return migration, count
+
+
 def verify(out, expected, manifest_sha, *, profile="phase1_delivery"):
     prep.native_actions()
     require(digest(out / "backend/BUILD_FILES.sha256") == manifest_sha, "unexpected artifact manifest")
@@ -330,7 +338,7 @@ def verify(out, expected, manifest_sha, *, profile="phase1_delivery"):
     journals = list((release / "lib").glob("imboy_journal-*"))
     require(len(journals) == 1, "expected one Journal")
     check_work(work, files, out / "input.tar")
-    verify_sql(files, source / "priv/migrations")
+    migration, sql_count = verify_migrations(files, source, app, profile)
     actual = source / "deps/imboy_journal"
     require({p.name for p in (actual / "src").glob("*.erl")} ==
             {Path(k).name for k in files if k.startswith("journal/src/") and k.endswith(".erl")},
@@ -344,11 +352,10 @@ def verify(out, expected, manifest_sha, *, profile="phase1_delivery"):
                 "msg_journal_owned_lane", "msg_journal_projector")
     for module in critical:
         prep.regular(app / "ebin" / f"{module}.beam")
-    migration = MIGRATION411 if profile == "pro" else MIGRATION
     return {"stage": "NATIVE_WIP_BUILD_ONLY", "bases": bases_for(expected), "wip_sha256": expected,
             "migration_pair": {k: v for k, v in files.items() if k.startswith(f"imboy/priv/migrations/{migration}.")},
             "migration_head_expected": int(migration[:8]), "migration_applied": "NOT_RUN",
-            "sql_files": verify_sql(files, app / "priv/migrations", migration=migration),
+            "sql_files": sql_count,
             "backend_beams": check_beams(source / "ebin", app / "ebin"),
             "journal_beams": check_beams(actual / "ebin", journals[0] / "ebin"),
             "manifest_sha256": digest(release / "BUILD_FILES.sha256"), "formal_pg30": "NOT_RUN"}

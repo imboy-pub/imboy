@@ -79,6 +79,28 @@ class BindingTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             w.check_sql(names - {w.MIGRATION + ".down.sql"})
 
+    def test_formal_migrations_match_both_build_and_release(self):
+        source, app = self.roots.values()
+        names = [f"{i:08d}_fixture.{side}.sql" for i in range(1, 384) for side in ("up", "down")]
+        names.extend(f"{prefix}.{side}.sql" for prefix in
+                     ("00000410_direct_staging_reclaim", w.MIGRATION411) for side in ("up", "down"))
+        files = {}
+        for name in names:
+            for root in (source, app):
+                path = root / "priv/migrations" / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(name)
+            files["imboy/priv/migrations/" + name] = w.digest(path)
+        self.assertEqual((w.MIGRATION411, 770), w.verify_migrations(files, source, app, "pro"))
+        with self.assertRaises(ValueError):
+            w.verify_migrations(files, source, app, "phase1_delivery")
+        for root in (source, app):
+            path = root / "priv/migrations" / names[-1]
+            path.write_text("stale")
+            with self.assertRaisesRegex(ValueError, "corpus mismatch"):
+                w.verify_migrations(files, source, app, "pro")
+            path.write_text(names[-1])
+
     def test_sql_bytes(self):
         sql = self.root / "test.sql"
         sql.write_text("original")
