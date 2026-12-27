@@ -92,7 +92,14 @@ def check_shared_files(files):
     w.check_corpus(files, *shared_pins())
 
 
+def check_formal_journal_tree(repo):
+    if formal_pair():
+        p.require(w.git(repo, "rev-parse", "--verify", w.FORMAL_JOURNAL + "^{tree}")
+                  == w.FORMAL_JOURNAL_TREE, "formal Journal source tree mismatch")
+
+
 def check_archives(repo):
+    check_formal_journal_tree(repo)
     inputs = {}
     for label, digest in ARCHIVES.items():
         archive = p.regular(source_archive(label))
@@ -259,8 +266,11 @@ def pair_identity():
     inputs = sources()
     p.require(all(src["bases"]["journal"] == journal_base() for src in inputs.values()),
               "wrong Journal source identity")
-    return {"sources": inputs, "journal_files_sha256": journal,
-            "migration_files_sha256": sql, "controller_tree": os.environ["PG30_CONTROLLER_TREE"]}
+    identity = {"sources": inputs, "journal_files_sha256": journal,
+                "migration_files_sha256": sql, "controller_tree": os.environ["PG30_CONTROLLER_TREE"]}
+    if formal_pair():
+        identity["journal_tree"] = w.FORMAL_JOURNAL_TREE
+    return identity
 
 
 def context():
