@@ -34,6 +34,7 @@ jobs:
       GREEN_SHA: 6ea04775699d5cf07d79f57e8a3fdb0f2f10b2d2
       GREEN_TREE: fa8db3253e4408ecb756f8e3ce7d78c33af19b07
       PG30_FORMAL_PAIR: ${{ github.ref == 'refs/heads/ci/pg30-411-v63-dualslot' && '411-v63' || '' }}
+      T6_RECIPIENT: ${{ vars.PG30_411_T6_AGE_RECIPIENT }}
       PG30_PRO_MANIFEST_SHA256: ${{ vars.PG30_411_PRO_MANIFEST_SHA256 }}
       PG30_CONTROLLER_TREE: ${{ vars[github.ref == 'refs/heads/ci/pg30-411-v63-dualslot' && 'PG30_411_CONTROLLER_TREE' || 'PG30_WIP398_CONTROLLER_TREE'] }}
       CANDIDATE_SHA: 1334e93955c86e865aaf2f69363545864bda7555
@@ -74,6 +75,7 @@ jobs:
         run: |
           set -euo pipefail
           cd "$GITHUB_WORKSPACE/acceptance-lane"
+          [[ "$T6_RECIPIENT" =~ ^age1[a-z0-9]{58}$ ]]
           python3 -B scripts/ci/pg30-v53/ci_wip398.py --review-pins >> "$GITHUB_ENV"
 
       - name: Restore reviewed history objects without updating refs
@@ -184,6 +186,10 @@ jobs:
           fi
           sudo -n systemctl mask --runtime nginx.service
           sudo -n apt-get update -q
+          if [[ "$PG30_FORMAL_PAIR" == 411-v63 ]]; then
+            sudo -n apt-get install -qy --no-install-recommends age
+            age -r "$T6_RECIPIENT" </dev/null >/dev/null
+          fi
           sudo -n apt-get install -qy --no-install-recommends \
             build-essential make pkg-config curl ca-certificates git perl jq file \
             bison flex m4 autoconf automake libtool cmake libncurses-dev libreadline-dev \
@@ -528,6 +534,16 @@ jobs:
           PY
           )
           exit "$rc_out"
+
+      - name: Seal pending T6 inputs locally for private handoff
+        if: success() && github.ref == 'refs/heads/ci/pg30-411-v63-dualslot'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/acceptance-lane"
+          python3 -B scripts/ci/pg30-v53/t6_handoff.py seal "$PG30_ROOT" "$PG30_ROOT/t6.age" \
+            --recipient "$T6_RECIPIENT" --pair "${PG30_PAIR_SHA256:?}" --controller "$GITHUB_SHA"
+          # No transport is authorized here. Keep the envelope outside public artifacts.
 
       - name: Print public verdict summary
         if: always() && env.PG30_EVIDENCE != ''

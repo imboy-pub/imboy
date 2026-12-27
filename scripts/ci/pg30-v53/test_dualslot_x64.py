@@ -660,6 +660,10 @@ class WorkflowAndHoldSplitTests(unittest.TestCase):
             self.assertIn(name, text)
             self.assertNotIn(name, public)
         self.assertNotIn("PG30_ROOT", public)
+        self.assertNotIn("t6.age", public)
+        self.assertLess(text.index("exit \"$rc_out\""), text.index("t6_handoff.py seal"))
+        self.assertIn("success() && github.ref == 'refs/heads/ci/pg30-411-v63-dualslot'", text)
+        self.assertIn('--pair "${PG30_PAIR_SHA256:?}" --controller "$GITHUB_SHA"', text)
 
     def test_preflight_workflow_and_live_exit_code_split_hold_from_readiness_fail(self):
         self.assertEqual(live.EXIT_DIAGNOSTIC_HOLD, 3)
