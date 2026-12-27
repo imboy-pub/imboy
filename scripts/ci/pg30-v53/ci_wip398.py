@@ -42,6 +42,18 @@ def formal_pair():
     return os.getenv("GITHUB_REF") == FORMAL_REF and os.getenv("PG30_FORMAL_PAIR") == "398-v63"
 
 
+def check_formal_selection():
+    from formal_v53 import FORMAL_REF
+    selected = os.getenv("GITHUB_REF") == FORMAL_REF
+    marker = os.getenv("PG30_FORMAL_PAIR")
+    p.require(formal_pair() if selected else marker in (None, ""),
+              "formal branch and 398-v63 pair marker must agree")
+    if selected:
+        pro_manifest_pin()
+        # Current legacy archives must not enter the formal lane.
+        pair_identity()
+
+
 def paired():
     return os.environ.get("GITHUB_REF") == PAIR_REF or formal_pair()
 
@@ -112,6 +124,7 @@ def root():
 
 
 def admission():
+    check_formal_selection()
     p.native_actions()
     env = os.environ
     p.require(active() and env["GITHUB_REPOSITORY"] == "imboy-pub/imboy"

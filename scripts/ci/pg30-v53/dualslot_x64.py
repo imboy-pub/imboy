@@ -2780,6 +2780,7 @@ def _otp_entry(prefix, name):
 def _rehearse_inner(args, job_root, stack, state, base):
     global controller
     state["preflight_check"] = "controller"
+    ci.check_formal_selection()
     repo = args.repo.resolve(strict=True)
     if controller is None:
         sys.path.insert(0, str(repo / FIXTURE_REL))

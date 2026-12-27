@@ -50,6 +50,24 @@ class Actions398(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "manifest"):
             fingerprint(valid=False)
 
+    def test_formal_selection_fails_before_fixture_with_legacy_inputs(self):
+        from formal_v53 import FORMAL_REF
+        checks = (
+            (FORMAL_REF, "", "branch and 398-v63"),
+            (ci.PAIR_REF, "398-v63", "branch and 398-v63"),
+            (FORMAL_REF, "398-v63", "Pro feature manifest"),
+        )
+        for ref, marker, message in checks:
+            with patch.dict(os.environ, GITHUB_REF=ref, PG30_FORMAL_PAIR=marker,
+                            PG30_PRO_MANIFEST_SHA256=""), patch.object(ci.p, "native_actions") as native:
+                with self.assertRaisesRegex(ValueError, message):
+                    ci.admission()
+                native.assert_not_called()
+        with patch.dict(os.environ, GITHUB_REF=FORMAL_REF, PG30_FORMAL_PAIR="398-v63",
+                        PG30_PRO_MANIFEST_SHA256="a"*64):
+            with self.assertRaisesRegex(ValueError, "Journal source identity"):
+                ci.check_formal_selection()
+
     def test_only_dedicated_first_push(self):
         event = self.root / "push.json"
         with patch.object(ci.p, "native_actions"), patch.dict(
