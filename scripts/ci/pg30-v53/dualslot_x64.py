@@ -830,6 +830,8 @@ READINESS_CHECKS = frozenset({
 def _readiness_slot(state, check, slot):
     state.update(readiness_check=check, checked_slot=slot)
     state.pop("probe_result", None)
+    state.pop("timeout_snapshot", None)
+    state.pop("startup", None)
 
 
 def validate_public_receipt(doc):
@@ -858,6 +860,18 @@ def validate_public_receipt(doc):
                 prep.require(check == "projector_ownership" and result in (
                     "rpc_failed", "unverified", "halted", "no_status", "invalid_reply"),
                     "invalid projector observation")
+    if "timeout_snapshot" in doc:
+        snap = doc["timeout_snapshot"]
+        prep.require(doc.get("probe_result") == "wait_timeout" and isinstance(snap, dict)
+                     and set(snap) == {"main", "http", "detail"}
+                     and snap["main"] in ("beam", "other", "absent", "unknown")
+                     and type(snap["http"]) is int and (snap["http"] == 0 or 100 <= snap["http"] <= 599)
+                     and snap["detail"] in ("refused", "timeout", "transport", "http_error",
+                                            "invalid_json", "not_ok", "wrong_node", "ready", "unknown"),
+                     "invalid post-timeout snapshot")
+    if "startup" in doc:
+        prep.require("timeout_snapshot" in doc and _valid_startup(doc["startup"]),
+                     "invalid startup diagnostic")
     if "switch_probe" in doc:
         probe = doc["switch_probe"]
         prep.require(doc["kind"] in ("READINESS_FAIL", "STAGE_FAIL")
@@ -2730,10 +2744,117 @@ def _slot_fd_and_app_witness(slot_info, journal_data_dir, otp_dir, epmd_port, co
     }
 
 
+# Only publish categories. Neither the system manager message nor application text is public.
+_UNIT_RESULTS = ("success", "exit-code", "signal", "core-dump", "timeout", "resources",
+                 "oom-kill", "protocol", "watchdog", "start-limit-hit", "unknown")
+_BOOT_HINTS = {
+    "loader": (b"error while loading shared libraries", b"cannot open shared object file"),
+    "permission": (b"permission denied", b"eacces"),
+    "port_busy": (b"eaddrinuse", b"address already in use"),
+    "distribution": (b"failed to register with epmd", b"nodistribution"),
+    "configuration": (b"invalid_env", b"error in config file", b"invalid configuration"),
+    "application": (b"application_start_failure", b"failed_to_start_child", b"application_controller"),
+    "vm": (b"kernel pid terminated", b"init terminating in do_boot", b"failed to create scheduler"),
+}
+
+
+def _valid_startup(info):
+    return (isinstance(info, dict) and set(info) == {"result", "code", "status", "hint"}
+            and info["result"] in _UNIT_RESULTS
+            and info["hint"] in (*_BOOT_HINTS, "empty", "unclassified", "unknown")
+            and ((info["code"] == "unknown" and info["status"] is None)
+                 or (info["code"] in ("exited", "killed", "dumped")
+                     and type(info["status"]) is int and 0 <= info["status"] <= 255)))
+
+
+def _startup_snapshot(slot):
+    info = dict(result="unknown", code="unknown", status=None, hint="unknown")
+    unit = slot.get("unit", "")
+    if not UNIT_RE.fullmatch(unit):
+        return info
+    # --collect may have unloaded this unit. Only PID 1 records for this random unit.
+    try:
+        rows = prep.command(["sudo", "-n", "journalctl", "-b", "--no-pager", "-n", "32",
+                             "-o", "json", "--output-fields=UNIT,UNIT_RESULT,EXIT_CODE,EXIT_STATUS",
+                             "_PID=1", f"UNIT={unit}"], "owned slot exit fields", timeout=3)
+        for line in rows.splitlines():
+            row = json.loads(line)
+            if not isinstance(row, dict) or row.get("UNIT") != unit:
+                continue
+            if row.get("UNIT_RESULT") in _UNIT_RESULTS:
+                info["result"] = row["UNIT_RESULT"]
+            status = row.get("EXIT_STATUS")
+            if (row.get("EXIT_CODE") in ("exited", "killed", "dumped")
+                    and isinstance(status, str) and re.fullmatch("[0-9]{1,3}", status)
+                    and int(status) <= 255):
+                info.update(code=row["EXIT_CODE"], status=int(status))
+    except (ValueError, OSError, subprocess.TimeoutExpired):
+        pass
+    try:
+        path = prep.regular(slot["release"].parent / "backend.private.log")
+        with path.open("rb") as stream:
+            stream.seek(max(0, os.fstat(stream.fileno()).st_size - 65536))
+            tail = stream.read(65536).lower()
+        info["hint"] = next((name for name, marks in _BOOT_HINTS.items()
+                             if any(mark in tail for mark in marks)), "unclassified" if tail else "empty")
+    except (ValueError, OSError, KeyError):
+        pass
+    return info
+
+
+def _timeout_snapshot(controller_mod, slot):
+    """One fresh observation after failure. Never authorize readiness or export raw errors."""
+    snap = {"main": "unknown", "http": 0, "detail": "unknown"}
+    try:
+        pid = _unit_main_pid(slot["unit"])
+        if pid == 0:
+            snap["main"] = "absent"
+        else:
+            name = Path(f"/proc/{pid}/comm").read_text().strip()
+            snap["main"] = "beam" if name in ("beam.smp", "beam") else "other"
+    except Exception:
+        pass  # systemd or /proc unavailable
+    conn = None
+    try:
+        conn = controller_mod._http_connection(slot["base_url"], 2, None)
+        conn.request("GET", "/readyz")
+        response = conn.getresponse()
+        if not 100 <= response.status <= 599:
+            return snap
+        snap["http"] = response.status
+        if response.status != 200:
+            snap["detail"] = "http_error"
+            return snap
+        body = json.loads(response.read(16 * 1024))
+        if not isinstance(body, dict) or body.get("status") != "ok":
+            snap["detail"] = "not_ok"
+        else:
+            snap["detail"] = "ready" if body.get("node") == slot["node"] else "wrong_node"
+    except ConnectionRefusedError:
+        snap["detail"] = "refused"
+    except TimeoutError:
+        snap["detail"] = "timeout"
+    except OSError:
+        snap["detail"] = "transport"
+    except (json.JSONDecodeError, UnicodeError):
+        snap["detail"] = "invalid_json"
+    except Exception:
+        pass  # diagnostics must not replace the original failure
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+    return snap
+
+
 def _wait_slot_ready(controller_mod, slot_info, state=None):
     ok = controller_mod.wait_http_readyz(slot_info["base_url"], slot_info["node"], 180.0)
     if state is not None and ok is not True:
         state["probe_result"] = "wait_timeout"
+        state["timeout_snapshot"] = _timeout_snapshot(controller_mod, slot_info)
+        state["startup"] = _startup_snapshot(slot_info)
     prep.require(ok is True, f"{slot_info['slot']} direct /readyz did not become ready")
     st, body = _http_json(slot_info["base_url"] + "/readyz", 5.0)
     if state is not None:
@@ -3590,6 +3711,10 @@ def _run(args):
                 sections["checked_slot"] = state["checked_slot"]
                 if "probe_result" in state:
                     sections["probe_result"] = state["probe_result"]
+                if "timeout_snapshot" in state:
+                    sections["timeout_snapshot"] = state["timeout_snapshot"]
+                    if "startup" in state:
+                        sections["startup"] = state["startup"]
         if phase == "inflight_persistent" and "switch_probe" in state:
             sections["switch_probe"] = state["switch_probe"]
         if phase == "slot_start" and state.get("starting_slot") in ("blue", "green"):

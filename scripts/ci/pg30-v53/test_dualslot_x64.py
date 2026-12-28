@@ -392,6 +392,84 @@ class ReadinessTests(unittest.TestCase):
                   self.assertRaises((PermissionError, ValueError))):
                 dsl._open_journal_data_fds("unit", "/journal")
 
+    def test_timeout_snapshot_never_overrides_failure(self):
+        slot = dict(slot="blue", node="expected", base_url="http://blue", unit="test")
+        for code, raw, detail in (
+            (503, b"private", "http_error"), (200, b"private", "invalid_json"),
+            (200, b'{"status":"private"}', "not_ok"),
+            (200, b'{"status":"ok","node":"private"}', "wrong_node"),
+            (200, b'{"status":"ok","node":"expected"}', "ready"),
+        ):
+            state = dict(readiness_check="blue_http", checked_slot="blue")
+            with (patch.object(dsl, "_unit_main_pid", return_value=12),
+                  patch.object(Path, "read_text", return_value="beam.smp"),
+                  patch.object(dsl.controller, "wait_http_readyz", return_value=False) as wait,
+                  patch.object(dsl.controller, "_http_connection") as connect):
+                connect.return_value.getresponse.return_value = SimpleNamespace(status=code, read=lambda n: raw)
+                with self.assertRaisesRegex(ValueError, "did not become ready"):
+                    dsl._wait_slot_ready(dsl.controller, slot, state)
+                wait.assert_called_once_with("http://blue", "expected", 180.0)
+                connect.return_value.close.assert_called_once()
+            snap = state["timeout_snapshot"]
+            self.assertEqual(snap, dict(main="beam", http=code, detail=detail))
+            doc = dsl.make_public_receipt("FAIL", "READINESS_FAIL", "readiness", {}, state)
+            self.assertNotIn("private", json.dumps(doc))
+            for bad in (dict(raw="private"), dict(main="private"), dict(http=True), dict(detail="private")):
+                with self.assertRaises(ValueError):
+                    dsl.validate_public_receipt(doc | {"timeout_snapshot": snap | bad})
+            dsl._readiness_slot(state, "green_http", "green")
+            self.assertNotIn("timeout_snapshot", state)
+
+    def test_collected_slot_exit_evidence_is_scoped_and_redacted(self):
+        unit = "pg30-0123456789abcdef.service"
+        records = [dict(UNIT=unit, EXIT_CODE="exited", EXIT_STATUS="127", MESSAGE="private"),
+                   dict(UNIT=unit, UNIT_RESULT="exit-code"),
+                   dict(UNIT="foreign.service", EXIT_CODE="killed", EXIT_STATUS="9"),
+                   dict(UNIT=unit, UNIT_RESULT="private", EXIT_CODE="exited", EXIT_STATUS="999")]
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+                dsl.prep, "command", return_value="\n".join(map(json.dumps, records))) as cmd:
+            path = Path(tmp) / "backend.private.log"
+            path.write_bytes(b"private error while loading shared libraries: private")
+            slot = dict(unit=unit, release=Path(tmp) / "release")
+            info = dsl._startup_snapshot(slot)
+            self.assertIn("UNIT=" + unit, cmd.call_args.args[0])
+            self.assertIn("_PID=1", cmd.call_args.args[0])
+            self.assertEqual(info, dict(result="exit-code", code="exited", status=127, hint="loader"))
+            state = dict(readiness_check="blue_http", checked_slot="blue", probe_result="wait_timeout",
+                         timeout_snapshot=dict(main="absent", http=0, detail="refused"), startup=info)
+            doc = dsl.make_public_receipt("FAIL", "READINESS_FAIL", "readiness", {}, state)
+            self.assertNotIn("private", json.dumps(doc))
+            for bad in (dict(status=True), dict(status=-1), dict(hint="private"), dict(raw="private"),
+                        dict(result="private"), dict(code="private")):
+                with self.assertRaises(ValueError):
+                    dsl.validate_public_receipt(doc | {"startup": info | bad})
+            dsl._readiness_slot(state, "green_http", "green")
+            self.assertNotIn("startup", state)
+
+    def test_exit_snapshot_missing_records_does_not_invent_exit(self):
+        unknown = dict(result="unknown", code="unknown", status=None, hint="unknown")
+        with patch.object(dsl.prep, "command", side_effect=ValueError("private")) as command:
+            self.assertEqual(dsl._startup_snapshot(dict(unit="other.service")), unknown)
+            command.assert_not_called()
+            slot = dict(unit="pg30-0123456789abcdef.service")
+            self.assertEqual(dsl._startup_snapshot(slot), unknown)
+            with tempfile.TemporaryDirectory() as tmp:
+                slot["release"] = Path(tmp) / "release"
+                path = Path(tmp) / "backend.private.log"
+                path.write_bytes(b"eacces" + b"x" * 65536 + b"failed_to_start_child")
+                self.assertEqual(dsl._startup_snapshot(slot), unknown | {"hint": "application"})
+                path.unlink()
+                path.symlink_to(__file__)
+                self.assertEqual(dsl._startup_snapshot(slot), unknown)
+
+    def test_timeout_transport_snapshot(self):
+        for err, detail in ((ConnectionRefusedError, "refused"), (TimeoutError, "timeout"),
+                            (ConnectionResetError, "transport")):
+            with (patch.object(dsl, "_unit_main_pid", return_value=0),
+                  patch.object(dsl.controller, "_http_connection", side_effect=err("private"))):
+                snap = dsl._timeout_snapshot(dsl.controller, dict(unit="test", base_url="http://blue"))
+            self.assertEqual(snap, dict(main="absent", http=0, detail=detail))
+
     def test_wait_timeout_and_switch_probe_are_bounded(self):
         slot = dict(slot="blue", node=dsl.BLUE_NODE, base_url="http://blue")
         state = dict(readiness_check="blue_http", checked_slot="blue")
