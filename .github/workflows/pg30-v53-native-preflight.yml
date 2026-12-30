@@ -378,7 +378,13 @@ jobs:
           [[ "$(git -C "$green_repo" rev-parse --verify "$GREEN_SHA^{commit}")" == "$GREEN_SHA" ]]
           [[ "$(git -C "$green_repo" rev-parse "$GREEN_SHA^{tree}")" == "$GREEN_TREE" ]]
           pg30_mark bluegreen_rehearsal START 0 not_finished
-          test ! -e "$PG30_ROOT/green-build"
+          # OTP embeds absolute source/include paths in debug_info, so the shared
+          # Journal dependency compiles to the same machine BEAM bytes only when
+          # both artifacts use the same absolute out path. Keep blue's finished
+          # build under blue-build and build green at the original out path.
+          test ! -e "$PG30_ROOT/blue-build"
+          mv -- "$PG30_ROOT/backend-out" "$PG30_ROOT/blue-build"
+          test ! -e "$PG30_ROOT/backend-out"
           image=$(cat "$PG30_ROOT/publisher-image-id")
           [[ $image =~ ^sha256:[0-9a-f]{64}$ ]]
           if ! docker run --rm --pull=never --platform linux/amd64 --user "$(id -u):$(id -g)" \
@@ -389,19 +395,19 @@ jobs:
               -e "LD_LIBRARY_PATH=$pg/lib" \
               "$image" \
               bash "$green_repo/deploy/native-shell/tools/build-backend.sh" \
-                --repo "$green_repo" --sha "$GREEN_SHA" --out "$PG30_ROOT/green-build" --jobs 3 \
+                --repo "$green_repo" --sha "$GREEN_SHA" --out "$PG30_ROOT/backend-out" --jobs 3 \
               > "$PG30_ROOT/green-build.private.log" 2>&1; then
             pg30_mark bluegreen_rehearsal FAIL 1 unclassified_in_stage
             exit 1
           fi
-          (cd "$PG30_ROOT/green-build/backend" && sha256sum --quiet -c BUILD_FILES.sha256)
           (cd "$PG30_ROOT/backend-out/backend" && sha256sum --quiet -c BUILD_FILES.sha256)
+          (cd "$PG30_ROOT/blue-build/backend" && sha256sum --quiet -c BUILD_FILES.sha256)
           python3 - "$PG30_ROOT" "$PG30_EVIDENCE" "$CANDIDATE_SHA" "$GREEN_SHA" "$GREEN_TREE" "$JOURNAL_SHA" <<'PY'
           import glob, hashlib, json, pathlib, sys
           root, evidence = map(pathlib.Path, sys.argv[1:3])
           blue_sha, green_sha, green_tree, journal_sha = sys.argv[3:7]
-          blue_dir = root / "backend-out" / "backend"
-          green_dir = root / "green-build" / "backend"
+          blue_dir = root / "blue-build" / "backend"
+          green_dir = root / "backend-out" / "backend"
           def info(p, sha):
               source = (p / "delivery-build/source.txt").read_text().splitlines()
               assert source and source[0] == sha, (p, source[:1])
@@ -429,8 +435,8 @@ jobs:
           rc=0
           "$python" -B "$lane/dualslot_x64.py" \
             --repo "$repo" \
-            --blue-release "$PG30_ROOT/backend-out/backend" \
-            --green-release "$PG30_ROOT/green-build/backend" \
+            --blue-release "$PG30_ROOT/blue-build/backend" \
+            --green-release "$PG30_ROOT/backend-out/backend" \
             --owned "$PG30_OWNED_DIR" \
             --otp "$PG30_ROOT/otp" \
             --psql "$pg/bin/psql" \
@@ -491,7 +497,7 @@ jobs:
           pg30_mark fixture_reset START 0 not_finished
           rc=0
           python3 -B "$lane/fixture_reset_v53.py" \
-            --repo "$repo" --build "$PG30_ROOT/backend-out/work/imboy" \
+            --repo "$repo" --build "$PG30_ROOT/blue-build/work/imboy" \
             --owned "$PG30_OWNED_DIR" --psql "$pg/bin/psql" \
             --escript "$PG30_ROOT/otp/bin/escript" \
             > "$PG30_ROOT/fixture-reset.private.log" 2>&1 || rc=$?

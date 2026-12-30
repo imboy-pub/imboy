@@ -1219,5 +1219,19 @@ class SlotPinTests(unittest.TestCase):
         self.assertIn('(GREEN_NODE.split("@", 1)[0], str(ports["dist_green"]))', source)
 
 
+class GreenBuildPathTests(unittest.TestCase):
+    def test_green_artifact_reuses_the_blue_out_path_for_identical_journal_beams(self):
+        text = OLD_WORKFLOW.read_text()
+        move = 'mv -- "$PG30_ROOT/backend-out" "$PG30_ROOT/blue-build"'
+        green = '--out "$PG30_ROOT/backend-out" --jobs 3'
+        self.assertIn(move, text)
+        self.assertIn(green, text)
+        self.assertLess(text.index(move), text.index(green))
+        self.assertIn('--blue-release "$PG30_ROOT/blue-build/backend"', text)
+        self.assertIn('--green-release "$PG30_ROOT/backend-out/backend"', text)
+        self.assertIn('--build "$PG30_ROOT/blue-build/work/imboy"', text)
+        self.assertNotIn('--out "$PG30_ROOT/green-build"', text)
+
+
 if __name__ == "__main__":
     unittest.main()
