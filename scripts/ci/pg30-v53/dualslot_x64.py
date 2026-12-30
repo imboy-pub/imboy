@@ -1926,7 +1926,7 @@ def _read_only_mtls_negative(otp_dir, blue_release, ports, certs):
         "_ -> erlang:error(unexpected_read_only_reply) end, "
         "catch ssl:close(Sock), "
         'false = imboy_journal_transport:op_allowed(<<"read_only">>, <<"set_lease_fence">>, #{}), '
-        'io:format("ro_negative_ok~n")'
+        'io:format("ro_negative_ok~n"), halt(0)'
     )
     env = erl_probe_env(otp_dir, ports["epmd"])
     args = [str(Path(otp_dir) / "bin/erl"), "+S", "2:2", "-noshell", "-pa"] + [str(p) for p in ebins] + ["-eval", body]

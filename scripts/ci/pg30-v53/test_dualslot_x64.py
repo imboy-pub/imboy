@@ -1249,6 +1249,41 @@ class FailureDiagnosticTests(unittest.TestCase):
         self.assertIn('sections["failure_class"] = exc_name', src)
 
 
+class StandaloneEvalTerminationTests(unittest.TestCase):
+    """`erl -noshell -eval Expr` never stops by itself: every one-shot probe must halt."""
+
+    def test_read_only_mtls_negative_eval_body_halts_explicitly(self):
+        captured = {}
+
+        def fake_command(args, label, *, timeout=30, cwd=None, env=None, data=None):
+            captured["args"] = list(args)
+            captured["label"] = label
+            captured["timeout"] = timeout
+            return "ro_negative_ok\n"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            release = Path(tmp) / "release"
+            (release / "lib" / "imboy_journal-0.1.0" / "ebin").mkdir(parents=True)
+            certs = {"ca": str(Path(tmp) / "ca.pem"), "ro_cert": str(Path(tmp) / "ro.crt"),
+                     "ro_key": str(Path(tmp) / "ro.key")}
+            with patch.object(dsl.prep, "command", side_effect=fake_command):
+                result = dsl._read_only_mtls_negative(
+                    Path(tmp) / "otp", release, {"j_tls": 24444, "epmd": 24369}, certs)
+        self.assertEqual(result, {"read_only_op_allowed_contract_false": True,
+                                  "read_only_mtls_write_rejected": True})
+        args = captured["args"]
+        self.assertEqual(args[1:5], ["+S", "2:2", "-noshell", "-pa"])
+        self.assertNotIn("-name", args)
+        body = args[args.index("-eval") + 1]
+        self.assertTrue(body.endswith('io:format("ro_negative_ok~n"), halt(0)'), body)
+        self.assertIn('false = imboy_journal_transport:op_allowed(<<"read_only">>, <<"set_lease_fence">>, #{})', body)
+
+    def test_live_one_shot_eval_probes_halt_explicitly(self):
+        source = Path(live.__file__).read_text()
+        self.assertIn('ok = file:write_file(os:getenv(\\"PG30_PUBLIC_KEY_FILE\\"), Pub, [exclusive]), halt(0).', source)
+        self.assertIn('io:format("~B|~s|~B~n", [V, SHA, Effective]), halt(0).', source)
+
+
 class SlotPinTests(unittest.TestCase):
     def test_expected_epmd_registrations_derive_from_slot_nodes(self):
         source = Path(dsl.__file__).read_text()
