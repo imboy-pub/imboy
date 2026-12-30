@@ -811,13 +811,20 @@ class WorkflowAndHoldSplitTests(unittest.TestCase):
         self.assertIn("parser.exit(EXIT_DIAGNOSTIC_HOLD", live_src)
         self.assertIn("except DiagnosticHold as hold:", live_src)
         self.assertIn("except Exception:", live_src)
+        self.assertIn("PG30_DIAGNOSTIC_HOLD stage=sequential_restart_diagnostic formal_pg30=NOT_RUN", live_src)
         wf = OLD_WORKFLOW.read_text()
+        # The diagnostic hold lives in live_v53; the reviewed branch workflow
+        # runs the formal lane through a validating verdict helper and never
+        # translates a diagnostic or partial lane into a PASS line itself.
+        self.assertIn("--confirm-owned-formal-1800s", wf)
+        self.assertIn("formal_verdict_v53.py", wf)
+        self.assertIn("bluegreen_proof_v53.py", wf)
+        self.assertIn("dualslot_x64.py", wf)
+        self.assertIn("--lane-rc \"$rc\"", wf)
         self.assertIn("if ((rc != 0 && rc != 3)); then", wf)
-        self.assertIn("phase1_live_readiness=FAIL\\ndiagnostic_hold=NONE", wf)
-        self.assertIn("phase1_live_readiness=PASS\\ndiagnostic_hold=HOLD", wf)
         self.assertNotIn("diagnostic_hold=PASS", wf)
         for forbidden in ("short_window=PASS", "formal_pg30=PASS", "blue_green_rollback=PASS",
-                          "a2_a3_a4=PASS"):
+                          "a2_a3_a4=PASS", "negative_controls=PASS"):
             self.assertNotIn(forbidden, wf)
 
 

@@ -21,6 +21,7 @@ from types import SimpleNamespace
 from typing import IO
 
 import baseline_fixture_v53 as membership
+import bluegreen_proof_v53 as proof
 import bluegreen_v53 as bluegreen
 import formal_v53 as formal
 import live_readyz_diagnostics as diag
@@ -577,19 +578,23 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check-host-policy", action="store_true")
     parser.add_argument("--confirm-owned-short-95s", action="store_true")
+    parser.add_argument("--confirm-owned-formal-1800s", action="store_true")
     inputs = ("repo", "owned", "publisher", "archive", "psql", "otp")
     for name in inputs:
         parser.add_argument("--" + name, type=Path)
     args = parser.parse_args()
     available = sum(getattr(args, name) is not None for name in inputs)
-    if (args.check_host_policy and (available != 0 or args.confirm_owned_short_95s)) or (
+    requested = args.confirm_owned_short_95s or args.confirm_owned_formal_1800s
+    if args.confirm_owned_short_95s and args.confirm_owned_formal_1800s:
+        parser.error("choose either the sequential diagnostic or the formal blue-green lane")
+    if (args.check_host_policy and (available != 0 or requested)) or (
             not args.check_host_policy and available != len(inputs)):
         parser.error("choose host-policy preflight or supply all same-job readiness inputs")
     stage = "host"
     try:
         os.umask(0o077)
         if not args.check_host_policy:
-            formal.authorize(args.confirm_owned_short_95s, os.environ)
+            formal.authorize(requested, os.environ)
         prep.native_actions()
         stage = "loopback_policy"
         prove_backend_cgroup()
@@ -639,7 +644,7 @@ def main():
         import pg30v52_controller as controller
         os.environ["PSYCOPG_IMPL"] = "python"
         import psycopg
-        if args.confirm_owned_short_95s:
+        if requested:
             from websockets.asyncio.client import connect
             prep.require(callable(connect), "missing stock short WebSocket runtime")
         prep.require(psycopg.pq.version() == 180007, "stock SQL runner must use native PG18.7 libpq")
@@ -775,6 +780,40 @@ def main():
                 hold_report = validate_public_receipt(
                     StringIO(json.dumps(report, sort_keys=True)), pg, candidate)
                 raise DiagnosticHold(hold_report)
+            if args.confirm_owned_formal_1800s:
+                # Formal lane: only a PASS blue-green admission document derived
+                # from the same-job dual-slot rehearsal (never a sequential
+                # diagnostic) opens the fixed 95s window, the reviewed negative
+                # controls and the 1800s long window on this owned fixture.
+                stage = "bluegreen_gate"
+                bg_doc = json.loads(prep.regular(job / proof.OUTPUT).read_text())
+                gate = formal.validate_bluegreen(bg_doc, candidate, pg)
+                prep.require(gate.get("a2_a3_a4") == "PASS"
+                             and gate.get("blue_green_rollback") == "PASS",
+                             "blue-green admission gate did not pass")
+                tokens = json.loads(prep.regular(root / TOKENS).read_text())
+                short.valid_tokens(tokens, controller.decode_token_claims, TARGET_ROLES, time.time())
+                bind = lambda: bind_stock(controller, cfg, pg, candidate)
+                stage = "baseline_membership"
+                from io import StringIO
+                ready = validate_public_receipt(StringIO(json.dumps(report, sort_keys=True)), pg, candidate)
+                prep.write_json(job / "formal-lane-readiness.private.json", ready)
+                admit_owned_membership(
+                    bind, seen,
+                    lambda query: sql(query, NATIVE_USER, app),
+                    lambda epoch: membership.journal_roster(native / "bin/erl", cfg, pg, env,
+                                                            private_value(root / "cookie", 48), epoch),
+                    lambda: membership.self_leave(controller, cfg, tokens["dave"],
+                                                  controller.fixture_signing_key(root / HMAC_PATH),
+                                                  root / "empty-membership-frames"),
+                    lambda record: prep.write_json(job / membership.PROOF, record),
+                )
+                stage = "fixed_formal"
+                formal_proof = formal.run(controller, cfg, root, env, pg, candidate, seen, GROUP,
+                                          repo, Path(sys.executable), rtc_seed_sql(psql, pg, control),
+                                          TOKENS, HMAC_PATH, bind, job / formal.FORMAL_FAILURE,
+                                          bluegreen=bg_doc, short_output=job / short.SHORT_OUTPUT)
+                prep.write_json(job / formal.FORMAL_OUTPUT, formal_proof)
         stage = "receipt"
         from io import StringIO
         validated = validate_public_receipt(StringIO(json.dumps(report, sort_keys=True)), pg, candidate)

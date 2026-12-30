@@ -36,8 +36,8 @@ jobs:
     env:
       BLUE_SHA: 940ee56d20882ab1be960268a6bf72e44635eb73
       BLUE_TREE: 1c66c6b6812c46375798e9deef175422544f75fd
-      GREEN_SHA: 6ea04775699d5cf07d79f57e8a3fdb0f2f10b2d2
-      GREEN_TREE: fa8db3253e4408ecb756f8e3ce7d78c33af19b07
+      GREEN_SHA: 7d0fe85048a24b5a7e15c1c00a8d6b94799aa2d9
+      GREEN_TREE: 8529c4d62f4bcb8f73dc1903e2742da46c95d6f8
       PG30_FORMAL_PAIR: ${{ github.ref == 'refs/heads/ci/pg30-411-v63-dualslot' && '411-v63' || '' }}
       PG30_APPROVED_SHA: ${{ vars.PG30_411_T6_APPROVED_SHA }}
       PG30_ORAS_SHA256: ${{ vars.PG30_411_ORAS_BINARY_SHA256 }}
@@ -144,9 +144,11 @@ jobs:
           [[ "$(git -C "$lane_repo" rev-parse --verify "$GREEN_SHA^{commit}")" == "$GREEN_SHA" ]]
           [[ "$(git -C "$lane_repo" rev-parse "$GREEN_SHA^{tree}")" == "$GREEN_TREE" ]]
           [[ "$(git -C "$lane_repo" rev-parse --verify "$BLUE_SHA^{commit}")" == "$BLUE_SHA" ]]
-          # The 397 naming bases must match. The two frozen build inputs are checked separately.
-          diff_empty=$(git -C "$lane_repo" diff --stat "$BLUE_SHA" "$GREEN_SHA" -- src include config priv deploy/native-shell)
-          [[ -z "$diff_empty" ]]
+          # Both slots must pin the same frozen Journal: the green artifact is the
+          # pre-candidate v66 commit, so src/ differs while the Journal pin and the
+          # published message contracts stay identical.
+          [[ "$(git -C "$lane_repo" show "$GREEN_SHA:include/deps.mk" | grep -c "dep_imboy_journal = git .* $JOURNAL_SHA\$")" == "1" ]]
+          [[ "$(git -C "$GITHUB_WORKSPACE/backend-frozen" show "$BLUE_SHA:include/deps.mk" | grep -c "dep_imboy_journal = git .* $JOURNAL_SHA\$")" == "1" ]]
           root=$(mktemp -d "$RUNNER_TEMP/pg30-dsl-XXXXXXXX")
           mkdir -m 700 "$root/evidence"
           if [[ "$PG30_FORMAL_PAIR" == 411-v63 ]]; then
@@ -165,7 +167,7 @@ jobs:
             if [[ "$PG30_FORMAL_PAIR" == 411-v63 ]]; then
               printf 'formal_journal_sha=%s\n' "${PG30_411_JOURNAL:?}"
             fi
-            printf 'journal_sha=%s\nsrc_diff_between_slots=empty\npg_policy=NEVER_STOP\njournal_policy=START_ONCE_NEVER_RESTART\n' "$JOURNAL_SHA"
+            printf 'journal_sha=%s\nsrc_diff_between_slots=non_empty_same_journal_contracts\npg_policy=NEVER_STOP\njournal_policy=START_ONCE_NEVER_RESTART\n' "$JOURNAL_SHA"
             printf 'short_window=NOT_RUN\nformal_window=NOT_RUN\n'
           } | tee "$root/evidence/admission.txt"
 

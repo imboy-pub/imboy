@@ -50,9 +50,9 @@ except ImportError:  # pragma: no cover - offline pure-function tests do not nee
 BLUE_SHA = "940ee56d20882ab1be960268a6bf72e44635eb73"
 BLUE_TREE = "1c66c6b6812c46375798e9deef175422544f75fd"
 BLUE_NODE = "prod_940ee56d2@127.0.0.1"
-GREEN_SHA = "6ea04775699d5cf07d79f57e8a3fdb0f2f10b2d2"
-GREEN_TREE = "fa8db3253e4408ecb756f8e3ce7d78c33af19b07"
-GREEN_NODE = "prod_6ea047756@127.0.0.1"
+GREEN_SHA = "7d0fe85048a24b5a7e15c1c00a8d6b94799aa2d9"
+GREEN_TREE = "8529c4d62f4bcb8f73dc1903e2742da46c95d6f8"
+GREEN_NODE = "prod_7d0fe8504@127.0.0.1"
 JOURNAL_SHA = "0227e190929ac032f775ee416661b846ae1cec7c"
 MACHINE_VERSION = 63 if ci.paired() else 65
 MACHINE_MODULE = "imboy_journal_decision_machine" if ci.paired() else "imboy_journal_wal_machine"
@@ -899,8 +899,8 @@ def pins_block():
         "machine_version": MACHINE_VERSION,
         "src_diff_empty": False,
         "tree_identity_differs": BLUE_TREE != GREEN_TREE,
-        "candidate_pin_note": "src/ diff between 940ee56d2 and 6ea047756 is not empty; the v66 candidate "
-                              "changes src/, so the legacy dual-slot pair needs a fresh green archive",
+        "candidate_pin_note": "blue 940ee56d2 and green 7d0fe8504 both pin Journal 0227e190 (v66); "
+                              "src/ differs in five lint/guard modules with identical message contracts",
     }
 
 
@@ -1690,6 +1690,7 @@ async def _business_async(controller_mod, ws_url, tokens, signing_key, raw_dir, 
         return frame, conv_seq, {
             "a2_send_ok": True, "a3_attempts": 2, "a4_ack_confirmed": True,
             "same_conv_seq": same_seq, "idempotent_rejected": idem_rej,
+            "a2_message_id": mid,
         }
     finally:
         for c in (alice, bob, alice2):
@@ -2902,7 +2903,8 @@ def _otp_entry(prefix, name):
 def _rehearse_inner(args, job_root, stack, state, base):
     global controller
     state["preflight_check"] = "controller"
-    ci.check_formal_selection()
+    if not ci.public_legacy_formal():
+        ci.check_formal_selection()
     repo = args.repo.resolve(strict=True)
     if controller is None:
         sys.path.insert(0, str(repo / FIXTURE_REL))

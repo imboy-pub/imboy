@@ -21,7 +21,7 @@ jobs:
   native-candidate:
     if: github.repository == 'imboy-pub/imboy' && github.event.created && !github.event.forced && !github.event.deleted && github.run_attempt == 1
     runs-on: ubuntu-24.04
-    timeout-minutes: 300
+    timeout-minutes: 360
     defaults:
       run:
         working-directory: backend-frozen
@@ -29,6 +29,10 @@ jobs:
       PG30_WIP398_SHA256: ${{ vars.PG30_WIP398_SHA256 }}
       CANDIDATE_SHA: 940ee56d20882ab1be960268a6bf72e44635eb73
       CANDIDATE_TREE: 1c66c6b6812c46375798e9deef175422544f75fd
+      # Green dual-slot artifact: pre-candidate v66 commit with the same
+      # Journal pin (0227e190) and message contracts, different src build.
+      GREEN_SHA: 7d0fe85048a24b5a7e15c1c00a8d6b94799aa2d9
+      GREEN_TREE: 8529c4d62f4bcb8f73dc1903e2742da46c95d6f8
       JOURNAL_SHA: 0227e190929ac032f775ee416661b846ae1cec7c
       # Official Docker Library Ubuntu 24.04, reviewed linux/amd64 child manifest.
       UBUNTU_IMAGE: docker.io/library/ubuntu@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a
@@ -351,7 +355,155 @@ jobs:
             printf 'wip398_build=VERIFIED\nmigration_head=398\nfixture_base_only=397\n' >> "$PG30_EVIDENCE/verdict.txt"
           fi
 
-      - name: Verify readiness and collect the sequential-restart diagnostic (formal HOLD)
+      - name: Build the green dual-slot artifact and derive the blue-green admission proof
+        if: github.ref == 'refs/heads/ci/pg30-latest-main-x64-formal'
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          repo="$GITHUB_WORKSPACE/backend-frozen"
+          green_repo="$GITHUB_WORKSPACE/acceptance-lane"
+          lane="$green_repo/scripts/ci/pg30-v53"
+          pg=/opt/imboy/runtime/postgresql
+          export PATH="$PG30_ROOT/otp/bin:$PATH" LD_LIBRARY_PATH="$pg/lib"
+          export PG30_DIAGNOSTICS_FILE="$PG30_EVIDENCE/fixture-stages.tsv"
+          source "$lane/diagnostics.sh"
+          python="$PG30_ROOT/live-venv/bin/python"
+          if systemctl is-active --quiet nginx.service; then
+            echo 'Host nginx.service must stay inactive/masked' >&2
+            exit 1
+          fi
+          [[ "$(git -C "$repo" rev-parse HEAD)" == "$CANDIDATE_SHA" ]]
+          [[ -z "$(git -C "$repo" status --porcelain --untracked-files=normal)" ]]
+          [[ "$(git -C "$green_repo" rev-parse --verify "$GREEN_SHA^{commit}")" == "$GREEN_SHA" ]]
+          [[ "$(git -C "$green_repo" rev-parse "$GREEN_SHA^{tree}")" == "$GREEN_TREE" ]]
+          pg30_mark bluegreen_rehearsal START 0 not_finished
+          test ! -e "$PG30_ROOT/green-build"
+          image=$(cat "$PG30_ROOT/publisher-image-id")
+          [[ $image =~ ^sha256:[0-9a-f]{64}$ ]]
+          if ! docker run --rm --pull=never --platform linux/amd64 --user "$(id -u):$(id -g)" \
+              --mount "type=bind,src=$green_repo,dst=$green_repo,readonly" \
+              --mount "type=bind,src=$PG30_ROOT,dst=$PG30_ROOT" --mount "type=bind,src=${pg%/*},dst=${pg%/*}" \
+              -e "HOME=$PG30_ROOT/build-home" \
+              -e "PATH=$PG30_ROOT/otp/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+              -e "LD_LIBRARY_PATH=$pg/lib" \
+              "$image" \
+              bash "$green_repo/deploy/native-shell/tools/build-backend.sh" \
+                --repo "$green_repo" --sha "$GREEN_SHA" --out "$PG30_ROOT/green-build" --jobs 3 \
+              > "$PG30_ROOT/green-build.private.log" 2>&1; then
+            pg30_mark bluegreen_rehearsal FAIL 1 unclassified_in_stage
+            exit 1
+          fi
+          (cd "$PG30_ROOT/green-build/backend" && sha256sum --quiet -c BUILD_FILES.sha256)
+          (cd "$PG30_ROOT/backend-out/backend" && sha256sum --quiet -c BUILD_FILES.sha256)
+          python3 - "$PG30_ROOT" "$PG30_EVIDENCE" "$CANDIDATE_SHA" "$GREEN_SHA" "$GREEN_TREE" "$JOURNAL_SHA" <<'PY'
+          import glob, hashlib, json, pathlib, sys
+          root, evidence = map(pathlib.Path, sys.argv[1:3])
+          blue_sha, green_sha, green_tree, journal_sha = sys.argv[3:7]
+          blue_dir = root / "backend-out" / "backend"
+          green_dir = root / "green-build" / "backend"
+          def info(p, sha):
+              source = (p / "delivery-build/source.txt").read_text().splitlines()
+              assert source and source[0] == sha, (p, source[:1])
+              env = dict(l.split("=", 1) for l in (p / "delivery-build/build.env").read_text().splitlines() if "=" in l)
+              assert env["SOURCE_SHA"] == sha and env["PRODUCT_PROFILE"] == "phase1_delivery"
+              deps = (p / "delivery-build/dependency-commits.tsv").read_text().splitlines()
+              rows = [l.split("\t") for l in deps if l.startswith("imboy_journal\t")]
+              assert rows == [["imboy_journal", journal_sha]], rows
+              manifest = (p / "BUILD_FILES.sha256").read_bytes()
+              return {"path": str(p), "source_sha": env["SOURCE_SHA"],
+                      "manifest_sha256": hashlib.sha256(manifest).hexdigest()}
+          def machine(p):
+              found = glob.glob(str(p / "lib/imboy_journal-*/ebin/imboy_journal_wal_machine.beam"))
+              assert len(found) == 1, found
+              return hashlib.sha256(pathlib.Path(found[0]).read_bytes()).hexdigest()
+          blue, green = info(blue_dir, blue_sha), info(green_dir, green_sha)
+          assert blue["manifest_sha256"] != green["manifest_sha256"], "artifact manifests must differ"
+          assert machine(blue_dir) == machine(green_dir), "journal wal machine beam differs between slots"
+          doc = {"blue": blue, "green": green, "green_tree": green_tree,
+                 "distinct_release_dirs": True, "distinct_manifest_sha256": True,
+                 "journal_wal_machine_beam_identical": True}
+          (evidence / "artifact-binding.json").write_text(json.dumps(doc, sort_keys=True, indent=2) + "\n")
+          PY
+          dsl="$PG30_ROOT/dualslot"
+          rc=0
+          "$python" -B "$lane/dualslot_x64.py" \
+            --repo "$repo" \
+            --blue-release "$PG30_ROOT/backend-out/backend" \
+            --green-release "$PG30_ROOT/green-build/backend" \
+            --owned "$PG30_OWNED_DIR" \
+            --otp "$PG30_ROOT/otp" \
+            --psql "$pg/bin/psql" \
+            --out "$dsl" > "$PG30_ROOT/dualslot.private.log" 2>&1 || rc=$?
+          if ((rc != 0 && rc != 3)); then
+            pg30_mark bluegreen_rehearsal FAIL "$rc" unclassified_in_stage
+            for f in dualslot-failure.json dualslot-native-evidence.json; do
+              if [[ -f "$dsl/$f" && ! -L "$dsl/$f" && -O "$dsl/$f" ]]; then
+                cp -- "$dsl/$f" "$PG30_EVIDENCE/$f"
+              fi
+            done
+            printf 'phase1_live_readiness=NOT_RUN\nshort_window=NOT_RUN\nnegative_controls=NOT_RUN\nformal_pg30=NOT_RUN\nblue_green_rollback=NOT_RUN\na2_a3_a4=NOT_ATTESTED\n' \
+              > "$PG30_EVIDENCE/verdict.txt"
+            exit 2
+          fi
+          pg30_mark bluegreen_rehearsal PASS 0 ok
+          pg30_mark bluegreen_proof START 0 not_finished
+          receipt=dualslot-proof.json
+          if ((rc == 3)); then
+            receipt=dualslot-hold.json
+          fi
+          if ! "$python" -B "$lane/bluegreen_proof_v53.py" \
+              --receipt "$dsl/$receipt" \
+              --native "$dsl/dualslot-native-evidence.json" \
+              --owned "$PG30_OWNED_DIR" \
+              --out "$PG30_ROOT/bluegreen-proof.private.json" \
+              --public-out "$PG30_EVIDENCE/bluegreen-proof.json" \
+              > "$PG30_ROOT/bluegreen-proof.private.log" 2>&1; then
+            pg30_mark bluegreen_proof FAIL 1 unclassified_in_stage
+            for f in dualslot-hold.json dualslot-proof.json dualslot-native-evidence.json dualslot-failure.json; do
+              if [[ -f "$dsl/$f" && ! -L "$dsl/$f" && -O "$dsl/$f" ]]; then
+                cp -- "$dsl/$f" "$PG30_EVIDENCE/$f"
+              fi
+            done
+            printf 'phase1_live_readiness=NOT_RUN\nshort_window=NOT_RUN\nnegative_controls=NOT_RUN\nformal_pg30=NOT_RUN\nblue_green_rollback=NOT_RUN\na2_a3_a4=NOT_ATTESTED\n' \
+              > "$PG30_EVIDENCE/verdict.txt"
+            exit 2
+          fi
+          pg30_mark bluegreen_proof PASS 0 ok
+          for f in dualslot-hold.json dualslot-proof.json dualslot-native-evidence.json; do
+            if [[ -f "$dsl/$f" && ! -L "$dsl/$f" && -O "$dsl/$f" ]]; then
+              cp -- "$dsl/$f" "$PG30_EVIDENCE/$f"
+            fi
+          done
+
+      - name: Reset the owned fixture to its post-migration baseline (formal branch)
+        if: github.ref == 'refs/heads/ci/pg30-latest-main-x64-formal'
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          lane="$GITHUB_WORKSPACE/acceptance-lane/scripts/ci/pg30-v53"
+          repo="$GITHUB_WORKSPACE/backend-frozen"
+          pg=/opt/imboy/runtime/postgresql
+          export PATH="$PG30_ROOT/otp/bin:$PATH" LD_LIBRARY_PATH="$pg/lib"
+          export PG30_DIAGNOSTICS_FILE="$PG30_EVIDENCE/fixture-stages.tsv"
+          source "$lane/diagnostics.sh"
+          pg30_mark fixture_reset START 0 not_finished
+          rc=0
+          python3 -B "$lane/fixture_reset_v53.py" \
+            --repo "$repo" --build "$PG30_ROOT/backend-out/work/imboy" \
+            --owned "$PG30_OWNED_DIR" --psql "$pg/bin/psql" \
+            --escript "$PG30_ROOT/otp/bin/escript" \
+            > "$PG30_ROOT/fixture-reset.private.log" 2>&1 || rc=$?
+          if ((rc != 0)); then
+            pg30_mark fixture_reset FAIL "$rc" "$(pg30_classify fixture_reset "$PG30_ROOT/fixture-reset.private.log")"
+            printf 'phase1_live_readiness=NOT_RUN\nshort_window=NOT_RUN\nnegative_controls=NOT_RUN\nformal_pg30=NOT_RUN\nblue_green_rollback=NOT_RUN\na2_a3_a4=NOT_ATTESTED\n' \
+              > "$PG30_EVIDENCE/verdict.txt"
+            exit 2
+          fi
+          pg30_mark fixture_reset PASS 0 ok
+
+      - name: Verify readiness and run the formal 1800s lane (formal branch)
         if: github.ref == 'refs/heads/ci/pg30-latest-main-x64-formal'
         shell: bash
         run: |
@@ -382,16 +534,20 @@ jobs:
           rc=0
           ready="$PG30_ROOT/live-readiness.private.log"
           ready_err="$PG30_ROOT/live-readiness.private.stderr.log"
-          # Do not wrap in pg30_capture: exit code 3 is a post-readiness diagnostic
-          # HOLD (readiness succeeded), distinct from readiness failure (other rc).
+          # The formal lane owns the same job, fixture and release: readiness,
+          # the fixed 95s window, the five reviewed negative controls and the
+          # 1800s long window. Exit 0 only when every private receipt exists;
+          # formal_verdict_v53 re-validates them before any PASS verdict.
+          pg30_mark live_readiness START 0 not_finished
           "$python" -B "$lane/live_v53.py" --repo "$repo" --owned "$PG30_OWNED_DIR" \
             --publisher "$PG30_ROOT/publisher-payload" --archive "$archive" \
-            --psql "$pg/bin/psql" --otp "$PG30_ROOT/otp" --confirm-owned-short-95s \
+            --psql "$pg/bin/psql" --otp "$PG30_ROOT/otp" --confirm-owned-formal-1800s \
             > "$ready" 2> "$ready_err" || rc=$?
-          if ((rc != 0 && rc != 3)); then
+          if ((rc == 0)); then
+            pg30_mark live_readiness PASS 0 ok
+          else
             reason=$(pg30_classify live_readiness "$ready_err")
             pg30_mark live_readiness FAIL "$rc" "$reason"
-            printf 'phase1_live_readiness=FAIL\ndiagnostic_hold=NONE\nshort_window=NOT_RUN\nformal_pg30=NOT_RUN\nblue_green_rollback=NOT_RUN\na2_a3_a4=NOT_ATTESTED\n' > "$PG30_EVIDENCE/verdict.txt"
             diagnostic="$PG30_ROOT/live-readyz-diagnostic.private.json"
             if [[ -f "$diagnostic" && ! -L "$diagnostic" && -O "$diagnostic" ]]; then
               "$python" -B - "$lane" "$diagnostic" "$PG30_EVIDENCE/live-readyz-diagnostic.json" <<'PY'
@@ -406,46 +562,22 @@ jobs:
               raise SystemExit("allowlisted readyz diagnostic unavailable") from None
           PY
             fi
-            bluegreen_failure="$PG30_ROOT/bluegreen-failure.private.json"
-            if [[ -O "$bluegreen_failure" && -f "$bluegreen_failure" && ! -L "$bluegreen_failure" ]]; then
-              cp -- "$bluegreen_failure" "$PG30_EVIDENCE/bluegreen-failure.json" || true
-            fi
-            exit "$rc"
           fi
-          # rc=0 (defensive) or rc=3: readiness receipt and diagnostic receipt
-          # must both validate before reporting phase1_live_readiness=PASS.
-          # Even then formal admission remains HOLD; never exit 0 here.
-          pg30_mark live_readiness PASS 0 ok
-          if ! "$python" -B - "$lane" "$PG30_OWNED_DIR" "$ready" \
-              "$PG30_EVIDENCE/live-readiness.json" \
-              "$PG30_ROOT/bluegreen-diagnostic.private.json" \
-              "$PG30_EVIDENCE/bluegreen-diagnostic.json" <<'PY'
-          import json, sys
-          from pathlib import Path
-          lane, owned, raw, target, bg_raw, bg_target = map(Path, sys.argv[1:])
-          sys.path.insert(0, str(lane))
-          import bluegreen_v53 as bluegreen
-          import live_v53 as live
-          pg = json.loads((owned / "pg-prep-receipt.json").read_text())
-          candidate = json.loads((owned / "candidate-binding.json").read_text())
-          with raw.open() as source:
-              safe = live.validate_public_receipt(source, pg, candidate)
-          live.prep.write_json(target, safe)
-          doc = bluegreen.validate_diagnostic(json.loads(bg_raw.read_text()))
-          bluegreen.prep.write_json(bg_target, doc)
-          PY
-          then
-            printf 'phase1_live_readiness=FAIL\ndiagnostic_hold=INVALID\nshort_window=NOT_RUN\nnegative_controls=NOT_RUN\nformal_pg30=NOT_RUN\nblue_green_rollback=NOT_RUN\na2_a3_a4=NOT_ATTESTED\n' \
-              > "$PG30_EVIDENCE/verdict.txt"
+          for f in short-failure.private.json formal-failure.private.json bluegreen-failure.private.json; do
+            if [[ -f "$PG30_ROOT/$f" && ! -L "$PG30_ROOT/$f" && -O "$PG30_ROOT/$f" ]]; then
+              cp -- "$PG30_ROOT/$f" "$PG30_EVIDENCE/${f%.private.json}.json" || true
+            fi
+          done
+          vrc=0
+          "$python" -B "$lane/formal_verdict_v53.py" --owned "$PG30_OWNED_DIR" \
+            --evidence "$PG30_EVIDENCE" --lane-rc "$rc" \
+            --short "$PG30_ROOT/short-proof.private.json" \
+            --formal "$PG30_ROOT/formal-proof.private.json" \
+            --bluegreen "$PG30_ROOT/bluegreen-proof.private.json" || vrc=$?
+          if ((rc != 0)); then
             exit 2
           fi
-          # A sequential-restart diagnostic can never attest formal blue-green
-          # or A2-A4. Hold before membership, the 95s window, the negative
-          # controls and long_default; never translate a diagnostic or missing
-          # receipt into a passing verdict.
-          printf 'phase1_live_readiness=PASS\ndiagnostic_hold=HOLD\nshort_window=NOT_RUN\nnegative_controls=NOT_RUN\nformal_pg30=NOT_RUN\nblue_green_rollback=NOT_RUN\na2_a3_a4=NOT_ATTESTED\n' \
-            > "$PG30_EVIDENCE/verdict.txt"
-          exit 2
+          exit "$vrc"
 
       - name: Print public-safe fixture-stage milestones
         if: always() && env.PG30_EVIDENCE != ''
@@ -473,6 +605,12 @@ jobs:
             ${{ env.PG30_EVIDENCE }}/short-proof.json
             ${{ env.PG30_EVIDENCE }}/formal-proof.json
             ${{ env.PG30_EVIDENCE }}/bluegreen-diagnostic.json
+            ${{ env.PG30_EVIDENCE }}/bluegreen-proof.json
+            ${{ env.PG30_EVIDENCE }}/artifact-binding.json
+            ${{ env.PG30_EVIDENCE }}/dualslot-hold.json
+            ${{ env.PG30_EVIDENCE }}/dualslot-proof.json
+            ${{ env.PG30_EVIDENCE }}/dualslot-native-evidence.json
+            ${{ env.PG30_EVIDENCE }}/dualslot-failure.json
             ${{ env.PG30_EVIDENCE }}/short-failure.json
             ${{ env.PG30_EVIDENCE }}/formal-failure.json
             ${{ env.PG30_EVIDENCE }}/bluegreen-failure.json

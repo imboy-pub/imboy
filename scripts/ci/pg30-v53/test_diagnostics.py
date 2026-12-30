@@ -162,6 +162,56 @@ class FixtureDiagnostics(unittest.TestCase):
         rows = self.exe("base_pull", MARKER, 0)
         self.assertEqual(rows[-1], "base_pull\tPASS\t0\tok")
 
+    def test_formal_lane_stages_and_refusals_are_bounded(self):
+        for stage, line, code in (
+                ("live_readiness", "PG30_PHASE1_LIVE_REFUSED stage=fixed_formal", "live_fixed_formal_failed"),
+                ("live_readiness", "PG30_PHASE1_LIVE_REFUSED stage=bluegreen_gate", "live_bluegreen_gate_failed")):
+            with self.subTest(stage=stage, line=line):
+                rows = self.exe(stage, line + "\n" + MARKER, 2)
+                self.assertEqual(rows[-1], f"{stage}\tFAIL\t2\t{code}")
+        with tempfile.TemporaryDirectory() as tmp:
+            receipt = Path(tmp) / "safe.tsv"
+            receipt.write_text(EXPECTED_HEADER)
+            env = dict(os.environ, PG30_DIAGNOSTICS_FILE=str(receipt))
+            for stage in ("bluegreen_rehearsal", "bluegreen_proof"):
+                cp = subprocess.run(["bash", "-c",
+                                     'set -eu; source "$1"; pg30_mark "$2" START 0 not_finished; '
+                                     'pg30_mark "$2" PASS 0 ok; pg30_mark "$2" FAIL 1 unclassified_in_stage',
+                                     "diag", str(DIAG), stage],
+                                    env=env, capture_output=True, text=True, check=False)
+                self.assertEqual(cp.returncode, 0, cp.stderr)
+                self.assertNotIn(MARKER, cp.stdout + cp.stderr + receipt.read_text())
+            rows = receipt.read_text().splitlines()
+            self.assertIn("bluegreen_rehearsal\tPASS\t0\tok", rows)
+            self.assertIn("bluegreen_proof\tFAIL\t1\tunclassified_in_stage", rows)
+            cp = subprocess.run(["bash", "-c", 'source "$1"; pg30_mark unadmitted_stage PASS 0 ok',
+                                 "diag", str(DIAG)], env=env, capture_output=True, check=False)
+            self.assertNotEqual(cp.returncode, 0)
+
+    def test_fixture_reset_stage_and_classification_are_bounded(self):
+        for body, code in (
+                ("FIXTURE_RESET_REFUSED: owned PG target identity changed", "fixture_pg_physical_identity"),
+                ("FIXTURE_RESET_REFUSED: native strict migration failed; private log excluded",
+                 "fixture_strict_migrator_failed"),
+                ("FIXTURE_RESET_REFUSED: rehearsed fixture migration state is not clean 413",
+                 "fixture_migration_binding"),
+                ("FIXTURE_RESET_REFUSED: owned fixture reset SQL exited 1", "fixture_migration_sql_admission"),
+                ("FIXTURE_RESET_REFUSED: reset fixture table is not pristine: msg_c2c",
+                 "fixture_receipt_missing_or_invalid")):
+            with self.subTest(code=code):
+                rows = self.exe("fixture_reset", body + "\n" + MARKER, 2)
+                self.assertEqual(rows[-1], f"fixture_reset\tFAIL\t2\t{code}")
+        with tempfile.TemporaryDirectory() as tmp:
+            receipt = Path(tmp) / "safe.tsv"
+            receipt.write_text(EXPECTED_HEADER)
+            env = dict(os.environ, PG30_DIAGNOSTICS_FILE=str(receipt))
+            cp = subprocess.run(["bash", "-c",
+                                 'set -eu; source "$1"; pg30_mark fixture_reset START 0 not_finished; '
+                                 'pg30_mark fixture_reset PASS 0 ok',
+                                 "diag", str(DIAG)], env=env, capture_output=True, text=True, check=False)
+            self.assertEqual(cp.returncode, 0, cp.stderr)
+            self.assertIn("fixture_reset\tPASS\t0\tok", receipt.read_text())
+
     def test_arbitrary_reason_rejected_before_emit(self):
         with tempfile.TemporaryDirectory() as tmp:
             receipt = Path(tmp) / "safe.tsv"

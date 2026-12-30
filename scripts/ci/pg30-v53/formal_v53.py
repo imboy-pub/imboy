@@ -693,7 +693,8 @@ def controller_window(controller, cfg, root, env, pg, candidate, seen, group, re
     return proof
 
 
-def _short_gate(controller, cfg, root, env, pg, candidate, seen, group, tokens_path, key_path, bind):
+def _short_gate(controller, cfg, root, env, pg, candidate, seen, group, tokens_path, key_path, bind,
+                out=None):
     import short_v53 as short
     from live_v53 import TARGET_ROLES
     result = short.run(controller, cfg, root, env, pg, candidate, seen, group, TARGET_ROLES,
@@ -705,6 +706,8 @@ def _short_gate(controller, cfg, root, env, pg, candidate, seen, group, tokens_p
     digest = prep.digest(directory / "receipt.json")
     prep.require(result == short.public_short(receipt, digest, plan, pg, seen, events, source=candidate),
                  "short summary differs from original signed run")
+    if out is not None:
+        prep.write_json(out, result)
     return digest
 
 
@@ -720,7 +723,8 @@ def _stock_preflight(controller, cfg, root, pg, candidate, group, tokens_path, k
 
 
 def run(controller, cfg, root, env, pg, candidate, seen, group, repo, python, seed_sql,
-        tokens_path, key_path, bind, failure_path, *, bluegreen=None, native=None, schema_sql=None):
+        tokens_path, key_path, bind, failure_path, *, bluegreen=None, native=None, schema_sql=None,
+        short_output=None):
     state = dict(phase="bluegreen_gate", armed=False, controller_rc=None, sidecar_rc=None)
     try:
         prep.require(bluegreen is not None, "formal lane runs only with same-package bluegreen evidence")
@@ -748,7 +752,8 @@ def run(controller, cfg, root, env, pg, candidate, seen, group, repo, python, se
                               "beam_sha256": candidate["archive_beam_sha256"]} and bind() == seen,
                      "live candidate differs before rehearsal")
         state["phase"] = "short_rehearsal"
-        short_args = (controller, cfg, root, env, pg, candidate, seen, group, tokens_path, key_path, bind)
+        short_args = (controller, cfg, root, env, pg, candidate, seen, group, tokens_path, key_path, bind,
+                      short_output)
         if paired:
             from rtc_handoff_v53 import observe
             seed_rtc_fixture(repo, seed_sql, pg)
