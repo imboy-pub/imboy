@@ -347,8 +347,12 @@ class OtpPreflightTests(unittest.TestCase):
             entry = self.public / name
             entry.unlink()
             entry.symlink_to("sensitive-example")
-            with patch.dict(dsl.os.environ, RUNNER_TEMP=str(self.root)), patch.object(
-                    dsl, "controller", object()), patch("builtins.print"):
+            # Isolate the ambient GitHub environment: a runner on the formal
+            # branch sets GITHUB_REF=FORMAL_REF without PG30_FORMAL_PAIR, which
+            # would fail the controller preflight before the OTP checks below.
+            with patch.dict(dsl.os.environ, RUNNER_TEMP=str(self.root),
+                            GITHUB_REF="refs/heads/ci/pg30-offline-test", PG30_FORMAL_PAIR=""), \
+                    patch.object(dsl, "controller", object()), patch("builtins.print"):
                 self.assertEqual(dsl._run(args), dsl.EXIT_FAIL)
             raw = (args.out / "dualslot-failure.json").read_text()
             doc = json.loads(raw)
