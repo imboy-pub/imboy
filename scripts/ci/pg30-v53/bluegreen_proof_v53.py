@@ -117,26 +117,6 @@ def build_proof(receipt, native, candidate, pg):
                  and summary.get("journal_machine_version_effective") == MACHINE_VERSION,
                  "dual-slot summary invariants are not attested")
 
-    inflight = receipt["inflight_persistent_ack"]
-    prep.require(isinstance(inflight, dict) and inflight.get("status") == "ATTESTED"
-                 and isinstance(inflight.get("transitions"), list) and len(inflight["transitions"]) >= 4,
-                 "in-flight persistent ACK evidence is not attested")
-    owner = receipt["single_projection_owner"]
-    prep.require(isinstance(owner, dict) and owner.get("status") in ("ATTESTED", "NOT_ATTESTED")
-                 and owner.get("two_round_writer_binding_observed") is True
-                 and owner.get("no_double_write_observed") is True
-                 and owner.get("both_slots_ownership_verified_same_window") is True
-                 and owner.get("sequential_ownership_verified_accepted_as_proof") is False,
-                 "two-round writer binding observations are incomplete")
-
-    slots = receipt["slots"]
-    for label in ("blue", "green"):
-        slot = slots.get(label)
-        prep.require(isinstance(slot, dict) and slot.get("open_journal_data_fds") == []
-                     and slot.get("imboy_journal_app_started") is False
-                     and type(slot.get("http_port")) is int and type(slot.get("node")) is str
-                     and bool(slot["node"]), f"{label} slot side-effect ownership is not attested")
-
     bindings = receipt["bindings"]
     prep.require(isinstance(bindings, dict), "dual-slot bindings are missing")
     blue_sha, blue_tree = bindings.get("blue_sha"), bindings.get("blue_tree")
@@ -149,6 +129,31 @@ def build_proof(receipt, native, candidate, pg):
     prep.require(bindings.get("pg_container_id") == pg["container_id"]
                  and str(bindings.get("pg_system_identifier")) == str(pg["system_identifier"]),
                  "dual-slot evidence was collected against a different PG instance")
+    paired = "pair_sha256" in bindings
+
+    inflight = receipt["inflight_persistent_ack"]
+    prep.require(isinstance(inflight, dict) and inflight.get("status") == "ATTESTED"
+                 and isinstance(inflight.get("transitions"), list) and len(inflight["transitions"]) >= 4,
+                 "in-flight persistent ACK evidence is not attested")
+    owner = receipt["single_projection_owner"]
+    # The 411 pair additionally observes writer398 handoffs across both rounds;
+    # the legacy 413 lane measures same-window overlap only. Both keep OWN-01..16
+    # status observed and never accept sequential ownership as a substitute.
+    prep.require(isinstance(owner, dict) and owner.get("status") in ("ATTESTED", "NOT_ATTESTED")
+                 and owner.get("no_double_write_observed") is True
+                 and owner.get("both_slots_ownership_verified_same_window") is True
+                 and owner.get("same_window_overlap_measured") is True
+                 and owner.get("sequential_ownership_verified_accepted_as_proof") is False
+                 and owner.get("two_round_writer_binding_observed") is paired,
+                 "same-window projection ownership observations are incomplete")
+
+    slots = receipt["slots"]
+    for label in ("blue", "green"):
+        slot = slots.get(label)
+        prep.require(isinstance(slot, dict) and slot.get("open_journal_data_fds") == []
+                     and slot.get("imboy_journal_app_started") is False
+                     and type(slot.get("http_port")) is int and type(slot.get("node")) is str
+                     and bool(slot["node"]), f"{label} slot side-effect ownership is not attested")
     journal = receipt["journal"]
     prep.require(isinstance(journal, dict)
                  and journal.get("machine_version_loaded") == MACHINE_VERSION
@@ -169,8 +174,9 @@ def build_proof(receipt, native, candidate, pg):
     drains = receipt["separate_new_conn_drain"]
     prep.require(isinstance(rounds, list) and len(rounds) >= 2, "two switch rounds are required")
     prep.require(isinstance(drains, list) and len(drains) == 2 * len(rounds), "drain records are incomplete")
-    drain_flags = {"old_drain_readyz_503": True, "old_drain_ack_confirmed": True,
-                   "old_drain_new_write_1012": True}
+    drain_flags = {"old_drain_readyz_503": summary.get("old_drain_readyz_503") is True,
+                   "old_drain_ack_confirmed": summary.get("old_drain_ack_confirmed") is True,
+                   "old_drain_new_write_1012": summary.get("old_drain_new_write_1012") is True}
     a2 = a3 = a4 = None
     for index, row in enumerate(rounds, 1):
         prep.require(isinstance(row, dict) and row.get("round") == index
@@ -203,21 +209,86 @@ def build_proof(receipt, native, candidate, pg):
     green_identity = f"{slots['green']['node']}:{slots['green']['http_port']}"
     prep.require(blue_identity != green_identity, "slot identities are not distinct")
 
+    # Every admission flag is derived from observed rehearsal facts, never a literal.
+    green_readyz = all(row["cutover"].get(key) is True for row in rounds
+                       for key in ("all_200", "to_node_seen", "final_node_matches_target",
+                                   "persistent_ws_connected", "domain_node_flipped"))
+    switchback_readyz = all(row["switchback"].get(key) is True for row in rounds
+                            for key in ("all_200", "to_node_seen", "final_node_matches_target",
+                                        "persistent_ws_connected"))
+    routes = {}
+    for row in inflight["transitions"]:
+        for side in ("old_route", "new_route"):
+            route = row.get(side)
+            if isinstance(route, dict):
+                routes.setdefault(route.get("node"), set()).add(route.get("sha"))
+    pins = native["pins"]
+    green_binding = (green_readyz and switchback_readyz
+                     and routes.get(slots["green"]["node"]) == {green_sha}
+                     and routes.get(slots["blue"]["node"]) == {blue_sha}
+                     and slots["blue"]["node"] == native.get("blue_node")
+                     and slots["green"]["node"] == native.get("green_node")
+                     and pins.get("workflow_pinned_sha") == blue_sha
+                     and pins.get("workflow_pinned_tree") == blue_tree
+                     and pins.get("updated_candidate_sha") == green_sha
+                     and pins.get("updated_candidate_tree") == green_tree)
+    pg_postmaster_unchanged = (witnesses.get("pg_postmaster_unchanged") is True
+                               and witnesses.get("pg_container_id_unchanged") is True
+                               and witnesses.get("pg_system_identifier_unchanged") is True
+                               and summary.get("pg_postmaster_unchanged") is True)
+    dual_artifact_blue_green = ((blue_sha, blue_tree) != (green_sha, green_tree)
+                                and blue_identity != green_identity)
+    independent_journal = (journal.get("node") == native.get("journal_node")
+                           and witnesses.get("open_journal_data_fds") == []
+                           and witnesses.get("imboy_journal_app_started") is False
+                           and all(slots[label].get("open_journal_data_fds") == []
+                                   and slots[label].get("imboy_journal_app_started") is False
+                                   and slots[label].get("ra_app_started") is False
+                                   for label in ("blue", "green")))
+    single_side_effect_owner = (independent_journal
+                                and summary.get("open_journal_data_fds") == []
+                                and summary.get("imboy_journal_app_started") is False
+                                and witnesses.get("journal_restarted") is False
+                                and summary.get("journal_restarted") is False)
+    nginx_cutover = (green_readyz and switchback_readyz
+                     and witnesses.get("nginx_master_unchanged") is True
+                     and summary.get("nginx_master_unchanged") is True
+                     and summary.get("cutover_all_200") is True
+                     and summary.get("cross_slot_stored_once") is True)
+    drain_observed = (len(drains) == 2 * len(rounds)
+                      and all(all(item.get(key) is True for key in DRAIN_FLAGS) for item in drains)
+                      and all(drain_flags[key] is True for key in drain_flags))
+    diagnostic_only = not (receipt.get("stage") == DUALSLOT_STAGE
+                           and (receipt.get("verdict"), receipt.get("kind")) in VERDICT_KINDS)
+    same_package_sequential_restart = not (
+        receipt.get("cutover_attempted") is True
+        and receipt.get("journal_stopped_or_restarted_during_rehearsal") is False)
+    prep.require(dual_artifact_blue_green and independent_journal and nginx_cutover and drain_observed
+                 and single_side_effect_owner and not diagnostic_only
+                 and not same_package_sequential_restart,
+                 "rehearsal observations do not support the formal blue-green flags")
+
+    loaded = witnesses["journal_machine_version_loaded"]
     candidate_release = {"release_tar_sha256": candidate["archive_sha256"],
                          "release_beam_sha256": dict(candidate["archive_beam_sha256"])}
     artifacts = {}
     for label, (head, tree) in (("blue", (blue_sha, blue_tree)), ("green", (green_sha, green_tree))):
+        open_fds = slots[label].get("open_journal_data_fds")
         entry = {"backend_head": head, "backend_tree": tree,
-                 "single_side_effect_owner": True, "app_journal_data_dir_open": False}
+                 "single_side_effect_owner": (open_fds == []
+                                              and slots[label].get("imboy_journal_app_started") is False),
+                 "app_journal_data_dir_open": bool(open_fds)}
         if (head, tree) == (prep.BACKEND, prep.TREE):
             entry.update(candidate_release)
         artifacts[label] = entry
 
     doc = {
         "stage": STAGE, "verdict": "PASS",
-        "diagnostic_only": False, "same_package_sequential_restart": False,
-        "dual_artifact_blue_green": True, "independent_journal": True,
-        "nginx_cutover": True, "drain_observed": True, "single_side_effect_owner": True,
+        "diagnostic_only": diagnostic_only,
+        "same_package_sequential_restart": same_package_sequential_restart,
+        "dual_artifact_blue_green": dual_artifact_blue_green, "independent_journal": independent_journal,
+        "nginx_cutover": nginx_cutover, "drain_observed": drain_observed,
+        "single_side_effect_owner": single_side_effect_owner,
         "backend_head": prep.BACKEND, "backend_tree": prep.TREE, "journal_head": prep.JOURNAL,
         "candidate": {"tar_sha256": candidate["archive_sha256"],
                       "beam_sha256": dict(candidate["archive_beam_sha256"])},
@@ -227,10 +298,14 @@ def build_proof(receipt, native, candidate, pg):
         "journal_effective_machine_version": MACHINE_VERSION,
         "switch": {"blue_identity": blue_identity, "green_identity": green_identity,
                    "node": slots["green"]["node"], "rounds": len(rounds),
-                   "green_readyz": True, "green_binding": True, "switchback_readyz": True,
-                   "pg_postmaster_unchanged": True, "drain": drain_flags},
+                   "green_readyz": green_readyz, "green_binding": green_binding,
+                   "switchback_readyz": switchback_readyz,
+                   "pg_postmaster_unchanged": pg_postmaster_unchanged, "drain": drain_flags},
         "a2_send": a2, "a3_idempotent": a3, "a4_ack_projection": a4,
-        "journal_pin": {"upgraded": False, "rolled_back": False, "server_id_unchanged": True},
+        "journal_pin": {"upgraded": loaded > MACHINE_VERSION,
+                        "rolled_back": loaded < MACHINE_VERSION,
+                        "server_id_unchanged": (witnesses.get("journal_server_id_unchanged") is True
+                                                and witnesses.get("journal_pid_unchanged") is True)},
         "own_01_16": owner["status"],
         "single_projection_owner_status": owner["status"],
         "source_receipt_verdict": receipt["verdict"],

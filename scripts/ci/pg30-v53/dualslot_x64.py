@@ -3094,8 +3094,8 @@ def _rehearse_inner(args, job_root, stack, state, base):
                             "owned EPMD registrations", env=base_env, timeout=10)
     epmd_pairs = set(re.findall(r"(?m)^name ([A-Za-z0-9_]+) at port ([0-9]+)$", epmd_out))
     expected_epmd = {
-        ("prod_940ee56d2", str(ports["dist_blue"])),
-        ("prod_6ea047756", str(ports["dist_green"])),
+        (BLUE_NODE.split("@", 1)[0], str(ports["dist_blue"])),
+        (GREEN_NODE.split("@", 1)[0], str(ports["dist_green"])),
         ("imboyjournal", str(ports["dist_journal"])),
     }
     prep.require(expected_epmd.issubset(epmd_pairs), "EPMD does not have both app slots and Journal registered")

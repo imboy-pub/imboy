@@ -1209,5 +1209,15 @@ class InflightLoopbackTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.acks)
 
 
+class SlotPinTests(unittest.TestCase):
+    def test_expected_epmd_registrations_derive_from_slot_nodes(self):
+        source = Path(dsl.__file__).read_text()
+        self.assertNotIn("6ea047756", source)
+        self.assertEqual(dsl.BLUE_NODE, f"prod_{dsl.BLUE_SHA[:9]}@127.0.0.1")
+        self.assertEqual(dsl.GREEN_NODE, f"prod_{dsl.GREEN_SHA[:9]}@127.0.0.1")
+        self.assertIn('(BLUE_NODE.split("@", 1)[0], str(ports["dist_blue"]))', source)
+        self.assertIn('(GREEN_NODE.split("@", 1)[0], str(ports["dist_green"]))', source)
+
+
 if __name__ == "__main__":
     unittest.main()

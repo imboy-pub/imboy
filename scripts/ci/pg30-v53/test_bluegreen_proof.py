@@ -59,7 +59,8 @@ def receipt(verdict="HOLD", kind="HOLD"):
                                  "idempotent_rejected": False, "stored_copies": 1,
                                  "catchup_wall_s": 0.5},
             "switchback": {"all_200": True, "switchback_readyz_200": True,
-                           "switchback_domain_node_blue": True},
+                           "switchback_domain_node_blue": True, "to_node_seen": True,
+                           "final_node_matches_target": True, "persistent_ws_connected": True},
             "drain_green": drain_record(number, "green"),
             "switchback_business": biz(f"r{number}sb"),
             "green_lease_fence_monotonic": True,
@@ -67,9 +68,16 @@ def receipt(verdict="HOLD", kind="HOLD"):
         })
     attested = verdict == "PASS"
     owner = {"status": "ATTESTED" if attested else "NOT_ATTESTED",
-             "two_round_writer_binding_observed": True, "no_double_write_observed": True,
+             "two_round_writer_binding_observed": False, "no_double_write_observed": True,
              "both_slots_ownership_verified_same_window": True,
+             "same_window_overlap_measured": True,
              "sequential_ownership_verified_accepted_as_proof": False}
+    blue_route = {"node": "prod_940ee56d2@127.0.0.1", "sha": prep.BACKEND}
+    green_route = {"node": "prod_2@127.0.0.1", "sha": OTHER_SHA}
+    transitions = [{"round": 1, "old_route": blue_route, "new_route": green_route},
+                   {"round": 1, "old_route": green_route, "new_route": blue_route},
+                   {"round": 2, "old_route": blue_route, "new_route": green_route},
+                   {"round": 2, "old_route": green_route, "new_route": blue_route}]
     doc = {
         "stage": proof.DUALSLOT_STAGE, "verdict": verdict, "kind": kind, "phase": "complete",
         "blue_node": "prod_940ee56d2@127.0.0.1", "green_node": "prod_2@127.0.0.1",
@@ -97,7 +105,7 @@ def receipt(verdict="HOLD", kind="HOLD"):
         "separate_new_conn_drain": [drain_record(1, "blue"), drain_record(1, "green"),
                                     drain_record(2, "blue"), drain_record(2, "green")],
         "inflight_persistent_ack": {"status": "ATTESTED", "via": "nginx_pre_cutover_persistent_socket",
-                                    "transitions": [{"round": 1}, {"round": 1}, {"round": 2}, {"round": 2}]},
+                                    "transitions": transitions},
         "single_projection_owner": owner,
         "witnesses": {"pg_postmaster_unchanged": True, "pg_system_identifier_unchanged": True,
                       "pg_container_id_unchanged": True, "journal_pid_unchanged": True,
@@ -121,7 +129,8 @@ def receipt(verdict="HOLD", kind="HOLD"):
                     "single_projection_owner_attested": attested},
         "evidence_status": "COMPLETE_ATTESTED" if attested else "EVIDENCE_INCOMPLETE_HOLD",
         "missing_evidence": [] if attested else ["single_projection_owner"],
-        "pins": {"workflow_pinned_sha": prep.BACKEND, "updated_candidate_sha": OTHER_SHA},
+        "pins": {"workflow_pinned_sha": prep.BACKEND, "workflow_pinned_tree": prep.TREE,
+                 "updated_candidate_sha": OTHER_SHA, "updated_candidate_tree": OTHER_TREE},
     }
     return doc
 
@@ -239,9 +248,40 @@ class BlueGreenProofTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             build(mutate=mutate)
 
-    def test_missing_writer_binding_is_refused(self):
+    def test_incomplete_same_window_ownership_is_refused(self):
+        for key in ("no_double_write_observed", "both_slots_ownership_verified_same_window",
+                    "same_window_overlap_measured"):
+            with self.subTest(key=key):
+                with self.assertRaises(ValueError):
+                    build(mutate=lambda doc, k=key: doc["single_projection_owner"].__setitem__(k, False))
+
+    def test_sequential_ownership_cannot_substitute(self):
         def mutate(doc):
-            doc["single_projection_owner"]["two_round_writer_binding_observed"] = False
+            doc["single_projection_owner"]["sequential_ownership_verified_accepted_as_proof"] = True
+        with self.assertRaises(ValueError):
+            build(mutate=mutate)
+
+    def test_unpaired_receipt_cannot_claim_pair_writer_binding(self):
+        def mutate(doc):
+            doc["single_projection_owner"]["two_round_writer_binding_observed"] = True
+        with self.assertRaises(ValueError):
+            build(mutate=mutate)
+
+    def test_slot_route_binding_must_match_pins(self):
+        def mutate(doc):
+            doc["inflight_persistent_ack"]["transitions"][0]["new_route"]["sha"] = "9" * 40
+        with self.assertRaises(ValueError):
+            build(mutate=mutate)
+
+    def test_sampler_readyz_observation_is_required(self):
+        for step, key in (("cutover", "to_node_seen"), ("switchback", "final_node_matches_target")):
+            with self.subTest(step=step):
+                with self.assertRaises(ValueError):
+                    build(mutate=lambda doc, s=step, k=key: doc["rounds"][0][s].__setitem__(k, False))
+
+    def test_pg_postmaster_witness_is_required(self):
+        def mutate(doc):
+            doc["witnesses"]["pg_container_id_unchanged"] = False
         with self.assertRaises(ValueError):
             build(mutate=mutate)
 
