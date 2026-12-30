@@ -883,6 +883,13 @@ def validate_public_receipt(doc):
     if "starting_slot" in doc:
         prep.require(doc["phase"] == "slot_start" and doc["kind"] == "READINESS_FAIL"
                      and doc["starting_slot"] in ("blue", "green"), "invalid starting slot")
+    if "failure_line" in doc:
+        prep.require(doc["verdict"] == "FAIL" and type(doc["failure_line"]) is int
+                     and 1 <= doc["failure_line"] <= 100000, "invalid failure line")
+    if "failure_class" in doc:
+        prep.require(doc["verdict"] == "FAIL" and isinstance(doc["failure_class"], str)
+                     and bool(re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,39}", doc["failure_class"])),
+                     "invalid failure class")
     _walk_public(doc)
     encoded = json.dumps(doc, sort_keys=True, separators=(",", ":"))
     prep.require(len(encoded) <= 65536, "public receipt exceeds 64KiB bound")
@@ -984,6 +991,32 @@ def _unit_cgroup_pids(unit, fallback_pid):
     if fallback_pid and fallback_pid not in pids:
         pids.append(fallback_pid)
     return pids
+
+
+def _cgroup_path_matches(proc_cgroup_text, unit_cgroup):
+    """True when /proc/<pid>/cgroup places the process in the unit's cgroup."""
+    if not isinstance(unit_cgroup, str) or not unit_cgroup.startswith("/"):
+        return False
+    for line in proc_cgroup_text.splitlines():
+        parts = line.split(":", 2)
+        if len(parts) == 3 and parts[2] == unit_cgroup:
+            return True
+    return False
+
+
+def _unit_membership_verified(unit, pid):
+    """Prove pid belongs to the launched unit; cgroup.procs may be unreadable to the runner."""
+    cg = prep.command(["systemctl", "show", unit, "-p", "ControlGroup", "--value"],
+                      "owned unit cgroup", timeout=10).strip()
+    prep.require(cg.startswith("/"), "owned unit has no cgroup")
+    pids = _unit_cgroup_pids(unit, 0)
+    if pids and int(pid) in pids:
+        return True
+    try:
+        text = Path(f"/proc/{int(pid)}/cgroup").read_text()
+    except OSError:
+        return False
+    return _cgroup_path_matches(text, cg)
 
 
 def _open_journal_data_fds(unit, journal_data_dir):
@@ -2030,7 +2063,7 @@ def _slot_artifact(slot, otp_dir, epmd_port, cookie):
             "Beam = rpc:call(N, code, which, [imboy_app], 5000), "
             'io:format("~s|~s~n", [Pid, Beam])')
     pid, beam = remote_eval(otp_dir, epmd_port, cookie, node, body).strip().split("|")
-    prep.require(pid.isdigit() and int(pid) in _unit_cgroup_pids(slot["unit"], 0),
+    prep.require(pid.isdigit() and _unit_membership_verified(slot["unit"], int(pid)),
                  "slot node is not in the launched service")
     release = slot["release"].resolve()
     path = Path(beam)
@@ -3724,6 +3757,17 @@ def _run(args):
             sections["starting_slot"] = state["starting_slot"]
         if phase == "preflight" and state.get("preflight_check") in PREFLIGHT_CHECKS:
             sections["preflight_check"] = state["preflight_check"]
+        line = None
+        tb = err.__traceback__
+        while tb is not None:
+            if Path(tb.tb_frame.f_code.co_filename).name == "dualslot_x64.py":
+                line = tb.tb_lineno
+            tb = tb.tb_next
+        if isinstance(line, int) and 1 <= line <= 100000:
+            sections["failure_line"] = line
+        exc_name = type(err).__name__
+        if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,39}", exc_name):
+            sections["failure_class"] = exc_name
         try:
             doc = make_public_receipt("FAIL", kind, phase, base, sections)
         except Exception:

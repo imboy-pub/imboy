@@ -1209,6 +1209,46 @@ class InflightLoopbackTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.acks)
 
 
+class FailureDiagnosticTests(unittest.TestCase):
+    def test_failure_location_fields_are_bounded_and_fail_only(self):
+        doc = dsl.make_public_receipt("FAIL", "READINESS_FAIL", "inflight_persistent", {})
+        self.assertTrue(dsl.validate_public_receipt(
+            doc | {"failure_line": 2100, "failure_class": "ValueError"}))
+        for change in ({"failure_line": 0}, {"failure_line": 100001}, {"failure_line": True},
+                       {"failure_line": "2100"}, {"failure_class": "bad name"},
+                       {"failure_class": "x" * 41}, {"failure_class": 3}):
+            with self.assertRaises(ValueError):
+                dsl.validate_public_receipt(doc | change)
+        hold = dsl.make_public_receipt("HOLD", "HOLD", "complete", {})
+        with self.assertRaises(ValueError):
+            dsl.validate_public_receipt(hold | {"failure_line": 2100})
+
+    def test_cgroup_membership_accepts_proc_cgroup_and_rejects_other_unit(self):
+        text = "0::/system.slice/pg30-0123456789abcdef.service\n"
+        self.assertTrue(dsl._cgroup_path_matches(
+            text, "/system.slice/pg30-0123456789abcdef.service"))
+        self.assertFalse(dsl._cgroup_path_matches(text, "/system.slice/other.service"))
+        self.assertFalse(dsl._cgroup_path_matches("", "/system.slice/x.service"))
+        self.assertFalse(dsl._cgroup_path_matches(text, "relative"))
+
+    def test_unit_membership_prefers_cgroup_procs(self):
+        with patch.object(dsl.prep, "command", return_value="/system.slice/x.service\n"), \
+             patch.object(dsl, "_unit_cgroup_pids", return_value=[4242]):
+            self.assertTrue(dsl._unit_membership_verified(
+                "pg30-0123456789abcdef.service", 4242))
+            self.assertFalse(dsl._unit_membership_verified(
+                "pg30-0123456789abcdef.service", 4243))
+        with patch.object(dsl.prep, "command", return_value="not-a-cgroup\n"):
+            with self.assertRaises(ValueError):
+                dsl._unit_membership_verified("pg30-0123456789abcdef.service", 4242)
+
+    def test_slot_artifact_uses_unit_membership_proof_and_run_reports_bounded_location(self):
+        src = Path(dsl.__file__).read_text()
+        self.assertIn('_unit_membership_verified(slot["unit"], int(pid))', src)
+        self.assertIn('sections["failure_line"] = line', src)
+        self.assertIn('sections["failure_class"] = exc_name', src)
+
+
 class SlotPinTests(unittest.TestCase):
     def test_expected_epmd_registrations_derive_from_slot_nodes(self):
         source = Path(dsl.__file__).read_text()
