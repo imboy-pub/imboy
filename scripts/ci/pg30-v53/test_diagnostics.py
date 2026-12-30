@@ -12,6 +12,16 @@ EXPECTED_HEADER = "stage\tstatus\texit\tcode\n"
 
 
 class FixtureDiagnostics(unittest.TestCase):
+    def test_snapshot_transport_retries_do_not_relax_trust_pins(self):
+        text = DIAG.with_name("configure_ubuntu_snapshot.sh").read_text()
+        self.assertIn('Acquire::Retries "5";', text)
+        self.assertIn('Acquire::https::Timeout "120";', text)
+        self.assertIn('Acquire::http::Timeout "120";', text)
+        self.assertIn('Acquire::AllowInsecureRepositories "false";', text)
+        self.assertIn('APT::Get::AllowUnauthenticated "false";', text)
+        self.assertIn('Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg', text)
+        self.assertIn('apt-get --error-on=any update', text)
+
     def exe(self, stage, body, rc, nested=None, link=False):
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
