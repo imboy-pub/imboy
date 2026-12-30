@@ -758,7 +758,11 @@ def main():
                     stop_unit=stop_owned_unit, start_unit=start_unit,
                     failure_path=job / bluegreen.FAILURE)
                 bg_evidence = bluegreen.attest(bg_ctx)
-                prep.write_json(job / bluegreen.DIAGNOSTIC, bluegreen.validate_diagnostic(bg_evidence))
+                # Keep the private receipt raw: the CI gate re-validates the
+                # full diagnostic schema independently and only then projects
+                # the bounded public subset for upload.
+                bluegreen.validate_diagnostic(bg_evidence)
+                prep.write_json(job / bluegreen.DIAGNOSTIC, bg_evidence)
                 # Reliable rejection self-check: if the formal gate ever Accepted
                 # a diagnostic receipt, fail closed here instead of opening any outage.
                 try:
