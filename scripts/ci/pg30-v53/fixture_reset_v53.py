@@ -6,9 +6,11 @@ checkpoints into the owned PG fixture and provisions its projector login role.
 The formal lane's stock baseline requires the fresh migration-413 database
 (stock seed only, no projector login role, zero projection rows and zero
 checkpoints). Only the owned fixture database and the two fixture login roles
-are dropped; the reviewed migrate_v53 entrypoint is then re-run against the
-same owned PG container. No other database, role, container or postmaster is
-touched.
+are dropped; the recreated empty database then receives the exact frozen 12
+extensions (same installer and version attestation as prepare_v53.py, checked
+against the initial pg-prep-receipt.json ext_versions) before the reviewed
+migrate_v53 entrypoint is re-run against the same owned PG container. No other
+database, role, container or postmaster is touched.
 """
 
 import argparse
@@ -90,6 +92,35 @@ def drop_rehearsed_fixture(sql, system_identifier):
                  "owned PG identity changed during reset")
 
 
+def create_fixture_extensions(sql, repo, expected_ext_versions):
+    """Re-provision the frozen 12 extensions dropped with the old database.
+
+    Migrations never CREATE EXTENSION; prepare_v53 installs and attests these
+    extensions before build_live_fixture. Re-running migrations on an empty
+    database without them fails immediately (e.g. public.create_hypertable 42883).
+    """
+    prep.require(isinstance(expected_ext_versions, dict), "initial fixture extension versions receipt missing")
+    names = prep.extensions(repo)
+    in_list = ",".join("'" + n + "'" for n in names)
+
+    def tab_sql(query):
+        raw = sql(query, db=prep.PG_DB)
+        return "".join("\t".join(line.split("|")) + "\n" for line in raw.splitlines())
+
+    available = tab_sql("SELECT name, default_version, default_version FROM pg_available_extensions "
+                        f"WHERE name IN ({in_list})")
+    prep.attest_extensions(available, names)
+    sql("BEGIN;" + "".join(f'CREATE EXTENSION IF NOT EXISTS "{name}";' for name in names) + "COMMIT;",
+        db=prep.PG_DB)
+    ext_result = tab_sql("SELECT e.extname, e.extversion, a.default_version FROM pg_extension e "
+                         "JOIN pg_available_extensions a ON a.name=e.extname "
+                         f"WHERE e.extname IN ({in_list}) ORDER BY e.extname")
+    versions = prep.attest_extensions(ext_result, names)
+    prep.require(versions == expected_ext_versions,
+                 "reset fixture extension versions differ from initial fixture")
+    return versions
+
+
 def reset(args, job_root):
     repo = prep.git_candidate(args.repo)
     mod = prep.admission(repo)
@@ -111,6 +142,7 @@ def reset(args, job_root):
     prep.require(len(started.splitlines()) == 1 and bool(started.strip()), "PG uptime witness unavailable")
     archive_evidence(use, use / ARCHIVE_DIR)
     drop_rehearsed_fixture(sql, system_id)
+    create_fixture_extensions(sql, repo, receipt.get("ext_versions"))
     try:
         migration.build_live_fixture(SimpleNamespace(repo=repo, build=args.build.resolve(strict=True), owned=use,
                                                      psql=psql, escript=escript))

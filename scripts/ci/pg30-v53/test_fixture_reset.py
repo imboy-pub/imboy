@@ -17,12 +17,21 @@ import prepare_v53 as prep
 
 SYSTEM_ID = "7394859305218624571"
 ADMIN_PW = "a" * 48
+EXT_NAMES = ["pgcrypto", "pg_jieba", "timescaledb", "vector", "postgis", "pg_trgm",
+             "btree_gin", "btree_gist", "citext", "unaccent", "intarray", "pg_stat_statements"]
+
+
+def ext_versions_map():
+    out = {n: "1.0" for n in EXT_NAMES}
+    out.update(prep.EXT_VERSIONS)
+    return out
 
 
 class FakeSQL:
     """Scripted owned-fixture SQL: only the exact reset queries are admitted."""
 
-    def __init__(self, *, schema_state="413|false\n", identity=SYSTEM_ID, started="2026-12-30 00:00:00+00"):
+    def __init__(self, *, schema_state="413|false\n", identity=SYSTEM_ID, started="2026-12-30 00:00:00+00",
+                 ext_versions=None):
         self.database = 1
         self.projector = 1
         self.runtime = 1
@@ -31,9 +40,20 @@ class FakeSQL:
         self.started = started
         self.queries = []
         self.postmaster_after = started
+        self.ext_versions = dict(ext_versions or ext_versions_map())
+        self.ext_installed = False
 
     def __call__(self, query, db="postgres"):
         self.queries.append((db, query))
+        if query.startswith("BEGIN;CREATE EXTENSION IF NOT EXISTS "):
+            self.ext_installed = True
+            return ""
+        if query.startswith("SELECT name, default_version, default_version FROM pg_available_extensions"):
+            return "".join(f"{n}|{self.ext_versions[n]}|{self.ext_versions[n]}\n" for n in sorted(self.ext_versions))
+        if query.startswith("SELECT e.extname, e.extversion, a.default_version FROM pg_extension e"):
+            if not self.ext_installed:
+                return ""
+            return "".join(f"{n}|{self.ext_versions[n]}|{self.ext_versions[n]}\n" for n in sorted(self.ext_versions))
         if "FROM pg_control_system()" in query and "current_database()" in query:
             return f"postgres|{self.identity}\n"
         if "SELECT system_identifier::text FROM pg_control_system()" in query:
@@ -172,7 +192,8 @@ class ResetEndToEnd(unittest.TestCase):
         self.escript = self.job / "otp" / "escript"
         self.escript.write_text("")
         self.repo = root / "repo"
-        self.repo.mkdir()
+        (self.repo / "scripts/ci").mkdir(parents=True)
+        (self.repo / prep.STOCK_PINS).write_text(json.dumps({"extensions": EXT_NAMES}))
         (root / "build").mkdir()
         self.sql = FakeSQL()
         self.sql_env = {"PG30_ROOT": str(self.job)}
@@ -219,7 +240,8 @@ class ResetEndToEnd(unittest.TestCase):
                 mock.patch.object(prep, "admission", return_value=mock.Mock()), \
                 mock.patch.object(migration, "owned_fixture",
                                   return_value=(self.owned, {"port": 55432, "system_identifier": SYSTEM_ID,
-                                                             "container_id": "c" * 64, "bridge_id": "bridge-1"})), \
+                                                             "container_id": "c" * 64, "bridge_id": "bridge-1",
+                                                             "ext_versions": ext_versions_map()})), \
                 mock.patch.object(migration, "build_live_fixture", side_effect=fake_migrate), \
                 mock.patch.dict(os.environ, self.sql_env):
             return reset_mod.reset(args, self.job)
@@ -272,7 +294,8 @@ class ResetEndToEnd(unittest.TestCase):
                 mock.patch.object(prep, "admission", return_value=mock.Mock()), \
                 mock.patch.object(migration, "owned_fixture",
                                   return_value=(self.owned, {"port": 55432, "system_identifier": SYSTEM_ID,
-                                                             "container_id": "c" * 64, "bridge_id": "bridge-1"})), \
+                                                             "container_id": "c" * 64, "bridge_id": "bridge-1",
+                                                             "ext_versions": ext_versions_map()})), \
                 mock.patch.object(migration, "build_live_fixture", side_effect=still_present), \
                 mock.patch.dict(os.environ, self.sql_env):
             args = SimpleNamespace(repo=self.repo, build=self.root / "build", owned=self.owned,
@@ -297,7 +320,8 @@ class ResetEndToEnd(unittest.TestCase):
                 mock.patch.object(prep, "admission", return_value=mock.Mock()), \
                 mock.patch.object(migration, "owned_fixture",
                                   return_value=(self.owned, {"port": 55432, "system_identifier": SYSTEM_ID,
-                                                             "container_id": "c" * 64, "bridge_id": "bridge-1"})), \
+                                                             "container_id": "c" * 64, "bridge_id": "bridge-1",
+                                                             "ext_versions": ext_versions_map()})), \
                 mock.patch.object(migration, "build_live_fixture",
                                   side_effect=lambda args: prep.write_json(
                                       args.owned / "migration-receipt.json", fresh_receipt())), \
@@ -332,6 +356,38 @@ class ResetCli(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertEqual(json.loads(out.getvalue()), {"stage": reset_mod.STAGE, "verdict": "PASS",
                                                           "migration_head": 413, "dirty": False})
+
+
+class CreateFixtureExtensions(unittest.TestCase):
+    def test_restores_exact_12_extensions_and_matching_versions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            (repo / "scripts/ci").mkdir(parents=True)
+            (repo / prep.STOCK_PINS).write_text(json.dumps({"extensions": EXT_NAMES}))
+            sql = FakeSQL()
+            versions = reset_mod.create_fixture_extensions(sql, repo, ext_versions_map())
+        self.assertEqual(versions, ext_versions_map())
+        creates = [q for _, q in sql.queries if q.startswith("BEGIN;CREATE EXTENSION")]
+        self.assertEqual(len(creates), 1)
+        for n in EXT_NAMES:
+            self.assertIn(f'CREATE EXTENSION IF NOT EXISTS "{n}";', creates[0])
+        self.assertTrue(all(db == prep.PG_DB for db, _ in sql.queries))
+
+    def test_refuses_extension_version_drift(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            (repo / "scripts/ci").mkdir(parents=True)
+            (repo / prep.STOCK_PINS).write_text(json.dumps({"extensions": EXT_NAMES}))
+            drifted = ext_versions_map()
+            drifted["pg_trgm"] = "9.9"
+            sql = FakeSQL(ext_versions=drifted)
+            with self.assertRaises(ValueError) as ctx:
+                reset_mod.create_fixture_extensions(sql, repo, ext_versions_map())
+        self.assertIn("differ from initial fixture", str(ctx.exception))
+
+    def test_refuses_missing_initial_version_receipt(self):
+        with self.assertRaises(ValueError):
+            reset_mod.create_fixture_extensions(FakeSQL(), Path("/nonexistent"), None)
 
 
 class MigrationFailureDiagnostics(unittest.TestCase):
