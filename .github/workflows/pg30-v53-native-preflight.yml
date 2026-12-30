@@ -233,14 +233,18 @@ jobs:
           def count(name):
               log = (root / name).read_text()
               matches = re.findall(r"(?m)^Ran ([0-9]+) tests? ", log)
-              assert len(matches) == 1 and re.search(r"(?m)^OK$", log)
-              return int(matches[0])
+              ok = re.search(r"(?m)^OK(?: \(skipped=([0-9]+)\))?$", log)
+              assert len(matches) == 1 and ok
+              return int(matches[0]), int(ok.group(1) or 0)
+          helper_tests, helper_skipped = count("helper-tests.private.log")
+          controller_tests, controller_skipped = count("controller-tests.private.log")
           report = {"stage":"OFFLINE_PLANS_ONLY", "profile":"short_rehearsal+long_default",
                     "short_outage":"NOT_RUN", "formal_pg30":"NOT_RUN",
                     "planned_units":short["units"], "planned_sends":short["planned_send_total"],
                     "long_planned_units":long["units"], "long_planned_sends":long["planned_send_total"],
-                    "helper_offline_tests":count("helper-tests.private.log"),
-                    "controller_offline_tests":count("controller-tests.private.log")}
+                    "helper_offline_tests":helper_tests, "helper_offline_skipped":helper_skipped,
+                    "controller_offline_tests":controller_tests,
+                    "controller_offline_skipped":controller_skipped}
           (evidence / "short-plan.json").write_text(json.dumps(report, sort_keys=True) + "\n")
           PY
 
