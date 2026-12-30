@@ -1,0 +1,18 @@
+{
+  "blue": {
+    "source_sha": "940ee56d20882ab1be960268a6bf72e44635eb73",
+    "tree": "1c66c6b6812c46375798e9deef175422544f75fd",
+    "manifest_sha256": "7b878b57d966c6ce199b462b6bff896537ead8d286e406277c40d58e3bb016a8"
+  },
+  "green": {
+    "source_sha": "7d0fe85048a24b5a7e15c1c00a8d6b94799aa2d9",
+    "tree": "8529c4d62f4bcb8f73dc1903e2742da46c95d6f8",
+    "manifest_sha256": "0cda9412586708167ba4885fb9030a0ee868f139f11c27901c9cbd0f61c3352e"
+  },
+  "archive_sha256": "77ca8517db8bf0d67c127def61297ef4c57d697bd82ab1fe816b259345d8b3b2",
+  "journal_sha": "0227e190929ac032f775ee416661b846ae1cec7c",
+  "old_journal_sha": "17be73bc4ae27e1a3627f1f6b2771632b7e1e883",
+  "native_runner_root": "/home/runner/work/_temp/pg30-v53-KFoEKjF0",
+  "historical_long_window_run": "52769144393",
+  "migration_head": 413
+}

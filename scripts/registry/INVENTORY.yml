@@ -4013,3 +4013,291 @@
   disposition: keep
   purpose: "Hermetic drift guard between the Erlang v66 statement vector and the SQL witness vector"
   evidence: "test/msg_journal_witness_vector_tests.erl; scripts/ops/migration/witness/vector_check.sql"
+
+- path: test/acceptance/delivery/pg30v53_owner/README.md
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN reproduction and evidence gate"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/audit_cases.py
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN reproduction and evidence gate"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/case-manifest.json
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN reproduction and evidence gate"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/coldmix/mix.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/crash/client66.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/crash/joint.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/delayed/client66.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/delayed/joint.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/dual/client66.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/dual/joint.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/expire/client66.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/expire/joint.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/freeze/client66.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/freeze/joint.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/held/client66.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/held/joint.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/mixed/client66.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/mixed/joint.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/partition/client66.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/partition/joint.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/partitions/client66.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/partitions/joint.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/pg_pause/client66.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/pg_pause/joint.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/phase_fault/client66.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/phase_fault/joint.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/renew_replan/client66.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/renew_replan/joint.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/renew_same/client66.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/renew_same/joint.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/replay/client66.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/replay/joint.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/same_node/client66.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/same_node/joint.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/snapshot/client66.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/snapshot/joint.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/check_rebuilt_identity.py
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN reproduction and evidence gate"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/fixture_pause.py
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN reproduction and evidence gate"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/frozen-identity.json
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN reproduction and evidence gate"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/held_seed.sql
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN reproduction and evidence gate"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/run-native.sh
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN reproduction and evidence gate"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/test_audit_cases.py
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN reproduction and evidence gate"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/tls.sh
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN reproduction and evidence gate"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/joint_common.hrl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 shared exact fixture source and digest"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/shared.sha256
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 shared exact fixture source and digest"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/clients/crash_client.hrl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 shared exact fixture source and digest"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/clients/dual_client.hrl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 shared exact fixture source and digest"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/clients/expire_client.hrl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 shared exact fixture source and digest"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"

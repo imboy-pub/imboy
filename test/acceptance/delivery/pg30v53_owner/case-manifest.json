@@ -1,0 +1,198 @@
+{
+  "dual": {
+    "scope": [
+      "OWN-01",
+      "OWN-02"
+    ],
+    "required_finish": "^FINISH two_live_instances=true non_owner_refused_before_after=true single_effect=true J=1 R=1$",
+    "local_case": "linux-owner-dual",
+    "local_joint_sha256": "dba695ec53eccce6894be0c6f8ae255a8b93930a9fd1e2733374cf45b201fd78",
+    "local_client_sha256": "6142df3d8e6aa8ab4799df2070c0daf17347654749705bdad6ebf89196fb1ca6",
+    "native_joint_sha256": "8581d9c9304409a86bdd80c2ce46aaca36a9547623806c5e937995b1a1401af8",
+    "native_client_sha256": "53529255119b77b847477af8bc6494d46d1e479f20036cebad9c9ad039d6cb1a",
+    "client_shared": "clients/dual_client.hrl"
+  },
+  "partitions": {
+    "scope": [
+      "OWN-03"
+    ],
+    "required_finish": "^FINISH two_partitions=true crossed_rejected=true concurrent_progress=true unique_effects=2 J1=1 J2=1 R1=1 R2=1$",
+    "local_case": "linux-owner-partitions",
+    "local_joint_sha256": "8d7c186c81ae8661673db68834bbe0edde95be9a81bbcb50df484e09c8e4e7e4",
+    "local_client_sha256": "11d81966919b95b4da7ecb85592e735ab25db95d3c917575587f7980da68a651",
+    "native_joint_sha256": "d5ad177940548ce1bae723836a1dfa2824b1db4cdbbe219361fd298d4956e985",
+    "native_client_sha256": "29fd27b4bbfe5e54ca2a3ef76e36779000bf0663305f3c0a442ec997f2f8e62e"
+  },
+  "renew_same": {
+    "scope": [
+      "OWN-04"
+    ],
+    "required_finish": "^FINISH authenticated_connections=2 quorum=true restored=true J=1 R=1$",
+    "local_case": "linux-owner",
+    "local_joint_sha256": "02a6a7803f5212eef1539c2a108cd39eccfe7745be5e159976ec0efa76cf5a30",
+    "local_client_sha256": "0f131d59d9558f6611bfb400d851b97a2b9645997386be1436cbb88c3859fadc",
+    "native_joint_sha256": "ac190c1b56d1c61a6e05f6d8fc9d41c808b5848881dedf9ac721556a9eb86cfb",
+    "native_client_sha256": "8df6c60a2c93434704cb196e4abc8291f28b262f36830a41a97ea137085dc4b6"
+  },
+  "renew_replan": {
+    "scope": [
+      "OWN-04"
+    ],
+    "required_finish": "^FINISH same_instance_new_generation=true old_signed_plan_refused=true restored_new_plan=true unique_effects=2 J=2 R=2$",
+    "local_case": "linux-owner-renew04",
+    "local_joint_sha256": "3e681ab8f17f118d73e068e3edd55dd35c6cfa33620fa4057975cce263cbb1fd",
+    "local_client_sha256": "512ff491f69667932e6344f4de6d6ee20240a2508ad64f349f8bbbfa7f2667d9",
+    "native_joint_sha256": "881e829086a89038575a56ace9f19f9f99b081e6911ac81a3eff2272e957de92",
+    "native_client_sha256": "711da7b7490de4cbf22aff6013bd3586fff50e161ed0a49300abd942e3613460",
+    "client_shared": "clients/expire_client.hrl"
+  },
+  "expire": {
+    "scope": [
+      "OWN-05"
+    ],
+    "required_finish": "^FINISH expired_renewal_refused=true new_instance_authorized=true old_owner_refused=true unique_effects=2 J=2 R=2$",
+    "local_case": "linux-owner-expire05",
+    "local_joint_sha256": "6e6eac8fb922e018810f0d7b864362331aa1e9556faf3a05c28f5fdc61fe70c7",
+    "local_client_sha256": "512ff491f69667932e6344f4de6d6ee20240a2508ad64f349f8bbbfa7f2667d9",
+    "native_joint_sha256": "4ad9926798d71049de19d6ef6aa78432d13d2f5b4ae4e04a1c7c5c77990ff2ba",
+    "native_client_sha256": "711da7b7490de4cbf22aff6013bd3586fff50e161ed0a49300abd942e3613460",
+    "client_shared": "clients/expire_client.hrl"
+  },
+  "freeze": {
+    "scope": [
+      "OWN-06"
+    ],
+    "required_finish": "^FINISH rotations=4 two_live_instances=true single_effect_each=true J=5 R=5$",
+    "local_case": "linux-owner-frozen-real",
+    "local_joint_sha256": "eda205d522be7333988bba486f37b07ef7364411acae4a531d4a52e7cf84c0b4",
+    "local_client_sha256": "bd5f0426cb379b7e8705d5d1a731bb639b2ba4d993a2a0ff6f375c135f3a460e",
+    "native_joint_sha256": "9c82691e45797001759380c87a6bb41e5392f703bb079383f8ba95859f1daeb7",
+    "native_client_sha256": "0d6f15cc9ce08a03dc340a70ed57c12d003b9be4fc5c69460d16952018e73b78",
+    "client_shared": "clients/crash_client.hrl"
+  },
+  "replay": {
+    "scope": [
+      "OWN-07"
+    ],
+    "required_finish": "^FINISH rotations=2 two_live_instances=true single_effect_each=true J=3 R=3$",
+    "local_case": "linux-owner-replay07",
+    "local_joint_sha256": "529c6cc0107df602fdb64f0236a58130fa931d68988ca3fc5c0d842fedad6b0f",
+    "local_client_sha256": "512ff491f69667932e6344f4de6d6ee20240a2508ad64f349f8bbbfa7f2667d9",
+    "native_joint_sha256": "3287026430daf1dc55843b7048436139a1478b4b05a928d452c5f3655fa4414e",
+    "native_client_sha256": "711da7b7490de4cbf22aff6013bd3586fff50e161ed0a49300abd942e3613460",
+    "client_shared": "clients/expire_client.hrl"
+  },
+  "held": {
+    "scope": [
+      "OWN-08"
+    ],
+    "required_finish": "^FINISH held_old_write_once=true takeover_recovered_once=true old_retry_refused=true reads=2 outbox=2 P=2 J=2 R=0$",
+    "local_case": "linux-owner-held08",
+    "local_joint_sha256": "103063f8356346803f8b231767b2bd06c219b21da02f187e558a3a8567bb64b8",
+    "local_client_sha256": "10316523bf0b0ca1f66fdabcec02f656980d08f1425777331515f5ff5c99cede",
+    "native_joint_sha256": "d93ef728dd285b0eda416a70c7fbfa200a046e104333401745c576f507f1ba1b",
+    "native_client_sha256": "fe6e78f5c9d163ae87fbbf79c39656c8293efe36c768c6bb22c895e9a79d0280"
+  },
+  "delayed": {
+    "scope": [
+      "OWN-09"
+    ],
+    "required_finish": "^FINISH rotations=1 two_live_instances=true single_effect_each=true J=2 R=2$",
+    "local_case": "linux-owner-delayed09",
+    "local_joint_sha256": "deae718dba716b4bfc3cee38aa1da71c6561a800741483a08851e07f22765cbc",
+    "local_client_sha256": "bd5f0426cb379b7e8705d5d1a731bb639b2ba4d993a2a0ff6f375c135f3a460e",
+    "native_joint_sha256": "caddf5d4618aa0ea7a1494108594d6a92ea5c0f612a14b5ff4d8fe176170c925",
+    "native_client_sha256": "0d6f15cc9ce08a03dc340a70ed57c12d003b9be4fc5c69460d16952018e73b78",
+    "client_shared": "clients/crash_client.hrl"
+  },
+  "crash": {
+    "scope": [
+      "OWN-10"
+    ],
+    "required_finish": "^FINISH real_writer_death=true takeover_generation=2 old_effect_once=true new_effect_once=true J=2 R=2$",
+    "local_case": "linux-owner-crash10",
+    "local_joint_sha256": "f08fdc0910db80bb5e2dc47bd968239cbc666bae566f6d908c2d62f324050d8c",
+    "local_client_sha256": "bd5f0426cb379b7e8705d5d1a731bb639b2ba4d993a2a0ff6f375c135f3a460e",
+    "native_joint_sha256": "a00c9b5b63a801f3a2e4c3c0ea64b3d9fadb8ee32d58172c26cc194816c1410c",
+    "native_client_sha256": "0d6f15cc9ce08a03dc340a70ed57c12d003b9be4fc5c69460d16952018e73b78",
+    "client_shared": "clients/crash_client.hrl"
+  },
+  "same_node": {
+    "scope": [
+      "OWN-11"
+    ],
+    "required_finish": "^FINISH same_name_restarted=true old_identity_refused=true new_authority_proved=true unique_effects=2 J=2 R=2$",
+    "local_case": "linux-owner-samenode11",
+    "local_joint_sha256": "b4ea746745f2534db5c1d024363b2df19c10f85af44df13edef6602e19cac0c6",
+    "local_client_sha256": "a621d3425a639b0382cd1bf9ef1e2a0694914dc782cea6e7df466610c1a018a6",
+    "native_joint_sha256": "f84c9b9279f1e797e50c583f31e8d98b11c6ae0be499f3f6e8cfa7c7794b8bc2",
+    "native_client_sha256": "e288dbf90d9b723d2398a0912d43fbd471884025ef84fa5150f8c03668bfcf4d"
+  },
+  "phase_fault": {
+    "scope": [
+      "OWN-12"
+    ],
+    "required_finish": "^FINISH phase_faults=6 actual_coordinator_deaths=true same_plan_reconciled=true unique_effects=4 J=4 R=4$",
+    "local_case": "linux-owner-phase12",
+    "local_joint_sha256": "98e2f57007e47ecf980704222179f19bc83e0bb9cffc7da417de6bd9189a188b",
+    "local_client_sha256": "e2ed614215ab7d9d09ef5f6ccac0c0947b61203d92e28ac93ceb48e1723f6edf",
+    "native_joint_sha256": "96cb51d5bb26c02c889bc049f39410477a26d0b3b6688cd3e057be8d6f760c6d",
+    "native_client_sha256": "df8bce62309e4b09328232f7ba58348b37e0c7965551309958f5ac5b0e163433"
+  },
+  "partition": {
+    "scope": [
+      "OWN-13"
+    ],
+    "required_finish": "^FINISH\\ partition_healed=true\\ old_expired=true\\ stale_refused=true\\ unique_effects=2\\ J=2\\ R=2$",
+    "local_case": "linux-owner-partition13",
+    "local_joint_sha256": "ef742911170037b3dfabb2c549214fd3465c44dcaea02f46efd0e40ba97d7e75",
+    "local_client_sha256": "bd5f0426cb379b7e8705d5d1a731bb639b2ba4d993a2a0ff6f375c135f3a460e",
+    "native_joint_sha256": "079cb304d94d15c7015b8fcdd4b6052aec79f0fac55862ba5e7c67857547c519",
+    "native_client_sha256": "0d6f15cc9ce08a03dc340a70ed57c12d003b9be4fc5c69460d16952018e73b78",
+    "client_shared": "clients/crash_client.hrl"
+  },
+  "pg_pause": {
+    "scope": [
+      "OWN-14"
+    ],
+    "required_finish": "^FINISH outage_append=true old_expired=true reauthorized=true stale_refused=true unique_effects=3 J=3 R=3$",
+    "local_case": "linux-owner-pg14",
+    "local_joint_sha256": "bd7037243b5f0ed76828ee0ef80f6b1bc1103d2ef114d67d970bc53f52d094a2",
+    "local_client_sha256": "bd5f0426cb379b7e8705d5d1a731bb639b2ba4d993a2a0ff6f375c135f3a460e",
+    "native_joint_sha256": "1b49499f1291ce3cd432a1b0e422923313457fd56922ef76b4777bbfa136cf87",
+    "native_client_sha256": "0d6f15cc9ce08a03dc340a70ed57c12d003b9be4fc5c69460d16952018e73b78",
+    "client_shared": "clients/crash_client.hrl"
+  },
+  "snapshot": {
+    "scope": [
+      "OWN-15"
+    ],
+    "required_finish": "^FINISH\\ snapshots=3\\ leader_changed=true\\ restarted=true\\ stale_refused=true\\ unique_effects=2\\ J=2\\ R=2$",
+    "local_case": "linux-owner-snapshot-all",
+    "local_joint_sha256": "fcd1d073141ead4e949f4709f7d18311a1b11a5a21adaac86e77e7e5fe756a0b",
+    "local_client_sha256": "6142df3d8e6aa8ab4799df2070c0daf17347654749705bdad6ebf89196fb1ca6",
+    "native_joint_sha256": "8b11200f8f7b40861832cd50c3729e84cb0733e888d0167648dc2d6b1f3b6017",
+    "native_client_sha256": "53529255119b77b847477af8bc6494d46d1e479f20036cebad9c9ad039d6cb1a",
+    "client_shared": "clients/dual_client.hrl"
+  },
+  "mixed": {
+    "scope": [
+      "OWN-16"
+    ],
+    "required_finish": "^FINISH legacy_denied=true mixed_member_excluded=true restored66=true unique_effect=1 J=1 R=1$",
+    "local_case": "linux-owner-mixed16",
+    "local_joint_sha256": "56441a98d8556ef74980b20f296380bb2acfa44d519a1df28bef5aad6524034b",
+    "local_client_sha256": "6142df3d8e6aa8ab4799df2070c0daf17347654749705bdad6ebf89196fb1ca6",
+    "native_joint_sha256": "5bc4f26a6e743693c9219575f99c1c72fa765fe26f78d25769a78f8ac3bf5e0d",
+    "native_client_sha256": "53529255119b77b847477af8bc6494d46d1e479f20036cebad9c9ad039d6cb1a",
+    "client_shared": "clients/dual_client.hrl"
+  },
+  "coldmix": {
+    "scope": [
+      "OWN-16"
+    ],
+    "required_finish": "^cold_mix offers=66,66,65 mismatch_refused=true admitted=0 persisted_members=0$",
+    "local_case": "linux-owner-coldmix16",
+    "native_joint_sha256": "3d98315775010625c55ece2c8564525186f83f010be7020ea495b70b29eb7a80"
+  }
+}
