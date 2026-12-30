@@ -119,6 +119,29 @@ class FixtureDiagnostics(unittest.TestCase):
                               "PG30_APT_PLAN\tremove\tunlisted\t-\t-\t-"])
             self.assertNotIn(MARKER, cp.stdout + cp.stderr)
 
+    def test_awk_conflict_extractors_find_records_behind_buildkit_prefix(self):
+        src = DIAG.with_name("build_pg_fixture.sh").read_text()
+        parts = src.split("awk -F '\\t' '")[1:3]
+        progs = [p.split("' \"$")[0] for p in parts]
+        self.assertEqual(len(progs), 2)
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = Path(tmp) / "lock.tsv"
+            log = Path(tmp) / "build.log"
+            lock.write_text("package\tversion\tarchitecture\nbash\t5.2.21-2ubuntu4\tamd64\n")
+            log.write_text(
+                "#12 34.56 PG30_APT_PLAN\tbinding_mismatch\tlibc-bin\tamd64\t2.39-0ubuntu8.13\t2.39-0ubuntu8.14\n"
+                "#12 34.56 PG30_APT_PLAN\toutside_lock\textra\tamd64\t-\t1.0\n"
+                "#12 34.56 PG30_APT_PLAN\toutside_lock\tbad secret with spaces\n"
+                "#12 34.57 PG30_APT_MISSING\tbash\t5.2.21-2ubuntu4\tamd64\n")
+            r1 = subprocess.run(["awk", "-F\t", progs[0], str(lock), str(log)],
+                                capture_output=True, text=True, check=True)
+            r2 = subprocess.run(["awk", "-F\t", progs[1], str(lock), str(log)],
+                                capture_output=True, text=True, check=True)
+        self.assertEqual(r1.stdout, "bash\t5.2.21-2ubuntu4\tamd64\n")
+        self.assertEqual(r2.stdout,
+                         "binding_mismatch\tlibc-bin\tamd64\t2.39-0ubuntu8.13\t2.39-0ubuntu8.14\n"
+                         "outside_lock\textra\tamd64\t-\t1.0\n")
+
     def test_glibc_companion_is_exact_and_does_not_rewrite_publisher_lock(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)

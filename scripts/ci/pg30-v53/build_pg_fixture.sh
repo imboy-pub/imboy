@@ -140,10 +140,17 @@ else
     rc=$?
     # Export only exact rows already admitted in the public publisher lock
     # and explicitly identified as absent. No text from BuildKit is forwarded.
-    awk -F '\t' 'NR==FNR {if(FNR>1) rows[$0]=1; next}
-      NF==4 && $1 ~ /^#[0-9]+ [0-9.]+ PG30_APT_MISSING$/ {
-        key=$2 FS $3 FS $4;
-        if (key in rows && !(key in emitted)) { print key; emitted[key]=1 }
+    awk -F '\t' '
+      NR==FNR {if(FNR>1) rows[$0]=1; next}
+      {
+        pos = index($0, "PG30_APT_MISSING\t")
+        if (pos == 0) next
+        line = substr($0, pos + 17)
+        n = split(line, a, "\t")
+        if (n == 3) {
+          key = a[1] FS a[2] FS a[3]
+          if (key in rows && !(key in emitted)) { print key; emitted[key]=1 }
+        }
       }' "$lock" "$context/build.log" > "$context/missing.tsv"
     if [[ -s $context/missing.tsv ]]; then
         mv -- "$context/missing.tsv" "${PG30_DIAGNOSTICS_FILE%/*}/apt-missing-pins.tsv"
@@ -152,12 +159,23 @@ else
     # never publish the raw Apt/BuildKit message content.
     awk -F '\t' '
       BEGIN { OFS="\t" }
-      NF==6 && $1~ /^#[0-9]+ [0-9.]+ PG30_APT_PLAN$/ &&
-        $2 ~ /^(remove|outside_lock|binding_mismatch)$/ && $3 ~ /^[a-z0-9][a-z0-9+.-]{0,127}$/ &&
-        $4 ~ /^(amd64|all|-)$/ && $5 ~ /^(-|[0-9][0-9A-Za-z.+:~_-]{0,127})$/ &&
-        $6 ~ /^(-|[0-9][0-9A-Za-z.+:~_-]{0,127})$/ {
-          key=$2 FS $3 FS $4 FS $5 FS $6; if(!(key in rows) && ++n<=96) print key; rows[key]=1
-        }' "$context/build.log" > "$context/plan-conflicts.tsv"
+      NR==FNR { next }
+      {
+        pos = index($0, "PG30_APT_PLAN\t")
+        if (pos == 0) next
+        line = substr($0, pos + 14)
+        n = split(line, a, "\t")
+        if (n == 5 &&
+            a[1] ~ /^(remove|outside_lock|binding_mismatch)$/ &&
+            a[2] ~ /^[a-z0-9][a-z0-9+.-]{0,127}$/ &&
+            a[3] ~ /^(amd64|all|-)$/ &&
+            a[4] ~ /^(-|[0-9][0-9A-Za-z.+:~_-]{0,127})$/ &&
+            a[5] ~ /^(-|[0-9][0-9A-Za-z.+:~_-]{0,127})$/) {
+          key = a[1] FS a[2] FS a[3] FS a[4] FS a[5]
+          if (!(key in rows) && ++cnt <= 96) print key
+          rows[key]=1
+        }
+      }' "$lock" "$context/build.log" > "$context/plan-conflicts.tsv"
     if [[ -s $context/plan-conflicts.tsv ]]; then
         mv -- "$context/plan-conflicts.tsv" "${PG30_DIAGNOSTICS_FILE%/*}/apt-plan-conflicts.tsv"
     fi
