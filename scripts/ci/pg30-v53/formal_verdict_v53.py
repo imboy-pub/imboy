@@ -12,6 +12,7 @@ import argparse
 import json
 import os
 import sys
+import tempfile
 from pathlib import Path
 
 _HERE = Path(__file__).resolve().parent
@@ -146,6 +147,30 @@ def failure_text():
     return "\n".join(FAILURE_LINES) + "\n"
 
 
+def write_public_file(target, text):
+    """Atomically publish a validated public artifact into the evidence dir.
+
+    Step 16 already writes bluegreen-proof.json into the same directory via
+    exclusive O_EXCL creation; atomic replacement keeps one consistent public
+    copy without ever truncating or failing on a pre-existing file.
+    """
+    fd, tmp = tempfile.mkstemp(dir=str(target.parent), prefix=f".{target.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as output:
+            output.write(text)
+        os.replace(tmp, target)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def write_public_json(target, doc):
+    write_public_file(target, json.dumps(doc, indent=2, sort_keys=True) + "\n")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--owned", type=Path, required=True)
@@ -158,7 +183,7 @@ def main(argv=None):
     evidence = args.evidence.resolve(strict=True)
     verdict_path = evidence / VERDICT
     if args.lane_rc != 0:
-        verdict_path.write_text(failure_text())
+        write_public_file(verdict_path, failure_text())
         print(failure_text(), end="")
         return 2
     try:
@@ -173,14 +198,14 @@ def main(argv=None):
         digests = {}
         for name, doc in public.items():
             target = evidence / PUBLIC_FILES[name]
-            prep.write_json(target, doc)
+            write_public_json(target, doc)
             digests[name] = prep.digest(target)
-        verdict_path.write_text(verdict_text(verdict, digests))
+        write_public_file(verdict_path, verdict_text(verdict, digests))
         print(verdict_text(verdict, digests), end="")
         return 0
     except (ValueError, OSError, KeyError, TypeError):
         # Fail closed: never publish a PASS line from an invalid or partial lane.
-        verdict_path.write_text(failure_text())
+        write_public_file(verdict_path, failure_text())
         print(failure_text(), end="")
         return 2
 

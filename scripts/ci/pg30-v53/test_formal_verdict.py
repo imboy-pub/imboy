@@ -149,6 +149,33 @@ class VerdictCli(unittest.TestCase):
             for name in verdict.PUBLIC_FILES.values():
                 self.assertTrue((evidence / name).is_file())
 
+    def test_cli_replaces_step16_preexisting_public_files(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            owned, evidence, paths = self.write_inputs(root)
+            # Step 13/16 already publish placeholder verdict.txt and
+            # bluegreen-proof.json via O_EXCL in the same evidence directory.
+            (evidence / "verdict.txt").write_text("phase1_live_readiness=NOT_RUN\n")
+            (evidence / "bluegreen-proof.json").write_text('{"stage": "step16-placeholder"}\n')
+            rc = verdict.main(["--owned", str(owned), "--evidence", str(evidence), "--lane-rc", "0",
+                               "--short", str(paths["short"]), "--formal", str(paths["formal"]),
+                               "--bluegreen", str(paths["bluegreen"])])
+            self.assertEqual(rc, 0)
+            text = (evidence / "verdict.txt").read_text()
+            for key in verdict.PASS_KEYS:
+                self.assertIn(f"{key}=PASS", text)
+            self.assertNotIn("FAIL", text)
+            self.assertIn("own_01_16=NOT_ATTESTED", text)
+            for name, doc in (("short", short_doc()), ("formal", formal_doc()),
+                              ("bluegreen", bg_doc())):
+                target = evidence / verdict.PUBLIC_FILES[name]
+                digest = hashlib.sha256(target.read_bytes()).hexdigest()
+                self.assertIn(f"{name}_receipt_sha256={digest}", text)
+            self.assertEqual(json.loads((evidence / "bluegreen-proof.json").read_text()),
+                             proof.public_projection(bg_doc()))
+            self.assertEqual(list(evidence.glob(".*.tmp")), [])
+
     def test_failed_lane_never_publishes_pass(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
