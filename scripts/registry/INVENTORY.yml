@@ -974,6 +974,18 @@
   purpose: "存量明文附件 AES-GCM 加密迁移"
   evidence: "enterprise-file-migration-recovery.md; migration 00000075"
 
+- path: scripts/ops/migration/witness/enroll.sql
+  category: optional
+  disposition: keep
+  purpose: "DBA 为已登记分区登记授权公钥与三把成员公钥（msg_journal_witness_root）"
+  evidence: "scripts/ops/migration/witness/README.md"
+
+- path: scripts/ops/migration/witness/install.sql
+  category: optional
+  disposition: keep
+  purpose: "DBA 安装见证 C 校验函数 imboy_verify_ed25519（仅 v5_fn_owner 可执行）"
+  evidence: "scripts/ops/migration/witness/README.md"
+
 - path: scripts/ops/scheduled/channel_daily_digest.sh
   category: optional
   disposition: keep
