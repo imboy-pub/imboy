@@ -33,6 +33,17 @@ if [[ "$phase" == build ]]; then
         bash "$repo/deploy/native-shell/tools/build-backend.sh" --repo "$repo" \
         --sha "$sha" --out "$root/backend-out" --jobs 3
     (cd "$backend" && sha256sum --quiet -c BUILD_FILES.sha256)
+    # Migration 413 checks for this C verifier at runtime. Build it from the
+    # frozen candidate with the payload PGXS and ship it inside the payload so
+    # the fixture image needs no compiler and FILES.sha256 covers the module.
+    witness="$root/witness-build"
+    mkdir -m 700 "$witness"
+    cp -- "$repo/scripts/ops/migration/witness/Makefile" \
+        "$repo/scripts/ops/migration/witness/imboy_verify_ed25519.c" "$witness/"
+    pg30_capture witness_verifier "$root/witness-verifier.private.log" \
+        make -C "$witness" PG_CONFIG="$pg/bin/pg_config"
+    install -m 755 "$witness/imboy_verify_ed25519.so" "$pg/lib/imboy_verify_ed25519.so"
+    test -f "$pg/lib/imboy_verify_ed25519.so"
     pg_version=$("$pg/bin/postgres" --version)
     [[ "$pg_version" == 'postgres (PostgreSQL) 18.7' ]]
     sharedir=$("$pg/bin/pg_config" --sharedir)
@@ -41,6 +52,7 @@ if [[ "$phase" == build ]]; then
     done
     {
         printf 'postgres=%s\nextension_controls=12/12\napt_snapshot=%s\n' "$pg_version" "$snapshot"
+        printf 'witness_verifier=imboy_verify_ed25519.so\n'
         printf 'backend_build_manifest_sha256='
         sha256sum "$backend/BUILD_FILES.sha256" | cut -d ' ' -f 1
         printf 'full_pg30=NOT_RUN\n'

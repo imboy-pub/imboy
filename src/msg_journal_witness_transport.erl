@@ -12,7 +12,7 @@ query(remote, publication, K) ->
                 unknown;
             <<"pending">> ->
                 {pending, remote};
-            [Label, A, E, Tag, Id, D, I, T, H, U] when is_integer(U), (U =:= -1 orelse U > 0) ->
+            [Label, A, E, Tag, Id, D, I, T, H, U] when is_integer(U), U >= -1, U =/= 0 ->
                 Stage =
                     case Label of
                         <<"terminal">> -> terminal;

@@ -34,6 +34,13 @@ erl -noshell -pa ebin test deps/*/ebin -pa "$core_dir" \
     msg_journal_auth_lease_tests,
     msg_journal_ws_session_tests,
     msg_journal_c2c_delivery_tests,
+    %% V5.3 witness projection: hermetic receipt, remote transport and witness
+    %% lifecycle suites plus the fixed vector tying the v66 imboy-terminal-v1
+    %% statement to the SQL fn_witness_quorum message. No PostgreSQL required.
+    msg_journal_member_receipt_tests,
+    msg_journal_projection_remote_tests,
+    msg_journal_projection_witness_tests,
+    msg_journal_witness_vector_tests,
     %% T22 organization direct conversations: hermetic event/lease/admission/
     %% envelope/delivery/Olm-claim suites (no PostgreSQL required).
     organization_direct_conversation_event_tests,

@@ -87,7 +87,7 @@ PGHOST=127.0.0.1 PGPORT="$FIXTURE_PORT" PGUSER=imboy PGPASSWORD="$POSTGRES_PASSW
   echo 'fixture migration failed' >&2
   exit 1
 }
-[[ $(sql <<<"SELECT version || '|' || dirty FROM public.schema_migrations") == '411|false' ]]
+[[ $(sql <<<"SELECT version || '|' || dirty FROM public.schema_migrations") == '413|false' ]]
 sql <<'SQL'
 ALTER ROLE imboy NOSUPERUSER;
 GRANT v5_app_runtime TO imboy;

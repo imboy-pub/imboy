@@ -38,7 +38,7 @@ HMAC_PATH = "native-signing-key"
 BUCKETS = ("pg30-private", "pg30-public")
 REGION = "pg30-lab"
 MACHINE = "imboy_journal_wal_machine"
-MACHINE_VERSION = 62
+MACHINE_VERSION = 65
 EXIT_DIAGNOSTIC_HOLD = 3
 
 
@@ -279,7 +279,7 @@ admin_token = "{secrets.token_hex(32)}"
     return access[0], secret[0]
 
 
-def attest_pg(owned, pg, psql, gateway, *, head=397):
+def attest_pg(owned, pg, psql, gateway, *, head=413):
     prep.require(psql == Path("/opt/imboy/runtime/postgresql/bin/psql"), "native psql path is not admitted")
     env = dict(prep.env_clean(), PGSSLMODE="disable", PGPASSFILE="/dev/null", PGCONNECT_TIMEOUT="3")
     args = [str(psql), "-XqAtw", "-v", "ON_ERROR_STOP=1", "-h", "127.0.0.1",
@@ -602,9 +602,10 @@ def main():
         gateway = same_owned_bridge(mod, pg)
         migration_receipt = json.loads(prep.regular(owned / "migration-receipt.json").read_text())
         prep.require(migration_receipt.get("backend_head") == prep.BACKEND and
-                     migration_receipt.get("migration_head") == 397 and migration_receipt.get("dirty") is False and
+                     migration_receipt.get("migration_head") == 413 and migration_receipt.get("dirty") is False and
                      migration_receipt.get("runtime_role_non_superuser") is True and
                      migration_receipt.get("runtime_c2g_fence_acl_verified") is True and
+                     migration_receipt.get("witness_verifier") == "installed_vector_verified" and
                      migration_receipt.get("system_identifier") == pg["system_identifier"] and
                      migration_receipt.get("container_id") == pg["container_id"] and
                      migration_receipt.get("bridge_id") == pg["bridge_id"],

@@ -76,7 +76,13 @@ publication_payload(
     Scope,
     {imboy_projection_v2, D, K, A, Op, U}
 ) when
-    (Scope =:= coordinator orelse element(1, Scope) =:= worker),
+    Scope =:= coordinator,
+    tuple_size(Op) =:= 7,
+    is_function(Votes, 2),
+    is_pid(W),
+    is_pid(R),
+    W =/= R;
+    element(1, Scope) =:= worker,
     tuple_size(Op) =:= 7,
     is_function(Votes, 2),
     is_pid(W),

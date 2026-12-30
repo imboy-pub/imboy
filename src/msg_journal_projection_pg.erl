@@ -70,18 +70,21 @@ password(Path) ->
         absolute = filename:pathtype(Path),
         {ok, #file_info{type = regular, inode = Id}} = file:read_link_info(Path),
         {ok, F} = file:open(Path, [raw, binary, read]),
-        try
-            {ok, #file_info{type = regular, inode = Id, mode = M, links = 1, size = N}} = file:read_file_info(
-                F
-            ),
-            0 = M band 8#177,
-            true = N > 0 andalso N =< 1024,
-            {ok, <<B:N/binary>>} = file:read(F, N + 1),
-            nomatch = binary:match(B, [<<0>>, <<"\r">>, <<"\n">>]),
-            B
-        after
-            file:close(F)
-        end
+        read_password(F, Id)
     catch
         _:_ -> error(projection_credential_unavailable)
+    end.
+
+read_password(F, Id) ->
+    try
+        {ok, #file_info{type = regular, inode = Id, mode = M, links = 1, size = N}} = file:read_file_info(
+            F
+        ),
+        0 = M band 8#177,
+        true = N > 0 andalso N =< 1024,
+        {ok, <<B:N/binary>>} = file:read(F, N + 1),
+        nomatch = binary:match(B, [<<0>>, <<"\r">>, <<"\n">>]),
+        B
+    after
+        file:close(F)
     end.

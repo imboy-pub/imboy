@@ -3893,3 +3893,81 @@
   disposition: keep
   purpose: "Export the two pinned revisions for offline native dual-slot prefix checks"
   evidence: "test/acceptance/delivery/prepare_prefix_dualslot.sh"
+
+- path: scripts/ci/pg30-v53/ghcr_411.py
+  category: acceptance
+  disposition: keep
+  purpose: "Offline GHCR adapter: prepare and verify one digest-pinned OCI image per transfer"
+  evidence: "scripts/ci/pg30-v53/test_ghcr_411.py; .github/workflows/pg30-x64-dualslot-rehearsal.yml"
+
+- path: scripts/ci/pg30-v53/ghcr_411_lane.sh
+  category: acceptance
+  disposition: keep
+  purpose: "Reviewed no-outage workflow wrapper that pushes one digest-pinned image with job credentials"
+  evidence: "scripts/ci/pg30-v53/test_ghcr_411_lane.py; .github/workflows/pg30-x64-dualslot-rehearsal.yml"
+
+- path: scripts/ci/pg30-v53/prepare_oras.sh
+  category: acceptance
+  disposition: keep
+  purpose: "Fetch, hash-check and unpack the pinned oras binary for the publisher job"
+  evidence: ".github/workflows/pg30-x64-dualslot-rehearsal.yml"
+
+- path: scripts/ci/pg30-v53/t6_handoff.py
+  category: acceptance
+  disposition: keep
+  purpose: "Local T6 transport: validate and seal a reviewed handoff; never uploads, signs or authorizes an outage"
+  evidence: "scripts/ci/pg30-v53/test_t6_handoff.py; .github/workflows/pg30-x64-dualslot-rehearsal.yml"
+
+- path: scripts/ci/pg30-v53/test_ghcr_411.py
+  category: acceptance
+  disposition: keep
+  purpose: "Offline tests of the digest-pinned GHCR adapter (no registry, Docker or release material)"
+  evidence: "scripts/ci/pg30-v53/ghcr_411.py"
+
+- path: scripts/ci/pg30-v53/test_ghcr_411_lane.py
+  category: acceptance
+  disposition: keep
+  purpose: "Offline shell tests of the GHCR lane wrapper with synthetic registry and GitHub metadata"
+  evidence: "scripts/ci/pg30-v53/ghcr_411_lane.sh"
+
+- path: scripts/ci/pg30-v53/test_t6_handoff.py
+  category: acceptance
+  disposition: keep
+  purpose: "Offline tests of T6 handoff validation and sealing with synthetic transfers"
+  evidence: "scripts/ci/pg30-v53/t6_handoff.py"
+
+- path: scripts/ops/migration/witness/Makefile
+  category: optional
+  disposition: keep
+  purpose: "Build imboy_verify_ed25519 with the target PGXS and OpenSSL libcrypto"
+  evidence: "scripts/ops/migration/witness/README.md"
+
+- path: scripts/ops/migration/witness/README.md
+  category: optional
+  disposition: keep
+  purpose: "DBA and release checklist for migration 413 member receipts and the witness verifier"
+  evidence: "scripts/ops/migration/witness/install.sql; scripts/ops/migration/witness/enroll.sql"
+
+- path: scripts/ops/migration/witness/imboy_verify_ed25519.c
+  category: optional
+  disposition: keep
+  purpose: "Ed25519 signature verifier C source installed as public.imboy_verify_ed25519"
+  evidence: "scripts/ops/migration/witness/install.sql; priv/migrations/00000413_projection_witness.up.sql"
+
+- path: test/acceptance/delivery/pg30v52/receipt_quorum.erl
+  category: acceptance
+  disposition: keep
+  purpose: "Receipt quorum checks run only through owner_remote.sh in its disposable database"
+  evidence: "test/acceptance/delivery/pg30v52/owner_remote.sh"
+
+- path: scripts/ops/migration/witness/vector_check.sql
+  category: optional
+  disposition: keep
+  purpose: "Known-answer SQL vector for the C verifier and fn_witness_quorum message"
+  evidence: "test/msg_journal_witness_vector_tests.erl; scripts/ci/pg30-v53/test_witness_vector.py; scripts/ci/pg30-v53/migrate_v53.py"
+
+- path: scripts/ci/pg30-v53/test_witness_vector.py
+  category: acceptance
+  disposition: keep
+  purpose: "Hermetic drift guard between the Erlang v66 statement vector and the SQL witness vector"
+  evidence: "test/msg_journal_witness_vector_tests.erl; scripts/ops/migration/witness/vector_check.sql"

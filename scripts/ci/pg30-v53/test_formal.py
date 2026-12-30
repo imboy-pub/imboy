@@ -66,7 +66,7 @@ def dual_slot_doc():
                           "release_tar_sha256": cand["archive_sha256"], "release_beam_sha256": beams,
                           "single_side_effect_owner": True, "app_journal_data_dir_open": False}},
             "pg_container_id": "d" * 64, "pg_system_identifier": "7394859305218624571",
-            "journal_loaded_machine_version": 62, "journal_effective_machine_version": 62,
+            "journal_loaded_machine_version": 65, "journal_effective_machine_version": 65,
             "switch": {"blue_identity": "pg30-aaaa.service:26801",
                        "green_identity": "pg30-bbbb.service:26801",
                        "node": "pg30v53_abc123def456@127.0.0.1", "rounds": 2,
@@ -177,7 +177,7 @@ def breakage_cases():
     add("pg system_identifier param mismatch",
         lambda d, c, p: (d, c, {**p, "system_identifier": "9" * 19}))
     for key in ("journal_loaded_machine_version", "journal_effective_machine_version"):
-        for bad in (61, 63, "62", 62.0):
+        for bad in (64, 66, "65", 65.0):
             add(f"{key}={bad!r}", lambda d, c, p, k=key, b=bad: {**d, k: b})
     add("green_identity equals blue_identity",
         lambda d, c, p: {**d, "switch": {**d["switch"], "green_identity": d["switch"]["blue_identity"]}})
@@ -430,7 +430,7 @@ class FormalBluegreenGate(unittest.TestCase):
 
     def test_frozen_constants_are_pinned(self):
         for name, want in (("BLUEGREEN_STAGE", "PG30_SAME_PACKAGE_BLUEGREEN"),
-                           ("MACHINE_VERSION", 62),
+                           ("MACHINE_VERSION", 65),
                            ("CATCHUP_BUDGET_S", 600.0)):
             got = getattr(formal, name, None)
             if got is None:
@@ -448,7 +448,7 @@ class FormalBluegreenGate(unittest.TestCase):
                                  "candidate": {"tar_sha256": cand["archive_sha256"]},
                                  "pg_container_id": pg["container_id"],
                                  "pg_system_identifier": str(pg["system_identifier"]),
-                                 "journal_effective_machine_version": 62,
+                                 "journal_effective_machine_version": 65,
                                  "a2_a3_a4": "PASS", "blue_green_rollback": "PASS"})
 
     def test_rejects_diagnostic_and_sequential_restart_receipts(self):
@@ -577,7 +577,7 @@ class NoOutageAuthorization(unittest.TestCase):
                   "pg_container_id": pg["container_id"], "pg_system_identifier": pg["system_identifier"],
                   "phase": "phase1_delivery", "owned_app_pg_matches": True, "loopback_only": True,
                   "journal_c2g_fixture_groups": 1, "signed_fixture_tokens_minted": 5,
-                  "journal_loaded_machine_version": 62, "journal_effective_machine_version": 62,
+                  "journal_loaded_machine_version": 65, "journal_effective_machine_version": 65,
                   "pg_postmaster_unchanged": True,
                   "short": "NOT_RUN", "formal_pg30": "NOT_RUN",
                   "a2_a3_a4": "NOT_ATTESTED", "blue_green_rollback": "NOT_RUN"}
@@ -690,8 +690,8 @@ class PairedFormalAdmission(unittest.TestCase):
                                 (pins, "journal_beam_sha256", "8"*64),
                                 (native, "loaded_journal_beams", {}),
                                 (doc, "loaded_journal_beams", {"imboy_journal_decision_machine": "7"*64}),
-                                (witnesses, "journal_machine_version_effective", 62),
-                                (summary, "journal_machine_version_loaded", 62),
+                                (witnesses, "journal_machine_version_effective", 65),
+                                (summary, "journal_machine_version_loaded", 65),
                                 (summary, "journal_restarted", True), (witnesses, "pg_postmaster_unchanged", False)):
             with self.subTest(key=key), mock.patch.dict(obj, {key: value}), self.assertRaises(ValueError):
                 formal._pair_receipts(doc, native, pg, binding, dual)

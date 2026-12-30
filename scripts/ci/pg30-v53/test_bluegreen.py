@@ -97,7 +97,7 @@ class FreshUnitCtx:
         self.group = "diagnostic-group-1"
         self.repo = self.root
         self.postmaster_start = "2026-12-25 00:00:00+00"
-        self.journal_witness_value = (62, 62)
+        self.journal_witness_value = (65, 65)
 
     def _next(self, label):
         return self._queue.pop(0) if self._queue else fresh_unit()

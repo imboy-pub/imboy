@@ -50,7 +50,7 @@ class GrantTests(unittest.TestCase):
             self.assertEqual(run.call_count, 2)
 
     def test_machine_binding(self):
-        expected = (63, "imboy_journal_decision_machine") if dsl.ci.paired() else (62, "imboy_journal_wal_machine")
+        expected = (63, "imboy_journal_decision_machine") if dsl.ci.paired() else (65, "imboy_journal_wal_machine")
         self.assertEqual((dsl.MACHINE_VERSION, dsl.MACHINE_MODULE), expected)
         with tempfile.TemporaryDirectory() as path:
             directory = Path(path) / "lib/imboy_journal-1/ebin"
@@ -585,7 +585,7 @@ class PureFunctionTests(unittest.TestCase):
         self.assertEqual(pins["updated_candidate_sha"], dsl.GREEN_SHA)
         self.assertNotEqual(pins["workflow_pinned_sha"], pins["updated_candidate_sha"])
         self.assertNotEqual(dsl.BLUE_TREE, dsl.GREEN_TREE)
-        self.assertTrue(pins["src_diff_empty"])
+        self.assertFalse(pins["src_diff_empty"])
         self.assertTrue(pins["tree_identity_differs"])
         self.assertEqual(dsl.JOURNAL_SHA, live.prep.JOURNAL)
         self.assertEqual(dsl.BLUE_SHA, live.prep.BACKEND)

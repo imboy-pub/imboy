@@ -23,7 +23,7 @@ OUTAGE_S = 1800
 PROJECTION_BUDGET_S = 600.0
 BLUEGREEN_STAGE = "PG30_SAME_PACKAGE_BLUEGREEN"
 DIAGNOSTIC_STAGE = "PG30_SEQUENTIAL_RESTART_DIAGNOSTIC"  # same source as bluegreen_v53.DIAGNOSTIC_STAGE
-MACHINE_VERSION = 62          # same source as live_v53.MACHINE_VERSION; never imported here (cycle guard)
+MACHINE_VERSION = 65          # same source as live_v53.MACHINE_VERSION; never imported here (cycle guard)
 CATCHUP_BUDGET_S = 600.0      # same value as PROJECTION_BUDGET_S; own name for a distinct semantic
 FORM_SUFFIX = "-formal1800"
 RUN_ID_RE = re.compile(r"[A-Za-z0-9._-]{1,160}")
@@ -312,7 +312,7 @@ def _pair_gate(controller, doc, native, candidate, pg, cfg, sql):
 
 
 def validate_bluegreen(doc, candidate, pg):
-    prep.require(isinstance(candidate, dict) and candidate.get("migration_head_expected", 397) == 397
+    prep.require(isinstance(candidate, dict) and candidate.get("migration_head_expected", 413) == 413
                  and "wip398" not in candidate and isinstance(doc, dict) and "wip398" not in doc,
                  "legacy gate cannot admit WIP398")
     # Require dual-slot evidence for this release, PG instance, Journal and A2/A3/A4.

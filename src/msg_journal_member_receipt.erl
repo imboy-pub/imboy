@@ -10,7 +10,8 @@ bind(
         server := S
     } = Ctx
 ) when
-    map_size(Pins) =:= 3, (S =:= remote orelse is_tuple(S))
+    map_size(Pins) =:= 3, S =:= remote;
+    map_size(Pins) =:= 3, is_tuple(S)
 ->
     3 = length(lists:usort([N || {_, N} <- maps:keys(Pins), is_atom(N)])),
     3 = length(lists:usort([P || <<_:256>> = P <- maps:values(Pins)])),

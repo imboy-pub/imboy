@@ -3,7 +3,8 @@
 -module(msg_journal_projection_witness).
 -export([read/2, record/4, resume/2]).
 
-read(Db, Ref = {{{D, T, L}, Pub}, {C, P}, {Instance, Epoch, Handoff}, {Id, Until, I, Term, Hash}}) ->
+read(Db, Ref) ->
+    {{{D, T, L}, Pub}, {C, P}, {Instance, Epoch, Handoff}, {Id, Until, I, Term, Hash}} = Ref,
     Sql = <<
         "SELECT w.upper_ms FROM public.msg_journal_projection_witness w "
         "JOIN public.msg_journal_projector_owner o USING (consumer_id,partition_key) "
@@ -32,7 +33,8 @@ record(Db, {{_, Pub}, {C, P}, {A, G, Tag}, {D, Lim, I, T, H}}, {X, Y}, Finish) -
         "SELECT public.fn_projection_witness($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) "
         "WHERE current_user='imboy_journal_decision_coordinator'"
     >>,
-    case epgsql:equery(Db, Sql, [C, P, A, G, Tag, D, Lim, I, T, H, Pub, X, Y, Finish]) of
+    Params = tuple_to_list({C, P, A, G, Tag, D, Lim, I, T, H, Pub, X, Y, Finish}),
+    case epgsql:equery(Db, Sql, Params) of
         {ok, _, [{U}]} when is_integer(U) -> {ok, U};
         _ -> unknown
     end.
@@ -57,10 +59,9 @@ resume(
                 {terminal, A, Slot, U} = query(S, publication, K),
                 release({W, R, S, Sign}, Ref, Votes, U);
             {terminal, A, Slot, U} ->
-                {Root, _, _, _, _} = query(S, progress, K),
-                release({W, R, S, Sign}, {Root, K, A, Slot}, Votes, U);
+                release({W, R, S, Sign}, {progress_root(S, K), K, A, Slot}, Votes, U);
             {released, _, _, U} ->
-                {Root, _, _, _, _} = query(S, progress, K),
+                _ = progress_root(S, K),
                 outcome(U);
             _ ->
                 unknown
@@ -80,7 +81,7 @@ release({W, R, S, Sign}, {{_, Pub}, K = {C, P}, A, Slot = {_, _, I, T, H}} = Ref
         "AND current_user='imboy_journal_decision_reader' AND current_setting('transaction_read_only')='on' "
         "AND current_setting('transaction_isolation')='read committed' AND pg_current_xact_id_if_assigned() IS NULL"
     >>,
-    {ok, _, [{true}]} = epgsql:equery(R, Sql, [C, P, I, T, H, U, Pub]),
+    {ok, _, [{true}]} = epgsql:equery(R, Sql, tuple_to_list({C, P, I, T, H, U, Pub})),
     Sig = Sign(term_to_binary({imboy_release_v1, Pub, K, A, Slot, U}, [deterministic])),
     {ok, ok, _} = msg_journal_witness_transport:command(S, {projection_release, K, Sig}),
     outcome(U).
@@ -94,3 +95,7 @@ outcome(U) ->
 query(S, F, K) ->
     {ok, Value, _} = msg_journal_witness_transport:query(S, F, K),
     Value.
+
+progress_root(S, K) ->
+    {Root, _, _, _, _} = query(S, progress, K),
+    Root.

@@ -54,7 +54,7 @@ GREEN_SHA = "6ea04775699d5cf07d79f57e8a3fdb0f2f10b2d2"
 GREEN_TREE = "fa8db3253e4408ecb756f8e3ce7d78c33af19b07"
 GREEN_NODE = "prod_6ea047756@127.0.0.1"
 JOURNAL_SHA = "d42b0928c64e9d2f778400c574891b42493c0c12"
-MACHINE_VERSION = 63 if ci.paired() else 62
+MACHINE_VERSION = 63 if ci.paired() else 65
 MACHINE_MODULE = "imboy_journal_decision_machine" if ci.paired() else "imboy_journal_wal_machine"
 JOURNAL_NODE = "imboyjournal@127.0.0.1"
 STAGE = "PG30_NATIVE_X64_DUALSLOT_REHEARSAL"
@@ -897,9 +897,10 @@ def pins_block():
         "updated_candidate_tree": GREEN_TREE,
         "journal_sha": JOURNAL_SHA,
         "machine_version": MACHINE_VERSION,
-        "src_diff_empty": True,
+        "src_diff_empty": False,
         "tree_identity_differs": BLUE_TREE != GREEN_TREE,
-        "candidate_pin_note": "src/ diff between 1334e9395 and 6ea047756 is empty; commit, tree and archive identity still differ",
+        "candidate_pin_note": "src/ diff between 1334e9395 and 6ea047756 was empty; the v66 candidate "
+                              "changes src/, so the legacy dual-slot pair needs a fresh green archive",
     }
 
 
@@ -2941,7 +2942,7 @@ def _rehearse_inner(args, job_root, stack, state, base):
     state["preflight_check"] = "pair"
     pair = ci.verify_pair() if ci.active() else None
     state["preflight_check"] = "migration_binding"
-    head = ci.migration_head() if pair else 397
+    head = ci.migration_head() if pair else 413
     if pair:
         ci.check_migration(mig, pair)
         if ci.paired():
