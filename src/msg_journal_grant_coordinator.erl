@@ -67,7 +67,12 @@ init(bootstrap) ->
         Challenge = <<"imboy_projection_boot_v1", (crypto:strong_rand_bytes(32))/binary>>,
         true = crypto:verify(eddsa, none, Challenge, Sign(Challenge), [Pub, ed25519]),
         [monitor(process, P) || P <- [Parent, Pid, W, R]],
-        {ok, {Parent, Ctx, #{}}}
+        Bound = msg_journal_member_receipt:bind(Ctx),
+        case Bound of
+            #{member_pins := _} -> schedule_recovery(0, 250);
+            _ -> ok
+        end,
+        {ok, {Parent, Bound, #{}}}
     catch
         _:_ -> {stop, projection_bootstrap_unconfirmed}
     end.
@@ -90,6 +95,17 @@ check_roles(W, R) ->
         epgsql:equery(R, Sql, []),
     ok.
 
+handle_call({witness_step, K, Auth}, {Caller, _}, {_, #{member_pins := _} = Ctx, Grants} = State) ->
+    Result =
+        case
+            {whereis(msg_journal_owned_lane), whereis(msg_journal_projector), maps:find(K, Grants)}
+        of
+            {Caller, Pid, {ok, #{projector_pid := Pid} = Auth}} when is_pid(Pid) ->
+                msg_journal_decision_relay:step_owned(Ctx, K, Auth);
+            _ ->
+                {error, unauthorized}
+        end,
+    {reply, Result, State};
 handle_call({renew, K, Auth, TTL}, {Parent, _}, {Parent, Ctx, Grants} = State) ->
     Pid = whereis(msg_journal_projector),
     Reply =
@@ -123,7 +139,14 @@ handle_call(
             {Caller, Pid, {ok, #{instance := Instance, projector_pid := Pid} = Auth}} when
                 is_pid(Pid)
             ->
-                {ok, maps:with([authority, server, reader, sign], Ctx), Auth};
+                Grant =
+                    case Ctx of
+                        #{member_pins := _} ->
+                            (maps:with([authority, server, reader], Ctx))#{witness_owner => self()};
+                        _ ->
+                            maps:with([authority, server, reader, sign], Ctx)
+                    end,
+                {ok, Grant, Auth};
             _ ->
                 {error, grant_unavailable}
         end,
@@ -207,7 +230,25 @@ drain(
 ->
     ?RELAY:transition(Ctx, K, freeze, Prev, TTL).
 
-handle_info({'DOWN', _, process, _, _}, State) -> {stop, normal, State};
-handle_info(_, State) -> {noreply, State}.
+schedule_recovery(N, Delay) ->
+    put(recovery_timer, erlang:start_timer(Delay, self(), {recover_publication, N})).
+
+handle_info(
+    {timeout, Ref, {recover_publication, N}}, {_, #{member_pins := _} = Ctx, _} = State
+) when
+    is_reference(Ref), is_integer(N), N >= 0
+->
+    case get(recovery_timer) of
+        Ref ->
+            _ = msg_journal_member_receipt:tick(Ctx, N),
+            schedule_recovery(N + 1, 1000);
+        _ ->
+            ok
+    end,
+    {noreply, State};
+handle_info({'DOWN', _, process, _, _}, State) ->
+    {stop, normal, State};
+handle_info(_, State) ->
+    {noreply, State}.
 handle_cast(_, State) -> {noreply, State}.
 format_status(_) -> #{}.
