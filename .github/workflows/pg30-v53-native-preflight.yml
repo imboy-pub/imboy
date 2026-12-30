@@ -503,6 +503,9 @@ jobs:
             > "$PG30_ROOT/fixture-reset.private.log" 2>&1 || rc=$?
           if ((rc != 0)); then
             pg30_mark fixture_reset FAIL "$rc" "$(pg30_classify fixture_reset "$PG30_ROOT/fixture-reset.private.log")"
+            if [[ -f "$PG30_ROOT/fixture-reset-failure.json" && ! -L "$PG30_ROOT/fixture-reset-failure.json" && -O "$PG30_ROOT/fixture-reset-failure.json" ]]; then
+              cp -- "$PG30_ROOT/fixture-reset-failure.json" "$PG30_EVIDENCE/fixture-reset-failure.json"
+            fi
             printf 'phase1_live_readiness=NOT_RUN\nshort_window=NOT_RUN\nnegative_controls=NOT_RUN\nformal_pg30=NOT_RUN\nblue_green_rollback=NOT_RUN\na2_a3_a4=NOT_ATTESTED\n' \
               > "$PG30_EVIDENCE/verdict.txt"
             exit 2
@@ -617,6 +620,7 @@ jobs:
             ${{ env.PG30_EVIDENCE }}/dualslot-proof.json
             ${{ env.PG30_EVIDENCE }}/dualslot-native-evidence.json
             ${{ env.PG30_EVIDENCE }}/dualslot-failure.json
+            ${{ env.PG30_EVIDENCE }}/fixture-reset-failure.json
             ${{ env.PG30_EVIDENCE }}/short-failure.json
             ${{ env.PG30_EVIDENCE }}/formal-failure.json
             ${{ env.PG30_EVIDENCE }}/bluegreen-failure.json

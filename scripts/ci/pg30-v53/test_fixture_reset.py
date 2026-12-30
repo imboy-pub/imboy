@@ -334,5 +334,68 @@ class ResetCli(unittest.TestCase):
                                                           "migration_head": 413, "dirty": False})
 
 
+class MigrationFailureDiagnostics(unittest.TestCase):
+    def test_missing_log_is_reported_without_invention(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(reset_mod.migration_failure_diagnostics(Path(tmp) / "absent.log"),
+                             {"log_present": False})
+
+    def test_error_term_is_bounded_to_codes_version_and_sanitized_excerpt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "migration.private.log"
+            log.write_text(
+                "applying up 348 title\n"
+                "applying up 349 c2g member role projection\n"
+                "applying up 349 failed\n"
+                "{error,{sql_exec_failed,{pgsql_error,#{code => <<\"42P07\">>, "
+                "message => <<\"relation \\\"x\\\" already exists\">>}}}}\n")
+            out = reset_mod.migration_failure_diagnostics(log)
+        self.assertTrue(out["log_present"])
+        self.assertEqual(out["kind"], "error")
+        self.assertEqual(out["error_tag"], "sql_exec_failed")
+        self.assertEqual(out["sqlstates"], ["42P07"])
+        self.assertEqual(out["failed_version"], "349")
+        self.assertEqual(out["log_lines"], 4)
+        self.assertLessEqual(out["last_line_len"], 4096)
+        self.assertIn("already exists", out["last_line_excerpt"])
+        self.assertNotIn("\n", out["last_line_excerpt"])
+
+    def test_connect_and_lock_failures_are_classified_and_password_text_is_dropped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "migration.private.log"
+            log.write_text("connect failed: {error,{password authentication failed for user \"imboy\"}}\n")
+            connect = reset_mod.migration_failure_diagnostics(log)
+            log.write_text("{error,lock_timeout}\n")
+            locked = reset_mod.migration_failure_diagnostics(log)
+        self.assertEqual(connect["kind"], "connect_failed")
+        self.assertNotIn("last_line_excerpt", connect)
+        self.assertEqual(locked["kind"], "lock_timeout")
+        self.assertIn("lock_timeout", locked["last_line_excerpt"])
+
+    def test_main_writes_bounded_failure_document_for_strict_migration(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            owned = Path(tmp) / "owned"
+            owned.mkdir()
+            (owned / "migration.private.log").write_text(
+                "applying up 349 title\n"
+                "{error,{sql_exec_failed,{pgsql_error,#{code => <<\"42P07\">>}}}}\n")
+            argv = sum((["--" + n, str(Path(tmp) / n)]
+                        for n in ("repo", "build", "owned", "psql", "escript")), [])
+            message = "native strict migration failed; private log excluded from artifacts"
+            with mock.patch.object(reset_mod, "reset", side_effect=ValueError(message)), \
+                    mock.patch.dict(os.environ, {"PG30_ROOT": tmp}), \
+                    redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as caught:
+                reset_mod.main(argv)
+            doc = json.loads((Path(tmp) / reset_mod.FAILURE_OUTPUT).read_text())
+        self.assertEqual(caught.exception.code, 2)
+        self.assertIn("FIXTURE_RESET_REFUSED: " + message, err.getvalue())
+        self.assertEqual(doc["stage"], reset_mod.STAGE)
+        self.assertEqual(doc["verdict"], "FAIL")
+        self.assertEqual(doc["reason"], message)
+        self.assertEqual(doc["migration"]["kind"], "error")
+        self.assertEqual(doc["migration"]["sqlstates"], ["42P07"])
+        self.assertEqual(doc["migration"]["failed_version"], "349")
+
+
 if __name__ == "__main__":
     unittest.main()

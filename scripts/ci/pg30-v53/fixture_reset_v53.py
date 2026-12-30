@@ -12,6 +12,7 @@ touched.
 """
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -24,11 +25,17 @@ import prepare_v53 as prep
 
 STAGE = "OWNED_FIXTURE_RESET_TO_POST_MIGRATION_BASELINE"
 OUTPUT = "fixture-reset.private.json"
+FAILURE_OUTPUT = "fixture-reset-failure.json"
 ARCHIVE_DIR = "pre-reset"
 ARCHIVED = ("pg-app-password", "migration.private.log", "migration-receipt.json")
 PROJECTOR_ROLE = "pg30_role_projection"
 PRISTINE_TABLES = ("msg_c2c", "msg_c2g", "msg_journal_projector_checkpoint", "c2c_device_receipt")
 PSQL = Path("/opt/imboy/runtime/postgresql/bin/psql")
+SQLSTATE_RE = re.compile(r'<<"([0-9A-Z]{5})">>')
+VERSION_RE = re.compile(r"applying up (\d{1,8}) ")
+MIGRATION_RE = re.compile(r"\b(\d{8}_[a-z0-9_]{1,60})\.(?:up|down)\.sql\b")
+ERROR_TAG_RE = re.compile(r"\{error,\s*\{?([a-z][a-z0-9_]{0,39})")
+EXCERPT_RE = re.compile(r"[^A-Za-z0-9_{}\[\]:=,<>;\" .#/()\-]")
 
 
 def admin_sql(psql, port, password, env):
@@ -138,17 +145,73 @@ def reset(args, job_root):
     return doc
 
 
+def bounded_reason(message):
+    cleaned = EXCERPT_RE.sub(" ", str(message))
+    return " ".join(cleaned.split())[:140] or "unclassified"
+
+
+def migration_failure_diagnostics(log_path):
+    """Bounded, credential-free view of the private migration log for failure triage."""
+    try:
+        raw = prep.regular(log_path).read_text(errors="replace")
+    except (OSError, ValueError):
+        return {"log_present": False}
+    lines = [line.strip() for line in raw.splitlines() if line.strip()]
+    last = lines[-1] if lines else ""
+    out = {"log_present": True, "log_lines": len(lines),
+           "last_line_sha256": hashlib.sha256(last.encode()).hexdigest(),
+           "last_line_len": len(last)}
+    if "connect failed" in last:
+        out["kind"] = "connect_failed"
+    elif "lock_timeout" in last:
+        out["kind"] = "lock_timeout"
+    else:
+        tag = ERROR_TAG_RE.search(last)
+        if tag:
+            out["kind"] = "error"
+            out["error_tag"] = tag.group(1)
+        elif "{error," in last:
+            out["kind"] = "error"
+        else:
+            out["kind"] = "other"
+    states = sorted(set(SQLSTATE_RE.findall(raw)))
+    if states:
+        out["sqlstates"] = states[:4]
+    versions = VERSION_RE.findall(raw)
+    if versions:
+        out["failed_version"] = versions[-1]
+    migrations = sorted(set(MIGRATION_RE.findall(raw)))
+    if migrations:
+        out["migrations"] = migrations[:4]
+    excerpt = " ".join(EXCERPT_RE.sub(" ", last).split())[:200]
+    if excerpt and "password" not in excerpt.lower():
+        out["last_line_excerpt"] = excerpt
+    return out
+
+
+def failure_document(owned, message):
+    use = Path(owned).resolve(strict=True)
+    return {"stage": STAGE, "verdict": "FAIL", "reason": bounded_reason(message),
+            "migration": migration_failure_diagnostics(use / "migration.private.log")}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("repo", "build", "owned", "psql", "escript"):
         parser.add_argument("--" + name, type=Path, required=True)
     args = parser.parse_args(argv)
+    job_root = None
     try:
         os.umask(0o077)
         job_root = Path(os.environ["PG30_ROOT"]).resolve(strict=True)
         doc = reset(args, job_root)
     except (ValueError, OSError, KeyError, TypeError, subprocess.TimeoutExpired) as err:
         message = str(err) if isinstance(err, ValueError) else type(err).__name__
+        if job_root is not None:
+            try:
+                prep.write_json(job_root / FAILURE_OUTPUT, failure_document(args.owned, message))
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
         parser.exit(2, f"FIXTURE_RESET_REFUSED: {message}\n")
     print(json.dumps({key: doc[key] for key in ("stage", "verdict", "migration_head", "dirty")},
                      sort_keys=True))
