@@ -45,6 +45,9 @@ class FakeSQL:
 
     def __call__(self, query, db="postgres"):
         self.queries.append((db, query))
+        if ("public." in query and "pg_control_system()" not in query
+                and db != prep.PG_DB):
+            raise ValueError("owned fixture reset SQL exited 3")
         if query.startswith("BEGIN;CREATE EXTENSION IF NOT EXISTS "):
             self.ext_installed = True
             return ""

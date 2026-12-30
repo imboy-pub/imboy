@@ -150,7 +150,7 @@ def reset(args, job_root):
         mig_state = None
         if "native strict migration failed" in str(err):
             try:
-                raw_state = sql("SELECT version || '|' || dirty FROM public.schema_migrations")
+                raw_state = sql("SELECT version || '|' || dirty FROM public.schema_migrations", db=prep.PG_DB)
                 if MIG_STATE_RE.fullmatch(raw_state):
                     ver, dirty = MIG_STATE_RE.fullmatch(raw_state).groups()
                     mig_state = {"version": int(ver), "dirty": dirty in ("true", "t")}
@@ -178,7 +178,7 @@ def reset(args, job_root):
                      f"FROM pg_roles WHERE rolname='{migration.RUNTIME_ROLE}'") == "t\n",
                  "runtime role is privileged after reset")
     for table in PRISTINE_TABLES:
-        prep.require(sql(f"SELECT count(*) FROM public.{table}") == "0\n",
+        prep.require(sql(f"SELECT count(*) FROM public.{table}", db=prep.PG_DB) == "0\n",
                      f"reset fixture table is not pristine: {table}")
     doc = {"stage": STAGE, "verdict": "PASS", "backend_head": prep.BACKEND,
            "migration_head": 413, "dirty": False,
