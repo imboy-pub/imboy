@@ -356,9 +356,26 @@ class MigrationFailureDiagnostics(unittest.TestCase):
         self.assertEqual(out["sqlstates"], ["42P07"])
         self.assertEqual(out["failed_version"], "349")
         self.assertEqual(out["log_lines"], 4)
-        self.assertLessEqual(out["last_line_len"], 4096)
-        self.assertIn("already exists", out["last_line_excerpt"])
-        self.assertNotIn("\n", out["last_line_excerpt"])
+        self.assertLessEqual(out["tail_len"], 6000)
+        self.assertIn("already exists", out["error_excerpt"])
+        self.assertNotIn("\n", out["error_excerpt"])
+
+    def test_multiline_erl_pp_term_extracts_message_sqlstate_and_dirty_version(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "migration.private.log"
+            log.write_text(
+                "{error,{sql_exec_failed,{error,error,<<\"23510\">>,\n"
+                "                               <<\"unsafe enterprise scope owner role\">>,none,\n"
+                "                               none,none,none,none,none,none}}}\n")
+            out = reset_mod.migration_failure_diagnostics(
+                log, migration_state={"version": 260, "dirty": True})
+        self.assertEqual(out["kind"], "error")
+        self.assertEqual(out["error_tag"], "sql_exec_failed")
+        self.assertEqual(out["sqlstates"], ["23510"])
+        self.assertEqual(out["failed_version"], "260")
+        self.assertEqual(out["schema_migrations"], {"version": 260, "dirty": True})
+        self.assertIn("unsafe enterprise scope owner role", out["error_messages"])
+        self.assertIn("unsafe enterprise scope owner role", out["error_excerpt"])
 
     def test_connect_and_lock_failures_are_classified_and_password_text_is_dropped(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -368,9 +385,9 @@ class MigrationFailureDiagnostics(unittest.TestCase):
             log.write_text("{error,lock_timeout}\n")
             locked = reset_mod.migration_failure_diagnostics(log)
         self.assertEqual(connect["kind"], "connect_failed")
-        self.assertNotIn("last_line_excerpt", connect)
+        self.assertNotIn("error_excerpt", connect)
         self.assertEqual(locked["kind"], "lock_timeout")
-        self.assertIn("lock_timeout", locked["last_line_excerpt"])
+        self.assertIn("lock_timeout", locked["error_excerpt"])
 
     def test_main_writes_bounded_failure_document_for_strict_migration(self):
         with tempfile.TemporaryDirectory() as tmp:

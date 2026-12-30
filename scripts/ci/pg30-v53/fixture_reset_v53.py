@@ -36,6 +36,8 @@ VERSION_RE = re.compile(r"applying up (\d{1,8}) ")
 MIGRATION_RE = re.compile(r"\b(\d{8}_[a-z0-9_]{1,60})\.(?:up|down)\.sql\b")
 ERROR_TAG_RE = re.compile(r"\{error,\s*\{?([a-z][a-z0-9_]{0,39})")
 EXCERPT_RE = re.compile(r"[^A-Za-z0-9_{}\[\]:=,<>;\" .#/()\-]")
+BINSTR_RE = re.compile(r'<<"([^"\\]{1,200})">>')
+MIG_STATE_RE = re.compile(r"^([0-9]{1,8})\|(true|false|t|f)\n?$")
 
 
 def admin_sql(psql, port, password, env):
@@ -109,8 +111,22 @@ def reset(args, job_root):
     prep.require(len(started.splitlines()) == 1 and bool(started.strip()), "PG uptime witness unavailable")
     archive_evidence(use, use / ARCHIVE_DIR)
     drop_rehearsed_fixture(sql, system_id)
-    migration.build_live_fixture(SimpleNamespace(repo=repo, build=args.build.resolve(strict=True), owned=use,
-                                                 psql=psql, escript=escript))
+    try:
+        migration.build_live_fixture(SimpleNamespace(repo=repo, build=args.build.resolve(strict=True), owned=use,
+                                                     psql=psql, escript=escript))
+    except ValueError as err:
+        mig_state = None
+        if "native strict migration failed" in str(err):
+            try:
+                raw_state = sql("SELECT version || '|' || dirty FROM public.schema_migrations")
+                if MIG_STATE_RE.fullmatch(raw_state):
+                    ver, dirty = MIG_STATE_RE.fullmatch(raw_state).groups()
+                    mig_state = {"version": int(ver), "dirty": dirty in ("true", "t")}
+            except Exception:
+                mig_state = None
+            prep.write_json(job_root / FAILURE_OUTPUT,
+                            failure_document(use, str(err), migration_state=mig_state))
+        raise
     after = json.loads(prep.regular(use / "migration-receipt.json").read_text())
     prep.require(after.get("stage") == "MIGRATED_AND_SEEDED_FIXTURE_ONLY"
                  and after.get("backend_head") == prep.BACKEND
@@ -150,31 +166,41 @@ def bounded_reason(message):
     return " ".join(cleaned.split())[:140] or "unclassified"
 
 
-def migration_failure_diagnostics(log_path):
-    """Bounded, credential-free view of the private migration log for failure triage."""
+def migration_failure_diagnostics(log_path, migration_state=None):
+    """Bounded, credential-free view of the private migration log for failure triage.
+
+    drill_migrate.escript prints the final erlang_migrate result with ~p, which
+    wraps across many physical lines; parse the flattened final error term
+    rather than only the last physical line.
+    """
     try:
         raw = prep.regular(log_path).read_text(errors="replace")
     except (OSError, ValueError):
         return {"log_present": False}
     lines = [line.strip() for line in raw.splitlines() if line.strip()]
-    last = lines[-1] if lines else ""
+    flat = " ".join(raw.split())
+    tail = flat[-6000:]
+    pos = tail.rfind("{error,{")
+    if pos < 0:
+        pos = tail.rfind("{error,")
+    term = tail[pos:] if pos >= 0 else tail[-500:]
     out = {"log_present": True, "log_lines": len(lines),
-           "last_line_sha256": hashlib.sha256(last.encode()).hexdigest(),
-           "last_line_len": len(last)}
-    if "connect failed" in last:
+           "tail_sha256": hashlib.sha256(term.encode()).hexdigest(),
+           "tail_len": len(term)}
+    if "connect failed" in tail:
         out["kind"] = "connect_failed"
-    elif "lock_timeout" in last:
+    elif "lock_timeout" in term:
         out["kind"] = "lock_timeout"
     else:
-        tag = ERROR_TAG_RE.search(last)
+        tag = ERROR_TAG_RE.search(term)
         if tag:
             out["kind"] = "error"
             out["error_tag"] = tag.group(1)
-        elif "{error," in last:
+        elif "{error," in term:
             out["kind"] = "error"
         else:
             out["kind"] = "other"
-    states = sorted(set(SQLSTATE_RE.findall(raw)))
+    states = sorted(set(SQLSTATE_RE.findall(term or tail)))
     if states:
         out["sqlstates"] = states[:4]
     versions = VERSION_RE.findall(raw)
@@ -183,16 +209,30 @@ def migration_failure_diagnostics(log_path):
     migrations = sorted(set(MIGRATION_RE.findall(raw)))
     if migrations:
         out["migrations"] = migrations[:4]
-    excerpt = " ".join(EXCERPT_RE.sub(" ", last).split())[:200]
+    if migration_state is not None:
+        out["schema_migrations"] = migration_state
+        if "version" in migration_state:
+            out["failed_version"] = str(migration_state["version"])
+    excerpt = " ".join(EXCERPT_RE.sub(" ", term).split())[:300]
     if excerpt and "password" not in excerpt.lower():
-        out["last_line_excerpt"] = excerpt
+        out["error_excerpt"] = excerpt
+    messages = []
+    for text in BINSTR_RE.findall(term):
+        if len(text) < 6 or text in states:
+            continue
+        if all(32 <= ord(ch) < 127 for ch in text) and "password" not in text.lower():
+            if text not in messages:
+                messages.append(text[:120])
+    if messages:
+        out["error_messages"] = messages[:4]
     return out
 
 
-def failure_document(owned, message):
+def failure_document(owned, message, migration_state=None):
     use = Path(owned).resolve(strict=True)
     return {"stage": STAGE, "verdict": "FAIL", "reason": bounded_reason(message),
-            "migration": migration_failure_diagnostics(use / "migration.private.log")}
+            "migration": migration_failure_diagnostics(use / "migration.private.log",
+                                                       migration_state=migration_state)}
 
 
 def main(argv=None):
@@ -207,7 +247,7 @@ def main(argv=None):
         doc = reset(args, job_root)
     except (ValueError, OSError, KeyError, TypeError, subprocess.TimeoutExpired) as err:
         message = str(err) if isinstance(err, ValueError) else type(err).__name__
-        if job_root is not None:
+        if job_root is not None and not (job_root / FAILURE_OUTPUT).exists():
             try:
                 prep.write_json(job_root / FAILURE_OUTPUT, failure_document(args.owned, message))
             except (OSError, ValueError, KeyError, TypeError):
