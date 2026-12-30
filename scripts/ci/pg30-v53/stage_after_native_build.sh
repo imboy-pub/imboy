@@ -18,8 +18,8 @@ BASE=$3
 PSQL=$(realpath -e -- "$4")
 [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_OS:-}" == Linux && "${RUNNER_ARCH:-}" == X64 ]]
 [[ -d "${RUNNER_TEMP:?}" && -O $RUNNER_TEMP ]]
-[[ $(git -C "$REPO" rev-parse HEAD) == 1334e93955c86e865aaf2f69363545864bda7555 &&
-   $(git -C "$REPO" rev-parse 'HEAD^{tree}') == e3252d499285fa972a1a3558e7ec9810fff7631e &&
+[[ $(git -C "$REPO" rev-parse HEAD) == 940ee56d20882ab1be960268a6bf72e44635eb73 &&
+   $(git -C "$REPO" rev-parse 'HEAD^{tree}') == 1c66c6b6812c46375798e9deef175422544f75fd &&
    -z $(git -C "$REPO" status --porcelain --untracked-files=normal) ]]
 source "$REPO/deploy/native-shell/tools/lib-payload.sh"
 payload_os
@@ -34,11 +34,11 @@ pg30_mark "$stage" START 0 not_finished
 # Use candidate-produced backend bytes, not the old Darwin/Rosetta packaged artifacts,
 # and not the stale metadata template from the checkout.
 tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -C "$BACKEND" \
-    -cf - bin erts-17.1.4 lib releases | gzip -n > "$OUT/frozen-1334e9395-relx.tar.gz"
-archive_sha=$(sha256sum "$OUT/frozen-1334e9395-relx.tar.gz" | cut -d ' ' -f1)
+    -cf - bin erts-17.1.4 lib releases | gzip -n > "$OUT/frozen-940ee56d2-relx.tar.gz"
+archive_sha=$(sha256sum "$OUT/frozen-940ee56d2-relx.tar.gz" | cut -d ' ' -f1)
 pg30_mark "$stage" PASS 0 ok
 stage=''
-args=(--repo "$REPO" --release "$OUT/frozen-1334e9395-relx.tar.gz" --release-sha256 "$archive_sha"
+args=(--repo "$REPO" --release "$OUT/frozen-940ee56d2-relx.tar.gz" --release-sha256 "$archive_sha"
       --build-receipt "$BACKEND/delivery-build/build.env" --scope core-lab)
 pg30_capture candidate_archive_admission "$OUT/candidate-binding.private.log" \
     python3 -B "$SELF/prepare_v53.py" archive-check "${args[@]}"

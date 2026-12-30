@@ -47,13 +47,13 @@ try:  # Runner PYTHONPATH or sibling fixture path; resolved from --repo in main 
 except ImportError:  # pragma: no cover - offline pure-function tests do not need WS runtime
     controller = None
 
-BLUE_SHA = "1334e93955c86e865aaf2f69363545864bda7555"
-BLUE_TREE = "e3252d499285fa972a1a3558e7ec9810fff7631e"
-BLUE_NODE = "prod_1334e9395@127.0.0.1"
+BLUE_SHA = "940ee56d20882ab1be960268a6bf72e44635eb73"
+BLUE_TREE = "1c66c6b6812c46375798e9deef175422544f75fd"
+BLUE_NODE = "prod_940ee56d2@127.0.0.1"
 GREEN_SHA = "6ea04775699d5cf07d79f57e8a3fdb0f2f10b2d2"
 GREEN_TREE = "fa8db3253e4408ecb756f8e3ce7d78c33af19b07"
 GREEN_NODE = "prod_6ea047756@127.0.0.1"
-JOURNAL_SHA = "d42b0928c64e9d2f778400c574891b42493c0c12"
+JOURNAL_SHA = "0227e190929ac032f775ee416661b846ae1cec7c"
 MACHINE_VERSION = 63 if ci.paired() else 65
 MACHINE_MODULE = "imboy_journal_decision_machine" if ci.paired() else "imboy_journal_wal_machine"
 JOURNAL_NODE = "imboyjournal@127.0.0.1"
@@ -899,7 +899,7 @@ def pins_block():
         "machine_version": MACHINE_VERSION,
         "src_diff_empty": False,
         "tree_identity_differs": BLUE_TREE != GREEN_TREE,
-        "candidate_pin_note": "src/ diff between 1334e9395 and 6ea047756 was empty; the v66 candidate "
+        "candidate_pin_note": "src/ diff between 940ee56d2 and 6ea047756 is not empty; the v66 candidate "
                               "changes src/, so the legacy dual-slot pair needs a fresh green archive",
     }
 
@@ -3092,7 +3092,7 @@ def _rehearse_inner(args, job_root, stack, state, base):
                             "owned EPMD registrations", env=base_env, timeout=10)
     epmd_pairs = set(re.findall(r"(?m)^name ([A-Za-z0-9_]+) at port ([0-9]+)$", epmd_out))
     expected_epmd = {
-        ("prod_1334e9395", str(ports["dist_blue"])),
+        ("prod_940ee56d2", str(ports["dist_blue"])),
         ("prod_6ea047756", str(ports["dist_green"])),
         ("imboyjournal", str(ports["dist_journal"])),
     }

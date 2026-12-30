@@ -618,7 +618,7 @@ def main():
         prep.require(native == job / "otp" and payload == job / "publisher-payload" and
                      archive.parent.parent == Path(os.environ["RUNNER_TEMP"]).resolve(strict=True) and
                      archive.parent.name.startswith("pg30-v53-continuation.") and
-                     archive.name == "frozen-1334e9395-relx.tar.gz",
+                     archive.name == "frozen-940ee56d2-relx.tar.gz",
                      "expected verified same-job owned native inputs")
         expect = prep.build_receipt(payload / "payload/backend/delivery-build/build.env")
         prep.require(expect.get("PRODUCT_PROFILE") == "phase1_delivery" and expect.get("BUILD_FORMAT") == "1",

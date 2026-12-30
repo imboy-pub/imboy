@@ -13,8 +13,8 @@ PAYLOAD=$(realpath -e -- "$2")
 BASE=$3
 snap=${PG30_APT_SNAPSHOT:?}
 [[ $snap =~ ^20[0-9]{6}T[0-9]{6}Z$ ]]
-SHA=1334e93955c86e865aaf2f69363545864bda7555
-TREE=e3252d499285fa972a1a3558e7ec9810fff7631e
+SHA=940ee56d20882ab1be960268a6bf72e44635eb73
+TREE=1c66c6b6812c46375798e9deef175422544f75fd
 [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_OS:-}" == Linux && "${RUNNER_ARCH:-}" == X64 ]]
 [[ $(git -C "$REPO" rev-parse HEAD) == "$SHA" && $(git -C "$REPO" rev-parse 'HEAD^{tree}') == "$TREE" ]]
 [[ -z $(git -C "$REPO" status --porcelain --untracked-files=normal) ]]
@@ -27,7 +27,7 @@ endpoint=${DOCKER_HOST:-$(docker context inspect --format '{{.Endpoints.docker.H
 payload_os
 [[ $PAYLOAD_OS_ID:$PAYLOAD_OS_VERSION_ID == ubuntu:24.04 ]]
 payload_verify_hashes "$PAYLOAD" CHECKSUMS.sha256
-for pair in "SOURCE_SHA=$SHA" "ARCH=x86_64" "OS_ID=ubuntu" "OS_VERSION_ID=24.04" "PG_VERSION=18.7" "MIGRATION_HEAD=397"; do
+for pair in "SOURCE_SHA=$SHA" "ARCH=x86_64" "OS_ID=ubuntu" "OS_VERSION_ID=24.04" "PG_VERSION=18.7" "MIGRATION_HEAD=413"; do
     field=${pair%%=*}
     [[ $(payload_value "$PAYLOAD/metadata/release.env" "$field") == "${pair#*=}" ]]
 done

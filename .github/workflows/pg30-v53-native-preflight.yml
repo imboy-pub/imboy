@@ -27,9 +27,9 @@ jobs:
         working-directory: backend-frozen
     env:
       PG30_WIP398_SHA256: ${{ vars.PG30_WIP398_SHA256 }}
-      CANDIDATE_SHA: 1334e93955c86e865aaf2f69363545864bda7555
-      CANDIDATE_TREE: e3252d499285fa972a1a3558e7ec9810fff7631e
-      JOURNAL_SHA: d42b0928c64e9d2f778400c574891b42493c0c12
+      CANDIDATE_SHA: 940ee56d20882ab1be960268a6bf72e44635eb73
+      CANDIDATE_TREE: 1c66c6b6812c46375798e9deef175422544f75fd
+      JOURNAL_SHA: 0227e190929ac032f775ee416661b846ae1cec7c
       # Official Docker Library Ubuntu 24.04, reviewed linux/amd64 child manifest.
       UBUNTU_IMAGE: docker.io/library/ubuntu@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a
       # Canonical signed Noble archive used in both ephemeral roots below.
@@ -47,7 +47,7 @@ jobs:
       - name: Check out exact latest-main candidate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: 1334e93955c86e865aaf2f69363545864bda7555
+          ref: 940ee56d20882ab1be960268a6bf72e44635eb73
           path: backend-frozen
           persist-credentials: false
 
@@ -353,7 +353,7 @@ jobs:
           export PG30_DIAGNOSTICS_FILE="$PG30_EVIDENCE/fixture-stages.tsv"
           source "$lane/diagnostics.sh"
           continuation=$(sed -n 's/^continuation_root=//p' "$PG30_ROOT/fixture-stage.private.log")
-          archive="$continuation/frozen-1334e9395-relx.tar.gz"
+          archive="$continuation/frozen-940ee56d2-relx.tar.gz"
           pg30_mark live_inputs START 0 not_finished
           if [[ "$continuation" == "$RUNNER_TEMP"/pg30-v53-continuation.* &&
                 "$continuation" != *$'\n'* && -O "$continuation" && -d "$continuation" && ! -L "$continuation" &&
