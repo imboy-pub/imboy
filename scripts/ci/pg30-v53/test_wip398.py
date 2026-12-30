@@ -242,6 +242,7 @@ class BindingTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "base mismatch"):
             w.archive_inputs(archive, result["sha256"])
 
+    @unittest.skipUnless(shutil.which("erlc") and shutil.which("erl"), "requires Erlang/OTP on PATH")
     def test_runtime_feature_probe_with_real_otp(self):
         import dualslot_x64 as dual
         from formal_v53 import FORMAL_REF
@@ -272,6 +273,7 @@ class BindingTest(unittest.TestCase):
             self.assertNotIn("imboy_feature", dual.ci.runtime_modules())
             self.assertEqual(dual._product_probe(None), "")
 
+    @unittest.skipUnless(shutil.which("erlc") and shutil.which("erl"), "requires Erlang/OTP on PATH")
     def test_pro_compiler_inputs_and_real_packaged_beam(self):
         g = w.feature_generator()
         source = self.root / "work/imboy"

@@ -215,8 +215,15 @@ jobs:
           set -euo pipefail
           umask 077
           lane="$GITHUB_WORKSPACE/acceptance-lane/scripts/ci/pg30-v53"
-          "$PG30_ROOT/live-venv/bin/python" -B -m unittest discover -s "$lane" -p 'test_*.py' > "$PG30_ROOT/helper-tests.private.log" 2>&1
-          python3 -B test/scripts/test_pg30v52_controller.py > "$PG30_ROOT/controller-tests.private.log" 2>&1
+          if ! "$PG30_ROOT/live-venv/bin/python" -B -m unittest discover -s "$lane" -p 'test_*.py' > "$PG30_ROOT/helper-tests.private.log" 2>&1; then
+            # Bounded public summary: only test ids and counts, never log bodies.
+            grep -E '^(ERROR:|FAIL:|Ran |OK|FAILED)' "$PG30_ROOT/helper-tests.private.log" | tail -12 >&2 || true
+            exit 1
+          fi
+          if ! python3 -B test/scripts/test_pg30v52_controller.py > "$PG30_ROOT/controller-tests.private.log" 2>&1; then
+            grep -E '^(ERROR:|FAIL:|Ran |OK|FAILED)' "$PG30_ROOT/controller-tests.private.log" | tail -12 >&2 || true
+            exit 1
+          fi
           python3 -B test/acceptance/delivery/pg30v52/pg30v52_controller.py plan \
             --profile short_rehearsal --run-id "pg30v53-plan-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
             --run-dir "$PG30_ROOT/controller-plan" > "$PG30_ROOT/short-plan.private-summary.json"
