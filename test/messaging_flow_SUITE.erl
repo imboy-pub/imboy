@@ -407,11 +407,17 @@ c2g_attachment_reservation_owned_pg(_Config) ->
 %% missing ACK as a pass. It requires the candidate Journal/PG/Garage stack.
 c2g_attachment_ordered_projection_owned(_Config) ->
     cleanup_all_test_data(),
-    Group = next_id(),
-    mk_group(Group, ?U_FROM, [?U_M1]),
     Wal = wal_eunit_support:install([?U_FROM]),
     try
-        ok = wal_eunit_support:prepare_group(Group),
+        %% The production group-create transaction also opens member history
+        %% generations and records the activation intent. A bare INSERT into
+        %% group_member is not a legitimate recipient attachment ACL fixture.
+        {ok, Group} = group_create_logic:add(0, ?U_FROM, 1, [?U_M1]),
+        ok = group_journal_activation:ensure_ready(Group),
+        OwnerGeneration = group_member_ds:active_generation_id(Group, ?U_FROM),
+        RecipientGeneration = group_member_ds:active_generation_id(Group, ?U_M1),
+        ?assert(OwnerGeneration > 0 andalso RecipientGeneration > 0),
+        ?assertNotEqual(OwnerGeneration, RecipientGeneration),
         ?assert(msg_journal_c2g_schema_gate:attachments_enabled()),
         lists:foreach(
             fun({Kind, Type}) ->
