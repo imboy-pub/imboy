@@ -60,6 +60,99 @@ plain_organization_attachment_replay_preserves_type_payload_and_scope_test() ->
         end
     ).
 
+guarded_online_readback_requires_exact_marker_and_digest_test_() ->
+    {timeout, 30, fun() -> pure_mock_fixture:run(fun guarded_online_readback/0) end}.
+
+guarded_online_readback() ->
+    Body = attachment_body(<<"image">>),
+    Base = event((plaintext_context())#{
+        msg_type => <<"image">>, payload_json => jsone:encode(Body)
+    }),
+    Guards = [
+        {<<"organization-member:9:101">>, 7, <<"member">>},
+        {<<"organization-member:9:202">>, 8, <<"member">>},
+        {<<"organization-lifecycle:9">>, 4, <<"active">>}
+    ],
+    Digest = crypto:hash(
+        sha256, term_to_binary(lists:sort(Guards), [deterministic, {minor_version, 2}])
+    ),
+    Expected = msg_journal_writer:guarded_delivery_event(Base, Guards),
+    ?assertEqual(Digest, maps:get(revision_precondition_digest, Expected)),
+    Stored = Base#{
+        event_type => <<"message.c2c.accepted">>,
+        partition_seq => 5,
+        revision_preconditions_required => true,
+        revision_precondition_digest => Digest
+    },
+    Partition = maps:get(partition_key, Base),
+    EventId = maps:get(event_id, Base),
+    Mapping = #{
+        <<"partition_key">> => Partition,
+        <<"cutover_epoch">> => 7,
+        <<"journal_start_seq">> => 1,
+        <<"conv_start_seq">> => 51
+    },
+    Receipt = {ok, new, Partition, 5},
+    pure_mock_fixture:with_mocks(
+        [
+            {msg_journal_route_ops, [
+                {get_event, 2, fun(Id, _) ->
+                    ?assertEqual(EventId, Id),
+                    {ok, {ok, get(stored)}, leader}
+                end}
+            ]},
+            {organization_direct_conversation_access_ds, [
+                {deliver_conversation, 4, fun(?CONV, ?TO, ?FROM, _) -> ok end}
+            ]},
+            {msg_journal_device_ack, [{committed_for_partition, 2, fun(_, _) -> {ok, 55} end}]},
+            {imboy_syn, [
+                {list_by_uid, 1, fun(?TO) -> [{self(), {<<"desktop">>, <<"receiver">>}}] end}
+            ]},
+            {message_ds, [
+                {offline_envelope, 2, fun(Type, Row) ->
+                    meck:passthrough([Type, Row])
+                end},
+                {offer_journal_c2c, 5, fun(_, <<"org-test">>, ?TO, <<"receiver">>, Frame) ->
+                    put(delivered_frame, Frame),
+                    ok
+                end}
+            ]}
+        ],
+        fun() ->
+            application:set_env(imboy, journal_lease_tenant, {dedicated, <<"org-test">>}),
+            lists:foreach(
+                fun(Bad) ->
+                    put(stored, Bad),
+                    ?assertEqual(
+                        {error, committed_delivery_mismatch},
+                        msg_journal_c2c_delivery:after_append(Receipt, Expected, Mapping)
+                    )
+                end,
+                [
+                    maps:remove(revision_preconditions_required, Stored),
+                    Stored#{revision_preconditions_required => false},
+                    maps:remove(revision_precondition_digest, Stored),
+                    Stored#{revision_precondition_digest => <<0:256>>},
+                    Stored#{extra_unknown_field => true}
+                ]
+            ),
+            ?assertEqual(0, meck:num_calls(message_ds, offer_journal_c2c, 5)),
+            put(stored, Stored),
+            %% Reproduce the real old callback passing the unguarded event.
+            ?assertEqual(
+                {error, committed_delivery_mismatch},
+                msg_journal_c2c_delivery:after_append(Receipt, Base, Mapping)
+            ),
+            ?assertEqual(0, meck:num_calls(message_ds, offer_journal_c2c, 5)),
+            ?assertEqual(
+                {ok, {online_routes, 1}},
+                msg_journal_c2c_delivery:after_append(Receipt, Expected, Mapping)
+            ),
+            ?assertEqual(1, meck:num_calls(message_ds, offer_journal_c2c, 5)),
+            ?assert(is_binary(get(delivered_frame)))
+        end
+    ).
+
 old_attachment_replay_after_membership_change_is_refused_test() ->
     with_gate(
         fun(?CONV, ?TO, ?FROM, _At) -> {error, not_visible} end,

@@ -189,6 +189,17 @@ same_org_attachment_retry_does_not_redeliver_and_revoked_reference_cannot_reauth
         ?assertEqual(ok, ?LOGIC:send(Id, ?SENDER, <<"202">>, ?PEER, Data)),
         assert_ack(Id),
         ?assertEqual(1, meck:num_calls(msg_journal_c2c_delivery, after_append, 3)),
+        [{_, {msg_journal_c2c_delivery, after_append, [_, DeliveredEvent, _]}, _}] =
+            meck:history(msg_journal_c2c_delivery),
+        Guards = attachment_guards(),
+        ?assertEqual(true, maps:get(revision_preconditions_required, DeliveredEvent)),
+        ?assertEqual(
+            crypto:hash(
+                sha256,
+                term_to_binary(lists:sort(Guards), [deterministic, {minor_version, 2}])
+            ),
+            maps:get(revision_precondition_digest, DeliveredEvent)
+        ),
         put(append_result, {ok, duplicate, partition(), 105}),
         ?assertEqual(ok, ?LOGIC:send(Id, ?SENDER, <<"202">>, ?PEER, Data)),
         assert_ack(Id),

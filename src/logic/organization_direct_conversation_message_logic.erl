@@ -181,7 +181,7 @@ plaintext_context(MsgId, Uid, ToId, Conv, Org, Data) ->
                         of
                             {ok, Context, Event} ->
                                 {ok, Context#{organization_revision_preconditions => Guards},
-                                    Event};
+                                    msg_journal_writer:guarded_delivery_event(Event, Guards)};
                             {error, _} = Error ->
                                 Error
                         end;

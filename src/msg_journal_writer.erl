@@ -14,6 +14,7 @@ result that may be used as the durable SERVER_ACK boundary.
     append_context/1,
     append_context_with_lease/4,
     append_context_with_lease_and_revisions/5,
+    guarded_delivery_event/2,
     append_enterprise_c2c/5,
     encode_enterprise_c2c/1,
     append_group_text/4,
@@ -122,10 +123,7 @@ guarded_retry(#{event_id := EventId, payload := NewPayload} = Event, Append, Exp
                     is_integer(Seq), Seq > 0, is_binary(Digest)
                 ->
                     Original = maps:without([partition_seq, revision_precondition_digest], Stored),
-                    ExpectedDigest = crypto:hash(
-                        sha256,
-                        term_to_binary(lists:sort(Expected), [deterministic, {minor_version, 2}])
-                    ),
+                    ExpectedDigest = revision_precondition_digest(Expected),
                     case
                         Digest =:= ExpectedDigest andalso
                             maps:remove(payload, Original) =:= maps:remove(payload, Event) andalso
@@ -149,6 +147,21 @@ guarded_retry(#{event_id := EventId, payload := NewPayload} = Event, Append, Exp
                     {error, outcome_unknown}
             end
     end.
+
+%% Local expected readback only. The wire command never accepts a caller's
+%% digest: Journal derives the same digest itself from the ordered guards.
+-spec guarded_delivery_event(map(), list()) -> map().
+guarded_delivery_event(Event, [_ | _] = Expected) ->
+    Event#{
+        revision_preconditions_required => true,
+        revision_precondition_digest => revision_precondition_digest(Expected)
+    }.
+
+revision_precondition_digest(Expected) ->
+    crypto:hash(
+        sha256,
+        term_to_binary(lists:sort(Expected), [deterministic, {minor_version, 2}])
+    ).
 
 %% The enterprise request must bring its own current resource proof and
 %% stable HTTP identity. A conflict never falls through to another writer.
