@@ -256,6 +256,22 @@ reservation_guard_denies_before_query_test() ->
         ?assertNot(meck:called(elib_pg, query, '_'))
     end).
 
+reservation_structured_transaction_outcome_fails_closed_test() ->
+    with_reservation_mocks(fun() ->
+        lists:foreach(
+            fun(Outcome) ->
+                %% Actual with_deadlock_retry_tx normalizes scoped aborts to
+                %% {error,forbidden}; an unknown commit outcome may also be
+                %% returned rather than thrown. Neither can become success or
+                %% trigger an unsafe release.
+                meck:expect(elib_pg, with_deadlock_retry_tx, fun(_) -> Outcome end),
+                ?assertEqual(false, reserve(<<"message-id">>, digest()))
+            end,
+            [{error, forbidden}, {error, outcome_unknown}, {rollback, closed}, {ok, invalid}]
+        ),
+        ?assertNot(meck:called(elib_pg, query, '_'))
+    end).
+
 materialized_reference_uses_definer_result_not_raw_ra_seq_test() ->
     with_reservation_mocks(fun() ->
         meck:expect(elib_pg, query, fun

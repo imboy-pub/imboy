@@ -11,12 +11,30 @@ reserve(Id, From, Group, Type, #{<<"uri">> := Key, <<"size">> := Size} = Body, D
         Token = binary:encode_hex(crypto:strong_rand_bytes(16), lowercase),
         Timeout = application:get_env(imboy_journal, default_timeout, 5000),
         LeaseMs = min(120000, max(30000, 2 * Timeout + 10000)),
-        elib_pg:with_deadlock_retry_tx(fun(Conn) ->
-            ok = workspace_guard:abort_on_error(
-                attachment_ds:ensure_upload_scope_tx_retryable(Conn, {group, Group}, From)
-            ),
-            claim(Conn, Id, From, Group, Type, Key, Size, Body, Digest, Token, LeaseMs)
-        end)
+        case
+            elib_pg:with_deadlock_retry_tx(fun(Conn) ->
+                ok = workspace_guard:abort_on_error(
+                    attachment_ds:ensure_upload_scope_tx_retryable(Conn, {group, Group}, From)
+                ),
+                claim(Conn, Id, From, Group, Type, Key, Size, Body, Digest, Token, LeaseMs)
+            end)
+        of
+            {ok, committed} ->
+                {ok, committed};
+            {ok, ClaimToken} when is_binary(ClaimToken), byte_size(ClaimToken) =:= 32 ->
+                {ok, ClaimToken};
+            false ->
+                false;
+            {error, forbidden} ->
+                false;
+            _ ->
+                %% A transaction return can represent an uncertain outcome. Do
+                %% NOT release any possible reservation and never ACK here.
+                %% Preserve bounded observability without logging reference,
+                %% credential, or database exception contents.
+                logger:warning("group attachment reservation transaction unavailable"),
+                false
+        end
     catch
         _:_ -> false
     end;
