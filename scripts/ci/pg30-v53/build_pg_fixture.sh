@@ -13,8 +13,8 @@ PAYLOAD=$(realpath -e -- "$2")
 BASE=$3
 snap=${PG30_APT_SNAPSHOT:?}
 [[ $snap =~ ^20[0-9]{6}T[0-9]{6}Z$ ]]
-SHA=1334e93955c86e865aaf2f69363545864bda7555
-TREE=e3252d499285fa972a1a3558e7ec9810fff7631e
+SHA=940ee56d20882ab1be960268a6bf72e44635eb73
+TREE=1c66c6b6812c46375798e9deef175422544f75fd
 [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_OS:-}" == Linux && "${RUNNER_ARCH:-}" == X64 ]]
 [[ $(git -C "$REPO" rev-parse HEAD) == "$SHA" && $(git -C "$REPO" rev-parse 'HEAD^{tree}') == "$TREE" ]]
 [[ -z $(git -C "$REPO" status --porcelain --untracked-files=normal) ]]
@@ -27,7 +27,7 @@ endpoint=${DOCKER_HOST:-$(docker context inspect --format '{{.Endpoints.docker.H
 payload_os
 [[ $PAYLOAD_OS_ID:$PAYLOAD_OS_VERSION_ID == ubuntu:24.04 ]]
 payload_verify_hashes "$PAYLOAD" CHECKSUMS.sha256
-for pair in "SOURCE_SHA=$SHA" "ARCH=x86_64" "OS_ID=ubuntu" "OS_VERSION_ID=24.04" "PG_VERSION=18.7" "MIGRATION_HEAD=397"; do
+for pair in "SOURCE_SHA=$SHA" "ARCH=x86_64" "OS_ID=ubuntu" "OS_VERSION_ID=24.04" "PG_VERSION=18.7" "MIGRATION_HEAD=413"; do
     field=${pair%%=*}
     [[ $(payload_value "$PAYLOAD/metadata/release.env" "$field") == "${pair#*=}" ]]
 done
@@ -140,10 +140,17 @@ else
     rc=$?
     # Export only exact rows already admitted in the public publisher lock
     # and explicitly identified as absent. No text from BuildKit is forwarded.
-    awk -F '\t' 'NR==FNR {if(FNR>1) rows[$0]=1; next}
-      NF==4 && $1 ~ /^#[0-9]+ [0-9.]+ PG30_APT_MISSING$/ {
-        key=$2 FS $3 FS $4;
-        if (key in rows && !(key in emitted)) { print key; emitted[key]=1 }
+    awk -F '\t' '
+      NR==FNR {if(FNR>1) rows[$0]=1; next}
+      {
+        pos = index($0, "PG30_APT_MISSING\t")
+        if (pos == 0) next
+        line = substr($0, pos + 17)
+        n = split(line, a, "\t")
+        if (n == 3) {
+          key = a[1] FS a[2] FS a[3]
+          if (key in rows && !(key in emitted)) { print key; emitted[key]=1 }
+        }
       }' "$lock" "$context/build.log" > "$context/missing.tsv"
     if [[ -s $context/missing.tsv ]]; then
         mv -- "$context/missing.tsv" "${PG30_DIAGNOSTICS_FILE%/*}/apt-missing-pins.tsv"
@@ -152,12 +159,23 @@ else
     # never publish the raw Apt/BuildKit message content.
     awk -F '\t' '
       BEGIN { OFS="\t" }
-      NF==6 && $1~ /^#[0-9]+ [0-9.]+ PG30_APT_PLAN$/ &&
-        $2 ~ /^(remove|outside_lock|binding_mismatch)$/ && $3 ~ /^[a-z0-9][a-z0-9+.-]{0,127}$/ &&
-        $4 ~ /^(amd64|all|-)$/ && $5 ~ /^(-|[0-9][0-9A-Za-z.+:~_-]{0,127})$/ &&
-        $6 ~ /^(-|[0-9][0-9A-Za-z.+:~_-]{0,127})$/ {
-          key=$2 FS $3 FS $4 FS $5 FS $6; if(!(key in rows) && ++n<=96) print key; rows[key]=1
-        }' "$context/build.log" > "$context/plan-conflicts.tsv"
+      NR==FNR { next }
+      {
+        pos = index($0, "PG30_APT_PLAN\t")
+        if (pos == 0) next
+        line = substr($0, pos + 14)
+        n = split(line, a, "\t")
+        if (n == 5 &&
+            a[1] ~ /^(remove|outside_lock|binding_mismatch)$/ &&
+            a[2] ~ /^[a-z0-9][a-z0-9+.-]{0,127}$/ &&
+            a[3] ~ /^(amd64|all|-)$/ &&
+            a[4] ~ /^(-|[0-9][0-9A-Za-z.+:~_-]{0,127})$/ &&
+            a[5] ~ /^(-|[0-9][0-9A-Za-z.+:~_-]{0,127})$/) {
+          key = a[1] FS a[2] FS a[3] FS a[4] FS a[5]
+          if (!(key in rows) && ++cnt <= 96) print key
+          rows[key]=1
+        }
+      }' "$lock" "$context/build.log" > "$context/plan-conflicts.tsv"
     if [[ -s $context/plan-conflicts.tsv ]]; then
         mv -- "$context/plan-conflicts.tsv" "${PG30_DIAGNOSTICS_FILE%/*}/apt-plan-conflicts.tsv"
     fi

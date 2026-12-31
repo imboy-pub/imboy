@@ -1,0 +1,292 @@
+name: PG30 V5.3 native ownership recheck (no formal stop)
+# Dedicated isolated runner; explicitly authorized non-forced updates may retry.
+# Rebuilds the frozen pair, compares the original
+# C17 digests and runs ONLY the independent ownership matrix. It cannot call
+# the formal long-window controller or overwrite historical receipts.
+on:
+  push:
+    branches: [ci/pg30-v53-owner-native-recheck]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pg30-v53-owner-native-recheck
+  cancel-in-progress: false
+
+jobs:
+  native-own:
+    if: github.repository == 'imboy-pub/imboy' && !github.event.forced && !github.event.deleted && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    defaults:
+      run:
+        shell: bash
+        working-directory: backend-frozen
+    env:
+      CANDIDATE_SHA: 940ee56d20882ab1be960268a6bf72e44635eb73
+      CANDIDATE_TREE: 1c66c6b6812c46375798e9deef175422544f75fd
+      GREEN_SHA: 7d0fe85048a24b5a7e15c1c00a8d6b94799aa2d9
+      GREEN_TREE: 8529c4d62f4bcb8f73dc1903e2742da46c95d6f8
+      JOURNAL_SHA: 0227e190929ac032f775ee416661b846ae1cec7c
+      OLD_JOURNAL_SHA: 17be73bc4ae27e1a3627f1f6b2771632b7e1e883
+      UBUNTU_IMAGE: docker.io/library/ubuntu@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a
+      PG30_APT_SNAPSHOT: '20261224T100000Z'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          path: acceptance-lane
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 940ee56d20882ab1be960268a6bf72e44635eb73
+          path: backend-frozen
+          persist-credentials: false
+      - name: Verify fixed pair, architecture, and fresh reproduction root
+        run: |
+          set -euo pipefail
+          umask 077
+          . /etc/os-release
+          [[ "$GITHUB_REF" == refs/heads/ci/pg30-v53-owner-native-recheck &&
+             "$GITHUB_EVENT_NAME" == push && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+          [[ "$ID:$VERSION_ID:$(uname -m):$RUNNER_ARCH" == ubuntu:24.04:x86_64:X64 ]]
+          [[ "$(git rev-parse HEAD)" == "$CANDIDATE_SHA" &&
+             "$(git rev-parse 'HEAD^{tree}')" == "$CANDIDATE_TREE" ]]
+          [[ "$(awk '/^dep_imboy_journal = / {print $NF}' include/deps.mk)" == "$JOURNAL_SHA" ]]
+          lane_repo="$GITHUB_WORKSPACE/acceptance-lane"
+          [[ "$(git -C "$lane_repo" rev-parse "$GREEN_SHA^{tree}")" == "$GREEN_TREE" ]]
+          # The old C17 root is public receipt data. OTP embeds absolute inputs
+          # in debug_info, so use the same location on this NEW isolated runner.
+          root="$RUNNER_TEMP/pg30-v53-KFoEKjF0"
+          [[ "$root" == /home/runner/work/_temp/pg30-v53-KFoEKjF0 &&
+             ! -e "$root" && ! -L "$root" && ! -e /opt/imboy ]]
+          mkdir -m 700 "$root" "$root/evidence"
+          [[ "$(docker version --format '{{.Server.Arch}}')" == amd64 ]]
+          {
+            printf 'PG30_ROOT=%s\nPG30_EVIDENCE=%s\n' "$root" "$root/evidence"
+          } >> "$GITHUB_ENV"
+          printf 'scope=OWN_ONLY\nformal_1800s=NOT_RUN\n' > "$root/evidence/scope.txt"
+      - name: Build original pinned publisher image
+        run: |
+          set -euo pipefail
+          lane="$GITHUB_WORKSPACE/acceptance-lane/scripts/ci/pg30-v53"
+          export PG30_DIAGNOSTICS_FILE="$PG30_EVIDENCE/fixture-stages.tsv"
+          printf 'stage\tstatus\texit\tcode\n' > "$PG30_DIAGNOSTICS_FILE"
+          source "$lane/diagnostics.sh"
+          pg30_capture base_pull "$PG30_ROOT/base-image.private.log" \
+            docker pull --platform linux/amd64 "$UBUNTU_IMAGE"
+          bash "$lane/build_publisher_image.sh" "$UBUNTU_IMAGE" > "$PG30_ROOT/publisher-image-id" 2> "$PG30_ROOT/publisher-image.private.log"
+          image=$(cat "$PG30_ROOT/publisher-image-id")
+          [[ "$image" =~ ^sha256:[0-9a-f]{64}$ &&
+             "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" == linux/amd64 &&
+             "$(docker image inspect --format '{{index .Config.Labels "org.imboy.pg30.apt-snapshot"}}' "$image")" == "$PG30_APT_SNAPSHOT" ]]
+      - name: Provision isolated test runtime (publisher remains unchanged)
+        run: |
+          set -Eeuo pipefail
+          umask 077
+          base=$(cat "$PG30_ROOT/publisher-image-id")
+          uid=$(id -u); gid=$(id -g)
+          [[ "$uid" =~ ^[1-9][0-9]*$ && "$gid" =~ ^[0-9]+$ ]]
+          # The original compiler image intentionally has no Python contract.
+          # Add tools only to a NEW test-runtime layer, before costly builds.
+          # The original publisher image is still used exclusively for both artifacts.
+          cid=$(docker create --pull=never --platform linux/amd64 --user 0:0 \
+            -e "OWN_UID=$uid" -e "OWN_GID=$gid" "$base" bash -euc '
+              dpkg-query -W -f="\${Package}\t\${Version}\n" | sort > /tmp/own-before
+              apt-get --error-on=any update
+              DEBIAN_FRONTEND=noninteractive apt-get -y --no-install-recommends install python3 openssl
+              dpkg-query -W -f="\${Package}\t\${Version}\n" | sort > /tmp/own-after
+              test -z "$(comm -23 /tmp/own-before /tmp/own-after)"
+              rm -f /tmp/own-before /tmp/own-after
+              if ! getent group "$OWN_GID" >/dev/null; then groupadd -g "$OWN_GID" own_fixture; fi
+              if ! getent passwd "$OWN_UID" >/dev/null; then
+                useradd -M -u "$OWN_UID" -g "$OWN_GID" -s /bin/bash own_fixture
+              fi
+              getent passwd "$OWN_UID" >/dev/null
+              python3 --version
+              openssl version
+            ')
+          [[ "$cid" =~ ^[0-9a-f]{64}$ ]]
+          trap 'docker rm "$cid" >/dev/null' EXIT
+          rc=0
+          docker start -a "$cid" > "$PG30_ROOT/own-runtime.private.log" 2>&1 || rc=$?
+          container_rc=$(docker inspect --format '{{.State.ExitCode}}' "$cid")
+          [[ "$rc" == 0 && "$container_rc" == 0 ]] || {
+            printf 'test_runtime=FAIL\nstart_exit=%s\ncontainer_exit=%s\n' "$rc" "$container_rc" > "$PG30_EVIDENCE/own-runtime.txt"
+            exit 2
+          }
+          image=$(docker commit "$cid")
+          [[ "$image" =~ ^sha256:[0-9a-f]{64}$ &&
+             "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" == linux/amd64 ]]
+          printf '%s\n' "$image" > "$PG30_ROOT/own-runtime-image-id"
+          printf 'test_runtime=PASS\noriginal_publisher_unchanged=true\n' > "$PG30_EVIDENCE/own-runtime.txt"
+      - name: Fail fast on isolated non-root runtime prerequisites
+        run: |
+          set -Eeuo pipefail
+          image=$(cat "$PG30_ROOT/own-runtime-image-id")
+          rc=0
+          # Use the exact runtime image, identity and network policy as OWN.
+          # No database, Erlang release, build or service is started.
+          docker run --rm --pull=never --platform linux/amd64 --network none \
+            --user "$(id -u):$(id -g)" \
+            --mount "type=bind,src=$PG30_ROOT,dst=$PG30_ROOT" \
+            -e "HOME=$PG30_ROOT" "$image" bash -euc '
+              test "$(uname -s):$(uname -m)" = Linux:x86_64
+              test "$(id -u)" != 0
+              getent passwd "$(id -u)" >/dev/null
+              for tool in python3 openssl realpath sha256sum timeout tr awk cut grep wc; do
+                command -v "$tool" >/dev/null
+              done
+              python3 -B -c "import pathlib,hashlib,json,ssl; assert pathlib.Path.home().is_dir()"
+              openssl version >/dev/null
+              test -O "$HOME" && test -w "$HOME"
+            ' > "$PG30_ROOT/own-preflight.private.log" 2>&1 || rc=$?
+          printf 'no_database_runtime_preflight_exit=%s\n' "$rc" > "$PG30_EVIDENCE/own-runtime-preflight.txt"
+          [[ "$rc" == 0 ]]
+      - name: Build exact blue release and native PostgreSQL without starting it
+        run: |
+          set -euo pipefail
+          umask 077
+          repo="$GITHUB_WORKSPACE/backend-frozen"
+          lane="$GITHUB_WORKSPACE/acceptance-lane/scripts/ci/pg30-v53"
+          pg=/opt/imboy/runtime/postgresql
+          sudo -n install -d -m 0755 -o "$(id -u)" -g "$(id -g)" "${pg%/*}"
+          mkdir -m 700 "$PG30_ROOT/build-home"
+          image=$(cat "$PG30_ROOT/publisher-image-id")
+          docker run --rm --pull=never --platform linux/amd64 --user "$(id -u):$(id -g)" \
+            --mount "type=bind,src=$repo,dst=$repo,readonly" \
+            --mount "type=bind,src=$lane,dst=$lane,readonly" \
+            --mount "type=bind,src=$PG30_ROOT,dst=$PG30_ROOT" --mount "type=bind,src=${pg%/*},dst=${pg%/*}" \
+            -e "HOME=$PG30_ROOT/build-home" -e PG30_APT_SNAPSHOT "$image" \
+            bash "$lane/publish_in_pinned_root.sh" "$repo" "$CANDIDATE_SHA" "$PG30_ROOT" "$pg" build
+          cp "$PG30_ROOT/publisher-proof/build.txt" "$PG30_EVIDENCE/build.txt"
+          (cd "$PG30_ROOT/backend-out/backend" && sha256sum --quiet -c BUILD_FILES.sha256)
+          tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
+            -C "$PG30_ROOT/backend-out/backend" -cf - bin erts-17.1.4 lib releases | gzip -n > "$PG30_ROOT/frozen-blue.tar.gz"
+          mv "$PG30_ROOT/backend-out" "$PG30_ROOT/blue-build"
+      - name: Compile all native fixtures against exact blue release before green build
+        run: |
+          set -Eeuo pipefail
+          suite="$GITHUB_WORKSPACE/acceptance-lane/test/acceptance/delivery/pg30v53_owner"
+          image=$(cat "$PG30_ROOT/own-runtime-image-id")
+          # No database or service; compile public test sources only. Errors here
+          # are safe to show, before any per-case credentials or PG material exists.
+          docker run --rm --pull=never --network none --platform linux/amd64 --user "$(id -u):$(id -g)" \
+            --mount "type=bind,src=$suite,dst=$suite,readonly" \
+            --mount "type=bind,src=$PG30_ROOT,dst=$PG30_ROOT" \
+            -e "HOME=$PG30_ROOT/build-home" "$image" bash -euc '
+              suite=$1; root=$2; blue="$root/blue-build/backend"
+              export PATH="$root/otp/bin:$PATH" ERL_FLAGS="+S 2:2 +A 2"
+              pa=()
+              for ebin in "$blue"/lib/*/ebin; do test -d "$ebin"; pa+=(-pa "$ebin"); done
+              test "${#pa[@]}" -gt 2
+              out="$root/own-compile-preflight"
+              test ! -e "$out" && mkdir -m 700 "$out"
+              for src in "$suite"/cases/*; do
+                name=$(basename "$src"); mkdir "$out/$name"
+                erlc -Werror "${pa[@]}" -o "$out/$name" "$src/"*.erl
+                printf "compile_preflight=%s:PASS\n" "$name"
+              done
+              test "$(find "$out" -mindepth 1 -maxdepth 1 -type d | wc -l)" -eq 17
+            ' bash "$suite" "$PG30_ROOT" > "$PG30_EVIDENCE/own-compile-preflight.txt" 2>&1
+      - name: Build exact green release at the original absolute compile path
+        run: |
+          set -euo pipefail
+          umask 077
+          green_repo="$GITHUB_WORKSPACE/acceptance-lane"
+          pg=/opt/imboy/runtime/postgresql
+          [[ "$(git -C "$green_repo" rev-parse "$GREEN_SHA^{tree}")" == "$GREEN_TREE" ]]
+          image=$(cat "$PG30_ROOT/publisher-image-id")
+          docker run --rm --pull=never --platform linux/amd64 --user "$(id -u):$(id -g)" \
+            --mount "type=bind,src=$green_repo,dst=$green_repo,readonly" \
+            --mount "type=bind,src=$PG30_ROOT,dst=$PG30_ROOT" --mount "type=bind,src=${pg%/*},dst=${pg%/*}" \
+            -e "HOME=$PG30_ROOT/build-home" \
+            -e "PATH=$PG30_ROOT/otp/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+            -e "LD_LIBRARY_PATH=$pg/lib" "$image" \
+            bash "$green_repo/deploy/native-shell/tools/build-backend.sh" \
+              --repo "$green_repo" --sha "$GREEN_SHA" --out "$PG30_ROOT/backend-out" --jobs 3
+          (cd "$PG30_ROOT/backend-out/backend" && sha256sum --quiet -c BUILD_FILES.sha256)
+      - name: Compare exact historical digests; keep mismatch explicit
+        run: |
+          set -euo pipefail
+          suite="$GITHUB_WORKSPACE/acceptance-lane/test/acceptance/delivery/pg30v53_owner"
+          rc=0
+          python3 -B "$suite/check_rebuilt_identity.py" \
+            --artifact-binding "$suite/frozen-identity.json" --native-binding "$suite/frozen-identity.json" \
+            --blue-release "$PG30_ROOT/blue-build/backend" --green-release "$PG30_ROOT/backend-out/backend" \
+            --blue-archive "$PG30_ROOT/frozen-blue.tar.gz" > "$PG30_EVIDENCE/reproduction-identity.json" || rc=$?
+          [[ "$rc" == 0 || "$rc" == 2 ]]
+          # A differing artifact may still be independently tested, but never
+          # upgrades C17 or makes the final gate green.
+          printf '%s\n' "$rc" > "$PG30_EVIDENCE/identity.exit"
+      - name: Prepare exact v65 legacy fixture source before the network-disabled test
+        run: |
+          set -euo pipefail
+          umask 077
+          dep="$PG30_ROOT/blue-build/work/imboy/deps/imboy_journal"
+          [[ "$(git -C "$dep" rev-parse HEAD)" == "$JOURNAL_SHA" ]]
+          if ! git -C "$dep" cat-file -e "$OLD_JOURNAL_SHA^{commit}" 2>/dev/null; then
+            git -C "$dep" fetch --no-tags https://github.com/imboy-pub/imboy-journal.git "$OLD_JOURNAL_SHA"
+          fi
+          [[ "$(git -C "$dep" rev-parse "$OLD_JOURNAL_SHA^{commit}")" == "$OLD_JOURNAL_SHA" ]]
+          mkdir -m 700 "$PG30_ROOT/own-legacy-src"
+          git -C "$dep" archive "$OLD_JOURNAL_SHA" src | tar -xf - -C "$PG30_ROOT/own-legacy-src"
+      - name: Execute independent OWN fixtures, no formal outage
+        run: |
+          set -Eeuo pipefail
+          suite="$GITHUB_WORKSPACE/acceptance-lane/test/acceptance/delivery/pg30v53_owner"
+          pg=/opt/imboy/runtime/postgresql
+          image=$(cat "$PG30_ROOT/own-runtime-image-id")
+          rc=0
+          docker run --rm --pull=never --network none --platform linux/amd64 --cpus 3 --memory 4g \
+            --user "$(id -u):$(id -g)" \
+            --mount "type=bind,src=$suite,dst=$suite,readonly" \
+            --mount "type=bind,src=$PG30_ROOT,dst=$PG30_ROOT" \
+            --mount "type=bind,src=$pg,dst=$pg,readonly" \
+            -e GITHUB_ACTIONS=true -e RUNNER_OS=Linux -e RUNNER_ARCH=X64 \
+            -e "HOME=$PG30_ROOT/build-home" "$image" \
+            bash "$suite/run-native.sh" "$PG30_ROOT" "$PG30_ROOT/blue-build/backend" \
+              "$PG30_ROOT/backend-out/backend" "$PG30_ROOT/blue-build/work/imboy" "$pg" \
+              "$PG30_ROOT/own-legacy-src" "$PG30_ROOT/own-native" \
+               > "$PG30_ROOT/own-run.private.log" 2>&1 || rc=$?
+          printf '%s\n' "$rc" > "$PG30_EVIDENCE/ownership.exit"
+          o="$PG30_ROOT/own-native"
+          if [[ -f "$o/cases.tsv" ]]; then cp "$o/cases.tsv" "$PG30_EVIDENCE/own-cases.tsv"; fi
+          if [[ -f "$o/window-verdict.txt" ]]; then cp "$o/window-verdict.txt" "$PG30_EVIDENCE/window-verdict.txt"; fi
+          mkdir -m 700 "$PG30_EVIDENCE/own-case-logs"
+          for result in "$o"/*/result.log; do
+            [[ -f "$result" && ! -L "$result" ]] || continue
+            cp "$result" "$PG30_EVIDENCE/own-case-logs/$(basename "$(dirname "$result")").log"
+          done
+          # Fail-closed independent case/hash and actual loaded BEAM audit.
+          audit_rc=0
+          python3 -B "$suite/audit_cases.py" --manifest "$suite/case-manifest.json" \
+            --rows "$PG30_EVIDENCE/own-cases.tsv" --logs "$PG30_EVIDENCE/own-case-logs" \
+            --identity "$PG30_EVIDENCE/reproduction-identity.json" \
+            --blue "$PG30_ROOT/blue-build/backend" --green "$PG30_ROOT/backend-out/backend" \
+            > "$PG30_EVIDENCE/own-native-recheck.json" || audit_rc=$?
+          [[ "$rc" == 0 && "$audit_rc" == 0 && "$(cat "$PG30_EVIDENCE/identity.exit")" == 0 ]]
+      - name: Upload only non-secret ownership receipts
+        if: always() && env.PG30_EVIDENCE != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: pg30-v53-owner-native-recheck-${{ github.run_id }}
+          path: |
+            ${{ env.PG30_EVIDENCE }}/scope.txt
+            ${{ env.PG30_EVIDENCE }}/build.txt
+            ${{ env.PG30_EVIDENCE }}/fixture-stages.tsv
+            ${{ env.PG30_EVIDENCE }}/reproduction-identity.json
+            ${{ env.PG30_EVIDENCE }}/identity.exit
+            ${{ env.PG30_EVIDENCE }}/ownership.exit
+            ${{ env.PG30_EVIDENCE }}/own-runtime.txt
+            ${{ env.PG30_EVIDENCE }}/own-runtime-preflight.txt
+            ${{ env.PG30_EVIDENCE }}/own-compile-preflight.txt
+            ${{ env.PG30_EVIDENCE }}/own-stage.tsv
+            ${{ env.PG30_EVIDENCE }}/own-cases.tsv
+            ${{ env.PG30_EVIDENCE }}/own-native-recheck.json
+            ${{ env.PG30_EVIDENCE }}/window-verdict.txt
+            ${{ env.PG30_EVIDENCE }}/own-case-logs/*.log
+          if-no-files-found: warn
+          retention-days: 7

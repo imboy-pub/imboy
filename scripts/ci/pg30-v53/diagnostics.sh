@@ -3,7 +3,7 @@
 pg30_mark() {
     local stage=$1 status=$2 rc=$3 reason=$4 path=${PG30_DIAGNOSTICS_FILE:?}
     case "$stage" in
-        native_deps|baseline_release|wip_release|publisher|publisher_root|base_pull|base_manifest|publisher_receipts|candidate_archive|candidate_archive_admission|fixture_inputs|fixture_image|fixture_image_receipt|fixture_launch_admission|fixture_receipts|fixture_migrations|backend_host_policy|live_wheels|live_inputs|live_renderer_contract|live_readiness|live_receipt) ;;
+        native_deps|baseline_release|witness_verifier|wip_release|publisher|publisher_root|base_pull|base_manifest|publisher_receipts|candidate_archive|candidate_archive_admission|fixture_inputs|fixture_image|fixture_image_receipt|fixture_launch_admission|fixture_receipts|fixture_migrations|fixture_reset|backend_host_policy|live_wheels|live_inputs|live_renderer_contract|live_readiness|live_receipt|bluegreen_rehearsal|bluegreen_proof) ;;
         *) return 2 ;;
     esac
     case "$status:$rc:$reason" in
@@ -13,8 +13,8 @@ pg30_mark() {
     esac
     if [[ $status == FAIL ]]; then
         case "$reason" in
-            dep_transport|dep_revision|dep_overlay|dep_rebar|dep_makefile|erl_compile|relx_failed|release_manifest|build_memory|build_make_failed|wip_raw_duplicate|wip_slot_duplicate|wip_origin_invalid|wip_invocation_duplicate|wip_payload_duplicate) ;;
-            base_digest_unavailable|base_registry_rate_limited|base_registry_transport|fixture_docker_start_failed|fixture_extension_create_or_probe|fixture_extension_probe_mismatch|fixture_extension_version_or_inventory|fixture_image_architecture|fixture_image_binary_runtime|fixture_image_binding|fixture_image_payload_integrity|fixture_image_permission|fixture_c2g_runtime_acl|fixture_migration_binding|fixture_migration_sql_admission|fixture_pg_physical_identity|fixture_pg_readiness|fixture_pg_sql_failed|fixture_receipt_missing_or_invalid|fixture_resource_isolation|fixture_strict_migrator_failed|frozen_archive_binding|invalid_fixture_image_id|invariant_refused|publisher_checksum_binding|publisher_elf_not_classified|publisher_garage_binding|publisher_host_package_missing|publisher_installed_version_not_resolvable|publisher_manifest_binding|publisher_migration_binding|publisher_pg_artifact_binding|publisher_shared_library_missing|publisher_shared_library_unowned|publisher_template_binding|publisher_unsafe_artifact|runner_disk_exhausted|ubuntu_archive_transport|ubuntu_snapshot_setup_refused|ubuntu_snapshot_ca_unreadable|ubuntu_snapshot_signing_refused|ubuntu_exact_package_plan_conflict|ubuntu_exact_package_unavailable|ubuntu_solver_refused|ubuntu_exact_lock_policy_refused|live_inputs_unbound|live_host_policy_unavailable|live_python_requirements_failed|live_renderer_contract_failed|live_fixture_binding_failed|live_pg_roles_failed|live_scoped_pg_failed|live_release_ownership_failed|live_garage_failed|live_backend_launch_failed|live_readyz_failed|live_identity_failed|live_c2g_failed|live_tokens_failed|live_fixed_short_failed|live_baseline_membership_failed|live_baseline_diagnostic_failed|live_receipt_failed|unclassified_in_stage) ;;
+            dep_transport|dep_revision|dep_overlay|dep_rebar|dep_makefile|erl_compile|relx_failed|release_manifest|build_memory|build_make_failed|witness_verifier_build_failed|witness_verifier_toolchain_missing|wip_raw_duplicate|wip_slot_duplicate|wip_origin_invalid|wip_invocation_duplicate|wip_payload_duplicate) ;;
+            base_digest_unavailable|base_registry_rate_limited|base_registry_transport|fixture_docker_start_failed|fixture_extension_create_or_probe|fixture_extension_probe_mismatch|fixture_extension_version_or_inventory|fixture_image_architecture|fixture_image_binary_runtime|fixture_image_binding|fixture_image_payload_integrity|fixture_image_permission|fixture_c2g_runtime_acl|fixture_migration_binding|fixture_migration_sql_admission|fixture_pg_physical_identity|fixture_pg_readiness|fixture_pg_sql_failed|fixture_receipt_missing_or_invalid|fixture_resource_isolation|fixture_strict_migrator_failed|frozen_archive_binding|invalid_fixture_image_id|invariant_refused|publisher_checksum_binding|publisher_elf_not_classified|publisher_garage_binding|publisher_host_package_missing|publisher_installed_version_not_resolvable|publisher_manifest_binding|publisher_migration_binding|publisher_pg_artifact_binding|publisher_shared_library_missing|publisher_shared_library_unowned|publisher_template_binding|publisher_unsafe_artifact|runner_disk_exhausted|ubuntu_archive_transport|ubuntu_snapshot_setup_refused|ubuntu_snapshot_ca_unreadable|ubuntu_snapshot_signing_refused|ubuntu_exact_package_plan_conflict|ubuntu_exact_package_unavailable|ubuntu_solver_refused|ubuntu_exact_lock_policy_refused|live_inputs_unbound|live_host_policy_unavailable|live_python_requirements_failed|live_renderer_contract_failed|live_fixture_binding_failed|live_pg_roles_failed|live_scoped_pg_failed|live_release_ownership_failed|live_garage_failed|live_backend_launch_failed|live_readyz_failed|live_identity_failed|live_c2g_failed|live_tokens_failed|live_fixed_short_failed|live_fixed_formal_failed|live_bluegreen_gate_failed|live_baseline_membership_failed|live_baseline_diagnostic_failed|live_receipt_failed|unclassified_in_stage) ;;
             *) return 2 ;;
         esac
     fi
@@ -47,6 +47,10 @@ pg30_classify() {
                 elif match 'relx.*(failed|error)|Failed to solve release|unable to solve release'; then code=relx_failed
                 elif match 'FAILED open or read|checksum mismatch|did NOT match|manifest mismatch'; then code=release_manifest
                 elif match 'make rel 失败|make(\[[0-9]+\])?: \*\*\*'; then code=build_make_failed
+                fi ;;
+            witness_verifier)
+                if match 'pg_config|PGXS|command not found|No such file or directory'; then code=witness_verifier_toolchain_missing
+                elif match 'error:|undefined reference|make(\[[0-9]+\])?: \*\*\*'; then code=witness_verifier_build_failed
                 fi ;;
             publisher)
                 if match '发布机缺少必需已安装包'; then code=publisher_host_package_missing
@@ -101,6 +105,13 @@ pg30_classify() {
                 elif match 'fixture C2G runtime ACL'; then code=fixture_c2g_runtime_acl
                 elif match 'owned PG migration prerequisite SQL|ownership|PG target identity'; then code=fixture_migration_sql_admission
                 fi ;;
+            fixture_reset)
+                if match 'native strict migration failed'; then code=fixture_strict_migrator_failed
+                elif match 'owned PG target identity changed|system identifier'; then code=fixture_pg_physical_identity
+                elif match 'owned fixture reset SQL|outside fixture database names|PG target identity'; then code=fixture_migration_sql_admission
+                elif match 'not clean 413|rehearsed fixture migration state'; then code=fixture_migration_binding
+                elif match 'projector role|fixture login role|pristine|rehearsal projector'; then code=fixture_receipt_missing_or_invalid
+                fi ;;
             backend_host_policy) code=live_host_policy_unavailable ;;
             live_wheels) code=live_python_requirements_failed ;;
             live_renderer_contract) code=live_renderer_contract_failed ;;
@@ -118,6 +129,8 @@ pg30_classify() {
                 elif match '^PG30_PHASE1_LIVE_REFUSED stage=c2g_cutover$'; then code=live_c2g_failed
                 elif match '^PG30_PHASE1_LIVE_REFUSED stage=live_fixture_tokens$'; then code=live_tokens_failed
                 elif match '^PG30_PHASE1_LIVE_REFUSED stage=fixed_short$'; then code=live_fixed_short_failed
+                elif match '^PG30_PHASE1_LIVE_REFUSED stage=fixed_formal$'; then code=live_fixed_formal_failed
+                elif match '^PG30_PHASE1_LIVE_REFUSED stage=bluegreen_gate$'; then code=live_bluegreen_gate_failed
                 elif match '^PG30_PHASE1_LIVE_REFUSED stage=baseline_membership$'; then code=live_baseline_membership_failed
                 elif match '^PG30_PHASE1_LIVE_REFUSED stage=baseline_diagnostic$'; then code=live_baseline_diagnostic_failed
                 elif match '^PG30_PHASE1_LIVE_REFUSED stage=receipt$'; then code=live_receipt_failed

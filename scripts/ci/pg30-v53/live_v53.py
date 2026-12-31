@@ -21,6 +21,7 @@ from types import SimpleNamespace
 from typing import IO
 
 import baseline_fixture_v53 as membership
+import bluegreen_proof_v53 as proof
 import bluegreen_v53 as bluegreen
 import formal_v53 as formal
 import live_readyz_diagnostics as diag
@@ -38,7 +39,7 @@ HMAC_PATH = "native-signing-key"
 BUCKETS = ("pg30-private", "pg30-public")
 REGION = "pg30-lab"
 MACHINE = "imboy_journal_wal_machine"
-MACHINE_VERSION = 62
+MACHINE_VERSION = 65
 EXIT_DIAGNOSTIC_HOLD = 3
 
 
@@ -279,7 +280,7 @@ admin_token = "{secrets.token_hex(32)}"
     return access[0], secret[0]
 
 
-def attest_pg(owned, pg, psql, gateway, *, head=397):
+def attest_pg(owned, pg, psql, gateway, *, head=413):
     prep.require(psql == Path("/opt/imboy/runtime/postgresql/bin/psql"), "native psql path is not admitted")
     env = dict(prep.env_clean(), PGSSLMODE="disable", PGPASSFILE="/dev/null", PGCONNECT_TIMEOUT="3")
     args = [str(psql), "-XqAtw", "-v", "ON_ERROR_STOP=1", "-h", "127.0.0.1",
@@ -577,19 +578,23 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check-host-policy", action="store_true")
     parser.add_argument("--confirm-owned-short-95s", action="store_true")
+    parser.add_argument("--confirm-owned-formal-1800s", action="store_true")
     inputs = ("repo", "owned", "publisher", "archive", "psql", "otp")
     for name in inputs:
         parser.add_argument("--" + name, type=Path)
     args = parser.parse_args()
     available = sum(getattr(args, name) is not None for name in inputs)
-    if (args.check_host_policy and (available != 0 or args.confirm_owned_short_95s)) or (
+    requested = args.confirm_owned_short_95s or args.confirm_owned_formal_1800s
+    if args.confirm_owned_short_95s and args.confirm_owned_formal_1800s:
+        parser.error("choose either the sequential diagnostic or the formal blue-green lane")
+    if (args.check_host_policy and (available != 0 or requested)) or (
             not args.check_host_policy and available != len(inputs)):
         parser.error("choose host-policy preflight or supply all same-job readiness inputs")
     stage = "host"
     try:
         os.umask(0o077)
         if not args.check_host_policy:
-            formal.authorize(args.confirm_owned_short_95s, os.environ)
+            formal.authorize(requested, os.environ)
         prep.native_actions()
         stage = "loopback_policy"
         prove_backend_cgroup()
@@ -602,9 +607,10 @@ def main():
         gateway = same_owned_bridge(mod, pg)
         migration_receipt = json.loads(prep.regular(owned / "migration-receipt.json").read_text())
         prep.require(migration_receipt.get("backend_head") == prep.BACKEND and
-                     migration_receipt.get("migration_head") == 397 and migration_receipt.get("dirty") is False and
+                     migration_receipt.get("migration_head") == 413 and migration_receipt.get("dirty") is False and
                      migration_receipt.get("runtime_role_non_superuser") is True and
                      migration_receipt.get("runtime_c2g_fence_acl_verified") is True and
+                     migration_receipt.get("witness_verifier") == "installed_vector_verified" and
                      migration_receipt.get("system_identifier") == pg["system_identifier"] and
                      migration_receipt.get("container_id") == pg["container_id"] and
                      migration_receipt.get("bridge_id") == pg["bridge_id"],
@@ -617,7 +623,7 @@ def main():
         prep.require(native == job / "otp" and payload == job / "publisher-payload" and
                      archive.parent.parent == Path(os.environ["RUNNER_TEMP"]).resolve(strict=True) and
                      archive.parent.name.startswith("pg30-v53-continuation.") and
-                     archive.name == "frozen-1334e9395-relx.tar.gz",
+                     archive.name == "frozen-940ee56d2-relx.tar.gz",
                      "expected verified same-job owned native inputs")
         expect = prep.build_receipt(payload / "payload/backend/delivery-build/build.env")
         prep.require(expect.get("PRODUCT_PROFILE") == "phase1_delivery" and expect.get("BUILD_FORMAT") == "1",
@@ -638,7 +644,7 @@ def main():
         import pg30v52_controller as controller
         os.environ["PSYCOPG_IMPL"] = "python"
         import psycopg
-        if args.confirm_owned_short_95s:
+        if requested:
             from websockets.asyncio.client import connect
             prep.require(callable(connect), "missing stock short WebSocket runtime")
         prep.require(psycopg.pq.version() == 180007, "stock SQL runner must use native PG18.7 libpq")
@@ -757,7 +763,11 @@ def main():
                     stop_unit=stop_owned_unit, start_unit=start_unit,
                     failure_path=job / bluegreen.FAILURE)
                 bg_evidence = bluegreen.attest(bg_ctx)
-                prep.write_json(job / bluegreen.DIAGNOSTIC, bluegreen.validate_diagnostic(bg_evidence))
+                # Keep the private receipt raw: the CI gate re-validates the
+                # full diagnostic schema independently and only then projects
+                # the bounded public subset for upload.
+                bluegreen.validate_diagnostic(bg_evidence)
+                prep.write_json(job / bluegreen.DIAGNOSTIC, bg_evidence)
                 # Reliable rejection self-check: if the formal gate ever Accepted
                 # a diagnostic receipt, fail closed here instead of opening any outage.
                 try:
@@ -770,6 +780,40 @@ def main():
                 hold_report = validate_public_receipt(
                     StringIO(json.dumps(report, sort_keys=True)), pg, candidate)
                 raise DiagnosticHold(hold_report)
+            if args.confirm_owned_formal_1800s:
+                # Formal lane: only a PASS blue-green admission document derived
+                # from the same-job dual-slot rehearsal (never a sequential
+                # diagnostic) opens the fixed 95s window, the reviewed negative
+                # controls and the 1800s long window on this owned fixture.
+                stage = "bluegreen_gate"
+                bg_doc = json.loads(prep.regular(job / proof.OUTPUT).read_text())
+                gate = formal.validate_bluegreen(bg_doc, candidate, pg)
+                prep.require(gate.get("a2_a3_a4") == "PASS"
+                             and gate.get("blue_green_rollback") == "PASS",
+                             "blue-green admission gate did not pass")
+                tokens = json.loads(prep.regular(root / TOKENS).read_text())
+                short.valid_tokens(tokens, controller.decode_token_claims, TARGET_ROLES, time.time())
+                bind = lambda: bind_stock(controller, cfg, pg, candidate)
+                stage = "baseline_membership"
+                from io import StringIO
+                ready = validate_public_receipt(StringIO(json.dumps(report, sort_keys=True)), pg, candidate)
+                prep.write_json(job / "formal-lane-readiness.private.json", ready)
+                admit_owned_membership(
+                    bind, seen,
+                    lambda query: sql(query, NATIVE_USER, app),
+                    lambda epoch: membership.journal_roster(native / "bin/erl", cfg, pg, env,
+                                                            private_value(root / "cookie", 48), epoch),
+                    lambda: membership.self_leave(controller, cfg, tokens["dave"],
+                                                  controller.fixture_signing_key(root / HMAC_PATH),
+                                                  root / "empty-membership-frames"),
+                    lambda record: prep.write_json(job / membership.PROOF, record),
+                )
+                stage = "fixed_formal"
+                formal_proof = formal.run(controller, cfg, root, env, pg, candidate, seen, GROUP,
+                                          repo, Path(sys.executable), rtc_seed_sql(psql, pg, control),
+                                          TOKENS, HMAC_PATH, bind, job / formal.FORMAL_FAILURE,
+                                          bluegreen=bg_doc, short_output=job / short.SHORT_OUTPUT)
+                prep.write_json(job / formal.FORMAL_OUTPUT, formal_proof)
         stage = "receipt"
         from io import StringIO
         validated = validate_public_receipt(StringIO(json.dumps(report, sort_keys=True)), pg, candidate)

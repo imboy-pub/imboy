@@ -679,7 +679,20 @@ path_relative(Root, Path) ->
 beam_path_root() ->
     Beam = code:which(msg_journal_projector),
     %% <root>/ebin/msg_journal_projector.beam → <root>
-    filename:dirname(filename:dirname(Beam)).
+    %% Packaged layouts keep the beams under lib/imboy/ebin while the sources
+    %% stay at the run root, so walk up until the source tree is found.
+    beam_source_root(filename:dirname(filename:dirname(Beam)), 4).
+
+beam_source_root(Dir, Steps) ->
+    Probe = filename:join([Dir, "src", "msg_journal_decision_relay.erl"]),
+    case filelib:is_regular(Probe) of
+        true ->
+            Dir;
+        false when Steps > 0 ->
+            beam_source_root(filename:dirname(Dir), Steps - 1);
+        false ->
+            Dir
+    end.
 
 collect_messages(N) ->
     collect_messages(N, []).

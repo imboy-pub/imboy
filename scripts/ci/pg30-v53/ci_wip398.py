@@ -20,6 +20,7 @@ PRE_REBASE = "9788374e9de7d92de9d477f6a5407162a1e21e79"
 BASE_TREE = "3a97843375f77f74d21c03df23df831d12b7924c"
 LEGACY_PACK = "ea1ec7c79c96043883a9fc27b4cbbbc1c7d325c979c2cd42ed867771c021ad9d"
 PRIVATE_REPO = "imboy-pub/pg30-ci"
+PUBLIC_REPO = "imboy-pub/imboy"
 PRIVATE_ID = 1513367854
 REVIEW_REF = "refs/heads/ci/pg30-411-v63-dualslot"
 PAIR_REF = "refs/heads/ci/pg30-wip398-dualslot-r5"
@@ -48,6 +49,14 @@ def formal_pair():
 
 def migration_head():
     return 411 if formal_pair() else 398
+
+
+def public_legacy_formal():
+    """The public repository's formal branch runs the legacy 413 lane, not the 411 pair."""
+    from formal_v53 import FORMAL_REF
+    return (os.getenv("GITHUB_REF") == FORMAL_REF
+            and os.getenv("GITHUB_REPOSITORY") == PUBLIC_REPO
+            and os.getenv("PG30_FORMAL_PAIR") in (None, ""))
 
 
 def check_formal_selection():
@@ -606,14 +615,18 @@ def main():
 
 
 def clean_schema(sql, head):
-    p.require(head in (397, 398, 411), "unrecognized migration head")
+    p.require(head in (397, 398, 411, 413), "unrecognized migration head")
     state = sql("SELECT version || '|' || dirty FROM public.schema_migrations")
     p.require(state in (f"{head}|false\n", f"{head}|f\n"), f"fixture migration not clean {head}")
-    if head in (398, 411):
+    if head in (398, 411, 413):
         for name in ("scope", "owner", "decision"):
             table = "msg_journal_projector_" + name
             p.require(sql(f"SELECT to_regclass('public.{table}') IS NOT NULL") == "t\n",
                       "projector ownership migration table absent")
+    if head == 413:
+        for table in ("msg_journal_witness_root", "msg_journal_projection_witness"):
+            p.require(sql(f"SELECT to_regclass('public.{table}') IS NOT NULL") == "t\n",
+                      "projection witness migration table absent")
 
 
 def check_pair_builds(slots):

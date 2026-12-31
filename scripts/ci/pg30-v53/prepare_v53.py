@@ -19,9 +19,9 @@ from pathlib import Path, PurePosixPath
 
 from pg_readiness import poll_owned_pg
 
-BACKEND = "1334e93955c86e865aaf2f69363545864bda7555"
-TREE = "e3252d499285fa972a1a3558e7ec9810fff7631e"
-JOURNAL = "d42b0928c64e9d2f778400c574891b42493c0c12"
+BACKEND = "940ee56d20882ab1be960268a6bf72e44635eb73"
+TREE = "1c66c6b6812c46375798e9deef175422544f75fd"
+JOURNAL = "0227e190929ac032f775ee416661b846ae1cec7c"
 PG_VERSION = "18.7"
 PG_DB = "imboy_pg30_isolated"
 PG_ADMIN = "pg30_bootstrap"
@@ -152,7 +152,7 @@ def release_prep(args, repo, mod):
             "archive_sha256": args.release_sha256, "archive_beam_sha256": beams,
             "build_receipt_sha256": digest(args.build_receipt),
             "architecture": "linux/x86_64", "otp": "29.2.1", "erts": "17.1.4",
-            "candidate_binding": "archive_only_not_runtime", "migration_head_expected": 397}
+            "candidate_binding": "archive_only_not_runtime", "migration_head_expected": 413}
     info["scope"] = args.scope
     if args.scope == "prod-shaped":
         require(args.t6_manifest is not None and args.t6_manifest_sha256 is not None,

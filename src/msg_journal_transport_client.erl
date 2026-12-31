@@ -437,6 +437,8 @@ operation(health) -> {0, call};
 operation(list_partitions) -> {0, call};
 operation(overview) -> {0, call};
 operation(partition_cutover) -> {2, call};
+operation(projection_witness) -> {2, call};
+operation(projection_binding) -> {2, call};
 operation(projection_progress) -> {2, call};
 operation(projection_submit) -> {2, call};
 operation(partition_head) -> {2, call};

@@ -97,7 +97,7 @@ class FreshUnitCtx:
         self.group = "diagnostic-group-1"
         self.repo = self.root
         self.postmaster_start = "2026-12-25 00:00:00+00"
-        self.journal_witness_value = (62, 62)
+        self.journal_witness_value = (65, 65)
 
     def _next(self, label):
         return self._queue.pop(0) if self._queue else fresh_unit()
@@ -354,6 +354,28 @@ class LiveLaunchUnitIdentity(unittest.TestCase):
                                  and "-p" in args and args[args.index("-p") + 1] == "LoadState"), 6)
             self.assertNotIn("stop", " ".join(" ".join(args) for args in calls),
                              "no real stop command may be executed in this offline test")
+
+
+class DiagnosticHandoffTests(unittest.TestCase):
+    """The private diagnostic stays raw so the CI gate re-validates it before projecting."""
+
+    def test_attested_diagnostic_is_raw_and_the_projection_is_not_revalidated(self):
+        import ast
+        import inspect
+        with tempfile.TemporaryDirectory() as tmp:
+            raw = call_attest(FreshUnitCtx(tmp))
+            self.assertIn("pg_container_id", raw)
+            projected = bg.validate_diagnostic(raw)
+            self.assertNotIn("pg_container_id", projected)
+            with self.assertRaises(ValueError):
+                bg.validate_diagnostic(projected)
+        tree = ast.parse(inspect.getsource(live.main))
+        writes = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
+                  and ast.unparse(node.func).endswith("write_json")
+                  and "bluegreen.DIAGNOSTIC" in ast.unparse(node)]
+        self.assertEqual(len(writes), 1)
+        self.assertEqual(ast.unparse(writes[0].args[1]), "bg_evidence",
+                         "live_v53 must write the raw attested diagnostic, not its projection")
 
 
 if __name__ == "__main__":

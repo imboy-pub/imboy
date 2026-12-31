@@ -47,14 +47,14 @@ try:  # Runner PYTHONPATH or sibling fixture path; resolved from --repo in main 
 except ImportError:  # pragma: no cover - offline pure-function tests do not need WS runtime
     controller = None
 
-BLUE_SHA = "1334e93955c86e865aaf2f69363545864bda7555"
-BLUE_TREE = "e3252d499285fa972a1a3558e7ec9810fff7631e"
-BLUE_NODE = "prod_1334e9395@127.0.0.1"
-GREEN_SHA = "6ea04775699d5cf07d79f57e8a3fdb0f2f10b2d2"
-GREEN_TREE = "fa8db3253e4408ecb756f8e3ce7d78c33af19b07"
-GREEN_NODE = "prod_6ea047756@127.0.0.1"
-JOURNAL_SHA = "d42b0928c64e9d2f778400c574891b42493c0c12"
-MACHINE_VERSION = 63 if ci.paired() else 62
+BLUE_SHA = "940ee56d20882ab1be960268a6bf72e44635eb73"
+BLUE_TREE = "1c66c6b6812c46375798e9deef175422544f75fd"
+BLUE_NODE = "prod_940ee56d2@127.0.0.1"
+GREEN_SHA = "7d0fe85048a24b5a7e15c1c00a8d6b94799aa2d9"
+GREEN_TREE = "8529c4d62f4bcb8f73dc1903e2742da46c95d6f8"
+GREEN_NODE = "prod_7d0fe8504@127.0.0.1"
+JOURNAL_SHA = "0227e190929ac032f775ee416661b846ae1cec7c"
+MACHINE_VERSION = 63 if ci.paired() else 65
 MACHINE_MODULE = "imboy_journal_decision_machine" if ci.paired() else "imboy_journal_wal_machine"
 JOURNAL_NODE = "imboyjournal@127.0.0.1"
 STAGE = "PG30_NATIVE_X64_DUALSLOT_REHEARSAL"
@@ -830,6 +830,8 @@ READINESS_CHECKS = frozenset({
 def _readiness_slot(state, check, slot):
     state.update(readiness_check=check, checked_slot=slot)
     state.pop("probe_result", None)
+    state.pop("timeout_snapshot", None)
+    state.pop("startup", None)
 
 
 def validate_public_receipt(doc):
@@ -858,6 +860,18 @@ def validate_public_receipt(doc):
                 prep.require(check == "projector_ownership" and result in (
                     "rpc_failed", "unverified", "halted", "no_status", "invalid_reply"),
                     "invalid projector observation")
+    if "timeout_snapshot" in doc:
+        snap = doc["timeout_snapshot"]
+        prep.require(doc.get("probe_result") == "wait_timeout" and isinstance(snap, dict)
+                     and set(snap) == {"main", "http", "detail"}
+                     and snap["main"] in ("beam", "other", "absent", "unknown")
+                     and type(snap["http"]) is int and (snap["http"] == 0 or 100 <= snap["http"] <= 599)
+                     and snap["detail"] in ("refused", "timeout", "transport", "http_error",
+                                            "invalid_json", "not_ok", "wrong_node", "ready", "unknown"),
+                     "invalid post-timeout snapshot")
+    if "startup" in doc:
+        prep.require("timeout_snapshot" in doc and _valid_startup(doc["startup"]),
+                     "invalid startup diagnostic")
     if "switch_probe" in doc:
         probe = doc["switch_probe"]
         prep.require(doc["kind"] in ("READINESS_FAIL", "STAGE_FAIL")
@@ -869,6 +883,13 @@ def validate_public_receipt(doc):
     if "starting_slot" in doc:
         prep.require(doc["phase"] == "slot_start" and doc["kind"] == "READINESS_FAIL"
                      and doc["starting_slot"] in ("blue", "green"), "invalid starting slot")
+    if "failure_line" in doc:
+        prep.require(doc["verdict"] == "FAIL" and type(doc["failure_line"]) is int
+                     and 1 <= doc["failure_line"] <= 100000, "invalid failure line")
+    if "failure_class" in doc:
+        prep.require(doc["verdict"] == "FAIL" and isinstance(doc["failure_class"], str)
+                     and bool(re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,39}", doc["failure_class"])),
+                     "invalid failure class")
     _walk_public(doc)
     encoded = json.dumps(doc, sort_keys=True, separators=(",", ":"))
     prep.require(len(encoded) <= 65536, "public receipt exceeds 64KiB bound")
@@ -883,9 +904,10 @@ def pins_block():
         "updated_candidate_tree": GREEN_TREE,
         "journal_sha": JOURNAL_SHA,
         "machine_version": MACHINE_VERSION,
-        "src_diff_empty": True,
+        "src_diff_empty": False,
         "tree_identity_differs": BLUE_TREE != GREEN_TREE,
-        "candidate_pin_note": "src/ diff between 1334e9395 and 6ea047756 is empty; commit, tree and archive identity still differ",
+        "candidate_pin_note": "blue 940ee56d2 and green 7d0fe8504 both pin Journal 0227e190 (v66); "
+                              "src/ differs in five lint/guard modules with identical message contracts",
     }
 
 
@@ -969,6 +991,32 @@ def _unit_cgroup_pids(unit, fallback_pid):
     if fallback_pid and fallback_pid not in pids:
         pids.append(fallback_pid)
     return pids
+
+
+def _cgroup_path_matches(proc_cgroup_text, unit_cgroup):
+    """True when /proc/<pid>/cgroup places the process in the unit's cgroup."""
+    if not isinstance(unit_cgroup, str) or not unit_cgroup.startswith("/"):
+        return False
+    for line in proc_cgroup_text.splitlines():
+        parts = line.split(":", 2)
+        if len(parts) == 3 and parts[2] == unit_cgroup:
+            return True
+    return False
+
+
+def _unit_membership_verified(unit, pid):
+    """Prove pid belongs to the launched unit; cgroup.procs may be unreadable to the runner."""
+    cg = prep.command(["systemctl", "show", unit, "-p", "ControlGroup", "--value"],
+                      "owned unit cgroup", timeout=10).strip()
+    prep.require(cg.startswith("/"), "owned unit has no cgroup")
+    pids = _unit_cgroup_pids(unit, 0)
+    if pids and int(pid) in pids:
+        return True
+    try:
+        text = Path(f"/proc/{int(pid)}/cgroup").read_text()
+    except OSError:
+        return False
+    return _cgroup_path_matches(text, cg)
 
 
 def _open_journal_data_fds(unit, journal_data_dir):
@@ -1675,6 +1723,7 @@ async def _business_async(controller_mod, ws_url, tokens, signing_key, raw_dir, 
         return frame, conv_seq, {
             "a2_send_ok": True, "a3_attempts": 2, "a4_ack_confirmed": True,
             "same_conv_seq": same_seq, "idempotent_rejected": idem_rej,
+            "a2_message_id": mid,
         }
     finally:
         for c in (alice, bob, alice2):
@@ -1877,7 +1926,7 @@ def _read_only_mtls_negative(otp_dir, blue_release, ports, certs):
         "_ -> erlang:error(unexpected_read_only_reply) end, "
         "catch ssl:close(Sock), "
         'false = imboy_journal_transport:op_allowed(<<"read_only">>, <<"set_lease_fence">>, #{}), '
-        'io:format("ro_negative_ok~n")'
+        'io:format("ro_negative_ok~n"), halt(0)'
     )
     env = erl_probe_env(otp_dir, ports["epmd"])
     args = [str(Path(otp_dir) / "bin/erl"), "+S", "2:2", "-noshell", "-pa"] + [str(p) for p in ebins] + ["-eval", body]
@@ -2014,7 +2063,7 @@ def _slot_artifact(slot, otp_dir, epmd_port, cookie):
             "Beam = rpc:call(N, code, which, [imboy_app], 5000), "
             'io:format("~s|~s~n", [Pid, Beam])')
     pid, beam = remote_eval(otp_dir, epmd_port, cookie, node, body).strip().split("|")
-    prep.require(pid.isdigit() and int(pid) in _unit_cgroup_pids(slot["unit"], 0),
+    prep.require(pid.isdigit() and _unit_membership_verified(slot["unit"], int(pid)),
                  "slot node is not in the launched service")
     release = slot["release"].resolve()
     path = Path(beam)
@@ -2730,10 +2779,117 @@ def _slot_fd_and_app_witness(slot_info, journal_data_dir, otp_dir, epmd_port, co
     }
 
 
+# Only publish categories. Neither the system manager message nor application text is public.
+_UNIT_RESULTS = ("success", "exit-code", "signal", "core-dump", "timeout", "resources",
+                 "oom-kill", "protocol", "watchdog", "start-limit-hit", "unknown")
+_BOOT_HINTS = {
+    "loader": (b"error while loading shared libraries", b"cannot open shared object file"),
+    "permission": (b"permission denied", b"eacces"),
+    "port_busy": (b"eaddrinuse", b"address already in use"),
+    "distribution": (b"failed to register with epmd", b"nodistribution"),
+    "configuration": (b"invalid_env", b"error in config file", b"invalid configuration"),
+    "application": (b"application_start_failure", b"failed_to_start_child", b"application_controller"),
+    "vm": (b"kernel pid terminated", b"init terminating in do_boot", b"failed to create scheduler"),
+}
+
+
+def _valid_startup(info):
+    return (isinstance(info, dict) and set(info) == {"result", "code", "status", "hint"}
+            and info["result"] in _UNIT_RESULTS
+            and info["hint"] in (*_BOOT_HINTS, "empty", "unclassified", "unknown")
+            and ((info["code"] == "unknown" and info["status"] is None)
+                 or (info["code"] in ("exited", "killed", "dumped")
+                     and type(info["status"]) is int and 0 <= info["status"] <= 255)))
+
+
+def _startup_snapshot(slot):
+    info = dict(result="unknown", code="unknown", status=None, hint="unknown")
+    unit = slot.get("unit", "")
+    if not UNIT_RE.fullmatch(unit):
+        return info
+    # --collect may have unloaded this unit. Only PID 1 records for this random unit.
+    try:
+        rows = prep.command(["sudo", "-n", "journalctl", "-b", "--no-pager", "-n", "32",
+                             "-o", "json", "--output-fields=UNIT,UNIT_RESULT,EXIT_CODE,EXIT_STATUS",
+                             "_PID=1", f"UNIT={unit}"], "owned slot exit fields", timeout=3)
+        for line in rows.splitlines():
+            row = json.loads(line)
+            if not isinstance(row, dict) or row.get("UNIT") != unit:
+                continue
+            if row.get("UNIT_RESULT") in _UNIT_RESULTS:
+                info["result"] = row["UNIT_RESULT"]
+            status = row.get("EXIT_STATUS")
+            if (row.get("EXIT_CODE") in ("exited", "killed", "dumped")
+                    and isinstance(status, str) and re.fullmatch("[0-9]{1,3}", status)
+                    and int(status) <= 255):
+                info.update(code=row["EXIT_CODE"], status=int(status))
+    except (ValueError, OSError, subprocess.TimeoutExpired):
+        pass
+    try:
+        path = prep.regular(slot["release"].parent / "backend.private.log")
+        with path.open("rb") as stream:
+            stream.seek(max(0, os.fstat(stream.fileno()).st_size - 65536))
+            tail = stream.read(65536).lower()
+        info["hint"] = next((name for name, marks in _BOOT_HINTS.items()
+                             if any(mark in tail for mark in marks)), "unclassified" if tail else "empty")
+    except (ValueError, OSError, KeyError):
+        pass
+    return info
+
+
+def _timeout_snapshot(controller_mod, slot):
+    """One fresh observation after failure. Never authorize readiness or export raw errors."""
+    snap = {"main": "unknown", "http": 0, "detail": "unknown"}
+    try:
+        pid = _unit_main_pid(slot["unit"])
+        if pid == 0:
+            snap["main"] = "absent"
+        else:
+            name = Path(f"/proc/{pid}/comm").read_text().strip()
+            snap["main"] = "beam" if name in ("beam.smp", "beam") else "other"
+    except Exception:
+        pass  # systemd or /proc unavailable
+    conn = None
+    try:
+        conn = controller_mod._http_connection(slot["base_url"], 2, None)
+        conn.request("GET", "/readyz")
+        response = conn.getresponse()
+        if not 100 <= response.status <= 599:
+            return snap
+        snap["http"] = response.status
+        if response.status != 200:
+            snap["detail"] = "http_error"
+            return snap
+        body = json.loads(response.read(16 * 1024))
+        if not isinstance(body, dict) or body.get("status") != "ok":
+            snap["detail"] = "not_ok"
+        else:
+            snap["detail"] = "ready" if body.get("node") == slot["node"] else "wrong_node"
+    except ConnectionRefusedError:
+        snap["detail"] = "refused"
+    except TimeoutError:
+        snap["detail"] = "timeout"
+    except OSError:
+        snap["detail"] = "transport"
+    except (json.JSONDecodeError, UnicodeError):
+        snap["detail"] = "invalid_json"
+    except Exception:
+        pass  # diagnostics must not replace the original failure
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+    return snap
+
+
 def _wait_slot_ready(controller_mod, slot_info, state=None):
     ok = controller_mod.wait_http_readyz(slot_info["base_url"], slot_info["node"], 180.0)
     if state is not None and ok is not True:
         state["probe_result"] = "wait_timeout"
+        state["timeout_snapshot"] = _timeout_snapshot(controller_mod, slot_info)
+        state["startup"] = _startup_snapshot(slot_info)
     prep.require(ok is True, f"{slot_info['slot']} direct /readyz did not become ready")
     st, body = _http_json(slot_info["base_url"] + "/readyz", 5.0)
     if state is not None:
@@ -2780,7 +2936,8 @@ def _otp_entry(prefix, name):
 def _rehearse_inner(args, job_root, stack, state, base):
     global controller
     state["preflight_check"] = "controller"
-    ci.check_formal_selection()
+    if not ci.public_legacy_formal():
+        ci.check_formal_selection()
     repo = args.repo.resolve(strict=True)
     if controller is None:
         sys.path.insert(0, str(repo / FIXTURE_REL))
@@ -2820,7 +2977,7 @@ def _rehearse_inner(args, job_root, stack, state, base):
     state["preflight_check"] = "pair"
     pair = ci.verify_pair() if ci.active() else None
     state["preflight_check"] = "migration_binding"
-    head = ci.migration_head() if pair else 397
+    head = ci.migration_head() if pair else 413
     if pair:
         ci.check_migration(mig, pair)
         if ci.paired():
@@ -2970,8 +3127,8 @@ def _rehearse_inner(args, job_root, stack, state, base):
                             "owned EPMD registrations", env=base_env, timeout=10)
     epmd_pairs = set(re.findall(r"(?m)^name ([A-Za-z0-9_]+) at port ([0-9]+)$", epmd_out))
     expected_epmd = {
-        ("prod_1334e9395", str(ports["dist_blue"])),
-        ("prod_6ea047756", str(ports["dist_green"])),
+        (BLUE_NODE.split("@", 1)[0], str(ports["dist_blue"])),
+        (GREEN_NODE.split("@", 1)[0], str(ports["dist_green"])),
         ("imboyjournal", str(ports["dist_journal"])),
     }
     prep.require(expected_epmd.issubset(epmd_pairs), "EPMD does not have both app slots and Journal registered")
@@ -3590,12 +3747,27 @@ def _run(args):
                 sections["checked_slot"] = state["checked_slot"]
                 if "probe_result" in state:
                     sections["probe_result"] = state["probe_result"]
+                if "timeout_snapshot" in state:
+                    sections["timeout_snapshot"] = state["timeout_snapshot"]
+                    if "startup" in state:
+                        sections["startup"] = state["startup"]
         if phase == "inflight_persistent" and "switch_probe" in state:
             sections["switch_probe"] = state["switch_probe"]
         if phase == "slot_start" and state.get("starting_slot") in ("blue", "green"):
             sections["starting_slot"] = state["starting_slot"]
         if phase == "preflight" and state.get("preflight_check") in PREFLIGHT_CHECKS:
             sections["preflight_check"] = state["preflight_check"]
+        line = None
+        tb = err.__traceback__
+        while tb is not None:
+            if Path(tb.tb_frame.f_code.co_filename).name == "dualslot_x64.py":
+                line = tb.tb_lineno
+            tb = tb.tb_next
+        if isinstance(line, int) and 1 <= line <= 100000:
+            sections["failure_line"] = line
+        exc_name = type(err).__name__
+        if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,39}", exc_name):
+            sections["failure_class"] = exc_name
         try:
             doc = make_public_receipt("FAIL", kind, phase, base, sections)
         except Exception:

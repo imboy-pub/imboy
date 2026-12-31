@@ -8,8 +8,24 @@ progress(remote, K) ->
 progress(Server, K) ->
     ra:consistent_query(Server, {imboy_journal_decision_machine, progress, [K]}, 5000).
 
-step(Context, K) -> dispatch(Context, K, coordinator).
+%% Only the trusted coordinator owns the witness writer. Resume an unfinished
+%% release before attempting any new work, even after lease expiry.
+step(#{attest := _, server := Server, reader := Reader} = Ctx, K) ->
+    try
+        {ok, State, _} = msg_journal_witness_transport:query(Server, publication, K),
+        case State of
+            unknown -> dispatch(Ctx, K, coordinator);
+            {released, _, _, _} -> dispatch(Ctx, K, coordinator);
+            _ -> msg_journal_projection_witness:resume(Ctx#{primary => Reader}, K)
+        end
+    catch
+        _:_ -> {error, decision_outcome_unknown}
+    end;
+step(Context, K) ->
+    dispatch(Context, K, coordinator).
 
+step_owned(#{witness_owner := Pid}, K, Auth) when is_pid(Pid) ->
+    gen_server:call(Pid, {witness_step, K, Auth}, 30000);
 step_owned(#{authority := Root} = Ctx, K, #{
     instance := I, epoch := E, handoff := H, authority := Root
 }) ->
@@ -35,7 +51,8 @@ dispatch(
             invalid ->
                 {error, decision_fence};
             Op ->
-                Payload = payload(Domain, K, Actor, Op, Phase, Until),
+                Raw = payload(Domain, K, Actor, Op, Phase, Until),
+                Payload = publication_payload(Ctx, Scope, Raw),
                 Signature = Sign(term_to_binary(Payload, [deterministic])),
                 %% Signing may block. Revalidate before handing an ACTIVE command to Ra.
                 case submit_current(Ctx, K, J, Evidence, Payload, Signature) of
@@ -54,6 +71,30 @@ dispatch(
         _:_ -> {error, decision_unavailable}
     end.
 
+publication_payload(
+    #{attest := Votes, writer := W, reader := R},
+    Scope,
+    {imboy_projection_v2, D, K, A, Op, U}
+) when
+    Scope =:= coordinator,
+    tuple_size(Op) =:= 7,
+    is_function(Votes, 2),
+    is_pid(W),
+    is_pid(R),
+    W =/= R;
+    element(1, Scope) =:= worker,
+    tuple_size(Op) =:= 7,
+    is_function(Votes, 2),
+    is_pid(W),
+    is_pid(R),
+    W =/= R
+->
+    {imboy_publish_v1, D, K, A, Op, U};
+publication_payload(#{attest := _}, _, Payload) when tuple_size(element(5, Payload)) =:= 7 ->
+    error(witness_coordinator_required);
+publication_payload(_, _, Payload) ->
+    Payload.
+
 payload(Domain, K, Actor, Op, Phase, Until) ->
     case {Phase, application:get_env(imboy_journal, projection_deadline)} of
         {<<"ACTIVE">>, {ok, true}} when is_integer(Until), Until > 0 ->
@@ -65,7 +106,7 @@ payload(Domain, K, Actor, Op, Phase, Until) ->
     end.
 
 submit_current(
-    #{server := Server, reader := Reader, authority := {Domain, _}},
+    #{server := Server, reader := Reader, authority := {Domain, _}} = Ctx,
     K,
     J,
     {<<"ACTIVE">>, _, _, true, _, _} = Evidence,
@@ -73,8 +114,20 @@ submit_current(
     Signature
 ) ->
     case read(Reader, Domain, K, J) of
-        Evidence -> submit(Server, Payload, Signature);
-        _ -> stale
+        Evidence when element(1, Payload) =:= imboy_publish_v1 ->
+            ok = msg_journal_member_receipt:ready(Ctx, K),
+            {ok, {published, _, _, _}, _} = msg_journal_witness_transport:command(
+                Server, {projection_publish, Payload, Signature}
+            ),
+            case msg_journal_projection_witness:resume(Ctx#{primary => Reader}, K) of
+                {ok, materialized} -> {ok, {ok, checkpointed, J + 1}, Server};
+                {error, fenced} -> {ok, {error, fenced}, Server};
+                _ -> unknown
+            end;
+        Evidence ->
+            submit(Server, Payload, Signature);
+        _ ->
+            stale
     end;
 submit_current(#{server := Server}, _, _, _, Payload, Signature) ->
     submit(Server, Payload, Signature).

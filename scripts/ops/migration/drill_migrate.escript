@@ -27,7 +27,11 @@ main([Action0]) ->
     Pass = env("PGPASSWORD", ""),
     Db = env("PGDATABASE", "imboy_drill"),
     Action = case Action0 of "version" -> version; "up" -> up; "down" -> down end,
-    case epgsql:connect(#{host => Host, port => Port, username => User,
+    {Address, ConnectPort} = case Host of
+        [$/ | _] -> {{local, filename:join(Host, ".s.PGSQL." ++ integer_to_list(Port))}, 0};
+        _ -> {Host, Port}
+    end,
+    case epgsql:connect(#{host => Address, port => ConnectPort, username => User,
                           password => Pass, database => Db}) of
         {ok, Conn} ->
             Conf = #{conn => Conn, dir => MigDir, strict => true},

@@ -85,7 +85,7 @@ class LiveConfig(unittest.TestCase):
                   "pg_container_id": pg["container_id"], "pg_system_identifier": pg["system_identifier"],
                   "phase": "phase1_delivery", "owned_app_pg_matches": True, "loopback_only": True,
                   "journal_c2g_fixture_groups": 1, "signed_fixture_tokens_minted": 5,
-                  "journal_loaded_machine_version": 62, "journal_effective_machine_version": 62,
+                  "journal_loaded_machine_version": 65, "journal_effective_machine_version": 65,
                   "pg_postmaster_unchanged": True,
                   "short": "NOT_RUN", "formal_pg30": "NOT_RUN", "a2_a3_a4": "NOT_ATTESTED",
                   "blue_green_rollback": "NOT_RUN"}
@@ -110,7 +110,7 @@ class LiveConfig(unittest.TestCase):
                   "pg_container_id": pg["container_id"], "pg_system_identifier": pg["system_identifier"],
                   "phase": "phase1_delivery", "owned_app_pg_matches": True, "loopback_only": True,
                   "journal_c2g_fixture_groups": 1, "signed_fixture_tokens_minted": 5,
-                  "journal_loaded_machine_version": 62, "journal_effective_machine_version": 62,
+                  "journal_loaded_machine_version": 65, "journal_effective_machine_version": 65,
                   "pg_postmaster_unchanged": True,
                   "short": "NOT_RUN", "formal_pg30": "NOT_RUN",
                   "a2_a3_a4": "NOT_ATTESTED", "blue_green_rollback": "NOT_RUN"}
@@ -126,15 +126,15 @@ class LiveConfig(unittest.TestCase):
         with self.assertRaises(ValueError):
             live.validate_public_receipt(io.StringIO(json.dumps(diagnostic)), pg, candidate)
 
-    def test_live_machine_must_match_v62_and_archive_bytes(self):
+    def test_live_machine_must_match_v65_and_archive_bytes(self):
         args = (Path("/tmp/unused-erl"), "pg30v53_123456abcdef@127.0.0.1", "a" * 48,
                 {}, "b" * 64, "pg30v53-act-" + "c" * 16)
-        good = "62|" + "b" * 64 + "|62\n"
-        for seen in (good, "61|" + "b" * 64 + "|62\n", "62|" + "c" * 64 + "|62\n",
-                     "62|" + "b" * 64 + "|61\n", "62|" + "b" * 64 + "\n"):
+        good = "65|" + "b" * 64 + "|65\n"
+        for seen in (good, "64|" + "b" * 64 + "|65\n", "65|" + "c" * 64 + "|65\n",
+                     "65|" + "b" * 64 + "|64\n", "65|" + "b" * 64 + "\n"):
             with self.subTest(seen=seen), patch.object(live.prep, "command", return_value=seen):
                 if seen == good:
-                    self.assertEqual(live.verify_machine(*args), (62, 62))
+                    self.assertEqual(live.verify_machine(*args), (65, 65))
                 else:
                     with self.assertRaises(ValueError):
                         live.verify_machine(*args)
@@ -612,8 +612,13 @@ class BaselineDiagnostics(unittest.TestCase):
                 self.ledger = ledger
                 self.t_stop = t_stop
 
-            async def sleep_until(self, _when):
-                await asyncio.sleep(0)
+            async def sleep_until(self, when):
+                # The fake clock is deterministic: unit tasks yield a few turns,
+                # while the main window waits until every scheduled unit emitted.
+                for _ in range(3 if when < self.t_stop else 1000):
+                    if when >= self.t_stop and len(self.ledger.finished) >= len(self.ledger.keys):
+                        break
+                    await asyncio.sleep(0)
 
         async def preheat(client, frame, _msg_id, timeout):
             self.assertEqual((frame["action"], timeout), ("journal_c2c_lease", 8.0))

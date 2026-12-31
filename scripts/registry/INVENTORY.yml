@@ -974,6 +974,18 @@
   purpose: "存量明文附件 AES-GCM 加密迁移"
   evidence: "enterprise-file-migration-recovery.md; migration 00000075"
 
+- path: scripts/ops/migration/witness/enroll.sql
+  category: optional
+  disposition: keep
+  purpose: "DBA 为已登记分区登记授权公钥与三把成员公钥（msg_journal_witness_root）"
+  evidence: "scripts/ops/migration/witness/README.md"
+
+- path: scripts/ops/migration/witness/install.sql
+  category: optional
+  disposition: keep
+  purpose: "DBA 安装见证 C 校验函数 imboy_verify_ed25519（仅 v5_fn_owner 可执行）"
+  evidence: "scripts/ops/migration/witness/README.md"
+
 - path: scripts/ops/scheduled/channel_daily_digest.sh
   category: optional
   disposition: keep
@@ -3844,12 +3856,54 @@
   evidence: "scripts/ci/pg30-v53/bluegreen_v53.py; scripts/ci/pg30-v53/live_v53.py; scripts/ci/pg30-v53/formal_v53.py"
   notes: "Offline, no services, Docker, database or stop commands; proves diagnostic receipts cannot authorize formal A2/A3/A4 PASS, 95s, negatives or long_default"
 
+- path: scripts/ci/pg30-v53/bluegreen_proof_v53.py
+  category: acceptance
+  disposition: keep
+  purpose: "Derive the formal PG30_SAME_PACKAGE_BLUEGREEN admission document from a completed no-outage dual-slot rehearsal receipt pair"
+  evidence: ".github/workflows/pg30-v53-native-preflight.yml; scripts/ci/pg30-v53/dualslot_x64.py"
+  notes: "Mechanical projection of attested observations only; refuses missing, contradictory or diagnostic-only evidence; copies OWN-01..16 status without upgrading it; re-validates with formal_v53.validate_bluegreen."
+
+- path: scripts/ci/pg30-v53/test_bluegreen_proof.py
+  category: acceptance
+  disposition: keep
+  purpose: "Offline contract tests for the v66 blue-green admission proof producer and its fail-closed refusals"
+  evidence: "scripts/ci/pg30-v53/bluegreen_proof_v53.py"
+  notes: "Offline, no services, Docker, database or stop commands"
+
+- path: scripts/ci/pg30-v53/formal_verdict_v53.py
+  category: acceptance
+  disposition: keep
+  purpose: "Re-validate the blue-green, short and formal window receipts and emit the bounded public verdict and proofs"
+  evidence: ".github/workflows/pg30-v53-native-preflight.yml; scripts/ci/pg30-v53/live_v53.py"
+  notes: "Fail closed: failed lane, diagnostic receipt, missing proof or tampered receipt never writes a PASS line."
+
+- path: scripts/ci/pg30-v53/test_formal_verdict.py
+  category: acceptance
+  disposition: keep
+  purpose: "Offline tests for formal lane verdict validation, public proof projection and live_v53 formal mode admission"
+  evidence: "scripts/ci/pg30-v53/formal_verdict_v53.py; scripts/ci/pg30-v53/live_v53.py"
+  notes: "Offline, no services, Docker, database or outage"
+
+- path: scripts/ci/pg30-v53/fixture_reset_v53.py
+  category: acceptance
+  disposition: keep
+  purpose: "Reset the owned PG30 fixture to its pristine post-migration baseline between the dual-slot rehearsal and the formal 1800s lane"
+  evidence: ".github/workflows/pg30-v53-native-preflight.yml; scripts/ci/pg30-v53/migrate_v53.py"
+  notes: "Drops only the owned fixture database and the two fixture login roles (rehearsal projector role and runtime role), then re-runs the reviewed migrate_v53 entrypoint; refuses unexpected identity, schema, postmaster or non-pristine rows."
+
+- path: scripts/ci/pg30-v53/test_fixture_reset.py
+  category: acceptance
+  disposition: keep
+  purpose: "Offline contract tests for owned fixture reset archival, drop statements and post-migration baseline verification"
+  evidence: "scripts/ci/pg30-v53/fixture_reset_v53.py"
+  notes: "Offline, no services, Docker, database or stop commands"
+
 - path: scripts/ci/pg30-v53/dualslot_x64.py
   category: acceptance
   disposition: keep
   purpose: "Non-stop native x64 two-artifact blue-green rehearsal with independent Journal, real Nginx ingress, drain/switchback and PG/Journal uptime witnesses"
   evidence: ".github/workflows/pg30-x64-dualslot-rehearsal.yml"
-  notes: "Dedicated branch first push only; never stops PostgreSQL, never restarts independent Journal, never runs 95s window, negative outage controls or 1800s window; distinguishes HOLD (exit 3) from FAIL (exit 2). Adds pre-cutover Nginx persistent-socket in-flight ACK and overlap projection-owner probe; projector lacks per-slot lease owner/epoch so single_projection_owner stays NOT_ATTESTED and complete rehearsal holds (exit 3) with formal_pg30=NOT_RUN; temporary PG checkpoint audit trigger/table dropped in finally."
+  notes: "Dedicated branch first push only; never stops PostgreSQL, never restarts independent Journal, never runs 95s window, negative outage controls or 1800s window; distinguishes HOLD (exit 3) from FAIL (exit 2). Adds pre-cutover Nginx persistent-socket in-flight ACK and overlap projection-owner probe; projector lacks per-slot lease owner/epoch so single_projection_owner stays NOT_ATTESTED and complete rehearsal holds (exit 3) with formal_pg30=NOT_RUN; temporary PG checkpoint audit trigger/table dropped in finally. Green slot re-pinned to 7d0fe8504 (pre-candidate v66, same Journal pin and message contracts); business summary carries the green message id for the formal A2 proof."
 
 - path: scripts/ci/pg30-v53/test_dualslot_x64.py
   category: acceptance
@@ -3893,3 +3947,369 @@
   disposition: keep
   purpose: "Export the two pinned revisions for offline native dual-slot prefix checks"
   evidence: "test/acceptance/delivery/prepare_prefix_dualslot.sh"
+
+- path: scripts/ci/pg30-v53/ghcr_411.py
+  category: acceptance
+  disposition: keep
+  purpose: "Offline GHCR adapter: prepare and verify one digest-pinned OCI image per transfer"
+  evidence: "scripts/ci/pg30-v53/test_ghcr_411.py; .github/workflows/pg30-x64-dualslot-rehearsal.yml"
+
+- path: scripts/ci/pg30-v53/ghcr_411_lane.sh
+  category: acceptance
+  disposition: keep
+  purpose: "Reviewed no-outage workflow wrapper that pushes one digest-pinned image with job credentials"
+  evidence: "scripts/ci/pg30-v53/test_ghcr_411_lane.py; .github/workflows/pg30-x64-dualslot-rehearsal.yml"
+
+- path: scripts/ci/pg30-v53/prepare_oras.sh
+  category: acceptance
+  disposition: keep
+  purpose: "Fetch, hash-check and unpack the pinned oras binary for the publisher job"
+  evidence: ".github/workflows/pg30-x64-dualslot-rehearsal.yml"
+
+- path: scripts/ci/pg30-v53/t6_handoff.py
+  category: acceptance
+  disposition: keep
+  purpose: "Local T6 transport: validate and seal a reviewed handoff; never uploads, signs or authorizes an outage"
+  evidence: "scripts/ci/pg30-v53/test_t6_handoff.py; .github/workflows/pg30-x64-dualslot-rehearsal.yml"
+
+- path: scripts/ci/pg30-v53/test_ghcr_411.py
+  category: acceptance
+  disposition: keep
+  purpose: "Offline tests of the digest-pinned GHCR adapter (no registry, Docker or release material)"
+  evidence: "scripts/ci/pg30-v53/ghcr_411.py"
+
+- path: scripts/ci/pg30-v53/test_ghcr_411_lane.py
+  category: acceptance
+  disposition: keep
+  purpose: "Offline shell tests of the GHCR lane wrapper with synthetic registry and GitHub metadata"
+  evidence: "scripts/ci/pg30-v53/ghcr_411_lane.sh"
+
+- path: scripts/ci/pg30-v53/test_t6_handoff.py
+  category: acceptance
+  disposition: keep
+  purpose: "Offline tests of T6 handoff validation and sealing with synthetic transfers"
+  evidence: "scripts/ci/pg30-v53/t6_handoff.py"
+
+- path: scripts/ops/migration/witness/Makefile
+  category: optional
+  disposition: keep
+  purpose: "Build imboy_verify_ed25519 with the target PGXS and OpenSSL libcrypto"
+  evidence: "scripts/ops/migration/witness/README.md"
+
+- path: scripts/ops/migration/witness/README.md
+  category: optional
+  disposition: keep
+  purpose: "DBA and release checklist for migration 413 member receipts and the witness verifier"
+  evidence: "scripts/ops/migration/witness/install.sql; scripts/ops/migration/witness/enroll.sql"
+
+- path: scripts/ops/migration/witness/imboy_verify_ed25519.c
+  category: optional
+  disposition: keep
+  purpose: "Ed25519 signature verifier C source installed as public.imboy_verify_ed25519"
+  evidence: "scripts/ops/migration/witness/install.sql; priv/migrations/00000413_projection_witness.up.sql"
+
+- path: test/acceptance/delivery/pg30v52/receipt_quorum.erl
+  category: acceptance
+  disposition: keep
+  purpose: "Receipt quorum checks run only through owner_remote.sh in its disposable database"
+  evidence: "test/acceptance/delivery/pg30v52/owner_remote.sh"
+
+- path: scripts/ops/migration/witness/vector_check.sql
+  category: optional
+  disposition: keep
+  purpose: "Known-answer SQL vector for the C verifier and fn_witness_quorum message"
+  evidence: "test/msg_journal_witness_vector_tests.erl; scripts/ci/pg30-v53/test_witness_vector.py; scripts/ci/pg30-v53/migrate_v53.py"
+
+- path: scripts/ci/pg30-v53/test_witness_vector.py
+  category: acceptance
+  disposition: keep
+  purpose: "Hermetic drift guard between the Erlang v66 statement vector and the SQL witness vector"
+  evidence: "test/msg_journal_witness_vector_tests.erl; scripts/ops/migration/witness/vector_check.sql"
+
+- path: test/acceptance/delivery/pg30v53_owner/README.md
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN reproduction and evidence gate"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/audit_cases.py
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN reproduction and evidence gate"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/case-manifest.json
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN reproduction and evidence gate"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/coldmix/mix.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/crash/client66.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/crash/joint.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/delayed/client66.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/delayed/joint.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/dual/client66.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/dual/joint.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/expire/client66.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/expire/joint.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/freeze/client66.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/freeze/joint.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/held/client66.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/held/joint.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/mixed/client66.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/mixed/joint.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/partition/client66.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/partition/joint.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/partitions/client66.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/partitions/joint.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/pg_pause/client66.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/pg_pause/joint.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/phase_fault/client66.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/phase_fault/joint.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/renew_replan/client66.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/renew_replan/joint.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/renew_same/client66.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/renew_same/joint.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/replay/client66.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/replay/joint.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/same_node/client66.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/same_node/joint.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/snapshot/client66.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/cases/snapshot/joint.erl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN isolation fixture"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/check_rebuilt_identity.py
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN reproduction and evidence gate"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/fixture_pause.py
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN reproduction and evidence gate"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/frozen-identity.json
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN reproduction and evidence gate"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/held_seed.sql
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN reproduction and evidence gate"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/run-native.sh
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN reproduction and evidence gate"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/test_audit_cases.py
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN reproduction and evidence gate"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/tls.sh
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 native OWN reproduction and evidence gate"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/joint_common.hrl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 shared exact fixture source and digest"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/shared.sha256
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 shared exact fixture source and digest"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/clients/crash_client.hrl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 shared exact fixture source and digest"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/clients/dual_client.hrl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 shared exact fixture source and digest"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"
+
+- path: test/acceptance/delivery/pg30v53_owner/clients/expire_client.hrl
+  category: acceptance
+  disposition: keep
+  purpose: "V5.3 shared exact fixture source and digest"
+  evidence: "test/acceptance/delivery/pg30v53_owner/README.md; docs/engineering/pg30-projection-ownership.md"

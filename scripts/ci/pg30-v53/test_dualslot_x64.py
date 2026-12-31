@@ -50,7 +50,7 @@ class GrantTests(unittest.TestCase):
             self.assertEqual(run.call_count, 2)
 
     def test_machine_binding(self):
-        expected = (63, "imboy_journal_decision_machine") if dsl.ci.paired() else (62, "imboy_journal_wal_machine")
+        expected = (63, "imboy_journal_decision_machine") if dsl.ci.paired() else (65, "imboy_journal_wal_machine")
         self.assertEqual((dsl.MACHINE_VERSION, dsl.MACHINE_MODULE), expected)
         with tempfile.TemporaryDirectory() as path:
             directory = Path(path) / "lib/imboy_journal-1/ebin"
@@ -347,8 +347,12 @@ class OtpPreflightTests(unittest.TestCase):
             entry = self.public / name
             entry.unlink()
             entry.symlink_to("sensitive-example")
-            with patch.dict(dsl.os.environ, RUNNER_TEMP=str(self.root)), patch.object(
-                    dsl, "controller", object()), patch("builtins.print"):
+            # Isolate the ambient GitHub environment: a runner on the formal
+            # branch sets GITHUB_REF=FORMAL_REF without PG30_FORMAL_PAIR, which
+            # would fail the controller preflight before the OTP checks below.
+            with patch.dict(dsl.os.environ, RUNNER_TEMP=str(self.root),
+                            GITHUB_REF="refs/heads/ci/pg30-offline-test", PG30_FORMAL_PAIR=""), \
+                    patch.object(dsl, "controller", object()), patch("builtins.print"):
                 self.assertEqual(dsl._run(args), dsl.EXIT_FAIL)
             raw = (args.out / "dualslot-failure.json").read_text()
             doc = json.loads(raw)
@@ -391,6 +395,84 @@ class ReadinessTests(unittest.TestCase):
                   patch.object(Path, "iterdir", side_effect=error),
                   self.assertRaises((PermissionError, ValueError))):
                 dsl._open_journal_data_fds("unit", "/journal")
+
+    def test_timeout_snapshot_never_overrides_failure(self):
+        slot = dict(slot="blue", node="expected", base_url="http://blue", unit="test")
+        for code, raw, detail in (
+            (503, b"private", "http_error"), (200, b"private", "invalid_json"),
+            (200, b'{"status":"private"}', "not_ok"),
+            (200, b'{"status":"ok","node":"private"}', "wrong_node"),
+            (200, b'{"status":"ok","node":"expected"}', "ready"),
+        ):
+            state = dict(readiness_check="blue_http", checked_slot="blue")
+            with (patch.object(dsl, "_unit_main_pid", return_value=12),
+                  patch.object(Path, "read_text", return_value="beam.smp"),
+                  patch.object(dsl.controller, "wait_http_readyz", return_value=False) as wait,
+                  patch.object(dsl.controller, "_http_connection") as connect):
+                connect.return_value.getresponse.return_value = SimpleNamespace(status=code, read=lambda n: raw)
+                with self.assertRaisesRegex(ValueError, "did not become ready"):
+                    dsl._wait_slot_ready(dsl.controller, slot, state)
+                wait.assert_called_once_with("http://blue", "expected", 180.0)
+                connect.return_value.close.assert_called_once()
+            snap = state["timeout_snapshot"]
+            self.assertEqual(snap, dict(main="beam", http=code, detail=detail))
+            doc = dsl.make_public_receipt("FAIL", "READINESS_FAIL", "readiness", {}, state)
+            self.assertNotIn("private", json.dumps(doc))
+            for bad in (dict(raw="private"), dict(main="private"), dict(http=True), dict(detail="private")):
+                with self.assertRaises(ValueError):
+                    dsl.validate_public_receipt(doc | {"timeout_snapshot": snap | bad})
+            dsl._readiness_slot(state, "green_http", "green")
+            self.assertNotIn("timeout_snapshot", state)
+
+    def test_collected_slot_exit_evidence_is_scoped_and_redacted(self):
+        unit = "pg30-0123456789abcdef.service"
+        records = [dict(UNIT=unit, EXIT_CODE="exited", EXIT_STATUS="127", MESSAGE="private"),
+                   dict(UNIT=unit, UNIT_RESULT="exit-code"),
+                   dict(UNIT="foreign.service", EXIT_CODE="killed", EXIT_STATUS="9"),
+                   dict(UNIT=unit, UNIT_RESULT="private", EXIT_CODE="exited", EXIT_STATUS="999")]
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+                dsl.prep, "command", return_value="\n".join(map(json.dumps, records))) as cmd:
+            path = Path(tmp) / "backend.private.log"
+            path.write_bytes(b"private error while loading shared libraries: private")
+            slot = dict(unit=unit, release=Path(tmp) / "release")
+            info = dsl._startup_snapshot(slot)
+            self.assertIn("UNIT=" + unit, cmd.call_args.args[0])
+            self.assertIn("_PID=1", cmd.call_args.args[0])
+            self.assertEqual(info, dict(result="exit-code", code="exited", status=127, hint="loader"))
+            state = dict(readiness_check="blue_http", checked_slot="blue", probe_result="wait_timeout",
+                         timeout_snapshot=dict(main="absent", http=0, detail="refused"), startup=info)
+            doc = dsl.make_public_receipt("FAIL", "READINESS_FAIL", "readiness", {}, state)
+            self.assertNotIn("private", json.dumps(doc))
+            for bad in (dict(status=True), dict(status=-1), dict(hint="private"), dict(raw="private"),
+                        dict(result="private"), dict(code="private")):
+                with self.assertRaises(ValueError):
+                    dsl.validate_public_receipt(doc | {"startup": info | bad})
+            dsl._readiness_slot(state, "green_http", "green")
+            self.assertNotIn("startup", state)
+
+    def test_exit_snapshot_missing_records_does_not_invent_exit(self):
+        unknown = dict(result="unknown", code="unknown", status=None, hint="unknown")
+        with patch.object(dsl.prep, "command", side_effect=ValueError("private")) as command:
+            self.assertEqual(dsl._startup_snapshot(dict(unit="other.service")), unknown)
+            command.assert_not_called()
+            slot = dict(unit="pg30-0123456789abcdef.service")
+            self.assertEqual(dsl._startup_snapshot(slot), unknown)
+            with tempfile.TemporaryDirectory() as tmp:
+                slot["release"] = Path(tmp) / "release"
+                path = Path(tmp) / "backend.private.log"
+                path.write_bytes(b"eacces" + b"x" * 65536 + b"failed_to_start_child")
+                self.assertEqual(dsl._startup_snapshot(slot), unknown | {"hint": "application"})
+                path.unlink()
+                path.symlink_to(__file__)
+                self.assertEqual(dsl._startup_snapshot(slot), unknown)
+
+    def test_timeout_transport_snapshot(self):
+        for err, detail in ((ConnectionRefusedError, "refused"), (TimeoutError, "timeout"),
+                            (ConnectionResetError, "transport")):
+            with (patch.object(dsl, "_unit_main_pid", return_value=0),
+                  patch.object(dsl.controller, "_http_connection", side_effect=err("private"))):
+                snap = dsl._timeout_snapshot(dsl.controller, dict(unit="test", base_url="http://blue"))
+            self.assertEqual(snap, dict(main="absent", http=0, detail=detail))
 
     def test_wait_timeout_and_switch_probe_are_bounded(self):
         slot = dict(slot="blue", node=dsl.BLUE_NODE, base_url="http://blue")
@@ -507,7 +589,7 @@ class PureFunctionTests(unittest.TestCase):
         self.assertEqual(pins["updated_candidate_sha"], dsl.GREEN_SHA)
         self.assertNotEqual(pins["workflow_pinned_sha"], pins["updated_candidate_sha"])
         self.assertNotEqual(dsl.BLUE_TREE, dsl.GREEN_TREE)
-        self.assertTrue(pins["src_diff_empty"])
+        self.assertFalse(pins["src_diff_empty"])
         self.assertTrue(pins["tree_identity_differs"])
         self.assertEqual(dsl.JOURNAL_SHA, live.prep.JOURNAL)
         self.assertEqual(dsl.BLUE_SHA, live.prep.BACKEND)
@@ -729,13 +811,20 @@ class WorkflowAndHoldSplitTests(unittest.TestCase):
         self.assertIn("parser.exit(EXIT_DIAGNOSTIC_HOLD", live_src)
         self.assertIn("except DiagnosticHold as hold:", live_src)
         self.assertIn("except Exception:", live_src)
+        self.assertIn("PG30_DIAGNOSTIC_HOLD stage=sequential_restart_diagnostic formal_pg30=NOT_RUN", live_src)
         wf = OLD_WORKFLOW.read_text()
+        # The diagnostic hold lives in live_v53; the reviewed branch workflow
+        # runs the formal lane through a validating verdict helper and never
+        # translates a diagnostic or partial lane into a PASS line itself.
+        self.assertIn("--confirm-owned-formal-1800s", wf)
+        self.assertIn("formal_verdict_v53.py", wf)
+        self.assertIn("bluegreen_proof_v53.py", wf)
+        self.assertIn("dualslot_x64.py", wf)
+        self.assertIn("--lane-rc \"$rc\"", wf)
         self.assertIn("if ((rc != 0 && rc != 3)); then", wf)
-        self.assertIn("phase1_live_readiness=FAIL\\ndiagnostic_hold=NONE", wf)
-        self.assertIn("phase1_live_readiness=PASS\\ndiagnostic_hold=HOLD", wf)
         self.assertNotIn("diagnostic_hold=PASS", wf)
         for forbidden in ("short_window=PASS", "formal_pg30=PASS", "blue_green_rollback=PASS",
-                          "a2_a3_a4=PASS"):
+                          "a2_a3_a4=PASS", "negative_controls=PASS"):
             self.assertNotIn(forbidden, wf)
 
 
@@ -1118,6 +1207,105 @@ class InflightLoopbackTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNot(self.original, self.clients["bob"][1])
         self.assertEqual(result["status"], "NOT_ATTESTED")
         self.assertFalse(self.acks)
+
+
+class FailureDiagnosticTests(unittest.TestCase):
+    def test_failure_location_fields_are_bounded_and_fail_only(self):
+        doc = dsl.make_public_receipt("FAIL", "READINESS_FAIL", "inflight_persistent", {})
+        self.assertTrue(dsl.validate_public_receipt(
+            doc | {"failure_line": 2100, "failure_class": "ValueError"}))
+        for change in ({"failure_line": 0}, {"failure_line": 100001}, {"failure_line": True},
+                       {"failure_line": "2100"}, {"failure_class": "bad name"},
+                       {"failure_class": "x" * 41}, {"failure_class": 3}):
+            with self.assertRaises(ValueError):
+                dsl.validate_public_receipt(doc | change)
+        hold = dsl.make_public_receipt("HOLD", "HOLD", "complete", {})
+        with self.assertRaises(ValueError):
+            dsl.validate_public_receipt(hold | {"failure_line": 2100})
+
+    def test_cgroup_membership_accepts_proc_cgroup_and_rejects_other_unit(self):
+        text = "0::/system.slice/pg30-0123456789abcdef.service\n"
+        self.assertTrue(dsl._cgroup_path_matches(
+            text, "/system.slice/pg30-0123456789abcdef.service"))
+        self.assertFalse(dsl._cgroup_path_matches(text, "/system.slice/other.service"))
+        self.assertFalse(dsl._cgroup_path_matches("", "/system.slice/x.service"))
+        self.assertFalse(dsl._cgroup_path_matches(text, "relative"))
+
+    def test_unit_membership_prefers_cgroup_procs(self):
+        with patch.object(dsl.prep, "command", return_value="/system.slice/x.service\n"), \
+             patch.object(dsl, "_unit_cgroup_pids", return_value=[4242]):
+            self.assertTrue(dsl._unit_membership_verified(
+                "pg30-0123456789abcdef.service", 4242))
+            self.assertFalse(dsl._unit_membership_verified(
+                "pg30-0123456789abcdef.service", 4243))
+        with patch.object(dsl.prep, "command", return_value="not-a-cgroup\n"):
+            with self.assertRaises(ValueError):
+                dsl._unit_membership_verified("pg30-0123456789abcdef.service", 4242)
+
+    def test_slot_artifact_uses_unit_membership_proof_and_run_reports_bounded_location(self):
+        src = Path(dsl.__file__).read_text()
+        self.assertIn('_unit_membership_verified(slot["unit"], int(pid))', src)
+        self.assertIn('sections["failure_line"] = line', src)
+        self.assertIn('sections["failure_class"] = exc_name', src)
+
+
+class StandaloneEvalTerminationTests(unittest.TestCase):
+    """`erl -noshell -eval Expr` never stops by itself: every one-shot probe must halt."""
+
+    def test_read_only_mtls_negative_eval_body_halts_explicitly(self):
+        captured = {}
+
+        def fake_command(args, label, *, timeout=30, cwd=None, env=None, data=None):
+            captured["args"] = list(args)
+            captured["label"] = label
+            captured["timeout"] = timeout
+            return "ro_negative_ok\n"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            release = Path(tmp) / "release"
+            (release / "lib" / "imboy_journal-0.1.0" / "ebin").mkdir(parents=True)
+            certs = {"ca": str(Path(tmp) / "ca.pem"), "ro_cert": str(Path(tmp) / "ro.crt"),
+                     "ro_key": str(Path(tmp) / "ro.key")}
+            with patch.object(dsl.prep, "command", side_effect=fake_command):
+                result = dsl._read_only_mtls_negative(
+                    Path(tmp) / "otp", release, {"j_tls": 24444, "epmd": 24369}, certs)
+        self.assertEqual(result, {"read_only_op_allowed_contract_false": True,
+                                  "read_only_mtls_write_rejected": True})
+        args = captured["args"]
+        self.assertEqual(args[1:5], ["+S", "2:2", "-noshell", "-pa"])
+        self.assertNotIn("-name", args)
+        body = args[args.index("-eval") + 1]
+        self.assertTrue(body.endswith('io:format("ro_negative_ok~n"), halt(0)'), body)
+        self.assertIn('false = imboy_journal_transport:op_allowed(<<"read_only">>, <<"set_lease_fence">>, #{})', body)
+
+    def test_live_one_shot_eval_probes_halt_explicitly(self):
+        source = Path(live.__file__).read_text()
+        self.assertIn('ok = file:write_file(os:getenv(\\"PG30_PUBLIC_KEY_FILE\\"), Pub, [exclusive]), halt(0).', source)
+        self.assertIn('io:format("~B|~s|~B~n", [V, SHA, Effective]), halt(0).', source)
+
+
+class SlotPinTests(unittest.TestCase):
+    def test_expected_epmd_registrations_derive_from_slot_nodes(self):
+        source = Path(dsl.__file__).read_text()
+        self.assertNotIn("6ea047756", source)
+        self.assertEqual(dsl.BLUE_NODE, f"prod_{dsl.BLUE_SHA[:9]}@127.0.0.1")
+        self.assertEqual(dsl.GREEN_NODE, f"prod_{dsl.GREEN_SHA[:9]}@127.0.0.1")
+        self.assertIn('(BLUE_NODE.split("@", 1)[0], str(ports["dist_blue"]))', source)
+        self.assertIn('(GREEN_NODE.split("@", 1)[0], str(ports["dist_green"]))', source)
+
+
+class GreenBuildPathTests(unittest.TestCase):
+    def test_green_artifact_reuses_the_blue_out_path_for_identical_journal_beams(self):
+        text = OLD_WORKFLOW.read_text()
+        move = 'mv -- "$PG30_ROOT/backend-out" "$PG30_ROOT/blue-build"'
+        green = '--out "$PG30_ROOT/backend-out" --jobs 3'
+        self.assertIn(move, text)
+        self.assertIn(green, text)
+        self.assertLess(text.index(move), text.index(green))
+        self.assertIn('--blue-release "$PG30_ROOT/blue-build/backend"', text)
+        self.assertIn('--green-release "$PG30_ROOT/backend-out/backend"', text)
+        self.assertIn('--build "$PG30_ROOT/blue-build/work/imboy"', text)
+        self.assertNotIn('--out "$PG30_ROOT/green-build"', text)
 
 
 if __name__ == "__main__":

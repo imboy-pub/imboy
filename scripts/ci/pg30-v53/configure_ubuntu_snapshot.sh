@@ -27,8 +27,9 @@ cat > /etc/apt/apt.conf.d/99-pg30-official-snapshot <<'EOF'
 Dir::Etc::sourcelist "/etc/apt/pg30-official.sources";
 Dir::Etc::sourceparts "/etc/apt/pg30-empty-sources";
 Acquire::https::snapshot.ubuntu.com::CaInfo "/etc/apt/pg30-bootstrap-ca.crt";
-Acquire::Retries "2";
-Acquire::https::Timeout "35";
+Acquire::Retries "5";
+Acquire::https::Timeout "120";
+Acquire::http::Timeout "120";
 Acquire::AllowInsecureRepositories "false";
 Acquire::AllowDowngradeToInsecureRepositories "false";
 APT::Get::AllowUnauthenticated "false";

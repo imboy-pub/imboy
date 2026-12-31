@@ -173,6 +173,26 @@ class Actions398(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "private controller"):
                     ci.admission()
 
+    def test_public_legacy_formal_is_not_the_private_pair(self):
+        from formal_v53 import FORMAL_REF
+        cases = (
+            (FORMAL_REF, ci.PUBLIC_REPO, None, True),
+            (FORMAL_REF, ci.PUBLIC_REPO, "", True),
+            (FORMAL_REF, ci.PUBLIC_REPO, "411-v63", False),
+            (FORMAL_REF, ci.PRIVATE_REPO, None, False),
+            (ci.REVIEW_REF, ci.PUBLIC_REPO, None, False),
+            (ci.PAIR_REF, ci.PUBLIC_REPO, None, False),
+        )
+        for ref, repo, marker, expected in cases:
+            env = dict(GITHUB_REF=ref, GITHUB_REPOSITORY=repo)
+            if marker is not None:
+                env["PG30_FORMAL_PAIR"] = marker
+            with self.subTest(ref=ref, repo=repo, marker=marker), patch.dict(os.environ, env, clear=True):
+                self.assertEqual(ci.public_legacy_formal(), expected)
+                if expected:
+                    # The legacy public formal branch is still not a paired admission.
+                    self.assertFalse(ci.active())
+
     def test_only_dedicated_first_push(self):
         event = self.root / "push.json"
         with patch.object(ci.p, "native_actions"), patch.dict(

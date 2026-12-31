@@ -12,6 +12,16 @@ EXPECTED_HEADER = "stage\tstatus\texit\tcode\n"
 
 
 class FixtureDiagnostics(unittest.TestCase):
+    def test_snapshot_transport_retries_do_not_relax_trust_pins(self):
+        text = DIAG.with_name("configure_ubuntu_snapshot.sh").read_text()
+        self.assertIn('Acquire::Retries "5";', text)
+        self.assertIn('Acquire::https::Timeout "120";', text)
+        self.assertIn('Acquire::http::Timeout "120";', text)
+        self.assertIn('Acquire::AllowInsecureRepositories "false";', text)
+        self.assertIn('APT::Get::AllowUnauthenticated "false";', text)
+        self.assertIn('Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg', text)
+        self.assertIn('apt-get --error-on=any update', text)
+
     def exe(self, stage, body, rc, nested=None, link=False):
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
@@ -119,6 +129,29 @@ class FixtureDiagnostics(unittest.TestCase):
                               "PG30_APT_PLAN\tremove\tunlisted\t-\t-\t-"])
             self.assertNotIn(MARKER, cp.stdout + cp.stderr)
 
+    def test_awk_conflict_extractors_find_records_behind_buildkit_prefix(self):
+        src = DIAG.with_name("build_pg_fixture.sh").read_text()
+        parts = src.split("awk -F '\\t' '")[1:3]
+        progs = [p.split("' \"$")[0] for p in parts]
+        self.assertEqual(len(progs), 2)
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = Path(tmp) / "lock.tsv"
+            log = Path(tmp) / "build.log"
+            lock.write_text("package\tversion\tarchitecture\nbash\t5.2.21-2ubuntu4\tamd64\n")
+            log.write_text(
+                "#12 34.56 PG30_APT_PLAN\tbinding_mismatch\tlibc-bin\tamd64\t2.39-0ubuntu8.13\t2.39-0ubuntu8.14\n"
+                "#12 34.56 PG30_APT_PLAN\toutside_lock\textra\tamd64\t-\t1.0\n"
+                "#12 34.56 PG30_APT_PLAN\toutside_lock\tbad secret with spaces\n"
+                "#12 34.57 PG30_APT_MISSING\tbash\t5.2.21-2ubuntu4\tamd64\n")
+            r1 = subprocess.run(["awk", "-F\t", progs[0], str(lock), str(log)],
+                                capture_output=True, text=True, check=True)
+            r2 = subprocess.run(["awk", "-F\t", progs[1], str(lock), str(log)],
+                                capture_output=True, text=True, check=True)
+        self.assertEqual(r1.stdout, "bash\t5.2.21-2ubuntu4\tamd64\n")
+        self.assertEqual(r2.stdout,
+                         "binding_mismatch\tlibc-bin\tamd64\t2.39-0ubuntu8.13\t2.39-0ubuntu8.14\n"
+                         "outside_lock\textra\tamd64\t-\t1.0\n")
+
     def test_glibc_companion_is_exact_and_does_not_rewrite_publisher_lock(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
@@ -161,6 +194,56 @@ class FixtureDiagnostics(unittest.TestCase):
     def test_success_never_transfers_private_stdout(self):
         rows = self.exe("base_pull", MARKER, 0)
         self.assertEqual(rows[-1], "base_pull\tPASS\t0\tok")
+
+    def test_formal_lane_stages_and_refusals_are_bounded(self):
+        for stage, line, code in (
+                ("live_readiness", "PG30_PHASE1_LIVE_REFUSED stage=fixed_formal", "live_fixed_formal_failed"),
+                ("live_readiness", "PG30_PHASE1_LIVE_REFUSED stage=bluegreen_gate", "live_bluegreen_gate_failed")):
+            with self.subTest(stage=stage, line=line):
+                rows = self.exe(stage, line + "\n" + MARKER, 2)
+                self.assertEqual(rows[-1], f"{stage}\tFAIL\t2\t{code}")
+        with tempfile.TemporaryDirectory() as tmp:
+            receipt = Path(tmp) / "safe.tsv"
+            receipt.write_text(EXPECTED_HEADER)
+            env = dict(os.environ, PG30_DIAGNOSTICS_FILE=str(receipt))
+            for stage in ("bluegreen_rehearsal", "bluegreen_proof"):
+                cp = subprocess.run(["bash", "-c",
+                                     'set -eu; source "$1"; pg30_mark "$2" START 0 not_finished; '
+                                     'pg30_mark "$2" PASS 0 ok; pg30_mark "$2" FAIL 1 unclassified_in_stage',
+                                     "diag", str(DIAG), stage],
+                                    env=env, capture_output=True, text=True, check=False)
+                self.assertEqual(cp.returncode, 0, cp.stderr)
+                self.assertNotIn(MARKER, cp.stdout + cp.stderr + receipt.read_text())
+            rows = receipt.read_text().splitlines()
+            self.assertIn("bluegreen_rehearsal\tPASS\t0\tok", rows)
+            self.assertIn("bluegreen_proof\tFAIL\t1\tunclassified_in_stage", rows)
+            cp = subprocess.run(["bash", "-c", 'source "$1"; pg30_mark unadmitted_stage PASS 0 ok',
+                                 "diag", str(DIAG)], env=env, capture_output=True, check=False)
+            self.assertNotEqual(cp.returncode, 0)
+
+    def test_fixture_reset_stage_and_classification_are_bounded(self):
+        for body, code in (
+                ("FIXTURE_RESET_REFUSED: owned PG target identity changed", "fixture_pg_physical_identity"),
+                ("FIXTURE_RESET_REFUSED: native strict migration failed; private log excluded",
+                 "fixture_strict_migrator_failed"),
+                ("FIXTURE_RESET_REFUSED: rehearsed fixture migration state is not clean 413",
+                 "fixture_migration_binding"),
+                ("FIXTURE_RESET_REFUSED: owned fixture reset SQL exited 1", "fixture_migration_sql_admission"),
+                ("FIXTURE_RESET_REFUSED: reset fixture table is not pristine: msg_c2c",
+                 "fixture_receipt_missing_or_invalid")):
+            with self.subTest(code=code):
+                rows = self.exe("fixture_reset", body + "\n" + MARKER, 2)
+                self.assertEqual(rows[-1], f"fixture_reset\tFAIL\t2\t{code}")
+        with tempfile.TemporaryDirectory() as tmp:
+            receipt = Path(tmp) / "safe.tsv"
+            receipt.write_text(EXPECTED_HEADER)
+            env = dict(os.environ, PG30_DIAGNOSTICS_FILE=str(receipt))
+            cp = subprocess.run(["bash", "-c",
+                                 'set -eu; source "$1"; pg30_mark fixture_reset START 0 not_finished; '
+                                 'pg30_mark fixture_reset PASS 0 ok',
+                                 "diag", str(DIAG)], env=env, capture_output=True, text=True, check=False)
+            self.assertEqual(cp.returncode, 0, cp.stderr)
+            self.assertIn("fixture_reset\tPASS\t0\tok", receipt.read_text())
 
     def test_arbitrary_reason_rejected_before_emit(self):
         with tempfile.TemporaryDirectory() as tmp:

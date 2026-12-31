@@ -23,7 +23,7 @@ OUTAGE_S = 1800
 PROJECTION_BUDGET_S = 600.0
 BLUEGREEN_STAGE = "PG30_SAME_PACKAGE_BLUEGREEN"
 DIAGNOSTIC_STAGE = "PG30_SEQUENTIAL_RESTART_DIAGNOSTIC"  # same source as bluegreen_v53.DIAGNOSTIC_STAGE
-MACHINE_VERSION = 62          # same source as live_v53.MACHINE_VERSION; never imported here (cycle guard)
+MACHINE_VERSION = 65          # same source as live_v53.MACHINE_VERSION; never imported here (cycle guard)
 CATCHUP_BUDGET_S = 600.0      # same value as PROJECTION_BUDGET_S; own name for a distinct semantic
 FORM_SUFFIX = "-formal1800"
 RUN_ID_RE = re.compile(r"[A-Za-z0-9._-]{1,160}")
@@ -312,7 +312,7 @@ def _pair_gate(controller, doc, native, candidate, pg, cfg, sql):
 
 
 def validate_bluegreen(doc, candidate, pg):
-    prep.require(isinstance(candidate, dict) and candidate.get("migration_head_expected", 397) == 397
+    prep.require(isinstance(candidate, dict) and candidate.get("migration_head_expected", 413) == 413
                  and "wip398" not in candidate and isinstance(doc, dict) and "wip398" not in doc,
                  "legacy gate cannot admit WIP398")
     # Require dual-slot evidence for this release, PG instance, Journal and A2/A3/A4.
@@ -693,7 +693,8 @@ def controller_window(controller, cfg, root, env, pg, candidate, seen, group, re
     return proof
 
 
-def _short_gate(controller, cfg, root, env, pg, candidate, seen, group, tokens_path, key_path, bind):
+def _short_gate(controller, cfg, root, env, pg, candidate, seen, group, tokens_path, key_path, bind,
+                out=None):
     import short_v53 as short
     from live_v53 import TARGET_ROLES
     result = short.run(controller, cfg, root, env, pg, candidate, seen, group, TARGET_ROLES,
@@ -705,6 +706,8 @@ def _short_gate(controller, cfg, root, env, pg, candidate, seen, group, tokens_p
     digest = prep.digest(directory / "receipt.json")
     prep.require(result == short.public_short(receipt, digest, plan, pg, seen, events, source=candidate),
                  "short summary differs from original signed run")
+    if out is not None:
+        prep.write_json(out, result)
     return digest
 
 
@@ -720,7 +723,8 @@ def _stock_preflight(controller, cfg, root, pg, candidate, group, tokens_path, k
 
 
 def run(controller, cfg, root, env, pg, candidate, seen, group, repo, python, seed_sql,
-        tokens_path, key_path, bind, failure_path, *, bluegreen=None, native=None, schema_sql=None):
+        tokens_path, key_path, bind, failure_path, *, bluegreen=None, native=None, schema_sql=None,
+        short_output=None):
     state = dict(phase="bluegreen_gate", armed=False, controller_rc=None, sidecar_rc=None)
     try:
         prep.require(bluegreen is not None, "formal lane runs only with same-package bluegreen evidence")
@@ -748,7 +752,8 @@ def run(controller, cfg, root, env, pg, candidate, seen, group, repo, python, se
                               "beam_sha256": candidate["archive_beam_sha256"]} and bind() == seen,
                      "live candidate differs before rehearsal")
         state["phase"] = "short_rehearsal"
-        short_args = (controller, cfg, root, env, pg, candidate, seen, group, tokens_path, key_path, bind)
+        short_args = (controller, cfg, root, env, pg, candidate, seen, group, tokens_path, key_path, bind,
+                      short_output)
         if paired:
             from rtc_handoff_v53 import observe
             seed_rtc_fixture(repo, seed_sql, pg)

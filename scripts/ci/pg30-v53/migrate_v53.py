@@ -33,7 +33,7 @@ def migration_source_check(repo, build):
     expected = {f.name: p.digest(f) for f in (repo / "priv/migrations").glob("*.sql")}
     actual = {f.name: p.digest(f) for f in (build / "priv/migrations").glob("*.sql")}
     p.require(len(expected) > 700 and actual == expected
-              and max(f.name[:8] for f in (repo / "priv/migrations").glob("*.up.sql")) == "00000397",
+              and max(f.name[:8] for f in (repo / "priv/migrations").glob("*.up.sql")) == "00000413",
               "backend build SQL files differ from frozen migration corpus")
     return build
 
@@ -98,7 +98,7 @@ def build_live_fixture(args):
     mod = p.admission(repo)
     use, receipt = owned_fixture(args, mod)
     pair = ci.verify_pair() if ci.active() else None
-    head = ci.migration_head() if pair else 397
+    head = ci.migration_head() if pair else 413
     if pair:
         build = args.build.resolve(strict=True)
         p.require(build == ci.root() / "wip-blue/build/work/imboy" and
@@ -151,6 +151,22 @@ def build_live_fixture(args):
     p.require(sql("SELECT NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls) FROM pg_roles "
                   "WHERE rolname='imboy'") == "t\n", "runtime role remains privileged")
     ci.clean_schema(sql, head)
+    # The witness verifier is DBA-provisioned: install.sql runs as the
+    # persistent superuser (not the demoted runtime role) so the function stays
+    # superuser-owned, then the fixed vector proves the module and the SQL
+    # message layout agree with the Erlang imboy-terminal-v1 statement.
+    sql(p.regular(repo / "scripts/ops/migration/witness/install.sql").read_text())
+    p.require(sql(
+        "SELECT count(*) FROM pg_proc p JOIN pg_language l ON l.oid=p.prolang "
+        "JOIN pg_roles z ON z.oid=p.proowner WHERE z.rolsuper AND l.lanname='c' "
+        "AND p.oid=to_regprocedure('public.imboy_verify_ed25519(bytea,bytea,bytea)')") == "1\n",
+        "witness verifier function is missing or not owned by a superuser")
+    p.require(sql(
+        "SELECT has_function_privilege('v5_fn_owner',"
+        "'public.imboy_verify_ed25519(bytea,bytea,bytea)','EXECUTE')") == "t\n",
+        "witness verifier is not granted to v5_fn_owner")
+    vector = sql(p.regular(repo / "scripts/ops/migration/witness/vector_check.sql").read_text())
+    p.require(vector.strip() == "witness_vector=OK", "witness fixed-vector check failed")
     sql(f"GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO {RUNTIME_ROLE}")
     p.require(sql(bind, RUNTIME_ROLE, pw) == expected, "runtime SQL identity query is not admitted")
     bind_runtime_c2g_reader(sql, pw)
@@ -172,6 +188,7 @@ def build_live_fixture(args):
               "pg_version": receipt["pg_version"], "migration_head": head, "dirty": False,
               "runtime_role_non_superuser": True, "runtime_sql_matches": True,
               "runtime_c2g_fence_acl_verified": True,
+              "witness_verifier": "installed_vector_verified",
               "container_id": receipt["container_id"], "system_identifier": receipt["system_identifier"],
               "bridge_id": receipt["bridge_id"],
               "synthetic_users": 4, "synthetic_devices": 5, "synthetic_groups": 1, "extensions": 12,

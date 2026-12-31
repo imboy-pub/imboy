@@ -39,6 +39,13 @@ actor({I, E, H}) -> [enc(I), E, enc(H)].
 action({Mode, P}) -> [atom_to_binary(Mode), P];
 action({Mode, A, D, F, T, E, P}) -> [atom_to_binary(Mode), actor(A), enc(D), F, T, enc(E), P].
 
+restore(projection_binding, [Progress, Id, U, I, T, H]) ->
+    {ok, P, remote} = restore(projection_progress, Progress),
+    Key = base64:decode(Id),
+    <<_:256>> = Digest = base64:decode(H),
+    true = byte_size(Key) > 0 andalso byte_size(Key) =< 256,
+    true = seq(U) > 0 andalso seq(I) > 0 andalso seq(T) > 0,
+    {ok, {P, {Key, U, I, T, Digest}}, remote};
 restore(projection_progress, [[D, T, L, Key], Owner, J, R, Head]) ->
     [Domain, Tenant, Lineage, <<_:256>> = Pub] = [base64:decode(X) || X <- [D, T, L, Key]],
     true = seq(R) =< seq(J) andalso J =< seq(Head),
