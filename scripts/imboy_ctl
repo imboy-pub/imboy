@@ -916,17 +916,29 @@ handle_c2g_reader_probe(Args) ->
                                 [Fp,binary:encode_hex(Digest,lowercase),reader_admission(Admission)]);
                         _ -> reader_fail("candidate binding unavailable")
                     end;
-                {error,nofile} ->
-                    %% The legacy client forces an actual authenticated request
-                    %% before the Journal controller snapshots its observed cohort.
-                    case do_rpc(Node,Args,msg_journal_route_ops,health,[]) of
-                        {ok,[_],_} -> io:format("C2G_READER_MODE=legacy_remote~n");
-                        _ -> reader_fail("legacy reader observation failed")
+                Missing when Missing =:= {error,nofile}; Missing =:= {error,embedded} ->
+                    %% OTP embedded releases return {error,embedded} even for
+                    %% nonexistent modules. Do not mistake present but unloaded
+                    %% compatible code (or any other unknown state) for legacy.
+                    Location=do_rpc(Node,Args,code,which,[msg_journal_c2g_schema_gate]),
+                    Loaded=do_rpc(Node,Args,code,is_loaded,[msg_journal_c2g_schema_gate]),
+                    case reader_module_absent(Missing,Location,Loaded) of
+                        true ->
+                            %% Actual authenticated observation is still required.
+                            case do_rpc(Node,Args,msg_journal_route_ops,health,[]) of
+                                {ok,[_],_} -> io:format("C2G_READER_MODE=legacy_remote~n");
+                                _ -> reader_fail("legacy reader observation failed")
+                            end;
+                        false -> reader_fail("unknown reader code")
                     end;
                 _ -> reader_fail("unknown reader code")
             end;
         _ -> reader_fail("unknown reader deployment mode")
     end.
+
+reader_module_absent({error,nofile},non_existing,false) -> true;
+reader_module_absent({error,embedded},non_existing,false) -> true;
+reader_module_absent(_,_,_) -> false.
 
 reader_admission(legacy) -> "legacy";
 reader_admission({active,N}) when is_integer(N), N>0 -> "active:"++integer_to_list(N);

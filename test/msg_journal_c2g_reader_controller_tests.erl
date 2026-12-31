@@ -58,3 +58,42 @@ cohort_initial_and_rollover_test() ->
         {error, invalid_reader_transition},
         plan(compatible_retire, Both, N#{admission := {inactive, 2}}, {New, D}, D)
     ).
+
+%% Exercise the precise classifier in the standalone production escript, not
+%% a duplicate policy implementation. Embedded mode can report the same load
+%% error both for an absent old reader module and existing unloaded code.
+legacy_cli_reader_module_absence_test() ->
+    {ok, Source} = file:read_file("scripts/imboy_ctl"),
+    {_, Body} = split_first_line(Source),
+    {ok, Tokens, _} = erl_scan:string(unicode:characters_to_list(Body)),
+    FormTokens = find_absence_form(Tokens),
+    {ok, Form} = erl_parse:parse_form(FormTokens),
+    Mod = imboy_ctl_reader_probe_test_fixture,
+    Forms = [{attribute, 1, module, Mod}, {attribute, 1, export, [{reader_module_absent, 3}]}, Form],
+    {ok, Mod, Beam} = compile:forms(Forms, [binary]),
+    {module, Mod} = code:load_binary(Mod, "scripts/imboy_ctl", Beam),
+    try
+        Class = fun Mod:reader_module_absent/3,
+        ?assert(Class({error, nofile}, non_existing, false)),
+        ?assert(Class({error, embedded}, non_existing, false)),
+        ?assertNot(Class({error, embedded}, "/release/ebin/msg_journal_c2g_schema_gate.beam", false)),
+        ?assertNot(Class({error, nofile}, non_existing, {file, "/old/path"})),
+        ?assertNot(Class({error, badfile}, non_existing, false)),
+        ?assertNot(Class({error, embedded}, preloaded, false)),
+        ?assertNot(Class({error, nofile}, non_existing, unknown))
+    after
+        code:delete(Mod),
+        code:purge(Mod)
+    end.
+
+split_first_line(Source) ->
+    [Header, Body] = binary:split(Source, <<"\n">>),
+    {Header, Body}.
+
+find_absence_form([{atom, _, reader_module_absent} | _] = Tokens) ->
+    {Form, [{dot, _} = Dot | _]} = lists:splitwith(fun(T) -> element(1, T) =/= dot end, Tokens),
+    case erl_parse:parse_form(Form ++ [Dot]) of
+        {ok, {function, _, reader_module_absent, 3, _}} -> Form ++ [Dot];
+        _ -> find_absence_form(tl(Tokens))
+    end;
+find_absence_form([_ | Rest]) -> find_absence_form(Rest).
