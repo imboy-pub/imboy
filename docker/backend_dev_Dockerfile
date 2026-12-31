@@ -2,7 +2,7 @@
 # 挂载当前源码到 /workspace/imboy；镜像不克隆或切换任何远端分支。
 # Mount the current checkout; do not clone or switch a remote source tree.
 # 与 backend_Dockerfile builder 同钉 erlang:29.2.1.0（OTP 27 已停止支持，支持面=28/29+）。
-FROM erlang:29.2.1.0@sha256:b25ae1abdafc959781feef2dc353bdc7a7b9ccbe5c5c5acf833e79b17d816811
+FROM erlang:29.2.1.0@sha256:21ba1edeafb3266afd5e0f95c30bcb41823e9767e8cf78053a7d1efb778baa90
 
 ENV IMBOYENV=local
 

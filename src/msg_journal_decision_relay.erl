@@ -31,14 +31,22 @@ step_owned(#{authority := Root} = Ctx, K, #{
 }) ->
     dispatch(Ctx, K, {worker, {I, E, H}}).
 
+owner_progress(Server, K, Authority) ->
+    {ok, {Authority, Owner, J, R, Head}, _} = progress(Server, K),
+    true = R =< J,
+    {Owner, J, R, Head}.
+
+transition_owner({Owner, J, _, Head}) when J =< Head ->
+    Owner.
+
 dispatch(
     #{server := Server, reader := Reader, authority := {Domain, _} = Authority, sign := Sign} = Ctx,
     K,
     Scope
 ) ->
     try
-        {ok, {Authority, Owner, J, R, Head}, _} = progress(Server, K),
-        true = is_integer(R) andalso R >= 0 andalso R =< J,
+        {Owner, J, R, Head} = owner_progress(Server, K, Authority),
+        true = is_integer(R) andalso R >= 0,
         Evidence = read(Reader, Domain, K, J),
         {Phase, Actor, P, Valid, Receipt, Until} = Evidence,
         true = J =< P andalso P =< Head,
@@ -58,7 +66,7 @@ dispatch(
                 case submit_current(Ctx, K, J, Evidence, Payload, Signature) of
                     stale ->
                         {error, decision_fence};
-                    {ok, {ok, checkpointed, Seq}, _} when Seq =:= J + 1, Valid =:= true ->
+                    {ok, {ok, checkpointed, Seq}, _} when Seq =:= J + 1, Valid ->
                         confirm_applied(Server, Reader, Authority, K, Actor, Receipt, P, Seq);
                     {ok, {error, _} = Error, _} ->
                         Error;
@@ -142,10 +150,13 @@ confirm_applied(Server, Reader, {Domain, _} = Root, K, Actor, Receipt, P, Seq) -
         %% A committed receipt survives natural expiry. This read confirms only
         %% the exact operation already applied. It grants no new write or renewal.
         {<<"ACTIVE">>, Actor, P, Live, Receipt, Deadline} = read(Reader, Domain, K, Seq - 1),
-        true =
-            Live =:= true orelse
-                (Live =:= false andalso Deadline =:= null andalso
-                    application:get_env(imboy_journal, projection_deadline) =:= {ok, true}),
+        case {Live, Deadline} of
+            {true, _} ->
+                ok;
+            {false, null} ->
+                {ok, true} = application:get_env(imboy_journal, projection_deadline),
+                ok
+        end,
         {ok, checkpointed, Seq}
     catch
         _:_ -> {error, decision_outcome_unknown}
@@ -189,7 +200,7 @@ action(_, _, _, _, _, _, _) ->
 
 %% One statement snapshot. An empty or discontinuous receipt chain cannot
 %% authorize a restore. Never borrow the business connection for this read.
-read(Reader, {D, T, L}, {C, Part}, J) ->
+read(Reader, {_, _, _} = Domain, {C, Part}, J) ->
     Deadline =
         case application:get_env(imboy_journal, projection_deadline) of
             {ok, true} ->
@@ -207,7 +218,8 @@ read(Reader, {D, T, L}, {C, Part}, J) ->
         "JOIN public.msg_journal_projector_owner o USING(consumer_id,partition_key) "
         "JOIN public.msg_journal_projector_checkpoint p USING(consumer_id,partition_key) "
         "LEFT JOIN public.msg_journal_projector_decision d ON "
-        "d.consumer_id=s.consumer_id AND d.partition_key=s.partition_key AND d.through_seq=($6::bigint + 1) AND d.from_seq=$6::bigint "
+        "d.consumer_id=s.consumer_id AND d.partition_key=s.partition_key "
+        "AND d.through_seq=($6::bigint + 1) AND d.from_seq=$6::bigint "
         "WHERE s.deployment=$1 AND s.tenant=$2 AND s.lineage=$3 AND s.consumer_id=$4 "
         "AND s.partition_key=$5 AND NOT pg_is_in_recovery() "
         "AND current_user='imboy_journal_decision_reader' "
@@ -219,9 +231,13 @@ read(Reader, {D, T, L}, {C, Part}, J) ->
         "AND x.deployment=s.deployment AND x.tenant=s.tenant AND x.lineage=s.lineage "
         "AND x.protocol=2 AND x.through_seq<=p.last_partition_seq) "
     >>,
-    {ok, _, [{Phase, I, E, H, P, Valid, OI, OE, OH, Id, Event, Until}]} =
-        epgsql:equery(Reader, SQL, [D, T, L, C, Part, J]),
+    {Phase, I, E, H, P, Valid, OI, OE, OH, Id, Event, Until} =
+        single_row(Reader, SQL, tuple_to_list(Domain) ++ [C, Part, J]),
     {Phase, {I, E, H}, P, Valid, {{OI, OE, OH}, Id, Event}, Until}.
+
+single_row(Conn, SQL, Params) ->
+    {ok, _, [Row]} = epgsql:equery(Conn, SQL, Params),
+    Row.
 
 %% One serialized coordinator per K. Writer uses a dedicated autocommit
 %% connection. A transport error is ambiguous: reconcile with step/2 before
@@ -240,8 +256,7 @@ transition(
     TTL
 ) ->
     try
-        {ok, {Authority, Owner, J, R, Head}, _} = progress(S, K),
-        true = R =< J andalso J =< Head,
+        Owner = transition_owner(owner_progress(S, K, Authority)),
         Id = {I, E, H},
         Expected = previous(Action, Owner, Id),
         SQL = <<
@@ -250,9 +265,8 @@ transition(
             "WHERE consumer_id=$1 AND partition_key=$2 "
             "AND deployment=$9 AND tenant=$10 AND lineage=$11"
         >>,
-        {ok, _, [{E}]} = epgsql:equery(W, SQL, [
-            C, Part, atom_to_binary(Action), I, Expected, H, TTL, Cap, D, T, L
-        ]),
+        Params = [C, Part, atom_to_binary(Action), I, Expected, H, TTL, Cap, D, T, L],
+        {E} = single_row(W, SQL, Params),
         Target =
             case Action of
                 reserve -> installed;
@@ -276,7 +290,8 @@ transition(
         end,
         {ok, {Authority, {Target, Id, Floor}, J2, R2, Head2}, _} = progress(S, K),
         {Phase, Id, P, Live, _, _} = read(maps:get(reader, Ctx), {D, T, L}, K, J2),
-        true = R2 =< J2 andalso J2 =< Floor andalso Floor =< P andalso P =< Head2,
+        true = R2 =< J2 andalso J2 =< Floor,
+        true = Floor =< P andalso P =< Head2,
         true = confirmed(Target, Phase, Live, Floor, P),
         ok
     catch

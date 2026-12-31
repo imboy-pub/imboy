@@ -880,9 +880,7 @@ get_routes() ->
                     #{}},
                 {"/api/v1/workspaces/:workspace_id/attachments/:attachment_id/open",
                     workspace_attachment_handler, #{}},
-                {"/api/v1/groups/:group_id/read", workspace_handler, #{
-                    action => group_read
-                }},
+                {"/api/v1/groups/:group_id/read", workspace_handler, #{action => group_read}},
                 {"/api/v1/workspaces/:workspace_id/members", workspace_handler, #{
                     action => member_list
                 }},
@@ -1024,9 +1022,7 @@ get_routes() ->
                 action => config_feedback_workflow
             }},
             % UX 埋点上报（前端 uxTelemetryReporter 按 5s 批量 POST 到此端点）
-            {"/api/adm/admin/ux/events", adm_stats_handler, #{
-                action => ux_events
-            }},
+            {"/api/adm/admin/ux/events", adm_stats_handler, #{action => ux_events}},
             % 禁言用户管理 API
             {"/api/adm/admin/muted_users/list", adm_admin_handler, #{action => muted_users_list}},
             {"/api/adm/admin/muted_users/unmute", adm_admin_handler, #{
@@ -2296,6 +2292,9 @@ enterprise_integration_governance_routes() ->
             adm_enterprise_integration_handler, #{action => webhook_config_item}},
         {"/api/adm/enterprise/integration/systems/:system_id/webhooks/:webhook_id/rotate",
             adm_enterprise_integration_handler, #{action => webhook_config_rotate}},
+        %% Admin 投递查询使用管理端会话及读权限，独立于 INT-53。
+        {"/api/adm/enterprise/integration/webhook-deliveries",
+            adm_enterprise_webhook_delivery_handler, #{action => list}},
         %% BE11 GI-23（INT01-FROZEN）：Admin 人工重放（ACC-NEG-24 ⑤
         %% 权限载体；write 权限码=仅 role_id=1 → 普通角色 403）。
         {"/api/adm/enterprise/integration/webhook-deliveries/:delivery_id/replay",
@@ -2319,6 +2318,7 @@ enterprise_integration_governance_routes() ->
 -spec enterprise_owner_claim_routes() -> list().
 enterprise_owner_claim_routes() ->
     [
+        {"/api/adm/enterprise/organizations", adm_enterprise_owner_claim_handler, #{action => list}},
         {"/api/adm/enterprise/organizations/:organization_id/owner-claims/claim",
             adm_enterprise_owner_claim_handler, #{action => claim}},
         {"/api/adm/enterprise/organizations/:organization_id/owner-claims/change",
@@ -2951,13 +2951,9 @@ enterprise_internal_routes() ->
             action => workspace
         }},
         {"/api/internal/v1/projects", enterprise_project_handler, #{action => projects}},
-        {"/api/internal/v1/projects/:project_id", enterprise_project_handler, #{
-            action => project
-        }},
+        {"/api/internal/v1/projects/:project_id", enterprise_project_handler, #{action => project}},
         {"/api/internal/v1/channels", enterprise_channel_handler, #{action => channels}},
-        {"/api/internal/v1/channels/:channel_id", enterprise_channel_handler, #{
-            action => channel
-        }},
+        {"/api/internal/v1/channels/:channel_id", enterprise_channel_handler, #{action => channel}},
         %% V3-23 INT-50 企业频道消息代发（application / 指定 human，固定非 E2EE）
         {"/api/internal/v1/channels/:channel_id/messages", enterprise_message_handler, #{
             action => channel

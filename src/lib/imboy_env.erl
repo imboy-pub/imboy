@@ -466,9 +466,9 @@ positive_rate_env(EnvVar) ->
 %% @doc limiter_ip_rates 代码级默认（与 login_attempt_state:?IP_RATES_DEFAULT
 %% 及 config/sys.config.example 声明一致；仅当 env 完全缺失时兜底）。
 -spec default_limiter_ip_rates() ->
-    #{passport_per_ip => {10, 60000}, api_per_ip => {60, 60000}, oidc_request => {100, 3600000}}.
+    #{passport_per_ip => {100, 60000}, api_per_ip => {60, 60000}, oidc_request => {100, 3600000}}.
 default_limiter_ip_rates() ->
-    #{passport_per_ip => {10, 60000}, api_per_ip => {60, 60000}, oidc_request => {100, 3600000}}.
+    #{passport_per_ip => {100, 60000}, api_per_ip => {60, 60000}, oidc_request => {100, 3600000}}.
 
 %% @doc 覆盖 binary 类型的简单 app env key
 -spec override_binary_key(string(), atom()) -> ok.

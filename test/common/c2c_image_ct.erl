@@ -47,7 +47,7 @@ upload_asset(From, To, Scope, Endpoint, Kind) ->
     {ok, #{object_key := Key}} = attach_direct_logic:register(
         From, <<"c2c">>, Scope, undefined, Name, #{<<"purpose">> => Purpose}
     ),
-    false = attachment_ds:confirmed_chat_image(Key, From, To, Size),
+    false = attachment_ds:confirmed_chat_attachment(Key, From, To, Size, image),
     ok = attach_direct_logic:declare(Key, Sha, Size, Mime),
     {ok, #{grant := Grant, attempt_id := Attempt}} = attach_direct_logic:grant(Key, Sha),
     #{url := Url, required_headers := Headers} = Grant,
@@ -65,7 +65,7 @@ upload_asset(From, To, Scope, Endpoint, Kind) ->
     {ok, #{state := <<"CONFIRMED">>}} = attach_direct_logic:finalize(Key, Attempt),
     {ok, #{confirmed := true}} = attach_direct_logic:confirm(Key, From),
     IsImage = Kind =:= image,
-    IsImage = attachment_ds:confirmed_chat_image(Key, From, To, Size),
+    IsImage = attachment_ds:confirmed_chat_attachment(Key, From, To, Size, image),
     {ok, Att} = attachment_ds:find_by_path(Key),
     true = attach_logic:authorize(To, Att),
     {Key, Size, Sha}.

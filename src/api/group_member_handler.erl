@@ -12,10 +12,6 @@
 
 -include("log.hrl").
 
-%% ===================================================================
-%% API
-%% ===================================================================
-
 %% @doc 初始化群组成员处理器
 %% 根据请求中的 action 参数调用相应的处理函数
 %%
@@ -444,34 +440,25 @@ leave_members(
     end;
 leave_members(_, _, _, _, #{journal_http_auth := _}) ->
     {error, <<"service_unavailable">>};
-leave_members([_ | _] = Uids, Gid, Actor, _Req, _State) when is_list(Uids) ->
+leave_members([_ | _] = Uids, Gid, Actor, Req, State) when is_list(Uids) ->
     %% Validate the entire batch before any removal can take effect.
     Members = [leave_id(Uid) || Uid <- Uids],
     case lists:member(0, Members) orelse lists:member(Actor, Members) of
-        true -> {error, <<"service_unavailable">>};
-        false -> leave_members_pg(Members, Gid, Actor)
+        true ->
+            {error, <<"service_unavailable">>};
+        false ->
+            Context = #{
+                did => cowboy_req:header(<<"did">>, Req),
+                authorization => cowboy_req:header(<<"authorization">>, Req),
+                body => elib_param:post(Req)
+            },
+            group_member_removal_logic:remove(Members, Gid, Actor, Context, State)
     end;
 leave_members(_, _, _, _, _) ->
     {error, <<"invalid_member_uids">>}.
 
 -spec leave_id(term()) -> non_neg_integer().
-leave_id(Id) when is_integer(Id), Id > 0, Id =< 16#7fffffffffffffff -> Id;
-leave_id(<<First, _/binary>> = Bin) when First >= $1, First =< $9, byte_size(Bin) =< 19 ->
-    try binary_to_integer(Bin) of
-        Id -> leave_id(Id)
-    catch
-        error:badarg -> 0
-    end;
-leave_id(_) ->
-    0.
-
-leave_members_pg([], _Gid, _CurrentUid) ->
-    ok;
-leave_members_pg([Uid | Rest], Gid, CurrentUid) ->
-    case group_member_logic:leave(Uid, Gid, CurrentUid) of
-        ok -> leave_members_pg(Rest, Gid, CurrentUid);
-        {error, _} = Error -> Error
-    end.
+leave_id(Id) -> group_member_removal_logic:leave_id(Id).
 
 %% @doc 设置群内昵称
 %% 设置用户在群组中的昵称和描述

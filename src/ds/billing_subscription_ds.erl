@@ -10,7 +10,7 @@
 
 -export([create/1]).
 -export([find_by_id/1]).
--export([find_active_by_tenant/1]).
+-export([find_active_by_billing_group/1]).
 -export([update/2]).
 -export([renew/3]).
 -export([list_expiring/1]).
@@ -24,10 +24,10 @@ create(Data) -> invalidate_meter_after_write(billing_subscription_repo:create(Da
 -spec find_by_id(integer()) -> map().
 find_by_id(Id) -> billing_subscription_repo:find_by_id(Id).
 
-%% @doc 查询租户当前生效/试用订阅
--spec find_active_by_tenant(integer()) -> map().
-find_active_by_tenant(TenantId) ->
-    billing_subscription_repo:find_active_by_tenant(TenantId).
+%% @doc 查询计费分组当前生效/试用订阅
+-spec find_active_by_billing_group(integer()) -> map().
+find_active_by_billing_group(BillingGroupId) ->
+    billing_subscription_repo:find_active_by_billing_group(BillingGroupId).
 
 %% @doc 更新订阅
 -spec update(integer(), map()) -> {ok, non_neg_integer()} | {error, term()}.
@@ -50,7 +50,7 @@ list_expiring(BeforeTs) -> billing_subscription_repo:list_expiring(BeforeTs).
 page(WhereMap, Order, Page, Size) ->
     billing_subscription_repo:page(WhereMap, Order, Page, Size).
 
-%% Repo 单语句自动提交成功后才失效；当前 meter 只缓存部署级 tenant_id=0。
+%% Repo 单语句自动提交成功后才失效；当前 meter 只缓存部署级 billing_group_id=0。
 invalidate_meter_after_write({ok, Value} = Result) when is_integer(Value), Value > 0 ->
     ok = imboy_cache:invalidate({billing_meter, active_sub, 0}),
     Result;

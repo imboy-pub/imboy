@@ -53,7 +53,10 @@ def audit(manifest, rows_file, logs, identity, blue, green):
         finish=len(re.findall(spec["required_finish"],text,re.M))==1
         observed={}
         bindings=True
-        pg=re.findall(r"^PG_BINDING database=imboy_pg30_isolated system_identifier=([0-9]+) migration=413 vector=OK$",text,re.M)
+        # head values admitted here mirror scripts/ci/pg30-v53/migration_expectation.py
+        # ADMITTED_HEADS (legacy 413 corpus and unified 414 corpus); capture group 1
+        # stays the system identifier.
+        pg=re.findall(r"^PG_BINDING database=imboy_pg30_isolated system_identifier=([0-9]+) migration=(?:413|414) vector=OK$",text,re.M)
         if name!="coldmix":
             if len(pg)!=1 or pg[0] in pg_identifiers:
                 bindings=False

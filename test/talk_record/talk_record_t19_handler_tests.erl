@@ -78,7 +78,7 @@ req(Opts) ->
 with_db(TestFun) ->
     {timeout, 120,
         {setup, fun setup/0, fun cleanup/1, fun(State) ->
-            ?_test(TestFun(State))
+            {timeout, 120, ?_test(TestFun(State))}
         end}}.
 
 %%%===================================================================

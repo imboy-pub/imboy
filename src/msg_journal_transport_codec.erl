@@ -487,6 +487,7 @@ wire_args(Op, [A1, A2, A3, A4, Timeout]) when
     Op =:= group_parent_departure_ready;
     Op =:= group_rejoin_context;
     Op =:= leave_group;
+    Op =:= remove_group_member;
     Op =:= parent_group_moderation_roles_ready
 ->
     #{

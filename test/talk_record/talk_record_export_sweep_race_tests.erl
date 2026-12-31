@@ -2,6 +2,9 @@
 -include_lib("eunit/include/eunit.hrl").
 
 deleted_parent_does_not_abort_sweep_test() ->
+    pure_mock_fixture:run(fun() -> deleted_parent_does_not_abort_sweep_test_isolated() end).
+
+deleted_parent_does_not_abort_sweep_test_isolated() ->
     Modules = [attachment_derived_artifact, talk_record_export_repo, elib_pg],
     meck:new(Modules, [non_strict, no_link]),
     try
@@ -19,6 +22,9 @@ deleted_parent_does_not_abort_sweep_test() ->
     end.
 
 error_after_expiry_update_aborts_transaction_test() ->
+    pure_mock_fixture:run(fun() -> error_after_expiry_update_aborts_transaction_test_isolated() end).
+
+error_after_expiry_update_aborts_transaction_test_isolated() ->
     Modules = [
         attachment_derived_artifact,
         talk_record_export_repo,

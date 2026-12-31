@@ -89,24 +89,32 @@ close_conn(State) ->
 %% 池化入口 shim：elib_pg 的 2 元接口 → 真 marker 连接
 %% ------------------------------------------------------------------
 install_pool_shim(Conn) ->
+    %% meck 对整个 VM 生效。只有测试进程能使用 marker 事务，后台投影仍走原池。
+    Owner = self(),
     meck:new(elib_pg, [passthrough, no_link]),
-    meck:expect(elib_pg, execute, 2, fun(Sql, Params) ->
-        elib_pg:execute(Conn, Sql, Params)
+    meck:expect(elib_pg, execute, 2, fun
+        (Sql, Params) when self() =/= Owner -> meck:passthrough([Sql, Params]);
+        (Sql, Params) ->
+            elib_pg:execute(Conn, Sql, Params)
     end),
-    meck:expect(elib_pg, query, 2, fun(Sql, Params) ->
-        elib_pg:query(Conn, Sql, Params)
+    meck:expect(elib_pg, query, 2, fun
+        (Sql, Params) when self() =/= Owner -> meck:passthrough([Sql, Params]);
+        (Sql, Params) ->
+            elib_pg:query(Conn, Sql, Params)
     end),
     %% list_page/2 走 elib_pg:one/2（单行投影）——池化入口一并 shim 到真连接，
     %% 否则 Admin 投影用例会掉进无 pooler 的 {noproc, {gen_server,call,[pgsql ...]}}。
     %% 内层与 elib_pg:one/2（= one/3 默认 #{}）语义对齐：单行取首行、空结果
     %% {ok, #{}}、错误原样透传——elib_pg 无 one(Conn,Sql,Params) 连接版，
     %% 旧 shim 三参内层在 passthrough 下误入 one/3，连接 pid 被当 SQL → badarg。
-    meck:expect(elib_pg, one, 2, fun(Sql, Params) ->
-        case elib_pg:query(Conn, Sql, Params) of
-            {ok, [Row | _]} -> {ok, Row};
-            {ok, []} -> {ok, #{}};
-            Error -> Error
-        end
+    meck:expect(elib_pg, one, 2, fun
+        (Sql, Params) when self() =/= Owner -> meck:passthrough([Sql, Params]);
+        (Sql, Params) ->
+            case elib_pg:query(Conn, Sql, Params) of
+                {ok, [Row | _]} -> {ok, Row};
+                {ok, []} -> {ok, #{}};
+                Error -> Error
+            end
     end),
     ok.
 
@@ -153,13 +161,19 @@ capture_provider_ok() ->
 with_tx(Conn, TestFun) ->
     ?_test(begin
         prepare_case(Conn),
-        ok = exec(Conn, <<"BEGIN">>),
+        %% 保留既有后台暂停窗口，隔离本组其他全局桩及消息捕获。
+        Stopped = eunit_runner:quiesce_background(),
         try
-            TestFun(Conn),
-            ok
+            ok = exec(Conn, <<"BEGIN">>),
+            try
+                TestFun(Conn),
+                ok
+            after
+                exec_quiet(Conn, <<"ROLLBACK">>),
+                meck:unload()
+            end
         after
-            exec_quiet(Conn, <<"ROLLBACK">>),
-            meck:unload()
+            eunit_runner:restore_background(Stopped)
         end
     end).
 
@@ -169,8 +183,8 @@ in_savepoint(Conn, Fun) ->
     try
         Fun()
     after
-        exec_quiet(Conn, <<"ROLLBACK TO SAVEPOINT push995_sp">>),
-        exec_quiet(Conn, <<"RELEASE SAVEPOINT push995_sp">>)
+        ok = exec(Conn, <<"ROLLBACK TO SAVEPOINT push995_sp">>),
+        ok = exec(Conn, <<"RELEASE SAVEPOINT push995_sp">>)
     end.
 
 %% 真库 SQL 小工具

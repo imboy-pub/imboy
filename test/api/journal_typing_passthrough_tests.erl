@@ -96,7 +96,7 @@ restricted_typing_frame_is_relayed_test() ->
                     ?assertEqual(7, ToId),
                     ?assertEqual(<<"typ-j1">>, MsgId),
                     ?assertEqual(<<"message_input">>, Action),
-                    ?assertEqual(<<"c2c">>, Type)
+                    ?assertEqual([0], Type)
             after 500 ->
                 ?assert(false, "typing frame was not relayed under journal restriction")
             end
@@ -132,7 +132,7 @@ restricted_non_whitelisted_action_stays_fail_closed_test() ->
                     "\"payload\":{}}"
                 >>,
             Result = websocket_handler:websocket_handle({text, Frame}, State),
-            ?assertMatch({reply, {text, Refusal}, _NewState, hibernate}, Result),
+            ?assertMatch({reply, {text, _Refusal}, _NewState, hibernate}, Result),
             {reply, {text, RefusalBin}, _, hibernate} = Result,
             ?assert(binary:match(RefusalBin, <<"service_unavailable">>) =/= nomatch),
             receive
@@ -149,7 +149,7 @@ restricted_typing_frame_with_dead_heartbeat_stays_fail_closed_test() ->
         fun() ->
             State = restricted_state(5),
             Result = websocket_handler:websocket_handle({text, typing_frame()}, State),
-            ?assertMatch({reply, {text, Refusal}, _NewState, hibernate}, Result),
+            ?assertMatch({reply, {text, _Refusal}, _NewState, hibernate}, Result),
             {reply, {text, RefusalBin}, _, hibernate} = Result,
             ?assert(binary:match(RefusalBin, <<"service_unavailable">>) =/= nomatch),
             receive
@@ -213,7 +213,7 @@ with_frame_mocks(Fun, Opts) ->
         ok = meck:expect(friend_ds, is_friend, fun(_From, _To) -> IsFriend end),
         Online = maps:get(online, Opts),
         ok = meck:expect(user_logic, is_online, fun(_Uid) -> Online end),
-        ok = meck:expect(imboy_message_helper, encode_and_send, fun(ToId, MsgId, Msg, Type) ->
+        ok = meck:expect(imboy_message_helper, encode_and_send, fun(ToId, MsgId, Msg, Type, []) ->
             self() ! {typing_sent, ToId, MsgId, maps:get(<<"action">>, Msg, <<>>), Type},
             ok
         end),

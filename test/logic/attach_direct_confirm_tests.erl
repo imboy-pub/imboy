@@ -23,7 +23,11 @@ confirm_test_() ->
         end}
      || Scope <- [<<"group">>, <<"channel">>], Denial <- [nonmember, archived]
     ],
-    {foreach, fun setup/0, fun cleanup/1, Success ++ Missing ++ Denied}.
+    {foreach, fun setup/0, fun cleanup/1, Success ++ Missing ++ Denied ++ [
+        {"background projector probe stays inside the mock face", fun
+            projector_probe_covered/0
+        }
+    ]}.
 
 mock_modules() ->
     [
@@ -40,6 +44,27 @@ mock_modules() ->
 setup() ->
     [meck:new(Module, [no_link]) || Module <- lists:droplast(mock_modules())],
     meck:new(attachment_ds, [no_link, passthrough]),
+    %% full199 夹具隔离：全量 VM 中先行套件 boot 的 imboy_app 会留下常驻
+    %% msg_journal_projector（imboy_sup permanent 子进程，VM 单例），其轮询探针
+    %% （msg_journal_c2c_projector_callback:check_legacy_prefix/3 → elib_pg:query/2，
+    %% 形状 fn_msg_journal_owner_status）会在本套件的 mock 窗口调入；full198 六例
+    %% MECK_INVALID(elib_pg) 的实证调用形状（suite.log:39886 history）。按该形状
+    %% 补 UNREGISTERED+追平桩使 projector 判空闲（check_legacy_prefix 首子句 ok）；
+    %% fixture/2 随后覆盖为含夹具子句的完整 mock 面（同形状子句语义一致）。
+    %% 断言面不变，只把环境噪声纳入 mock 契约。
+    meck:expect(elib_pg, query, fun
+        (<<"SELECT phase, committed_p, generation, lease_valid FROM public.fn_msg_journal_owner_status", _/binary>>, [
+            _Consumer, _Partition
+        ]) ->
+            {ok, [
+                #{
+                    <<"phase">> => <<"UNREGISTERED">>,
+                    <<"committed_p">> => 1 bsl 62,
+                    <<"generation">> => 0,
+                    <<"lease_valid">> => false
+                }
+            ]}
+    end),
     %% finalize 自 e9e77aca7 起新增 verify_candidate_content：
     %% frozen_location → verify_location。fixture 的 ns/摘要是假值，无法解析真实
     %% 冻结身份；本套件以 head_bounded 模拟 copy 成功，字节校验负向行为由
@@ -95,9 +120,22 @@ fixture(Scope, Ref) ->
         <<"target_namespace">> => <<"fixture-ns">>,
         <<"target_container">> => <<"fixture-bucket">>
     },
-    meck:expect(elib_pg, query, fun(_Sql, [ObjectKey]) ->
-        ?assertEqual(object_key(), ObjectKey),
-        {ok, [Row]}
+    meck:expect(elib_pg, query, fun
+        (<<"SELECT phase, committed_p, generation, lease_valid FROM public.fn_msg_journal_owner_status", _/binary>>, [
+            _Consumer, _Partition
+        ]) ->
+            %% 同 setup/0：projector 轮询探针按空闲形状应答（覆盖含夹具子句的窗口）。
+            {ok, [
+                #{
+                    <<"phase">> => <<"UNREGISTERED">>,
+                    <<"committed_p">> => 1 bsl 62,
+                    <<"generation">> => 0,
+                    <<"lease_valid">> => false
+                }
+            ]};
+        (_Sql, [ObjectKey]) ->
+            ?assertEqual(object_key(), ObjectKey),
+            {ok, [Row]}
     end),
     meck:expect(elib_pg, with_physical_guard_retry_tx, fun(Transaction) ->
         try
@@ -382,6 +420,23 @@ assert_mocks_valid() ->
         end
      || Module <- mock_modules()
     ].
+
+%% full199 回归钉：常驻 msg_journal_projector 的轮询探针形状必须落在 mock 面内
+%% （full198 六例 MECK_INVALID(elib_pg) 同根因）。探针若未被覆盖，elib_pg:query/2
+%% 即 function_clause，本用例红——防止 mock 面回退；只钉夹具契约，不改产品断言。
+projector_probe_covered() ->
+    Sql =
+        <<"SELECT phase, committed_p, generation, lease_valid FROM public.fn_msg_journal_owner_status($1::text,$2::text)">>,
+    {ok, [
+        #{
+            <<"phase">> := <<"UNREGISTERED">>,
+            <<"committed_p">> := P,
+            <<"generation">> := 0,
+            <<"lease_valid">> := false
+        }
+    ]} = elib_pg:query(Sql, [<<"postgres-projector-v1">>, <<"c2c:probe:probe">>]),
+    ?assert(is_integer(P) andalso P >= 0),
+    assert_mocks_valid().
 
 object_key() -> <<"direct-fixture.bin">>.
 target_key() -> <<"direct-c/fixture">>.

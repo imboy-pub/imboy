@@ -147,7 +147,7 @@ list_by_subscription(SubId) ->
         _ -> []
     end.
 
-%% @doc 分页查询（后台/租户账单列表）
+%% @doc 分页查询（后台账单列表）
 -spec page(map(), iodata(), pos_integer(), pos_integer()) ->
     {ok, map()} | {error, term()}.
 page(WhereMap, Order, Page, Size) ->

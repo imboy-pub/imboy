@@ -10,7 +10,9 @@
     oa_login/1,
     seats/1,
     binding/1,
-    announcement_delivery/1
+    announcement_delivery/1,
+    quiesce_background/0,
+    restore_background/1
 ]).
 -include_lib("eunit/include/eunit.hrl").
 
@@ -327,7 +329,42 @@ assert_replay(C, Id, First, Replay, {After, _TicketCount, _AuditCount}) ->
                 <<"true">>, intbe02_http_support:json_header_val(Replay, <<"idempotent-replayed">>)
             )
     end,
-    ?assertEqual(After, snapshot(C), {replay_no_write, Id}).
+    Snapshot2 = snapshot(C),
+    case Snapshot2 =:= After of
+        true ->
+            ok;
+        false ->
+            %% full199 诊断增量（断言语义不变，见下方原样 assertEqual）：失败时
+            %% 打印漂移表（表名+前后摘要），把「哪张表被环境写噪声改了」留在
+            %% 日志里，避免下次分诊只能靠 47000 行 suite.log 逐段猜。
+            Drift = [
+                {T, D1, D2}
+             || {T, D1} <- After,
+                {T2, D2} <- Snapshot2,
+                T2 =:= T,
+                D1 =/= D2
+            ],
+            io:format(user, "REPLAY_SNAPSHOT_DRIFT id=~ts drift=~0p~n", [Id, Drift]),
+            ?assertEqual(After, Snapshot2, {replay_no_write, Id})
+    end.
+
+%%% ===================================================================
+%%% 夹具隔离（full199 修复轮）
+%%% ===================================================================
+
+%% full198 replay_no_write（INT-19/INT-11）的夹具隔离修复：全量 VM 中先行
+%% pg 套件经 eunit_runner:eunit_setup boot 的 imboy_app 单例会常驻到后续
+%% 模块，其 msg_store_worker / msg_store_ds / msg_journal_projector 等后台
+%% 子进程的失败重试与轮询属于与本套件无关的环境写噪声——一旦落在 replay
+%% 快照窗口内，snapshot/1 全库摘要即漂移（INT-19/INT-11 同窗口均见
+%% msg_store_worker journal_tenant_unavailable 重试日志）。
+%% 实现统一收口在 eunit_runner:quiesce_background/0（注释含 ③ 族三例同族
+%% 机制说明），此处仅保留本 helper 的既有导出面供 audit/wiring 套件调用。
+quiesce_background() ->
+    eunit_runner:quiesce_background().
+
+restore_background(Stopped) ->
+    eunit_runner:restore_background(Stopped).
 
 ticket(Reply) ->
     ?assertEqual(200, maps:get(status, Reply)),
@@ -404,29 +441,40 @@ snapshot(C) ->
         <<"SELECT tablename FROM pg_tables WHERE schemaname='public' AND tablename<>'enterprise_internal_request_nonce' ORDER BY tablename">>,
         []
     ),
-    [
-        begin
-            T = maps:get(<<"tablename">>, Row),
-            %% Credential use time legitimately changes on every authenticated request.
-            Expr =
-                case T of
-                    KeyTable when
-                        KeyTable =:= <<"enterprise_application_credential">>;
-                        KeyTable =:= <<"enterprise_integration_access_key">>
-                    ->
-                        <<"to_jsonb(t)-'last_used_at'">>;
-                    _ ->
-                        <<"to_jsonb(t)">>
-                end,
-            Safe = binary:replace(T, <<"\"">>, <<"\"\"">>, [global]),
-            Sql =
-                <<"SELECT md5(COALESCE(jsonb_agg(", Expr/binary, " ORDER BY ", Expr/binary,
-                    "::text)::text,'[]')) AS digest FROM public.\"", Safe/binary, "\" t">>,
-            {ok, [Digest]} = elib_pg:query(C, Sql, []),
-            {T, maps:get(<<"digest">>, Digest)}
-        end
-     || Row <- Tables
-    ].
+    Names = [maps:get(<<"tablename">>, Row) || Row <- Tables],
+    lists:append([snapshot_batch(C, Batch) || Batch <- snapshot_batches(Names)]).
+
+snapshot_batches([]) ->
+    [];
+snapshot_batches(Names) when length(Names) =< 32 ->
+    [Names];
+snapshot_batches(Names) ->
+    {Batch, Rest} = lists:split(32, Names),
+    [Batch | snapshot_batches(Rest)].
+
+%% Bound each statement and keep the original table order, even for equal digests.
+snapshot_batch(C, Names) ->
+    Parts = [snapshot_select(I, T) || {I, T} <- lists:enumerate(Names)],
+    Sql = iolist_to_binary([lists:join(<<" UNION ALL ">>, Parts), <<" ORDER BY ordinal">>]),
+    {ok, Rows} = elib_pg:query(C, Sql, []),
+    lists:zip(Names, [maps:get(<<"digest">>, Row) || Row <- Rows]).
+
+snapshot_select(I, T) ->
+    %% Credential use time legitimately changes on every authenticated request.
+    Expr =
+        case T of
+            KeyTable when
+                KeyTable =:= <<"enterprise_application_credential">>;
+                KeyTable =:= <<"enterprise_integration_access_key">>
+            ->
+                <<"to_jsonb(t)-'last_used_at'">>;
+            _ ->
+                <<"to_jsonb(t)">>
+        end,
+    Safe = binary:replace(T, <<"\"">>, <<"\"\"">>, [global]),
+    [<<"SELECT ">>, integer_to_binary(I), <<" AS ordinal, md5(COALESCE(jsonb_agg(">>,
+        Expr, <<" ORDER BY ">>, Expr, <<"::text)::text,'[]')) AS digest FROM public.\"">>,
+        Safe, <<"\" t">>].
 
 record(Id) ->
     case os:getenv("IMBOY_GATE_RUN_DIR") of

@@ -18,6 +18,7 @@ so callback writes must be idempotent by event_id.
 -export([
     start_link/0,
     status/0,
+    file_committed/2,
     run_partition_once/1,
     project_owned_once/3,
     require_source_checkpoint/3,
@@ -42,6 +43,9 @@ so callback writes must be idempotent by event_id.
 
 start_link() ->
     gen_server:start_link({local, ?MODULE}, ?MODULE, [], []).
+
+file_committed(Partition, Seq) ->
+    gen_server:cast(?MODULE, {file_committed, Partition, Seq}).
 
 status() ->
     gen_server:call(?MODULE, status).
@@ -103,7 +107,10 @@ init_projector(ConsumerId) ->
 
 handle_call(status, _From, State) ->
     Owned = maps:get(callback, State, undefined) =:= msg_journal_c2c_projector_callback,
-    {reply, (maps:without([callback, previous_watermarks], State))#{callback_is_owned => Owned},
+    {reply,
+        (maps:without([callback, previous_watermarks, idle_poll], State))#{
+            callback_is_owned => Owned
+        },
         State};
 handle_call({run_partition, Partition}, _From, State0) ->
     case maps:get(halted, State0, false) of
@@ -129,11 +136,54 @@ run_partition_call(Partition, State0) ->
             {reply, {error, ownership_probe_deferred}, State}
     end.
 
+%% Only shorten a normal idle wait. A burst shares one wakeup. Discovery
+%% backoff has no idle timer and partition retries retain their deadlines.
+handle_cast(
+    {file_committed, Partition, Seq},
+    #{
+        running := false,
+        halted := false,
+        consecutive_failures := 0,
+        idle_poll := Ref
+    } = State
+) when
+    is_binary(Partition), is_integer(Seq), Seq > 0
+->
+    High = maps:get(Partition, maps:get(previous_watermarks, State, #{}), unknown),
+    case
+        (is_integer(High) andalso High >= Seq) orelse
+            maps:is_key(Partition, maps:get(partition_retries, State, #{}))
+    of
+        true -> {noreply, State};
+        false -> {noreply, expedite_idle_poll(Ref, State)}
+    end;
 handle_cast(_Message, State) ->
     {noreply, State}.
 
+expedite_idle_poll(Ref, State) ->
+    case erlang:read_timer(Ref) of
+        Left when is_integer(Left), Left > 80 ->
+            case erlang:cancel_timer(Ref) of
+                false ->
+                    ok;
+                _ ->
+                    _ = erlang:send_after(80, self(), poll),
+                    ok
+            end,
+            maps:remove(idle_poll, State);
+        _ ->
+            State
+    end.
+
 handle_info(poll, #{running := false, halted := false} = State0) ->
-    case ensure_ownership(State0) of
+    case maps:find(idle_poll, State0) of
+        {ok, Ref} ->
+            _ = erlang:cancel_timer(Ref),
+            ok;
+        error ->
+            ok
+    end,
+    case ensure_ownership(maps:remove(idle_poll, State0)) of
         {ok, State} ->
             poll_partitions(State);
         {{halt, Reason}, State} ->
@@ -781,8 +831,8 @@ schedule_partition_poll(State) ->
             [] -> Base;
             _ -> min(Base, lists:min(Pending))
         end,
-    erlang:send_after(Delay, self(), poll),
-    State#{consecutive_failures => 0, retry_delay_ms => Delay}.
+    Ref = erlang:send_after(Delay, self(), poll),
+    State#{idle_poll => Ref, consecutive_failures => 0, retry_delay_ms => Delay}.
 
 schedule_discovery_retry(State) ->
     {Failures, Delay} = retry_delay(

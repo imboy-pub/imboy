@@ -790,8 +790,9 @@ authorize_c2c_member_grants_test_() ->
         [
             {attachment_ds, [
                 {'find_by_path', 1, fun(_K) ->
-                    {ok, #{<<"scope">> => <<"c2c">>, <<"scope_ref">> => <<"c2c:1:2">>}}
-                end}
+                    {ok, #{<<"id">> => 1, <<"scope">> => <<"c2c">>, <<"scope_ref">> => <<"c2c:1:2">>}}
+                end},
+                {authorize_c2c_access, 2, fun(2, #{<<"id">> := 1}) -> true end}
             ]},
             {elib_oss, [{'presign_get_for_key', 3, fun(_B, _K, _E) -> {ok, <<"https://sig">>} end}]}
         ],

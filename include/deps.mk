@@ -194,9 +194,7 @@ dep_idna = hex 6.1.1 idna
 dep_hackney = git https://gitee.com/imboy-tripartite-deps/hackney.git 1.20.1
 dep_guanco = git https://gitee.com/imboy-tripartite-deps/guanco.git main
 
-# dep_simple_captcha = git https://github.com/ziyouchutuwenwu/simple_captcha.git master
-# 1years 8commits
-dep_simple_captcha = git https://github.com/ziyouchutuwenwu/simple_captcha.git master
+dep_simple_captcha = git https://github.com/ziyouchutuwenwu/simple_captcha.git 17f777d40c5ea943066dc73828924e18d60da2cc
 dep_eimp = git https://github.com/processone/eimp.git master
 # SEMVER library for Erlang
 # /erlware_commons/src/ec_semver.erl

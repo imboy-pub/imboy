@@ -66,7 +66,25 @@ version_and_signature_test_() ->
 version_and_signature() ->
     V = #{actor => 1, device => 2, session => 3},
     P = ordinary_session,
+    %% required 档位的租约判定以 e2ee 已编译进构建为前提（本仓 CI 构建未编译 e2ee）；
+    %% 纯桩 VM 里策略快照不可得，按"快照不可用保持原判定"桩死。
+    FeatureNames = imboy_feature:feature_names(),
     Mocks = [
+        {imboy_feature, [
+            {compiled, 1, fun(_) -> true end},
+            {feature_names, 0, fun() -> FeatureNames end}
+        ]},
+        {config_ds, [
+            {cached_policy_values, 0, fun() -> {error, policy_snapshot_unavailable} end},
+            %% env/2 与真实实现同语义：签发密钥 jwt_key 由本用例经 application env 提供
+            {env, 2, fun(Attr, Default) ->
+                case application:get_env(imboy, Attr) of
+                    {ok, Value} -> Value;
+                    _ -> Default
+                end
+            end},
+            {get, 2, fun(_, Default) -> Default end}
+        ]},
         {msg_journal_lease_repo, [
             {read, 5, fun(_, _, _, _, _) ->
                 {ok, #{now_ms => erlang:system_time(millisecond)}}

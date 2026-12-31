@@ -128,6 +128,25 @@ else
   exit 1
 fi
 
+# 清单、磁盘与入口三方一致，避免别名掩盖丢失的哈希文件。
+command -v jq >/dev/null || { bad "需要 jq 解析 manifest.json"; exit 1; }
+(
+  cd "$DIST"
+  jq -e '
+    [.files[].path | select(startswith("assets/"))] as $assets
+    | ($assets | sort) == ($ARGS.positional | sort)
+      and all(["cs-widget-.*[.]js", "cs-seat-.*[.]js", "cs-seat-.*[.]css"][];
+        . as $pattern | [$assets[] | select(test("^assets/" + $pattern + "$"))] | length == 1)
+  ' manifest.json --args assets/* >/dev/null
+) || { bad "Widget 或 Seat 哈希资产清单与磁盘不一致或入口不唯一"; exit 1; }
+
+check_digest() {
+  local path="$1" expected actual
+  expected="$(jq -er --arg path "$path" '[.files[] | select(.path == $path)]
+    | select(length == 1) | .[0].sha256' "$DIST/manifest.json")" || return 1
+  actual="$(shasum -a 256 "$DIST/$path" | awk '{print $1}')" || return 1
+  [[ "$expected" == "$actual" ]] || { echo "清单摘要不符 $path" >&2; return 1; }
+}
 # ── STEP 1：构建 v0（合成空壳页，模拟旧 artifact）────────────────────────────
 say "STEP 1 构建 v0 空壳页镜像（合成旧产物）"
 DRILL_WORKDIR="$(mktemp -d "${TMPDIR:-/tmp}/csww-dep01.XXXXXX")"
@@ -180,22 +199,41 @@ CODE_SEAT="$(curl -s -o /dev/null -w '%{http_code}' "${BASE}/seat/")"
 
 # ── STEP 4：缓存头断言（A04）+ v1 资产指纹 ───────────────────────────────────
 say "STEP 4 缓存策略断言 + v1 资产指纹"
-CC_L="$(curl -sI "${BASE}/loader.js" | tr -d '\r' | awk -F': ' 'tolower($1)=="cache-control"{print $2}')"
-CC_W="$(curl -sI "${BASE}/widget/" | tr -d '\r' | awk -F': ' 'tolower($1)=="cache-control"{print $2}')"
-CC_A="$(curl -sI "${BASE}/assets/cs-widget.js" | tr -d '\r' | awk -F': ' 'tolower($1)=="cache-control"{print $2}')"
-ET_L="$(curl -sI "${BASE}/loader.js" | tr -d '\r' | awk -F': ' 'tolower($1)=="etag"{print $2}')"
-[[ "$CC_L" == *"must-revalidate"* && "$CC_L" != *"immutable"* ]] \
-  && ok "loader.js 短缓存+强制协商：${CC_L}" || bad "loader.js 缓存头异常：${CC_L}"
-[[ "$CC_W" == *"no-cache"* ]] && ok "widget HTML no-cache：${CC_W}" || bad "widget HTML 缓存头异常：${CC_W}"
-[[ "$CC_A" == *"must-revalidate"* && "$CC_A" != *"immutable"* ]] \
-  && ok "assets 无 hash 文件名走协商缓存：${CC_A}" || bad "assets 缓存头异常：${CC_A}"
-[[ -n "$ET_L" ]] && ok "loader.js ETag 协商校验存在" || bad "loader.js 缺 ETag"
-HASH_LOADER_V1="$(curl -s "${BASE}/loader.js" | shasum -a 256 | awk '{print $1}')"
-HASH_ASSET_V1="$(curl -s "${BASE}/assets/cs-widget.js" | shasum -a 256 | awk '{print $1}')"
-HASH_HTML_V1="$(curl -s "${BASE}/widget/" | shasum -a 256 | awk '{print $1}')"
-HASH_SEATJS_V1="$(curl -s "${BASE}/seat-assets/cs-seat.v1.js" | shasum -a 256 | awk '{print $1}')"
-HASH_SEATCSS_V1="$(curl -s "${BASE}/seat-assets/cs-seat.v1.css" | shasum -a 256 | awk '{print $1}')"
-ok "v1 资产指纹已记录 loader=${HASH_LOADER_V1:0:12} asset=${HASH_ASSET_V1:0:12} html=${HASH_HTML_V1:0:12} seat-js=${HASH_SEATJS_V1:0:12} seat-css=${HASH_SEATCSS_V1:0:12}"
+verify_assets() {
+  local file path cache status cc route
+  for file in "$DIST"/{loader.js,manifest.json,manifest.sha256,health.txt,widget/index.html,seat/index.html} \
+              "$DIST"/{widget-assets/cs-widget.v2.js,seat-assets/cs-seat.v1.js,seat-assets/cs-seat.v1.css} \
+              "$DIST"/assets/*; do
+    path="${file#"$DIST"/}"
+    route="$path"
+    case "$path" in
+      assets/*)
+        [[ "$path" =~ ^assets/[A-Za-z0-9_-]+-[A-Za-z0-9_-]{8,}[.](js|css)$ ]] || {
+          bad "未识别的哈希资产 $path"; exit 1;
+        }
+        cache="public, max-age=31536000, immutable" ;;
+      loader.js|widget-assets/*|seat-assets/*) cache="no-cache, must-revalidate" ;;
+      *) cache="no-store" ;;
+    esac
+    case "$path" in
+      manifest.json|manifest.sha256) ;;
+      *) check_digest "$path" || { bad "清单校验失败 $path"; exit 1; } ;;
+    esac
+    if [[ "$path" == widget/index.html ]]; then route=widget/; fi
+    status="$(curl -fsS --max-time 15 -D "$DRILL_WORKDIR/headers" -o "$DRILL_WORKDIR/body" \
+      -w '%{http_code}' "$BASE/$route")" || { bad "请求失败 $route"; exit 1; }
+    [[ "$status" == 200 ]] && cmp -s "$file" "$DRILL_WORKDIR/body" || {
+      bad "HTTP $status 或内容不符 $route"; exit 1;
+    }
+    cc="$(tr -d '\r' < "$DRILL_WORKDIR/headers" | awk -F': ' 'tolower($1)=="cache-control"{print $2}')"
+    [[ "$cc" == "$cache" ]] || { bad "$route 缓存头异常 $cc"; exit 1; }
+    if [[ "$path" == loader.js ]]; then
+      grep -Eiq '^etag: .+' "$DRILL_WORKDIR/headers" || { bad "loader.js 缺 ETag"; exit 1; }
+    fi
+    ok "HTTP 200 $route 内容一致 $cc"
+  done
+}
+verify_assets
 
 # ── STEP 5：SSE 经容器反代断言（A05，可选）───────────────────────────────────
 say "STEP 5 SSE 经容器反代断言（可选）"
@@ -240,11 +278,7 @@ STARTED_AFTER="$(docker inspect -f '{{.State.StartedAt}}' "$CTR")"
   && ok "restart 生效（同一容器新启动实例）" || bad "restart 断言异常"
 RUNNING_IMG="$(docker inspect -f '{{.Image}}' "$CTR")"
 [[ "$RUNNING_IMG" == "$DIGEST_V1" ]] && ok "restart 后镜像 digest 不变" || bad "restart 后镜像 digest 变化"
-HASH_LOADER_R="$(curl -s "${BASE}/loader.js" | shasum -a 256 | awk '{print $1}')"
-HASH_ASSET_R="$(curl -s "${BASE}/assets/cs-widget.js" | shasum -a 256 | awk '{print $1}')"
-HASH_SEATJS_R="$(curl -s "${BASE}/seat-assets/cs-seat.v1.js" | shasum -a 256 | awk '{print $1}')"
-[[ "$HASH_LOADER_R" == "$HASH_LOADER_V1" && "$HASH_ASSET_R" == "$HASH_ASSET_V1" && "$HASH_SEATJS_R" == "$HASH_SEATJS_V1" ]] \
-  && ok "restart 后静态资产 hash 不变（含 seat-assets）" || bad "restart 后资产 hash 变化（seat-js ${HASH_SEATJS_R:0:12} vs ${HASH_SEATJS_V1:0:12}）"
+verify_assets
 if [[ -n "${DRYRUN_KEYFILES:-}" ]]; then
   KEYHASH_AFTER="$(printf '%s' "${DRYRUN_KEYFILES}" | tr ',' '\n' | sort | xargs shasum -a 256 | shasum -a 256 | awk '{print $1}')"
   [[ "$KEYHASH_BEFORE" == "$KEYHASH_AFTER" ]] && ok "key 文件 restart 前后指纹一致（key 稳定）" || bad "key 文件指纹变化"

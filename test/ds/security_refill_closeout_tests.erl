@@ -108,7 +108,7 @@ install(device, F) ->
 install(group_mode, F) ->
     meck:expect(group_repo, find_by_id, fun(11, _) -> F() end);
 install(billing, F) ->
-    meck:expect(billing_subscription_ds, find_active_by_tenant, fun(0) -> F() end).
+    meck:expect(billing_subscription_ds, find_active_by_billing_group, fun(0) -> F() end).
 stale_loader_is_retried(Kind) ->
     Parent = self(),
     Calls = atomics:new(1, []),

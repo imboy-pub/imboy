@@ -59,3 +59,22 @@ delete_case(Kind) ->
             ?assertEqual(Kind =:= matching, get(deleted) =:= true)
         end
     ).
+
+client_put_snapshot_test() ->
+    Internal = <<"http://garage:3900">>,
+    Public = <<"http://127.0.0.1:53129">>,
+    Cfg = #{endpoint => Internal, public_endpoint => Public},
+    Sign = fun(Endpoint, Config) ->
+        Snapshot = #{endpoint => Endpoint, garage_config => Config,
+                     container => <<"qa">>, key => <<"one.png">>},
+        attachment_storage_garage:presign_put_snapshot(Snapshot, <<"image/png">>, 60)
+    end,
+    {ok, Url} = Sign(Internal, Cfg),
+    ?assertMatch(<<"http://127.0.0.1:53129/qa/one.png?", _/binary>>, Url),
+    ?assertMatch({ok, <<"http://127.0.0.1:53129/qa/one.png?", _/binary>>},
+                 Sign(Public, #{endpoint => Public})),
+    ?assertEqual({error, internal_endpoint_not_client_reachable},
+                 Sign(Internal, #{endpoint => Internal})),
+    ?assertEqual({error, invalid_public_endpoint},
+                 Sign(Internal, Cfg#{public_endpoint => <<>>})),
+    ?assertEqual({error, location_changed}, Sign(Public, Cfg)).

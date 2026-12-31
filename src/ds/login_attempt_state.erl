@@ -12,7 +12,7 @@
 -define(MAX_ATTEMPTS_DEFAULT, 5).
 -define(LOCK_DURATION_MIN_DEFAULT, 30).
 -define(IP_RATES_DEFAULT, #{
-    passport_per_ip => {10, 60000},
+    passport_per_ip => {100, 60000},
     api_per_ip => {60, 60000},
     oidc_request => {100, 3600000}
 }).

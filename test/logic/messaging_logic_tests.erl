@@ -293,17 +293,17 @@ offline_c2c_counts_after_read_test_() ->
         end
     ).
 
-offline_c2c_filtered_page_advances_test() ->
+offline_c2c_filtered_page_advances_test_() ->
     check_c2c_envelope_pages(advance).
 
-offline_c2c_marker_failure_is_retryable_test() ->
+offline_c2c_marker_failure_is_retryable_test_() ->
     check_c2c_envelope_pages(marker_failure).
 
-offline_c2c_filter_scan_limit_is_retryable_test() ->
+offline_c2c_filter_scan_limit_is_retryable_test_() ->
     check_c2c_envelope_pages(scan_limit).
 
 check_c2c_envelope_pages(Scenario) ->
-    pure_mock_fixture:run(fun() -> check_c2c_envelope_pages_on_peer(Scenario) end).
+    pure_mock_fixture:isolated(fun() -> check_c2c_envelope_pages_on_peer(Scenario) end).
 
 check_c2c_envelope_pages_on_peer(Scenario) ->
     Uid = 12345,

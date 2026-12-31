@@ -99,9 +99,9 @@ web_credential_login_registration_failure_does_not_kick_or_sign_test() ->
     end).
 
 web_credential_login_rejects_nonhuman_and_disabled_before_registration_test() ->
-    lists:foreach(
-        fun({Type, Status}) ->
-            credential_case(ok, fun() ->
+    credential_case(ok, fun() ->
+        lists:foreach(
+            fun({Type, Status}) ->
                 meck:expect(user_ds, find_by_id, fun(?UID, <<"status,account_type">>) ->
                     #{<<"status">> => Status, <<"account_type">> => Type}
                 end),
@@ -114,10 +114,10 @@ web_credential_login_rejects_nonhuman_and_disabled_before_registration_test() ->
                 ?assertEqual(0, meck:num_calls(user_device_ds, register_web, '_')),
                 ?assertEqual(0, meck:num_calls(user_device_logic, kick_device, '_')),
                 ?assertEqual(0, meck:num_calls(token_ds, encrypt_token, '_'))
-            end)
-        end,
-        [{1, 1}, {2, 1}, {3, 1}, {0, 0}, {0, -1}]
-    ).
+            end,
+            [{1, 1}, {2, 1}, {3, 1}, {0, 0}, {0, -1}]
+        )
+    end).
 
 web_credential_login_registers_then_kicks_then_signs_test() ->
     credential_case(ok, fun() ->
@@ -439,9 +439,11 @@ web_qr_create_fixes_platform_and_bounds_device_fields_test() ->
             ),
             ?assertEqual(200, maps:get(status, Req))
         end
-    ),
-    lists:foreach(
-        fun(Body) ->
+    ).
+
+web_qr_create_rejects_invalid_device_fields_test_() ->
+    [
+        ?_test(
             with_qr(cache, Body, fun() ->
                 {stop, Req, _} = qr_login_handler:handle_request(
                     #{method => <<"POST">>},
@@ -450,47 +452,43 @@ web_qr_create_fixes_platform_and_bounds_device_fields_test() ->
                 ?assertEqual(400, maps:get(code, Req)),
                 ?assertEqual(0, meck:num_calls(imboy_cache, set, '_'))
             end)
-        end,
-        [
+        )
+     || Body <- [
             #{<<"device_id">> => binary:copy(<<"x">>, 129)},
             #{<<"device_id">> => <<"web-did">>, <<"device_name">> => 42},
             #{<<"device_id">> => <<"web-did">>, <<"device_name">> => binary:copy(<<"x">>, 81)},
             {raw_json, <<"{\"device_id\":\"web-did\",\"device_name\":\"", 255, "\"}">>}
         ]
-    ).
+    ].
 
-web_qr_consumers_reject_mixed_session_test() ->
-    lists:foreach(
-        fun(Authority) ->
-            lists:foreach(
-                fun({Purpose, Platform}) ->
-                    with_qr(Authority, #{<<"session_token">> => <<"session">>}, fun() ->
-                        mock_session(Authority, qr_session(Purpose, Platform)),
-                        {stop, Status, _} = qr_login_handler:handle_request(
-                            #{method => <<"GET">>},
-                            ?WEB#{action => status}
-                        ),
-                        ?assertEqual(403, maps:get(code, Status)),
-                        {stop, Cancel, _} = qr_login_handler:handle_request(
-                            #{method => <<"POST">>},
-                            ?WEB#{action => cancel}
-                        ),
-                        ?assertEqual(403, maps:get(code, Cancel)),
-                        ?assertMatch({ok, _, _}, qr_login_sse_handler:init(#{}, ?WEB)),
-                        ?assertEqual(
-                            0, meck:num_calls(qr_login_session_ds, claim_login_token, '_')
-                        ),
-                        ?assertEqual(
-                            0, meck:num_calls(qr_login_session_ds, transition_cancel, '_')
-                        ),
-                        ?assertEqual(0, meck:num_calls(cowboy_req, stream_reply, '_'))
-                    end)
-                end,
-                [{<<"seat">>, <<"web">>}, {<<"human">>, <<"ios">>}]
-            )
-        end,
-        [cache, pg]
-    ).
+web_qr_consumers_reject_mixed_session_test_() ->
+    [
+        ?_test(
+            with_qr(Authority, #{<<"session_token">> => <<"session">>}, fun() ->
+                mock_session(Authority, qr_session(Purpose, Platform)),
+                {stop, Status, _} = qr_login_handler:handle_request(
+                    #{method => <<"GET">>},
+                    ?WEB#{action => status}
+                ),
+                ?assertEqual(403, maps:get(code, Status)),
+                {stop, Cancel, _} = qr_login_handler:handle_request(
+                    #{method => <<"POST">>},
+                    ?WEB#{action => cancel}
+                ),
+                ?assertEqual(403, maps:get(code, Cancel)),
+                ?assertMatch({ok, _, _}, qr_login_sse_handler:init(#{}, ?WEB)),
+                ?assertEqual(
+                    0, meck:num_calls(qr_login_session_ds, claim_login_token, '_')
+                ),
+                ?assertEqual(
+                    0, meck:num_calls(qr_login_session_ds, transition_cancel, '_')
+                ),
+                ?assertEqual(0, meck:num_calls(cowboy_req, stream_reply, '_'))
+            end)
+        )
+     || Authority <- [cache, pg],
+        {Purpose, Platform} <- [{<<"seat">>, <<"web">>}, {<<"human">>, <<"ios">>}]
+    ].
 
 qr_registration_failure_precedes_signing_despite_authority_setting_test() ->
     lists:foreach(
@@ -515,40 +513,36 @@ qr_registration_failure_precedes_signing_despite_authority_setting_test() ->
         [cache, pg]
     ).
 
-web_qr_epoch_unknown_never_signs_confirms_or_notifies_test() ->
-    lists:foreach(
-        fun(Authority) ->
-            lists:foreach(
-                fun(EpochResult) ->
-                    with_qr(Authority, #{<<"qr_token">> => <<"qr">>}, fun() ->
-                        mock_session(Authority, qr_session(<<"human">>, <<"web">>)),
-                        meck:expect(qr_login_logic, log_device_login, fun(_, _, _, _) ->
-                            {ok, 456}
-                        end),
-                        with_mocks(
-                            [{auth_session_ds, [{current_epoch, fun(?UID) -> EpochResult end}]}],
-                            fun() ->
-                                {stop, Req, _} = qr_login_handler:handle_request(
-                                    #{method => <<"POST">>},
-                                    #{action => confirm, current_uid => ?UID}
-                                ),
-                                ?assertEqual(503, maps:get(status, Req)),
-                                ?assertEqual(0, meck:num_calls(token_ds, encrypt_token, '_')),
-                                ?assertEqual(0, meck:num_calls(token_ds, encrypt_web_token, '_')),
-                                ?assertEqual(
-                                    0, meck:num_calls(qr_login_session_ds, transition_confirm, '_')
-                                ),
-                                ?assertEqual(0, meck:num_calls(qr_login_event_ds, notify, '_')),
-                                ?assertEqual(0, meck:num_calls(imboy_cache, set, '_'))
-                            end
-                        )
-                    end)
-                end,
-                [{error, db_down}, undefined, {ok, 0}, {ok, <<"7">>}]
-            )
-        end,
-        [cache, pg]
-    ).
+web_qr_epoch_unknown_never_signs_confirms_or_notifies_test_() ->
+    [
+        ?_test(
+            with_qr(Authority, #{<<"qr_token">> => <<"qr">>}, fun() ->
+                mock_session(Authority, qr_session(<<"human">>, <<"web">>)),
+                meck:expect(qr_login_logic, log_device_login, fun(_, _, _, _) ->
+                    {ok, 456}
+                end),
+                with_mocks(
+                    [{auth_session_ds, [{current_epoch, fun(?UID) -> EpochResult end}]}],
+                    fun() ->
+                        {stop, Req, _} = qr_login_handler:handle_request(
+                            #{method => <<"POST">>},
+                            #{action => confirm, current_uid => ?UID}
+                        ),
+                        ?assertEqual(503, maps:get(status, Req)),
+                        ?assertEqual(0, meck:num_calls(token_ds, encrypt_token, '_')),
+                        ?assertEqual(0, meck:num_calls(token_ds, encrypt_web_token, '_')),
+                        ?assertEqual(
+                            0, meck:num_calls(qr_login_session_ds, transition_confirm, '_')
+                        ),
+                        ?assertEqual(0, meck:num_calls(qr_login_event_ds, notify, '_')),
+                        ?assertEqual(0, meck:num_calls(imboy_cache, set, '_'))
+                    end
+                )
+            end)
+        )
+     || Authority <- [cache, pg],
+        EpochResult <- [{error, db_down}, undefined, {ok, 0}, {ok, <<"7">>}]
+    ].
 
 %% Web and legacy consumers share the PG claim even with a stale cache setting.
 %% These DS mocks verify handler routing; PG atomicity is covered by

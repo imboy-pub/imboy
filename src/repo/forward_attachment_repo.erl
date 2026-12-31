@@ -1,7 +1,12 @@
 -module(forward_attachment_repo).
 -moduledoc "受控附件转发的事务引用和目标会话读授权。".
 -export([
-    with_context/2, mark_committed/2, accept_tx/6, authorize/2, transaction/1, writable_group_tx/2
+    with_context/2,
+    mark_committed/2,
+    accept_tx/6,
+    authorize/2, authorize/3,
+    transaction/1,
+    writable_group_tx/2
 ]).
 
 -include_lib("epgsql/include/epgsql.hrl").
@@ -307,18 +312,22 @@ rollback_reason(#error{code = <<"40P01">>} = Reason) -> Reason;
 rollback_reason(Reason) -> {forward_attachment, Reason}.
 
 %% The SECURITY DEFINER function reads only the target audience and parent policy.
-authorize(Key, Uid) when is_binary(Key), is_integer(Uid), Uid > 0 ->
-    DiscussionEnabled = discussion_enabled(),
-    case
-        elib_pg:query(
-            <<"SELECT public.fn_forward_attachment_authorize($1,$2,$3) AS allowed">>,
-            [Key, Uid, DiscussionEnabled]
-        )
-    of
+authorize(Key, Uid) ->
+    authorize(Key, Uid, undefined).
+
+authorize(Key, Uid, Conn) when is_binary(Key), is_integer(Uid), Uid > 0 ->
+    Sql = <<"SELECT public.fn_forward_attachment_authorize($1,$2,$3) AS allowed">>,
+    Args = [Key, Uid, discussion_enabled()],
+    Result =
+        case Conn of
+            undefined -> elib_pg:query(Sql, Args);
+            _ -> elib_pg:query(Conn, Sql, Args)
+        end,
+    case Result of
         {ok, [#{<<"allowed">> := true}]} -> true;
         _ -> false
     end;
-authorize(_, _) ->
+authorize(_, _, _) ->
     false.
 
 discussion_enabled() ->

@@ -275,6 +275,14 @@ heartbeat_leg(#{sender := Sender, did := Did} = S) ->
 %% --- terminal and journal-down errors never retry-loop in the sync path ---
 journal_error_leg(#{sender := Sender, did := Did, peer := Peer} = S) ->
     ok = meck:new(imboy_journal, [non_strict, no_link, passthrough]),
+    try
+        check_journal_errors(Sender, Did, Peer)
+    after
+        ok = meck:unload(imboy_journal)
+    end,
+    S.
+
+check_journal_errors(Sender, Did, Peer) ->
     meck:expect(imboy_journal, set_lease_fence, 4, {error, {journal_unavailable, down}}),
     {error, {journal_unavailable, down}} =
         msg_journal_lease_revoke:rotate_key_sync({user, Sender}, 1500),
@@ -286,14 +294,26 @@ journal_error_leg(#{sender := Sender, did := Did, peer := Peer} = S) ->
     ),
     {error, lease_capacity_exceeded} =
         msg_journal_lease_revoke:rotate_key_sync({user, Sender}, 1500),
+    ok = meck:reset(imboy_journal),
     %% The async entry points return immediately (revocation not blocked).
     T0 = erlang:monotonic_time(millisecond),
     ok = msg_journal_lease_revoke:rotate_user(Sender),
     ok = msg_journal_lease_revoke:rotate_device(Sender, Did),
     ok = msg_journal_lease_revoke:rotate_relation(Sender, Peer),
     true = erlang:monotonic_time(millisecond) - T0 < 200,
-    ok = meck:unload(imboy_journal),
-    S.
+    %% Keep the terminal error installed until all three workers have hit it.
+    %% Otherwise a delayed worker can rotate the real fence in the next leg.
+    Keys = [
+        {user, tenant(), Sender},
+        {device, tenant(), Sender, Did},
+        {relation, tenant(), Sender, Peer}
+    ],
+    lists:foreach(
+        fun(Key) ->
+            ok = meck:wait(imboy_journal, set_lease_fence, [Key, 1, revoked, '_'], 5000)
+        end,
+        Keys
+    ).
 
 %% --- idempotent rotation: repeated calls keep advancing the fence ---
 repeated_rotation_leg(

@@ -16,6 +16,28 @@
     {login_attempt_clock, [{'now_ms', 0, fun limiter_test_support:clock_now/0}]}
 ).
 
+%% User-approved product default: broaden NAT/IP passport bucket only.
+passport_default_ip_rate_test() ->
+    Old = application:get_env(imboy, limiter_ip_rates),
+    try
+        ok = application:unset_env(imboy, limiter_ip_rates),
+        ?assertEqual(
+            #{
+                passport_per_ip => {100, 60000},
+                api_per_ip => {60, 60000},
+                oidc_request => {100, 3600000}
+            },
+            login_attempt_state:init_ip_rates()
+        ),
+        ok = application:set_env(imboy, limiter_ip_rates, #{passport_per_ip => {10, 60000}}),
+        ?assertEqual(#{passport_per_ip => {10, 60000}}, login_attempt_state:init_ip_rates())
+    after
+        case Old of
+            undefined -> application:unset_env(imboy, limiter_ip_rates);
+            {ok, Value} -> application:set_env(imboy, limiter_ip_rates, Value)
+        end
+    end.
+
 ensure_server() ->
     limiter_test_support:clock_init(),
     limiter_test_support:ensure_owner().

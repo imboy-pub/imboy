@@ -211,7 +211,7 @@ peer_ip(Req) ->
 %% 否则一律用直连 IP。
 %%
 %% 此前的实现无条件采信 XFF 首段，而本函数是 throttle_middleware 的
-%% passport_per_ip(10/min) 与 api_per_ip(60/min) 两个限流桶的 key 来源：
+%% passport_per_ip(100/min) 与 api_per_ip(60/min) 两个限流桶的 key 来源：
 %% 每个请求带一个随机 `X-Forwarded-For: 1.2.3.x` 就能让桶 key 每次都新，
 %% 全站 IP 维度限流 100% 失效 —— 登录爆破、验证码轰炸、注册刷量的防护
 %% 一起归零。这个洞同时是验证码爆破链的放大器。

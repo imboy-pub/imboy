@@ -1,6 +1,6 @@
 -module(msg_c2c_input_tests).
 -include_lib("eunit/include/eunit.hrl").
--include("eunit_setup.hrl").
+
 
 %%%===================================================================
 %%% c2c_input/3（typing 输入状态转发）测试
@@ -8,13 +8,13 @@
 %%%===================================================================
 
 input_forwards_when_friend_online_test_() ->
-    ?WITH_MECKS(
+    isolated_mocks(
         [
             {friend_ds, [{'is_friend', 2, fun(7, 5) -> true end}]},
             {user_logic, [{'is_online', 1, fun(7) -> true end}]},
-            {imboy_message_helper, [
-                {'encode_and_send', 4, fun(ToId, MsgId, Msg, Type) ->
-                    self() ! {sent, ToId, MsgId, maps:get(<<"action">>, Msg), Type},
+            {message_ds, [
+                {'send_next', 4, fun(ToId, MsgId, Msg, Type) ->
+                    self() ! {sent, ToId, MsgId, maps:get(<<"action">>, jsone:decode(Msg)), Type},
                     ok
                 end}
             ]}
@@ -33,7 +33,8 @@ input_forwards_when_friend_online_test_() ->
                     ?assertEqual(7, ToId),
                     ?assertEqual(<<"typ1">>, MsgId),
                     ?assertEqual(<<"message_input">>, Action),
-                    ?assertEqual(<<"c2c">>, Type)
+                    ?assertEqual([0], Type),
+                    ?assertEqual(1, meck:num_calls(message_ds, send_next, 4))
             after 100 ->
                 ?assert(false, "input not forwarded")
             end
@@ -41,13 +42,13 @@ input_forwards_when_friend_online_test_() ->
     ).
 
 input_forwards_when_online_status_is_hidden_test_() ->
-    ?WITH_MECKS(
+    isolated_mocks(
         [
             {friend_ds, [{'is_friend', 2, fun(7, 5) -> true end}]},
             {user_logic, [{'is_online', 1, fun(7) -> true end}]},
             {user_setting_ds, [{'chat_state_hide', 1, fun(7) -> true end}]},
-            {imboy_message_helper, [
-                {'encode_and_send', 4, fun(ToId, _MsgId, _Msg, _Type) ->
+            {message_ds, [
+                {'send_next', 4, fun(ToId, _MsgId, _Msg, _Type) ->
                     self() ! {sent, ToId},
                     ok
                 end}
@@ -72,12 +73,12 @@ input_forwards_when_online_status_is_hidden_test_() ->
     ).
 
 input_dropped_when_offline_test_() ->
-    ?WITH_MECKS(
+    isolated_mocks(
         [
             {friend_ds, [{'is_friend', 2, fun(_, _) -> true end}]},
             {user_logic, [{'is_online', 1, fun(_) -> false end}]},
-            {imboy_message_helper, [
-                {'encode_and_send', 4, fun(_, _, _, _) ->
+            {message_ds, [
+                {'send_next', 4, fun(_, _, _, _) ->
                     self() ! sent_unexpected,
                     ok
                 end}
@@ -96,12 +97,12 @@ input_dropped_when_offline_test_() ->
     ).
 
 input_dropped_when_not_friend_test_() ->
-    ?WITH_MECKS(
+    isolated_mocks(
         [
             {friend_ds, [{'is_friend', 2, fun(_, _) -> false end}]},
             {user_logic, [{'is_online', 1, fun(_) -> true end}]},
-            {imboy_message_helper, [
-                {'encode_and_send', 4, fun(_, _, _, _) ->
+            {message_ds, [
+                {'send_next', 4, fun(_, _, _, _) ->
                     self() ! sent_unexpected,
                     ok
                 end}
@@ -124,12 +125,12 @@ input_dropped_when_not_friend_test_() ->
 %%===================================================================
 
 coalesce_drops_second_input_within_window_test_() ->
-    ?WITH_MECKS(
+    isolated_mocks(
         [
             {friend_ds, [{'is_friend', 2, fun(7, 5) -> true end}]},
             {user_logic, [{'is_online', 1, fun(7) -> true end}]},
-            {imboy_message_helper, [
-                {'encode_and_send', 4, fun(_ToId, MsgId, _Msg, _Type) ->
+            {message_ds, [
+                {'send_next', 4, fun(_ToId, MsgId, _Msg, _Type) ->
                     self() ! {sent, MsgId},
                     ok
                 end}
@@ -155,12 +156,12 @@ coalesce_drops_second_input_within_window_test_() ->
     ).
 
 coalesce_passes_after_window_expires_test_() ->
-    ?WITH_MECKS(
+    isolated_mocks(
         [
             {friend_ds, [{'is_friend', 2, fun(7, 5) -> true end}]},
             {user_logic, [{'is_online', 1, fun(7) -> true end}]},
-            {imboy_message_helper, [
-                {'encode_and_send', 4, fun(_ToId, MsgId, _Msg, _Type) ->
+            {message_ds, [
+                {'send_next', 4, fun(_ToId, MsgId, _Msg, _Type) ->
                     self() ! {sent, MsgId},
                     ok
                 end}
@@ -182,12 +183,12 @@ coalesce_passes_after_window_expires_test_() ->
     ).
 
 stale_client_ts_dropped_test_() ->
-    ?WITH_MECKS(
+    isolated_mocks(
         [
             {friend_ds, [{'is_friend', 2, fun(7, 5) -> true end}]},
             {user_logic, [{'is_online', 1, fun(7) -> true end}]},
-            {imboy_message_helper, [
-                {'encode_and_send', 4, fun(_ToId, MsgId, _Msg, _Type) ->
+            {message_ds, [
+                {'send_next', 4, fun(_ToId, MsgId, _Msg, _Type) ->
                     self() ! {sent, MsgId},
                     ok
                 end}
@@ -223,12 +224,12 @@ stale_client_ts_dropped_test_() ->
     ).
 
 min_zero_passes_everything_test_() ->
-    ?WITH_MECKS(
+    isolated_mocks(
         [
             {friend_ds, [{'is_friend', 2, fun(7, 5) -> true end}]},
             {user_logic, [{'is_online', 1, fun(7) -> true end}]},
-            {imboy_message_helper, [
-                {'encode_and_send', 4, fun(_ToId, MsgId, _Msg, _Type) ->
+            {message_ds, [
+                {'send_next', 4, fun(_ToId, MsgId, _Msg, _Type) ->
                     self() ! {sent, MsgId},
                     ok
                 end}
@@ -257,3 +258,6 @@ receive_all(N, Acc) ->
         {sent, MsgId} -> receive_all(N - 1, [MsgId | Acc])
     after 200 -> Acc
     end.
+
+isolated_mocks(Mocks, Test) ->
+    pure_mock_fixture:isolated(fun() -> pure_mock_fixture:with_mocks(Mocks, Test) end).

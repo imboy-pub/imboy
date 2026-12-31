@@ -4,7 +4,7 @@
 %%%===================================================================
 %%% @doc elib_req:get_client_ip/1 受信代理语义测试
 %%%
-%%% 背景：该函数是 throttle_middleware 的 passport_per_ip(10/min) 与
+%%% 背景：该函数是 throttle_middleware 的 passport_per_ip(100/min) 与
 %%% api_per_ip(60/min) 两个限流桶的 key 来源。此前无条件采信
 %%% x-forwarded-for 首段 —— 每个请求带一个随机 XFF 就能让桶 key 每次都新，
 %%% 全站 IP 维度限流 100% 失效（登录爆破 / 验证码轰炸 / 注册刷量）。

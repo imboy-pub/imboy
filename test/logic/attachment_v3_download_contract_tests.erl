@@ -35,17 +35,22 @@
 contract_test_() ->
     {foreach,
         fun() ->
-            application:set_env(imboy, jwt_key, ?JWT_KEY),
+            Keys = [jwt_key, talk_record_export_download_ttl_seconds, talk_record_playback_ttl_seconds],
+            Previous = [{K, application:get_env(imboy, K)} || K <- Keys],
             meck:new([elib_pg, attachment_ds, attachment_storage, attachment_repo, channel_ds], [
                 passthrough, no_link
             ]),
             meck:expect(channel_ds, find_ids_by_avatar, fun(_) -> {ok, []} end),
-            ok
+            ok = application:set_env(imboy, jwt_key, ?JWT_KEY),
+            Previous
         end,
-        fun(_) ->
-            meck:unload([elib_pg, attachment_ds, attachment_storage, attachment_repo, channel_ds]),
-            application:unset_env(imboy, jwt_key),
-            ok
+        fun(Previous) ->
+            try
+                meck:unload([elib_pg, attachment_ds, attachment_storage, attachment_repo, channel_ds])
+            after
+                %% 同一 VM 后续 WAL 夹具仍需启动时的配置。
+                lists:foreach(fun restore_env/1, Previous)
+            end
         end,
         [
             {"download response schema (url/expires_at/method)", fun download_schema/0},
@@ -59,6 +64,9 @@ contract_test_() ->
             {"no-credential response headers", fun no_credential_headers/0},
             {"ttl matrix constants frozen", fun ttl_matrix_frozen/0}
         ]}.
+
+restore_env({K, undefined}) -> application:unset_env(imboy, K);
+restore_env({K, {ok, V}}) -> application:set_env(imboy, K, V).
 
 %% ===== 合同 §1：下载响应 schema =====
 

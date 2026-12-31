@@ -61,6 +61,11 @@ revoked_actor_cannot_reconcile_or_replay_test() ->
     end).
 
 completion_hash_query_bound_to_same_record_capture_test() ->
+    pure_mock_fixture:run(fun() ->
+        completion_hash_query_bound_to_same_record_capture_test_isolated()
+    end).
+
+completion_hash_query_bound_to_same_record_capture_test_isolated() ->
     meck:new(elib_pg, [non_strict, no_link]),
     try
         meck:expect(elib_pg, query, fun(conn, Sql, [1]) ->
@@ -78,6 +83,9 @@ completion_hash_query_bound_to_same_record_capture_test() ->
     end.
 
 conflict_has_explicit_http_status_test() ->
+    pure_mock_fixture:run(fun() -> conflict_has_explicit_http_status_test_isolated() end).
+
+conflict_has_explicit_http_status_test_isolated() ->
     meck:new(elib_response, [non_strict, no_link]),
     try
         meck:expect(elib_response, error_with_status, fun(req, S, _, Code) -> {S, Code} end),
@@ -113,6 +121,9 @@ body() ->
     }.
 complete() -> talk_record_job_logic:complete(7, 1, <<"\"1\"">>, <<"new-key">>, body()).
 with_mocks(Status, F) ->
+    pure_mock_fixture:run(fun() -> with_mocks_isolated(Status, F) end).
+
+with_mocks_isolated(Status, F) ->
     Mods = [elib_pg, talk_record_repo, talk_record_idempotency_repo, talk_record_job_worker],
     lists:foreach(fun(M) -> meck:new(M, [non_strict, no_link]) end, Mods),
     try

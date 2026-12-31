@@ -4,7 +4,7 @@
 %%%===================================================================
 %%% @doc billing_meter — 用量软计量埋点（金钱相邻，消息热路径 fire-and-forget）
 %%%
-%%% meter/2 在消息发送成功路径被旁路调用：解析单租户 (tenant_id=0) 活跃订阅
+%%% meter/2 在消息发送成功路径被旁路调用：解析默认分组 (billing_group_id=0) 活跃订阅
 %%% id（imboy_cache 缓存 5 分钟，避免每条消息查库），再裸累加用量。
 %%%
 %%% ⚠️ 金钱红线：绝不调用 billing_logic:report_usage —— 它超配额会返回
@@ -14,8 +14,7 @@
 %%%
 %%% 失败只 WARN，绝不抛错影响主投递（外层 meter/2 已 fire-and-forget）。
 %%%
-%%% ponytail: 单租户硬取 tenant_id=0。真多租户须换 uid→tenant→sub 映射
-%%%   （从发送者 uid 解析所属租户，再取该租户活跃订阅），并把缓存键带上 tenant。
+%%% 消息用量只计入默认计费分组。
 %%% @end
 %%%===================================================================
 
@@ -25,10 +24,10 @@
 
 -include("log.hrl").
 
-%% 单租户逻辑租户 id（billing 多租户实体表未落地，硬取 0）
--define(TENANT_ID, 0).
+%% 默认计费分组
+-define(BILLING_GROUP_ID, 0).
 %% 活跃订阅 id 缓存键与 TTL（秒）：避免每条消息查库
--define(SUB_CACHE_KEY, {billing_meter, active_sub, 0}).
+-define(SUB_CACHE_KEY, {billing_meter, active_sub, ?BILLING_GROUP_ID}).
 -define(SUB_CACHE_TTL, 300).
 
 %% @doc 计量一次用量（fire-and-forget）：异步累加，绝不阻塞主返回。
@@ -67,7 +66,7 @@ do_meter(Metric, Delta) ->
             ok
     end.
 
-%% @doc 解析单租户活跃订阅 id，正结果缓存 5 分钟；未知/无订阅不驻留。
+%% @doc 解析默认分组活跃订阅 id，正结果缓存 5 分钟；未知/无订阅不驻留。
 -spec active_sub_id() -> integer() | undefined.
 active_sub_id() ->
     Fun = fun() ->
@@ -80,7 +79,7 @@ active_sub_id() ->
 
 -spec lookup_active_sub_id() -> integer() | undefined.
 lookup_active_sub_id() ->
-    Sub = billing_subscription_ds:find_active_by_tenant(?TENANT_ID),
+    Sub = billing_subscription_ds:find_active_by_billing_group(?BILLING_GROUP_ID),
     case maps:get(<<"id">>, Sub, undefined) of
         Id when is_integer(Id) -> Id;
         _ -> undefined

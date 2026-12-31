@@ -3,8 +3,8 @@
 -include_lib("eunit/include/eunit.hrl").
 -include("error_code.hrl").
 
-group_join_without_journal_room_is_rejected_test() ->
-    pure_mock_fixture:run(fun() ->
+group_join_without_journal_room_is_rejected_test_() ->
+    pure_mock_fixture:isolated(fun() ->
         pure_mock_fixture:with_mocks(
             [
                 {cowboy_req, [{method, 1, <<"POST">>}]},
@@ -21,8 +21,8 @@ group_join_without_journal_room_is_rejected_test() ->
         )
     end).
 
-rtc_signatures_use_configured_keys_without_postgres_fallback_test() ->
-    pure_mock_fixture:run(fun() ->
+rtc_signatures_use_configured_keys_without_postgres_fallback_test_() ->
+    pure_mock_fixture:isolated(fun() ->
         Setting = journal_rtc_http_signing_keys,
         Previous = application:get_env(imboy, Setting),
         Key = binary:copy(<<"k">>, 32),

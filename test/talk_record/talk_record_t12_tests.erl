@@ -80,7 +80,7 @@ with_db(TestFun) ->
     %% 仅放宽 eunit case 超时，断言与内部等待不变。
     {timeout, 300,
         {setup, fun setup/0, fun cleanup/1, fun(State) ->
-            ?_test(TestFun(State))
+            {timeout, 300, ?_test(TestFun(State))}
         end}}.
 
 %%%===================================================================

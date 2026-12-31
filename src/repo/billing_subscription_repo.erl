@@ -4,8 +4,8 @@
 % billing_subscription 订阅数据仓库层 / SaaS subscription repository
 %
 % 职责：封装订阅表 billing_subscription 的 PostgreSQL 操作。
-%   - tenant_id 为逻辑字段（单租户=0 或站点 id），无多租户实体表。
-%   - 唯一约束 uniq_billing_sub_active：同租户同时只允许一条「试用/生效」订阅。
+%   - billing_group_id 用于区分订阅，默认分组为 0。
+%   - 唯一约束 uniq_billing_sub_active：同计费分组同时只允许一条「试用/生效」订阅。
 %
 % status: 0=试用 / 1=生效 / 2=过期 / 3=取消
 %
@@ -16,7 +16,7 @@
 -export([columns/0]).
 -export([create/1]).
 -export([find_by_id/1]).
--export([find_active_by_tenant/1]).
+-export([find_active_by_billing_group/1]).
 -export([update/2]).
 -export([renew/3]).
 -export([list_expiring/1]).
@@ -27,7 +27,7 @@
 -define(STATUS_TRIAL, 0).
 -define(STATUS_ACTIVE, 1).
 %% [DEAD-CODE][G-B04] 保留不删：status=2（过期）当前无写入点（到期永不失效，
-%% 读时惰性判定见 find_active_by_tenant 的 current_period_end >= NOW()）。
+%% 读时惰性判定见 find_active_by_billing_group 的 current_period_end >= NOW()）。
 -define(STATUS_EXPIRED, 2).
 -define(STATUS_CANCELLED, 3).
 
@@ -37,7 +37,7 @@
 %% 403，/billing/subscription 恒返回 {}）。单测 mock 掉 ds 层看不出来，
 %% 故用 columns/0 + billing_subscription_repo_tests 把选列锁死。
 -define(COLUMNS,
-    <<"id, tenant_id, plan_id, owner_uid, status, current_period_start, current_period_end, ",
+    <<"id, billing_group_id, plan_id, owner_uid, status, current_period_start, current_period_end, ",
         "auto_renew, created_at, updated_at">>
 ).
 
@@ -52,9 +52,9 @@ columns() ->
     ?COLUMNS.
 
 %% @doc 创建订阅
-%% @param Data map，须含 tenant_id, plan_id；可选 status, current_period_start/end, auto_renew
+%% @param Data map，须含 billing_group_id, plan_id；可选 status, current_period_start/end, auto_renew
 %% @return {ok, Id} | {error, duplicate | term()}
-%%   duplicate 表示该租户已有生效/试用订阅（命中 uniq_billing_sub_active）
+%%   duplicate 表示该计费分组已有生效/试用订阅（命中 uniq_billing_sub_active）
 -spec create(map()) -> {ok, integer()} | {error, duplicate | term()}.
 create(Data) ->
     Tb = tablename(),
@@ -83,19 +83,19 @@ find_by_id(Id) ->
         _ -> #{}
     end.
 
-%% @doc 查询租户当前生效/试用的订阅（最多一条）
+%% @doc 查询计费分组当前生效/试用的订阅（最多一条）
 %% G-B04 读时惰性过期：current_period_end 已过即不再返回（不加定时任务、
 %% 不写 status、不删代码）。NULL（历史行无周期口径）按不可判定处理保持
 %% 返回，不扩大误杀面。
--spec find_active_by_tenant(integer()) -> map().
-find_active_by_tenant(TenantId) ->
+-spec find_active_by_billing_group(integer()) -> map().
+find_active_by_billing_group(BillingGroupId) ->
     Tb = tablename(),
     Sql =
         <<"SELECT ", ?COLUMNS/binary, " FROM ", Tb/binary,
-            " WHERE tenant_id = $1 AND status IN ($2, $3)",
+            " WHERE billing_group_id = $1 AND status IN ($2, $3)",
             " AND (current_period_end IS NULL OR current_period_end >= NOW())",
             " ORDER BY id DESC LIMIT 1">>,
-    case elib_pg:query(Sql, [TenantId, ?STATUS_TRIAL, ?STATUS_ACTIVE]) of
+    case elib_pg:query(Sql, [BillingGroupId, ?STATUS_TRIAL, ?STATUS_ACTIVE]) of
         {ok, [Row | _]} -> Row;
         _ -> #{}
     end.
@@ -145,7 +145,7 @@ list_expiring(BeforeTs) ->
         _ -> []
     end.
 
-%% @doc 分页查询（后台/租户列表用）
+%% @doc 分页查询（后台/计费分组列表用）
 -spec page(map(), iodata(), pos_integer(), pos_integer()) ->
     {ok, map()} | {error, term()}.
 page(WhereMap, Order, Page, Size) ->

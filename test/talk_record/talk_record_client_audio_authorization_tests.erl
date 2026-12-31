@@ -91,6 +91,9 @@ issue() ->
 denied() -> {error, audio_source_denied}.
 
 with_domain(F) ->
+    pure_mock_fixture:run(fun() -> with_domain_isolated(F) end).
+
+with_domain_isolated(F) ->
     Modules = [
         talk_record_client_policy,
         config_ds,

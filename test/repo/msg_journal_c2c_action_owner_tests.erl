@@ -138,6 +138,15 @@ deadline_test() ->
         ?assertEqual(0, meck:num_calls(elib_pg, execute, 3))
     end).
 
+failed_ack_aborts_before_cleanup_test() ->
+    fixture(fun() ->
+        meck:expect(msg_delivery_repo, mark_acked_batch_tx, fun(_, _, _, _, _) ->
+            meck:exception(throw, {rollback, failed})
+        end),
+        ?assertThrow({rollback, failed}, apply_owned(event(<<"ack">>))),
+        ?assertEqual(0, meck:num_calls(msg_delivery_repo, delete_delivered_batch, 5))
+    end).
+
 failed_read_test() ->
     fixture(fun() ->
         meck:expect(msg_read_repo, save_read_batch_tx, 6, {error, failed}),

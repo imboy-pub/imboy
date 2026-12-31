@@ -6,6 +6,27 @@
 -define(MAX_BIGINT, 16#7fffffffffffffff).
 
 -spec project(pid(), binary(), pos_integer(), map()) -> ok.
+project(
+    Conn,
+    Partition,
+    Seq,
+    #{
+        event_type := <<"group.member.removed">>,
+        payload := <<Group:64, Epoch:64, Target:64, TV:64, Actor:64, AV:64>>
+    } = Event
+) when is_integer(Seq), Seq > 0 ->
+    Input = #{target => Target, target_version => TV, actor_version => AV},
+    case imboy_journal_group_removal:event(Group, Epoch, Input, #{actor => Actor}) of
+        {ok, #{partition_key := Partition} = Expected} when
+            map_get(partition_seq, Event) =:= Seq; not is_map_key(partition_seq, Event)
+        ->
+            case maps:remove(partition_seq, Event) =:= Expected of
+                true -> insert_revocation(Conn, Group, Epoch, Target, TV + 1, Seq, 2);
+                false -> elib_pg:abort({rollback, invalid_c2g_control_event})
+            end;
+        _ ->
+            elib_pg:abort({rollback, invalid_c2g_control_event})
+    end;
 project(Conn, Partition, Seq, #{
     event_type := <<"group.member.left">>,
     schema_version := Schema,

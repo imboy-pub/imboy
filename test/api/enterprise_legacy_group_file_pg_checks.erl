@@ -4,19 +4,12 @@
 -include_lib("eunit/include/eunit.hrl").
 -define(S, intbe02_http_support).
 
+legacy_group_file_test_() ->
+    {timeout, 900, fun() -> isolated_pg_fixture:run_with_journal(fun run/0) end}.
+
 run() ->
     {ok, _} = application:ensure_all_started(inets),
-    H = ?S:setup_all(),
-    try
-        configure(H),
-        legacy_journey(H)
-    after
-        ?S:teardown_all(H),
-        inttest_marker_db:release(H)
-    end.
-
-configure(#{conn := C, port := Port}) ->
-    application:set_env(imboy, garage, #{
+    ok = ?S:declare_real_garage(#{
         endpoint => env("IMBOY_TEST_ENDPOINT"),
         bucket => <<"synthetic-enterprise-assets">>,
         region => <<"garage">>,
@@ -24,6 +17,17 @@ configure(#{conn := C, port := Port}) ->
         secret_key => env("IMBOY_TEST_SECRET"),
         key_prefix => <<>>
     }),
+    H = ?S:setup_all(),
+    Bytes =
+        try
+            configure(H),
+            legacy_journey(H)
+        after
+            ok = ?S:teardown_all(H)
+        end,
+    save_proof(Bytes).
+
+configure(#{conn := C, port := Port}) ->
     application:set_env(imboy, jwt_key, <<"synthetic-legacy-file-gateway-secret">>),
     application:set_env(
         imboy,
@@ -55,18 +59,27 @@ legacy_journey(#{conn := C}) ->
             [ObjectKey]
         ),
         {ok, Url} = group_file_logic:download(FileId, 995011),
+        Ttl = signed_ttl(Url, Bucket, ObjectKey),
         ?assertEqual({200, Bytes}, gateway_get(Url)),
         ?assertEqual({error, not_member}, group_file_logic:download(FileId, 995021)),
         assert_unknown_file(C, Name, Bytes),
         {ok, _} = organization_member_logic:suspend(995001, 995101, 995011),
         ?assertEqual({error, not_member}, group_file_logic:download(FileId, 995011)),
-        {403, _} = gateway_get(Url),
-        {ok, _} = organization_member_logic:restore(995001, 995101, 995011),
+        %% V3: revocation blocks renewal immediately. Existing object URLs
+        %% retain their signed lifetime (at most 120 seconds).
         ?assertEqual({200, Bytes}, gateway_get(Url)),
+        timer:sleep((Ttl + 3) * 1000),
+        assert_expired(Url),
+        {ok, _} = organization_member_logic:restore(995001, 995101, 995011),
+        {ok, Renewed} = group_file_logic:download(FileId, 995011),
+        ?assert(Url =/= Renewed),
+        RenewedTtl = signed_ttl(Renewed, Bucket, ObjectKey),
+        ?assertEqual({200, Bytes}, gateway_get(Renewed)),
         ok = group_file_logic:delete(FileId, 995011),
         ?assertEqual({error, not_found}, group_file_logic:download(FileId, 995011)),
-        {403, _} = gateway_get(Url),
-        save_proof(Bytes)
+        timer:sleep((RenewedTtl + 3) * 1000),
+        assert_expired(Renewed),
+        Bytes
     after
         ok = elib_oss:delete_object(Bucket, ObjectKey)
     end.
@@ -135,6 +148,25 @@ assert_unknown_file(C, Name, Bytes) ->
         [UnknownId]
     ).
 
+signed_ttl(Url, Bucket, ObjectKey) ->
+    Origin = [scheme, host, port],
+    Expected = uri_string:parse(env("IMBOY_TEST_ENDPOINT")),
+    #{query := Query, path := Path} = Parsed = uri_string:parse(Url),
+    ?assertEqual(maps:with(Origin, Expected), maps:with(Origin, Parsed)),
+    ?assertEqual(<<"/", Bucket/binary, "/", ObjectKey/binary>>, uri_string:percent_decode(Path)),
+    Params = uri_string:dissect_query(Query),
+    [Raw] = [V || {K, V} <- Params, string:lowercase(K) =:= <<"x-amz-expires">>],
+    Ttl = binary_to_integer(Raw),
+    ?assert(Ttl > 0 andalso Ttl =< 120),
+    Ttl.
+
+assert_expired(Url) ->
+    {Status, Body} = gateway_get(Url),
+    ?assertEqual(400, Status),
+    ?assert(binary:match(Body, <<"<Code>InvalidRequest</Code>">>) =/= nomatch),
+    Expired = <<"<Message>Bad request: Date is too old</Message>">>,
+    ?assert(binary:match(Body, Expired) =/= nomatch).
+
 gateway_get(Url) ->
     {ok, {{_, Status, _}, _, Body}} = httpc:request(
         get,
@@ -145,10 +177,20 @@ gateway_get(Url) ->
     {Status, Body}.
 
 env(Name) ->
-    list_to_binary(os:getenv(Name)).
+    case os:getenv(Name) of
+        false -> error({missing_garage_env, Name});
+        "" -> error({missing_garage_env, Name});
+        Value -> list_to_binary(Value)
+    end.
 
 save_proof(Bytes) ->
-    Path = filename:join(os:getenv("IMBOY_GATE_RUN_DIR"), "legacy-file-oracle.json"),
+    case os:getenv("IMBOY_GATE_RUN_DIR") of
+        false -> ok;
+        Dir -> write_proof(Dir, Bytes)
+    end.
+
+write_proof(Dir, Bytes) ->
+    Path = filename:join(Dir, "legacy-file-oracle.json"),
     ok = file:write_file(
         Path,
         jsone:encode(#{
@@ -158,7 +200,7 @@ save_proof(Bytes) ->
             real_garage_bytes => byte_size(Bytes),
             content_sha256 => eb_asset_content:sha256_hex(Bytes),
             unknown_metadata_denied => true,
-            suspended_and_deleted_ticket_denied => true,
+            renewal_denied_and_signed_urls_expired => true,
             encrypted_legacy_objects_verified => false,
             production_verified => false
         })

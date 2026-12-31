@@ -623,7 +623,21 @@ presign_snapshot(I, Expiry) -> {ok, signed(I, <<"GET">>, <<>>, calendar:universa
 %% 校验）+ garage env 凭据签短时 PUT。Mime 为登记冻结值；Ttl 由调用方按
 %% 会话冻结 expires_at 计算（<=0 拒绝）。不经 with_snapshot 重解析——
 %% 调用方（internal/OA presign COMMIT 后签发）已持同一锁域验证过的位置。
-presign_put_snapshot(I, Mime, Ttl) when is_map(I), is_binary(Mime), is_integer(Ttl), Ttl > 0 ->
-    {ok, signed(I, <<"PUT">>, Mime, calendar:universal_time(), Ttl)};
+presign_put_snapshot(
+    #{endpoint := EP, garage_config := #{endpoint := EP} = Cfg} = I, Mime, Ttl
+) when
+    is_binary(Mime), is_integer(Ttl), Ttl > 0
+->
+    %% Only the client PUT uses the public origin. Keep storage I/O on the frozen endpoint.
+    case elib_oss:client_endpoint(Cfg) of
+        {ok, Public} ->
+            {ok, signed(I#{endpoint := Public}, <<"PUT">>, Mime, calendar:universal_time(), Ttl)};
+        {error, _} = Error ->
+            Error
+    end;
+presign_put_snapshot(#{endpoint := E, garage_config := #{endpoint := Other}}, _, _) when
+    E =/= Other
+->
+    {error, location_changed};
 presign_put_snapshot(_I, _Mime, _Ttl) ->
     {error, invalid_signature_context}.

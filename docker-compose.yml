@@ -642,9 +642,9 @@ services:
       - "9800"
     ports:
       # 绑定地址安全默认 127.0.0.1：直接发布后端到公网等于绕过 nginx 的全部防护
-      # （TLS 终结、passport 登录限流 10r/m、API 限流 60r/m、/metrics 403 拦截）。
+      # （TLS 终结、passport 登录限流 100r/m、API 限流 60r/m、/metrics 403 拦截）。
       # Bind address defaults to 127.0.0.1; publishing the backend bypasses all nginx
-      # protections (TLS, passport rate limit 10r/m, API 60r/m, /metrics 403 block).
+      # protections (TLS, passport rate limit 100r/m, API 60r/m, /metrics 403 block).
       - "${BACKEND_BIND_ADDR:-127.0.0.1}:${BACKEND_PORT:-9800}:9800"
     ulimits:
       nofile:

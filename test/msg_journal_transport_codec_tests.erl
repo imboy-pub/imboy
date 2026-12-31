@@ -1413,7 +1413,7 @@ window10_client_local_guards_test_() ->
         )
     ].
 
-window11_all65_wire_args_journal_decode_and_exports_test() ->
+window11_all_wire_args_journal_decode_and_exports_test() ->
     Cases = [
         {activate_group_baseline, [
             #{status => <<0, 159, 255>>, mode => active},
@@ -1644,6 +1644,13 @@ window11_all65_wire_args_journal_decode_and_exports_test() ->
             <<"four">>,
             250
         ]},
+        {remove_group_member, [
+            #{status => <<0, 159, 255>>, mode => active},
+            {ok, <<"two-v">>},
+            [1, 2, <<"tri">>],
+            <<"four">>,
+            250
+        ]},
         {parent_group_moderation_roles_ready, [
             #{status => <<0, 159, 255>>, mode => active},
             {ok, <<"two-v">>},
@@ -1731,7 +1738,7 @@ window11_all65_wire_args_journal_decode_and_exports_test() ->
         {supports_read_only_group_parent, [250]},
         {verify_cs_device_ack, [#{status => <<0, 159, 255>>, mode => active}, 250]}
     ],
-    ?assertEqual(65, length(Cases)),
+    ?assertEqual(66, length(Cases)),
     lists:foreach(
         fun({Op, Args}) ->
             Timeout = lists:last(Args),

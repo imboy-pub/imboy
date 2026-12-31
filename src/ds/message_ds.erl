@@ -698,7 +698,7 @@ check_and_notify_offline_msgs(Uid) ->
 %% DID 有效时：C2C/S2C 只取该设备尚未确认的消息，且只推送给该设备
 %% （其他在线设备已走实时投递，各自的送达状态由 msg_delivery 跟踪）。
 %% DID 为空：退回按 uid 读取 + 全设备广播的旧语义。
-%% C2G 仍按 uid timeline 读取（V7 另行立项）。
+%% C2G 先按 uid 读取，直接推送前排除该设备在当前接管批次已确认的消息。
 -spec check_and_notify_offline_msgs(integer() | binary(), binary()) -> ok.
 check_and_notify_offline_msgs(Uid, DID) ->
     %% 只需比阈值多取一条即可判断是否改发 pull 通知；阈值内仍保留直接推送语义。
@@ -714,10 +714,6 @@ check_and_notify_offline_msgs(Uid, DID) ->
             error:{c2g_offline_page_failed, _} -> {[], true}
         end,
     S2CMsgs = msg_s2c_ds:read_msg_for_device(Uid, DID, ProbeLimit, undefined),
-
-    % 计算各类型消息数量
-    C2CCount = length(C2CMsgs),
-    C2GCount = length(C2GMsgs),
 
     %% Terminal and edit projections need ordered HTTP processing before ACK.
     C2GNeedsPull = lists:any(
@@ -735,14 +731,14 @@ check_and_notify_offline_msgs(Uid, DID) ->
         end,
         C2GMsgs
     ),
-    S2CCount = length(S2CMsgs),
     % 处理各类型离线消息，收集是否需要发送pull通知
     {NeedPull1, NeedPull2, NeedPull3} = {
-        handle_offline_msgs(Uid, DID, <<"C2C">>, C2CMsgs, C2CCount, Threshold),
+        handle_offline_msgs(Uid, DID, <<"C2C">>, C2CMsgs, Threshold),
         C2GAuthorityPending orelse C2GNeedsPull orelse
-            handle_offline_msgs(Uid, DID, <<"C2G">>, C2GMsgs, C2GCount, Threshold),
+            length(C2GMsgs) > Threshold orelse
+            push_pending_group_msgs(Uid, DID, C2GMsgs, Threshold),
         msg_journal_s2c_device_ack:http_recheck_required(DID, S2CMsgs) orelse
-            handle_offline_msgs(Uid, DID, <<"S2C">>, S2CMsgs, S2CCount, Threshold)
+            handle_offline_msgs(Uid, DID, <<"S2C">>, S2CMsgs, Threshold)
     },
 
     % 如果任意类型需要发送pull通知，则只发送一次
@@ -756,36 +752,32 @@ check_and_notify_offline_msgs(Uid, DID) ->
 
     ok.
 
+push_pending_group_msgs(Uid, DID, Rows, Threshold) ->
+    Pending = msg_journal_c2g_device_receipt:pending(Uid, DID, Rows),
+    handle_offline_msgs(Uid, DID, <<"C2G">>, Pending, Threshold).
+
 %% @doc 处理离线消息的内部函数
 %% 根据消息数量决定是直接发送消息还是返回是否需要发送pull通知。
 %% 当消息数量超过阈值时返回true触发pull通知，否则直接推送消息。
 %% @param Uid 用户ID
 %% @param Type 消息类型（C2C、C2G、S2C）
 %% @param Msgs 消息列表
-%% @param Count 消息数量
 %% @param Threshold 本次检查使用的离线消息阈值
 %% @returns 是否需要发送pull通知
 -spec handle_offline_msgs(
-    pos_integer() | binary(), binary(), binary(), [map()], non_neg_integer(), non_neg_integer()
-) ->
-    boolean().
-handle_offline_msgs(_Uid, _DID, _Type, [], _Count, _Threshold) ->
-    % 没有离线消息
-    false;
-handle_offline_msgs(Uid, DID, Type, Msgs, Count, Threshold) when Count > 0 ->
-    case Count > Threshold of
-        true ->
-            % 消息数量超过阈值，需要pull通知
+    pos_integer() | binary(), binary(), binary(), [map()], non_neg_integer()
+) -> boolean().
+handle_offline_msgs(Uid, DID, Type, Msgs, Threshold) ->
+    case length(Msgs) of
+        0 ->
+            false;
+        Count when Count > Threshold ->
             ok = ?DEBUG_LOG([Type, <<"OFFLINE_MSG_THRESHOLD">>, Count, Threshold, Uid]),
             true;
-        false ->
-            % 消息数量在阈值内，直接发送离线消息
-            % ?DEBUG_LOG([Type, <<"OFFLINE_MSG_THRESHOLD">>, Count, Threshold, Uid]),
+        _ ->
             sent_offline_msg(Uid, DID, Type, Msgs),
             false
     end.
-
-%% 检查并通知离线消息
 
 %% @doc DID 有效时定向白名单，只推给当前连接设备；为空则不过滤（全设备广播）
 -spec did_whitelist(binary()) -> [binary()].
@@ -827,7 +819,7 @@ sent_offline_msg(Uid, DID, Type, [Row | Tail]) ->
 %%
 %% 从 sent_offline_msg/4 抽出，唯一生产调用方即 sent_offline_msg/4
 %% （链路：websocket_handler → message_ds:check_and_notify_offline_msgs/2
-%% → handle_offline_msgs/6 → sent_offline_msg/4 → 本函数）。
+%% → handle_offline_msgs/5 → sent_offline_msg/4 → 本函数）。
 %% 抽成纯函数只为可测：离线信封的字段集是 PFv3 接收侧的硬依赖，
 %% 必须能在不起 syn / 不发真实 WS 帧的前提下被断言。
 %%

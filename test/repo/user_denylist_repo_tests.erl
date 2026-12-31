@@ -49,7 +49,13 @@ page_for_uid_test_() ->
         [
             ?MOCK_ENV,
             {elib_pg, [
-                {'query', 2, fun(_Sql, _Params) -> {ok, []} end}
+                {'query', 2, fun(Sql, [1, 10, 0]) ->
+                    ?assertMatch({_, _}, binary:match(Sql, <<"LEFT JOIN">>)),
+                    ?assertMatch({_, _}, binary:match(Sql, <<"f.from_user_id = d.user_id">>)),
+                    ?assertMatch({_, _}, binary:match(Sql, <<"u.id = f.to_user_id">>)),
+                    ?assertMatch({_, _}, binary:match(Sql, <<"WHERE d.user_id = $1">>)),
+                    {ok, [#{<<"denied_user_id">> => 2, <<"nickname">> => null}]}
+                end}
             ]}
         ],
         fun() ->
@@ -57,7 +63,7 @@ page_for_uid_test_() ->
             Limit = 10,
             Offset = 0,
             Result = user_denylist_repo:page_for_uid(Uid, Limit, Offset),
-            ?assertMatch({ok, List} when is_list(List), Result)
+            ?assertEqual({ok, [#{<<"denied_user_id">> => 2}]}, Result)
         end
     ).
 

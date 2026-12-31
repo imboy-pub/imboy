@@ -3,52 +3,47 @@
 
 -define(SRC, {<<"integration_system">>, 1}).
 
-transaction_wrapper_rolls_back_on_audit_failure_test() ->
-    enterprise_directory_sync_logic_tests:with_sync_mocks(fun() ->
-        meck:new(elib_pg, [non_strict, no_link]),
-        try
-            meck:expect(elib_pg, with_tx, fun(Callback) ->
-                put(directory_test_writes, []),
-                try
-                    Callback(conn)
-                catch
-                    throw:{abort_tx, Reason} ->
-                        erase(directory_test_writes),
-                        {error, Reason}
-                end
-            end),
-            meck:expect(enterprise_internal_idempotency, begin_tx, fun(conn, _, _, _, _) ->
-                {ok, inserted}
-            end),
-            meck:expect(organization_repo, update_tx, fun(conn, 10, _, null, null) ->
-                put(directory_test_writes, [organization]),
-                {ok, #{}}
-            end),
-            meck:expect(enterprise_directory_source_repo, save_organization_tx, fun(
-                conn, ?SRC, _, 10, _
-            ) ->
-                put(directory_test_writes, [source | get(directory_test_writes)]),
-                ok
-            end),
-            meck:expect(enterprise_audit_event_repo, append_tx, fun(conn, 10, _) ->
-                {error, audit_failed}
-            end),
-            ?assertEqual(
-                {error, audit_failed},
-                enterprise_directory_sync_logic:sync(
-                    enterprise_directory_sync_logic_tests:ctx(),
-                    <<"key">>,
-                    enterprise_directory_sync_logic_tests:body()
-                )
-            ),
-            ?assertEqual(undefined, get(directory_test_writes))
-        after
-            meck:unload(elib_pg)
-        end
+transaction_wrapper_rolls_back_on_audit_failure_test_() ->
+    enterprise_directory_sync_fixture:sync_case([elib_pg], fun() ->
+        meck:expect(elib_pg, with_tx, fun(Callback) ->
+            put(directory_test_writes, []),
+            try
+                Callback(conn)
+            catch
+                throw:{abort_tx, Reason} ->
+                    erase(directory_test_writes),
+                    {error, Reason}
+            end
+        end),
+        meck:expect(enterprise_internal_idempotency, begin_tx, fun(conn, _, _, _, _) ->
+            {ok, inserted}
+        end),
+        meck:expect(organization_repo, update_tx, fun(conn, 10, _, null, null) ->
+            put(directory_test_writes, [organization]),
+            {ok, #{}}
+        end),
+        meck:expect(enterprise_directory_source_repo, save_organization_tx, fun(
+            conn, ?SRC, _, 10, _
+        ) ->
+            put(directory_test_writes, [source | get(directory_test_writes)]),
+            ok
+        end),
+        meck:expect(enterprise_audit_event_repo, append_tx, fun(conn, 10, _) ->
+            {error, audit_failed}
+        end),
+        ?assertEqual(
+            {error, audit_failed},
+            enterprise_directory_sync_logic:sync(
+                enterprise_directory_sync_fixture:ctx(),
+                <<"key">>,
+                enterprise_directory_sync_fixture:body()
+            )
+        ),
+        ?assertEqual(undefined, get(directory_test_writes))
     end).
 
-human_governance_is_separate_test() ->
-    enterprise_directory_sync_logic_tests:with_mocks(
+human_governance_is_separate_test_() ->
+    enterprise_directory_sync_fixture:mock_case(
         [
             elib_pg,
             organization_member_repo,
@@ -124,9 +119,9 @@ human_governance_is_separate_test() ->
         end
     ).
 
-initial_owner_cannot_come_from_body_test() ->
-    enterprise_directory_sync_logic_tests:with_sync_mocks(fun() ->
-        enterprise_directory_sync_logic_tests:prepare_person(),
+initial_owner_cannot_come_from_body_test_() ->
+    enterprise_directory_sync_fixture:sync_case(fun() ->
+        enterprise_directory_sync_fixture:prepare_person(),
         %% ibs_ 域：binding 已解析的 org 与 directory source 行不一致（未绑定 org）
         %% → fail-closed organization_boundary_violation，绝不自建组织。
         meck:expect(enterprise_directory_source_repo, organization_tx, fun(conn, ?SRC, _) ->
@@ -143,29 +138,29 @@ initial_owner_cannot_come_from_body_test() ->
             {abort_tx, organization_boundary_violation},
             enterprise_directory_sync_logic:sync_tx(
                 conn,
-                enterprise_directory_sync_logic_tests:ctx(),
+                enterprise_directory_sync_fixture:ctx(),
                 <<"key">>,
-                enterprise_directory_sync_logic_tests:body()
+                enterprise_directory_sync_fixture:body()
             )
         ),
         ?assertEqual(0, meck:num_calls(organization_repo, create_tx, '_')),
-        Org = maps:get(<<"organization">>, enterprise_directory_sync_logic_tests:body()),
+        Org = maps:get(<<"organization">>, enterprise_directory_sync_fixture:body()),
         ?assertEqual(
             {error, invalid_request},
             enterprise_directory_sync_logic:validate(
-                (enterprise_directory_sync_logic_tests:body())#{
+                (enterprise_directory_sync_fixture:body())#{
                     <<"organization">> => Org#{<<"owner_id">> => 42}
                 }
             )
         )
     end).
 
-bootstrap_continues_sync_and_audits_same_transaction_test() ->
-    enterprise_directory_sync_logic_tests:with_sync_mocks(fun() ->
-        enterprise_directory_sync_logic_tests:prepare_person(),
+bootstrap_continues_sync_and_audits_same_transaction_test_() ->
+    enterprise_directory_sync_fixture:sync_case([enterprise_integration_org_binding_repo], fun() ->
+        enterprise_directory_sync_fixture:prepare_person(),
         %% ibs_ 域 bootstrap：Ctx.org-less（external_organization_id 与 body 同值）
         %% → admit 走 integration_bootstrap_tx（同事务）→ 继续普通同步 + 审计。
-        Ctx = (enterprise_directory_sync_logic_tests:ctx())#{
+        Ctx = (enterprise_directory_sync_fixture:ctx())#{
             organization_id => null,
             external_organization_id => <<"org">>
         },
@@ -201,7 +196,7 @@ bootstrap_continues_sync_and_audits_same_transaction_test() ->
                     conn,
                     Ctx,
                     <<"key">>,
-                    enterprise_directory_sync_logic_tests:body()
+                    enterprise_directory_sync_fixture:body()
                 )
             ),
             ?assertEqual(2, meck:num_calls(enterprise_audit_event_repo, append_tx, '_')),
@@ -211,10 +206,9 @@ bootstrap_continues_sync_and_audits_same_transaction_test() ->
         end
     end).
 
-child_before_parent_input_is_ordered_test() ->
-    enterprise_directory_sync_logic_tests:with_sync_mocks(fun() ->
-        enterprise_directory_sync_logic_tests:prepare_person(),
-        meck:new(organization_department_pg, [non_strict, no_link]),
+child_before_parent_input_is_ordered_test_() ->
+    enterprise_directory_sync_fixture:sync_case([organization_department_pg], fun() ->
+        enterprise_directory_sync_fixture:prepare_person(),
         try
             meck:expect(
                 enterprise_directory_source_repo,
@@ -253,7 +247,7 @@ child_before_parent_input_is_ordered_test() ->
                         ok
                 end
             ),
-            Child = (enterprise_directory_sync_logic_tests:department())#{
+            Child = (enterprise_directory_sync_fixture:department())#{
                 <<"external_id">> => <<"child">>,
                 <<"name">> => <<"Child">>,
                 <<"parent_external_id">> => <<"dept">>
@@ -262,18 +256,17 @@ child_before_parent_input_is_ordered_test() ->
                 {ok, applied, _},
                 enterprise_directory_sync_logic:sync_tx(
                     conn,
-                    enterprise_directory_sync_logic_tests:ctx(),
+                    enterprise_directory_sync_fixture:ctx(),
                     <<"key">>,
-                    (enterprise_directory_sync_logic_tests:body())#{
+                    (enterprise_directory_sync_fixture:body())#{
                         <<"departments">> => [
-                            Child, enterprise_directory_sync_logic_tests:department()
+                            Child, enterprise_directory_sync_fixture:department()
                         ]
                     }
                 )
             )
         after
-            erase(directory_parent_created),
-            meck:unload(organization_department_pg)
+            erase(directory_parent_created)
         end
     end).
 

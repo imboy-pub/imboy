@@ -146,7 +146,7 @@ verify_bytes(_Uid, _RecordId, _Part, Row) ->
                     Race =:= dispatch_cas_lost;
                     Race =:= illegal_state
                 ->
-                    await_finalize_winner(Key, erlang:monotonic_time(millisecond) + 500);
+                    await_finalize_winner(Key, erlang:monotonic_time(millisecond) + 2500, 25);
                 Error ->
                     Error
             end;
@@ -166,7 +166,7 @@ latest_attempt(Key) ->
 
 %% A duplicate caller never dispatches another copy. Give the winner a bounded
 %% window to publish its result without holding a database transaction open.
-await_finalize_winner(Key, Deadline) ->
+await_finalize_winner(Key, Deadline, Delay) ->
     case
         elib_pg:query(
             <<"SELECT session_state,direct_state FROM attach_pending WHERE object_key=$1">>,
@@ -178,8 +178,8 @@ await_finalize_winner(Key, Deadline) ->
         {ok, [#{<<"direct_state">> := <<"FINALIZING">>}]} ->
             case Deadline - erlang:monotonic_time(millisecond) of
                 Remaining when Remaining > 0 ->
-                    timer:sleep(min(Remaining, 25)),
-                    await_finalize_winner(Key, Deadline);
+                    timer:sleep(min(Remaining, Delay)),
+                    await_finalize_winner(Key, Deadline, min(Delay * 2, 200));
                 _ ->
                     {error, upload_not_confirmed}
             end;

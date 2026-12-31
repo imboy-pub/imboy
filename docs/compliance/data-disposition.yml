@@ -181,6 +181,13 @@ tables:
     mechanism: delete rows by actor/peer uid
     review: self-evident
     retention: n/a
+  c2c_attachment_ref:
+    action: retain
+    owner: messages
+    reason: 单聊附件与接收人、会话、消息及序号的关联，归档过期后仍供授权校验
+    mechanism: 迁移 414 持久保留引用，全员删除后撤销对应授权，注销策略待复核
+    review: pending-owner
+    retention: unknown
   c2c_forward_source_fact:
     action: retain
     owner: messages
@@ -2104,6 +2111,41 @@ tables:
     owner: messaging
     reason: 消费者所见的 Journal 分区水位
     mechanism: 迁移 314 以消费者与分区定位，分区键可能关联主体；水位用于恢复，注销处置待复核
+    review: pending-owner
+    retention: unknown
+  msg_journal_projector_scope:
+    action: retain
+    owner: messaging
+    reason: 消费者与分区绑定的部署、租户和谱系
+    mechanism: 迁移 411 的作用域不可修改，是投影所有权的外键目标。分区键可能关联用户，注销处置待复核
+    review: pending-owner
+    retention: unknown
+  msg_journal_projector_owner:
+    action: retain
+    owner: messaging
+    reason: 投影实例、交接世代和租约状态
+    mechanism: 迁移 411 的所有权行关联水位与作用域，并供决策回执引用。分区键可能关联用户，注销处置待复核
+    review: pending-owner
+    retention: unknown
+  msg_journal_projector_decision:
+    action: retain
+    owner: messaging
+    reason: 投影交接世代与已确认的序列区间
+    mechanism: 迁移 411 的不可变的决策回执用于核对投影进度和恢复。分区键可能关联用户，注销处置待复核
+    review: pending-owner
+    retention: unknown
+  msg_journal_witness_root:
+    action: retain
+    owner: messaging
+    reason: 投影见证根：每个作用域分区的权威公钥与三名成员验证密钥登记（仅密钥摘要与元数据，无消息正文）
+    mechanism: 迁移 413 由 DBA 预置、运行期角色不可写入；外键指向 msg_journal_projector_scope，分区键可能关联用户，注销处置待复核
+    review: pending-owner
+    retention: unknown
+  msg_journal_projection_witness:
+    action: retain
+    owner: messaging
+    reason: 投影发布见证：实例、世代、交接/决策引用、payload 摘要、发布序号/任期与审批时限；无消息正文
+    mechanism: 迁移 413 由协调器经 fn_projection_witness 写入且仅置 released=true，不物理删除；分区键可能关联用户，注销处置待复核
     review: pending-owner
     retention: unknown
   msg_s2c_delete_tombstone:

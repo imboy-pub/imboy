@@ -34,7 +34,11 @@ main([Action0]) ->
     case epgsql:connect(#{host => Address, port => ConnectPort, username => User,
                           password => Pass, database => Db}) of
         {ok, Conn} ->
-            Conf = #{conn => Conn, dir => MigDir, strict => true},
+            %% strict_bootstrap => fail：与生产入口 imboy_migrate:migrate/2
+            %% 同口径——历史为空而 current 已设时拒绝猜测式回填（回填会把
+            %% 从未真正执行的低版本永久标记为已应用 = 伪造历史）。
+            Conf = #{conn => Conn, dir => MigDir, strict => true,
+                     strict_bootstrap => fail},
             R = case Action of
                 version -> erlang_migrate:version(Conf);
                 up      -> erlang_migrate:up(Conf);

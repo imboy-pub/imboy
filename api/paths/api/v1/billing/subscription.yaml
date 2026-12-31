@@ -1,20 +1,26 @@
-# GET /api/v1/billing/subscription — 查询当前租户订阅
+# GET /api/v1/billing/subscription — 查询当前计费分组订阅
 get:
   tags: [user]
   summary: 查询当前订阅
   description: |
-    查询当前租户生效/试用中的订阅。**归属过滤**：`tenant_id` 只作逻辑分组，
-    不作授权依据；订阅的 `owner_uid` 与当前登录用户不一致时返回**空对象** `{}`
-    而非详情（否则传别人的 tenant_id 就能看到他人订阅）。未登录时 HTTP 仍为
+    查询当前计费分组生效/试用中的订阅。**归属过滤**：`billing_group_id` 用于选择计费分组，
+    不作授权依据；订阅的 `owner_uid` 与当前登录用户不一致时返回**空对象** `{}`。
+    未登录时 HTTP 仍为
     200，信封 `code`=403、msg「未登录」。
     （src/api/billing_handler.erl:131-141）
   operationId: billingSubscription
   parameters:
+    - name: billing_group_id
+      in: query
+      required: false
+      schema: { type: integer, format: int64, default: 0 }
+      description: 计费分组 ID
     - name: tenant_id
+      deprecated: true
       in: query
       required: false
       schema: { type: integer, default: 0 }
-      description: 租户 ID（默认 0，单租户）
+      description: 旧参数，优先使用 billing_group_id
   responses:
     '200':
       description: 订阅详情；无订阅或非本人订阅时 payload 为空对象 {}
@@ -30,6 +36,8 @@ get:
                     description: 订阅对象；无订阅或非归属人时为空对象
                     properties:
                       id: { type: integer, format: int64 }
+                      tenant_id: { type: integer, format: int64, deprecated: true }
+                      billing_group_id: { type: integer, format: int64 }
                       plan_id: { type: integer, format: int64 }
                       status: { type: integer, description: '0=试用 1=生效 2=过期 3=取消' }
                       owner_uid: { type: integer, format: int64, description: 归属用户（授权依据） }

@@ -117,7 +117,7 @@ ENTITY_ID_RULES = {
 }
 # ID 字段禁裸 number（grep 级可稳定判定子集；AST 级全量检查见 TODO）
 ENTITY_ID_FORBIDDEN_FIELDS = [
-    "id", "user_id", "wallet_id", "plan_id", "tenant_id",
+    "id", "user_id", "wallet_id", "plan_id", "billing_group_id", "tenant_id",
     "subscription_id", "group_id", "channel_id",
 ]
 

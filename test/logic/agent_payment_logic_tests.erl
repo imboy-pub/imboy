@@ -283,39 +283,37 @@ settle_rollback_maps_payment_failed_test_() ->
 
 %% 数据库层归一后的异常二元组必须转为支付失败，并释放预留额度。
 settle_unknown_error_releases_reservation_test_() ->
-    ?_test(
-        pure_mock_fixture:run(fun() ->
-            pure_mock_fixture:with_mocks(
-                [
-                    {agent_payment_mandate_ds, [
-                        {find_active, 1, fun(100) -> {ok, mandate()} end},
-                        {try_reserve_with_compensation, 3, fun(555, 5000, _) ->
-                            {ok, 5000, 7001}
-                        end}
-                    ]},
-                    {agent_payment_compensation_ds, [
-                        {release, 1, fun(7001) ->
-                            put(released, true),
-                            ok
-                        end}
-                    ]},
-                    {wallet_ds, [
-                        {find_transaction_by_ref, 1, fun(_) -> #{} end},
-                        {ensure_wallet, 1, ensure_wallet_fun()},
-                        {atomic_transfer, 2, fun(_, _) ->
-                            {error, {db_exception, error, badarg}}
-                        end}
-                    ]}
-                ],
-                fun() ->
-                    clear(),
-                    R = agent_payment_logic:pay_with_mandate(100, 200, 5000, <<"REF8">>),
-                    ?assertEqual({error, payment_failed}, R),
-                    ?assertEqual(true, get(released))
-                end
-            )
-        end)
-    ).
+    pure_mock_fixture:isolated(fun() ->
+        pure_mock_fixture:with_mocks(
+            [
+                {agent_payment_mandate_ds, [
+                    {find_active, 1, fun(100) -> {ok, mandate()} end},
+                    {try_reserve_with_compensation, 3, fun(555, 5000, _) ->
+                        {ok, 5000, 7001}
+                    end}
+                ]},
+                {agent_payment_compensation_ds, [
+                    {release, 1, fun(7001) ->
+                        put(released, true),
+                        ok
+                    end}
+                ]},
+                {wallet_ds, [
+                    {find_transaction_by_ref, 1, fun(_) -> #{} end},
+                    {ensure_wallet, 1, ensure_wallet_fun()},
+                    {atomic_transfer, 2, fun(_, _) ->
+                        {error, {db_exception, error, badarg}}
+                    end}
+                ]}
+            ],
+            fun() ->
+                clear(),
+                R = agent_payment_logic:pay_with_mandate(100, 200, 5000, <<"REF8">>),
+                ?assertEqual({error, payment_failed}, R),
+                ?assertEqual(true, get(released))
+            end
+        )
+    end).
 
 %% 释放预留遇到瞬时数据库错误 → 有限重试后成功，不把周期额度永久空耗
 release_reservation_retries_transient_error_test_() ->

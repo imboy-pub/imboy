@@ -40,6 +40,7 @@ for _candidate in (_HERE, _HERE.parents[2] / "test/acceptance/delivery/pg30v52")
 
 import prepare_v53 as prep  # noqa: E402
 import ci_wip398 as ci  # noqa: E402
+import migration_expectation  # noqa: E402
 import live_v53 as live  # noqa: E402
 
 try:  # Runner PYTHONPATH or sibling fixture path; resolved from --repo in main as well.
@@ -2977,7 +2978,7 @@ def _rehearse_inner(args, job_root, stack, state, base):
     state["preflight_check"] = "pair"
     pair = ci.verify_pair() if ci.active() else None
     state["preflight_check"] = "migration_binding"
-    head = ci.migration_head() if pair else 413
+    head = ci.migration_head() if pair else migration_expectation.expected_head(repo)
     if pair:
         ci.check_migration(mig, pair)
         if ci.paired():

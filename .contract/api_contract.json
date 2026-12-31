@@ -927,6 +927,12 @@
         "static": false
       },
       {
+        "action": "list",
+        "handler": "adm_enterprise_webhook_delivery_handler",
+        "path": "/api/adm/enterprise/integration/webhook-deliveries",
+        "static": false
+      },
+      {
         "action": "webhook_replay",
         "handler": "adm_enterprise_integration_handler",
         "path": "/api/adm/enterprise/integration/webhook-deliveries/:delivery_id/replay",
@@ -6411,16 +6417,16 @@
       {
         "action": "in_denylist",
         "sources": [
-          "src/logic/msg_c2c_logic.erl:629",
+          "src/logic/msg_c2c_logic.erl:637",
           "src/logic/webrtc_ws_logic.erl:74"
         ]
       },
       {
         "action": "internal_error",
         "sources": [
-          "src/logic/msg_c2c_logic.erl:689",
-          "src/logic/msg_c2c_logic.erl:739",
-          "src/logic/msg_c2c_logic.erl:758",
+          "src/logic/msg_c2c_logic.erl:697",
+          "src/logic/msg_c2c_logic.erl:747",
+          "src/logic/msg_c2c_logic.erl:766",
           "src/logic/msg_c2c_message_actions.erl:198",
           "src/logic/msg_c2c_message_actions.erl:303",
           "src/logic/msg_c2c_message_actions.erl:491",
@@ -6447,7 +6453,7 @@
       {
         "action": "invalid_operation",
         "sources": [
-          "src/logic/msg_c2c_logic.erl:616"
+          "src/logic/msg_c2c_logic.erl:624"
         ]
       },
       {
@@ -6478,7 +6484,7 @@
       {
         "action": "not_a_friend",
         "sources": [
-          "src/logic/msg_c2c_logic.erl:632",
+          "src/logic/msg_c2c_logic.erl:640",
           "src/logic/webrtc_ws_logic.erl:77"
         ]
       },
@@ -6505,7 +6511,7 @@
       {
         "action": "permission_denied",
         "sources": [
-          "src/logic/msg_c2c_logic.erl:637",
+          "src/logic/msg_c2c_logic.erl:645",
           "src/logic/msg_c2c_message_actions.erl:190",
           "src/logic/msg_c2c_message_actions.erl:202",
           "src/logic/msg_c2c_message_actions.erl:299",
@@ -6525,7 +6531,7 @@
         "action": "pull_offline_msg",
         "sources": [
           "src/api/websocket_handler.erl:1181",
-          "src/ds/message_ds.erl:800"
+          "src/ds/message_ds.erl:792"
         ]
       },
       {
@@ -6543,7 +6549,7 @@
           "src/logic/message_router_logic.erl:136",
           "src/logic/msg_c2c_logic.erl:258",
           "src/logic/msg_c2c_logic.erl:261",
-          "src/logic/msg_c2c_logic.erl:480",
+          "src/logic/msg_c2c_logic.erl:488",
           "src/logic/msg_c2g_logic.erl:667",
           "src/logic/msg_c2g_logic.erl:669",
           "src/logic/msg_journal_send_reply.erl:18",

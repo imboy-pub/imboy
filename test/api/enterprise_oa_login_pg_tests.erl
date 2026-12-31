@@ -58,6 +58,7 @@ run_checks(S) ->
     explicit_register(S, Ctx),
     concurrent_register(S, Ctx),
     projected_after_authorization(S, Ctx),
+    removed_source_person(S, Ctx),
     issuer_revocation(S, Ctx),
     migration_preserves_data(S),
     ok.
@@ -327,6 +328,32 @@ explicit_register(S, Ctx) ->
     ok = user_device_logic:delete(Uid, <<"oa-register-device">>),
     ?assertMatch({error, _, _}, auth_ds:verify_token(<<"Bearer ", Token/binary>>)).
 
+removed_source_person(S, Ctx) ->
+    C = maps:get(conn, S),
+    SysId = maps:get(source_id, Ctx),
+    Ext = maps:get(ext_sub, maps:get(sso, S)),
+    Uid = intbe02_http_support:fixture(h_a1, S),
+    P = ticket(Ctx, Ext, <<"login">>, <<"oa-removed-person">>),
+    [#{<<"user_id">> := Uid}] = rows(
+        C,
+        <<
+            "UPDATE enterprise_source_person SET status='removed', source_version=source_version+1 "
+            "WHERE integration_system_id=$1 AND external_user_id=$2 "
+            "AND status='active' AND NOT binding_retired RETURNING user_id"
+        >>,
+        [SysId, Ext]
+    ),
+    ?assertEqual({error, identity_conflict}, enterprise_oa_login_logic:exchange(P)),
+    {ok, _} = enterprise_oa_login_repo:authority_system_tx(
+        C, SysId, maps:get(credential_id, Ctx), maps:get(organization_id, Ctx)
+    ),
+    ?assertEqual(
+        [#{<<"stage">> => <<"issued">>}],
+        rows(C, <<"SELECT stage FROM enterprise_oa_login_ticket WHERE digest=$1">>, [
+            crypto:hash(sha256, maps:get(<<"ticket">>, P))
+        ])
+    ).
+
 issuer_revocation(S, Ctx) ->
     P = ticket(
         Ctx, intbe02_http_support:fixture(ext_alice, S), <<"login">>, <<"oa-revoked-device">>
@@ -533,9 +560,7 @@ deadlines(S, Ctx) ->
         C, <<"SELECT stage FROM enterprise_oa_login_ticket WHERE digest=$1">>, [ED]
     ).
 
-source_mixup(S, Ctx) ->
-    C = maps:get(conn, S),
-    _ = C,
+source_mixup(_S, Ctx) ->
     P = ticket(Ctx, <<"same-source-person">>, <<"login">>, <<"mixup-device">>),
     %% 系统源票据不带 application_key：请求夹带异己 application_key → invalid_request
     ?assertEqual(

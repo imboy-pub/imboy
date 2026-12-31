@@ -446,6 +446,14 @@ journal_c2c_committed(Kind, Context, To, Partition, JournalSeq, Event, Mapping) 
             _ =
                 case Kind of
                     new ->
+                        case maps:get(msg_type, Context, undefined) of
+                            <<"image">> ->
+                                msg_journal_projector:file_committed(Partition, JournalSeq);
+                            <<"file">> ->
+                                msg_journal_projector:file_committed(Partition, JournalSeq);
+                            _ ->
+                                ok
+                        end,
                         _ = billing_meter:meter(<<"messages_sent">>, 1),
                         DeliveryMapping = #{
                             <<"partition_key">> => Partition,
@@ -566,8 +574,8 @@ prepare_c2c_data(CurrentUid, Data) ->
 %% @doc 备份并发送单聊消息
 %% @private
 -spec c2c_client_ack(binary(), integer(), binary()) -> ok | {error, binary()}.
-c2c_client_ack(MsgId, CurrentUid, DID) ->
-    msg_ack_logic:client_ack(<<"c2c">>, MsgId, CurrentUid, DID).
+c2c_client_ack(MsgId, CurrentUid, Did) ->
+    msg_ack_logic:client_ack(<<"c2c">>, MsgId, CurrentUid, Did).
 
 %% Existing C2C facade: action policy and transactional outcomes live together.
 c2c_revoke(MsgId, CurrentUid, Data) ->
@@ -791,7 +799,7 @@ c2c_input(MsgId, CurrentUid, Data) ->
                         <<"from">> => ec_cnv:to_binary(CurrentUid),
                         <<"server_ts">> => elib_dt:millisecond()
                     },
-                    imboy_message_helper:encode_and_send(ToId, MsgId, Msg, <<"c2c">>),
+                    imboy_message_helper:encode_and_send(ToId, MsgId, Msg, [0], []),
                     ok;
                 false ->
                     ok

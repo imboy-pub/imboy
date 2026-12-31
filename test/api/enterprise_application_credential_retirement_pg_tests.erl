@@ -18,6 +18,7 @@
 -define(OLD_AUDIT_ID, 393401).
 -define(OLD_REVOKED_AT, <<"2026-01-02T03:04:05+00:00">>).
 
+%% 397 → 410 存在版本空档，按目标版本迁移，不能用版本号之差作为步数。
 empty_db_full_up_and_393_roundtrip_test_() ->
     {timeout, 900,
         ?_test(begin

@@ -58,11 +58,13 @@ fail_closed(phase1_delivery) ->
 fail_closed(_) ->
     false.
 
-%% @doc 从 imboy_feature:feature_names/0 生成全量 features 默认值（全 true），
-%% 两档套餐当前默认值相同，保留两函数以备未来差异化。
+%% @doc E2EE 由部署显式选择。其他功能保留原有默认值。
 -spec default_features() -> map().
 default_features() ->
-    maps:from_list([{K, true} || K <- imboy_feature:feature_names()]).
+    maps:from_list([
+        {K, K =/= e2ee andalso K =/= e2ee_collect}
+     || K <- imboy_feature:feature_names()
+    ]).
 
 -spec profile_defaults(
     standard | audited | overseas_baseline | phase1_delivery

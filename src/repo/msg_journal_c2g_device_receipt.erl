@@ -1,7 +1,7 @@
 -module(msg_journal_c2g_device_receipt).
 -moduledoc "Project the exact per-device receipt committed by the group WAL guard.".
 
--export([project/4]).
+-export([project/4, pending/3]).
 
 -spec project(pid(), binary(), pos_integer(), map()) -> ok.
 project(Conn, Partition, _Seq, #{
@@ -65,3 +65,39 @@ decode(Partition, Id, Producer, Payload) when is_binary(Payload), byte_size(Payl
     end;
 decode(_, _, _, _) ->
     error.
+
+%% A missing projection must never suppress delivery. The original timeline
+%% has already passed the membership and entitlement checks.
+-spec pending(integer() | binary(), binary(), [map()]) -> [map()].
+pending(Uid, Did, Rows) when is_binary(Did), byte_size(Did) > 0, Rows =/= [] ->
+    try
+        Pairs = [{receipt_key(Row), Row} || Row <- Rows],
+        Groups = lists:usort([G || {{G, _}, _} <- Pairs]),
+        Events = lists:usort([E || {{_, E}, _} <- Pairs]),
+        Sql = <<
+            "SELECT r.group_id,r.target_event_id FROM public.c2g_device_receipt r "
+            "JOIN public.msg_journal_c2g_cutover c ON c.group_id=r.group_id "
+            "AND c.cutover_epoch=r.cutover_epoch "
+            "WHERE r.user_id=$1 AND r.device_id=$2 AND r.target_event_id=ANY($3::varchar[]) "
+            "AND r.group_id=ANY($4::bigint[])"
+        >>,
+        case elib_pg:query(Sql, [ec_cnv:to_integer(Uid), Did, Events, Groups]) of
+            {ok, Receipts} ->
+                Seen = maps:from_list([
+                    {{G, E}, true}
+                 || #{<<"group_id">> := G, <<"target_event_id">> := E} <- Receipts
+                ]),
+                [Row || {Key, Row} <- Pairs, not maps:is_key(Key, Seen)];
+            {error, _} ->
+                Rows
+        end
+    catch
+        Class:_ ->
+            logger:warning("C2G receipt lookup failed (~p)", [Class]),
+            Rows
+    end;
+pending(_, _, Rows) ->
+    Rows.
+
+receipt_key(#{<<"to_id">> := Group, <<"msg_id">> := Id}) ->
+    {Group, msg_journal_c2g_device_ack:message_event_id(Id)}.

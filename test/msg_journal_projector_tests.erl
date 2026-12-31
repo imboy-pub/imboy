@@ -216,12 +216,15 @@ wal_replay_and_checkpoint_test_() ->
 %% These isolated peers exercise Ra replies with a synthetic one-event
 %% callback. Real owner reads and denial are covered by the callback suite.
 mock_unregistered_prefix() ->
+    mock_unregistered_prefix(fun() -> 1 end).
+
+mock_unregistered_prefix(Position) ->
     ok = meck:new(elib_pg, [non_strict, no_link]),
     meck:expect(elib_pg, query, fun(<<"SELECT phase, committed_p,", _/binary>>, [_, _]) ->
         {ok, [
             #{
                 <<"phase">> => <<"UNREGISTERED">>,
-                <<"committed_p">> => 1,
+                <<"committed_p">> => Position(),
                 <<"generation">> => 0,
                 <<"lease_valid">> => false
             }
@@ -229,7 +232,8 @@ mock_unregistered_prefix() ->
     end).
 
 wal_replay_and_checkpoint(Dir) ->
-    mock_unregistered_prefix(),
+    Prefix = atomics:new(1, []),
+    mock_unregistered_prefix(fun() -> atomics:get(Prefix, 1) end),
     ok = file:set_cwd(Dir),
     Consumer = <<"postgres-projector-v1">>,
     Partition = <<"c2c:1:2">>,
@@ -276,6 +280,7 @@ wal_replay_and_checkpoint(Dir) ->
         msg_journal_projector_test_callback,
         project_batch,
         fun(C, P, Page) ->
+            atomics:put(Prefix, 1, maps:get(partition_seq, lists:last(Page))),
             Owner ! {replayed, C, P, Page},
             ok
         end
@@ -291,6 +296,15 @@ wal_replay_and_checkpoint(Dir) ->
     ?assertMatch(#{projected_batches := 1}, msg_journal_projector:status()),
     %% Completed partitions don't submit an empty read command on every poll.
     ?assertMatch({ok, {Position, 1}, _}, imboy_journal:checkpoint_position(Consumer, Partition)),
+    New = Event#{event_id => <<"alice-2">>, idempotency_key => <<"phone-2">>},
+    {ok, {ok, committed, _, Partition, 2}, _} = imboy_journal:append(New),
+    ok = msg_journal_projector:file_committed(Partition, 2),
+    ?assertEqual(
+        {replayed, Consumer, Partition, [New#{partition_seq => 2}]},
+        next_projection_attempt()
+    ),
+    ?assertMatch(#{projected_batches := 2}, msg_journal_projector:status()),
+    ?assertMatch({ok, {_, 2}, _}, imboy_journal:checkpoint_position(Consumer, Partition)),
     ok = gen_server:stop(Pid2).
 
 checkpoint_requires_exact_machine_ack_test_() ->
@@ -571,7 +585,7 @@ device_ack_never_touches_projector_checkpoint_test() ->
             [caseless]
         )
     ),
-    %% Every module that mentions the checkpoint position or table. The last
+    %% Every module that mentions the checkpoint position, table or transport.
     %% The coordinator checks the ACL without reading or modifying rows.
     %% Five only read it (history splice, privilege probe, relay position,
     %% timeline gap check, S2C delete admission); none is on the device ACK path.
@@ -590,6 +604,7 @@ device_ack_never_touches_projector_checkpoint_test() ->
         <<"src/msg_journal_grant_coordinator.erl">>,
         <<"src/msg_journal_decision_relay.erl">>,
         <<"src/msg_journal_projection_remote.erl">>,
+        <<"src/msg_journal_witness_transport.erl">>,
         <<"src/msg_journal_projector.erl">>,
         <<"src/repo/msg_journal_c2c_action_projection.erl">>,
         <<"src/repo/msg_journal_c2c_action_revoke_edit_projection.erl">>,
@@ -623,10 +638,29 @@ device_ack_never_touches_projector_checkpoint_test() ->
             {ok, Bin} = file:read_file(Path),
             ?assertEqual(
                 false,
-                touches_checkpoint(Bin, ?CHECKPOINT_CALL_NEEDLES)
+                touches_checkpoint(Bin, [
+                    <<"msg_journal_witness_transport">> | ?CHECKPOINT_CALL_NEEDLES
+                ])
             )
         end,
         AckFiles
+    ).
+
+%% The remote witness adapter may query the binding and exchange witness
+%% commands. It must never issue a direct checkpoint or write the PG table.
+witness_transport_operations_test() ->
+    {ok, Bin} = file:read_file(
+        filename:join(beam_path_root(), "src/msg_journal_witness_transport.erl")
+    ),
+    Calls = ~S"msg_journal_transport_client\s*:\s*call_op\s*\(\s*([^,[:space:]]+)\s*,",
+    ?assertEqual(
+        {match, [[<<"projection_binding">>], [<<"projection_witness">>]]},
+        re:run(Bin, Calls, [global, {capture, [1], binary}])
+    ),
+    ?assertNot(
+        touches_checkpoint(
+            Bin, lists:delete(<<"msg_journal_transport_client:call_op">>, ?CHECKPOINT_CALL_NEEDLES)
+        )
     ).
 
 checkpoint_request_forms_test() ->
@@ -759,3 +793,54 @@ active_partition_does_not_starve_regular_cursor_test() ->
         lists:seq(2, 10)
     ),
     ?assertEqual(Keys, lists:usort(Seen)).
+
+file_commit_coalesces_normal_poll_test() ->
+    Ref = erlang:send_after(5000, self(), poll),
+    State = #{
+        running => false,
+        halted => false,
+        consecutive_failures => 0,
+        partition_retries => #{},
+        idle_poll => Ref
+    },
+    try
+        {noreply, Next} = msg_journal_projector:handle_cast({file_committed, <<"p">>, 2}, State),
+        ?assertEqual(false, erlang:read_timer(Ref)),
+        ?assertNot(maps:is_key(idle_poll, Next)),
+        ?assertEqual(
+            {noreply, Next}, msg_journal_projector:handle_cast({file_committed, <<"p">>, 2}, Next)
+        ),
+        receive
+            poll -> ok
+        after 500 -> error(no_early_poll)
+        end,
+        receive
+            poll -> error(duplicate_poll)
+        after 100 -> ok
+        end
+    after
+        erlang:cancel_timer(Ref)
+    end.
+
+file_commit_respects_projection_guards_test() ->
+    Ref = erlang:send_after(5000, self(), poll),
+    State = #{running => false, halted => false, consecutive_failures => 0, idle_poll => Ref},
+    try
+        lists:foreach(
+            fun(S) ->
+                ?assertEqual(
+                    {noreply, S}, msg_journal_projector:handle_cast({file_committed, <<"p">>, 2}, S)
+                ),
+                ?assert(is_integer(erlang:read_timer(Ref)))
+            end,
+            [
+                State#{halted => true},
+                State#{running => true},
+                State#{consecutive_failures => 1},
+                State#{previous_watermarks => #{<<"p">> => 2}},
+                State#{partition_retries => #{<<"p">> => #{failures => 1}}}
+            ]
+        )
+    after
+        erlang:cancel_timer(Ref)
+    end.

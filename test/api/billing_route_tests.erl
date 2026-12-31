@@ -1,8 +1,8 @@
 %% @doc SEC-01 阶段1 路由固化测试
 %%
 %% 固化事实：管理端套餐 CRUD（plan_create/plan_update）已从 /v1/billing/*
-%% 迁移至 /adm/finance/billing/*（走 adm RBAC）。租户端 /v1 仅保留 plan_list
-%% （只读套餐目录）+ 9 个租户动作（subscribe/renew/cancel/...）。
+%% 迁移至 /adm/finance/billing/*（走 adm RBAC）。用户端 /v1 仅保留 plan_list
+%% （只读套餐目录）+ 9 个用户动作（subscribe/renew/cancel/...）。
 %%
 %% 防止回归：任何人不该在 /v1/billing/ 下重新暴露 plan_create/plan_update。
 -module(billing_route_tests).
@@ -73,3 +73,51 @@ all_routes() ->
         end,
         imboy_router:get_routes()
     ).
+
+subscription_v1_group_test_() ->
+    {setup,
+        fun() ->
+            meck:new([billing_logic, elib_response], [passthrough]),
+            meck:expect(billing_logic, current_subscription, fun(Id) ->
+                #{<<"owner_uid">> => 71, <<"billing_group_id">> => Id}
+            end),
+            meck:expect(billing_logic, subscribe, fun(Group, 12, #{owner_uid := 71}) ->
+                {ok, Group}
+            end),
+            meck:expect(elib_response, success, fun(_, Payload, _) -> Payload end)
+        end,
+        fun(_) -> meck:unload([billing_logic, elib_response]) end, [
+            ?_assertMatch(#{<<"billing_group_id">> := 0}, subscription(71, <<>>)),
+            ?_assertMatch(
+                #{<<"billing_group_id">> := 87, <<"tenant_id">> := 87},
+                subscription(71, <<"tenant_id=87">>)
+            ),
+            ?_assertMatch(
+                #{<<"billing_group_id">> := 89, <<"tenant_id">> := 89},
+                subscription(71, <<"tenant_id=87&billing_group_id=89">>)
+            ),
+            ?_assertEqual(#{}, subscription(72, <<"billing_group_id=89">>)),
+            ?_assertEqual(0, subscribe(#{})),
+            ?_assertEqual(87, subscribe(#{<<"tenant_id">> => 87})),
+            ?_assertEqual(89, subscribe(#{<<"billing_group_id">> => 89, <<"tenant_id">> => 87}))
+        ]}.
+
+subscription(Uid, Query) ->
+    Req = #{method => <<"GET">>, qs => Query},
+    State = #{action => subscription, current_uid => Uid},
+    try
+        {ok, Payload, _} = billing_handler:init(Req, State),
+        Payload
+    after
+        erase({elib_param, qs_vals})
+    end.
+
+subscribe(Fields) ->
+    put({elib_param, post_vals}, Fields#{<<"plan_id">> => 12, <<"owner_uid">> => 72}),
+    try
+        State = #{action => subscribe, current_uid => 71},
+        {ok, #{<<"subscription_id">> := SelectedGroup}, _} = billing_handler:init(#{}, State),
+        SelectedGroup
+    after
+        erase({elib_param, post_vals})
+    end.

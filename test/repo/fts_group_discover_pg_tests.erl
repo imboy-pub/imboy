@@ -20,9 +20,22 @@ discover_category_pg_test_() ->
                                 {query, 2, fun(Sql, Params) -> elib_pg:query(Conn, Sql, Params) end}
                             ]}
                         ],
-                        fun() -> discover_category(Conn) end
+                        fun() -> discover_category_wrapped(Conn) end
                     )
             end}}.
+
+%% full199 夹具隔离：本模块把 elib_pg:query/2 全局重定向到测试事务 Conn，
+%% 常驻后台进程（msg_store_worker / msg_journal_projector，机制详见
+%% eunit_runner:quiesce_background/0）的同形调用会被劫持到本事务连接上——
+%% 事务内被插入失败语句后，后续 SELECT 即命中 25P02
+%% in_failed_sql_transaction（full198 badmatch 实证形态）。窗口内暂停。
+discover_category_wrapped(Conn) ->
+    Stopped = eunit_runner:quiesce_background(),
+    try
+        discover_category(Conn)
+    after
+        eunit_runner:restore_background(Stopped)
+    end.
 
 discover_category(Conn) ->
     {ok, [], []} = epgsql:squery(Conn, "BEGIN"),

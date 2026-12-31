@@ -17,6 +17,7 @@ import tarfile
 import tempfile
 from pathlib import Path, PurePosixPath
 
+import migration_expectation
 from pg_readiness import poll_owned_pg
 
 BACKEND = "940ee56d20882ab1be960268a6bf72e44635eb73"
@@ -152,7 +153,8 @@ def release_prep(args, repo, mod):
             "archive_sha256": args.release_sha256, "archive_beam_sha256": beams,
             "build_receipt_sha256": digest(args.build_receipt),
             "architecture": "linux/x86_64", "otp": "29.2.1", "erts": "17.1.4",
-            "candidate_binding": "archive_only_not_runtime", "migration_head_expected": 413}
+            "candidate_binding": "archive_only_not_runtime",
+            "migration_head_expected": migration_expectation.expected_head(repo)}
     info["scope"] = args.scope
     if args.scope == "prod-shaped":
         require(args.t6_manifest is not None and args.t6_manifest_sha256 is not None,

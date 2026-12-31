@@ -127,6 +127,9 @@ assert_no_byte_io() ->
     ?assertEqual(0, meck:num_calls(attachment_client_presign, presign_derived, '_')).
 
 with_fixture(F) ->
+    pure_mock_fixture:run(fun() -> with_fixture_isolated(F) end).
+
+with_fixture_isolated(F) ->
     SavedKey = application:get_env(imboy, jwt_key),
     Mods = [
         elib_pg,

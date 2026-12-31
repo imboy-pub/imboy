@@ -20,9 +20,7 @@
 -define(WEBHOOK_URL, <<"http://127.0.0.1:18099/hook">>).
 -define(EXT_ORG, <<"be11-ext-org-991301">>).
 
-%%%===================================================================
 %%% Fixture
-%%%===================================================================
 
 source_pg_test_() ->
     case env_ready() of
@@ -118,9 +116,7 @@ plain(State, Fun) ->
 
 conn(State) -> maps:get(conn, State).
 
-%%%===================================================================
 %%% m01：迁移 311 up/down 往返（BE07 m02 先例——不许留缺口）
-%%%===================================================================
 
 m01_roundtrip(State) ->
     C = conn(State),
@@ -187,9 +183,7 @@ sql_file(Name) ->
     {ok, Bin} = file:read_file(Path),
     Bin.
 
-%%%===================================================================
 %%% t01：独立签名密钥（ACC-8.6.4 证明点 3/4）
-%%%===================================================================
 
 t01_independent_key(State) ->
     C = conn(State),
@@ -228,9 +222,7 @@ t01_independent_key(State) ->
     ?assertMatch(<<"whsec_", _/binary>>, ConfPlain),
     ok.
 
-%%%===================================================================
 %%% t02：信封双版本（PREP-25 §B-9 锚点 1）
-%%%===================================================================
 
 t02_envelope(_C) ->
     {V1Keys, _Res} = enterprise_webhook_logic:envelope_keys(1),
@@ -271,9 +263,7 @@ t02_envelope(_C) ->
     ?assertError(function_clause, enterprise_webhook_logic:envelope_keys(3)),
     ok.
 
-%%%===================================================================
 %%% t03 NEG-24①：同 event_id 二投去重（幂等键 evt-<event_id>）
-%%%===================================================================
 
 t03_neg24_1(State) ->
     C = conn(State),
@@ -321,9 +311,7 @@ t03_neg24_1(State) ->
     ?assertEqual(2, maps:get(<<"version">>, Payload)),
     ok.
 
-%%%===================================================================
 %%% t04 NEG-24②：乱序容忍（SD-03）——不建 per-source seq 域 + occurred_at 指引
-%%%===================================================================
 
 t04_neg24_2(State) ->
     C = conn(State),
@@ -337,6 +325,7 @@ t04_neg24_2(State) ->
     }),
     ?assertEqual({ok, emitted}, R1),
     ?assertEqual({ok, emitted}, R2),
+    ok = admin_pages(C),
     %% 结构断言：bot_delivery 无 per-source 单调 seq 列（容忍序，SD-03）
     {ok, S} = q_rows(
         C,
@@ -368,9 +357,7 @@ t04_neg24_2(State) ->
     ),
     ok.
 
-%%%===================================================================
 %%% t05 NEG-24③：签名改一位拒收（独立 signing_key 诚实基线）
-%%%===================================================================
 
 t05_neg24_3(_C) ->
     Secret = <<"whsec_be11_sign">>,
@@ -412,10 +399,8 @@ flip_last(Sig) ->
         end,
     <<Head/binary, NewLast>>.
 
-%%%===================================================================
 %%% t06 NEG-24④：连续失败 N 次 → [5,30,300] 三轮重试 → 死信恰一
 %%% （池化路径 meck——governance 套件先例；attempt 序列断言）
-%%%===================================================================
 
 t06_neg24_4(_State) ->
     meck:new(bot_webhook_delivery_repo, [passthrough]),
@@ -495,11 +480,9 @@ retry_delays(History) ->
 post(_IP, _Port, _Tls, _Path, _Host, _Headers, _Body) ->
     {ok, 500}.
 
-%%%===================================================================
 %%% t07 NEG-24⑤：Admin 人工重放权限载体 + 终态门
 %%% （403 权限门=GI-23 路由 required_permission write 仅 role_id=1——路由
 %%% pin 在 wiring 断言；此处断言 admin_replay_tx 终态/在途门语义）
-%%%===================================================================
 
 t07_neg24_5(State) ->
     C = conn(State),
@@ -526,9 +509,7 @@ t07_neg24_5(State) ->
     ?assertEqual(<<"invalid_request">>, Code),
     ok.
 
-%%%===================================================================
 %%% t08：origin_ctx B.3 双腿（system delivered → esys 行；App 对照锚）
-%%%===================================================================
 
 t08_dual_leg(State) ->
     C = conn(State),
@@ -590,9 +571,7 @@ seed_app_bot(C, PrincipalUid) ->
         [PrincipalUid]
     ).
 
-%%%===================================================================
 %%% Fixture seeds（BE10SBX 同构；BE11SBX 号段）
-%%%===================================================================
 
 seed_matrix(C) ->
     seed_user(C, ?OWNER_A),
@@ -795,4 +774,24 @@ exec_quiet(C, Sql) ->
         exec(C, Sql)
     catch
         _:_ -> ok
+    end.
+
+%% 复用 t04 的两条真实投递，只将池查询绑定到当前回滚事务。
+admin_pages(C) ->
+    ok = meck:new(elib_pg, [passthrough, no_history]),
+    try
+        meck:expect(elib_pg, query, fun(Sql, Params) -> elib_pg:query(C, Sql, Params) end),
+        F = #{<<"source_kind">> => <<"integration_system">>, <<"source_id">> => ?SYS_A},
+        Page = fun(Filter, After) ->
+            enterprise_webhook_repo:page_deliveries_admin(Filter, After, 1)
+        end,
+        {ok, [#{<<"delivery_id">> := A, <<"created_at">> := At, <<"source_id">> := ?SYS_A}]} =
+            Page(F, undefined),
+        {ok, [#{<<"delivery_id">> := B, <<"created_at">> := Bt}]} = Page(F, {At, A}),
+        ?assertNotEqual(A, B),
+        ?assertEqual({ok, []}, Page(F, {Bt, B})),
+        ?assertEqual({ok, []}, Page(F#{<<"source_kind">> => <<"application">>}, undefined)),
+        ?assertEqual({ok, []}, Page(F#{<<"source_id">> => ?SYS_A + 1}, undefined))
+    after
+        meck:unload(elib_pg)
     end.

@@ -48,10 +48,7 @@ fold(Consumer, Partition, [Event | Rest], Seen, Deadline, Prefix) when is_map(Ev
                 case Seq of
                     _ when Seq =< P -> {committed, P};
                     _ when Seq =:= P + 1 ->
-                        case Duplicate of
-                            true -> ok;
-                            false -> apply_event(Conn, Consumer, Partition, Seq, Event, legacy)
-                        end,
+                        apply_legacy_once(Duplicate, Conn, Consumer, Partition, Seq, Event),
                         ok = advance(Conn, Consumer, Partition, P, Seq),
                         {committed, Seq};
                     _ ->
@@ -83,6 +80,11 @@ require_unregistered(Conn, Consumer, Partition) ->
         {error, Why} -> elib_pg:abort({rollback, Why});
         _ -> elib_pg:abort({rollback, projection_owner_required})
     end.
+
+apply_legacy_once(true, _, _, _, _, _) ->
+    ok;
+apply_legacy_once(false, Conn, Consumer, Partition, Seq, Event) ->
+    apply_event(Conn, Consumer, Partition, Seq, Event, legacy).
 
 %% Shared position guard (same contract as the c2c/devack lanes): the event
 %% must belong to the partition being projected and carry a positive integer
@@ -142,7 +144,7 @@ check_identity({owned, <<"c2c_action_service">>, Id}, #{
 }) ->
     require_identity(msg_journal_c2c_action:action_event_id(Uid, Peer, Kind, Targets) =:= Id);
 check_identity(_, _) ->
-    require_identity(false).
+    invalid_owned_action().
 
 check_mutation(legacy, _, _) ->
     ok;
@@ -159,13 +161,16 @@ check_mutation({owned, <<"c2c_action_revoke_edit_service">>, Id}, Partition, Pay
                     msg_journal_c2c_action_revoke_edit:event_id(Uid, Peer, Kind, Target) =:= Id
             );
         _ ->
-            require_identity(false)
+            invalid_owned_action()
     end;
 check_mutation(_, _, _) ->
-    require_identity(false).
+    invalid_owned_action().
 
 require_identity(true) -> ok;
-require_identity(false) -> elib_pg:abort({rollback, invalid_owned_action}).
+require_identity(false) -> invalid_owned_action().
+
+-spec invalid_owned_action() -> no_return().
+invalid_owned_action() -> elib_pg:abort({rollback, invalid_owned_action}).
 
 apply_read_model_tx(Conn, #{
     <<"action">> := <<"read">>,
@@ -194,12 +199,9 @@ apply_read_model_tx(Conn, #{
     <<"msg_ids">> := Targets
 }) ->
     Days = application:get_env(imboy, msg_delivery_active_days, 30),
-    case msg_delivery_repo:mark_acked_batch_tx(Conn, <<"c2c">>, Targets, Uid, Did) of
-        {ok, _} ->
-            ok = msg_delivery_repo:delete_delivered_batch(Conn, <<"c2c">>, Targets, Uid, Days);
-        {error, Why} ->
-            elib_pg:abort({rollback, Why})
-    end.
+    %% mark_acked_batch_tx 失败时直接中止事务，不再清理投递记录。
+    {ok, _} = msg_delivery_repo:mark_acked_batch_tx(Conn, <<"c2c">>, Targets, Uid, Did),
+    ok = msg_delivery_repo:delete_delivered_batch(Conn, <<"c2c">>, Targets, Uid, Days).
 
 ensure_checkpoint(Conn, Consumer, Partition) ->
     Sql =

@@ -38,6 +38,10 @@ class AuditTests(unittest.TestCase):
         return audit_cases.audit(self.manifest,self.rows,self.logs,identity or self.identical,self.blue,self.green)
     def test_all_bindings_positive(self):
         self.assertEqual(self.run_audit()["verdict"],"NATIVE_OWN_EXACT_C17_ARTIFACT_PASS")
+    def test_unified_head_414_binding_positive(self):
+        self.log.write_text("PG_BINDING database=imboy_pg30_isolated system_identifier=654321 migration=414 vector=OK\n"+"".join(f"BINDING slot={slot} module={mod} sha256={value}\n" for slot,mods in self.expected.items() for mod,value in mods.items())+"FINISH ok\n")
+        self.write_rows()
+        self.assertEqual(self.run_audit()["verdict"],"NATIVE_OWN_EXACT_C17_ARTIFACT_PASS")
     def test_missing_binding(self):
         self.log.write_text(self.log.read_text().split("\n",1)[1]);self.write_rows()
         self.assertEqual(self.run_audit()["verdict"],"HOLD")

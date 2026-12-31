@@ -20,12 +20,38 @@
 %% already own a connection.
 -export([claim/3, change/3, transfer/3, claim_tx/4, change_tx/4, transfer_tx/4]).
 
+-export([list_organizations/4, admin_action/4]).
+
+-include("imboy_const.hrl").
 -include("log.hrl").
 
 %% 默认工作区命名与 APP 建企同构（organization_logic:?DEFAULT_WS_NAME 同字面量；
 %% Admin 建企由调用方显式给名，而认领合同不新增 default_workspace_name 字段，
 %% 故取 APP 侧固定名——不发明新的服务端命名/多语言方案）。
 -define(DEFAULT_WS_NAME, <<"默认工作区"/utf8>>).
+
+%% HTTP 变更/转移要求审计原因。内部事务调用保留原接口。
+admin_action(_, _, #{claimant_user_id := Uid}, _) when not is_integer(Uid); Uid =< 0 ->
+    {error, invalid_request};
+admin_action(claim, OrgId, Input, _) ->
+    claim(none, OrgId, Input);
+admin_action(Action, OrgId, #{operator := Operator} = Input, Raw) when
+    is_binary(Raw), (Action =:= change orelse Action =:= transfer)
+->
+    Reason = string:trim(Raw),
+    %% 与 Admin 的 String.length 一致，按 UTF-16 代码单元计数。
+    case byte_size(unicode:characters_to_binary(Reason, utf8, utf16)) of
+        Len when Len > 0, Len =< 1024 ->
+            Request = Input#{operator := Operator#{reason => Reason}},
+            case Action of
+                change -> change(none, OrgId, Request);
+                transfer -> transfer(none, OrgId, Request)
+            end;
+        _ ->
+            {error, invalid_reason}
+    end;
+admin_action(_, _, _, _) ->
+    {error, invalid_reason}.
 
 %% Operator = #{adm_user_id := integer()} (audit attribution only; it never
 %% grants the claim itself — evidence rules below are server-side).
@@ -156,12 +182,12 @@ reassign_tx(Conn, Org, Claimant, Action, EvidenceType, Operator) ->
             resource_id => OrgId,
             action => Action,
             actor_role => <<"adm_admin">>,
-            detail => #{
+            detail => audit_detail(Operator, #{
                 <<"adm_user_id">> => maps:get(adm_user_id, Operator, null),
                 <<"previous_owner_user_id">> => PreviousOwner,
                 <<"new_owner_user_id">> => Claimant,
                 <<"evidence_type">> => EvidenceType
-            }
+            })
         })
     ),
     {ok, Claimed}.
@@ -183,3 +209,30 @@ must(ok) -> ok;
 must({ok, Value}) -> Value;
 must({error, Reason}) -> fail(Reason).
 fail(Reason) -> throw({abort_tx, Reason}).
+
+%% GI-27：列表只提供认领线索，写入时仍在事务内独立核验证据。
+list_organizations(Page, Size, Status, Query) when
+    is_integer(Page),
+    Page > 0,
+    Page =< 2147483647,
+    is_integer(Size),
+    Size > 0,
+    Size =< ?MAX_PAGE_SIZE,
+    is_binary(Query),
+    Status =:= <<>> orelse Status =:= <<"pending_claim">> orelse Status =:= <<"claimed">>
+->
+    case
+        elib_pg:with_tx(fun(C) ->
+            enterprise_owner_claim_repo:list_page_tx(C, Page, Size, Status, string:trim(Query))
+        end)
+    of
+        {rollback, Reason} -> {error, Reason};
+        Result -> Result
+    end;
+list_organizations(_, _, _, _) ->
+    {error, invalid_filter}.
+
+audit_detail(#{reason := Reason}, Detail) when is_binary(Reason) ->
+    Detail#{<<"reason">> => Reason};
+audit_detail(_, Detail) ->
+    Detail.

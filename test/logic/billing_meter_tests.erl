@@ -32,7 +32,7 @@ cleanup(_) ->
 %% 有活跃订阅：解析出 sub id 并把 metric/delta 透传给 billing_usage_ds:incr
 active_sub_meters_test_() ->
     {setup, fun setup/0, fun cleanup/1, fun(_) ->
-        meck:expect(billing_subscription_ds, find_active_by_tenant, fun(0) ->
+        meck:expect(billing_subscription_ds, find_active_by_billing_group, fun(0) ->
             #{<<"id">> => 123}
         end),
         meck:expect(billing_usage_ds, incr, fun(_SubId, _Metric, _Period, _Delta) ->
@@ -52,7 +52,7 @@ active_sub_meters_test_() ->
 %% 无活跃订阅（空 map）：no-op，不调用 incr
 no_subscription_noop_test_() ->
     {setup, fun setup/0, fun cleanup/1, fun(_) ->
-        meck:expect(billing_subscription_ds, find_active_by_tenant, fun(0) -> #{} end),
+        meck:expect(billing_subscription_ds, find_active_by_billing_group, fun(0) -> #{} end),
         meck:expect(billing_usage_ds, incr, fun(_, _, _, _) -> {ok, 1} end),
         ok = billing_meter:do_meter(<<"messages_sent">>, 1),
         [?_assertEqual(0, meck:num_calls(billing_usage_ds, incr, '_'))]
@@ -61,7 +61,7 @@ no_subscription_noop_test_() ->
 %% incr 失败不抛错，do_meter 仍返回 ok
 incr_error_swallowed_test_() ->
     {setup, fun setup/0, fun cleanup/1, fun(_) ->
-        meck:expect(billing_subscription_ds, find_active_by_tenant, fun(0) ->
+        meck:expect(billing_subscription_ds, find_active_by_billing_group, fun(0) ->
             #{<<"id">> => 9}
         end),
         meck:expect(billing_usage_ds, incr, fun(_, _, _, _) -> {error, db_down} end),

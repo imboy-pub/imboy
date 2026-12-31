@@ -1106,7 +1106,7 @@ parse_pinned(Pinned) when is_boolean(Pinned) ->
 parse_pinned(Pinned) when is_integer(Pinned) ->
     Pinned =/= 0;
 parse_pinned(Pinned) when is_binary(Pinned) ->
-    case to_lower_binary(Pinned) of
+    case elib_str:to_lower(Pinned) of
         <<"1">> -> true;
         <<"true">> -> true;
         <<"yes">> -> true;
@@ -1115,18 +1115,6 @@ parse_pinned(Pinned) when is_binary(Pinned) ->
     end;
 parse_pinned(_) ->
     false.
-
--spec to_lower_binary(binary()) -> binary().
-to_lower_binary(Bin) when is_binary(Bin) ->
-    <<
-        <<
-            (if
-                C >= $A, C =< $Z -> C + 32;
-                true -> C
-            end)
-        >>
-     || <<C>> <= Bin
-    >>.
 
 -spec flush_channel_cache(integer()) -> ok.
 flush_channel_cache(ChannelId) ->

@@ -194,8 +194,21 @@ delete_receipt_fence_case() ->
             <<"action">> => <<"C2G_DEL_EVERYONE">>
         },
         Read = fun() -> messaging_logic:offline_s2c_section(21, <<"device">>, 10, 0) end,
+        Prefix = fun(Position) ->
+            {ok, [#{
+                <<"phase">> => <<"UNREGISTERED">>,
+                <<"committed_p">> => Position,
+                <<"generation">> => 0,
+                <<"lease_valid">> => false
+            }]}
+        end,
+        OwnerStatus = fun(Sql, [<<"postgres-projector-v1">>, P]) when P =:= Partition ->
+            ?assertNotEqual(nomatch, binary:match(Sql, <<"fn_msg_journal_owner_status">>)),
+            Prefix(3)
+        end,
         pure_mock_fixture:with_mocks(
             [
+                {elib_pg, [{query, 2, OwnerStatus}]},
                 {msg_s2c_ds, [{read_offline_page, 4, [Row]}, {count_offline_pending, 3, 0}]},
                 {imboy_journal, [
                     {partition_head, 2, fun(P, _) when P =:= Partition -> {ok, {{8, 1}, 4}, node()}
@@ -208,6 +221,13 @@ delete_receipt_fence_case() ->
                 meck:expect(imboy_journal, checkpoint_position, 2, {error, timeout}),
                 ?assertError({offline_read_failed, s2c_ack_projection_pending}, Read()),
                 meck:expect(imboy_journal, checkpoint_position, 2, {ok, {{10, 1}, 4}, node()}),
+                %% Journal is current, but PG still has the previous prefix.
+                ?assertError({offline_read_failed, s2c_ack_projection_pending}, Read()),
+                ?assertEqual(1, meck:num_calls(elib_pg, query, 2)),
+                meck:expect(elib_pg, query, fun(Sql, Params) ->
+                    OwnerStatus(Sql, Params),
+                    Prefix(4)
+                end),
                 meck:expect(msg_s2c_ds, read_offline_page, 4, meck:seq([[Row], []])),
                 ?assertMatch(#{<<"list">> := [], <<"has_more">> := false}, Read())
             end

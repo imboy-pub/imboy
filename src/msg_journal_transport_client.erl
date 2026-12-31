@@ -492,6 +492,7 @@ operation(group_replay_ranges) -> {2, guarded_call};
 operation(group_role_receipt) -> {4, guarded_call};
 operation(hold_group_parent_authority) -> {6, guarded_call};
 operation(leave_group) -> {5, guarded_call};
+operation(remove_group_member) -> {5, guarded_call};
 operation(parent_group_moderation_roles_ready) -> {5, guarded_call};
 operation(peer_leave_status) -> {8, guarded_call};
 operation(personal_group_scope_ready) -> {4, guarded_call};

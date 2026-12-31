@@ -56,9 +56,11 @@ erl() { touch "$RUN_DIR/erl-called"; return 0; }
 ensure_disk_root() { return 0; }
 ''' + "\n".join(definitions) + '\nw403_case "$RUN_DIR"\n'
             for manifest_db, supplied, guard_expected in (
-                    ("attv5_chain_slot1_w403", str(root / "outside.json"), False),
+                    ("attv5_slot1_w601", str(root / "outside.json"), False),
+                    ("attv5_slot2_w601", str(manifest), False),
+                    ("attv5_chain_slot1_w403", str(manifest), False),
                     ("attv5_chain_slot2_w403", str(manifest), False),
-                    ("attv5_chain_slot1_w403", str(manifest), True)):
+                    ("attv5_slot1_w601", str(manifest), True)):
                 with self.subTest(database=manifest_db, supplied=supplied):
                     manifest.write_text(json.dumps({"database": manifest_db}))
                     checked = root / "checked"
@@ -70,7 +72,7 @@ ensure_disk_root() { return 0; }
                     self.assertFalse((root / "docker-called").exists())
                     self.assertFalse((root / "erl-called").exists())
 
-            manifest.write_text(json.dumps({"database": "attv5_chain_slot1_w403"}))
+            manifest.write_text(json.dumps({"database": "attv5_slot1_w601"}))
             env = dict(os.environ, W403_CONFIG_PATH=str(root / "foreign.config"))
             result = subprocess.run(["bash", "-c", script, "test", tmp, str(manifest)],
                                     capture_output=True, text=True, env=env)

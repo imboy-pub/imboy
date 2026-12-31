@@ -24,6 +24,7 @@ from types import SimpleNamespace
 
 import migrate_v53 as migration
 import prepare_v53 as prep
+import migration_expectation
 
 STAGE = "OWNED_FIXTURE_RESET_TO_POST_MIGRATION_BASELINE"
 OUTPUT = "fixture-reset.private.json"
@@ -62,13 +63,14 @@ def archive_evidence(use, archive):
         os.replace(source, archive / name)
 
 
-def drop_rehearsed_fixture(sql, system_identifier):
+def drop_rehearsed_fixture(sql, system_identifier, expected_head=migration_expectation.LEGACY_HEAD):
     prep.require(sql("SELECT current_database(), system_identifier::text FROM pg_control_system()")
                  == f"postgres|{system_identifier}\n", "owned PG target identity changed")
     prep.require(sql(f"SELECT count(*) FROM pg_database WHERE datname='{prep.PG_DB}'") == "1\n",
                  "owned fixture database is absent before reset")
     state = sql("SELECT version || '|' || dirty FROM public.schema_migrations", db=prep.PG_DB)
-    prep.require(state in ("413|false\n", "413|f\n"), "rehearsed fixture migration state is not clean 413")
+    prep.require(state in (f"{expected_head}|false\n", f"{expected_head}|f\n"),
+                 f"rehearsed fixture migration state is not clean {expected_head}")
     prep.require(sql(f"SELECT count(*) FROM pg_roles WHERE rolname='{PROJECTOR_ROLE}'") == "1\n",
                  "rehearsal projector role is absent")
     prep.require(sql(f"SELECT count(*) FROM pg_roles WHERE rolname='{migration.RUNTIME_ROLE}'") == "1\n",
@@ -124,6 +126,7 @@ def create_fixture_extensions(sql, repo, expected_ext_versions):
 def reset(args, job_root):
     repo = prep.git_candidate(args.repo)
     mod = prep.admission(repo)
+    expected_head = migration_expectation.expected_head(repo)
     use, receipt = migration.owned_fixture(args, mod)
     psql = prep.regular(args.psql.resolve(strict=True))
     prep.require(psql == PSQL, "unexpected psql path")
@@ -141,7 +144,7 @@ def reset(args, job_root):
     started = sql("SELECT pg_postmaster_start_time()::text")
     prep.require(len(started.splitlines()) == 1 and bool(started.strip()), "PG uptime witness unavailable")
     archive_evidence(use, use / ARCHIVE_DIR)
-    drop_rehearsed_fixture(sql, system_id)
+    drop_rehearsed_fixture(sql, system_id, expected_head)
     create_fixture_extensions(sql, repo, receipt.get("ext_versions"))
     try:
         migration.build_live_fixture(SimpleNamespace(repo=repo, build=args.build.resolve(strict=True), owned=use,
@@ -162,7 +165,7 @@ def reset(args, job_root):
     after = json.loads(prep.regular(use / "migration-receipt.json").read_text())
     prep.require(after.get("stage") == "MIGRATED_AND_SEEDED_FIXTURE_ONLY"
                  and after.get("backend_head") == prep.BACKEND
-                 and after.get("migration_head") == 413 and after.get("dirty") is False
+                 and after.get("migration_head") == expected_head and after.get("dirty") is False
                  and after.get("runtime_role_non_superuser") is True
                  and after.get("runtime_c2g_fence_acl_verified") is True
                  and after.get("witness_verifier") == "installed_vector_verified"
@@ -181,7 +184,7 @@ def reset(args, job_root):
         prep.require(sql(f"SELECT count(*) FROM public.{table}", db=prep.PG_DB) == "0\n",
                      f"reset fixture table is not pristine: {table}")
     doc = {"stage": STAGE, "verdict": "PASS", "backend_head": prep.BACKEND,
-           "migration_head": 413, "dirty": False,
+           "migration_head": expected_head, "dirty": False,
            "pg_container_id": receipt["container_id"], "pg_system_identifier": system_id,
            "pg_postmaster_unchanged": True,
            "rehearsal_projector_role_removed": True,

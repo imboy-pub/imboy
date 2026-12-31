@@ -6,15 +6,15 @@
 %
 % 套餐列表（plan_list，登录可读）；管理端套餐 CRUD 已迁至
 %   /adm/finance/billing/*（adm_finance_handler，RBAC）。
-% 租户端：订阅（subscribe/renew/cancel）、用量上报与配额查询、账单查询与支付。
+% 用户端：订阅（subscribe/renew/cancel）、用量上报与配额查询、账单查询与支付。
 %
 % 路由 action 由 imboy_router 注入；认证区接口经 JWT。
 % 授权红线（W0-SEC-01 / C0-BILL-01）：
-%   tenant_id 由客户端传入，**不能作为授权依据**。所有涉及具体订阅的端点
+%   billing_group_id 由客户端传入，**不能作为授权依据**。所有涉及具体订阅的端点
 %   一律先取 auth 中间件注入的 current_uid，再经 billing_logic:assert_owner/2
 %   校验订阅归属；账单支付走 assert_invoice_owner/2 由 invoice 反查订阅归属。
 %   owner_uid=0 的历史无主订阅在用户端一律拒绝，只允许管理端处理。
-% tenant_id 保留为逻辑分组字段：单租户场景默认取 0（无多租户实体表）。
+% billing_group_id 指定计费分组，默认值为 0。
 %%%
 
 -behaviour(cowboy_rest).
@@ -38,7 +38,7 @@ init(Req0, State0) ->
         case Action of
             %% 套餐列表（管理端 CRUD 已迁至 /adm/finance/billing/*，见 adm_finance_handler）
             plan_list -> plan_list(Req0, State);
-            %% 租户端订阅
+            %% 用户端订阅
             subscribe -> subscribe(Req0, State);
             renew -> renew(Req0, State);
             cancel -> cancel(Req0, State);
@@ -66,26 +66,26 @@ plan_list(Req0, _State) ->
     elib_response:success(Req0, #{<<"list">> => Plans}, "success.").
 
 %% ===================================================================
-%% 租户端：订阅
+%% 用户端：订阅
 %% ===================================================================
 
 %% @doc 订阅套餐
 %% POST /v1/billing/subscribe
-%% 参数: plan_id（必填）, tenant_id（可选，默认0）, trial（可选bool）
+%% 参数: plan_id（必填）, billing_group_id（可选，默认0）, trial（可选bool）
 -spec subscribe(cowboy_req:req(), map()) -> cowboy_req:req().
 subscribe(Req0, State) ->
     with_uid(Req0, State, fun(Uid) ->
         PostVals = elib_param:post(Req0),
         PlanId = maps:get(<<"plan_id">>, PostVals, 0),
-        TenantId = tenant_id(PostVals),
+        BillingGroupId = billing_group_id(PostVals),
         case is_integer(PlanId) andalso PlanId > 0 of
             false ->
                 elib_response:error(Req0, <<"套餐 id 不合法"/utf8>>);
             true ->
                 Trial = maps:get(<<"trial">>, PostVals, false) =:= true,
-                %% owner_uid 取当前登录用户，不取客户端传入的 tenant_id
+                %% owner_uid 取当前登录用户，不取客户端传入的 billing_group_id
                 Opts = #{trial => Trial, owner_uid => Uid},
-                case billing_logic:subscribe(TenantId, PlanId, Opts) of
+                case billing_logic:subscribe(BillingGroupId, PlanId, Opts) of
                     {ok, Id} ->
                         elib_response:success(Req0, #{<<"subscription_id">> => Id}, "success.");
                     {error, Msg} ->
@@ -127,18 +127,22 @@ cancel(Req0, State) ->
         end
     end).
 
-%% @doc 查询当前租户订阅
-%% GET /v1/billing/subscription?tenant_id=0
+%% @doc 查询当前计费分组订阅
+%% GET /v1/billing/subscription?billing_group_id=0
 -spec subscription(cowboy_req:req(), map()) -> cowboy_req:req().
 subscription(Req0, State) ->
     with_uid(Req0, State, fun(Uid) ->
-        %% tenant_id 仍作为逻辑分组读取，但只有归属本人的订阅才返回；
-        %% 否则任意用户传别人的 tenant_id 就能看到他人订阅详情。
-        TenantId = to_int(elib_param:get(<<"tenant_id">>, Req0, <<"0">>), 0),
-        Sub = billing_logic:current_subscription(TenantId),
+        %% v1 旧版客户端可能指定非默认分组，不能静默改查 0 组。
+        Legacy = elib_param:get(<<"tenant_id">>, Req0, <<"0">>),
+        BillingGroupId = to_int(elib_param:get(<<"billing_group_id">>, Req0, Legacy), 0),
+        Sub = billing_logic:current_subscription(BillingGroupId),
         case sub_owned_by(Sub, Uid) of
-            true -> elib_response:success(Req0, Sub, "success.");
-            false -> elib_response:success(Req0, #{}, "success.")
+            true ->
+                %% 旧版 v1 响应字段只在确认归属后提供。
+                Group = maps:get(<<"billing_group_id">>, Sub),
+                elib_response:success(Req0, Sub#{<<"tenant_id">> => Group}, "success.");
+            false ->
+                elib_response:success(Req0, #{}, "success.")
         end
     end).
 
@@ -314,10 +318,10 @@ sub_owned_by(Sub, Uid) when is_map(Sub), map_size(Sub) > 0 ->
 sub_owned_by(_Sub, _Uid) ->
     false.
 
-%% @doc 从入参取 tenant_id，缺省 0（单租户逻辑字段）
--spec tenant_id(map()) -> integer().
-tenant_id(PostVals) ->
-    case maps:get(<<"tenant_id">>, PostVals, 0) of
+%% @doc 从入参取 billing_group_id，缺省 0
+-spec billing_group_id(map()) -> integer().
+billing_group_id(PostVals) ->
+    case maps:get(<<"billing_group_id">>, PostVals, maps:get(<<"tenant_id">>, PostVals, 0)) of
         T when is_integer(T), T >= 0 -> T;
         T when is_binary(T) -> to_int(T, 0);
         _ -> 0

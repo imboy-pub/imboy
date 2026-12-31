@@ -190,12 +190,19 @@ user_keys_payload(TargetUid) ->
             {ok, #{
                 <<"uid">> => TargetUid,
                 <<"user_id">> => TargetUid,
-                <<"devices">> => Devices
+                <<"devices">> => [device_payload(D) || D <- Devices]
             }};
         {error, _Reason} ->
             _ = ?ERROR_LOG(e2ee_user_keys_db_error),
             {error, <<"internal_error">>, 500}
     end.
+
+%% Older device records may contain a public key without a key identifier.
+-spec device_payload(map()) -> map().
+device_payload(#{<<"key_id">> := <<>>} = Device) ->
+    maps:remove(<<"key_id">>, Device);
+device_payload(Device) ->
+    Device.
 
 -spec group_by_uid([map()]) -> [map()].
 group_by_uid(Rows) ->
@@ -205,7 +212,7 @@ group_by_uid(Rows) ->
                 Uid = maps:get(<<"user_id">>, Row),
                 Existing = maps:get(Uid, Acc, []),
                 Row2 = maps:put(<<"uid">>, Uid, maps:remove(<<"user_id">>, Row)),
-                maps:put(Uid, [Row2 | Existing], Acc)
+                maps:put(Uid, [device_payload(Row2) | Existing], Acc)
             end,
             #{},
             Rows

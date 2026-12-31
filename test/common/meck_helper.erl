@@ -34,6 +34,9 @@
     mock_user_repo/1,
     mock_elib_pg/1,
 
+    % 位门桩：供 ?WITH_MECKS 列表直接使用
+    e2ee_compiled_mock/0,
+
     % 测试数据生成
     test_user/0,
     test_user/1,
@@ -528,6 +531,14 @@ mock_elib_pg(Overrides) ->
         {'with_tx', 1, fun(_TxFun) -> ok end}
     ],
     {ok, _} = setup_mock(elib_pg, Expectations).
+
+%% @doc 「E2EE 已交付部署」的编译条件桩，供 ?WITH_MECKS 列表直接使用。
+%%      本仓 CI 构建的编译特性集是 phase1_delivery（未编译 e2ee）；E2EE 不可用时
+%%      imboy_policy 把密钥面、群开关、群级加密门、密钥帧中转一律按关处理。
+%%      所以模拟 E2EE 可用的部署只能在 imboy_feature:compiled/1 边界上打桩
+%%      （裁剪边界本身由 imboy_feature_tests 验证）。
+e2ee_compiled_mock() ->
+    {imboy_feature, [{'compiled', 1, fun(_) -> true end}]}.
 
 %% @doc Mock user_collect_repo 模块
 %% @private

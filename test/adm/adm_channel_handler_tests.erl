@@ -349,34 +349,32 @@ init_subscribers_success_test_() ->
     ).
 
 flush_channel_cache_observes_unavailable_test_() ->
-    pure_mock_fixture:isolated(fun() ->
-        ChannelId = 123,
-        Cases = [
-            {ok, ok, [{invalidate, channel_subs}, {invalidate, channel}]},
-            {{error, sync_unavailable}, ok, [
-                {invalidate, channel_subs},
-                {warn, channel_subs},
-                {invalidate, channel}
-            ]},
-            {ok, {error, sync_unavailable}, [
-                {invalidate, channel_subs},
-                {invalidate, channel},
-                {warn, channel}
-            ]},
-            {{error, sync_unavailable}, {error, sync_unavailable}, [
-                {invalidate, channel_subs},
-                {warn, channel_subs},
-                {invalidate, channel},
-                {warn, channel}
-            ]}
-        ],
-        lists:foreach(
-            fun({SubsResult, ChannelResult, Expect}) ->
-                record_channel_cache_observations(ChannelId, SubsResult, ChannelResult, Expect)
-            end,
-            Cases
-        )
-    end).
+    Cases = [
+        {ok, ok, [{invalidate, channel_subs}, {invalidate, channel}]},
+        {{error, sync_unavailable}, ok, [
+            {invalidate, channel_subs},
+            {warn, channel_subs},
+            {invalidate, channel}
+        ]},
+        {ok, {error, sync_unavailable}, [
+            {invalidate, channel_subs},
+            {invalidate, channel},
+            {warn, channel}
+        ]},
+        {{error, sync_unavailable}, {error, sync_unavailable}, [
+            {invalidate, channel_subs},
+            {warn, channel_subs},
+            {invalidate, channel},
+            {warn, channel}
+        ]}
+    ],
+    [
+        {lists:flatten(io_lib:format("channel cache subs=~p channel=~p", [Subs, Channel])),
+            pure_mock_fixture:isolated(fun() ->
+                record_channel_cache_observations(123, Subs, Channel, Expect)
+            end)}
+     || {Subs, Channel, Expect} <- Cases
+    ].
 
 record_channel_cache_observations(ChannelId, SubsResult, ChannelResult, Expect) ->
     TraceKey = {?MODULE, channel_cache_trace},

@@ -34,7 +34,7 @@ setup() ->
         %% 自净仅限无守卫的 live 会话表：迁移 270 跨域守卫（23510 physical
         %% tombstone permanent）令 attach_direct_cleanup / attachment 行不可
         %% DELETE——清理账残留由 cleanup_claim_ack_flow 的命名空间断言 +
-        %% 龄期排序吸收。
+        %% 专属行锁隔离。
         elib_pg:query(<<"DELETE FROM attach_pending WHERE creator_user_id = $1">>, [?UID]),
         garage_apply(),
         State
@@ -334,6 +334,36 @@ session_quota_fail_closed() ->
 cleanup_claim_ack_flow() ->
     {Key, _No} = new_session(hex64(16#E1)),
     ok = cancel(Key),
+    %% 全局队列可能含其他套件留下的永久墓碑。用独立连接锁住其他任务，
+    %% 让 SKIP LOCKED 只领取本例的行，避免改变其他对象的租约。
+    {ok, #{start_mfa := {epgsql, connect, [Opts]}}} = application:get_env(imboy, pg_conf),
+    {ok, Guard} = epgsql:connect(Opts),
+    try
+        ok = epgsql:with_transaction(
+            Guard,
+            fun(Conn) ->
+                {ok, _, _} = epgsql:equery(
+                    Conn,
+                    <<"SELECT id FROM attach_direct_cleanup WHERE object_key <> $1 FOR UPDATE SKIP LOCKED">>,
+                    [Key]
+                ),
+                assert_cleanup_claim(Key)
+            end,
+            [{reraise, true}]
+        )
+    after
+        epgsql:close(Guard)
+    end.
+
+assert_cleanup_claim(Key) ->
+    {ok, [#{<<"target_namespace">> := OwnNs}]} =
+        elib_pg:query(
+            <<
+                "SELECT target_namespace FROM attach_direct_cleanup"
+                " WHERE object_key=$1 ORDER BY created_at DESC LIMIT 1"
+            >>,
+            [Key]
+        ),
     %% The production worker uses tombstones (267/270), not the retired
     %% created_at claim (202). Change only this fixture's due time.
     {ok, Deferred} = elib_pg:query(
@@ -345,8 +375,7 @@ cleanup_claim_ack_flow() ->
     ),
     Ids = [maps:get(<<"id">>, Row) || Row <- Deferred],
     ?assertEqual(2, length(Ids)),
-    {ok, BeforeDue} = claim_tombstone(elib_uuid:gen_v7()),
-    ?assertNot(lists:any(fun(R) -> lists:member(maps:get(<<"out_id">>, R), Ids) end, BeforeDue)),
+    ?assertEqual({ok, []}, claim_tombstone(elib_uuid:gen_v7())),
     {ok, Due} = elib_pg:query(
         <<
             "UPDATE attach_direct_cleanup SET next_scan_at=clock_timestamp()-interval '1 year'"
@@ -355,10 +384,18 @@ cleanup_claim_ack_flow() ->
         [Key]
     ),
     ?assertEqual(lists:sort(Ids), lists:sort([maps:get(<<"id">>, R) || R <- Due])),
-    {T1, Id} = claim_until_own(Key, 256),
+    T1 = elib_uuid:gen_v7(),
+    {ok, [#{<<"out_id">> := Id, <<"out_object_key">> := Key, <<"out_namespace">> := OwnNs}]} =
+        claim_tombstone(T1),
     ?assert(lists:member(Id, Ids)),
-    {ok, Concurrent} = claim_tombstone(elib_uuid:gen_v7()),
-    ?assertNot(lists:any(fun(R) -> maps:get(<<"out_id">>, R) =:= Id end, Concurrent)),
+    [OtherId] = Ids -- [Id],
+    T2 = elib_uuid:gen_v7(),
+    {ok, [#{<<"out_id">> := OtherId, <<"out_object_key">> := Key}]} = claim_tombstone(T2),
+    ?assertEqual({ok, []}, claim_tombstone(elib_uuid:gen_v7())),
+    ?assertEqual({ok, [#{<<"state">> => <<"done">>}]}, ack_tombstone(OtherId, T2)),
+    assert_lease_ack(Id, T1).
+
+assert_lease_ack(Id, T1) ->
     {ok, [#{<<"job_state">> := <<"leased">>, <<"lease_token">> := T1}]} =
         elib_pg:query(<<"SELECT job_state, lease_token FROM attach_direct_cleanup WHERE id=$1">>, [
             Id
@@ -384,18 +421,3 @@ claim_tombstone(Token) ->
 
 ack_tombstone(Id, Token) ->
     elib_pg:query(<<"SELECT fn_dv1_tombstone_ack($1,$2,true) AS state">>, [Id, Token]).
-
-claim_until_own(_Key, 0) ->
-    erlang:error(claim_own_row_not_reached);
-claim_until_own(Key, N) ->
-    Token = elib_uuid:gen_v7(),
-    case claim_tombstone(Token) of
-        {ok, [#{<<"out_id">> := Id, <<"out_object_key">> := Key}]} ->
-            {Token, Id};
-        {ok, []} ->
-            erlang:error(own_tombstone_not_eligible);
-        {ok, [_]} ->
-            claim_until_own(Key, N - 1);
-        {error, Reason} ->
-            erlang:error({cleanup_claim_failed, Reason})
-    end.

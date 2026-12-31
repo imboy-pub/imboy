@@ -61,6 +61,8 @@ captured_log_text() ->
 c2c_required_plaintext_never_reaches_logs_test_() ->
     ?WITH_MECKS(
         [
+            %% required 部署以 E2EE 已编译进构建为前提（本仓 CI 构建未编译 e2ee）
+            meck_helper:e2ee_compiled_mock(),
             required_config_meck(),
             lager_meck(),
             {msg_rate_logic, [{'check_and_record', 1, fun(_) -> ok end}]},
@@ -154,6 +156,8 @@ c2c_required_plaintext_never_reaches_logs_test_() ->
 c2g_required_plaintext_never_reaches_logs_test_() ->
     ?WITH_MECKS(
         [
+            %% required 部署以 E2EE 已编译进构建为前提（本仓 CI 构建未编译 e2ee）
+            meck_helper:e2ee_compiled_mock(),
             required_config_meck(),
             lager_meck(),
             {msg_rate_logic, [{'check_and_record', 1, fun(_) -> ok end}]},
@@ -219,6 +223,8 @@ c2g_required_plaintext_never_reaches_logs_test_() ->
 c2c_required_olm_envelope_fails_closed_without_plaintext_leak_test_() ->
     ?WITH_MECKS(
         [
+            %% required 部署以 E2EE 已编译进构建为前提（本仓 CI 构建未编译 e2ee）
+            meck_helper:e2ee_compiled_mock(),
             required_config_meck(),
             lager_meck(),
             {msg_rate_logic, [{'check_and_record', 1, fun(_) -> ok end}]},

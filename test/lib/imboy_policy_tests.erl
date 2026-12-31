@@ -6,6 +6,22 @@
 default_config_get(_Key, Default) ->
     Default.
 
+%% 部署配置桩：指定 profile + 能力位、不保存特性开关，imboy_policy 判定链全程真实。
+%% E2EE 档位用例以 e2ee 已编译进构建为前提（本仓 CI 构建未编译 e2ee，E2EE 不可用时
+%% 策略会把档位归零）；裁剪边界本身由 imboy_feature_tests 验证。
+config_mecks(Profile, Capabilities) ->
+    [
+        meck_helper:e2ee_compiled_mock(),
+        {config_ds, [
+            {'get', 2, fun default_config_get/2},
+            {'env', 2, fun
+                (product_profile, _) -> Profile;
+                (capabilities, #{}) -> Capabilities;
+                (_Key, Default) -> Default
+            end}
+        ]}
+    ].
+
 profile_storage_remains_rollback_compatible_test() ->
     Key = <<"product_profile">>,
     lists:foreach(
@@ -22,7 +38,7 @@ profile_storage_remains_rollback_compatible_test() ->
     ?assertEqual(error, imboy_policy_normalize:normalize_profile_input([<<"standard">>])).
 
 plaintext_text_size_in_policy_test_() ->
-    {setup, fun setup_text_policy_mock/0, fun(_) -> meck:unload(config_ds) end, fun(_) ->
+    {setup, fun setup_text_policy_mock/0, fun(_) -> text_policy_cleanup() end, fun(_) ->
         [
             {"plaintext boundary through C2C and C2G policy", fun plaintext_wire_boundaries/0},
             {"encrypted content keeps its existing envelope policy", fun opaque_text_envelope/0},
@@ -43,6 +59,13 @@ setup_text_policy_mock() ->
     meck:new(config_ds, [non_strict]),
     meck:expect(config_ds, get, fun default_config_get/2),
     meck:expect(config_ds, env, fun(_, Default) -> Default end).
+
+text_policy_cleanup() ->
+    meck:unload(config_ds),
+    case lists:member(imboy_feature, meck:mocked()) of
+        true -> meck:unload(imboy_feature);
+        false -> ok
+    end.
 
 plaintext_wire_boundaries() ->
     lists:foreach(
@@ -148,6 +171,12 @@ malformed_policy_text() ->
     ).
 
 require_text_encryption() ->
+    %% 加密要求以 e2ee 已编译进构建为前提；no_link 让桩活到组清理，不被子用例进程带走
+    case lists:member(imboy_feature, meck:mocked()) of
+        false -> meck:new(imboy_feature, [non_strict, passthrough, no_link]);
+        true -> ok
+    end,
+    meck:expect(imboy_feature, compiled, fun(_) -> true end),
     meck:expect(config_ds, env, fun
         (capabilities, _) -> #{storage_mode => secure_e2ee};
         (_, Default) -> Default
@@ -307,8 +336,7 @@ effective_capabilities_merge_profile_defaults_and_overrides_test_() ->
 effective_features_use_profile_defaults_when_features_block_missing_test_() ->
     ?WITH_MECKS(
         [
-            %% 配置策略用例固定全功能编译条件；裁剪边界由 imboy_feature_tests 验证。
-            {imboy_feature, [{'compiled', 1, fun(_) -> true end}]},
+            meck_helper:e2ee_compiled_mock(),
             {config_ds, [
                 {'get', 2, fun default_config_get/2},
                 {'env', 2, fun
@@ -360,7 +388,7 @@ effective_features_explicit_overrides_beat_profile_defaults_test_() ->
 %% 与策略层对外呈现的缺省一致，否则全新部署的通话会被 service_unavailable 拒掉。
 lease_rtc_enabled_defaults_to_true_without_saved_policy_test_() ->
     ?WITH_MECKS(
-        [{imboy_feature, [{'compiled', 1, fun(_) -> true end}]}],
+        [meck_helper:e2ee_compiled_mock()],
         fun() ->
             ?assertEqual(true, imboy_policy:lease_rtc_enabled(undefined, undefined, undefined)),
             ?assertEqual(true, imboy_policy:lease_rtc_enabled(standard, #{}, #{}))
@@ -370,8 +398,7 @@ lease_rtc_enabled_defaults_to_true_without_saved_policy_test_() ->
 effective_policy_returns_profile_capabilities_features_and_plugins_test_() ->
     ?WITH_MECKS(
         [
-            %% 配置策略用例固定全功能编译条件；裁剪边界由 imboy_feature_tests 验证。
-            {imboy_feature, [{'compiled', 1, fun(_) -> true end}]},
+            meck_helper:e2ee_compiled_mock(),
             {config_ds, [
                 {'get', 2, fun default_config_get/2},
                 {'env', 2, fun
@@ -401,22 +428,12 @@ effective_policy_returns_profile_capabilities_features_and_plugins_test_() ->
 
 secure_e2ee_forces_search_export_off_and_downgrades_audit_test_() ->
     ?WITH_MECKS(
-        [
-            {config_ds, [
-                {'get', 2, fun default_config_get/2},
-                {'env', 2, fun
-                    (product_profile, standard) ->
-                        enterprise;
-                    (capabilities, #{}) ->
-                        #{
-                            storage_mode => secure_e2ee,
-                            message_search => true,
-                            message_export => true,
-                            audit_mode => full
-                        }
-                end}
-            ]}
-        ],
+        config_mecks(enterprise, #{
+            storage_mode => secure_e2ee,
+            message_search => true,
+            message_export => true,
+            audit_mode => full
+        }),
         fun() ->
             Capabilities = imboy_policy:effective_capabilities(),
 
@@ -434,21 +451,7 @@ secure_e2ee_forces_search_export_off_and_downgrades_audit_test_() ->
 
 required_e2ee_disables_body_visibility_test_() ->
     ?WITH_MECKS(
-        [
-            {config_ds, [
-                {'get', 2, fun default_config_get/2},
-                {'env', 2, fun
-                    (product_profile, standard) ->
-                        community;
-                    (capabilities, #{}) ->
-                        #{
-                            e2ee_mode => required,
-                            message_search => true,
-                            audit_mode => full
-                        }
-                end}
-            ]}
-        ],
+        config_mecks(community, #{e2ee_mode => required, message_search => true, audit_mode => full}),
         fun() ->
             Capabilities = imboy_policy:effective_capabilities(),
 
@@ -462,15 +465,7 @@ required_e2ee_disables_body_visibility_test_() ->
 
 e2ee_enabled_returns_true_when_optional_test_() ->
     ?WITH_MECKS(
-        [
-            {config_ds, [
-                {'get', 2, fun default_config_get/2},
-                {'env', 2, fun
-                    (product_profile, standard) -> community;
-                    (capabilities, #{}) -> #{e2ee_mode => optional}
-                end}
-            ]}
-        ],
+        config_mecks(community, #{e2ee_mode => optional}),
         fun() ->
             ?assertEqual(true, imboy_policy:e2ee_enabled())
         end
@@ -478,15 +473,7 @@ e2ee_enabled_returns_true_when_optional_test_() ->
 
 e2ee_enabled_returns_true_when_required_test_() ->
     ?WITH_MECKS(
-        [
-            {config_ds, [
-                {'get', 2, fun default_config_get/2},
-                {'env', 2, fun
-                    (product_profile, standard) -> community;
-                    (capabilities, #{}) -> #{e2ee_mode => required}
-                end}
-            ]}
-        ],
+        config_mecks(community, #{e2ee_mode => required}),
         fun() ->
             ?assertEqual(true, imboy_policy:e2ee_enabled())
         end
@@ -497,15 +484,7 @@ e2ee_enabled_returns_true_when_required_test_() ->
 %% 靠非空 e2ee map 标识加密；旧逻辑卡 msg_type=<<"e2ee">> 会把这类消息误拒。
 required_accepts_encrypted_body_by_e2ee_field_test_() ->
     ?WITH_MECKS(
-        [
-            {config_ds, [
-                {'get', 2, fun default_config_get/2},
-                {'env', 2, fun
-                    (product_profile, standard) -> community;
-                    (capabilities, #{}) -> #{e2ee_mode => required}
-                end}
-            ]}
-        ],
+        config_mecks(community, #{e2ee_mode => required}),
         fun() ->
             E2EE = #{<<"keys">> => [#{<<"did">> => <<"d1">>}]},
             Ct = <<"bm9uY2U.Y3Q">>,
@@ -558,39 +537,20 @@ e2ee_enabled_returns_false_when_disabled_test_() ->
 %% e2ee_enabled 必须与 message_encryption_required 的判定源对齐。
 e2ee_enabled_when_storage_mode_requires_encryption_test_() ->
     ?WITH_MECKS(
-        [
-            {config_ds, [
-                {'get', 2, fun default_config_get/2},
-                {'env', 2, fun
-                    (product_profile, standard) ->
-                        community;
-                    (capabilities, #{}) ->
-                        #{
-                            e2ee_mode => disabled,
-                            storage_mode => compliance_e2ee
-                        }
-                end}
-            ]}
-        ],
+        config_mecks(community, #{e2ee_mode => disabled, storage_mode => compliance_e2ee}),
         fun() ->
             ?assertEqual(true, imboy_policy:message_encryption_required()),
             ?assertEqual(true, imboy_policy:e2ee_enabled())
         end
     ).
 
-e2ee_enabled_defaults_to_profile_capability_when_missing_test_() ->
+e2ee_disabled_without_opt_in_test_() ->
     ?WITH_MECKS(
-        [
-            {config_ds, [
-                {'get', 2, fun default_config_get/2},
-                {'env', 2, fun
-                    (product_profile, standard) -> community;
-                    (capabilities, #{}) -> #{}
-                end}
-            ]}
-        ],
+        config_mecks(community, #{}),
         fun() ->
-            ?assertEqual(true, imboy_policy:e2ee_enabled())
+            ?assertNot(imboy_policy:e2ee_enabled()),
+            ?assertNot(maps:get(e2ee, imboy_policy:effective_features())),
+            ?assertEqual(disabled, maps:get(e2ee_mode, imboy_policy:effective_capabilities()))
         end
     ).
 
@@ -661,6 +621,7 @@ effective_view_returns_json_friendly_policy_payload_test_() ->
 admin_config_view_returns_meta_saved_effective_and_adjustments_sections_test_() ->
     ?WITH_MECKS(
         [
+            meck_helper:e2ee_compiled_mock(),
             {config_ds, [
                 {'get', 2, fun
                     (<<"product_profile">>, _Default) ->
@@ -1083,8 +1044,7 @@ saved_view_keeps_mixed_plugin_feature_overrides_under_features_test_() ->
 preview_config_returns_saved_and_effective_views_without_persisting_test_() ->
     ?WITH_MECKS(
         [
-            %% 配置策略用例固定全功能编译条件；裁剪边界由 imboy_feature_tests 验证。
-            {imboy_feature, [{'compiled', 1, fun(_) -> true end}]},
+            meck_helper:e2ee_compiled_mock(),
             {config_ds, [
                 {'get', 2, fun(Key, Default) ->
                     case persistent_term:get({policy_config, Key}, undefined) of
@@ -1180,6 +1140,7 @@ preview_config_returns_saved_and_effective_views_without_persisting_test_() ->
 preview_config_reports_constraint_and_dependency_adjustments_test_() ->
     ?WITH_MECKS(
         [
+            meck_helper:e2ee_compiled_mock(),
             {config_ds, [
                 {'get', 2, fun default_config_get/2},
                 {'set', 2, fun(_Key, _Value) ->
@@ -1607,8 +1568,7 @@ save_config_rejects_invalid_profile_test_() ->
 save_config_explicit_feature_override_beats_plugin_translation_test_() ->
     ?WITH_MECKS(
         [
-            %% 配置策略用例固定全功能编译条件；裁剪边界由 imboy_feature_tests 验证。
-            {imboy_feature, [{'compiled', 1, fun(_) -> true end}]},
+            meck_helper:e2ee_compiled_mock(),
             {config_ds, [
                 {'get', 2, fun(Key, Default) ->
                     case persistent_term:get({policy_config, Key}, undefined) of
@@ -1816,6 +1776,7 @@ save_config_allows_clearing_profile_override_with_null_test_() ->
 save_config_returns_capability_adjustments_when_constraints_apply_test_() ->
     ?WITH_MECKS(
         [
+            meck_helper:e2ee_compiled_mock(),
             {config_ds, [
                 {'get', 2, fun(Key, Default) ->
                     case persistent_term:get({policy_config, Key}, undefined) of
@@ -2245,15 +2206,7 @@ save_config_rejects_invalid_plugin_boolean_input_test_() ->
 
 message_encryption_required_when_storage_mode_secure_e2ee_test_() ->
     ?WITH_MECKS(
-        [
-            {config_ds, [
-                {'get', 2, fun default_config_get/2},
-                {'env', 2, fun
-                    (product_profile, standard) -> community;
-                    (capabilities, #{}) -> #{storage_mode => secure_e2ee}
-                end}
-            ]}
-        ],
+        config_mecks(community, #{storage_mode => secure_e2ee}),
         fun() ->
             ?assertEqual(true, imboy_policy:message_encryption_required())
         end
@@ -2261,15 +2214,7 @@ message_encryption_required_when_storage_mode_secure_e2ee_test_() ->
 
 message_encryption_required_when_e2ee_mode_required_test_() ->
     ?WITH_MECKS(
-        [
-            {config_ds, [
-                {'get', 2, fun default_config_get/2},
-                {'env', 2, fun
-                    (product_profile, standard) -> community;
-                    (capabilities, #{}) -> #{e2ee_mode => required}
-                end}
-            ]}
-        ],
+        config_mecks(community, #{e2ee_mode => required}),
         fun() ->
             ?assertEqual(true, imboy_policy:message_encryption_required())
         end
@@ -2318,15 +2263,7 @@ validate_message_write_allows_encrypted_c2c_content_test_() ->
 
 validate_message_write_rejects_plaintext_c2c_content_when_encryption_required_test_() ->
     ?WITH_MECKS(
-        [
-            {config_ds, [
-                {'get', 2, fun default_config_get/2},
-                {'env', 2, fun
-                    (product_profile, standard) -> community;
-                    (capabilities, #{}) -> #{storage_mode => secure_e2ee}
-                end}
-            ]}
-        ],
+        config_mecks(community, #{storage_mode => secure_e2ee}),
         fun() ->
             ?assertEqual(
                 {error, <<"encrypted_message_required">>},
@@ -2457,19 +2394,7 @@ hard_off_storage_mode_dominates_e2ee_mode_test_() ->
 %% 对照组（防"把硬闸写成无条件关闭"）：非硬闸的加密档位维持原语义不变
 hard_off_absent_keeps_encrypt_required_test_() ->
     ?WITH_MECKS(
-        [
-            {config_ds, [
-                {'get', 2, fun default_config_get/2},
-                {'env', 2, fun
-                    (product_profile, standard) ->
-                        community;
-                    (capabilities, #{}) ->
-                        #{storage_mode => compliance_e2ee, e2ee_mode => required};
-                    (_Key, Default) ->
-                        Default
-                end}
-            ]}
-        ],
+        config_mecks(community, #{storage_mode => compliance_e2ee, e2ee_mode => required}),
         fun() ->
             ?assertEqual(false, imboy_policy:e2ee_disabled()),
             ?assertEqual(true, imboy_policy:message_encryption_required()),
@@ -2498,17 +2423,27 @@ hard_off_forces_e2ee_feature_off_in_view_test_() ->
         end
     ).
 
-%% 对照组：硬闸缺席时 e2ee 功能位保持预设值（true），证明上一条是硬闸生效
+archived_disabled_does_not_opt_in_test_() ->
+    ?WITH_MECKS(
+        config_mecks(community, #{storage_mode => archived, e2ee_mode => disabled}),
+        fun() ->
+            Features = maps:get(<<"features">>, imboy_policy:effective_view()),
+            ?assertEqual(false, maps:get(<<"e2ee">>, Features)),
+            ?assertNot(imboy_policy:e2ee_enabled())
+        end
+    ).
+
+%% 对照组：硬闸缺席时保留显式开启的功能位，档位仍独立控制加密。
 hard_off_absent_keeps_e2ee_feature_on_test_() ->
     ?WITH_MECKS(
         [
-            %% 配置策略用例固定全功能编译条件；裁剪边界由 imboy_feature_tests 验证。
-            {imboy_feature, [{'compiled', 1, fun(_) -> true end}]},
+            meck_helper:e2ee_compiled_mock(),
             {config_ds, [
                 {'get', 2, fun default_config_get/2},
                 {'env', 2, fun
                     (product_profile, standard) -> community;
                     (capabilities, #{}) -> #{storage_mode => archived, e2ee_mode => disabled};
+                    (features, undefined) -> #{e2ee => true};
                     (_Key, Default) -> Default
                 end}
             ]}
@@ -2639,7 +2574,7 @@ rtc_group_parent_and_delivery_lock_test_() ->
     %% 模拟已编入群能力的组合包，证明拒绝来自父级/交付锁，
     %% 而不是当前一对一 manifest 恰好未编入 rtc_group。
     ?WITH_MECKS(
-        [{imboy_feature, [{compiled, 1, fun(_) -> true end}]}],
+        [meck_helper:e2ee_compiled_mock()],
         fun() ->
             GroupEnabled = imboy_policy:effective_view_from_configs(
                 community, #{}, #{rtc => true, rtc_group => true}

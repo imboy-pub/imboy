@@ -90,8 +90,9 @@ status_uses_transaction_connection() ->
         {ok, #{<<"object_key">> := <<"original-key">>}},
         attach_pending_repo:status_lookup_tx(self(), <<"original-key">>)
     ),
-    ?assertEqual(1, meck:num_calls(elib_pg, query, [self(), '_', '_'])),
-    ?assertEqual(0, meck:num_calls(elib_pg, query, 2)).
+    %% The mock is VM-wide. Only count calls from this synchronous lookup.
+    ?assertEqual(1, meck:num_calls(elib_pg, query, [self(), '_', '_'], self())),
+    ?assertEqual(0, meck:num_calls(elib_pg, query, 2, self())).
 
 missing_readback() ->
     meck:expect(elib_pg, query, fun(_Conn, Sql, Args) ->

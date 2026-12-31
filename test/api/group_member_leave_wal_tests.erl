@@ -170,7 +170,7 @@ mocks() ->
                 (<<"revoked">>) -> {ok, Identity#{revoked => true}}
             end},
             {condition, 5, fun(false, false, <<"fixture">>, R, E) ->
-                {ok, R, E#{handler_opts := #{current_uid => 71, action => leave}}}
+                {ok, R, E#{handler_opts := #{current_uid => 71, current_did => <<"did-71">>, action => leave}}}
             end},
             {current_uid, 1, fun(#{current_uid := Uid}) -> Uid end}
         ]},
@@ -189,7 +189,10 @@ mocks() ->
                 ok
             end}
         ]},
-        {group_member_logic, [{leave, 3, fun(72, 42, 71) -> ok end}]},
+        {group_member_logic, [
+            {journal_group_epoch, 1, fun(42) -> unowned end},
+            {leave, 3, fun(72, 42, 71) -> ok end}
+        ]},
         {elib_response, [
             {success, 2, fun(R, Body) -> R#{status => 200, payload => Body} end},
             {success, 3, fun(R, _, _) -> R#{status => 200} end},

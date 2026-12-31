@@ -2,7 +2,7 @@
 post:
   tags: [user]
   summary: 订阅套餐
-  description: 为当前租户订阅指定套餐。tenant_id 缺省 0（单租户逻辑字段）。
+  description: 为当前用户订阅指定套餐，默认计费分组为 0。
   operationId: billingSubscribe
   requestBody:
     required: true
@@ -13,7 +13,8 @@ post:
           required: [plan_id]
           properties:
             plan_id: { type: integer, format: int64, description: 套餐 ID（必填） }
-            tenant_id: { type: integer, description: 租户 ID（可选，默认 0） }
+            billing_group_id: { type: integer, format: int64, default: 0, description: 计费分组 ID }
+            tenant_id: { type: integer, deprecated: true, description: 旧参数，优先使用 billing_group_id }
             trial: { type: boolean, description: 是否试用（可选，默认 false） }
   responses:
     '200':

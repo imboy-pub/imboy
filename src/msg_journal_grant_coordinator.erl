@@ -4,7 +4,6 @@
 -behaviour(gen_server).
 -export([start_link/0, install/4, grant/3, renew/3]).
 -export([init/1, handle_call/3, handle_info/2, handle_cast/2, format_status/1]).
--define(RELAY, msg_journal_decision_relay).
 
 start_link() ->
     gen_server:start_link({local, ?MODULE}, ?MODULE, bootstrap, []).
@@ -112,7 +111,7 @@ handle_call({renew, K, Auth, TTL}, {Parent, _}, {Parent, Ctx, Grants} = State) -
         case maps:find(K, Grants) of
             {ok, #{projector_pid := Pid} = Current} when is_pid(Pid) ->
                 case maps:remove(projector_pid, Current) =:= Auth of
-                    true -> ?RELAY:transition(Ctx, K, renew, Current, TTL);
+                    true -> msg_journal_decision_relay:transition(Ctx, K, renew, Current, TTL);
                     false -> {error, stale_renewal}
                 end;
             _ ->
@@ -185,7 +184,7 @@ reconcile(
     try
         Pid = maps:get(projector_pid, Next),
         true = is_pid(Pid) andalso Pid =:= whereis(msg_journal_projector),
-        {ok, {Root, Owner, _, _, _}, _} = ?RELAY:progress(Server, K),
+        {ok, {Root, Owner, _, _, _}, _} = msg_journal_decision_relay:progress(Server, K),
         Id = {I, E, H},
         case Owner of
             {active, Id, _} ->
@@ -194,10 +193,10 @@ reconcile(
                 ok;
             _ ->
                 ok = drain(Ctx, K, Owner, Prev, Next, TTL),
-                ok = ?RELAY:transition(Ctx, K, reserve, Next, TTL)
+                ok = msg_journal_decision_relay:transition(Ctx, K, reserve, Next, TTL)
         end,
         %% PG rechecks the capability even on an already-active retry.
-        ok = ?RELAY:transition(Ctx, K, activate, Next, TTL)
+        ok = msg_journal_decision_relay:transition(Ctx, K, activate, Next, TTL)
     catch
         _:_ -> {error, installation_requires_reconciliation}
     end;
@@ -226,9 +225,10 @@ drain(
     #{epoch := E, handoff := NewH, capability := NewCap},
     TTL
 ) when
-    (Phase =:= active orelse Phase =:= installed), E =:= Old + 1, H =/= NewH, Cap =/= NewCap
+    (Phase =:= active orelse Phase =:= installed) andalso
+        E =:= Old + 1 andalso H =/= NewH andalso Cap =/= NewCap
 ->
-    ?RELAY:transition(Ctx, K, freeze, Prev, TTL).
+    msg_journal_decision_relay:transition(Ctx, K, freeze, Prev, TTL).
 
 schedule_recovery(N, Delay) ->
     put(recovery_timer, erlang:start_timer(Delay, self(), {recover_publication, N})).

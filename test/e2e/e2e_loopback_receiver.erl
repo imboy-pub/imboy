@@ -50,6 +50,7 @@ stop() ->
         undefined ->
             ok;
         Pid ->
+            unlink(Pid),
             catch exit(Pid, kill),
             persistent_term:erase({?MODULE, listener}),
             catch ets:delete(?TAB),

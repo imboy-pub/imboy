@@ -381,7 +381,7 @@ billing_plan_update(_, Req0, _State) ->
 
 %% -------------------------------------------------------------------
 %% billing 订阅列表 GET /adm/finance/billing/subscriptions
-%% 筛选 status[0-3] / plan_id / tenant_id
+%% 筛选 status[0-3] / plan_id / billing_group_id
 %% -------------------------------------------------------------------
 -spec billing_subscriptions(binary(), cowboy_req:req(), map()) -> cowboy_req:req().
 billing_subscriptions(<<"GET">>, Req0, State) ->
@@ -391,12 +391,14 @@ billing_subscriptions(<<"GET">>, Req0, State) ->
         Filter = collect_filters(Qs, [
             {<<"status">>, status, int},
             {<<"plan_id">>, plan_id, int},
-            {<<"tenant_id">>, tenant_id, int}
+            %% v1 旧参数先解析，新字段优先。
+            {<<"tenant_id">>, billing_group_id, int},
+            {<<"billing_group_id">>, billing_group_id, int}
         ]),
         case billing_logic:list_subscriptions_page(Filter, Page, Size) of
             {ok, Payload} ->
                 elib_response:success(
-                    Req0, normalize_billing_payload(Payload, [<<"id">>, <<"plan_id">>])
+                    Req0, subscription_payload(Payload)
                 );
             {error, Reason} ->
                 fail(Req0, <<"订阅列表查询失败"/utf8>>, Reason)
@@ -660,6 +662,17 @@ respond_list(Req0, {error, Reason}) ->
     fail(Req0, <<"查询失败"/utf8>>, Reason).
 
 %% @doc 规范化 billing 分页 payload：list 中各条目指定 TSID 键转字符串。
+%% v1 旧后台仍读取旧字段。数据库和业务层只存取 billing_group_id。
+subscription_payload(Payload) ->
+    Normalized = normalize_billing_payload(Payload, [<<"id">>, <<"plan_id">>]),
+    Rows = maps:get(list, Normalized),
+    Normalized#{list => [subscription_v1(Row) || Row <- Rows]}.
+
+subscription_v1(#{<<"billing_group_id">> := Id} = Row) ->
+    Row#{<<"tenant_id">> => Id};
+subscription_v1(Row) ->
+    Row.
+
 -spec normalize_billing_payload(map(), [binary()]) -> map().
 normalize_billing_payload(Payload, TsidKeys) ->
     List = maps:get(list, Payload, []),

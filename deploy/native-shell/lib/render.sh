@@ -363,7 +363,7 @@ imboy_native_base_config() {
         % login_attempt_ds:activate_empty(Pid)。
         {limiter_allow_empty_start, true},
         {limiter_ip_rates, #{
-            passport_per_ip => {10, 60000},
+            passport_per_ip => {100, 60000},
             api_per_ip => {120, 60000},
             oidc_request => {100, 3600000}
         }},

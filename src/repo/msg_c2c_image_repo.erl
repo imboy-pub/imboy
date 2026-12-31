@@ -33,10 +33,14 @@ confirmed(Key, Owner, Conversation, Size, Proof) ->
         Filter/binary,
         "FOR SHARE OF a,p"
     >>,
-    true =:=
+    Result =
         elib_pg:with_tx(fun(Conn) ->
             case elib_pg:query(Conn, Sql, [Key, Owner, Conversation, Size | Extra]) of
                 {ok, [_]} -> attachment_repo:verify_direct_winner_tx(Conn, Key) =:= ok;
                 _ -> false
             end
-        end).
+        end),
+    case Result of
+        true -> true;
+        _ -> false
+    end.

@@ -162,7 +162,7 @@ _rel/imboy/bin/imboy remote_console
 ```
 
 > - `/healthz` 公网匿名可达：外网请求 `version` 恒报 `"hidden"`，仅内网（如部署探活走 127.0.0.1）报真实 vsn，避免替匿名者做 CVE 版本匹配。
-> - 容器 healthcheck 真源在后端 `docker/backend_Dockerfile`：`bin/imboy ping` + `bin/imboy eval` 调 `healthz_handler:probe_db()`（运行镜像 debian-slim 无 curl/wget，不走 HTTP 探测）。
+> - 镜像默认健康检查见 `docker/backend_Dockerfile`。先执行 `bin/imboy ping`，再用 `bin/imboy eval` 检查数据库、TSID 和应用就绪状态。命令成功且输出为 `true` 才通过。探针失败不会终止节点。`docker-compose.yml` 覆盖了默认探针，直接检查相同的三项条件。
 
 ---
 

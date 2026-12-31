@@ -128,6 +128,20 @@ class DropRehearsedFixture(unittest.TestCase):
                 reset_mod.drop_rehearsed_fixture(sql, SYSTEM_ID)
             self.assertFalse([q for _, q in sql.queries if q.startswith("DROP ")])
 
+    def test_accepts_unified_head_and_refuses_mismatched_states(self):
+        sql = FakeSQL(schema_state="414|false\n")
+        reset_mod.drop_rehearsed_fixture(sql, SYSTEM_ID, 414)
+        self.assertEqual(sql.database, 1)
+        cases = (("stale_413_corpus", FakeSQL(schema_state="413|false\n"), 414, "not clean 414"),
+                 ("dirty", FakeSQL(schema_state="414|true\n"), 414, "not clean 414"),
+                 ("legacy_default_head", FakeSQL(schema_state="414|false\n"), None, "not clean 413"))
+        for label, fake, head, message in cases:
+            with self.subTest(case=label), self.assertRaisesRegex(ValueError, message):
+                if head is None:
+                    reset_mod.drop_rehearsed_fixture(fake, SYSTEM_ID)
+                else:
+                    reset_mod.drop_rehearsed_fixture(fake, SYSTEM_ID, head)
+
     def test_refuses_identity_change_after_drop(self):
         sql = FakeSQL()
         original = sql.__call__
@@ -197,6 +211,12 @@ class ResetEndToEnd(unittest.TestCase):
         self.repo = root / "repo"
         (self.repo / "scripts/ci").mkdir(parents=True)
         (self.repo / prep.STOCK_PINS).write_text(json.dumps({"extensions": EXT_NAMES}))
+        # Synthetic legacy-413 corpus: drop_rehearsed_fixture/reset derive the expected
+        # head from the repo (migration_expectation.expected_head); every pre-existing
+        # E2E case keeps the historical 413 fixture semantics.
+        (self.repo / "priv" / "migrations").mkdir(parents=True)
+        for _name in ("00000412_billing_group_id", "00000413_projection_witness"):
+            (self.repo / "priv" / "migrations" / f"{_name}.up.sql").write_text("")
         (root / "build").mkdir()
         self.sql = FakeSQL()
         self.sql_env = {"PG30_ROOT": str(self.job)}

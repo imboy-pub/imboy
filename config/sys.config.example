@@ -77,7 +77,7 @@
         % login_attempt_ds:activate_empty(Pid)。
         {limiter_allow_empty_start, true},
         {limiter_ip_rates, #{
-            passport_per_ip => {10, 60000},
+            passport_per_ip => {100, 60000},
             api_per_ip => {120, 60000},
             oidc_request => {100, 3600000}
         }},
@@ -265,6 +265,9 @@
         %% timeout_ms = 单次检测总预算（连接+请求，plan §5 默认 150ms），
         %% 失败立即上抛、零自动重试；熔断/重试由调用方装配（T19）。
         {moderation_detector, [
+            %% mode 控制业务检测，legacy 关闭 TextGuard 并保留原有敏感词检测。
+            %% 下一期启用 shadow 或 rust 时还需配置对应传输。
+            {mode, legacy},
             {transport, legacy},
             {timeout_ms, 150}
             %% , {http_base_url, <<"http://127.0.0.1:7463">>}

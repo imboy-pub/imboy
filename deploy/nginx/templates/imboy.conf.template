@@ -5,9 +5,9 @@
 # nginx 内置变量（$host / $remote_addr / $http_upgrade 等）原样保留。
 
 # nginx 层速率限制（等保2.0 访问控制要求）
-# API 通用：60 req/min/IP；passport 登录：10 req/min/IP
+# API 通用：60 req/min/IP；passport 登录：100 req/min/IP
 limit_req_zone $binary_remote_addr zone=api_per_ip:10m rate=60r/m;
-limit_req_zone $binary_remote_addr zone=passport_per_ip:10m rate=10r/m;
+limit_req_zone $binary_remote_addr zone=passport_per_ip:10m rate=100r/m;
 
 # WebSocket 连接升级映射
 map $http_upgrade $connection_upgrade {
@@ -71,7 +71,7 @@ server {
         return 403;
     }
 
-    # passport 登录接口：10 req/min/IP，burst=5（宽容短暂集中请求，超出立即 429）
+    # passport 登录接口：100 req/min/IP，burst=5（宽容短暂集中请求，超出立即 429）
     # 路径统一 /api 前缀（硬切换后不再保留旧 /v1 别名）
     location ~ ^/api/v1/passport/ {
         limit_req zone=passport_per_ip burst=5 nodelay;

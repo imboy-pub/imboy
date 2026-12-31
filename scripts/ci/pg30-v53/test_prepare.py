@@ -64,6 +64,12 @@ class PrepTest(unittest.TestCase):
         m = self.root / "reviewed.json"
         m.write_text(json.dumps({"profile":"pro","backend_head":s.BACKEND,"archive_sha256":s.digest(f),
                                  "archive_beam_sha256":info}))
+        # release_prep derives migration_head_expected from the repo corpus
+        # (migration_expectation.expected_head); synthetic unified corpus here.
+        (self.root / "priv" / "migrations").mkdir(parents=True)
+        for _name in ("00000412_billing_group_id", "00000413_projection_witness",
+                      "00000414_c2c_attachment_ref"):
+            (self.root / "priv" / "migrations" / f"{_name}.up.sql").write_text("-- synthetic corpus\n")
         args = SimpleNamespace(build_receipt=r, release=f, release_sha256=s.digest(f), scope="prod-shaped",
                                t6_manifest=m,t6_manifest_sha256=s.digest(m))
         with self.assertRaisesRegex(ValueError, "phase1"):

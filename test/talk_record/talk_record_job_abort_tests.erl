@@ -100,6 +100,9 @@ job(Kind) ->
         <<"lease_token">> => <<"l">>
     }.
 with_mocks(Modules, F) ->
+    pure_mock_fixture:run(fun() -> with_mocks_isolated(Modules, F) end).
+
+with_mocks_isolated(Modules, F) ->
     [meck:new(M, [non_strict, no_link]) || M <- Modules],
     try
         F()

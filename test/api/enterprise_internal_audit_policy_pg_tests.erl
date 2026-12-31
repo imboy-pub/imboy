@@ -145,6 +145,17 @@ audit_policy_http_test_() ->
         end}}.
 
 run_audit(S) ->
+    %% full199 夹具隔离：套件窗口内暂停常驻后台子系统（见
+    %% enterprise_internal_audit_http_checks:quiesce_background/0 注释），
+    %% 收尾复活；snapshot 全库摘要不再受环境写噪声影响。
+    Stopped = enterprise_internal_audit_http_checks:quiesce_background(),
+    try
+        run_audit_body(S)
+    after
+        enterprise_internal_audit_http_checks:restore_background(Stopped)
+    end.
+
+run_audit_body(S) ->
     #{conn := C} = S,
     enterprise_internal_audit_http_checks:reset(),
     seed_delivery_row(C, S),

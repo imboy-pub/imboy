@@ -5,7 +5,7 @@
 assembly_pipeline_test_() ->
     {timeout, 600,
         {setup, fun setup/0, fun talk_record_t19_support:teardown_all/1, fun(S) ->
-            ?_test(run(S))
+            {timeout, 600, ?_test(run(S))}
         end}}.
 setup() ->
     S = talk_record_t19_support:setup_all(),

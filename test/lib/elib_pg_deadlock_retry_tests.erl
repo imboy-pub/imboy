@@ -3,29 +3,42 @@
 -include_lib("epgsql/include/epgsql.hrl").
 
 retry_test_() ->
-    {foreach, fun setup/0, fun cleanup/1, [
-        fun(C) -> ?_test(retry_only_confirmed_deadlock(C)) end,
-        fun(C) -> ?_test(rollback_failure_discards_connection(C)) end,
-        fun(C) -> ?_test(commit_unknown_never_retries(C)) end,
-        fun(C) -> ?_test(commit_status_rollback_does_not_run_actions(C)) end,
-        fun(C) -> ?_test(other_sql_error_never_retries(C)) end,
-        fun(C) -> ?_test(after_commit_failure_never_retries(C)) end,
-        fun(C) -> ?_test(nested_transaction_never_takes_second_connection(C)) end,
-        fun(C) -> ?_test(normal_transaction_inside_retry_never_runs(C)) end,
-        fun(C) -> ?_test(implicit_connection_aborts_without_checkout(C)) end,
-        fun(C) -> ?_test(after_commit_can_checkout_after_context_clears(C)) end,
-        fun(C) -> ?_test(active_connection_deadlock_aborts_retry(C)) end,
-        fun(C) -> ?_test(other_connection_and_legacy_preserve_errors(C)) end,
-        fun(C) -> ?_test(begin_failure_discards_and_clears_context(C)) end,
-        fun(C) -> ?_test(rollback_status_unknown_discards_and_clears_context(C)) end,
-        fun(C) -> ?_test(commit_eof_discards_and_clears_context(C)) end,
-        fun(C) -> ?_test(after_commit_can_start_normal_transaction(C)) end,
-        fun(C) -> ?_test(retry_is_bounded(C)) end,
-        fun(C) -> ?_test(physical_guard_retries_after_rollback(C)) end,
-        fun(C) -> ?_test(other_serialization_is_not_retried(C)) end,
-        fun(C) -> ?_test(existing_retry_handles_physical_conflict(C)) end,
-        fun(C) -> ?_test(physical_guard_rollback_failure_never_retries(C)) end
-    ]}.
+    [
+        isolated(fun retry_only_confirmed_deadlock/1),
+        isolated(fun rollback_failure_discards_connection/1),
+        isolated(fun commit_unknown_never_retries/1),
+        isolated(fun commit_status_rollback_does_not_run_actions/1),
+        isolated(fun other_sql_error_never_retries/1),
+        isolated(fun after_commit_failure_never_retries/1),
+        isolated(fun nested_transaction_never_takes_second_connection/1),
+        isolated(fun normal_transaction_inside_retry_never_runs/1),
+        isolated(fun implicit_connection_aborts_without_checkout/1),
+        isolated(fun after_commit_can_checkout_after_context_clears/1),
+        isolated(fun active_connection_deadlock_aborts_retry/1),
+        isolated(fun other_connection_and_legacy_preserve_errors/1),
+        isolated(fun begin_failure_discards_and_clears_context/1),
+        isolated(fun rollback_status_unknown_discards_and_clears_context/1),
+        isolated(fun commit_eof_discards_and_clears_context/1),
+        isolated(fun after_commit_can_start_normal_transaction/1),
+        isolated(fun retry_is_bounded/1),
+        isolated(fun physical_guard_retries_after_rollback/1),
+        isolated(fun other_serialization_is_not_retried/1),
+        isolated(fun existing_retry_handles_physical_conflict/1),
+        isolated(fun physical_guard_rollback_failure_never_retries/1)
+    ].
+
+%% meck replaces pooler and epgsql for the whole VM. Keep unrelated DB
+%% workers out of both the mock connection and its checkout history.
+isolated(Test) ->
+    {name, Name} = erlang:fun_info(Test, name),
+    {atom_to_list(Name), pure_mock_fixture:isolated(fun() ->
+        Conn = setup(),
+        try
+            Test(Conn)
+        after
+            cleanup(Conn)
+        end
+    end)}.
 
 setup() ->
     Conn = spawn(fun wait/0),

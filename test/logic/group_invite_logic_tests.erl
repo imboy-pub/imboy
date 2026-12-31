@@ -193,3 +193,44 @@ redeem_capacity_conflict_has_409_code_test_() ->
             group_invite_logic:redeem(8, 101, Token)
         )
     end).
+
+verified_self_qr_is_read_only_test() ->
+    check_self_qr({ok, {ok, active, 1}, peer}, ok).
+
+revoked_self_qr_denied_test() ->
+    check_self_qr({ok, {ok, revoked, 2}, peer}, {error, invalid_group_invitation}).
+
+unavailable_self_qr_denied_test() ->
+    check_self_qr({error, timeout}, {error, group_rejoin_unavailable}).
+
+check_self_qr(Status, Expected) ->
+    pure_mock_fixture:run(fun() ->
+        ok = application:set_env(imboy, journal_lease_tenant, {dedicated, <<"tenant">>}),
+        pure_mock_fixture:with_mocks(
+            [
+                {elib_pg, [{with_tx, 2, fun(F, _) -> F(tx) end}]},
+                {group_member_ds, [
+                    {authorize_journal_rejoin_tx, 4, fun(tx, 101, 7, 7) -> {ok, 3, 10} end}
+                ]},
+                {imboy_journal, [
+                    {group_member_status, 5, fun(101, <<"tenant">>, 3, 7, _) ->
+                        Status
+                    end},
+                    {group_rejoin_context, 5, fun(_, _, _, _, _) ->
+                        {ok, {error, group_member_version_mismatch}, peer}
+                    end}
+                ]}
+            ],
+            fun() ->
+                Options = #{invite_issuer => 7, journal_request_id => crypto:hash(sha256, <<"qr">>)},
+                ?assertEqual(
+                    Expected, group_member_logic:join_group(<<"scan_qr_code">>, 7, 101, Options)
+                ),
+                ?assertEqual(1, meck:num_calls(group_member_ds, authorize_journal_rejoin_tx, 4)),
+                ?assertEqual(1, meck:num_calls(imboy_journal, group_member_status, 5)),
+                ?assertEqual(0, meck:num_calls(imboy_journal, group_rejoin_context, 5)),
+                ?assertEqual(0, meck:num_calls(imboy_journal, rejoin_group, 9)),
+                ?assertEqual(0, meck:num_calls(group_member_ds, join_group, 5))
+            end
+        )
+    end).

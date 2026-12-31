@@ -68,16 +68,29 @@ page_for_uid(Uid, Limit, Offset) when
 
     UserTable = elib_pg_sql:public_tablename(<<"user">>),
     UserFTable = elib_pg_sql:public_tablename(<<"user_friend">>),
-    Join1 = <<"inner join ", UserTable/binary, " as u on u.id = d.denied_user_id ">>,
-    Join2 = <<"inner join ", UserFTable/binary, " as f on d.denied_user_id = f.to_user_id ">>,
-    Where = <<" WHERE d.user_id = $1 and f.from_user_id = $2 LIMIT $3 OFFSET $4">>,
-
+    %% A block survives unfriend. Keep profiles scoped to the owner's friend row.
     Tb = tablename(),
-    Sql =
-        <<"SELECT ", Column/binary, " FROM ", Tb/binary, " as d ", Join1/binary, Join2/binary,
-            Where/binary>>,
-    % ?DEBUG_LOG([Sql, Uid, Limit, Offset]),
-    elib_pg:query(Sql, [Uid, Uid, Limit, Offset]);
+    Sql = <<
+        "SELECT ",
+        Column/binary,
+        " FROM ",
+        Tb/binary,
+        " AS d ",
+        "LEFT JOIN ",
+        UserFTable/binary,
+        " AS f ON f.from_user_id = d.user_id ",
+        "AND f.to_user_id = d.denied_user_id ",
+        "LEFT JOIN ",
+        UserTable/binary,
+        " AS u ON u.id = f.to_user_id ",
+        "WHERE d.user_id = $1 ORDER BY d.created_at DESC, d.id DESC LIMIT $2 OFFSET $3"
+    >>,
+    case elib_pg:query(Sql, [Uid, Limit, Offset]) of
+        {ok, Rows} ->
+            {ok, [maps:filter(fun(_, V) -> V =/= null end, Row) || Row <- Rows]};
+        {error, _} = Error ->
+            Error
+    end;
 page_for_uid(_Uid, _Limit, _Offset) ->
     {error, invalid_params}.
 

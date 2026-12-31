@@ -2,25 +2,17 @@
 -dialyzer({nowarn_function, [do_pay_invoice/3]}).
 -dialyzer({nowarn_function, [period_field_ms/2]}).
 
-%%%===================================================================
 %%% @doc SaaS 计费业务逻辑 / SaaS billing business logic
-%%%
 %%% 覆盖：套餐 CRUD、订阅创建/续费/取消、用量上报与配额校验、
 %%%       账单生成（按周期）、账单支付（复用统一支付通道 biz_type=3）。
-%%%
-%%% 金额单位全程「分」(bigint)。多租户：imboy 当前无多租户实体表，
-%%% tenant_id 作逻辑字段（单租户=0 或站点 id），由调用方传入。
-%%%
+%%% 金额单位全程「分」(bigint)。订阅按计费分组区分，默认分组为 0。
 %%% 配额校验 check_quota/3：读取套餐 quota_config[Metric] 上限 vs
 %%%   当前周期 billing_usage 已用量，判断是否超额。无上限配置=不限。
-%%%
 %%% 账单生成 generate_invoice/1：按订阅当前周期 + 套餐价格生成账单，
 %%%   依赖 (subscription_id, period_start, period_end) 唯一约束幂等。
-%%%
 %%% 账单支付 pay_invoice/2：调 payment_gateway:pay 拿网关单号，
 %%%   成功后 mark_paid（条件更新幂等）。
 %%% @end
-%%%===================================================================
 
 %% 套餐
 -export([create_plan/1]).
@@ -64,7 +56,7 @@
 -define(SUB_TRIAL, 0).
 -define(SUB_ACTIVE, 1).
 %% [DEAD-CODE][G-B04] 保留不删：SUB_EXPIRED(2) 当前无写入点（到期永不失效，
-%% 读时惰性判定见 sub_expired/1 与 billing_subscription_repo:find_active_by_tenant）。
+%% 读时惰性判定见 sub_expired/1 与 billing_subscription_repo:find_active_by_billing_group）。
 -define(SUB_EXPIRED, 2).
 -define(SUB_CANCELLED, 3).
 
@@ -88,9 +80,7 @@
 %% 归属校验统一错误文案：不区分「不存在」与「非本人」，避免枚举他人订阅 id
 -define(ERR_MSG_FORBIDDEN, <<"无权操作该订阅"/utf8>>).
 
-%%===================================================================
 %%% 套餐 CRUD
-%%===================================================================
 
 %% @doc 创建套餐
 %% @param Params map，须含 code, name, price(分)；可选 billing_period(month/year)、
@@ -170,17 +160,15 @@ list_plans_page(WhereMap, Page, Size) ->
             {error, Reason}
     end.
 
-%%===================================================================
 %%% 订阅
-%%===================================================================
 
 %% @doc 订阅套餐（创建订阅）
-%% @param TenantId 租户 id（逻辑字段，单租户=0）
+%% @param BillingGroupId 计费分组 ID（默认 0）
 %% @param PlanId 套餐 id
 %% @param Opts map，可选 trial(boolean，是否试用)
 %% @returns {ok, SubId} | {error, binary()}
 -spec subscribe(integer(), integer(), map()) -> {ok, integer()} | {error, binary()}.
-subscribe(TenantId, PlanId, Opts) ->
+subscribe(BillingGroupId, PlanId, Opts) ->
     Plan = billing_plan_ds:find_by_id(PlanId),
     case map_size(Plan) =:= 0 of
         true ->
@@ -196,9 +184,9 @@ subscribe(TenantId, PlanId, Opts) ->
                     false -> ?SUB_ACTIVE
                 end,
             Data = #{
-                <<"tenant_id">> => TenantId,
+                <<"billing_group_id">> => BillingGroupId,
                 %% 归属人取自 auth 中间件注入的 current_uid（由 handler 经 Opts 传入），
-                %% 不取客户端传来的 tenant_id —— 后者不能作为授权依据。
+                %% 不取客户端传来的 billing_group_id —— 后者不能作为授权依据。
                 <<"owner_uid">> => maps:get(owner_uid, Opts, 0),
                 <<"plan_id">> => PlanId,
                 <<"status">> => Status,
@@ -212,7 +200,7 @@ subscribe(TenantId, PlanId, Opts) ->
                 {ok, Id} ->
                     {ok, Id};
                 {error, duplicate} ->
-                    {error, <<"该租户已有生效订阅"/utf8>>};
+                    {error, <<"该计费分组已有生效订阅"/utf8>>};
                 {error, _Reason} ->
                     ?ERROR_LOG([billing_subscription_creation_error]),
                     {error, <<"创建订阅失败，请稍后重试"/utf8>>}
@@ -225,7 +213,7 @@ subscribe(TenantId, PlanId, Opts) ->
 %%   - 订阅不存在（不区分「不存在」与「非本人」，避免枚举他人订阅 id）
 %%   - owner_uid=0 的历史无主订阅（只允许管理端处理，用户端不得接管）
 %%   - owner_uid 与 Uid 不一致
-%% 客户端传来的 tenant_id 永远不作为授权依据。
+%% 客户端传来的 billing_group_id 永远不作为授权依据。
 -spec assert_owner(integer(), integer()) -> ok | {error, binary()}.
 assert_owner(SubId, Uid) when is_integer(SubId), SubId > 0, is_integer(Uid), Uid > 0 ->
     Sub = billing_subscription_ds:find_by_id(SubId),
@@ -361,10 +349,10 @@ cancel(SubId) ->
 get_subscription(SubId) ->
     billing_subscription_ds:find_by_id(SubId).
 
-%% @doc 获取租户当前生效/试用订阅
+%% @doc 获取计费分组当前生效/试用订阅
 -spec current_subscription(integer()) -> map().
-current_subscription(TenantId) ->
-    billing_subscription_ds:find_active_by_tenant(TenantId).
+current_subscription(BillingGroupId) ->
+    billing_subscription_ds:find_active_by_billing_group(BillingGroupId).
 
 %% @doc 订阅分页查询（运营后台用）。WhereMap 由调用方组装（如 #{status => 1, plan_id => Id}）。
 -spec list_subscriptions_page(map(), pos_integer(), pos_integer()) ->
@@ -372,9 +360,7 @@ current_subscription(TenantId) ->
 list_subscriptions_page(WhereMap, Page, Size) ->
     billing_subscription_ds:page(WhereMap, <<"id desc">>, Page, Size).
 
-%%===================================================================
 %%% 用量与配额
-%%===================================================================
 
 %% @doc 上报用量（累加到当前周期）。先校验配额，超额则拒绝。
 %% @param SubId 订阅 id
@@ -437,9 +423,7 @@ check_quota(SubId, Metric, Period0) ->
             end
     end.
 
-%%===================================================================
 %%% 账单
-%%===================================================================
 
 %% @doc 按订阅当前周期生成账单（金额=套餐价格，单位分）
 %% 幂等：依赖 (subscription_id, period_start, period_end) 唯一约束；
@@ -530,9 +514,7 @@ list_invoices(SubId) ->
 list_invoices_page(WhereMap, Page, Size) ->
     billing_invoice_ds:page(WhereMap, <<"id desc">>, Page, Size).
 
-%%===================================================================
 %%% Internal
-%%===================================================================
 
 %% @doc 生成账单实现
 -spec do_generate_invoice(integer(), map(), map()) ->

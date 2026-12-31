@@ -120,31 +120,6 @@ group_failure_log_case(Result, Event, Canary) ->
 %%% 覆盖：用户公钥获取、群成员公钥获取、权限验证
 %%%===================================================================
 
-%% ⚠️ eunit 不解释 {Desc, fun} 返回的 {setup,...} spec（探针实证），
-%% ?WITH_MECKS 包在 {Desc, fun} 体内 = 静默空转。此 helper 立即执行等价语义：
-%% setup → 执行断言 → cleanup，使断言真实生效（simple fun 与 generator 同进程，
-%% Self 哨兵可用，无需改进程字典）。
-run_with_mocks(MockConfigs, TestFun) ->
-    lists:foreach(
-        fun({Module, Expectations}) ->
-            case meck_helper:setup_mock(Module, Expectations) of
-                {ok, _} ->
-                    ok;
-                {error, Reason} ->
-                    erlang:error({mock_setup_failed, Module, Reason})
-            end
-        end,
-        MockConfigs
-    ),
-    try
-        TestFun()
-    after
-        lists:foreach(
-            fun({Module, _}) -> meck_helper:cleanup_mock(Module) end,
-            MockConfigs
-        )
-    end.
-
 %% ===================================================================
 %% user_keys/2 测试
 %% ===================================================================
@@ -284,6 +259,22 @@ user_keys_database_error_returns_500_test_() ->
 
             Result = e2ee_logic:user_keys(CurrentUid, TargetUid),
             ?assertEqual({error, <<"internal_error">>, 500}, Result)
+        end
+    ).
+
+optional_device_key_id_test_() ->
+    Device = #{<<"device_id">> => <<"mobile">>, <<"public_key">> => <<"public">>},
+    Named = Device#{<<"key_id">> => <<"id">>},
+    Rows = [Device#{<<"key_id">> => <<>>}, Named, Device],
+    ?WITH_MECK(
+        user_device_ds,
+        [{list_public_keys, 1, fun(123) -> {ok, Rows} end}],
+        fun() ->
+            {ok, #{<<"devices">> := Devices}} = e2ee_logic:user_keys(123, 123),
+            ?assertEqual([Device, Named, Device], Devices),
+            GroupRows = [D#{<<"user_id">> => 123} || D <- Rows],
+            [#{<<"devices">> := GroupDevices}] = e2ee_logic:group_by_uid(GroupRows),
+            ?assertEqual([D#{<<"uid">> => 123} || D <- Devices], GroupDevices)
         end
     ).
 

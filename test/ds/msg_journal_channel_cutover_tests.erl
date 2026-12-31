@@ -1,12 +1,12 @@
 -module(msg_journal_channel_cutover_tests).
 -include_lib("eunit/include/eunit.hrl").
 
-prepare_and_retry_test() ->
+prepare_and_retry_test_() ->
     Key = <<"channel-feed-owner:11">>,
     Status = <<"channel-feed-status:11">>,
     Audience = <<"channel-feed-audience:11">>,
     Info = <<"channel-feed-publication-info:11">>,
-    pure_mock_fixture:run(fun() ->
+    pure_mock_fixture:isolated(fun() ->
         pure_mock_fixture:with_mocks(
             [
                 {channel_repo, [
@@ -105,8 +105,8 @@ prepare_and_retry_test() ->
         )
     end).
 
-workspace_status_prepares_every_owned_channel_test() ->
-    pure_mock_fixture:run(fun() ->
+workspace_status_prepares_every_owned_channel_test_() ->
+    pure_mock_fixture:isolated(fun() ->
         pure_mock_fixture:with_mocks(
             [
                 {channel_repo, [
@@ -135,11 +135,11 @@ workspace_status_prepares_every_owned_channel_test() ->
         )
     end).
 
-audience_rejects_previous_activation_generation_test() ->
+audience_rejects_previous_activation_generation_test_() ->
     First = #{<<"user_id">> => 17, <<"activation_version">> => 4, <<"valid_until_ms">> => 12345},
     Second = #{<<"user_id">> => 29, <<"activation_version">> => 1, <<"valid_until_ms">> => null},
     Key = <<"channel-feed-audience:11">>,
-    pure_mock_fixture:run(fun() ->
+    pure_mock_fixture:isolated(fun() ->
         pure_mock_fixture:with_mocks(
             [
                 {channel_subscription_repo, [
@@ -179,9 +179,9 @@ audience_rejects_previous_activation_generation_test() ->
         )
     end).
 
-audience_mutation_prepares_only_once_per_transaction_test() ->
+audience_mutation_prepares_only_once_per_transaction_test_() ->
     Key = <<"channel-feed-audience:11">>,
-    pure_mock_fixture:run(fun() ->
+    pure_mock_fixture:isolated(fun() ->
         Tenant = <<"audience-mutation">>,
         application:set_env(imboy, journal_lease_tenant, {dedicated, Tenant}),
         Rows = [
@@ -237,12 +237,12 @@ audience_mutation_prepares_only_once_per_transaction_test() ->
         )
     end).
 
-audience_cache_revalidated_before_use_test() ->
+audience_cache_revalidated_before_use_test_() ->
     Cache = {local_cache, journal_channel_audience, 11},
     Key = <<"channel-feed-audience:11">>,
     Current = #{<<"user_id">> => 42, <<"activation_version">> => 8, <<"valid_until_ms">> => null},
     Old = Current#{<<"activation_version">> := 7},
-    pure_mock_fixture:run(fun() ->
+    pure_mock_fixture:isolated(fun() ->
         pure_mock_fixture:with_mocks(
             [
                 {imboy_cache, [
@@ -280,9 +280,9 @@ audience_cache_revalidated_before_use_test() ->
         )
     end).
 
-personal_moderation_requires_explicit_visibility_test() ->
+personal_moderation_requires_explicit_visibility_test_() ->
     Key = <<"channel-feed-status:11">>,
-    pure_mock_fixture:run(fun() ->
+    pure_mock_fixture:isolated(fun() ->
         pure_mock_fixture:with_mocks(
             [
                 {journal_revision_guard, [
@@ -311,9 +311,9 @@ personal_moderation_requires_explicit_visibility_test() ->
         )
     end).
 
-standalone_workspace_replay_requires_known_parent_scope_test() ->
+standalone_workspace_replay_requires_known_parent_scope_test_() ->
     Key = <<"channel-feed-status:11">>,
-    pure_mock_fixture:run(fun() ->
+    pure_mock_fixture:isolated(fun() ->
         pure_mock_fixture:with_mocks(
             [
                 {journal_revision_guard, [
@@ -360,7 +360,7 @@ standalone_workspace_replay_requires_known_parent_scope_test() ->
         )
     end).
 
-organization_human_publish_only_test() ->
+organization_human_publish_only_test_() ->
     Key = <<"channel-feed-status:11">>,
     OwnerKey = <<"channel-feed-owner:11">>,
     Scope = <<"active:workspace:organization:", 51:64/unsigned, 52:64/unsigned>>,
@@ -370,7 +370,7 @@ organization_human_publish_only_test() ->
         {<<"organization-member:51:17">>, 3, <<"member">>},
         {<<"workspace-member:52:17">>, 4, <<"member">>}
     ],
-    pure_mock_fixture:run(fun() ->
+    pure_mock_fixture:isolated(fun() ->
         pure_mock_fixture:with_mocks(
             [
                 {journal_revision_guard, [
@@ -423,8 +423,8 @@ organization_human_publish_only_test() ->
         )
     end).
 
-cold_channel_audience_recovers_from_ra_without_pg_test() ->
-    pure_mock_fixture:run(fun() ->
+cold_channel_audience_recovers_from_ra_without_pg_test_() ->
+    pure_mock_fixture:isolated(fun() ->
         Tenant = <<"replicated-fixture">>,
         application:set_env(imboy, journal_lease_tenant, {dedicated, Tenant}),
         Rows = [

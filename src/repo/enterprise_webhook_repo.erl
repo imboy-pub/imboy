@@ -38,6 +38,7 @@
     page_deliveries_tx/6,
     page_deliveries_system_tx/6,
     list_deliveries_admin_tx/6,
+    page_deliveries_admin/3,
     delivery_stats_tx/3,
     purgeable_tx/4
 ]).
@@ -674,3 +675,41 @@ clamp_size(_) -> 20.
 
 list_to_json_array(Events) ->
     jsone:encode(Events).
+
+%% 平台治理列表只读企业投递元数据。迁移 311 约束每条企业投递恰有一种来源。
+-spec page_deliveries_admin(map(), undefined | {binary(), binary()}, pos_integer()) ->
+    {ok, [map()]} | {error, term()}.
+page_deliveries_admin(Filter, After, Limit) ->
+    Tb = elib_pg_sql:public_tablename(<<"bot_delivery">>),
+    {At, Id} =
+        case After of
+            undefined -> {null, null};
+            Pair -> Pair
+        end,
+    Sql = <<
+        "SELECT delivery_id, event_type, status, attempt_count, webhook_host,"
+        " ewh_replay_of AS replay_of, ewh_endpoint_generation AS endpoint_generation,"
+        " CASE WHEN ewh_owner_application_id IS NOT NULL THEN 'application'"
+        " ELSE 'integration_system' END AS source_kind,"
+        " COALESCE(ewh_owner_application_id, ewh_owner_integration_system_id) AS source_id,"
+        " to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.USZ') AS created_at,"
+        " CASE WHEN status IN ('pending','retry') THEN"
+        " to_char(next_retry_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.USZ')"
+        " END AS next_retry_at FROM ",
+        Tb/binary,
+        " WHERE ewh_owner_organization_id IS NOT NULL"
+        " AND ($1::bigint IS NULL OR ewh_owner_organization_id = $1)"
+        " AND ($2::text IS NULL"
+        " OR ($2 = 'application' AND ewh_owner_application_id IS NOT NULL"
+        " AND ($3::bigint IS NULL OR ewh_owner_application_id = $3))"
+        " OR ($2 = 'integration_system' AND ewh_owner_integration_system_id IS NOT NULL"
+        " AND ($3 IS NULL OR ewh_owner_integration_system_id = $3)))"
+        " AND ($4::text IS NULL OR status = $4)"
+        " AND ($5::text IS NULL OR event_type = $5)"
+        " AND ($6::text IS NULL OR (created_at, delivery_id) < ($6::text::timestamptz, $7::text))"
+        " ORDER BY created_at DESC, delivery_id DESC LIMIT $8"
+    >>,
+    Keys = [
+        <<"organization_id">>, <<"source_kind">>, <<"source_id">>, <<"status">>, <<"event_type">>
+    ],
+    elib_pg:query(Sql, [maps:get(K, Filter, null) || K <- Keys] ++ [At, Id, Limit]).

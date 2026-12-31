@@ -95,7 +95,7 @@ cleanup(_) ->
 sub_with_owner(OwnerUid) ->
     #{
         <<"id">> => ?SUB_ID,
-        <<"tenant_id">> => 0,
+        <<"billing_group_id">> => 0,
         <<"owner_uid">> => OwnerUid,
         <<"plan_id">> => 7,
         <<"status">> => 1
@@ -507,7 +507,7 @@ plan_subscription_failure_privacy_test() ->
             #{<<"billing_period">> => <<"month">>}
         end),
         meck:expect(billing_subscription_ds, create, fun(Data) ->
-            ?assertEqual(3001, maps:get(<<"tenant_id">>, Data)),
+            ?assertEqual(3001, maps:get(<<"billing_group_id">>, Data)),
             ?assertEqual(?OWNER, maps:get(<<"owner_uid">>, Data)),
             ?assertEqual(1, maps:get(<<"status">>, Data)),
             Failure

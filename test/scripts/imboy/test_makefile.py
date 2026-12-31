@@ -63,7 +63,18 @@ probe:
             self.assertNotEqual(result.returncode, 0, result.stdout)
         return result
 
+    def journal_transport_fixture(self):
+        # The offline fixture has no fetched deps. Exercise the real test-build
+        # recipe with a transport module that requires TEST compilation.
+        self.write("deps/imboy_journal/src/imboy_journal_transport.erl", """\
+-module(imboy_journal_transport).
+-ifndef(TEST).
+-error("transport test support requires TEST").
+-endif.
+""")
+
     def pure_tests(self):
+        self.journal_transport_fixture()
         self.write("test/make_probe_tests.erl", '''-module(make_probe_tests).
 -include_lib("eunit/include/eunit.hrl").
 passes_test() -> ?assertEqual(2, 1 + 1).
@@ -441,6 +452,7 @@ configuration_test() ->
         self.assertFalse(list((self.root / "config").glob("sys.eunit-relay.*.config")))
 
     def test_beam_recovery_test_mode_and_recursive_exclusions(self):
+        self.journal_transport_fixture()
         self.write("src/make_probe.erl", '''-module(make_probe).
 -export([mode/0]).
 -ifdef(TEST).
@@ -471,6 +483,7 @@ mode() -> app.
         self.assertTrue((self.root / "ebin/make_probe.beam").exists())
 
     def test_perf_gate_requires_a_profile_and_forwards_workers(self):
+        self.journal_transport_fixture()
         self.write("scripts/ci/eunit_perf_gate.escript", '''#!/usr/bin/env escript
 main(Args) ->
     {ok, F} = file:open("perf.calls", [append]),
@@ -488,6 +501,7 @@ main(Args) ->
         self.assertIn('["--workers","6","/tmp/root-times.json"]', (self.root / "perf.calls").read_text())
 
     def test_feature_test_ebin_is_installed_atomically_for_concurrent_test_builds(self):
+        self.journal_transport_fixture()
         # test-build recompiles the excluded modules unconditionally; two `make eunit`
         # in one checkout must never hand the other a half-written beam.
         self.write("src/make_probe.erl", "-module(make_probe).\n-export([value/0]).\nvalue() -> ok.\n")
@@ -512,7 +526,16 @@ main(Args) ->
             cwd=self.root, env=self.environment, capture_output=True, timeout=10)
         self.assertEqual(0, loaded.returncode, loaded.stdout)
 
+    def test_journal_transport_beam_is_isolated(self):
+        self.journal_transport_fixture()
+        self.make("test-build")
+        beam = "imboy_journal_transport.beam"
+        support = self.root / ".erlang.mk/quality-test-ebin"
+        self.assertEqual([support / beam], list(self.root.rglob(beam)))
+        self.assertFalse(list(support.glob(".journal.*")))
+
     def test_batch_compilation_failure_does_not_seal_stamp(self):
+        self.journal_transport_fixture()
         self.write("test/broken_tests.erl", "invalid Erlang\n")
         result = self.make("test-build", success=False)
         self.assertIn("Error", result.stdout)

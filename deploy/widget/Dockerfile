@@ -25,6 +25,7 @@ ARG WIDGET_BACKEND_UPSTREAM=http://imboy_backend:9800
 COPY nginx.conf /etc/nginx/nginx.conf
 RUN set -eux; \
     sed -i "s|__WIDGET_BACKEND_UPSTREAM__|${WIDGET_BACKEND_UPSTREAM}|g" /etc/nginx/nginx.conf; \
+    chmod 0644 /etc/nginx/nginx.conf; \
     mkdir -p /tmp/client_body /tmp/proxy /tmp/fastcgi /tmp/uwsgi /tmp/scgi; \
     chown -R 101:101 /tmp /var/cache/nginx
 

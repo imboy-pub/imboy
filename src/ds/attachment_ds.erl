@@ -20,13 +20,13 @@
 -export([pending_add/4, pending_remove/1, pending_cleanup/1]).
 -export([status_lookup/1, renew_capability/3, register_content_pin/2]).
 -export([find_by_path_and_uid/2]).
--export([find_by_path/1, confirmed_chat_image/4, confirmed_chat_attachment/5]).
+-export([find_by_path/1, confirmed_chat_attachment/5]).
 -export([find_created_at_ms/1]).
 -export([bind_moment_scope_ref/4]).
 
 -export([find_path_by_id/1]).
 -export([find_path_by_group_file/2]).
--export([authorize_group_access/2]).
+-export([authorize_group_access/2, authorize_c2c_access/2]).
 -export([authorize_channel_scope/2]).
 -export([authorize_group_scope/2]).
 -export([ensure_upload_scope_tx/3]).
@@ -319,6 +319,14 @@ find_by_path(ObjectKey) ->
 find_created_at_ms(ObjectKey) ->
     attachment_repo:find_created_at_ms(ObjectKey).
 
+-spec authorize_c2c_access(pos_integer(), map()) -> boolean().
+authorize_c2c_access(Uid, #{<<"creator_user_id">> := Uid}) ->
+    true;
+authorize_c2c_access(Uid, #{<<"id">> := Id} = Rec) when is_integer(Id), Id > 0 ->
+    c2c_attachment_ref_repo:recipient_allowed(Id, Uid, maps:get(attachment_tx, Rec, undefined));
+authorize_c2c_access(_, _) ->
+    false.
+
 %% @doc 群附件按消息 anchor 与当前 membership generation 授权。
 -spec authorize_group_access(binary(), integer()) -> boolean().
 authorize_group_access(ObjectKey, Uid) ->
@@ -407,9 +415,6 @@ resolve_avatar_snapshot(Alias) ->
         _ ->
             {error, forbidden}
     end.
-
-confirmed_chat_image(Key, From, To, Size) ->
-    confirmed_chat_attachment(Key, From, To, Size, image).
 
 confirmed_chat_attachment(Key, From, To, Size, Proof) ->
     case conv_key_vo:c2c(From, To) of

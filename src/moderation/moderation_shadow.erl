@@ -7,6 +7,9 @@
 -define(QUEUE, 64).
 -define(WORKERS, 2).
 -define(TTL, 1000).
+-define(POLL_INTERVAL, 10).
+
+-include("log.hrl").
 
 start_link() -> gen_server:start_link({local, ?MODULE}, ?MODULE, [], []).
 
@@ -122,10 +125,11 @@ enhanced_hit(Response) ->
 init([]) ->
     process_flag(trap_exit, true),
     ets:new(?TABLE, [named_table, public, set, {write_concurrency, true}]),
-    Mode = proplists:get_value(mode, config_ds:env(moderation_detector, []), legacy),
-    ets:insert(?TABLE, {mode, Mode, make_ref()}),
-    erlang:send_after(10, self(), poll),
-    {ok, #{running => #{}}}.
+    RawMode = proplists:get_value(mode, config_ds:env(moderation_detector, []), legacy),
+    ets:insert(?TABLE, {mode, boot_mode(RawMode), make_ref()}),
+    %% 首轮轮询后若无可派发样本即自行停止：开关关闭（legacy / rust）时本进程
+    %% 不再有空转的定时器。
+    {ok, start_poll(#{running => #{}, poll_ref => undefined})}.
 
 handle_call({mode, Mode}, _, State) ->
     Conf = config_ds:env(moderation_detector, []),
@@ -151,7 +155,10 @@ handle_call({mode, Mode}, _, State) ->
         end,
         maps:get(running, State)
     ),
-    {reply, ok, State#{running => Running}};
+    State1 = State#{running => Running},
+    %% 切到影子模式时若没有轮询在跑就立即拉起：样本由业务进程直接写公共 ETS，
+    %% 不会通知本进程。
+    {reply, ok, start_poll_if(Mode =:= shadow, State1)};
 handle_call(status, _, State) ->
     [{mode, Mode, _}] = ets:lookup(?TABLE, mode),
     Counters = maps:from_list([
@@ -173,6 +180,8 @@ handle_call(_, _, State) ->
 handle_cast(_, State) -> {noreply, State}.
 
 handle_info(poll, State) ->
+    %% 定时器可能已触发而消息迟到；先撤销，保证任一时刻至多一条轮询链。
+    _ = cancel_poll(maps:get(poll_ref, State, undefined)),
     Current = now_ms(),
     maps:foreach(
         fun(Pid, #{deadline := Deadline}) ->
@@ -183,9 +192,8 @@ handle_info(poll, State) ->
         end,
         maps:get(running, State)
     ),
-    Next = lists:foldl(fun dispatch/2, State, jobs()),
-    erlang:send_after(10, self(), poll),
-    {noreply, Next};
+    Next = lists:foldl(fun dispatch/2, State#{poll_ref => undefined}, jobs()),
+    {noreply, start_poll_if(poll_needed(Next), Next)};
 handle_info({grpc_guard, Owner, Guard, Ref}, State) ->
     Running = maps:get(running, State),
     case maps:find(Owner, Running) of
@@ -380,6 +388,35 @@ count(Category) ->
     ok.
 
 now_ms() -> erlang:monotonic_time(millisecond).
+
+%% @doc 还需要轮询吗：影子模式下持续轮询（外部进程直接写表）；否则只在仍有
+%%  待派发样本或在跑 worker（含 TTL 清理）时续排。
+poll_needed(State) ->
+    case ets:lookup(?TABLE, mode) of
+        [{mode, shadow, _}] ->
+            true;
+        _ ->
+            jobs() =/= [] orelse map_size(maps:get(running, State, #{})) > 0
+    end.
+
+start_poll_if(true, State) -> start_poll(State);
+start_poll_if(false, State) -> State.
+
+start_poll(#{poll_ref := Ref} = State) when is_reference(Ref) ->
+    State;
+start_poll(State) ->
+    State#{poll_ref => erlang:send_after(?POLL_INTERVAL, self(), poll)}.
+
+cancel_poll(undefined) -> false;
+cancel_poll(Ref) -> erlang:cancel_timer(Ref).
+
+%% @doc 启动期读到的开关值。非法取值按关闭（legacy）处理并留 ERROR 日志：
+%%  开关值拼错不得静默变成"以为已开启"。
+boot_mode(Mode) when Mode =:= legacy; Mode =:= shadow; Mode =:= rust ->
+    Mode;
+boot_mode(Other) ->
+    ?ERROR_LOG(["textguard_invalid_mode_fallback", Other]),
+    legacy.
 
 terminate(_, State) ->
     maps:foreach(fun(Pid, _) -> exit(Pid, kill) end, maps:get(running, State)),

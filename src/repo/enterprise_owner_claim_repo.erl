@@ -7,6 +7,7 @@
 %% = organization.owner_id; pending domain: zero owners allowed).
 
 -export([
+    list_page_tx/5,
     find_for_update_tx/2,
     insert_owner_member_tx/3,
     demote_owner_member_tx/3,
@@ -143,3 +144,56 @@ is_active_member_tx(Conn, OrgId, UserId) ->
         {ok, []} -> {error, not_found};
         {error, Reason} -> {error, Reason}
     end.
+
+%% 同一快照取总数和当前页。只在该页查当前来源，避免多来源导致重复行；
+%% GI-27 只接受唯一的集成系统标记，不能把 application ID 当作系统 ID。
+list_page_tx(Conn, Page, Size, Status, Keyword) ->
+    Sql = <<
+        "WITH filtered AS (SELECT id FROM organization WHERE status='active' "
+        "AND ($1::text='' OR owner_claim_status=$1) "
+        "AND ($2::text='' OR id::text=$2 OR strpos(lower(name),lower($2))>0)), "
+        "paged AS (SELECT id FROM filtered ORDER BY id DESC LIMIT $3 OFFSET $4) "
+        "SELECT n.total,o.id,o.name,o.owner_id,o.owner_claim_status,o.created_at,o.updated_at, "
+        "m.source_system_id,m.external_user_id,m.claimant_user_id FROM (SELECT count(*) AS total FROM filtered) n "
+        "LEFT JOIN paged p ON true LEFT JOIN organization o ON o.id=p.id "
+        "LEFT JOIN LATERAL (SELECT min(s.source_id)::text AS source_system_id, "
+        "min(s.owner_external_user_id) AS external_user_id, min(u.user_id) AS claimant_user_id "
+        "FROM enterprise_directory_organization_source s "
+        "JOIN enterprise_source_person u ON u.source_kind=s.source_kind AND u.source_id=s.source_id "
+        "AND u.external_user_id=s.owner_external_user_id "
+        "WHERE s.organization_id=o.id AND s.enabled AND u.status='active' AND NOT u.binding_retired "
+        "AND u.user_id IS NOT NULL HAVING count(*)=1 AND min(s.source_kind)='integration_system') m "
+        "ON true ORDER BY o.id DESC"
+    >>,
+    case elib_pg:query(Conn, Sql, [Status, Keyword, Size, (Page - 1) * Size]) of
+        {ok, [#{<<"total">> := Total} | _] = Rows} ->
+            Items = [org_view(R) || #{<<"id">> := Id} = R <- Rows, is_integer(Id)],
+            {ok, #{
+                <<"items">> => Items, <<"total">> => Total, <<"page">> => Page, <<"size">> => Size
+            }};
+        {error, Reason} ->
+            {error, Reason}
+    end.
+
+org_view(Row) ->
+    Marker =
+        case Row of
+            #{
+                <<"source_system_id">> := Sys,
+                <<"external_user_id">> := Ext,
+                <<"claimant_user_id">> := U
+            } when
+                is_binary(Sys), is_binary(Ext), is_integer(U)
+            ->
+                #{
+                    <<"source_system_id">> => Sys,
+                    <<"external_user_id">> => Ext,
+                    <<"claimant_user_id">> => U
+                };
+            _ ->
+                null
+        end,
+    Org = maps:without(
+        [<<"total">>, <<"source_system_id">>, <<"external_user_id">>, <<"claimant_user_id">>], Row
+    ),
+    Org#{<<"directory_owner_marker">> => Marker}.

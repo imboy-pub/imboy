@@ -52,7 +52,8 @@ overseas_baseline_sensitive_features_disabled_test_() ->
 
         %% 核心基线保持可用
         ?assertEqual(true, maps:get(core, Features)),
-        ?assertEqual(true, maps:get(e2ee, Features)),
+        ?assertEqual(false, maps:get(e2ee, Features)),
+        ?assertEqual(false, maps:get(e2ee_collect, Features)),
         ?assertEqual(true, maps:get(channel, Features)),
         ?assertEqual(true, maps:get(moment, Features))
     end).

@@ -14,7 +14,9 @@
 -export([page/5]).
 -export([add_v1/6, update_v1/7, remove_dispatch/2, sealed_exists/2]).
 
+-ifdef(TEST).
 -include_lib("eunit/include/eunit.hrl").
+-endif.
 -include("log.hrl").
 -include_lib("kernel/include/logger.hrl").
 -include("common.hrl").
@@ -443,7 +445,7 @@ validate_attach_tx(Conn, Uid, Hashes) ->
     %% 逐哈希单查（参数化；引用上限 10，主键级代价可接受）：任一哈希
     %% 不存在或请求者无权 → 整单拒绝（fail-closed）。
     Sql =
-        <<"SELECT file_hash256, scope, scope_ref, creator_user_id, path, status ",
+        <<"SELECT id, lifecycle_state, file_hash256, scope, scope_ref, creator_user_id, path, status ",
             "FROM attachment WHERE file_hash256 = $1">>,
     lists:foreach(
         fun(H) ->
@@ -454,7 +456,9 @@ validate_attach_tx(Conn, Uid, Hashes) ->
                     Authorized =
                         try
                             lists:any(
-                                fun(R) -> attach_logic:authorize(Uid, R) end,
+                                fun(R) ->
+                                    attach_logic:authorize(Uid, R#{attachment_tx => Conn})
+                                end,
                                 Rows
                             )
                         catch
@@ -669,6 +673,35 @@ insert_collect_tx(Conn, Data) ->
 %% ===================================================================
 
 -ifdef(TEST).
+
+collect_attachment_tx_test() ->
+    Conn = self(),
+    ok = meck:new(elib_pg, [non_strict, no_link]),
+    try
+        ok = meck:expect(elib_pg, query, fun
+            (C, <<"SELECT id, lifecycle_state,", _/binary>>, [Hash]) when C =:= Conn ->
+                {ok, [
+                    #{
+                        <<"id">> => binary_to_integer(Hash),
+                        <<"scope">> => <<"c2c">>,
+                        <<"scope_ref">> => <<"c2c:1:2">>,
+                        <<"creator_user_id">> => 1,
+                        <<"status">> => 1,
+                        <<"lifecycle_state">> => <<"live">>,
+                        <<"path">> => Hash
+                    }
+                ]};
+            (C, _, [Id, 2]) when C =:= Conn -> {ok, [#{<<"allowed">> => Id =:= 1}]};
+            (C, _, [Key, 2, _]) when C =:= Conn -> {ok, [#{<<"allowed">> => Key =:= <<"3">>}]}
+        end),
+        ?assertEqual(ok, validate_attach_tx(Conn, 2, [<<"1">>, <<"3">>])),
+        ?assertThrow(
+            {abort_tx, ?ERR_COLLECT_ATTACH_INVALID},
+            validate_attach_tx(Conn, 2, [<<"1">>, <<"2">>])
+        )
+    after
+        meck:unload(elib_pg)
+    end.
 
 %% payload 缺目标键时降级为空附件（收藏本体仍保存），不 badmatch 崩 500
 get_info_missing_key_degrades_test() ->

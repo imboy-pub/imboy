@@ -131,8 +131,16 @@ meta_view() ->
 
 -spec effective_capabilities() -> map().
 effective_capabilities() ->
-    Base = effective_capabilities_for_profile(current_profile(), load_capability_config()),
-    apply_capability_env_override(Base).
+    Profile = current_profile(),
+    Base = apply_capability_env_override(
+        effective_capabilities_for_profile(Profile, load_capability_config())
+    ),
+    %% E2EE 位门必须落在环境覆写之后：IMBOY_E2EE_MODE 不得在 E2EE 不可用的
+    %% 部署里把加密要求抬回来。构建期就不可用的部署走快路径，不再计算特性集。
+    case e2ee_compiled_for(Profile) of
+        false -> e2ee_off_capabilities(Base);
+        true -> apply_e2ee_gate(Base, effective_features())
+    end.
 
 %% @doc 叠加 IMBOY_* 运行时环境变量覆盖（imboy_env:override_e2ee_mode 在启动时
 %% set_env 的 application env capabilities）。优先级：env override > DB 持久化 > preset。
@@ -188,7 +196,24 @@ lease_encryption_modes(ProfileConfig, CapabilityConfig) when is_map(CapabilityCo
 lease_allows_plaintext(Base) ->
     Runtime = application:get_env(imboy, capabilities, #{}),
     ok = validate_lease_modes(Runtime, runtime),
-    not encryption_required(maps:merge(Base, Runtime)).
+    case encryption_required(maps:merge(Base, Runtime)) of
+        false ->
+            true;
+        true ->
+            %% E2EE 位门同样覆盖租约面，且放在环境覆写之后：特性位为假的部署里，
+            %% 残留的 required（库内或 IMBOY_E2EE_MODE）不得让租约拒发明文。
+            %% 只读缓存策略快照（与 Owned Journal ingress 同源，不触发同步库读）；
+            %% 快照不可用时保持原判定。
+            cached_e2ee_feature_off(Base)
+    end.
+
+-spec cached_e2ee_feature_off(map()) -> boolean().
+cached_e2ee_feature_off(Base) ->
+    case cached_effective_features(Base) of
+        %% 特性位缺席同样按关处理（effective_features 始终带全量特性键）。
+        {ok, Features} -> not maps:get(e2ee, Features, false);
+        {error, _} -> false
+    end.
 
 validate_lease_modes(Caps, Source) when is_map(Caps) ->
     Modes = [
@@ -221,10 +246,11 @@ encryption_required(Capabilities) ->
             E2eeMode =:= compliance).
 
 -spec e2ee_disabled() -> boolean().
-%% @doc E2EE 全局硬闸：`storage_mode = disabled` 时整个 E2EE 体系视为关闭。
-%%  唯一的真源在此；密钥类端点（e2ee_enabled/0）、明文校验
-%%  （message_encryption_required/0）、群级加密门与"开启群 E2EE"入口
-%%  都以此为准，避免同一语义在多处各写一遍而漂移。
+%% @doc E2EE 存储硬闸：`storage_mode = disabled` 时整个 E2EE 体系视为关闭，
+%%  也是唯一让已开启群级 E2EE 的群回到明文交付的档位（群级加密门只认本闸）。
+%%  E2EE 是否可用（密钥端点 / 开启群 E2EE）看 e2ee_enabled/0：特性位为假时
+%%  effective_capabilities/0 已把档位归零为 archived + disabled，e2ee_enabled/0
+%%  恒假；但归零不会把别的存储档变成 disabled，已加密的群不因此降级。
 e2ee_disabled() ->
     hard_off_storage_mode(maps:get(storage_mode, effective_capabilities(), archived)).
 
@@ -241,6 +267,8 @@ hard_off_storage_mode(_) -> false.
 %% 客户端 no_recipient_keys，C2C 全部发不出去）。
 %% storage_mode=disabled 硬闸下相反：端点必须**关闭**，否则部署已声明不用 E2EE
 %% 却仍开放密钥面，与"整体关闭"语义自相矛盾。
+%% E2EE 特性位为假的部署（未编译 / 交付锁 / 特性开关关）里，能力位已被
+%% effective_capabilities/0 归零为明文档，本函数同样恒假：没有密钥面就没有 E2EE。
 e2ee_enabled() ->
     Capabilities = effective_capabilities(),
     StorageMode = maps:get(storage_mode, Capabilities, archived),
@@ -348,6 +376,10 @@ effective_features() ->
 %% Owned Journal ingress has no synchronous PostgreSQL read.
 -spec cached_effective_features() -> {ok, map()} | {error, term()}.
 cached_effective_features() ->
+    cached_effective_features(#{}).
+
+%% 租约已明确要求加密时，空快照或旧档位不能放宽该要求。
+cached_effective_features(Lease) ->
     case config_ds:cached_policy_values() of
         {ok, Values} ->
             Profile = imboy_profile_preset:normalize_profile(
@@ -355,9 +387,10 @@ cached_effective_features() ->
                     Values, <<"product_profile">>, config_ds:env(product_profile, standard)
                 )
             ),
+            Saved = snapshot_value(Values, <<"capabilities">>, config_ds:env(capabilities, #{})),
             #{features := Features} = effective_from_configs(
                 Profile,
-                snapshot_value(Values, <<"capabilities">>, config_ds:env(capabilities, #{})),
+                maps:merge(normalize_capability_map(Saved), Lease),
                 snapshot_value(Values, <<"features">>, config_ds:env(features, undefined))
             ),
             {ok, Features};
@@ -418,7 +451,11 @@ effective_view_from_configs(ProfileConfig, CapabilityConfig, FeatureConfig) ->
     %% E2EE 加密失败 fail-closed 拒发，C2C 文本消息发不出。与
     %% effective_capabilities/0 的 a7e78ace 修复保持同一 override 来源。
     Cap0 = maps:get(capabilities, Policy0, #{}),
-    Policy = Policy0#{capabilities => apply_capability_env_override(Cap0)},
+    Features = maps:get(features, Policy0, #{}),
+    %% E2EE 位门在环境覆写之后复判，客户端拿到的档位与服务端判定同源。
+    Policy = Policy0#{
+        capabilities => apply_e2ee_gate(apply_capability_env_override(Cap0), Features)
+    },
     public_effective_policy(Policy).
 
 -spec public_effective_policy(map()) -> map().
@@ -590,7 +627,13 @@ effective_capabilities_for_profile(Profile, CapabilityConfig) ->
         maps:get(capabilities, imboy_profile_preset:defaults(Profile), #{})
     ),
     Overrides = normalize_capability_map(CapabilityConfig),
-    normalize_capabilities(maps:merge(Defaults, Overrides), Defaults).
+    Capabilities = normalize_capabilities(maps:merge(Defaults, Overrides), Defaults),
+    %% 构建期位门只依赖编译集与 profile 交付锁这两个静态事实，不读 features 配置：
+    %% 无同步库读的租约签发路径（lease_encryption_modes/2）同样拿到归零后的能力位。
+    case e2ee_compiled_for(Profile) of
+        true -> Capabilities;
+        false -> e2ee_off_capabilities(Capabilities)
+    end.
 
 -spec effective_policy_components(
     standard | audited | overseas_baseline | phase1_delivery, term(), term()
@@ -598,10 +641,13 @@ effective_capabilities_for_profile(Profile, CapabilityConfig) ->
     {map(), map(), map()}.
 effective_policy_components(Profile, CapabilityConfig, FeatureConfig) ->
     Capabilities = effective_capabilities_for_profile(Profile, CapabilityConfig),
-    BaseFeatures = effective_features_for_profile(Profile, FeatureConfig),
+    BaseFeatures = effective_features_for_profile(Profile, CapabilityConfig, FeatureConfig),
     {Features0, Plugins} = resolve_plugin_constraints(BaseFeatures, Capabilities),
     Features1 = apply_hard_off_feature_overrides(Capabilities, Features0),
-    {Capabilities, apply_delivery_locked_features(Profile, Features1), Plugins}.
+    Features = apply_delivery_locked_features(Profile, Features1),
+    %% 特性位最终为假（硬闸 / 交付锁 / 特性开关 / 插件约束 / 未编译）时能力位
+    %% 同步归零：「E2EE 关」在任一派生路径上都是同一个状态。
+    {apply_e2ee_gate(Capabilities, Features), Features, Plugins}.
 
 %% @private 一期交付锁（Q02/主计划 §3）：delivery profile 下运行时
 %% （DB saved / 远端 / 热重载配置）不得重新开启被锁特性。与 e2ee 硬闸
@@ -655,22 +701,67 @@ apply_hard_off_feature_overrides(Capabilities, Features) ->
         false -> Features
     end.
 
+%% @private E2EE 位门：特性位为假时把加密能力位归零为明文档。
+%%  e2ee_mode 一律 disabled；storage_mode 的两个 E2EE 存储档（secure_e2ee /
+%%  compliance_e2ee）以"消息必为密文"为前提，E2EE 不可用时无法兑现，落回
+%%  archived——保留会让"要求加密却无密钥面"的死锁复活。search / export /
+%%  audit 约束保持 normalize 阶段按声明档位算出的结果，不因归零而放宽。
+-spec apply_e2ee_gate(map(), map()) -> map().
+apply_e2ee_gate(Capabilities, Features) ->
+    case maps:get(e2ee, Features, false) of
+        true -> Capabilities;
+        false -> e2ee_off_capabilities(Capabilities)
+    end.
+
+%% @private 构建期事实：e2ee 已编译进本构建，且未被 profile 交付锁锁死。
+-spec e2ee_compiled_for(standard | audited | overseas_baseline | phase1_delivery) -> boolean().
+e2ee_compiled_for(Profile) ->
+    imboy_feature:compiled(e2ee) andalso
+        not lists:member(e2ee, imboy_profile_preset:delivery_locked_features(Profile)).
+
+%% @private E2EE 关闭档的能力位形态。
+-spec e2ee_off_capabilities(map()) -> map().
+e2ee_off_capabilities(Capabilities) ->
+    StorageMode =
+        case maps:get(storage_mode, Capabilities, archived) of
+            secure_e2ee -> archived;
+            compliance_e2ee -> archived;
+            Other -> Other
+        end,
+    Capabilities#{storage_mode => StorageMode, e2ee_mode => disabled}.
+
 -spec effective_features_from_config(term()) -> map().
 effective_features_from_config(FeatureConfig) ->
     effective_features_from_switches(normalize_feature_switches(FeatureConfig)).
 
 -spec effective_features_for_profile(
-    standard | audited | overseas_baseline | phase1_delivery, term()
+    standard | audited | overseas_baseline | phase1_delivery, term(), term()
 ) ->
     map().
-effective_features_for_profile(Profile, FeatureConfig) ->
+effective_features_for_profile(Profile, CapabilityConfig, FeatureConfig) ->
     Defaults = normalize_feature_switches(
         maps:get(features, imboy_profile_preset:defaults(Profile), #{})
     ),
     Overrides = normalize_feature_switches(FeatureConfig),
-    Merged = maps:merge(Defaults, Overrides),
+    %% 保留旧部署显式选择的加密策略。显式功能开关优先，缺省 optional 不算启用。
+    E2ee =
+        case maps:find(e2ee, Overrides) of
+            {ok, Switch} -> Switch;
+            error -> explicit_e2ee_policy(CapabilityConfig)
+        end,
+    Merged = (maps:merge(Defaults, Overrides))#{e2ee => E2ee},
     MergedWithMissing = apply_fail_closed_defaults(Profile, Merged),
     effective_features_from_config(MergedWithMissing).
+
+explicit_e2ee_policy(Config) ->
+    Caps = apply_capability_env_override(normalize_capability_map(Config)),
+    Mode = imboy_policy_normalize:normalize_e2ee_mode(
+        maps:get(e2ee_mode, Caps, disabled), disabled
+    ),
+    Storage = imboy_policy_normalize:normalize_storage_mode(
+        maps:get(storage_mode, Caps, archived), archived
+    ),
+    Mode =/= disabled orelse Storage =:= secure_e2ee orelse Storage =:= compliance_e2ee.
 
 -spec effective_features_from_switches(map()) -> map().
 effective_features_from_switches(Features) ->

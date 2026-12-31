@@ -1,0 +1,163 @@
+get:
+  security:
+  - adminSessionId: []
+    adminSessionSignature: []
+  tags:
+  - admin
+  summary: 管理端投递列表 / List enterprise webhook deliveries
+  description: 需 enterprise_business:read。按创建时间和投递编号倒序。指定 source_id 时必须同时指定 source_kind。翻页时保持筛选条件不变。
+  operationId: admEnterpriseWebhookDeliveriesGet
+  parameters:
+  - name: source_kind
+    in: query
+    required: false
+    schema:
+      type: string
+      enum:
+      - application
+      - integration_system
+  - name: source_id
+    in: query
+    required: false
+    schema:
+      type: integer
+      minimum: 1
+  - name: organization_id
+    in: query
+    required: false
+    schema:
+      type: integer
+      minimum: 1
+  - name: status
+    in: query
+    required: false
+    schema:
+      type: string
+      enum:
+      - pending
+      - retry
+      - success
+      - dead
+  - name: event_type
+    in: query
+    required: false
+    schema:
+      type: string
+      maxLength: 128
+      pattern: ^[a-zA-Z0-9_.-]+$
+  - name: page_size
+    in: query
+    required: false
+    schema:
+      type: integer
+      minimum: 1
+      maximum: 50
+      default: 10
+  - name: cursor
+    in: query
+    required: false
+    schema:
+      type: string
+      maxLength: 4096
+  responses:
+    '200':
+      description: 成功或业务错误；检查 code / Inspect business code
+      content:
+        application/json:
+          schema:
+            anyOf:
+            - allOf:
+              - $ref: ../../../../components/schemas/Envelope.yaml
+              - type: object
+                properties:
+                  payload:
+                    type: object
+                    required:
+                    - items
+                    - page_size
+                    - has_more
+                    - next_cursor
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          type: object
+                          required:
+                          - delivery_id
+                          - event_type
+                          - status
+                          - attempt_count
+                          - next_retry_at
+                          - webhook_host
+                          - endpoint_generation
+                          - created_at
+                          - source
+                          - replay_of
+                          properties:
+                            delivery_id:
+                              type: string
+                            event_type:
+                              type: string
+                            status:
+                              type: string
+                              enum:
+                              - pending
+                              - retry
+                              - success
+                              - dead
+                            attempt_count:
+                              type: integer
+                              minimum: 0
+                            next_retry_at:
+                              type:
+                              - string
+                              - 'null'
+                            webhook_host:
+                              type: string
+                            endpoint_generation:
+                              type: integer
+                              minimum: 0
+                            created_at:
+                              type: string
+                              format: date-time
+                            source:
+                              type: object
+                              required:
+                              - kind
+                              - id
+                              - display
+                              properties:
+                                kind:
+                                  type: string
+                                  enum:
+                                  - application
+                                  - integration_system
+                                id:
+                                  type: integer
+                                  minimum: 1
+                                display:
+                                  type: string
+                            replay_of:
+                              type:
+                              - string
+                              - 'null'
+                      page_size:
+                        type: integer
+                        minimum: 1
+                      has_more:
+                        type: boolean
+                      next_cursor:
+                        type:
+                        - string
+                        - 'null'
+              - type: object
+                properties:
+                  code:
+                    const: 0
+            - $ref: ../../../../components/schemas/BusinessErrorEnvelope.yaml
+    '401':
+      description: Cookie 缺失、无效、到期或已撤销 / Invalid session cookies
+      content:
+        application/json:
+          schema:
+            $ref: ../../../../components/schemas/Envelope.yaml

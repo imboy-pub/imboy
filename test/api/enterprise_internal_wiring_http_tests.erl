@@ -335,6 +335,16 @@ conformance_test_() ->
         end}}.
 
 run_conformance(S) ->
+    %% full199 夹具隔离：同 enterprise_internal_audit_policy_pg_tests:run_audit/1，
+    %% 套件窗口内暂停常驻后台子系统，收尾复活（共享 helper 注释详证）。
+    Stopped = enterprise_internal_audit_http_checks:quiesce_background(),
+    try
+        run_conformance_body(S)
+    after
+        enterprise_internal_audit_http_checks:restore_background(Stopped)
+    end.
+
+run_conformance_body(S) ->
     #{conn := C} = S,
     enterprise_internal_audit_http_checks:reset(),
     seed_delivery_row(C, S),

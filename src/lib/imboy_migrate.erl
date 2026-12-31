@@ -328,10 +328,46 @@ migrate(Conn, Path) ->
     %% strict: 顺序编号下检测乱序迁移（后合并的低编号文件会报
     %% {out_of_order, Versions} 而非被静默跳过），需 erlang_migrate >= 0.3.0
     ok = verify_oa_migration_lineage(Conn),
+    %% 桥接已知历史分叉（V5.3 系缺 412 / RC 系缺 413）：可审查、可拒绝未知
+    %% 状态。桥接 = 单事务内逐字补跑缺失版本的原始 up.sql 并登记真实应用
+    %% 记录（schema_migrations_history），不改文件名/编号、不伪造历史；
+    %% 未知状态一律 {refuse, Reason} → migration_state_refused 拒启，库不变。
+    %% 绝不 force、不回填、不降级（迁移红线，见 docs 迁移升级设计文档）。
+    case imboy_migrate_bridge:reconcile(Conn, Path) of
+        {ok, plain} ->
+            ok;
+        {ok, bridged, Gaps} ->
+            ?LOG_INFO(
+                "[imboy_migrate] bridged missing migrations ~w with "
+                "original DDL + real history records",
+                [Gaps]
+            ),
+            ok;
+        {refuse, {bridge_lock_timeout, LockVersions}} ->
+            %% 桥接事务锁等待超时（另一节点正持锁迁移）：与库级锁超时同归
+            %% 可重试类别，多节点滚动升级窗内不因缺口存在而退化为永久拒绝。
+            ?LOG_ERROR(
+                "[imboy_migrate] bridge lock timeout waiting for concurrent "
+                "migration; versions ~w — retryable",
+                [LockVersions]
+            ),
+            erlang:error({migration_failed, lock_timeout});
+        {refuse, RefuseReason} ->
+            ?LOG_ERROR(
+                "[imboy_migrate] migration state refused (no writes "
+                "performed): ~w",
+                [RefuseReason]
+            ),
+            erlang:error({migration_state_refused, RefuseReason})
+    end,
     Config = #{conn => Conn, dir => Path, strict => true, strict_bootstrap => fail},
     case erlang_migrate:up(Config) of
         ok ->
             ok = verify_c2c_order_guards(Conn),
+            %% 升级终态校验三组语义对象真实存在：历史存在而对象缺失 =
+            %% 历史被伪造或库被部分恢复，必须拒绝（只读探针，不写库）。
+            {ok, FinalVer, false} = erlang_migrate:version(Config),
+            ok = imboy_migrate_bridge:verify_semantic_objects(Conn, FinalVer),
             ?LOG_INFO("[imboy_migrate] all migrations applied"),
             ok;
         {error, {dirty_state, Hint}} ->

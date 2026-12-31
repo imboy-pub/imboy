@@ -77,6 +77,12 @@ mark legacy_compile
 erlc -Werror -pa "$ra_beam" -o "$OWN_OLD_BEAM" "$oldsrc"/src/*.erl
 cp "$oldsrc/src/imboy_journal.app.src" "$OWN_OLD_BEAM/imboy_journal.app"
 export M="$work/scripts/ops/migration" LAB_BIN="$pg/bin"
+# Expected schema head follows the rehearsed backend corpus (single source of
+# truth mirrors scripts/ci/pg30-v53/migration_expectation.py); a unified-tree
+# corpus yields 414, the legacy V5.3 corpus yields 413. Fail closed otherwise.
+expected_migration=$(printf '%s\n' "$work"/priv/migrations/*.up.sql | sed 's#.*/##; s#_.*##' | sort | tail -1)
+[[ "$expected_migration" =~ ^[0-9]{8}$ ]]
+expected_migration=$((10#$expected_migration))
 cd "$out"
 case_dir='' pg_pid='' stopped=0
 # Every PID is selected from the exact new postmaster tree inside the isolated container.
@@ -162,14 +168,14 @@ CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
 SQL
         mark "case_${name}_migration"
         PGUSER=imboy IMBOY_DIR="$work" "$root/otp/bin/escript" "$M/drill_migrate.escript" up > "$case_dir/migration.private.log" 2>&1
-        [[ $(psql -XqAt -v ON_ERROR_STOP=1 -c "SELECT version||'|'||dirty FROM schema_migrations") == '413|false' ]]
+        [[ $(psql -XqAt -v ON_ERROR_STOP=1 -c "SELECT version||'|'||dirty FROM schema_migrations") == "$expected_migration|false" ]]
         mark "case_${name}_witness"
         psql -XqAt -v ON_ERROR_STOP=1 -f "$M/witness/install.sql" > "$case_dir/install.private.log"
         psql -XqAt -v ON_ERROR_STOP=1 -f "$M/witness/vector_check.sql" > "$case_dir/vector.log"
         grep -q 'witness_vector=OK' "$case_dir/vector.log"
         id=$(psql -XqAt -v ON_ERROR_STOP=1 -c "SELECT system_identifier FROM pg_control_system()")
         [[ "$id" =~ ^[0-9]+$ ]]
-        printf 'PG_BINDING database=imboy_pg30_isolated system_identifier=%s migration=413 vector=OK\n' "$id" > "$case_dir/pg-binding.log"
+        printf 'PG_BINDING database=imboy_pg30_isolated system_identifier=%s migration=%s vector=OK\n' "$id" "$expected_migration" > "$case_dir/pg-binding.log"
         # Exact fixture roles and isolated-only SCRAM, production callback never uses superuser.
         { printf 'local all lab_r,lab_w scram-sha-256\n'; cat "$case_dir/data/pg_hba.conf"; } > "$case_dir/data/pg_hba.new"
         mv "$case_dir/data/pg_hba.new" "$case_dir/data/pg_hba.conf"; pg_ctl -D "$case_dir/data" reload >/dev/null

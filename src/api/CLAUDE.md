@@ -99,7 +99,7 @@ get_routes() ->
 | `feedback_handler` | `/api/feedback/*` | 用户反馈与问题报告 |
 | `report_handler` | `/api/report/*` | 用户举报与内容审核 |
 | `wallet_handler` | `/api/wallet/*` | 钱包与余额管理 |
-| `billing_handler` | `/api/v1/billing/*` | SaaS 计费：套餐管理 + 租户订阅/用量/配额/账单 |
+| `billing_handler` | `/api/v1/billing/*` | SaaS 计费：套餐管理 + 计费分组订阅/用量/配额/账单 |
 
 ### 频道（Channel）
 

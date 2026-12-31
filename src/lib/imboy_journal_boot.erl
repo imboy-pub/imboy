@@ -132,13 +132,28 @@ validate_journal_members() ->
         false -> erlang:error({invalid_config, journal_cluster_members, Members, Seed})
     end.
 
-%% 经分流：嵌入式下即 imboy_journal:health()；独立 Journal 下是 wire health。
-%% 就绪判定只说明"有 leader 可达"——A3 的并存发布门还要叠上业务契约与
-%% 写路径校验，不允许只凭它放行写流量。
+%% 独立 Journal 由远端返回健康状态。嵌入式集群还须证明多数派可用。
+%% 就绪探针不替代业务写入时的租约和权限校验。
+-spec journal_ready() -> boolean().
 journal_ready() ->
     case msg_journal_route_ops:health() of
         {ok, Members, Leader} when is_list(Members), Leader =/= undefined ->
-            true;
+            case {msg_journal_route_dispatch:mode(), application:get_env(imboy_journal, mode)} of
+                {local, {ok, cluster}} ->
+                    lists:member(Leader, Members) andalso quorum_ready(Leader);
+                _ ->
+                    true
+            end;
         _ ->
             false
+    end.
+
+%% ra:members/1 能从失联的旧 leader 读出成员表。用只读一致性查询确认
+%% 当前任期仍有多数派响应，只返回 WAL 状态是否已初始化。
+quorum_ready(Leader) ->
+    try ra:consistent_query(Leader, {maps, is_key, [name]}, 1000) of
+        {ok, true, Leader} -> true;
+        _ -> false
+    catch
+        exit:_ -> false
     end.

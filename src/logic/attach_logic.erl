@@ -973,10 +973,16 @@ authorize(Uid, Rec) ->
         false -> authorize_forwarded(Uid, Rec)
     end.
 
-authorize_forwarded(Uid, #{
-    <<"status">> := 1, <<"lifecycle_state">> := <<"live">>, <<"path">> := Key
-}) ->
-    forward_attachment_repo:authorize(Key, Uid);
+authorize_forwarded(
+    Uid,
+    #{
+        <<"status">> := 1, <<"lifecycle_state">> := <<"live">>, <<"path">> := Key
+    } = Rec
+) ->
+    case maps:find(attachment_tx, Rec) of
+        {ok, Conn} -> forward_attachment_repo:authorize(Key, Uid, Conn);
+        error -> forward_attachment_repo:authorize(Key, Uid)
+    end;
 authorize_forwarded(_, _) ->
     false.
 
@@ -987,14 +993,10 @@ authorize(<<"private">>, Uid, Rec) ->
     Uid =:= maps:get(<<"creator_user_id">>, Rec, 0) orelse
         authorize_legacy_channel_avatar(Uid, maps:get(<<"path">>, Rec, undefined));
 authorize(<<"c2c">>, Uid, Rec) ->
-    case scope_ref(Rec) of
-        ScopeRef when is_binary(ScopeRef) ->
-            case conv_key_vo:c2c_members(ScopeRef) of
-                {ok, {A, B}} -> Uid =:= A orelse Uid =:= B;
-                _ -> false
-            end;
-        _ ->
-            false
+    Ref = scope_ref(Rec),
+    case is_binary(Ref) andalso conv_key_vo:c2c_members(Ref) of
+        {ok, {A, B}} when Uid =:= A; Uid =:= B -> attachment_ds:authorize_c2c_access(Uid, Rec);
+        _ -> false
     end;
 authorize(<<"group">>, Uid, Rec) ->
     case maps:get(<<"path">>, Rec, undefined) of

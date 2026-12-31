@@ -138,6 +138,17 @@ $(IMBOY_QUALITY_TEST_EBIN)/%.beam: tools/imboy_quality/%.erl Makefile
 	$(verbose) mkdir -p $(@D)
 	$(verbose) erlc $(TEST_ERLC_OPTS) -o $(@D) $<
 
+# Transport codec tests exercise the pinned Journal encoder's TEST export.
+# Keep the test beam outside the dependency and application release directories.
+quality-test-support: journal-transport-test-support
+.PHONY: journal-transport-test-support
+journal-transport-test-support: deps
+	$(verbose) mkdir -p $(IMBOY_QUALITY_TEST_EBIN)
+	$(verbose) out=$$(mktemp -d "$(IMBOY_QUALITY_TEST_EBIN)/.journal.XXXXXX") && \
+		trap 'rmdir "$$out" 2>/dev/null || true' EXIT && \
+		erlc $(TEST_ERLC_OPTS) -o "$$out" $(DEPS_DIR)/imboy_journal/src/imboy_journal_transport.erl && \
+		mv "$$out/imboy_journal_transport.beam" "$(IMBOY_QUALITY_TEST_EBIN)/"
+
 # 显式 -config（含 owned PG/relay）优先，不能再追加默认配置覆盖它。
 # bare eunit 仍需为 src/lib/eunit_runner 注入配置；EUNIT_CONFIG 只取调用方值。
 ifeq ($(filter -config,$(EUNIT_ERL_OPTS)),)
@@ -196,10 +207,28 @@ autopatch-hird_runtime::
 # Apply source overlays before erlang.mk's single dependency-build loop.
 # clean-tmp-deps.log is a prerequisite of that loop (and local apps), so this
 # also orders cached refreshes under make -j without a second compiler.
+# The pinned dependency prints both challenge and verification data to stdout.
+# Refuse unknown source revisions rather than editing an unrelated checkout.
+.PHONY: captcha-quiet
+autopatch-simple_captcha:: captcha-quiet
+captcha-quiet: $(DEPS_DIR)/simple_captcha
+	$(verbose) set -eu; \
+	f="$(DEPS_DIR)/simple_captcha/src/simple_captcha/simple_captcha.erl"; \
+	case "$$(git hash-object --no-filters "$$f")" in \
+		5ca609951a21860835cf229578b2b1287aa520b3) exit 0 ;; \
+		253550b903843b30dd72bb7b6a7874e4c69f8b77) ;; \
+		*) echo "Unexpected simple_captcha source" >&2; exit 1 ;; \
+	esac; \
+	tmp=$$(mktemp "$$f.XXXXXX"); trap 'rm -f "$$tmp"' EXIT; \
+	sed '/^[[:space:]]*io:format(/d' "$$f" > "$$tmp"; \
+	test "$$(git hash-object --no-filters "$$tmp")" = 5ca609951a21860835cf229578b2b1287aa520b3; \
+	chmod 644 "$$tmp"; mv "$$tmp" "$$f"; \
+	rm -f "$(ERLANG_MK_TMP)/dep_built/simple_captcha"
+
 .PHONY: throttle-overrides
 autopatch-throttle:: throttle-overrides
 ifeq ($(SKIP_DEPS),)
-clean-tmp-deps.log: throttle-overrides
+clean-tmp-deps.log: throttle-overrides captcha-quiet
 endif
 throttle-overrides: $(DEPS_DIR)/throttle
 	$(verbose) set -e; \

@@ -16,7 +16,9 @@
     ensure_default_pool/0,
     ensure_cache/0,
     ensure_limiter_ip_authority/1,
-    ensure_tsid_runtime/0
+    ensure_tsid_runtime/0,
+    quiesce_background/0,
+    restore_background/1
 ]).
 
 -ifdef(TEST).
@@ -823,6 +825,94 @@ eunit_setup_with_db() ->
         {error, Reason} ->
             eunit_cleanup(SetupState),
             {error, Reason}
+    end.
+
+%%%===================================================================
+%% @doc 夹具隔离（full199 修复轮）：暂停全量 VM 中常驻的后台 DB 子系统。
+%%
+%% eunit_setup boot 的 imboy_app 是 VM 单例且跨模块常驻，msg_store_worker /
+%% msg_store_ds / msg_journal_projector 会按固定节奏对默认池轮询/重试。全量
+%% 形态下默认池背后有上千模块留下的待重试行（full198 全程可见
+%% journal_tenant_unavailable 重试），而许多 pg 套件用模块级 meck 把
+%% elib_pg 的池化入口重定向到自己的测试事务 Conn——meck 是全 VM 全局的，
+%% 后台进程的轮询调用同样被劫持到测试 Conn 上：轻则把错误语句插进测试
+%% 事务（fts_group_discover 25P02：事务内 INSERT 成功后下一条 SELECT 命中
+%% 25P02，说明 INSERT 与 SELECT 之间有第三方语句在同连接上失败）、重则扰动
+%% 拿锁/捕获窗口（group_invite wait_group_lock 观察到瞬态阻塞态、
+%% push_token wire 捕获超时）。
+%%
+%% quiesce_background/0 在套件/用例窗口内按 child id 暂停这三个 supervised
+%% 后台子进程；restore_background/1 在收尾原样复活（子进程均 supervisor
+%% permanent，restart_child 后自愈续跑）。只摘环境噪声：不改任何断言、
+%% 不放宽任何超时、不引入重试。
+quiesce_background() ->
+    Targets = [
+        {msg_store_sup, msg_store_worker},
+        {msg_store_sup, msg_store_ds},
+        {imboy_sup, msg_journal_projector}
+    ],
+    lists:filtermap(
+        fun({Sup, Id}) ->
+            case whereis(Id) of
+                undefined ->
+                    %% 单模块干净 VM 没有 app 单例：无需隔离。
+                    false;
+                _ ->
+                    case supervisor:terminate_child(Sup, Id) of
+                        ok ->
+                            {true, {Sup, Id}};
+                        {error, Reason} ->
+                            %% 摘不下就不摘（保持原状继续套件），但把异常留在
+                            %% 日志里——不因环境隔离失败而制造新失败形态。
+                            io:format(
+                                user, "QUIESCE_SKIP sup=~p id=~p reason=~p~n",
+                                [Sup, Id, Reason]
+                            ),
+                            false
+                    end
+            end
+        end,
+        Targets
+    ).
+
+%% @doc 见 quiesce_background/0：窗口收尾原样复活被暂停的后台子进程。
+restore_background(Stopped) ->
+    lists:foreach(
+        fun({Sup, Id}) ->
+            case whereis(Id) of
+                %% 窗口内被他人复活/从未停过：原样保留。
+                undefined ->
+                    case restart_background_child(Sup, Id, 3) of
+                        ok ->
+                            ok;
+                        {error, Reason} ->
+                            %% 复活失败不得改写本套件测试结果（after 阶段 crash
+                            %% 会掩盖原结果），但必须大声留痕：后续套件依赖这些
+                            %% 常驻子系统。
+                            io:format(
+                                user, "RESTORE_FAILED sup=~p id=~p reason=~p~n",
+                                [Sup, Id, Reason]
+                            )
+                    end;
+                _ ->
+                    ok
+            end
+        end,
+        Stopped
+    ).
+
+restart_background_child(_Sup, _Id, 0) ->
+    {error, restart_exhausted};
+restart_background_child(Sup, Id, N) ->
+    %% supervisor:restart_child 成功返回 ok 或 {ok, Pid}（OTP 两态都算成功）。
+    case supervisor:restart_child(Sup, Id) of
+        ok ->
+            ok;
+        {ok, _Pid} ->
+            ok;
+        {error, _Reason} ->
+            timer:sleep(200),
+            restart_background_child(Sup, Id, N - 1)
     end.
 
 %% @doc 归还测试数据库连接并清理应用状态

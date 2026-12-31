@@ -13,6 +13,7 @@ from pathlib import Path
 
 import prepare_v53 as p
 import ci_wip398 as ci
+import migration_expectation
 
 RUNTIME_ROLE = "imboy"
 MIGRATE = "scripts/ops/migration/drill_migrate.escript"
@@ -32,8 +33,10 @@ def migration_source_check(repo, build):
               "build checkout migration entrypoint differs")
     expected = {f.name: p.digest(f) for f in (repo / "priv/migrations").glob("*.sql")}
     actual = {f.name: p.digest(f) for f in (build / "priv/migrations").glob("*.sql")}
+    migration_expectation.require_unified_corpus(repo, p.require)
     p.require(len(expected) > 700 and actual == expected
-              and max(f.name[:8] for f in (repo / "priv/migrations").glob("*.up.sql")) == "00000413",
+              and max(f.name[:8] for f in (repo / "priv/migrations").glob("*.up.sql"))
+              == f"{migration_expectation.expected_head(repo):08d}",
               "backend build SQL files differ from frozen migration corpus")
     return build
 
@@ -98,7 +101,7 @@ def build_live_fixture(args):
     mod = p.admission(repo)
     use, receipt = owned_fixture(args, mod)
     pair = ci.verify_pair() if ci.active() else None
-    head = ci.migration_head() if pair else 413
+    head = ci.migration_head() if pair else migration_expectation.expected_head(repo)
     if pair:
         build = args.build.resolve(strict=True)
         p.require(build == ci.root() / "wip-blue/build/work/imboy" and

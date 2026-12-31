@@ -2854,9 +2854,10 @@ def _scenario_selftests(base_tmp):
         os.makedirs(run, exist_ok=True)
         return run
 
-    plan_dir = os.path.join(os.path.dirname(os.path.dirname(
-        os.path.abspath(__file__))),
-        "docs/architecture/attachment-lifecycle-v5")
+    plan_dir = os.path.abspath(os.path.join(
+        os.path.dirname(__file__), "..", "..", "..",
+        "docs", "architecture", "attachment-lifecycle-v5",
+    ))
     manifest_sha = sha256_file(os.path.join(plan_dir, "manifest.sha256"))
     _now = time.time()
     _auth = {"receipt_id": "selftest-synthetic", "synthetic": True,

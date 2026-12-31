@@ -1,6 +1,7 @@
 -module(imboy_app_tests).
 
 -include_lib("eunit/include/eunit.hrl").
+-export([quorum_cases/0]).
 
 setup() ->
     Previous = {
@@ -208,3 +209,56 @@ rsa_cleanup(#{saved := Saved, dir := Dir}) ->
     _ = file:delete(filename:join(Dir, "jv_priv.pem")),
     _ = file:del_dir(Dir),
     ok.
+
+%% Keep the route and Ra mocks off the suite node, including on test failure.
+journal_quorum_readiness_test_() ->
+    {timeout, 30, fun() ->
+        Paths = [filename:dirname(code:which(M)) || M <- [?MODULE, imboy_journal_boot, meck, ra]],
+        {ok, Peer, _} = peer:start_link(#{
+            connection => standard_io,
+            args => ["+S", "2", "-pa" | Paths]
+        }),
+        try
+            ok = peer:call(Peer, ?MODULE, quorum_cases, [], 15000)
+        after
+            peer:stop(Peer)
+        end
+    end}.
+
+quorum_cases() ->
+    Leader = {imboy_journal, node()},
+    Other = {imboy_journal, peer2},
+    Members = [Leader, Other, {imboy_journal, peer3}],
+    application:set_env(imboy_journal, mode, cluster),
+    meck:new([msg_journal_route_dispatch, ra], [passthrough]),
+    meck:expect(msg_journal_route_dispatch, mode, fun() -> local end),
+    mock_members(Members, Leader),
+    mock_quorum(Leader, {timeout, Leader}),
+    ?assertNot(imboy_journal_boot:journal_ready()),
+    mock_quorum(Leader, {ok, true, Other}),
+    ?assertNot(imboy_journal_boot:journal_ready()),
+    mock_quorum(Leader, {ok, true, Leader}),
+    ?assert(imboy_journal_boot:journal_ready()),
+    mock_members([Other], Leader),
+    ?assertNot(imboy_journal_boot:journal_ready()),
+    mock_members(Members, Leader),
+    meck:expect(ra, consistent_query, fun(_, _, _) -> exit(noproc) end),
+    ?assertNot(imboy_journal_boot:journal_ready()),
+    application:set_env(imboy_journal, mode, single),
+    ?assert(imboy_journal_boot:journal_ready()),
+    application:set_env(imboy_journal, mode, cluster),
+    meck:expect(msg_journal_route_dispatch, mode, fun() -> remote end),
+    ?assert(imboy_journal_boot:journal_ready()),
+    ok.
+
+mock_members(Members, Leader) ->
+    meck:expect(msg_journal_route_dispatch, dispatch, fun(health, []) ->
+        {ok, Members, Leader}
+    end).
+
+mock_quorum(Leader, Reply) ->
+    meck:expect(ra, consistent_query, fun(Server, {maps, is_key, [name]}, 1000) when
+        Server =:= Leader
+    ->
+        Reply
+    end).

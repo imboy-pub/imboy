@@ -44,6 +44,13 @@ run_stack() ->
     OrgHdr = #{<<"x-imboy-organization">> => ?EXT_ORG},
     %% receiver@27390（栈内起；投递 worker 与本 VM 同 host 网络）
     {ok, _} = e2e_loopback_receiver:start(),
+    try
+        verify_delivery(Credential, OrgHdr)
+    after
+        e2e_loopback_receiver:stop()
+    end.
+
+verify_delivery(Credential, OrgHdr) ->
     %% INT-52 第二层直调诊断（A0 选项 c）：绕 HTTP，逐门暴露失败点。
     DiagCtx = #{
         organization_id => ?ORG,
@@ -77,7 +84,7 @@ run_stack() ->
     %% INT-52 HTTP 层：logic 直调已成功（diag_cfg_direct）而 HTTP PUT 恒 400
     %% → FIND-E2E09-2 收窄到 handler 解析层（params/request_digest/
     %% idempotency_key 三点，无 detail 日志）；本腿配置走直调，深链续跑。
-    {SCfg, _HC, BCfg} =
+    {SCfg, _HC, _BCfg} =
         e2e_http_driver:request(
             ?BASE,
             <<"PUT">>,
@@ -95,31 +102,11 @@ run_stack() ->
             ),
             CfgBody
         ),
-    SCfgAdm = SCfg,
-    %% INT-55 正例：test-delivery（合成 ping 出站；worker 1s 轮询投递）
-    TdHdr = e2e_http_driver:ibs_headers(
-        Credential,
-        <<"POST">>,
-        <<"/api/internal/v1/integration/webhook/test-delivery">>,
-        <<>>,
-        OrgHdr#{
-            <<"idempotency-key">> => (iolist_to_binary(
-                io_lib:format("e2e09-ikey-td-~b", [erlang:unique_integer([positive])])
-            ))
-        }
-    ),
-    {STd, _HT, BTd} =
-        e2e_http_driver:request(
-            ?BASE,
-            <<"POST">>,
-            <<"/api/internal/v1/integration/webhook/test-delivery">>,
-            TdHdr,
-            <<>>
-        ),
-    io:format("td_status=~p~n", [STd]),
-    %% 轮询 receiver 记录（≤30s）
-    %% A0：esys 分派修复后投递秒级到达，10s 轮询足够
+    %% 主动提交两次投递，空库也能验证 page_size=1 的跨页行为。
+    FirstStatus = test_delivery(Credential, OrgHdr),
+    SecondStatus = test_delivery(Credential, OrgHdr),
     WaitDel = wait_deliveries(10),
+    io:format("delivery_statuses=~p,~p recorded=~p~n", [FirstStatus, SecondStatus, WaitDel]),
     %% INT-53 正例：投递列表（CURSOR-V2）
     ListHdr = e2e_http_driver:ibs_headers(
         Credential,
@@ -138,7 +125,11 @@ run_stack() ->
         ),
     ListEnv = jsone:decode(BList),
     Items1 = maps:get(<<"items">>, ListEnv, []),
-    Page1FirstId = maps:get(<<"delivery_id">>, hd(Items1), null),
+    Page1FirstId =
+        case Items1 of
+            [Row | _] -> maps:get(<<"delivery_id">>, Row, null);
+            [] -> null
+        end,
     HasMore1 = maps:get(<<"has_more">>, ListEnv, false),
     Cursor1 = maps:get(<<"next_cursor">>, ListEnv, null),
     io:format(
@@ -146,7 +137,7 @@ run_stack() ->
         [SList, length(Items1), HasMore1]
     ),
     %% 续页（仅当 has_more；单条数据集时 next_cursor=null 跳过）
-    {HasMore2, Page2FirstId} =
+    {_HasMore2, Page2FirstId} =
         case HasMore1 of
             true ->
                 Enc = binary:replace(Cursor1, <<"+">>, <<"%2B">>, [global]),
@@ -203,15 +194,11 @@ run_stack() ->
         {logic_direct_cfg_ok, DiagOk},
         %% A0：BE11-c2 别名+BE11-c3 esys 分派修复后正例实态 200（原 400_documented 断言过时反转）
         {int52_http_200_green, SCfg =:= 200},
-        {td_200, STd =:= 200},
-        {receiver_recorded, WaitDel >= 1},
+        {td_200, FirstStatus =:= 200 andalso SecondStatus =:= 200},
+        {receiver_recorded, WaitDel >= 2},
         {list_200, SList =:= 200},
         {list_items_ge1, length(Items1) >= 1},
-        %% A0 语义修正：esys 分派修复后投递行跨 run 累积（≥2 行为常态），
-        %% page_size=1 下 has_more=true 是合同正确态；终止语义由 page2 断言承载
         {list_has_more_true_two_rows, HasMore1 =:= true},
-        %% A0 语义修正：跨 run 行累积下 page2 的合同断言=游标推进到不同行
-        %% （无重无漏）；终止页 has_more=false 由行耗尽时自然成立
         {list_page2_advance, Page2FirstId =/= null andalso Page2FirstId =/= Page1FirstId},
         {negative_empty_events_400,
             %% O-6：负例钉死 400，禁 orelse 放宽
@@ -230,7 +217,6 @@ run_stack() ->
         end,
         Assertions
     ),
-    e2e_loopback_receiver:stop(),
     case Failed of
         [] ->
             io:format("E2E09_LEG_OK deliveries=~p~n", [WaitDel]),
@@ -240,11 +226,22 @@ run_stack() ->
             {error, Failed}
     end.
 
+test_delivery(Credential, OrgHdr) ->
+    Path = <<"/api/internal/v1/integration/webhook/test-delivery">>,
+    IdempotencyKey = iolist_to_binary(
+        io_lib:format("e2e09-ikey-td-~b", [erlang:unique_integer([positive])])
+    ),
+    Headers = e2e_http_driver:ibs_headers(
+        Credential, <<"POST">>, Path, <<>>, OrgHdr#{<<"idempotency-key">> => IdempotencyKey}
+    ),
+    {Status, _, _} = e2e_http_driver:request(?BASE, <<"POST">>, Path, Headers, <<>>),
+    Status.
+
 wait_deliveries(0) ->
     e2e_loopback_receiver:delivery_count();
 wait_deliveries(N) ->
     case e2e_loopback_receiver:delivery_count() of
-        0 ->
+        Count when Count < 2 ->
             timer:sleep(1000),
             wait_deliveries(N - 1);
         Cnt ->

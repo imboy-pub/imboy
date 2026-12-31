@@ -12,7 +12,7 @@
 # Pin the official multi-platform image; dependencies use include/deps.mk.
 # 不设 IMBOYENV：Makefile 从模板生成 config/sys.runtime.config。
 # ─────────────────────────────────────────────────────────────
-FROM erlang:29.2.1.0@sha256:b25ae1abdafc959781feef2dc353bdc7a7b9ccbe5c5c5acf833e79b17d816811 AS builder
+FROM erlang:29.2.1.0@sha256:21ba1edeafb3266afd5e0f95c30bcb41823e9767e8cf78053a7d1efb778baa90 AS builder
 
 # WORKDIR 必须叫 /imboy（== app 名）：relx 4.10 发现主 app 走 code:lib_dir/1，
 # 其实现按 code path 目录（-pa ebin/）的父目录名匹配 app 名。本机仓目录名
@@ -69,11 +69,14 @@ RUN set -eu; \
 FROM debian:trixie-slim AS runtime
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends mawk acl libsctp1 \
+    && apt-get install -y --no-install-recommends mawk acl libsctp1 imagemagick fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 imboy \
     && useradd --uid 10001 --gid 10001 --create-home --home-dir /home/imboy \
        --shell /usr/sbin/nologin imboy
+
+# ImageMagick 7 drops the -Book suffix. Compose mounts a fresh tmpfs at HOME.
+RUN sed -i '/^<typemap>/a\  <type name="DejaVu-Serif-Book" glyphs="/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf"/>' /etc/ImageMagick-7/type.xml
 
 # ERTS 运行所需系统库 + CA 证书（builder 已按本机架构暂存到 /runtime-libs）
 # crypto NIF 需 libssl/libcrypto；erlang shell 需 ncurses/tinfo；出站 TLS 需 CA 证书
@@ -115,6 +118,9 @@ RUN set -eu; \
     done
 USER 10001:10001
 
+RUN convert -font DejaVu-Serif-Book -pointsize 28 label:QA /tmp/imboy-font.png \
+    && test -s /tmp/imboy-font.png && rm /tmp/imboy-font.png
+
 # 使用真实运行身份验证打包的 ERTS；不启动应用或连接 PostgreSQL。
 # Validate bundled ERTS as the actual runtime user, without starting the app/DB.
 # 缺失加载器/系统库会在构建期失败，不拖到 Golden 健康检查才暴露。
@@ -123,30 +129,12 @@ RUN /opt/imboy/erts-*/bin/erlexec -version
 WORKDIR /opt/imboy
 EXPOSE 9800
 
-# 启动初期 EPMD/迁移需要时间，start-period 给足 60s
-#
-# C-50：`ping` 只证明 **Erlang 节点活着**，不证明它能服务 —— PG 连不上时
-# 节点照样 ping 得通，于是 nginx 会被放行去把流量打到一个连不上库的后端。
-# 改为复用 /healthz 的同一个探测（healthz_handler:probe_db/0）。
-# 用 `bin/imboy eval` 而不是 curl：运行镜像是 debian-slim，**没有装 curl/wget**。
-# 两段与关系：先 ping（节点没起来时 eval 会超时/报错，先 ping 出错更清晰），
-# 再探依赖。
-#
-# 审计 A3/C-4（2026-10-10）：第三段补 elib_tsid:readiness/0 —— TSID 时钟
-# 闸没有内置周期探针，偏差暴露窗口 = 本健康检查轮询间隔（30s）。sup 在启动
-# 早期同步 init TSID，ping 通过后 readiness 必为 ready | clock_unsafe。
-# 注意 eval 语义：nodetool 经 rpc:call 在**运行节点上**求值；probe_db 段的
-# halt(1) 是 C-50 既有自愈语义（远程 halt 杀掉节点交 restart 策略拉起）。
-# 修复（2026-10-11，容器级实证）：relx_nodetool 的 eval 子命令对表达式异常
-# **只打印 {error,...} 且恒退 0**（badrpc 非零退出是 rpc 子命令的行为，eval
-# 没有）——erlang:error 分支门禁形同虚设。改为输出比较：布尔表达式打印
-# true/false，任何异常/非 true 输出（节点挂掉、rpc 失败、readiness≠ready）
-# 都判失败；本段绝不 halt（那会杀掉后端节点本身）。
+# eval 在运行节点内求值。启动和迁移期间允许未就绪，探针只能退出自身。
+# 仅接受成功求值且输出为 true 的结果，与 Compose 就绪条件一致。
 HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \
     CMD /opt/imboy/bin/imboy ping >/dev/null 2>&1 \
-     && /opt/imboy/bin/imboy eval 'case healthz_handler:probe_db() of true -> ok; _ -> halt(1) end.' \
-     && [ "$(/opt/imboy/bin/imboy eval 'elib_tsid:readiness() =:= ready.' 2>&1)" = "true" ] \
-     || exit 1
+     && ready="$(/opt/imboy/bin/imboy eval 'healthz_handler:probe_db() andalso elib_tsid:readiness() =:= ready andalso imboy_app:readiness() =:= ready.' 2>/dev/null)" \
+     && [ "$ready" = true ] || exit 1
 
 # foreground 让进程前台运行交给 Docker 托管（勿用 start，后台 daemon 会让容器立即退出）
 CMD ["/opt/imboy/bin/imboy", "foreground"]

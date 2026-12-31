@@ -161,3 +161,21 @@ to_bin(P) when is_list(P) -> unicode:characters_to_binary(P).
 
 all_routes() ->
     lists:flatmap(fun({_Host, Routes}) -> Routes end, imboy_router:get_routes()).
+
+admin_list_routes_test() ->
+    Routes = all_routes(),
+    Open = [to_bin(P) || P <- imboy_router:open()],
+    lists:foreach(
+        fun({Path, Handler}) ->
+            ?assertNot(lists:member(Path, Open)),
+            ?assertEqual(
+                [{Handler, list}],
+                [{H, maps:get(action, S)} || {P, H, S} <- Routes, to_bin(P) =:= Path]
+            )
+        end,
+        [
+            {<<"/api/adm/enterprise/organizations">>, adm_enterprise_owner_claim_handler},
+            {<<"/api/adm/enterprise/integration/webhook-deliveries">>,
+                adm_enterprise_webhook_delivery_handler}
+        ]
+    ).

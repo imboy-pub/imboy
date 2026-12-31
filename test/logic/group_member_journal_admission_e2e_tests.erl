@@ -321,7 +321,7 @@ e2e_main_impl(ConnOpts, SystemId, JournalDir) ->
     {ok, {ok, Event}, _} = imboy_journal:get_event(EventId, 15000),
     Recipients = maps:get(recipient_uids, Event),
 
-    #{
+    Before = #{
         http_join_status => Status,
         joined_uid => lists:min(JoinedUids),
         join_mode => JoinMode,
@@ -330,7 +330,67 @@ e2e_main_impl(ConnOpts, SystemId, JournalDir) ->
         journal_status => imboy_journal:group_member_status(Gid, Tenant, Epoch, ?U2, 15000),
         wal_msg_seq => Seq,
         wal_recipients => Recipients
-    }.
+    },
+    ok = assert_facts(Before),
+    Leave = "http://127.0.0.1:" ++ integer_to_list(ranch:get_port(imboy_listener)) ++
+        "/api/v1/group_member/leave",
+    ok = post_members(Leave, Headers, Body),
+    ok = await_removal(Gid, Epoch, ?U2, 20),
+    After = Request#{msg_id => <<MsgId/binary, "-next">>, created_at => elib_dt:millisecond()},
+    ?assertEqual({error, group_member_version_mismatch},
+        msg_journal_writer:append_group_text(After, Mapping, Proof, 15000)),
+    ok = post_members(Leave, Headers, Body),
+    ok = await_removal(Gid, Epoch, ?U2, 0),
+    ok = batch_removal(Gid, Epoch, Url, Leave, Headers),
+    Before.
+
+batch_removal(Gid, Epoch, Join, Leave, Headers) ->
+    Targets = [88210003,88210004],
+    lists:foreach(fun(U) -> ok = ensure_user(U, integer_to_binary(U)) end, Targets),
+    Batch = jsone:encode(#{<<"gid">> => Gid, <<"member_uids">> => Targets}),
+    ok = post_members(Join, Headers, Batch),
+    %% A missing second member must leave the valid first member untouched.
+    Invalid = jsone:encode(#{<<"gid">> => Gid, <<"member_uids">> => [hd(Targets), 88210005]}),
+    timer:sleep(3200),
+    {ok, {{_, 503, _}, _, _}} = httpc:request(
+        post, {Leave, Headers, "application/json", binary_to_list(Invalid)}, [{timeout, 15000}], []
+    ),
+    {ok, [#{<<"member_count">> := 3}]} = elib_pg:query(
+        <<"SELECT member_count FROM public.\"group\" WHERE id=$1">>, [Gid]
+    ),
+    lists:foreach(fun(U) ->
+        {ok,{ok,active,1},_} = imboy_journal:group_member_status(Gid,?TENANT,Epoch,U,15000)
+    end, Targets),
+    ok = post_members(Leave, Headers, Batch),
+    lists:foreach(fun(U) -> ok = await_removal(Gid, Epoch, U, 20) end, Targets),
+    ok = post_members(Leave, Headers, Batch),
+    lists:foreach(fun(U) -> ok = await_removal(Gid, Epoch, U, 0) end, Targets).
+
+post_members(Url, Headers, Body) ->
+    %% Join and leave share the same three-second actor rate limit.
+    timer:sleep(3200),
+    {ok, {{_, 200, _}, _, Data}} = httpc:request(
+        post, {Url, Headers, "application/json", binary_to_list(Body)}, [{timeout, 15000}], []
+    ),
+    #{<<"code">> := 0} = jsone:decode(list_to_binary(Data)),
+    ok.
+
+await_removal(Gid, Epoch, Uid, N) ->
+    {ok, {ok, revoked, 2}, _} = imboy_journal:group_member_status(Gid, ?TENANT, Epoch, Uid, 15000),
+    {ok, [#{<<"active">> := Active, <<"revocations">> := Revocations}]} = elib_pg:query(
+        <<"SELECT public.fn_msg_journal_c2g_current_member($1, $2) AS active, "
+          "count(*)::int AS revocations FROM public.msg_journal_c2g_member_revocation "
+          "WHERE group_id=$1 AND user_id=$2 AND cutover_epoch=$3 AND member_version=2">>,
+        [Gid, Uid, Epoch]
+    ),
+    {ok, [#{<<"member_count">> := Count}]} = elib_pg:query(
+        <<"SELECT member_count FROM public.\"group\" WHERE id=$1">>, [Gid]
+    ),
+    case {Active, Revocations, Count} of
+        {false, 1, 1} -> ok;
+        _ when N > 0 -> timer:sleep(250), await_removal(Gid, Epoch, Uid, N - 1);
+        Other -> error({removal_projection_not_ready, Other})
+    end.
 
 group_join_headers() ->
     Did = <<"gma-e2e-owner-device">>,

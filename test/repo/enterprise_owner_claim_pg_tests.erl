@@ -89,6 +89,7 @@ cases(_State) ->
         {timeout, 120, fun() -> with_conn(fun f3b_binding_fields_do_not_gate_root_read/1) end},
         {timeout, 120, fun() -> with_conn(fun f5_conflicts_fail_explicit/1) end},
         {timeout, 120, fun() -> with_conn(fun f5_same_name_new_org/1) end},
+        {timeout, 120, fun() -> with_conn(fun gi27_claim_list/1) end},
         {timeout, 120, fun() -> with_conn(fun f4_claim_evidence_fail_closed/1) end},
         {timeout, 120, fun() -> with_conn(fun f4_claim_success_and_audit/1) end},
         {timeout, 120, fun() -> with_conn(fun f4_claim_template_rollback/1) end},
@@ -757,7 +758,9 @@ f4_change_and_transfer(_Conn) ->
         {ok, _} = enterprise_owner_claim_logic:claim_tx(C, OrgId, 903501, #{adm_user_id => 1}),
         %% change：admin 显式改派（evidence_type=admin_assignment）
         {ok, Changed} =
-            enterprise_owner_claim_logic:change_tx(C, OrgId, 903502, #{adm_user_id => 7}),
+            enterprise_owner_claim_logic:change_tx(C, OrgId, 903502, #{
+                adm_user_id => 7, reason => <<"change test">>
+            }),
         ?assertEqual(903502, maps:get(<<"owner_id">>, Changed)),
         {ok, _, [{<<"admin">>}]} =
             epgsql:equery(
@@ -773,7 +776,8 @@ f4_change_and_transfer(_Conn) ->
                 " WHERE resource_id=$1 AND action='organization_owner_changed'"
                 " AND detail->>'previous_owner_user_id'='903501'"
                 " AND detail->>'new_owner_user_id'='903502'"
-                " AND detail->>'evidence_type'='admin_assignment'",
+                " AND detail->>'evidence_type'='admin_assignment'"
+                " AND detail->>'reason'='change test'",
                 [OrgId]
             ),
         %% transfer：目标必须是 active member，否则拒绝（tx 体以 abort_tx 抛出）
@@ -790,14 +794,17 @@ f4_change_and_transfer(_Conn) ->
             )
         ),
         {ok, Transferred} =
-            enterprise_owner_claim_logic:transfer_tx(C, OrgId, 903503, #{adm_user_id => 7}),
+            enterprise_owner_claim_logic:transfer_tx(C, OrgId, 903503, #{
+                adm_user_id => 7, reason => <<"transfer test">>
+            }),
         ?assertEqual(903503, maps:get(<<"owner_id">>, Transferred)),
         {ok, _, [{1}]} =
             epgsql:equery(
                 C,
                 "SELECT count(*)::int FROM enterprise_audit_event"
                 " WHERE resource_id=$1 AND action='organization_owner_transferred'"
-                " AND detail->>'evidence_type'='member_transfer'",
+                " AND detail->>'evidence_type'='member_transfer'"
+                " AND detail->>'reason'='transfer test'",
                 [OrgId]
             )
     end),
@@ -1019,3 +1026,77 @@ spec(ExternalId, Name, null) ->
     #{<<"external_id">> => ExternalId, <<"name">> => Name, <<"version">> => 1};
 spec(ExternalId, Name, Marker) ->
     (spec(ExternalId, Name, null))#{<<"owner_external_user_id">> => Marker}.
+
+gi27_invalid_filters_test() ->
+    ?assertEqual(
+        {error, invalid_filter},
+        enterprise_owner_claim_logic:list_organizations(1, 10, <<"archived">>, <<>>)
+    ),
+    ?assertEqual(
+        {error, invalid_filter},
+        enterprise_owner_claim_logic:list_organizations(99999999999999999999, 10, <<>>, <<>>)
+    ).
+
+gi27_claim_list(Conn) ->
+    in_tx(Conn, fun(C) ->
+        ok = seed_system(C, 903901, <<"gi27-source">>),
+        ok = seed_system(C, 903902, <<"gi27-other">>),
+        {ok, #{<<"id">> := Id}} = bootstrap(C, 903901, <<"gi27">>, <<"GI27 Unique">>, <<"ext-27">>),
+        ok = seed_user(C, 903903, <<"gi27-owner">>),
+        ok = seed_person(C, 903902, <<"ext-27">>, 903903),
+        List = fun(Page, Status, Q) ->
+            {ok, Result} = enterprise_owner_claim_repo:list_page_tx(C, Page, 1, Status, Q),
+            Result
+        end,
+        %% 同 external_user_id 属于不同来源时不能串用。
+        ?assertMatch(
+            #{
+                <<"items">> := [
+                    #{
+                        <<"id">> := Id,
+                        <<"owner_id">> := null,
+                        <<"directory_owner_marker">> := null
+                    }
+                ],
+                <<"total">> := 1
+            },
+            List(1, <<"pending_claim">>, <<"gi27 unique">>)
+        ),
+        ?assertMatch(
+            #{<<"items">> := [], <<"total">> := 1, <<"page">> := 2, <<"size">> := 1},
+            List(2, <<>>, integer_to_binary(Id))
+        ),
+        ?assertMatch(
+            #{<<"items">> := [], <<"total">> := 0},
+            List(1, <<"claimed">>, integer_to_binary(Id))
+        ),
+        ok = seed_user(C, 903904, <<"gi27-valid">>),
+        ok = seed_person(C, 903901, <<"ext-27">>, 903904),
+        ?assertMatch(
+            #{
+                <<"items">> := [
+                    #{
+                        <<"directory_owner_marker">> :=
+                            #{
+                                <<"source_system_id">> := <<"903901">>,
+                                <<"claimant_user_id">> := 903904,
+                                <<"external_user_id">> := <<"ext-27">>
+                            }
+                    }
+                ]
+            },
+            List(1, <<>>, integer_to_binary(Id))
+        )
+    end),
+    ok.
+
+admin_reason_required_test() ->
+    Input = #{claimant_user_id => 903502, operator => #{adm_user_id => 7}},
+    [
+        ?assertEqual(
+            {error, invalid_reason},
+            enterprise_owner_claim_logic:admin_action(Action, 1, Input, Value)
+        )
+     || Action <- [change, transfer],
+        Value <- [undefined, null, 1, <<>>, <<"  ">>, binary:copy(<<"字"/utf8>>, 513)]
+    ].

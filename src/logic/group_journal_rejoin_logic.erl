@@ -55,6 +55,10 @@ stage_invited_tx(Conn, Gid, Epoch, Uid, Issuer, Capacity, RequestId) ->
                     Gid, Tenant, Epoch, Issuer, timeout()
                 )
             of
+                %% An original member scanning their own verified QR only reads
+                %% their current card. Later generations retain request matching.
+                {ok, {ok, active, 1}, _} when Issuer =:= Uid ->
+                    ok;
                 {ok, {ok, active, IssuerVersion}, _} ->
                     stage_for_member_tx(
                         Conn, Tenant, Gid, Epoch, Uid, {Issuer, IssuerVersion, RequestId}, Capacity

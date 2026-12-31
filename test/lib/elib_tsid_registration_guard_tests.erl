@@ -142,15 +142,16 @@ no_runtime_registration_in_src_test() ->
     ?assertEqual([], Offenders).
 
 id_port_callsite_scanner_test() ->
+    Re = generator_pattern(),
     lists:foreach(
         fun({Module, Function}) ->
             Line = iolist_to_binary([Module, ":", Function, "(missing_namespace)"]),
             ?assertEqual(
                 [{"fixture.erl", 1, missing_namespace}],
-                parse_line("fixture.erl", 1, Line)
+                parse_line("fixture.erl", 1, Line, Re)
             ),
             Variable = iolist_to_binary([Module, ":", Function, "(Kind)"]),
-            ?assertEqual([], parse_line("fixture.erl", 1, Variable))
+            ?assertEqual([], parse_line("fixture.erl", 1, Variable, Re))
         end,
         [
             {"agent_grant_pg", "next_id"},
@@ -188,8 +189,9 @@ registered_names() ->
 %% 返回 [{File, Line, GeneratorName}]
 -spec scan_generate_calls() -> [{string(), pos_integer(), atom()}].
 scan_generate_calls() ->
+    Re = generator_pattern(),
     Files = find_erl_files(?SRC_DIR),
-    lists:append([scan_file(F) || F <- Files]).
+    lists:append([scan_file(F, Re) || F <- Files]).
 
 find_erl_files(Dir) ->
     case file:list_dir(Dir) of
@@ -215,12 +217,12 @@ expand(Dir, Entry) ->
             end
     end.
 
-scan_file(Path) ->
+scan_file(Path, Re) ->
     case file:read_file(Path) of
         {ok, Bin} ->
             Lines = binary:split(Bin, <<"\n">>, [global, trim_all]),
             lists:append([
-                parse_line(Path, N, L)
+                parse_line(Path, N, L, Re)
              || {N, L} <- lists:zip(lists:seq(1, length(Lines)), Lines)
             ]);
         {error, Reason} ->
@@ -228,10 +230,14 @@ scan_file(Path) ->
     end.
 
 %% 匹配 elib_tsid:generate(name) / generate_n(name, N)，以及多行调用的首行
-parse_line(Path, N, Line) ->
-    Re =
+generator_pattern() ->
+    {ok, Re} = re:compile(
         "(?:elib_tsid:generate(?:_n)?|(?:agent_grant_pg|agent_run_pg):next_id|"
-        "(?:eb_tsid|cs_tsid|cs_app_support):new_id)\\s*\\(\\s*(\\w+)",
+        "(?:eb_tsid|cs_tsid|cs_app_support):new_id)\\s*\\(\\s*(\\w+)"
+    ),
+    Re.
+
+parse_line(Path, N, Line, Re) ->
     case re:run(Line, Re, [{capture, all_but_first, list}]) of
         {match, [Name]} ->
             case is_generator_name(Name) of

@@ -24,9 +24,55 @@ set_e2ee_mode_rejects_disable_test_() ->
         ?assertMatch({error, _}, group_logic:set_e2ee_mode(1001, 42, 2))
     end).
 
+%% 编译支持与部署选择分别控制，保留真实的 imboy_policy 判定。
+deployment(Capabilities) ->
+    {config_ds, [
+        {'get', 2, fun(_, Default) -> Default end},
+        {'env', 2, fun
+            (product_profile, _) -> community;
+            (capabilities, _) -> Capabilities;
+            (_, Default) -> Default
+        end}
+    ]}.
+
+%% 环境覆盖优先于部署配置，测试请求后恢复调用方原值。
+request_group_encryption() ->
+    Saved = application:get_env(imboy, capabilities),
+    ok = application:unset_env(imboy, capabilities),
+    try
+        group_logic:set_e2ee_mode(1001, 42, 1)
+    after
+        case Saved of
+            {ok, Value} -> application:set_env(imboy, capabilities, Value);
+            undefined -> application:unset_env(imboy, capabilities)
+        end
+    end.
+
+set_e2ee_mode_default_off_test_() ->
+    ?WITH_MECKS(
+        [
+            meck_helper:e2ee_compiled_mock(),
+            deployment(#{}),
+            {group_member_ds, []},
+            {group_ds, []},
+            {msg_s2c_ds, []}
+        ],
+        fun() ->
+            ?assertEqual(
+                {error, <<"当前部署已关闭端到端加密，无法开启群加密"/utf8>>},
+                request_group_encryption()
+            ),
+            ?assertEqual(0, meck:num_calls(group_member_ds, find_by_gid_and_uid, 3)),
+            ?assertEqual(0, meck:num_calls(group_ds, set_e2ee_mode, 3)),
+            ?assertEqual(0, meck:num_calls(msg_s2c_ds, send, 7))
+        end
+    ).
+
 set_e2ee_mode_owner_only_test_() ->
     ?WITH_MECKS(
         [
+            meck_helper:e2ee_compiled_mock(),
+            deployment(#{e2ee_mode => optional}),
             {group_member_ds, [
                 {'find_by_gid_and_uid', 3, fun(42, 1001, <<"role">>) ->
                     %% 副群主也不行（edit 通道允许副群主，本开关更严格）
@@ -35,13 +81,18 @@ set_e2ee_mode_owner_only_test_() ->
             ]}
         ],
         fun() ->
-            ?assertMatch({error, _}, group_logic:set_e2ee_mode(1001, 42, 1))
+            ?assertEqual(
+                {error, <<"只有群主才能开启群端到端加密"/utf8>>},
+                request_group_encryption()
+            )
         end
     ).
 
 set_e2ee_mode_owner_enables_and_broadcasts_test_() ->
     ?WITH_MECKS(
         [
+            meck_helper:e2ee_compiled_mock(),
+            deployment(#{e2ee_mode => optional}),
             {group_member_ds, [
                 {'find_by_gid_and_uid', 3, fun(42, 1001, <<"role">>) ->
                     #{<<"role">> => ?ROLE_OWNER}
@@ -63,7 +114,7 @@ set_e2ee_mode_owner_enables_and_broadcasts_test_() ->
             ]}
         ],
         fun() ->
-            ?assertEqual(ok, group_logic:set_e2ee_mode(1001, 42, 1)),
+            ?assertEqual(ok, request_group_encryption()),
             %% 开关落库后必须清缓存 + 广播
             ?assertEqual(1, meck:num_calls(group_ds, flush_e2ee_mode, 1)),
             ?assertEqual(1, meck:num_calls(msg_s2c_ds, send, 7))

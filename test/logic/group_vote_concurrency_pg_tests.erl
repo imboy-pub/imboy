@@ -265,12 +265,19 @@ wait_vote_lock(C, APid, BPid, Attempts) ->
     case
         rows(
             C,
-            <<"SELECT query FROM pg_stat_activity WHERE pid=$1 AND $2=ANY(pg_blocking_pids(pid))">>,
+            %% Activity may still describe the previous statement when the
+            %% lock manager first reports the blocker. Require both in one poll.
+            <<
+                "SELECT 1 AS waiting FROM pg_stat_activity "
+                "WHERE pid=$1 AND state='active' AND wait_event_type='Lock' "
+                "AND query ~ 'public[.]group_vote[[:space:]]' "
+                "AND $2=ANY(pg_blocking_pids(pid))"
+            >>,
             [BPid, APid]
         )
     of
-        [#{<<"query">> := Query}] ->
-            ?assertNotEqual(nomatch, binary:match(Query, <<"public.group_vote">>));
+        [#{<<"waiting">> := 1}] ->
+            ok;
         [] ->
             timer:sleep(20),
             wait_vote_lock(C, APid, BPid, Attempts - 1)

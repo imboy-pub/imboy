@@ -25,6 +25,7 @@ if str(_HERE) not in sys.path:
 
 import formal_v53 as formal
 import prepare_v53 as prep
+import migration_expectation
 
 STAGE = "PG30_SAME_PACKAGE_BLUEGREEN"
 DUALSLOT_STAGE = "PG30_NATIVE_X64_DUALSLOT_REHEARSAL"
@@ -124,7 +125,8 @@ def build_proof(receipt, native, candidate, pg):
     for value in (blue_sha, blue_tree, green_sha, green_tree):
         prep.require(isinstance(value, str) and bool(HEX40.fullmatch(value)), "artifact pin is not bounded")
     prep.require(blue_sha != green_sha or blue_tree != green_tree, "artifacts are not two distinct versions")
-    prep.require(bindings.get("journal_sha") == prep.JOURNAL and bindings.get("migration_head") == 413,
+    prep.require(bindings.get("journal_sha") == prep.JOURNAL
+                 and bindings.get("migration_head") in migration_expectation.ADMITTED_HEADS,
                  "dual-slot bindings are stale against this Journal or migration head")
     prep.require(bindings.get("pg_container_id") == pg["container_id"]
                  and str(bindings.get("pg_system_identifier")) == str(pg["system_identifier"]),

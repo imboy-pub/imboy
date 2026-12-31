@@ -26,6 +26,7 @@ import bluegreen_v53 as bluegreen
 import formal_v53 as formal
 import live_readyz_diagnostics as diag
 import migrate_v53 as migration
+import migration_expectation
 import prepare_v53 as prep
 import short_v53 as short
 from pg_readiness import client_code
@@ -280,7 +281,7 @@ admin_token = "{secrets.token_hex(32)}"
     return access[0], secret[0]
 
 
-def attest_pg(owned, pg, psql, gateway, *, head=413):
+def attest_pg(owned, pg, psql, gateway, *, head):
     prep.require(psql == Path("/opt/imboy/runtime/postgresql/bin/psql"), "native psql path is not admitted")
     env = dict(prep.env_clean(), PGSSLMODE="disable", PGPASSFILE="/dev/null", PGCONNECT_TIMEOUT="3")
     args = [str(psql), "-XqAtw", "-v", "ON_ERROR_STOP=1", "-h", "127.0.0.1",
@@ -607,7 +608,8 @@ def main():
         gateway = same_owned_bridge(mod, pg)
         migration_receipt = json.loads(prep.regular(owned / "migration-receipt.json").read_text())
         prep.require(migration_receipt.get("backend_head") == prep.BACKEND and
-                     migration_receipt.get("migration_head") == 413 and migration_receipt.get("dirty") is False and
+                     migration_receipt.get("migration_head") == migration_expectation.expected_head(repo) and
+                     migration_receipt.get("dirty") is False and
                      migration_receipt.get("runtime_role_non_superuser") is True and
                      migration_receipt.get("runtime_c2g_fence_acl_verified") is True and
                      migration_receipt.get("witness_verifier") == "installed_vector_verified" and
@@ -664,7 +666,8 @@ def main():
                    ERL_EPMD_ADDRESS="127.0.0.1", PGSSLMODE="disable", PGPASSFILE="/dev/null")
         stage = "pg_roles"
         psql = args.psql.resolve(strict=True)
-        app, control, projector, sql = attest_pg(owned, pg, psql, gateway)
+        app, control, projector, sql = attest_pg(owned, pg, psql, gateway,
+                                                 head=migration_expectation.expected_head(repo))
         started_query = "SELECT pg_postmaster_start_time()::text"
         postmaster = sql(started_query, NATIVE_USER, app)
         prep.require(len(postmaster.splitlines()) == 1 and bool(postmaster.strip()),

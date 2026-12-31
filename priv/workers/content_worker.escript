@@ -20,7 +20,7 @@ main([TaskFile | _]) ->
         {ok, _} = application:ensure_all_started(ssl),
         {ok, Encoded0} = file:read_file(TaskFile),
         Task = binary_to_term(base64:decode(strip_nl(Encoded0))),
-        [code:add_patha(binary_to_list(P)) || P <- lists:reverse(maps:get(code_paths, Task, []))],
+        add_worker_paths(Task),
         code:add_patha(binary_to_list(maps:get(ebin, Task))),
         Cfg = #{
             endpoint => maps:get(endpoint, Task),
@@ -44,6 +44,20 @@ main([TaskFile | _]) ->
     end;
 main(_) ->
     halt(2).
+
+%% Digest verification needs only OTP and the application ebin. Keep the
+%% original search order for MIME scans and split development builds.
+add_worker_paths(#{action := verify_expected, ebin := Ebin} = Task) ->
+    case filelib:is_regular(filename:join(Ebin, <<"elib_s3_sign.beam">>)) of
+        true -> ok;
+        false -> add_dependency_paths(Task)
+    end;
+add_worker_paths(Task) ->
+    add_dependency_paths(Task).
+
+add_dependency_paths(Task) ->
+    [code:add_patha(binary_to_list(P)) || P <- lists:reverse(maps:get(code_paths, Task, []))],
+    ok.
 
 process(
     #{

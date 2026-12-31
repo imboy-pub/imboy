@@ -146,21 +146,21 @@ if [ -n "$PLAN_ID" ]; then ok "套餐就绪 plan_id=${PLAN_ID}"; else bad "套�
 
 SUBSCRIBE="$(curl -s --max-time 25 -X POST "${BASE_URL}/api/v1/billing/subscribe" \
   -H "Authorization: Bearer ${TOKEN_A}" -H 'Content-Type: application/json' \
-  -d "{\"plan_id\":${PLAN_ID},\"tenant_id\":0}")"
+  -d "{\"plan_id\":${PLAN_ID},\"billing_group_id\":0}")"
 SUB_CODE="$(env_code "$SUBSCRIBE")"
 if [ "$SUB_CODE" = "0" ]; then
   ok "订阅创建成功"
 else
-  # 幂等：同租户已有生效订阅时复用（冒烟可重复执行）
+  # 幂等：同计费分组已有生效订阅时复用（冒烟可重复执行）
   ok "订阅已存在，复用（msg=$(env_msg "$SUBSCRIBE")）"
 fi
 
-SUB_OWNER="$(curl -s --max-time 20 "${BASE_URL}/api/v1/billing/subscription?tenant_id=0" -H "Authorization: Bearer ${TOKEN_A}")"
+SUB_OWNER="$(curl -s --max-time 20 "${BASE_URL}/api/v1/billing/subscription?billing_group_id=0" -H "Authorization: Bearer ${TOKEN_A}")"
 SUB_ID="$(payload_get "$SUB_OWNER" id)"
 if [ -n "$SUB_ID" ]; then ok "归属人可见订阅详情"; else bad "归属人查不到订阅详情（owner_uid 选列回归？）"; fi
 assert_eq "订阅 owner_uid = 当前用户" "$(payload_get "$SUB_OWNER" owner_uid)" "$UID_A"
 
-SUB_OTHER="$(curl -s --max-time 20 "${BASE_URL}/api/v1/billing/subscription?tenant_id=0" -H "Authorization: Bearer ${TOKEN_B}")"
+SUB_OTHER="$(curl -s --max-time 20 "${BASE_URL}/api/v1/billing/subscription?billing_group_id=0" -H "Authorization: Bearer ${TOKEN_B}")"
 assert_eq "非归属人查询返回空对象（不泄漏他人订阅）" "$(payload_keys "$SUB_OTHER")" ""
 
 RENEW_OTHER="$(curl -s --max-time 20 -X POST "${BASE_URL}/api/v1/billing/renew" \

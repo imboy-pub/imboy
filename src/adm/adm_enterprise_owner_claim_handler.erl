@@ -26,9 +26,13 @@ init(Req0, State0) ->
     Action = maps:get(action, State0),
     State = maps:remove(action, State0),
     Req1 =
-        case cowboy_req:method(Req0) of
-            <<"POST">> -> with_write(Req0, State, fun(Req) -> action(Action, Req, State) end);
-            _ -> cowboy_req:reply(405, #{}, <<"Method Not Allowed">>, Req0)
+        case {Action, cowboy_req:method(Req0)} of
+            {list, <<"GET">>} ->
+                list_organizations(Req0, State);
+            {Write, <<"POST">>} when Write =/= list ->
+                with_write(Req0, State, fun(Req) -> action(Action, Req, State) end);
+            _ ->
+                cowboy_req:reply(405, #{}, <<"Method Not Allowed">>, Req0)
         end,
     {ok, Req1, State}.
 
@@ -36,16 +40,30 @@ init(Req0, State0) ->
 %%% Actions
 %%%===================================================================
 
+list_organizations(Req, State) ->
+    case adm_acl:ensure_permission(State, <<"enterprise_business:read">>, Req) of
+        {error, RespReq} ->
+            RespReq;
+        ok ->
+            {Page, Size} = elib_param:page_qs(cowboy_req:parse_qs(Req), 10),
+            {ok, Status} = elib_param:binary(owner_claim_status, Req, <<>>),
+            {ok, Query} = elib_param:binary(q, Req, <<>>),
+            case enterprise_owner_claim_logic:list_organizations(Page, Size, Status, Query) of
+                {ok, Result} -> elib_response:success(Req, Result);
+                {error, Reason} -> reply_error(Req, Reason)
+            end
+    end.
+
 action(claim, Req0, State) ->
-    run(Req0, State, fun enterprise_owner_claim_logic:claim/3);
+    run(Req0, State, claim);
 action(change, Req0, State) ->
-    run(Req0, State, fun enterprise_owner_claim_logic:change/3);
+    run(Req0, State, change);
 action(transfer, Req0, State) ->
-    run(Req0, State, fun enterprise_owner_claim_logic:transfer/3);
+    run(Req0, State, transfer);
 action(_Unknown, Req0, _State) ->
     elib_response:error(Req0, <<"未知的 Owner 认领动作"/utf8>>, ?ERR_NOT_FOUND).
 
-run(Req0, State, Fun) ->
+run(Req0, State, Action) ->
     case parse_id(Req0) of
         error ->
             elib_response:error(Req0, <<"ID 格式错误"/utf8>>, ?ERR_BAD_REQUEST);
@@ -54,16 +72,10 @@ run(Req0, State, Fun) ->
                 {error, Msg} ->
                     elib_response:error(Req0, Msg, ?ERR_BAD_REQUEST);
                 {ok, Body} ->
-                    case
-                        Fun(
-                            none,
-                            OrgId,
-                            #{
-                                claimant_user_id => int_field(Body, <<"claimant_user_id">>),
-                                operator => actor(State)
-                            }
-                        )
-                    of
+                    Uid = int_field(Body, <<"claimant_user_id">>),
+                    Input = #{claimant_user_id => Uid, operator => actor(State)},
+                    Reason0 = maps:get(<<"reason">>, Body, undefined),
+                    case enterprise_owner_claim_logic:admin_action(Action, OrgId, Input, Reason0) of
                         {ok, Org} -> elib_response:success(Req0, Org);
                         {error, Reason} -> reply_error(Req0, Reason)
                     end
@@ -148,6 +160,10 @@ error_map(previous_owner_member_missing) ->
     {500, <<"服务内部错误"/utf8>>};
 error_map(owner_membership_not_created) ->
     {500, <<"服务内部错误"/utf8>>};
+error_map(invalid_filter) ->
+    {?ERR_BAD_REQUEST, <<"认领状态或分页参数无效"/utf8>>};
+error_map(invalid_reason) ->
+    {?ERR_BAD_REQUEST, <<"操作原因必填，长度为 1 至 512 个字符"/utf8>>};
 error_map(invalid_request) ->
     {?ERR_BAD_REQUEST, <<"claimant_user_id 必填且须为正整数"/utf8>>};
 error_map({audit_failed, _Inner}) ->

@@ -10,7 +10,11 @@ start_link() ->
     gen_server:start_link({local, ?MODULE}, ?MODULE, [], []).
 
 project(K) -> request({project, K}).
-caught_up(K) -> request({caught_up, K}) =:= true.
+caught_up(K) ->
+    case request({caught_up, K}) of
+        true -> true;
+        _ -> false
+    end.
 
 request(Req) ->
     try

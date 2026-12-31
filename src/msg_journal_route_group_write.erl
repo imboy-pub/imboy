@@ -23,6 +23,7 @@
     enable_group_encryption/5,
     hold_group_parent_authority/6,
     leave_group/5,
+    remove_group_member/5,
     publish_group_parent_authority/7,
     rejoin_group/9,
     revoke_group_parent_member/8,
@@ -43,6 +44,7 @@
 ?MIRROR5(enable_group_encryption, Arg1, Arg2, Arg3, Arg4, Arg5).
 ?MIRROR6(hold_group_parent_authority, Arg1, Arg2, Arg3, Arg4, Arg5, Arg6).
 ?MIRROR5(leave_group, Arg1, Arg2, Arg3, Arg4, Arg5).
+?MIRROR5(remove_group_member, Arg1, Arg2, Arg3, Arg4, Arg5).
 ?MIRROR7(publish_group_parent_authority, Arg1, Arg2, Arg3, Arg4, Arg5, Arg6, Arg7).
 ?MIRROR9(rejoin_group, Arg1, Arg2, Arg3, Arg4, Arg5, Arg6, Arg7, Arg8, Arg9).
 ?MIRROR8(revoke_group_parent_member, Arg1, Arg2, Arg3, Arg4, Arg5, Arg6, Arg7, Arg8).

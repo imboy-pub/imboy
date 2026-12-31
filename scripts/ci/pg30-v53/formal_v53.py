@@ -16,6 +16,7 @@ import time
 from pathlib import Path
 
 import prepare_v53 as prep
+import migration_expectation
 
 FORMAL_REF = "refs/heads/ci/pg30-latest-main-x64-formal"
 PROFILE = "long_default"
@@ -312,7 +313,7 @@ def _pair_gate(controller, doc, native, candidate, pg, cfg, sql):
 
 
 def validate_bluegreen(doc, candidate, pg):
-    prep.require(isinstance(candidate, dict) and candidate.get("migration_head_expected", 413) == 413
+    prep.require(isinstance(candidate, dict) and candidate.get("migration_head_expected", 413) in migration_expectation.ADMITTED_HEADS
                  and "wip398" not in candidate and isinstance(doc, dict) and "wip398" not in doc,
                  "legacy gate cannot admit WIP398")
     # Require dual-slot evidence for this release, PG instance, Journal and A2/A3/A4.

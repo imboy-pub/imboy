@@ -156,6 +156,9 @@ valid() ->
         language => <<>>
     }.
 creation_mock(F) ->
+    pure_mock_fixture:run(fun() -> creation_mock_isolated(F) end).
+
+creation_mock_isolated(F) ->
     Mods = [
         elib_pg,
         talk_record_repo,
@@ -224,6 +227,9 @@ context_matrix_test() ->
     ?assertEqual({error, not_found}, talk_record_recovery_logic:lookup(0, B)).
 
 strict_repo_parameters_test() ->
+    pure_mock_fixture:run(fun() -> strict_repo_parameters_test_isolated() end).
+
+strict_repo_parameters_test_isolated() ->
     meck:new(elib_pg, [non_strict, no_link]),
     try
         meck:expect(elib_pg, query, fun(conn, Sql, [7, Uuid, <<"organization">>, 10, 20]) ->
@@ -265,6 +271,9 @@ row(Id) ->
         <<"notes">> => <<"secret">>
     }.
 mock(F) ->
+    pure_mock_fixture:run(fun() -> mock_isolated(F) end).
+
+mock_isolated(F) ->
     Mods = [elib_pg, talk_record_repo, talk_record_idempotency_repo, elib_tsid],
     lists:foreach(fun(M) -> meck:new(M, [non_strict, no_link]) end, Mods),
     try
