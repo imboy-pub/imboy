@@ -217,6 +217,7 @@ add_scope_validation_test_() ->
                     %% Match production rollback handling for both business
                     %% aborts and runtime errors; no fake connection reaches PG.
                     %% 同生产事务包装一样处理业务中止和运行时异常。
+                    put(t_gs_tx_active, true),
                     try Fun(fake_conn) of
                         Result ->
                             put(t_gs_tx_outcome, committed),
@@ -228,7 +229,34 @@ add_scope_validation_test_() ->
                         Class:Reason ->
                             put(t_gs_tx_outcome, rolled_back),
                             {error, {db_exception, Class, Reason}}
+                    after
+                        erase(t_gs_tx_active)
                     end
+                end},
+                %% DF09 migration 415: ordinary personal create now records a
+                %% durable activation intent in the same transaction. Keep the
+                %% actual coordinator/repository code, supply only fake PG I/O.
+                {'execute', 3, fun(fake_conn, Sql, [?GID, <<"scope-test">>]) ->
+                    ?assertEqual(true, get(t_gs_tx_active)),
+                    ?assertMatch(
+                        {_, _},
+                        binary:match(
+                            Sql,
+                            <<"INSERT INTO public.msg_journal_c2g_activation_intent(group_id,tenant)">>
+                        )
+                    ),
+                    ?assertMatch(
+                        {_, _}, binary:match(Sql, <<"g.scope='personal' AND g.e2ee_mode=0">>)
+                    ),
+                    put(t_gs_activation_intent, {?GID, <<"scope-test">>}),
+                    {ok, 1}
+                end},
+                {'after_commit', 3, fun(fake_conn, {group_activation, ?GID}, Action) ->
+                    ?assertEqual(true, get(t_gs_tx_active)),
+                    ?assertEqual({?GID, <<"scope-test">>}, get(t_gs_activation_intent)),
+                    ?assert(is_function(Action, 0)),
+                    put(t_gs_activation_after_commit, registered),
+                    ok
                 end},
                 %% workspace_guard:ensure_writable_tx 依赖（原 mock 缺失会
                 %% passthrough 打真库/假连接崩溃）：
@@ -258,7 +286,20 @@ add_scope_validation_test_() ->
                 {'generate', 1, fun(group_info) -> ?GID end}
             ]}
         ],
-        fun() -> add_scope_validation_body() end
+        fun() ->
+            %% Test the actual dedicated-tenant contract regardless of the
+            %% surrounding full-suite configuration; restore it unconditionally.
+            PriorTenant = application:get_env(imboy, journal_lease_tenant),
+            application:set_env(imboy, journal_lease_tenant, {dedicated, <<"scope-test">>}),
+            try
+                add_scope_validation_body()
+            after
+                case PriorTenant of
+                    {ok, Value} -> application:set_env(imboy, journal_lease_tenant, Value);
+                    undefined -> application:unset_env(imboy, journal_lease_tenant)
+                end
+            end
+        end
     ).
 
 add_scope_validation_body() ->
@@ -330,6 +371,9 @@ add_scope_validation_body() ->
             group_logic:add(0, ?UID, 2, [], {<<"personal">>, 0})
         ),
         ?assertEqual(?UID, erase(t_gs_legacy_created)),
+        ?assertEqual(committed, erase(t_gs_tx_outcome)),
+        ?assertEqual({?GID, <<"scope-test">>}, erase(t_gs_activation_intent)),
+        ?assertEqual(registered, erase(t_gs_activation_after_commit)),
         ?assert(undefined =:= get(t_gs_ensure_create), "personal must not check role"),
         ?assert(
             undefined =:= get(t_gs_scoped_created),
