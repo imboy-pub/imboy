@@ -6411,29 +6411,29 @@
       {
         "action": "idempotency_conflict",
         "sources": [
-          "src/logic/msg_c2c_logic.erl:146"
+          "src/logic/msg_c2c_logic.erl:156"
         ]
       },
       {
         "action": "in_denylist",
         "sources": [
-          "src/logic/msg_c2c_logic.erl:637",
+          "src/logic/msg_c2c_logic.erl:660",
           "src/logic/webrtc_ws_logic.erl:74"
         ]
       },
       {
         "action": "internal_error",
         "sources": [
-          "src/logic/msg_c2c_logic.erl:697",
-          "src/logic/msg_c2c_logic.erl:747",
-          "src/logic/msg_c2c_logic.erl:766",
+          "src/logic/msg_c2c_logic.erl:720",
+          "src/logic/msg_c2c_logic.erl:770",
+          "src/logic/msg_c2c_logic.erl:789",
           "src/logic/msg_c2c_message_actions.erl:198",
           "src/logic/msg_c2c_message_actions.erl:303",
           "src/logic/msg_c2c_message_actions.erl:491",
           "src/logic/msg_c2c_message_actions.erl:561",
           "src/logic/msg_c2c_message_actions.erl:598",
-          "src/logic/msg_c2g_logic.erl:383",
-          "src/logic/msg_c2g_logic.erl:569",
+          "src/logic/msg_c2g_logic.erl:380",
+          "src/logic/msg_c2g_logic.erl:566",
           "src/logic/msg_c2s_logic.erl:168",
           "src/logic/msg_s2c_logic.erl:62"
         ]
@@ -6447,13 +6447,13 @@
       {
         "action": "invalid_msgid",
         "sources": [
-          "src/logic/msg_c2g_logic.erl:652"
+          "src/logic/msg_c2g_logic.erl:649"
         ]
       },
       {
         "action": "invalid_operation",
         "sources": [
-          "src/logic/msg_c2c_logic.erl:624"
+          "src/logic/msg_c2c_logic.erl:647"
         ]
       },
       {
@@ -6476,29 +6476,29 @@
           "src/logic/msg_c2c_message_actions.erl:195",
           "src/logic/msg_c2c_message_actions.erl:301",
           "src/logic/msg_c2c_message_actions.erl:479",
-          "src/logic/msg_c2g_logic.erl:381",
-          "src/logic/msg_c2g_logic.erl:566",
+          "src/logic/msg_c2g_logic.erl:378",
+          "src/logic/msg_c2g_logic.erl:563",
           "src/logic/msg_s2c_logic.erl:145"
         ]
       },
       {
         "action": "not_a_friend",
         "sources": [
-          "src/logic/msg_c2c_logic.erl:640",
+          "src/logic/msg_c2c_logic.erl:663",
           "src/logic/webrtc_ws_logic.erl:77"
         ]
       },
       {
         "action": "not_group_member",
         "sources": [
-          "src/logic/msg_c2g_logic.erl:388",
-          "src/logic/msg_c2g_logic.erl:576"
+          "src/logic/msg_c2g_logic.erl:385",
+          "src/logic/msg_c2g_logic.erl:573"
         ]
       },
       {
         "action": "organization_boundary_violation",
         "sources": [
-          "src/logic/organization_direct_conversation_message_logic.erl:357"
+          "src/logic/organization_direct_conversation_message_logic.erl:410"
         ]
       },
       {
@@ -6511,16 +6511,16 @@
       {
         "action": "permission_denied",
         "sources": [
-          "src/logic/msg_c2c_logic.erl:645",
+          "src/logic/msg_c2c_logic.erl:668",
           "src/logic/msg_c2c_message_actions.erl:190",
           "src/logic/msg_c2c_message_actions.erl:202",
           "src/logic/msg_c2c_message_actions.erl:299",
           "src/logic/msg_c2c_message_actions.erl:307",
-          "src/logic/msg_c2g_logic.erl:379",
-          "src/logic/msg_c2g_logic.erl:386",
-          "src/logic/msg_c2g_logic.erl:561",
-          "src/logic/msg_c2g_logic.erl:573",
-          "src/logic/msg_c2g_logic.erl:654",
+          "src/logic/msg_c2g_logic.erl:376",
+          "src/logic/msg_c2g_logic.erl:383",
+          "src/logic/msg_c2g_logic.erl:558",
+          "src/logic/msg_c2g_logic.erl:570",
+          "src/logic/msg_c2g_logic.erl:651",
           "src/logic/msg_s2c_logic.erl:88",
           "src/logic/msg_s2c_logic.erl:108",
           "src/logic/msg_s2c_logic.erl:140",
@@ -6537,8 +6537,8 @@
       {
         "action": "rate_limited",
         "sources": [
-          "src/logic/msg_c2c_logic.erl:53",
-          "src/logic/msg_c2c_logic.erl:85"
+          "src/logic/msg_c2c_logic.erl:63",
+          "src/logic/msg_c2c_logic.erl:95"
         ]
       },
       {
@@ -6547,17 +6547,17 @@
           "src/api/websocket_handler.erl:942",
           "src/api/websocket_handler.erl:945",
           "src/logic/message_router_logic.erl:136",
-          "src/logic/msg_c2c_logic.erl:258",
-          "src/logic/msg_c2c_logic.erl:261",
-          "src/logic/msg_c2c_logic.erl:488",
-          "src/logic/msg_c2g_logic.erl:667",
-          "src/logic/msg_c2g_logic.erl:669",
+          "src/logic/msg_c2c_logic.erl:268",
+          "src/logic/msg_c2c_logic.erl:271",
+          "src/logic/msg_c2c_logic.erl:511",
+          "src/logic/msg_c2g_logic.erl:664",
+          "src/logic/msg_c2g_logic.erl:666",
           "src/logic/msg_journal_send_reply.erl:18",
-          "src/logic/organization_direct_conversation_message_logic.erl:353",
+          "src/logic/organization_direct_conversation_message_logic.erl:406",
           "src/logic/webrtc_ws_logic.erl:79",
           "src/logic/webrtc_ws_logic.erl:341",
           "src/msg_journal_c2g_device_ack.erl:113",
-          "src/msg_journal_c2g_send.erl:273"
+          "src/msg_journal_c2g_send.erl:352"
         ]
       },
       {
