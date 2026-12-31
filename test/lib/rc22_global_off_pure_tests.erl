@@ -244,7 +244,13 @@ frozen_group_policy_recovery_binding() ->
         ?assertNot(imboy_policy:frozen_group_lease_allows_plaintext(Plain#{group_policy_frozen => true})),
         ?assertNot(imboy_policy:frozen_group_lease_allows_plaintext(Frozen#{group_policy_frozen := false})),
         ?assert(imboy_policy:frozen_group_lease_allows_plaintext(Frozen)),
+        Personal = Plain#{c2c_policy_frozen => 18, frozen_policy_binding => Binding},
+        ?assert(imboy_policy:frozen_c2c_lease_allows_plaintext(Personal, 18)),
+        ?assertNot(imboy_policy:frozen_c2c_lease_allows_plaintext(Personal, 19)),
+        ?assertNot(imboy_policy:frozen_c2c_lease_allows_plaintext(Frozen, 18)),
+        ?assertNot(imboy_policy:frozen_group_lease_allows_plaintext(Personal)),
         ?assertNot(imboy_policy:frozen_group_lease_allows_plaintext(Frozen#{e2ee_mode := required})),
+        ?assertNot(imboy_policy:frozen_c2c_lease_allows_plaintext(Personal#{e2ee_mode := required}, 18)),
         ets:insert(S, {cache, Required}),
         ?assertNot(imboy_policy:frozen_group_lease_allows_plaintext(Frozen)),
         %% Contradictory observed required policy at/after issuance stays a
@@ -253,6 +259,7 @@ frozen_group_policy_recovery_binding() ->
         ets:insert(S, {cache, absent}),
         persistent_term:put({config_ds, policy_warmed_snapshot}, {undefined, {synthetic_boot, 2}, true}),
         ?assertNot(imboy_policy:frozen_group_lease_allows_plaintext(Frozen)),
+        ?assertNot(imboy_policy:frozen_c2c_lease_allows_plaintext(Personal, 18)),
         Fresh = Plain#{group_policy_frozen => true, frozen_policy_binding =>
             config_ds:frozen_policy_context()},
         ets:insert(S, {gen, 3}),
@@ -274,7 +281,8 @@ frozen_group_policy_recovery_binding() ->
         ?assertNot(imboy_policy:frozen_group_lease_allows_plaintext(Frozen)),
         ets:insert(S, {boot, synthetic_boot}),
         ?assertEqual({error, sync_unavailable}, config_ds:invalidate_policy_values(<<"capabilities">>)),
-        ?assertNot(imboy_policy:frozen_group_lease_allows_plaintext(Frozen))
+        ?assertNot(imboy_policy:frozen_group_lease_allows_plaintext(Frozen)),
+        ?assertNot(imboy_policy:frozen_c2c_lease_allows_plaintext(Personal, 18))
     after
         unregister(journal_cs_policy_refresher),
         persistent_term:erase({config_ds, policy_change_token}),

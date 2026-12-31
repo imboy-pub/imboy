@@ -355,20 +355,26 @@ validate_versions(_, _) ->
     error({deny, invalid_versions}).
 
 %% Capture before the actual primary-PG read and bind only an unchanged
-%% local context afterwards. This evidence is part of the signed lease;
-%% restricted offline issuance and unrelated purposes never invent it.
-frozen_policy_context(ordinary_session) ->
+%% local context afterwards. This evidence is part of the separately signed
+%% group or personal-peer lease; offline issuance and other purposes never invent it.
+frozen_policy_context(Purpose) when Purpose =:= ordinary_session; element(1, Purpose) =:= ordinary_c2c_text ->
     try config_ds:frozen_policy_context()
     catch _:_ -> undefined
     end;
 frozen_policy_context(_) -> undefined.
 
 bind_frozen_policy(#{group_policy_frozen := true} = Modes, Context) when is_map(Context) ->
-    case frozen_policy_context(ordinary_session) of
+    bind_frozen_context(Modes, Context, ordinary_session);
+bind_frozen_policy(#{c2c_policy_frozen := Peer} = Modes, Context)
+        when is_integer(Peer), Peer > 0, is_map(Context) ->
+    bind_frozen_context(Modes, Context, {ordinary_c2c_text, Peer});
+bind_frozen_policy(Modes, _) -> Modes.
+
+bind_frozen_context(Modes, Context, Purpose) ->
+    case frozen_policy_context(Purpose) of
         Context -> Modes#{frozen_policy_binding => Context};
         _ -> Modes
-    end;
-bind_frozen_policy(Modes, _) -> Modes.
+    end.
 
 policy(ordinary_session, #{group_policy_frozen := true} = Facts) ->
     (encryption_modes(Facts))#{group_policy_frozen => true};
@@ -376,6 +382,10 @@ policy(web_c2c_receive, _) ->
     undefined;
 policy(ordinary_session, _) ->
     undefined;
+policy({ordinary_c2c_text, Peer}, #{group_policy_frozen := true} = Facts) ->
+    %% The fence name is historical. Its database trigger freezes the global
+    %% profile/capabilities, and this specific peer read proved it independently.
+    (encryption_modes(Facts))#{c2c_policy_frozen => Peer};
 policy({ordinary_c2c_text, _}, Facts) ->
     encryption_modes(Facts);
 policy({organization_direct_text, _, _}, Facts) ->
@@ -411,6 +421,8 @@ check_policy(ordinary_group_text, #{group_policy_frozen := true} = Modes) ->
     require(imboy_policy:frozen_group_lease_allows_plaintext(Modes), plaintext_forbidden);
 check_policy(ordinary_group_text, _) ->
     error({deny, plaintext_policy_unavailable});
+check_policy({ordinary_c2c_text, Peer}, #{c2c_policy_frozen := _} = Modes) ->
+    require(imboy_policy:frozen_c2c_lease_allows_plaintext(Modes, Peer), plaintext_forbidden);
 check_policy({ordinary_c2c_text, _}, Modes) ->
     require(imboy_policy:lease_allows_plaintext(Modes), plaintext_forbidden);
 %% Enterprise direct conversations decide plaintext vs ciphertext per message

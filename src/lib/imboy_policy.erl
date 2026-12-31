@@ -45,6 +45,7 @@
     lease_rtc_enabled/3,
     lease_allows_plaintext/1,
     frozen_group_lease_allows_plaintext/1,
+    frozen_c2c_lease_allows_plaintext/2,
     e2ee_enabled/0,
     e2ee_disabled/0,
     validate_message_write/5,
@@ -300,27 +301,43 @@ lease_allows_plaintext(Base) ->
 %% arbitrary cached policy, and group membership/mode checks remain in Ra.
 -spec frozen_group_lease_allows_plaintext(map()) -> boolean().
 frozen_group_lease_allows_plaintext(#{group_policy_frozen := true, frozen_policy_binding := Binding} = Base) ->
-    case strict_runtime_capabilities() of
-        {ok, Runtime} ->
-            not (declared_encryption_required(Base) orelse
-                declared_encryption_required(maps:merge(Base, Runtime))) andalso
-                config_ds:frozen_policy_binding_current(Binding) andalso
-                frozen_group_cache_compatible() andalso
-                config_ds:frozen_policy_binding_current(Binding);
-        {error, _} -> false
-    end;
+    bound_frozen_lease_allows_plaintext(Base, Binding);
 frozen_group_lease_allows_plaintext(#{group_policy_frozen := true} = Base) ->
     %% Old leases lacking the explicit bound authority retain their original
     %% strict cache behavior. Missing evidence never authorizes a dirty cache.
     lease_allows_plaintext(Base);
 frozen_group_lease_allows_plaintext(_) -> false.
 
-frozen_group_cache_compatible() ->
+%% Independent personal C2C authorization: its own primary-PG facts include
+%% the global frozen policy row *and* the peer/device/epoch/friend/denylist
+%% checks. Its signed marker contains the exact peer; a group lease never
+%% supplies this marker or the c2c_send relationship fence.
+-spec frozen_c2c_lease_allows_plaintext(map(), pos_integer()) -> boolean().
+frozen_c2c_lease_allows_plaintext(#{c2c_policy_frozen := Peer, frozen_policy_binding := Binding} = Base, Peer)
+        when is_integer(Peer), Peer > 0 ->
+    bound_frozen_lease_allows_plaintext(Base, Binding);
+frozen_c2c_lease_allows_plaintext(#{c2c_policy_frozen := Peer} = Base, Peer)
+        when is_integer(Peer), Peer > 0 ->
+    lease_allows_plaintext(Base);
+frozen_c2c_lease_allows_plaintext(_, _) -> false.
+
+bound_frozen_lease_allows_plaintext(Base, Binding) ->
+    case strict_runtime_capabilities() of
+        {ok, Runtime} ->
+            not (declared_encryption_required(Base) orelse
+                declared_encryption_required(maps:merge(Base, Runtime))) andalso
+                config_ds:frozen_policy_binding_current(Binding) andalso
+                frozen_policy_cache_compatible() andalso
+                config_ds:frozen_policy_binding_current(Binding);
+        {error, _} -> false
+    end.
+
+frozen_policy_cache_compatible() ->
     case cached_configured_encryption_required() of
         {ok, false} -> true;
         {error, policy_snapshot_unavailable} -> true;
         %% Partial peer coverage denies a general cache hit by design. Only a
-        %% proven immutable group authority can recover from that condition;
+        %% proven immutable authority for this signed purpose can recover from that condition;
         %% the binding above rejects actual local token/authority changes.
         {error, policy_snapshot_dirty} -> true;
         _ -> false

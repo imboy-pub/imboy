@@ -230,6 +230,92 @@ version_and_signature() ->
         ?assertMatch({error, _}, msg_journal_auth_lease:verify(L, State, P))
     end).
 
+%% Independent personal peer lease read; a group signature is not source
+%% material for the C2C lease. The primary PG query returns its own durable
+%% global policy freeze fact together with the peer authorization fields.
+frozen_c2c_peer_recovery_test_() ->
+    {timeout, 30, fun() -> pure_mock_fixture:run(fun frozen_c2c_peer_recovery/0) end}.
+
+frozen_c2c_peer_recovery() ->
+    V = #{actor => 1, device => 2, session => 3, subject => 4, forward => 5, reverse => 6},
+    Context = #{boot => test_boot, generation => 42, authority => <<42:256>>},
+    Facts = fun(Frozen, Modes) -> #{now_ms => erlang:system_time(millisecond),
+        group_policy_frozen => Frozen, profile => [], capabilities => [jsone:encode(Modes)]} end,
+    Optional = #{storage_mode => archived, e2ee_mode => optional},
+    Mocks = [
+        {config_ds, [
+            {cached_policy_values, 0, fun() -> {error, policy_snapshot_dirty} end},
+            {frozen_policy_context, 0, fun() -> Context end},
+            {frozen_policy_binding_current, 1, fun(B) -> B =:= Context end},
+            {env, 2, fun(Attr, Default) -> application:get_env(imboy, Attr, Default) end}
+        ]},
+        {msg_journal_lease_repo, [
+            {read, 5, fun(17, <<"did">>, 2, 18, _) -> {ok, Facts(true, Optional)} end}
+        ]},
+        {imboy_journal, [
+            {ensure_lease_versions, 3, fun(c2c_send, #{actor := 17, subject := 18}, _) ->
+                {ok, {ok, V}, leader}
+            end},
+            {check_c2c_lease, 2, fun(#{versions := VV}, _) when VV =:= V -> {ok, ok, leader} end}
+        ]}
+    ],
+    pure_mock_fixture:with_mocks(Mocks, fun() ->
+        State = #{current_uid => 17, auth_did => <<"did">>,
+            journal_session_id => binary:copy(<<"a">>, 64), token_type => <<"tk">>,
+            session_epoch => 2, token_expire_at => erlang:system_time(second) + 60},
+        application:set_env(imboy, jwt_key, crypto:strong_rand_bytes(32)),
+        application:set_env(imboy, journal_lease_tenant, {dedicated, <<"T">>}),
+        Purpose = {ordinary_c2c_text, 18},
+        %% Before the fix this independently authoritative fresh lease is
+        %% rejected policy_violation during partial peer membership.
+        {ok, Lease = {Claims, Mac}} = msg_journal_auth_lease:issue(State, Purpose, 30, 5000),
+        ?assertMatch({ok, #{actor := 17, subject := 18, versions := V}},
+            msg_journal_auth_lease:verify(Lease, State, Purpose)),
+        Policy = maps:get(policy, Claims),
+        ?assertEqual(18, maps:get(c2c_policy_frozen, Policy)),
+        ?assertEqual(Context, maps:get(frozen_policy_binding, Policy)),
+        ?assertNot(maps:is_key(group_policy_frozen, Policy)),
+        ?assertMatch({error, _}, msg_journal_auth_lease:verify(Lease, State, {ordinary_c2c_text, 19})),
+        ?assertMatch({error, _}, msg_journal_auth_lease:verify(Lease, State, ordinary_group_text)),
+        ?assertMatch({error, _}, msg_journal_auth_lease:verify(Lease, State, {organization_direct_text, 99, 18})),
+        ?assertMatch({error, _}, msg_journal_auth_lease:verify(Lease, State#{auth_did => <<"other">>}, Purpose)),
+        ?assertEqual({error, invalid_signature}, msg_journal_auth_lease:verify(
+            {Claims#{policy := Policy#{c2c_policy_frozen := 19}}, Mac}, State, Purpose)),
+        ?assertEqual({error, invalid_signature}, msg_journal_auth_lease:verify(
+            {Claims#{policy := Policy#{frozen_policy_binding := Context#{generation := 43}}}, Mac}, State, Purpose)),
+        meck:expect(config_ds, frozen_policy_binding_current, fun(_) -> false end),
+        ?assertEqual({error, plaintext_forbidden}, msg_journal_auth_lease:verify(Lease, State, Purpose)),
+        meck:expect(config_ds, frozen_policy_binding_current, fun(B) -> B =:= Context end),
+        application:set_env(imboy, capabilities, #{e2ee_mode => invalid}),
+        ?assertEqual({error, plaintext_forbidden}, msg_journal_auth_lease:verify(Lease, State, Purpose)),
+        application:unset_env(imboy, capabilities),
+        meck:expect(config_ds, cached_policy_values, fun() ->
+            {ok, #{<<"capabilities">> => #{<<"e2ee_mode">> => <<"required">>}}}
+        end),
+        ?assertEqual({error, plaintext_forbidden}, msg_journal_auth_lease:verify(Lease, State, Purpose)),
+        meck:expect(config_ds, cached_policy_values, fun() -> {error, policy_snapshot_dirty} end),
+        meck:expect(msg_journal_lease_repo, read, 5, {error, unavailable}),
+        ?assertMatch({ok, _}, msg_journal_auth_lease:verify(Lease, State, Purpose)),
+        ?assertEqual({error, lease_storage_unavailable}, msg_journal_auth_lease:issue(State, Purpose, 30, 5000)),
+        meck:expect(msg_journal_lease_repo, read, fun(17, <<"did">>, 2, 18, _) ->
+            {ok, Facts(true, #{storage_mode => archived, e2ee_mode => required})} end),
+        ?assertEqual({error, plaintext_forbidden}, msg_journal_auth_lease:issue(State, Purpose, 30, 5000)),
+        meck:expect(msg_journal_lease_repo, read, fun(17, <<"did">>, 2, 18, _) ->
+            {ok, Facts(true, Optional)} end),
+        meck:expect(config_ds, frozen_policy_context, fun() -> undefined end),
+        ?assertEqual({error, plaintext_forbidden}, msg_journal_auth_lease:issue(State, Purpose, 30, 5000)),
+        meck:expect(config_ds, frozen_policy_context, fun() -> Context end),
+        meck:expect(msg_journal_lease_repo, read, fun(17, <<"did">>, 2, 18, _) ->
+            {ok, Facts(false, Optional)} end),
+        ?assertEqual({error, plaintext_forbidden}, msg_journal_auth_lease:issue(State, Purpose, 30, 5000)),
+        meck:expect(config_ds, cached_policy_values, fun() -> {error, policy_snapshot_unavailable} end),
+        {ok, Legacy = {LegacyClaims, _}} = msg_journal_auth_lease:issue(State, Purpose, 30, 5000),
+        ?assertNot(maps:is_key(frozen_policy_binding, maps:get(policy, LegacyClaims))),
+        ?assertMatch({ok, _}, msg_journal_auth_lease:verify(Legacy, State, Purpose)),
+        meck:expect(config_ds, cached_policy_values, fun() -> {error, policy_snapshot_dirty} end),
+        ?assertEqual({error, plaintext_forbidden}, msg_journal_auth_lease:verify(Legacy, State, Purpose))
+    end).
+
 webrtc_call_binding_test_() ->
     {timeout, 30, fun() -> pure_mock_fixture:run(fun webrtc_call_binding/0) end}.
 
