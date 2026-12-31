@@ -39,6 +39,7 @@
     message_encryption_required/0,
     configured_message_encryption_required/0,
     cached_configured_encryption_required/0,
+    validated_snapshot_encryption_required/1,
     validate_e2ee_frame/3,
     lease_encryption_modes/2,
     lease_rtc_enabled/3,
@@ -199,15 +200,74 @@ configured_message_encryption_required() ->
 -spec cached_configured_encryption_required() -> {ok, boolean()} | {error, term()}.
 cached_configured_encryption_required() ->
     case config_ds:cached_policy_values() of
-        {ok, Values} ->
-            Profile = imboy_profile_preset:normalize_profile(
-                snapshot_value(Values, <<"product_profile">>, config_ds:env(product_profile, standard))
-            ),
-            Saved = snapshot_value(Values, <<"capabilities">>, config_ds:env(capabilities, #{})),
-            Raw = configured_capabilities_for_profile(Profile, Saved),
-            {ok, declared_encryption_required(Raw) orelse
-                declared_encryption_required(apply_capability_env_override(Raw))};
+        {ok, Values} -> validated_snapshot_encryption_required(Values);
         {error, _} = Error -> Error
+    end.
+
+%% Only the declared requirement bit, not confidential configuration, is
+%% retained by the config cache's last successful warm fence.
+-spec validated_snapshot_encryption_required(map()) -> {ok, boolean()} | {error, term()}.
+validated_snapshot_encryption_required(Values) ->
+    case strict_cached_policy_inputs(Values) of
+        {ok, Profile, Saved} ->
+            Raw = configured_capabilities_for_profile(Profile, Saved),
+            case strict_runtime_capabilities() of
+                {ok, Runtime} ->
+                    {ok, declared_encryption_required(Raw) orelse
+                        declared_encryption_required(maps:merge(Raw, Runtime))};
+                {error, _} = Error -> Error
+            end;
+        {error, _} = Error -> Error
+    end.
+
+%% An absent persisted row may use the deployment default. A present null,
+%% invalid enum or non-object is corrupt policy, never a plaintext grant.
+strict_cached_policy_inputs(Values) when is_map(Values) ->
+    Profile = maps:get(<<"product_profile">>, Values, config_ds:env(product_profile, standard)),
+    Saved = maps:get(<<"capabilities">>, Values, config_ds:env(capabilities, #{})),
+    try
+        {ok, NormalProfile} = normalize_profile_input(Profile),
+        true = is_map(Saved),
+        ok = validate_all_mode_aliases(Saved),
+        ok = validate_lease_modes(normalize_capability_map(Saved), stored),
+        {ok, NormalProfile, Saved}
+    catch
+        _:_ -> {error, invalid_policy_snapshot}
+    end;
+strict_cached_policy_inputs(_) ->
+    {error, invalid_policy_snapshot}.
+
+validate_all_mode_aliases(Caps) ->
+    lists:foreach(
+        fun({Key, Normalize}) ->
+            Values = [
+                Normalize(Value, invalid)
+             || Alias <- imboy_policy_normalize:candidate_keys(Key),
+                {ok, Value} <- [maps:find(Alias, Caps)]
+            ],
+            true = not lists:member(invalid, Values) andalso length(lists:usort(Values)) =< 1
+        end,
+        [
+            {storage_mode, fun imboy_policy_normalize:normalize_storage_mode/2},
+            {e2ee_mode, fun imboy_policy_normalize:normalize_e2ee_mode/2}
+        ]
+    ),
+    ok.
+
+strict_runtime_capabilities() ->
+    case application:get_env(imboy, capabilities, #{}) of
+        undefined -> {ok, #{}};
+        Runtime when is_map(Runtime) ->
+            try
+                ok = validate_all_mode_aliases(Runtime),
+                ok = validate_lease_modes(Runtime, runtime),
+                %% Runtime overrides are an atom-keyed typed map.
+                [] = [K || K <- maps:keys(Runtime), not is_atom(K)],
+                {ok, Runtime}
+            catch
+                _:_ -> {error, invalid_runtime_policy}
+            end;
+        _ -> {error, invalid_runtime_policy}
     end.
 
 %% An authorization issuer must distinguish an absent row from a failed read.
@@ -215,6 +275,7 @@ cached_configured_encryption_required() ->
 -spec lease_encryption_modes(term(), map()) -> map().
 lease_encryption_modes(ProfileConfig, CapabilityConfig) when is_map(CapabilityConfig) ->
     {ok, Profile} = normalize_profile_input(ProfileConfig),
+    ok = validate_all_mode_aliases(CapabilityConfig),
     Raw = normalize_capability_map(CapabilityConfig),
     ok = validate_lease_modes(Raw, stored),
     maps:with(
@@ -223,10 +284,25 @@ lease_encryption_modes(ProfileConfig, CapabilityConfig) when is_map(CapabilityCo
 
 -spec lease_allows_plaintext(map()) -> boolean().
 lease_allows_plaintext(Base) ->
-    Runtime = application:get_env(imboy, capabilities, #{}),
-    ok = validate_lease_modes(Runtime, runtime),
-    not (declared_encryption_required(Base) orelse
-        declared_encryption_required(maps:merge(Base, Runtime))).
+    case strict_runtime_capabilities() of
+        {ok, Runtime} ->
+            not (declared_encryption_required(Base) orelse
+                declared_encryption_required(maps:merge(Base, Runtime)) orelse
+                cached_policy_forbids_plaintext());
+        {error, _} -> false
+    end.
+
+%% The lease is already signed and bounded. A known newer declaration or an
+%% invalid snapshot cannot be ignored. Ordinary cold/missing cache preserves
+%% the existing offline lease contract (the config invalidation fence handles
+%% an explicitly observed hot policy change).
+cached_policy_forbids_plaintext() ->
+    case cached_configured_encryption_required() of
+        {ok, Required} -> Required;
+        {error, policy_snapshot_unavailable} -> false;
+        {error, _} -> true
+    end.
+
 
 validate_lease_modes(Caps, Source) when is_map(Caps) ->
     Modes = [
@@ -425,19 +501,16 @@ cached_effective_features() ->
 cached_effective_policy() ->
     case config_ds:cached_policy_values() of
         {ok, Values} ->
-            Profile = imboy_profile_preset:normalize_profile(
-                snapshot_value(
-                    Values, <<"product_profile">>, config_ds:env(product_profile, standard)
-                )
-            ),
-            Saved = snapshot_value(Values, <<"capabilities">>, config_ds:env(capabilities, #{})),
-            {ok, effective_from_configs(
-                Profile,
-                Saved,
-                snapshot_value(Values, <<"features">>, config_ds:env(features, undefined))
-            )};
-        {error, _} = Error ->
-            Error
+            case strict_cached_policy_inputs(Values) of
+                {ok, Profile, Saved} ->
+                    {ok, effective_from_configs(
+                        Profile,
+                        Saved,
+                        snapshot_value(Values, <<"features">>, config_ds:env(features, undefined))
+                    )};
+                {error, _} = Error -> Error
+            end;
+        {error, _} = Error -> Error
     end.
 
 snapshot_value(Values, Key, Default) ->

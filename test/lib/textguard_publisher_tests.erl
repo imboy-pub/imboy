@@ -487,7 +487,7 @@ t_http_adapter_publish() ->
         application:set_env(
             imboy,
             moderation_detector,
-            [{http_base_url, BaseUrl}, {publish_token, <<"publish-token-placeholder">>}]
+            [{mode, rust}, {http_base_url, BaseUrl}, {publish_token, <<"publish-token-placeholder">>}]
         ),
         Ctx = #{deadline_ms => 2000, request_id => <<"publish-001">>},
         ?assertEqual({ok, Initial}, moderation_detector_http:get_active_ruleset(Ctx)),
@@ -538,7 +538,7 @@ t_http_adapter_publish() ->
                 {500, <<"PUBLISH_STATE_UNKNOWN">>, publish_state_unknown}
             ]
         ),
-        application:set_env(imboy, moderation_detector, [{http_base_url, BaseUrl}]),
+        application:set_env(imboy, moderation_detector, [{mode, rust}, {http_base_url, BaseUrl}]),
         ?assertEqual({error, not_ready}, moderation_detector_http:publish_package(Package, Opts))
     after
         ewh_http_fixture:stop(H),

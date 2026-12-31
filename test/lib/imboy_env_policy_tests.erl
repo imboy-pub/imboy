@@ -70,6 +70,31 @@ sales_policy_env_override_test() ->
         restore_os_env(SavedEnv)
     end.
 
+independent_delivery_feature_env_test() ->
+    AppKeys = [capabilities, features, moderation_detector],
+    EnvKeys = ["IMBOY_E2EE_MODE", "IMBOY_FEATURE_E2EE", "IMBOY_TEXTGUARD_MODE"],
+    SavedApp = [{Key, application:get_env(imboy, Key)} || Key <- AppKeys],
+    SavedEnv = [{Key, os:getenv(Key)} || Key <- EnvKeys],
+    try
+        application:set_env(imboy, moderation_detector, [{mode, rust}, {fixture, retained}]),
+        os:putenv("IMBOY_E2EE_MODE", "required"),
+        os:putenv("IMBOY_FEATURE_E2EE", "false"),
+        os:putenv("IMBOY_TEXTGUARD_MODE", "legacy"),
+        ok = imboy_env:override_from_env(),
+        ?assertEqual(required, maps:get(e2ee_mode, application:get_env(imboy, capabilities, #{}))),
+        ?assertEqual(#{enabled => false}, maps:get(e2ee, application:get_env(imboy, features, #{}))),
+        ?assertEqual([{mode, legacy}, {fixture, retained}], application:get_env(imboy, moderation_detector, [])),
+        os:putenv("IMBOY_E2EE_MODE", "disabled"),
+        ok = imboy_env:override_from_env(),
+        ?assertEqual(required, maps:get(e2ee_mode, application:get_env(imboy, capabilities, #{}))),
+        os:putenv("IMBOY_FEATURE_E2EE", "true"),
+        ok = imboy_env:override_from_env(),
+        ?assertEqual(#{enabled => true}, maps:get(e2ee, application:get_env(imboy, features, #{}))),
+        ?assertEqual(legacy, proplists:get_value(mode, application:get_env(imboy, moderation_detector, []))),
+        os:putenv("IMBOY_TEXTGUARD_MODE", "typo"),
+        ?assertError({invalid_env, "IMBOY_TEXTGUARD_MODE", "typo"}, imboy_env:override_from_env())
+    after restore_app_env(SavedApp), restore_os_env(SavedEnv) end.
+
 auto_migrate_env_override_test() ->
     SavedApp = [{auto_migrate, application:get_env(imboy, auto_migrate)}],
     SavedEnv = [{"IMBOY_AUTO_MIGRATE", os:getenv("IMBOY_AUTO_MIGRATE")}],

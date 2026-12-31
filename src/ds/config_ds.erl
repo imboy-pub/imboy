@@ -12,6 +12,10 @@
 -export([reload/0, local_reload/0]).
 -export([ice_servers/0]).
 
+-ifdef(TEST).
+-export([invalidate_policy_values/1]).
+-endif.
+
 -include_lib("kernel/include/logger.hrl").
 
 -include("log.hrl").
@@ -134,9 +138,32 @@ get(Key, Default) ->
 -define(POLICY_REFRESHER, journal_cs_policy_refresher).
 -define(POLICY_REFRESH_BACKOFF_MS, 1000).
 
+%% The existing cache generation already advances on local and observed
+%% remote invalidations. A local change token additionally records successful
+%% policy DB writes even when the cache sync process cannot publish/flush.
+%% Keep the last warmed token separate: a concurrent/new write cannot be
+%% accidentally cleared by a stale warm completing afterwards.
+-define(POLICY_CHANGE, {?MODULE, policy_change_token}).
+-define(POLICY_WARM, {?MODULE, policy_warmed_snapshot}).
+
 %% An authoritative SQL error must never become a cached default.
 -spec warm_policy_values() -> ok | {error, term()}.
 warm_policy_values() ->
+    Token = persistent_term:get(?POLICY_CHANGE, undefined),
+    case refresh_local_policy_fence(Token) of
+        ok -> warm_policy_generation(Token);
+        {error, _} = Error -> Error
+    end.
+
+refresh_local_policy_fence(undefined) -> ok;
+refresh_local_policy_fence(Token) ->
+    case persistent_term:get(?POLICY_WARM, undefined) of
+        {Token, _, _} -> ok;
+        _ -> imboy_cache:invalidate(?POLICY_CACHE_KEY)
+    end.
+
+warm_policy_generation(Token) ->
+    Generation = policy_generation(),
     Loader = fun() ->
         case load_policy_values() of
             {ok, _} = Value -> Value;
@@ -144,18 +171,78 @@ warm_policy_values() ->
         end
     end,
     case imboy_cache:memo(Loader, ?POLICY_CACHE_KEY, 864000) of
-        {ok, _} -> ok;
+        {ok, _} ->
+            %% A successful uncached authority read is not proof the cache
+            %% has an authoritative current value. Do not clear a dirty
+            %% change fence until the actual warmed cache hit is readable
+            %% and its declared encryption policy is strictly valid.
+            case imboy_cache:get(?POLICY_CACHE_KEY) of
+                {ok, {ok, Values}} when is_map(Values) ->
+                    finish_policy_warm(Token, Generation, Values);
+                _ -> {error, policy_snapshot_unavailable}
+            end;
         {error, _} = Error -> Error
     end.
 
--spec cached_policy_values() -> {ok, map()} | {error, policy_snapshot_unavailable}.
-cached_policy_values() ->
-    case imboy_cache:get(?POLICY_CACHE_KEY) of
-        {ok, {ok, Values}} when is_map(Values) -> {ok, Values};
-        _ ->
-            request_policy_refresh(),
-            {error, policy_snapshot_unavailable}
+finish_policy_warm(Token, Generation, Values) ->
+    case imboy_policy:validated_snapshot_encryption_required(Values) of
+        {ok, Required} ->
+            case Token =:= persistent_term:get(?POLICY_CHANGE, undefined) andalso
+                Generation =:= policy_generation() of
+                true ->
+                    persistent_term:put(?POLICY_WARM, {Token, Generation, Required}),
+                    ok;
+                false -> {error, policy_snapshot_dirty}
+            end;
+        {error, _} = Error -> Error
     end.
+
+
+policy_generation() ->
+    %% The pure/cold test boundary may have no cache ETS yet.
+    try {imboy_cache_sync:node_boot(), imboy_cache_sync:generation(?POLICY_CACHE_KEY)}
+    catch _:_ -> undefined
+    end.
+
+-spec cached_policy_values() -> {ok, map()} |
+    {error, policy_snapshot_unavailable | policy_snapshot_dirty}.
+cached_policy_values() ->
+    Token = persistent_term:get(?POLICY_CHANGE, undefined),
+    Warm = persistent_term:get(?POLICY_WARM, undefined),
+    Generation = policy_generation(),
+    LocalDirty = Token =/= undefined andalso
+        case Warm of {Token, _, _} -> false; _ -> true end,
+    case LocalDirty of
+        true ->
+            request_policy_refresh(),
+            {error, policy_snapshot_dirty};
+        false ->
+            case imboy_cache:get(?POLICY_CACHE_KEY) of
+                {ok, {ok, Values}} when is_map(Values) ->
+                    case Token =:= persistent_term:get(?POLICY_CHANGE, undefined) andalso
+                        Generation =:= policy_generation() of
+                        true -> {ok, Values};
+                        false ->
+                            request_policy_refresh(),
+                            {error, policy_snapshot_dirty}
+                    end;
+                _ ->
+                    request_policy_refresh(),
+                    case known_policy_generation_change(Warm, Generation) of
+                        true -> {error, policy_snapshot_dirty};
+                        false -> {error, policy_snapshot_unavailable}
+                    end
+            end
+    end.
+
+%% Even if the cache is later evicted without a new generation change,
+%% a last-known required declaration cannot be forgotten by an old lease.
+known_policy_generation_change({_, _, true}, _) -> true;
+known_policy_generation_change({_, Previous, false}, Current) ->
+    Previous =/= Current andalso Current =/= undefined;
+known_policy_generation_change(undefined, {_, Generation}) ->
+    Generation > 0;
+known_policy_generation_change(_, _) -> false.
 
 %% Never join a PostgreSQL query in the owned request. Registration makes
 %% simultaneous cold requests share one refresh and caps retries on a down DB.
@@ -213,7 +300,11 @@ decode_policy_values(Rows) ->
 
 invalidate_policy_values(Key) ->
     case lists:member(Key, ?POLICY_KEYS) of
-        true -> imboy_cache:invalidate(?POLICY_CACHE_KEY);
+        true ->
+            %% Mark before the sync call: on failure a stale cache hit may
+            %% otherwise authorize plaintext with the old signed lease.
+            persistent_term:put(?POLICY_CHANGE, make_ref()),
+            imboy_cache:invalidate(?POLICY_CACHE_KEY);
         false -> ok
     end.
 
@@ -274,8 +365,8 @@ save(Key, Data) ->
                     %% DB 写入成功即成功；缓存同步失效尽力而为——
                     %% sync 进程不可用时 invalidate 返回 {error, sync_unavailable}，
                     %% 不得反转为写失败（f93a842a 引入的回归）。
-                    _ = imboy_cache:invalidate(cache_key(Key)),
                     _ = invalidate_policy_values(Key),
+                    _ = imboy_cache:invalidate(cache_key(Key)),
                     ok;
                 {ok, 0} ->
                     {error, config_not_written};
@@ -366,8 +457,8 @@ do_aes_encrypt(Key, Val) ->
         {ok, Cipher} ->
             case elib_pg:update(<<"config">>, #{<<"value">> => Cipher}, <<"key = $1">>, [Key]) of
                 {ok, Count} when Count > 0 ->
-                    ok = imboy_cache:invalidate(cache_key(Key)),
                     _ = invalidate_policy_values(Key),
+                    ok = imboy_cache:invalidate(cache_key(Key)),
                     Cipher;
                 {ok, 0} ->
                     {error, config_not_written};

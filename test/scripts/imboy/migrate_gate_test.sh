@@ -241,7 +241,9 @@ if bash -c '
   read -r -a migrations <<< "$DEPLOY_EXPAND_MIGRATIONS"
   [ "${#migrations[@]}" -eq 5 ]
   [ "$DEPLOY_SALES_RELEASE" = true ]
-  [ "$DEPLOY_E2EE_MODE" = required ]
+  [ "$DEPLOY_E2EE_MODE" = disabled ]
+  [ "$DEPLOY_FEATURE_E2EE" = false ]
+  [ "$DEPLOY_TEXTGUARD_MODE" = legacy ]
 '; then
   ok ".env.deploy.example 可加载完整 expand 清单"
 else

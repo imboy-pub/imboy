@@ -98,8 +98,10 @@ V10 has five runtime overrides and no persistent cursor/fence directory. Unique 
 | `IMBOY_VERSION` | 见 `deploy/.env.example` | 镜像版本。模板值与仓库根目录 `VERSION` 保持一致。部署前核验对应镜像是否已经发布 |
 | `IMBOY_PRODUCT_PROFILE` | `standard` | 部署预设：`standard`、`audited`、`overseas_baseline` 或 `phase1_delivery`；不控制商业配额 |
 | `IMBOY_PRODUCT_EXPERIENCE` | `chat` | 产品体验开关：`chat` \| `workspace`（改后需受控重启） |
-| `IMBOY_E2EE_MODE` | `required` | E2EE 模式 |
-| `IMBOY_FEATURE_E2EE` / `IMBOY_FEATURE_CHANNEL` / `IMBOY_FEATURE_CHANNEL_ORDER` | `true` | 内置功能开关 |
+| `IMBOY_E2EE_MODE` | `disabled` | 一期默认；已声明 required/compliance 的会话或配置不得因功能关闭而降级 |
+| `IMBOY_FEATURE_E2EE` | `false` | 一期全局功能关闭，拒绝新增密文/room-key；完整启用态延期 |
+| `IMBOY_FEATURE_CHANNEL` / `IMBOY_FEATURE_CHANNEL_ORDER` | `true` | 内置频道功能开关 |
+| `IMBOY_TEXTGUARD_MODE` | `legacy` | 一期仅本地敏感词；外部检测 `shadow` / `rust` 需明确启用 |
 | `IMBOY_SALES_RELEASE` | `true` | 销售发布检查清单开关 |
 | `IMBOY_PAYMENT_GATEWAY_ENABLED` | `true` | 外部支付网关总开关（false 时站内钱包不受影响） |
 | `IMBOY_PAYMENT_MODE` | `live` | `live` \| `sandbox`（仅本地联调；strict 环境 sandbox 拒启） |

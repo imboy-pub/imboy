@@ -572,13 +572,20 @@ case "$PRODUCT_PROFILE" in
     standard|audited) ;;
     *) err "IMBOY_PRODUCT_PROFILE 不是受支持的功能策略 / Unsupported capability preset" ;;
 esac
-E2EE_MODE="$(echo "${IMBOY_E2EE_MODE:-required}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
-if [[ "$E2EE_MODE" != "required" && "$E2EE_MODE" != "compliance" ]]; then
-    err "IMBOY_E2EE_MODE 必须为 required 或 compliance（销售版严格 E2EE）"
-else
-    ok "IMBOY_E2EE_MODE=${E2EE_MODE}"
-fi
-for FEATURE_ENV in IMBOY_FEATURE_E2EE IMBOY_FEATURE_CHANNEL IMBOY_FEATURE_CHANNEL_ORDER; do
+E2EE_MODE="$(echo "${IMBOY_E2EE_MODE:-disabled}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+case "$E2EE_MODE" in
+    disabled|optional|required|compliance) ok "IMBOY_E2EE_MODE=${E2EE_MODE}" ;;
+    *) err "IMBOY_E2EE_MODE 非法" ;;
+esac
+case "${IMBOY_FEATURE_E2EE:-false}" in
+    true|false|0|1) ok "IMBOY_FEATURE_E2EE=${IMBOY_FEATURE_E2EE:-false}" ;;
+    *) err "IMBOY_FEATURE_E2EE 非法" ;;
+esac
+case "${IMBOY_TEXTGUARD_MODE:-legacy}" in
+    legacy|shadow|rust) ok "IMBOY_TEXTGUARD_MODE=${IMBOY_TEXTGUARD_MODE:-legacy}" ;;
+    *) err "IMBOY_TEXTGUARD_MODE 非法" ;;
+esac
+for FEATURE_ENV in IMBOY_FEATURE_CHANNEL IMBOY_FEATURE_CHANNEL_ORDER; do
     FEATURE_VALUE="$(echo "${!FEATURE_ENV:-true}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
     if [[ "$FEATURE_VALUE" != "true" && "$FEATURE_VALUE" != "1" ]]; then
         err "$FEATURE_ENV 必须为 true/1（销售版核心能力不可关闭）"

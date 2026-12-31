@@ -65,6 +65,7 @@
 %   IMBOY_E2EE_MODE         -> {imboy, capabilities.e2ee_mode}
 %                              (disabled | optional | required | compliance)
 %   IMBOY_FEATURE_E2EE      -> {imboy, features.e2ee.enabled}
+%   IMBOY_TEXTGUARD_MODE    -> {imboy, moderation_detector.mode} (legacy | shadow | rust)
 %   IMBOY_FEATURE_CHANNEL   -> {imboy, features.channel.enabled}
 %   IMBOY_FEATURE_CHANNEL_ORDER -> {imboy, features.channel_order.enabled}
 %   IMBOY_UPTRACE_DSN       -> {imboy, uptrace_dsn}  (Uptrace DSN, e.g.
@@ -289,6 +290,7 @@ override_from_env() ->
 override_product_policy() ->
     ok = override_product_profile(),
     ok = override_e2ee_mode(),
+    ok = override_textguard_mode(),
     ok = override_feature_switch("IMBOY_FEATURE_E2EE", e2ee),
     ok = override_feature_switch("IMBOY_FEATURE_CHANNEL", channel),
     ok = override_feature_switch("IMBOY_FEATURE_CHANNEL_ORDER", channel_order),
@@ -329,10 +331,38 @@ override_e2ee_mode() ->
                     M when is_map(M) -> M;
                     _ -> #{}
                 end,
-            application:set_env(imboy, capabilities, Current#{e2ee_mode => Mode}),
+            %% Switching feature availability off does not revoke an explicit
+            %% configured requirement. A deliberate policy downgrade needs a
+            %% separately authorized configuration change, not a boot default.
+            EffectiveMode =
+                case {maps:get(e2ee_mode, Current, undefined), Mode} of
+                    {compliance, _} -> compliance;
+                    {required, disabled} -> required;
+                    {required, optional} -> required;
+                    {_, _} -> Mode
+                end,
+            application:set_env(imboy, capabilities, Current#{e2ee_mode => EffectiveMode}),
             ok;
         _ ->
             ok
+    end.
+
+-spec override_textguard_mode() -> ok.
+override_textguard_mode() ->
+    case os:getenv("IMBOY_TEXTGUARD_MODE") of
+        false -> ok;
+        "" -> ok;
+        Value ->
+            Mode =
+                case string:trim(string:lowercase(Value)) of
+                    "legacy" -> legacy;
+                    "shadow" -> shadow;
+                    "rust" -> rust;
+                    Other -> erlang:error({invalid_env, "IMBOY_TEXTGUARD_MODE", Other})
+                end,
+            Config = application:get_env(imboy, moderation_detector, []),
+            true = is_list(Config),
+            application:set_env(imboy, moderation_detector, lists:keystore(mode, 1, Config, {mode, Mode}))
     end.
 
 -spec override_feature_switch(string(), atom()) -> ok.

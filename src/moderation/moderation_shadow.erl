@@ -34,8 +34,8 @@ submit(Scene, Fields, Snapshot) ->
     end.
 
 admit(Scene, Fields, Snapshot) ->
-    case ets:lookup(?TABLE, mode) of
-        [{mode, shadow, Epoch}] ->
+    case {configured_shadow(), ets:lookup(?TABLE, mode)} of
+        {true, [{mode, shadow, Epoch}]} ->
             Sample = {Epoch, now_ms() + ?TTL, Scene, Fields, Snapshot},
             insert_sample(Sample, 1);
         _ ->
@@ -52,8 +52,8 @@ insert_sample({Epoch, _, _, _, _} = Sample, Slot) ->
         false ->
             insert_sample(Sample, Slot + 1);
         true ->
-            case ets:lookup(?TABLE, mode) of
-                [{mode, shadow, Epoch}] ->
+            case {configured_shadow(), ets:lookup(?TABLE, mode)} of
+                {true, [{mode, shadow, Epoch}]} ->
                     accepted;
                 _ ->
                     ets:delete_object(?TABLE, Object),
@@ -322,7 +322,8 @@ release_slot(Worker, Entry, Running) ->
 
 dispatch({Key, {Epoch, Deadline, Scene, Fields, Snapshot}}, State) ->
     [{mode, Mode, CurrentEpoch}] = ets:lookup(?TABLE, mode),
-    case {Epoch =:= CurrentEpoch andalso Mode =:= shadow, Deadline > now_ms()} of
+    case {configured_shadow() andalso Epoch =:= CurrentEpoch andalso Mode =:= shadow,
+        Deadline > now_ms()} of
         {false, _} ->
             ets:delete(?TABLE, Key),
             count(mode_switch),
@@ -364,6 +365,12 @@ dispatch_ready(Key, Epoch, Deadline, Scene, Fields, Snapshot, State) ->
     end.
 
 check(Scene, Fields, Deadline) ->
+    case configured_shadow() of
+        true -> check_enabled(Scene, Fields, Deadline);
+        false -> {error, not_ready}
+    end.
+
+check_enabled(Scene, Fields, Deadline) ->
     RequestId = binary:encode_hex(crypto:strong_rand_bytes(16), lowercase),
     Transport = moderation_detector_transport:select(),
     case Transport of
@@ -392,8 +399,8 @@ now_ms() -> erlang:monotonic_time(millisecond).
 %% @doc 还需要轮询吗：影子模式下持续轮询（外部进程直接写表）；否则只在仍有
 %%  待派发样本或在跑 worker（含 TTL 清理）时续排。
 poll_needed(State) ->
-    case ets:lookup(?TABLE, mode) of
-        [{mode, shadow, _}] ->
+    case {configured_shadow(), ets:lookup(?TABLE, mode)} of
+        {true, [{mode, shadow, _}]} ->
             true;
         _ ->
             jobs() =/= [] orelse map_size(maps:get(running, State, #{})) > 0
@@ -412,6 +419,9 @@ cancel_poll(Ref) -> erlang:cancel_timer(Ref).
 
 %% @doc 启动期读到的开关值。非法取值按关闭（legacy）处理并留 ERROR 日志：
 %%  开关值拼错不得静默变成"以为已开启"。
+configured_shadow() ->
+    proplists:get_value(mode, config_ds:env(moderation_detector, []), legacy) =:= shadow.
+
 boot_mode(Mode) when Mode =:= legacy; Mode =:= shadow; Mode =:= rust ->
     Mode;
 boot_mode(Other) ->

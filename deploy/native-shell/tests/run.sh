@@ -143,6 +143,9 @@ render_contract)
     render_backend_config "$T/release" "$T/out"
     grep -q 'IMBOY_WS_URL=wss://api.delivery.test/api/v1/ws' "$T/out/backend.env"
     grep -q '^HTTP_PORT=9800$' "$T/out/backend.env"
+    grep -q '^IMBOY_FEATURE_E2EE=false$' "$T/out/backend.env"
+    grep -q '^IMBOY_E2EE_MODE=disabled$' "$T/out/backend.env"
+    grep -q '^IMBOY_TEXTGUARD_MODE=legacy$' "$T/out/backend.env"
     grep -q '^IMBOY_GARAGE_PUBLIC_ENDPOINT=https://s3.delivery.test$' "$T/out/backend.env"
     # Attachment delete worker is on by default (irreversible byte deletion); an explicit false passes through.
     grep -q '^IMBOY_ATTACHMENT_DELETE_WORKER_ENABLED=true$' "$T/out/backend.env"

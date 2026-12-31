@@ -98,3 +98,162 @@ publisher_switch_off_cancels_pending_work_test() ->
         textguard_publisher:stop(),
         lists:foreach(fun(M) -> meck:unload(M) end, lists:reverse(Modules))
     end.
+
+malformed_snapshot_never_grants_plaintext_test() ->
+    meck:new(config_ds, [non_strict]),
+    try
+        set_config(#{}, legacy),
+        Old = #{storage_mode => archived, e2ee_mode => optional},
+        lists:foreach(fun(Values) ->
+            meck:expect(config_ds, cached_policy_values, fun() -> {ok, Values} end),
+            ?assertEqual({error, invalid_policy_snapshot},
+                imboy_policy:cached_configured_encryption_required()),
+            ?assertNot(imboy_policy:lease_allows_plaintext(Old))
+        end, [
+            #{<<"product_profile">> => <<"unknown">>},
+            #{<<"product_profile">> => null},
+            #{<<"capabilities">> => null},
+            #{<<"capabilities">> => [#{e2ee_mode => required}]},
+            #{<<"capabilities">> => #{<<"e2ee_mode">> => <<"typo">>}},
+            #{<<"capabilities">> => #{<<"storage_mode">> => <<"typo">>}},
+            #{<<"capabilities">> => #{e2ee_mode => optional, <<"e2ee_mode">> => <<"required">>}}
+        ]),
+        meck:expect(config_ds, cached_policy_values, fun() ->
+            {ok, #{<<"capabilities">> => #{<<"e2ee_mode">> => <<"required">>}}}
+        end),
+        ?assertEqual({ok, true}, imboy_policy:cached_configured_encryption_required()),
+        ?assertNot(imboy_policy:lease_allows_plaintext(Old)),
+        meck:expect(config_ds, cached_policy_values, fun() ->
+            {ok, #{<<"capabilities">> => #{<<"e2ee_mode">> => <<"optional">>}}}
+        end),
+        ?assert(imboy_policy:lease_allows_plaintext(Old)),
+        meck:expect(config_ds, cached_policy_values, fun() -> {error, policy_snapshot_unavailable} end),
+        ?assert(imboy_policy:lease_allows_plaintext(Old)),
+        meck:expect(config_ds, cached_policy_values, fun() -> {error, policy_snapshot_dirty} end),
+        ?assertNot(imboy_policy:lease_allows_plaintext(Old))
+    after meck:unload(config_ds) end.
+
+%% Real config_ds fence with cache storage/generation seam only. No DB, no
+%% distributed node: observed remote cache-generation increments are simulated.
+known_hot_policy_change_fences_old_lease_until_warm_test_() ->
+    {timeout, 30, fun() ->
+        pure_mock_fixture:run(fun known_hot_policy_change_fences_old_lease_until_warm/0)
+    end}.
+
+known_hot_policy_change_fences_old_lease_until_warm() ->
+    Modules = [imboy_cache, imboy_cache_sync],
+    lists:foreach(fun(M) -> meck:new(M, [non_strict]) end, Modules),
+    State = ets:new(policy_fence_fixture, [public, set]),
+    Key = {config5, journal_cs_policy_snapshot_v1},
+    Old = #{storage_mode => archived, e2ee_mode => optional},
+    Optional = #{<<"capabilities">> => #{<<"e2ee_mode">> => <<"optional">>}},
+    Required = #{<<"capabilities">> => #{<<"e2ee_mode">> => <<"required">>}},
+    ets:insert(State, [{gen, 0}, {cache, Optional}, {authoritative, Optional}, {sync, ok}]),
+    true = register(journal_cs_policy_refresher, self()),
+    try
+        meck:expect(imboy_cache_sync, node_boot, fun() -> synthetic_boot end),
+        meck:expect(imboy_cache_sync, generation, fun(K) when K =:= Key ->
+            ets:lookup_element(State, gen, 2)
+        end),
+        meck:expect(imboy_cache, get, fun(K) when K =:= Key ->
+            case ets:lookup_element(State, cache, 2) of
+                absent -> undefined;
+                Values -> {ok, {ok, Values}}
+            end
+        end),
+        meck:expect(imboy_cache, invalidate, fun(K) when K =:= Key ->
+            case ets:lookup_element(State, sync, 2) of
+                ok -> ets:update_counter(State, gen, 1), ets:insert(State, {cache, absent}), ok;
+                Error -> Error
+            end
+        end),
+        meck:expect(imboy_cache, memo, fun(_, K, _) when K =:= Key ->
+            Values = ets:lookup_element(State, authoritative, 2),
+            ets:insert(State, {cache, Values}),
+            {ok, Values}
+        end),
+        ok = config_ds:warm_policy_values(),
+        ?assert(imboy_policy:lease_allows_plaintext(Old)),
+        %% Local DB commit succeeds, cache sync fails; stale hit MUST NOT grant.
+        ets:insert(State, [{sync, {error, sync_unavailable}}, {authoritative, Required}]),
+        ?assertEqual({error, sync_unavailable}, config_ds:invalidate_policy_values(<<"capabilities">>)),
+        ?assertEqual({error, policy_snapshot_dirty}, config_ds:cached_policy_values()),
+        ?assertNot(imboy_policy:lease_allows_plaintext(Old)),
+        ?assertEqual({error, sync_unavailable}, config_ds:warm_policy_values()),
+        ets:insert(State, {sync, ok}),
+        ok = config_ds:warm_policy_values(),
+        ?assertEqual({ok, true}, imboy_policy:cached_configured_encryption_required()),
+        ?assertNot(imboy_policy:lease_allows_plaintext(Old)),
+        %% An eviction of the newer required snapshot cannot resurrect the
+        %% old optional lease even if the cache generation has not changed.
+        ets:insert(State, {cache, absent}),
+        ?assertEqual({error, policy_snapshot_dirty}, config_ds:cached_policy_values()),
+        ?assertNot(imboy_policy:lease_allows_plaintext(Old)),
+        %% Observed remote generation bump invalidates an otherwise signed lease
+        %% until a newly loaded authorized policy is available.
+        ets:update_counter(State, gen, 1),
+        ets:insert(State, [{cache, absent}, {authoritative, Optional}]),
+        ?assertEqual({error, policy_snapshot_dirty}, config_ds:cached_policy_values()),
+        ?assertNot(imboy_policy:lease_allows_plaintext(Old)),
+        ok = config_ds:warm_policy_values(),
+        ?assert(imboy_policy:lease_allows_plaintext(Old)),
+        %% A cache miss without a known policy change retains bounded offline
+        %% authorization, as required by the existing PG outage contract.
+        ets:insert(State, {cache, absent}),
+        ?assertEqual({error, policy_snapshot_unavailable}, config_ds:cached_policy_values()),
+        ?assert(imboy_policy:lease_allows_plaintext(Old))
+    after
+        unregister(journal_cs_policy_refresher),
+        persistent_term:erase({config_ds, policy_change_token}),
+        persistent_term:erase({config_ds, policy_warmed_snapshot}),
+        ets:delete(State),
+        lists:foreach(fun(M) -> meck:unload(M) end, lists:reverse(Modules))
+    end.
+
+stale_adapter_selection_and_connection_off_barrier_test() ->
+    Modules = [config_ds, gun],
+    lists:foreach(fun(M) -> meck:new(M, [non_strict]) end, Modules),
+    State = ets:new(textguard_switch_test, [public, set]),
+    Owner = self(),
+    ets:insert(State, {mode, rust}),
+    try
+        meck:expect(config_ds, env, fun
+            (moderation_detector, _) ->
+                [{mode, ets:lookup_element(State, mode, 2)}, {transport, http},
+                 {http_base_url, <<"http://127.0.0.1:1">>}, {token, <<"fixture">>},
+                 {publish_token, <<"fixture">>}, {grpc_host, <<"127.0.0.1">>},
+                 {grpc_port, 1},
+                 {grpc_transport, fun(_, _, _, _) -> Owner ! unexpected_grpc_call, {error, not_ready} end}];
+            (_, Default) -> Default
+        end),
+        Detection = #{request_id => <<"synthetic-off">>, scene => profile_field,
+            fields => [{<<"name">>, <<"ordinary">>}]},
+        Selected = moderation_detector_transport:select(),
+        ?assertEqual(moderation_detector_http, Selected),
+        ets:insert(State, {mode, legacy}),
+        ?assertEqual({error, not_ready}, Selected:check(Detection, #{})),
+        ?assertEqual({error, not_ready}, Selected:info(#{})),
+        ?assertEqual({error, not_ready}, Selected:get_active_ruleset(#{})),
+        ?assertEqual({error, not_ready}, Selected:publish_package(<<"synthetic">>,
+            #{if_match => binary:copy(<<"a">>, 64)})),
+        ?assertEqual({error, not_ready}, moderation_detector_grpc:check(Detection, #{})),
+        ?assertEqual({error, not_ready}, moderation_detector_grpc:info(#{})),
+        ?assertEqual({error, not_ready},
+            moderation_detector_grpcbox:request(get_info, #{}, 10)),
+        ?assertEqual([], meck:history(gun)),
+        receive unexpected_grpc_call -> ?assert(false) after 0 -> ok end,
+        %% A connection opened before OFF is in-flight. After it becomes
+        %% ready the final send boundary must recheck OFF, sending no request.
+        ets:insert(State, {mode, rust}),
+        meck:expect(gun, open, fun(_, _, _) -> {ok, Owner} end),
+        meck:expect(gun, await_up, fun(_, _) ->
+            ets:insert(State, {mode, legacy}), {ok, http}
+        end),
+        ?assertEqual({error, not_ready}, moderation_detector_http:info(#{})),
+        ?assertEqual(1, meck:num_calls(gun, open, 3)),
+        ?assertEqual(0, meck:num_calls(gun, request, 5))
+    after
+        [erase(K) || {K, _} <- get(), is_tuple(K), element(1, K) =:= gun_conn],
+        ets:delete(State),
+        lists:foreach(fun(M) -> meck:unload(M) end, lists:reverse(Modules))
+    end.

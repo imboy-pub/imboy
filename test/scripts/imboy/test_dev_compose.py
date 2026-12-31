@@ -223,6 +223,17 @@ class LocalComposeTests(unittest.TestCase):
                                  "separate-production-password")
                 self.assertNotIn("imboy_pg18", model["services"])
 
+    def test_phase1_dual_off_default_and_independent_override(self):
+        for profiles, backend_name in [(("dev", "api"), "imboy_backend"), (("prod",), "prod_imboy_backend")]:
+            with self.subTest(profiles=profiles):
+                defaults = self.model(*profiles)["services"][backend_name]["environment"]
+                self.assertEqual(defaults["IMBOY_E2EE_MODE"], "disabled")
+                self.assertEqual(defaults["IMBOY_FEATURE_E2EE"], "false")
+                self.assertEqual(defaults["IMBOY_TEXTGUARD_MODE"], "legacy")
+                enabled = self.model(*profiles, IMBOY_E2EE_MODE="required", IMBOY_FEATURE_E2EE="true")["services"][backend_name]["environment"]
+                self.assertEqual(enabled["IMBOY_E2EE_MODE"], "required")
+                self.assertEqual(enabled["IMBOY_FEATURE_E2EE"], "true")
+                self.assertEqual(enabled["IMBOY_TEXTGUARD_MODE"], "legacy")
     def test_production_backend_capabilities_and_read_only_hardening(self):
         for profile in ("prod", "prod-turn", "prod-sni"):
             with self.subTest(profile=profile):
@@ -296,8 +307,10 @@ class LocalComposeTests(unittest.TestCase):
             services = model["services"]
             self.assertEqual(services["imboy_backend"]["image"], "fixture/backend:test")
             self.assertEqual(
-                services["imboy_backend"]["environment"]["IMBOY_E2EE_MODE"], "required"
+                services["imboy_backend"]["environment"]["IMBOY_E2EE_MODE"], "disabled"
             )
+            self.assertEqual(services["imboy_backend"]["environment"]["IMBOY_FEATURE_E2EE"], "false")
+            self.assertEqual(services["imboy_backend"]["environment"]["IMBOY_TEXTGUARD_MODE"], "legacy")
             self.assertIn("imboy_widget", services["imboy_nginx"]["depends_on"])
             self.assertIn("CS_WIDGET_DOMAIN", services["imboy_nginx"]["environment"])
 

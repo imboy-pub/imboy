@@ -135,6 +135,12 @@ request_options(Ctx) ->
 %% 发布面配置：http_base_url + publish_token（独立于检测 token）。
 -spec with_publish_config(fun((binary(), binary(), proplists:proplist()) -> R)) -> R.
 with_publish_config(Fun) ->
+    case moderation_detector_transport:enabled() of
+        true -> with_enabled_publish_config(Fun);
+        false -> {error, not_ready}
+    end.
+
+with_enabled_publish_config(Fun) ->
     Conf = config_ds:env(moderation_detector, []),
     case
         {
@@ -158,6 +164,12 @@ with_publish_config(Fun) ->
 
 -spec with_config(fun((binary(), binary(), proplists:proplist()) -> R)) -> R.
 with_config(Fun) ->
+    case moderation_detector_transport:enabled() of
+        true -> with_enabled_config(Fun);
+        false -> {error, not_ready}
+    end.
+
+with_enabled_config(Fun) ->
     Conf = config_ds:env(moderation_detector, []),
     case
         {
@@ -262,6 +274,12 @@ normalize_fields(_, _Acc) ->
     map()
 ) -> R.
 request(Method, Path, Body, BaseUrl, Token, Deadline, Conf, Validator, Opts) ->
+    case moderation_detector_transport:enabled() of
+        true -> enabled_request(Method, Path, Body, BaseUrl, Token, Deadline, Conf, Validator, Opts);
+        false -> {error, not_ready}
+    end.
+
+enabled_request(Method, Path, Body, BaseUrl, Token, Deadline, Conf, Validator, Opts) ->
     case parse_base_url(BaseUrl) of
         {ok, #{scheme := Scheme, host := Host, port := Port, base_path := BasePath}} ->
             T0 = erlang:monotonic_time(millisecond),
@@ -269,16 +287,18 @@ request(Method, Path, Body, BaseUrl, Token, Deadline, Conf, Validator, Opts) ->
                 {ok, ConnPid} ->
                     Headers = request_headers(Method, Token, maps:get(extra_headers, Opts, [])),
                     FullPath = join_path(BasePath, Path),
-                    StreamRef = gun:request(ConnPid, Method, FullPath, Headers, Body),
-                    await_response(
-                        ConnPid,
-                        StreamRef,
-                        Deadline,
-                        T0,
-                        Validator,
-                        Conf,
-                        Opts#{endpoint => {Method, Path}}
-                    );
+                    %% Connection establishment may have waited while OFF
+                    %% was selected. Admit the request only at this final
+                    %% boundary; work already admitted may finish.
+                    case moderation_detector_transport:enabled() of
+                        false -> {error, not_ready};
+                        true ->
+                            StreamRef = gun:request(ConnPid, Method, FullPath, Headers, Body),
+                            await_response(
+                                ConnPid, StreamRef, Deadline, T0, Validator, Conf,
+                                Opts#{endpoint => {Method, Path}}
+                            )
+                    end;
                 {error, Reason} ->
                     {error, Reason}
             end;

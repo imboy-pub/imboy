@@ -294,6 +294,7 @@ http_contract_case(Responder, Test) ->
             BaseUrl =
                 <<"http://127.0.0.1:", (integer_to_binary(ewh_http_fixture:port(Handle)))/binary>>,
             application:set_env(imboy, moderation_detector, [
+                {mode, rust},
                 {http_base_url, BaseUrl},
                 {token, <<"check-placeholder">>},
                 {publish_token, <<"publish-placeholder">>}
@@ -349,6 +350,7 @@ truncated_witness_case(Protocol, HasBlock) ->
             grpc ->
                 fun() ->
                     application:set_env(imboy, moderation_detector, [
+                        {mode, rust},
                         {grpc_host, <<"127.0.0.1">>},
                         {grpc_port, 7464},
                         {grpc_transport, fun(_, _, _, _) -> {ok, Truncated} end}
@@ -528,6 +530,7 @@ grpc_error_status_pairing_test_() ->
 
 grpc_default_transport_missing_credential_test() ->
     application:set_env(imboy, moderation_detector, [
+        {mode, rust},
         {grpc_host, <<"127.0.0.1">>}, {grpc_port, 8788}
     ]),
     try
@@ -557,6 +560,7 @@ grpc_error_status_pairing_case(Code, Statuses, Reason) ->
                     }}
                 end,
                 application:set_env(imboy, moderation_detector, [
+                    {mode, rust},
                     {grpc_host, <<"127.0.0.1">>},
                     {grpc_port, 7464},
                     {grpc_transport, Transport}
@@ -606,6 +610,7 @@ grpc_error_metadata_test_() ->
                 imboy,
                 moderation_detector,
                 [
+                    {mode, rust},
                     {grpc_host, <<"127.0.0.1">>},
                     {grpc_port, 7464},
                     {grpc_transport, fun(_, _, _, _) ->

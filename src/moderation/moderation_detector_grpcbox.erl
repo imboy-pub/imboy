@@ -10,6 +10,12 @@ call(_Endpoint, Method, Request, Budget) ->
     normalize(request(Method, Request, Budget)).
 
 request(Method, Request, Budget) ->
+    case moderation_detector_transport:enabled() of
+        true -> enabled_request(Method, Request, Budget);
+        false -> {error, not_ready}
+    end.
+
+enabled_request(Method, Request, Budget) ->
     Conf = config_ds:env(moderation_detector, []),
     case proplists:get_value(token, Conf) of
         Token when is_binary(Token), Token =/= <<>> ->
@@ -36,9 +42,12 @@ request(Method, Request, Budget, Token, Channel) ->
         unmarshal_fun = fun(Bytes) -> decode(Bytes, Output) end
     },
     try
-        textguard_grpc_call:call(Context, Path, proto_request(Request), Definition, #{
-            channel => Channel
-        })
+        case moderation_detector_transport:enabled() of
+            true -> textguard_grpc_call:call(Context, Path, proto_request(Request), Definition, #{
+                channel => Channel
+            });
+            false -> {error, not_ready}
+        end
     catch
         throw:text_too_large -> {error, text_too_large};
         exit:{timeout, _} -> {error, timeout};

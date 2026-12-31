@@ -10,15 +10,15 @@
 main([]) ->
     main(["config/sys.pro.config"]);
 main(["--self-test"]) ->
-    %% 销售版（默认 SALES_RELEASE=true）：必须满足 e2ee_mode + 三 feature + 支付 live。
+    %% 销售版（默认 SALES_RELEASE=true）：必须满足频道/订单 feature + 支付 live；一期 E2EE 默认 OFF。
     Sales = [[
         {imboy, [
             {product_profile, community},
-            {capabilities, #{e2ee_mode => required}},
+            {capabilities, #{e2ee_mode => disabled}},
             {payment_gateway_enabled, true},
             {payment_mode, live},
             {features, #{
-                e2ee => #{enabled => true},
+                e2ee => #{enabled => false},
                 channel => #{enabled => true},
                 channel_order => #{enabled => true}
             }}
@@ -27,6 +27,15 @@ main(["--self-test"]) ->
     %% 社区版（SALES_RELEASE=false）：宽松，仅 {imboy,...} 存在即可。
     Community = [[{imboy, [{product_profile, community}]}]],
     ok = expect_ok(sales_strict, validate(Sales)),
+    os:putenv("IMBOY_E2EE_MODE", "required"),
+    os:putenv("IMBOY_FEATURE_E2EE", "false"),
+    os:putenv("IMBOY_TEXTGUARD_MODE", "legacy"),
+    ok = expect_ok(sales_explicit_required_off, validate(Sales)),
+    os:putenv("IMBOY_E2EE_MODE", "invalid"),
+    {error, _} = validate(Sales),
+    os:unsetenv("IMBOY_E2EE_MODE"),
+    os:unsetenv("IMBOY_FEATURE_E2EE"),
+    os:unsetenv("IMBOY_TEXTGUARD_MODE"),
     os:putenv("IMBOY_SALES_RELEASE", "false"),
     ok = expect_ok(community_relaxed, validate(Community)),
     os:unsetenv("IMBOY_SALES_RELEASE"),
@@ -66,8 +75,10 @@ validate(Terms) ->
                 true ->
                     Capabilities = proplists:get_value(capabilities, AppConfig, #{}),
                     Features = proplists:get_value(features, AppConfig, #{}),
-                    E2eeMode = capability_value(e2ee_mode, Capabilities),
-                    RequiredFeatures = [e2ee, channel, channel_order],
+                    E2eeMode = env_or("IMBOY_E2EE_MODE", capability_value(e2ee_mode, Capabilities), disabled),
+                    E2eeFeature = env_or("IMBOY_FEATURE_E2EE", false, false),
+                    TextGuardMode = env_or("IMBOY_TEXTGUARD_MODE", legacy, legacy),
+                    RequiredFeatures = [channel, channel_order],
                     MissingFeatures = [
                         Name
                      || Name <- RequiredFeatures,
@@ -75,22 +86,40 @@ validate(Terms) ->
                     ],
                     Missing = payment_missing(AppConfig, []),
                     MissingSalesFlags = MissingFeatures ++ Missing,
-                    case {normalize_mode(E2eeMode), MissingSalesFlags} of
-                        {Mode, []} when Mode =:= required; Mode =:= compliance ->
+                    case {valid_e2ee_mode(E2eeMode), valid_switch(E2eeFeature), valid_textguard_mode(TextGuardMode), MissingSalesFlags} of
+                        {true, true, true, []} ->
                             {ok, io_lib:format(
-                                "profile=~p e2ee_mode=~p e2ee=true channel=true channel_order=true payment=~p",
-                                [Profile, Mode, payment_summary(true)]
+                                "profile=~p e2ee_mode=~p e2ee=~p textguard=~p channel=true channel_order=true payment=~p",
+                                [Profile, E2eeMode, E2eeFeature, TextGuardMode, payment_summary(true)]
                             )};
-                        {Mode, _} ->
+                        _ ->
                             {error, io_lib:format(
-                                "profile=~p e2ee_mode=~p missing_or_disabled_sales_flags=~p",
-                                [Profile, Mode, MissingSalesFlags]
+                                "profile=~p invalid_policy_or_missing_sales_flags=~p",
+                                [Profile, MissingSalesFlags]
                             )}
                     end
             end;
         _ ->
             {error, "missing imboy application config"}
     end.
+
+env_or(Key, Configured, Default) ->
+    case os:getenv(Key) of
+        false when Configured =:= undefined -> Default;
+        false -> Configured;
+        "" when Configured =:= undefined -> Default;
+        "" -> Configured;
+        Value -> Value
+    end.
+
+valid_e2ee_mode(Mode) ->
+    lists:member(Mode, [disabled, optional, required, compliance,
+        "disabled", "optional", "required", "compliance",
+        <<"disabled">>, <<"optional">>, <<"required">>, <<"compliance">>]).
+valid_switch(Value) ->
+    lists:member(Value, [true, false, 0, 1, "true", "false", "0", "1"]).
+valid_textguard_mode(Mode) ->
+    lists:member(Mode, [legacy, shadow, rust, "legacy", "shadow", "rust"]).
 
 unwrap_config([Config]) when is_list(Config) ->
     Config;

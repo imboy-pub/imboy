@@ -3,6 +3,12 @@
 -export([call/5, filter_log/2]).
 
 call(Context, Path, Request, Definition, Options) ->
+    case moderation_detector_transport:enabled() of
+        true -> admitted_call(Context, Path, Request, Definition, Options);
+        false -> {error, not_ready}
+    end.
+
+admitted_call(Context, Path, Request, Definition, Options) ->
     case logger:add_primary_filter(textguard_grpc_privacy, {fun ?MODULE:filter_log/2, []}) of
         ok ->
             guarded(Context, Path, Request, Definition, Options);
@@ -120,6 +126,12 @@ stream(Context, Path, Request, Definition, Options, OwnerMonitor) ->
     end.
 
 open_stream(Context, Path, Request, Definition, Options) ->
+    case moderation_detector_transport:enabled() of
+        true -> open_enabled_stream(Context, Path, Request, Definition, Options);
+        false -> {error, not_ready}
+    end.
+
+open_enabled_stream(Context, Path, Request, Definition, Options) ->
     case grpcbox_channel:pick(maps:get(channel, Options), unary) of
         {ok, {Channel, undefined}} ->
             case
@@ -175,7 +187,8 @@ create_stream(Context, Streams, Config, Path, Request, Definition, Options) ->
     case
         moderation_shadow_lease:connection(
             get(textguard_grpc_lease), Connection, get(textguard_grpc_deadline)
-        ) andalso bind_connection(Connection) andalso remaining() > 0
+        ) andalso bind_connection(Connection) andalso remaining() > 0 andalso
+            moderation_detector_transport:enabled()
     of
         true ->
             put(textguard_grpc_pending, true),

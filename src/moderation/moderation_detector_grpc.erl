@@ -71,6 +71,12 @@ info(Ctx) ->
     moderation_detector_transport:ctx()
 ) -> R.
 with_config(Fun, Ctx) ->
+    case moderation_detector_transport:enabled() of
+        true -> with_enabled_config(Fun, Ctx);
+        false -> {error, not_ready}
+    end.
+
+with_enabled_config(Fun, Ctx) ->
     Conf = config_ds:env(moderation_detector, []),
     Host = proplists:get_value(grpc_host, Conf),
     Port = proplists:get_value(grpc_port, Conf),
@@ -180,6 +186,12 @@ normalize_fields(_, _Acc) ->
     fun((map()) -> R)
 ) -> R.
 call(Transport, Endpoint, Method, Request, Deadline, Validator) ->
+    case moderation_detector_transport:enabled() of
+        true -> enabled_call(Transport, Endpoint, Method, Request, Deadline, Validator);
+        false -> {error, not_ready}
+    end.
+
+enabled_call(Transport, Endpoint, Method, Request, Deadline, Validator) ->
     try Transport(Endpoint, Method, Request, Deadline) of
         {ok, Response} ->
             Validator(Response);

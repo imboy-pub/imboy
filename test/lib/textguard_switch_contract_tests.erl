@@ -168,6 +168,9 @@ shadow_server_test_() ->
     [
         {"开关关闭时进程首轮轮询后休眠", shadow_fixture([], fun dormant_when_off/1)},
         {"影子模式唤醒轮询、切回后再度休眠", shadow_fixture([], fun wakes_for_shadow_and_sleeps_again/1)},
+        {"直接配置 OFF 丢弃已排队样本，不采纳新样本", shadow_fixture(
+            [{mode, shadow}], fun direct_mode_off_discards_queued/1
+        )},
         {"非法开关值按关闭启动并留 ERROR 日志",
             shadow_fixture([{mode, bogus}], fun invalid_boot_mode_is_logged/1)}
     ].
@@ -179,9 +182,11 @@ shadow_fixture(Conf, Test) ->
 
 shadow_setup(Conf) ->
     Holder = ets:new(tg683_switch_log, [public, set]),
+    SavedEnv = application:get_env(imboy, moderation_detector),
+    ok = application:set_env(imboy, moderation_detector, Conf),
     meck:new(config_ds, [non_strict, passthrough]),
     meck:expect(config_ds, env, fun
-        (moderation_detector, []) -> Conf;
+        (moderation_detector, []) -> application:get_env(imboy, moderation_detector, []);
         (_Key, Default) -> Default
     end),
     meck:new(elib_log, [non_strict, passthrough]),
@@ -212,7 +217,7 @@ shadow_setup(Conf) ->
         holder => Holder,
         pid => Pid,
         detached => Detached,
-        saved_env => application:get_env(imboy, moderation_detector)
+        saved_env => SavedEnv
     }.
 
 %% 先卸桩、复原 application env，再让 supervisor 以真实配置重起常驻实例。
@@ -273,6 +278,26 @@ wakes_for_shadow_and_sleeps_again(#{pid := Pid}) ->
     timer:sleep(40),
     ?assertEqual(undefined, poll_ref(Pid)),
     ?assertMatch(#{mode := legacy}, moderation_shadow:status()).
+
+direct_mode_off_discards_queued(#{pid := Pid}) ->
+    Modules = [moderation_detector_http, moderation_detector_grpc, elib_metric],
+    lists:foreach(fun(M) -> meck:new(M, [non_strict]) end, Modules),
+    meck:expect(elib_metric, increment, fun(_, _, _) -> ok end),
+    Fields = [{<<"content">>, <<"synthetic">>}],
+    try
+        ok = sys:suspend(Pid),
+        ?assertEqual(accepted, moderation_shadow:submit(moment_post, Fields, #{})),
+        ok = application:set_env(imboy, moderation_detector, [{mode, legacy}, {transport, grpc}]),
+        ?assertEqual(dropped, moderation_shadow:submit(moment_post, Fields, #{})),
+        ok = sys:resume(Pid),
+        await(fun() -> poll_ref(Pid) =:= undefined end, 200),
+        ?assertMatch(#{queued := 0, running := 0}, moderation_shadow:status()),
+        ?assertEqual([], meck:history(moderation_detector_http)),
+        ?assertEqual([], meck:history(moderation_detector_grpc))
+    after
+        _ = try sys:resume(Pid) catch _:_ -> ok end,
+        lists:foreach(fun(M) -> meck:unload(M) end, lists:reverse(Modules))
+    end.
 
 invalid_boot_mode_is_logged(#{pid := Pid, holder := Holder}) ->
     ?assertMatch(#{mode := legacy}, moderation_shadow:status()),

@@ -61,6 +61,7 @@ with_http(ExtraConf, Responder, TestFun) ->
             PortBin = integer_to_binary(ewh_http_fixture:port(H)),
             BaseUrl = <<"http://127.0.0.1:", PortBin/binary>>,
             application:set_env(imboy, moderation_detector, [
+                {mode, rust},
                 {transport, http},
                 {http_base_url, BaseUrl},
                 {token, ?TOKEN}
@@ -80,6 +81,7 @@ with_grpc(Conf, Outcome, TestFun) ->
     {setup,
         fun() ->
             application:set_env(imboy, moderation_detector, [
+                {mode, rust},
                 {transport, grpc},
                 {grpc_host, <<"127.0.0.1">>},
                 {grpc_port, 7464},
@@ -420,6 +422,7 @@ http_connection_refused() ->
             ok = gen_tcp:close(S),
             PortBin = integer_to_binary(Port),
             application:set_env(imboy, moderation_detector, [
+                {mode, rust},
                 {transport, http},
                 {http_base_url, <<"http://127.0.0.1:", PortBin/binary>>},
                 {token, ?TOKEN}
@@ -449,22 +452,26 @@ http_config_not_ready() ->
             ?assertEqual({error, not_ready}, ?HTTP_ADAPTER:info(#{})),
             %% 缺 token
             application:set_env(imboy, moderation_detector, [
+                {mode, rust},
                 {transport, http}, {http_base_url, <<"http://127.0.0.1:1">>}
             ]),
             ?assertEqual({error, not_ready}, check()),
             %% 缺 base_url
             application:set_env(imboy, moderation_detector, [
+                {mode, rust},
                 {transport, http}, {token, ?TOKEN}
             ]),
             ?assertEqual({error, not_ready}, check()),
             %% base_url 非法（不可解析 / 非 http 方案）
             application:set_env(imboy, moderation_detector, [
+                {mode, rust},
                 {transport, http},
                 {http_base_url, <<"::::">>},
                 {token, ?TOKEN}
             ]),
             ?assertEqual({error, not_ready}, check()),
             application:set_env(imboy, moderation_detector, [
+                {mode, rust},
                 {transport, http},
                 {http_base_url, <<"ftp://127.0.0.1:1">>},
                 {token, ?TOKEN}
@@ -609,6 +616,7 @@ grpc_mfa_transport_resolution() ->
     {setup,
         fun() ->
             application:set_env(imboy, moderation_detector, [
+                {mode, rust},
                 {transport, grpc},
                 {grpc_host, <<"127.0.0.1">>},
                 {grpc_port, 7464},
@@ -729,17 +737,20 @@ grpc_config_not_ready() ->
         fun() ->
             %% 缺 transport fun
             application:set_env(imboy, moderation_detector, [
+                {mode, rust},
                 {transport, grpc}, {grpc_host, <<"127.0.0.1">>}, {grpc_port, 7464}
             ]),
             ?assertEqual({error, not_ready}, ?GRPC_ADAPTER:check(det(), #{})),
             %% 缺 host/port
             application:set_env(imboy, moderation_detector, [
+                {mode, rust},
                 {transport, grpc},
                 {grpc_transport, fun(_, _, _, _) -> {ok, #{}} end}
             ]),
             ?assertEqual({error, not_ready}, ?GRPC_ADAPTER:check(det(), #{})),
             %% 非法端口
             application:set_env(imboy, moderation_detector, [
+                {mode, rust},
                 {transport, grpc},
                 {grpc_host, <<"127.0.0.1">>},
                 {grpc_port, 0},

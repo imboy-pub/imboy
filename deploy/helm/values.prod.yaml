@@ -31,8 +31,9 @@ backend:
     IMBOY_PRODUCT_PROFILE: standard
     # 双体验 T1：chat（默认）| workspace；非法值后端 fail-safe 降级 chat
     IMBOY_PRODUCT_EXPERIENCE: chat
-    IMBOY_E2EE_MODE: required
-    IMBOY_FEATURE_E2EE: "true"
+    IMBOY_E2EE_MODE: disabled
+    IMBOY_FEATURE_E2EE: "false"
+    IMBOY_TEXTGUARD_MODE: legacy
     IMBOY_FEATURE_CHANNEL: "true"
     IMBOY_FEATURE_CHANNEL_ORDER: "true"
 

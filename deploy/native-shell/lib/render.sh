@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Native IMBoy runtime configuration renderer; automation is Bash + awk only.
-# Source contract: imboy-pub/imboy@44c5df68e07a292fa0b9750b4e4b90b0a8a465e9.
+# Source contract: config/sys.config.example, exact SHA-256 below. The
+# packaged release records its immutable Git source separately.
 # The complete upstream example is embedded below so its throttle/cron settings
 # survive rendering. Runtime configuration is separate from immutable releases.
 # Never source an operator-supplied .env. The caller supplies validated variables.
@@ -10,7 +11,7 @@
 # and creates DATA_DIR/backend/log/sasl and DATA_DIR/backend/mnesia afterwards.
 
 # Changing the upstream config requires a reviewed renderer update and new UAT.
-IMBOY_NATIVE_CONFIG_SHA256=f3a55b7879a1e2da936ce5cfb01d3dbd6b5159b60332011c87be359277d68250
+IMBOY_NATIVE_CONFIG_SHA256=c282d3f8ef0af13fea1c4163834603001a21636e4326b35aee37afa29fa73a17
 
 render_backend_config() (
     set -euo pipefail
@@ -263,7 +264,7 @@ render_backend_config() (
         printf '%s\n' 'IMBOY_TALK_RECORD_JOB_WORKER_ENABLED=true'
         printf 'IMBOY_ATTACHMENT_DELETE_WORKER_ENABLED=%s\n' "${IMBOY_ATTACHMENT_DELETE_WORKER_ENABLED:-true}"
         printf '%s\n' 'IMBOY_TRUSTED_PROXY_IPS=127.0.0.1,::1'
-        printf '%s\n' 'IMBOY_FEATURE_E2EE=false' 'IMBOY_E2EE_MODE=disabled'
+        printf '%s\n' 'IMBOY_FEATURE_E2EE=false' 'IMBOY_E2EE_MODE=disabled' 'IMBOY_TEXTGUARD_MODE=legacy'
         printf '%s\n' 'IMBOY_FEATURE_CHANNEL=true' 'IMBOY_FEATURE_CHANNEL_ORDER=false'
         printf '%s\n' 'IMBOY_PAYMENT_GATEWAY_ENABLED=false' 'IMBOY_PAYMENT_MODE=live'
         printf '%s\n' 'IMBOY_PLUGIN_LIFECYCLE_ENABLED=false' 'IMBOY_SMS_SWITCH=off'
@@ -551,6 +552,9 @@ imboy_native_base_config() {
         %% timeout_ms = 单次检测总预算（连接+请求，plan §5 默认 150ms），
         %% 失败立即上抛、零自动重试；熔断/重试由调用方装配（T19）。
         {moderation_detector, [
+            %% mode 控制业务检测，legacy 关闭 TextGuard 并保留原有敏感词检测。
+            %% 下一期启用 shadow 或 rust 时还需配置对应传输。
+            {mode, legacy},
             {transport, legacy},
             {timeout_ms, 150}
             %% , {http_base_url, <<"http://127.0.0.1:7463">>}
@@ -851,8 +855,8 @@ imboy_native_base_config() {
         %% 客户端 init 响应加密 + HMAC 签名密钥
         %% solidified_key : AES-256-CBC / HMAC-SHA512，必须 32 字节
         %% solidified_key_iv: AES-256-CBC IV，必须 16 字节
-        %% dev/local 留空 — 使用 imboy_app:ensure_solidified_keys/0 的稳定默认值
-        %%           （与 Flutter 客户端硬编码一致，见 imboyapp/lib/service/encrypter.dart）
+        %% dev/local 留空时 imboy_secret_policy:ensure_solidified_keys/0 使用节点本地派生值。
+        %% 真机 QA 需显式对齐 Flutter 编译配置，见 docs/engineering/engineering-guardrails.md §8。
         %% prod 必须通过 IMBOY_SOLIDIFIED_KEY / IMBOY_SOLIDIFIED_KEY_IV 注入，否则启动 fail-fast
         {solidified_key, <<>>},
         {solidified_key_iv, <<>>},
