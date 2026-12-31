@@ -1,7 +1,7 @@
 -module(msg_journal_c2g_cutover_logic).
 -moduledoc "Group cutover activation orchestration over the committed PostgreSQL fence.".
 
--export([activate/3]).
+-export([activate/3, activate_new_personal/3]).
 
 %% The independent read intentionally cannot see an uncommitted preparation.
 %% This is a control-plane operation; there is no public HTTP activation route.
@@ -16,14 +16,30 @@ activate(Gid, Epoch, Timeout) when
 ->
     case application:get_env(imboy, journal_lease_tenant) of
         {ok, {dedicated, Tenant}} when is_binary(Tenant), byte_size(Tenant) > 0 ->
-            activate_committed_fence(Gid, Epoch, Tenant, Timeout);
+            activate_committed_fence(Gid, Epoch, Tenant, Timeout, compatible);
         _ ->
             {error, journal_group_cutover_unavailable}
     end;
 activate(_, _, _) ->
     {error, invalid_group_cutover}.
 
-activate_committed_fence(Gid, Epoch, Tenant, Timeout) ->
+%% Automatic creation must admit a complete role authority, never rely on
+%% the compatibility allowance for old Journal versions or parent scopes.
+-spec activate_new_personal(pos_integer(), pos_integer(), pos_integer()) ->
+    {ok, map()} | {error, term()}.
+activate_new_personal(Gid, Epoch, Timeout) when
+    is_integer(Gid), Gid > 0, is_integer(Epoch), Epoch > 0, is_integer(Timeout), Timeout > 0
+->
+    case application:get_env(imboy, journal_lease_tenant) of
+        {ok, {dedicated, Tenant}} when is_binary(Tenant), byte_size(Tenant) > 0 ->
+            activate_committed_fence(Gid, Epoch, Tenant, Timeout, strict);
+        _ ->
+            {error, journal_group_cutover_unavailable}
+    end;
+activate_new_personal(_, _, _) ->
+    {error, invalid_group_cutover}.
+
+activate_committed_fence(Gid, Epoch, Tenant, Timeout, Mode) ->
     case msg_journal_c2g_cutover_repo:committed_fence(Gid) of
         {ok, #{
             <<"cutover_epoch">> := Epoch,
@@ -31,7 +47,7 @@ activate_committed_fence(Gid, Epoch, Tenant, Timeout) ->
             <<"member_baseline">> := Encoded,
             <<"workspace_scope">> := true,
             <<"discussion_group">> := false
-        }} ->
+        }} when Mode =:= compatible ->
             case
                 group_parent_authority_logic:initialize_workspace(
                     Gid,
@@ -60,7 +76,7 @@ activate_committed_fence(Gid, Epoch, Tenant, Timeout) ->
             <<"member_baseline">> := Encoded,
             <<"personal_scope">> := true,
             <<"discussion_group">> := true
-        }} ->
+        }} when Mode =:= compatible ->
             case
                 group_parent_authority_logic:initialize_channel(
                     Gid,
@@ -91,7 +107,7 @@ activate_committed_fence(Gid, Epoch, Tenant, Timeout) ->
             <<"member_baseline">> := Encoded,
             <<"personal_scope">> := PersonalScope,
             <<"discussion_group">> := false
-        }} ->
+        }} when Mode =:= compatible; PersonalScope =:= true ->
             Members = msg_journal_c2g_cutover_repo:decode_baseline(Encoded),
             case
                 msg_journal_route_group_write:activate_group_baseline(
@@ -99,7 +115,7 @@ activate_committed_fence(Gid, Epoch, Tenant, Timeout) ->
                 )
             of
                 {ok, {ok, Mapping}, _} ->
-                    bind_personal_scope(PersonalScope, Tenant, Gid, Epoch, Mapping, Timeout);
+                    bind_personal_scope(PersonalScope, Tenant, Gid, Epoch, Mapping, Timeout, Mode);
                 {ok, {error, Reason}, _} ->
                     {error, Reason};
                 {timeout, _} ->
@@ -115,20 +131,16 @@ activate_committed_fence(Gid, Epoch, Tenant, Timeout) ->
             Error
     end.
 
-bind_personal_scope(false, _Tenant, _Gid, _Epoch, Mapping, _Timeout) ->
+bind_personal_scope(false, _Tenant, _Gid, _Epoch, Mapping, _Timeout, compatible) ->
     {ok, Mapping};
-bind_personal_scope(true, Tenant, Gid, Epoch, Mapping, Timeout) ->
+bind_personal_scope(true, Tenant, Gid, Epoch, Mapping, Timeout, Mode) ->
     case msg_journal_route_group_read:record_personal_group_scope(Tenant, Gid, Epoch, Timeout) of
         {ok, ok, _} ->
-            case
-                msg_journal_c2g_cutover_repo:bind_moderation_roles(
-                    Tenant, Gid, Epoch, Timeout, personal
-                )
-            of
+            case bind_personal_roles(Tenant, Gid, Epoch, Timeout, Mode) of
                 ok -> {ok, Mapping};
                 {error, _} = Error -> Error
             end;
-        {ok, {error, unsupported_command}, _} ->
+        {ok, {error, unsupported_command}, _} when Mode =:= compatible ->
             {ok, Mapping};
         {ok, {error, Reason}, _} ->
             {error, Reason};
@@ -137,3 +149,11 @@ bind_personal_scope(true, Tenant, Gid, Epoch, Mapping, Timeout) ->
         {error, _} = Error ->
             Error
     end.
+
+%% Keep the existing exported /5 seam for operator compatibility tests.
+bind_personal_roles(Tenant, Gid, Epoch, Timeout, compatible) ->
+    msg_journal_c2g_cutover_repo:bind_moderation_roles(Tenant, Gid, Epoch, Timeout, personal);
+bind_personal_roles(Tenant, Gid, Epoch, Timeout, strict) ->
+    msg_journal_c2g_cutover_repo:bind_moderation_roles(
+        Tenant, Gid, Epoch, Timeout, personal, strict
+    ).

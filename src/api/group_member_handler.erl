@@ -103,6 +103,7 @@ join(Req0, State) ->
     PostVals = elib_param:post(Req0),
     MemberUids = maps:get(<<"member_uids">>, PostVals, []),
     JoinMode = maps:get(<<"join_mode">>, PostVals, <<>>),
+    RejoinRequest = maps:get(<<"request_id">>, PostVals, undefined),
     Gid = maps:get(<<"gid">>, PostVals, 0),
     Gid2 = elib_cnv:safe_to_integer(Gid),
     JoinMode2 =
@@ -125,6 +126,12 @@ join(Req0, State) ->
             elib_response:error(Req0, <<"在处理中，请稍后重试"/utf8>>);
         _ when Gid2 == 0 ->
             elib_response:error(Req0, <<"group id 格式有误"/utf8>>);
+        _ when
+            RejoinRequest =/= undefined andalso
+                (not is_binary(RejoinRequest) orelse byte_size(RejoinRequest) < 16 orelse
+                    byte_size(RejoinRequest) > 128)
+        ->
+            elib_response:error_with_status(Req0, 400, <<"invalid_request_id">>, 400);
         _ when is_list(MemberUids) == false ->
             elib_response:error(Req0, <<"member_uids 必须是list"/utf8>>);
         _ when MemberUids == [] ->
@@ -138,7 +145,7 @@ join(Req0, State) ->
                         Gid2,
                         MemberUids,
                         JoinMode2,
-                        #{invite_issuer => CurrentUid}
+                        #{invite_issuer => CurrentUid, direct_rejoin_request => RejoinRequest}
                     );
                 false ->
                     case IsSelfJoin andalso group_member_logic:allows_public_join(Gid2) of
@@ -262,6 +269,10 @@ join_admission_failure_response(Req, _Gid, group_capacity_reached) ->
     elib_response:error(Req, <<"群成员已满"/utf8>>, 409);
 join_admission_failure_response(Req, _Gid, group_member_requires_rejoin) ->
     elib_response:error_with_status(Req, 409, <<"group_member_requires_rejoin">>, 409);
+join_admission_failure_response(Req, _Gid, group_rejoin_fence_changed) ->
+    elib_response:error_with_status(Req, 409, <<"group_rejoin_intent_conflict">>, 409);
+join_admission_failure_response(Req, _Gid, group_rejoin_intent_conflict) ->
+    elib_response:error_with_status(Req, 409, <<"group_rejoin_intent_conflict">>, 409);
 join_admission_failure_response(Req, _Gid, group_member_history_conflict) ->
     elib_response:error_with_status(Req, 409, <<"group_member_history_conflict">>, 409);
 join_admission_failure_response(Req, _Gid, group_member_admission_intent_changed) ->
@@ -409,6 +420,8 @@ leave_post(Req0, State) ->
             case leave_members(MemberUids, Gid2, CurrentUid, Req0, State) of
                 ok ->
                     elib_response:success(Req0, #{<<"gid">> => Gid}, "success.");
+                {ok, Receipt} ->
+                    elib_response:success(Req0, Receipt#{<<"gid">> => Gid}, "success.");
                 {error, <<"owner_must_transfer_or_disband">>} ->
                     elib_response:error_with_status(
                         Req0, 409, <<"owner_must_transfer_or_disband">>, 409

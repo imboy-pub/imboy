@@ -990,6 +990,10 @@ run_first_accept_tx(Uid, Type, Norm, Scope, WorkspaceId, RequestId, Digest) ->
                         end,
                         Members
                     ),
+                    case Scope of
+                        <<"personal">> -> ok = group_journal_activation:enqueue_tx(Conn, Gid);
+                        <<"workspace">> -> ok
+                    end,
                     {ok, _Row} = accept_receipt_or_abort(
                         resource_create_receipt_repo:accept_tx(
                             Conn, Uid, <<"create_group">>, RequestId, Gid

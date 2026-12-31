@@ -38,7 +38,8 @@ projector_specs_always_include_journal_test() ->
             fun(#{id := Id}) -> Id =:= group_parent_authority_recovery end,
             Specs
         )
-    ).
+    ),
+    ?assert(lists:any(fun(#{id := Id}) -> Id =:= group_journal_activation end, Specs)).
 
 %% ── 独立 Journal（journal_transport=remote）的启动装配 ──
 

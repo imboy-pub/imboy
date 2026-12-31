@@ -447,6 +447,8 @@ operation(scheduled_recipient_holds) -> {4, call};
 operation(verify_c2c_mutation) -> {2, call};
 operation(verify_recipient) -> {2, call};
 operation(activate_group_baseline) -> {6, guarded_call};
+operation(supports_personal_group_activation) -> {1, guarded_call};
+operation(bind_group_moderation_roles) -> {5, guarded_call};
 operation(activate_parent_group_baseline) -> {7, guarded_call};
 operation(append) -> {2, guarded_call};
 operation(append_authorized_group_mute) -> {4, guarded_call};

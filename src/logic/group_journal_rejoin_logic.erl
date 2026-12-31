@@ -425,8 +425,13 @@ stage_member_admissions_tx(
         existing_join ->
             ok
     end,
+    Auth1 =
+        case Scope of
+            existing_join -> maps:remove(admission_scope, Authorization);
+            _ -> maps:without([admission_scope, direct_rejoin_request], Authorization)
+        end,
     stage_member_admissions_tx(
-        Conn, Gid, Uids, JoinMode, maps:remove(admission_scope, Authorization), Epoch
+        Conn, Gid, Uids, JoinMode, Auth1, Epoch
     );
 stage_member_admissions_tx(Conn, Gid, Uids, JoinMode, Authorization, Epoch) ->
     {ok,
@@ -437,18 +442,73 @@ stage_member_admissions_tx(Conn, Gid, Uids, JoinMode, Authorization, Epoch) ->
                         join_mode => JoinMode
                     })
                 of
-                    {ok, already_member} -> {Uid, already_member};
-                    {ok, Intent} -> Intent;
-                    {error, Reason} -> elib_pg:abort({abort_tx, Reason})
+                    {ok, already_member} ->
+                        {Uid, already_member};
+                    {ok, Intent} ->
+                        Intent;
+                    {error, group_member_requires_rejoin} ->
+                        stage_direct_rejoin_tx(Conn, Gid, Epoch, Uid, Authorization);
+                    {error, Reason} ->
+                        elib_pg:abort({abort_tx, Reason})
                 end
             end,
             Uids
         )}.
 
+%% Reuse the existing durable inviter authorization and request-ID uniqueness
+%% across revoked versions. Legacy clients without a request_id get one
+%% deterministic ID for this actor/target/group, so a delayed replay cannot
+%% bind a later revoked tenure. New client operations supply a fresh ID.
+stage_direct_rejoin_tx(
+    Conn, Gid, Epoch, Uid, #{invite_issuer := Issuer, direct_rejoin_request := ClientId}
+) ->
+    Sql =
+        <<"SELECT 1 AS ordinary FROM public.\"group\" g ",
+            "WHERE g.id=$1 AND g.scope='personal' AND g.status=1 ",
+            "AND NOT EXISTS (SELECT 1 FROM public.channel c WHERE c.discussion_group_id=g.id)">>,
+    case elib_pg:query(Conn, Sql, [Gid]) of
+        {ok, [#{<<"ordinary">> := 1}]} ->
+            case group_member_ds:authorize_journal_rejoin_tx(Conn, Gid, Uid, Issuer) of
+                {ok, Epoch, Capacity} ->
+                    RequestID = crypto:hash(
+                        sha256,
+                        term_to_binary(
+                            {direct_invite, Gid, Epoch, Uid, Issuer, ClientId},
+                            [deterministic, {minor_version, 2}]
+                        )
+                    ),
+                    case stage_invited_tx(Conn, Gid, Epoch, Uid, Issuer, Capacity, RequestID) of
+                        {ok, Key} -> {direct_rejoin, Key, Issuer};
+                        {error, Reason} -> elib_pg:abort({abort_tx, Reason});
+                        _ -> elib_pg:abort({abort_tx, group_member_requires_rejoin})
+                    end;
+                {error, Reason} ->
+                    elib_pg:abort({abort_tx, Reason});
+                _ ->
+                    elib_pg:abort({abort_tx, group_member_requires_rejoin})
+            end;
+        _ ->
+            elib_pg:abort({abort_tx, group_member_requires_rejoin})
+    end;
+stage_direct_rejoin_tx(_, _, _, _, _) ->
+    elib_pg:abort({abort_tx, group_member_requires_rejoin}).
+
 settle_member_admissions(_Tenant, _Gid, _Epoch, [], Admitted) ->
     {ok, lists:reverse(Admitted)};
 settle_member_admissions(Tenant, Gid, Epoch, [{_Uid, already_member} | Rest], Admitted) ->
     settle_member_admissions(Tenant, Gid, Epoch, Rest, Admitted);
+settle_member_admissions(
+    Tenant, Gid, Epoch, [{direct_rejoin, {Gid, Epoch, Uid, Version} = Key, Issuer} | Rest], Admitted
+) ->
+    case submit(Key, Issuer) of
+        {ok, _, _} ->
+            %% Existing join API reads projected members before responding. Use
+            %% the confirmed tenure to wait briefly for the real projection.
+            _ = msg_journal_c2g_cutover_repo:await_rejoin(Gid, Epoch, Uid, Version + 1),
+            settle_member_admissions(Tenant, Gid, Epoch, Rest, [Uid | Admitted]);
+        {error, _} = Error ->
+            Error
+    end;
 settle_member_admissions(Tenant, Gid, Epoch, [{Uid, Capacity, Token, NeedsWal} | Rest], Admitted) ->
     case submit_member_admission(Tenant, {Gid, Epoch, Uid, Capacity, Token, NeedsWal}) of
         {ok, admitted} ->

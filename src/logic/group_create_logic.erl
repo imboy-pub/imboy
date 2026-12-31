@@ -75,6 +75,7 @@ add_personal(_, Uid, Type, MemberUids, Title) ->
             fun(Uid2) -> join_initial_member(Conn, JoinMode, Uid2, Gid) end,
             MemberUids4
         ),
+        ok = group_journal_activation:enqueue_tx(Conn, Gid),
         {ok, Gid}
     end).
 

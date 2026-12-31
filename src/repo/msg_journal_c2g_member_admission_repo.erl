@@ -1,7 +1,7 @@
 -module(msg_journal_c2g_member_admission_repo).
 -moduledoc "PostgreSQL side of the ordinary-group member admission (F-1).".
 
--export([has_member_row_tx/3, capacity_tx/3, stage_tx/5, delete_tx/4]).
+-export([has_member_row_tx/3, capacity_tx/3, stage_tx/5, stage_face2face_tx/5, delete_tx/4]).
 
 %% The caller holds the group lock. `current` follows the same authority the
 %% member count and audience SQL use: status=1 without a covering revocation.
@@ -70,6 +70,23 @@ stage_tx(Conn, Gid, Epoch, Uid, Capacity) ->
         <<"INSERT INTO public.msg_journal_c2g_member_admission_intent AS i ",
             "(group_id,cutover_epoch,user_id,token,max_members) ",
             "SELECT $1,$2,$3,$4,$5 WHERE NOT EXISTS ",
+            "(SELECT 1 FROM public.group_member WHERE group_id=$1 AND user_id=$3) ",
+            "ON CONFLICT (group_id,cutover_epoch,user_id) DO NOTHING">>,
+    case elib_pg:execute(Conn, Sql, [Gid, Epoch, Uid, Token, Capacity]) of
+        {ok, _} -> read_staged_tx(Conn, Gid, Epoch, Uid);
+        {error, _} = Error -> Error
+    end.
+
+%% Only the server-resolved face-to-face route uses this separate entrypoint.
+%% Do not permit a client-supplied join mode to reach the projection function.
+-spec stage_face2face_tx(pid(), pos_integer(), pos_integer(), pos_integer(), pos_integer()) ->
+    {ok, binary()} | {error, term()}.
+stage_face2face_tx(Conn, Gid, Epoch, Uid, Capacity) ->
+    Token = <<"member-admit:", (binary:encode_hex(crypto:strong_rand_bytes(16)))/binary>>,
+    Sql =
+        <<"INSERT INTO public.msg_journal_c2g_member_admission_intent ",
+            "(group_id,cutover_epoch,user_id,token,max_members,join_mode) ",
+            "SELECT $1,$2,$3,$4,$5,'face2face_join' WHERE NOT EXISTS ",
             "(SELECT 1 FROM public.group_member WHERE group_id=$1 AND user_id=$3) ",
             "ON CONFLICT (group_id,cutover_epoch,user_id) DO NOTHING">>,
     case elib_pg:execute(Conn, Sql, [Gid, Epoch, Uid, Token, Capacity]) of

@@ -2,7 +2,8 @@
 -moduledoc "Remove peers after ordinary HTTP authentication. Self-leave is a separate route.".
 -export([remove/5, leave_id/1]).
 
--spec remove([pos_integer()], pos_integer(), pos_integer(), map(), map()) -> ok | {error, term()}.
+-spec remove([pos_integer()], pos_integer(), pos_integer(), map(), map()) ->
+    ok | {ok, map()} | {error, term()}.
 remove(Members, Group, Actor, Req, State) ->
     case group_member_logic:journal_group_epoch(Group) of
         unowned ->
@@ -81,10 +82,32 @@ authorize(Group, Epoch, Actor, Input, TV, Did, Req) ->
         {ok, #{actor := Actor, device := Did, tenant := Tenant} = Proof} =
             msg_journal_ws_session:proof(Auth),
         Timeout = msg_journal_projector:timeout_ms(),
-        result(
-            msg_journal_route_group_write:remove_group_member(Group, Epoch, Input, Proof, Timeout),
-            TV + 1
-        )
+        Next = TV + 1,
+        case
+            result(
+                msg_journal_route_group_write:remove_group_member(
+                    Group, Epoch, Input, Proof, Timeout
+                ),
+                Next
+            )
+        of
+            ok ->
+                Targets =
+                    case Input of
+                        #{target := Uid} -> [Uid];
+                        Rows when is_list(Rows) -> [Uid || #{target := Uid} <- Rows]
+                    end,
+                Visible = msg_journal_c2g_cutover_repo:await_revocations(
+                    Group, Epoch, Targets, Next
+                ),
+                {ok, #{
+                    <<"journal_member_epoch">> => Epoch,
+                    <<"journal_member_version">> => Next,
+                    <<"projection_pending">> => not Visible
+                }};
+            {error, _} = Error ->
+                Error
+        end
     catch
         error:{badmatch, _} -> unavailable();
         exit:_ -> unavailable()

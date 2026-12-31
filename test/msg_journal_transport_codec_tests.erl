@@ -1734,11 +1734,13 @@ window11_all_wire_args_journal_decode_and_exports_test() ->
         {settle_external_enterprise_receipt, [
             #{status => <<0, 159, 255>>, mode => active}, {ok, <<"two-v">>}, [1, 2, <<"tri">>], 250
         ]},
+        {supports_personal_group_activation, [250]},
+        {bind_group_moderation_roles, [<<"t">>, 19, 1, #{101 => {1, 5}, 102 => {1, 1}}, 250]},
         {supports_channel_admission, [250]},
         {supports_read_only_group_parent, [250]},
         {verify_cs_device_ack, [#{status => <<0, 159, 255>>, mode => active}, 250]}
     ],
-    ?assertEqual(66, length(Cases)),
+    ?assertEqual(68, length(Cases)),
     lists:foreach(
         fun({Op, Args}) ->
             Timeout = lists:last(Args),
@@ -1837,3 +1839,41 @@ echo_requests() ->
         stop ->
             ok
     end.
+
+personal_group_activation_remote_codec_test() ->
+    Bind = bind_group_moderation_roles,
+    Supports = supports_personal_group_activation,
+    Roles = #{101 => {1, 5}, 102 => {1, 3}},
+    Args = [<<"t">>, 19, 1, Roles, 250],
+    ?assertEqual(
+        {ok, {bind_group_moderation_roles, <<"t">>, 19, 1, Roles, 250}},
+        decode_with_journal(Bind, Args)
+    ),
+    ?assertEqual(
+        {ok, {supports_personal_group_activation, 250}},
+        decode_with_journal(Supports, [250])
+    ),
+    ?assertEqual(
+        {error, <<"bad_request">>},
+        decode_with_journal(Bind, [<<"t">>, 19, 1, #{101 => {1, 5}, 102 => bad}, 250])
+    ),
+    %% An old protocol-v1 peer cannot acknowledge the new operation.
+    OldReply = iolist_to_binary(
+        json:encode(#{
+            v => 1,
+            req => <<"rq-1">>,
+            ok => false,
+            error => <<"unknown_op">>,
+            result_unknown => false
+        })
+    ),
+    ?assertEqual({error, unknown_op}, msg_journal_transport_codec:reply(Supports, OldReply)),
+    ?assertEqual({error, unknown_op}, msg_journal_transport_codec:reply(Bind, OldReply)),
+    ?assertEqual({error, invalid_timeout}, msg_journal_transport_client:call_op(Supports, [0])),
+    ?assertEqual(
+        {error, invalid_timeout},
+        msg_journal_transport_client:call_op(
+            Bind,
+            [<<"t">>, 19, 1, Roles, 0]
+        )
+    ).

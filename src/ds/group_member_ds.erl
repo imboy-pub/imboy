@@ -253,25 +253,28 @@ stage_member_admission_tx(Conn, Gid, Epoch, Uid, OptData) ->
     ok = ensure_join_authorization(Conn, Gid, OptData),
     ok = ensure_workspace_membership(Conn, Gid, Uid),
     case micro_community_access_ds:eligible_tx(Conn, Gid, Uid) of
-        true -> stage_member_admission_authorized_tx(Conn, Gid, Epoch, Uid);
-        false -> {error, discussion_access_denied}
+        true ->
+            FaceToFace = maps:get(face2face_admission, OptData, false) =:= true,
+            stage_member_admission_authorized_tx(Conn, Gid, Epoch, Uid, FaceToFace);
+        false ->
+            {error, discussion_access_denied}
     end.
 
-stage_member_admission_authorized_tx(Conn, Gid, Epoch, Uid) ->
+stage_member_admission_authorized_tx(Conn, Gid, Epoch, Uid, FaceToFace) ->
     case msg_journal_c2g_member_admission_repo:has_member_row_tx(Conn, Gid, Uid) of
-        none -> stage_member_admission_absent_tx(Conn, Gid, Epoch, Uid);
+        none -> stage_member_admission_absent_tx(Conn, Gid, Epoch, Uid, FaceToFace);
         current -> {ok, already_member};
         revoked_retained -> {error, group_member_requires_rejoin};
         {error, _} = Error -> Error
     end.
 
-stage_member_admission_absent_tx(Conn, Gid, Epoch, Uid) ->
+stage_member_admission_absent_tx(Conn, Gid, Epoch, Uid, FaceToFace) ->
     case admission_journal_status(Gid, Epoch, Uid) of
         {ok, {ok, absent}, _} ->
-            stage_reserved_admission_tx(Conn, Gid, Epoch, Uid, true);
+            stage_reserved_admission_tx(Conn, Gid, Epoch, Uid, true, FaceToFace);
         {ok, {ok, active, _}, _} ->
             %% WAL 已落地而投影未落（崩溃窗口）：暂存 intent 供收敛，仅投影。
-            stage_reserved_admission_tx(Conn, Gid, Epoch, Uid, false);
+            stage_reserved_admission_tx(Conn, Gid, Epoch, Uid, false, FaceToFace);
         {ok, {ok, revoked, _}, _} ->
             {error, group_member_requires_rejoin};
         _ ->
@@ -279,10 +282,21 @@ stage_member_admission_absent_tx(Conn, Gid, Epoch, Uid) ->
             {error, group_member_admission_unavailable}
     end.
 
-stage_reserved_admission_tx(Conn, Gid, Epoch, Uid, NeedsWal) ->
+stage_reserved_admission_tx(Conn, Gid, Epoch, Uid, NeedsWal, FaceToFace) ->
     case msg_journal_c2g_member_admission_repo:capacity_tx(Conn, Gid, Uid) of
         {ok, Capacity} ->
-            case msg_journal_c2g_member_admission_repo:stage_tx(Conn, Gid, Epoch, Uid, Capacity) of
+            Stage =
+                case FaceToFace of
+                    true ->
+                        msg_journal_c2g_member_admission_repo:stage_face2face_tx(
+                            Conn, Gid, Epoch, Uid, Capacity
+                        );
+                    false ->
+                        msg_journal_c2g_member_admission_repo:stage_tx(
+                            Conn, Gid, Epoch, Uid, Capacity
+                        )
+                end,
+            case Stage of
                 {ok, Token} -> {ok, {Uid, Capacity, Token, NeedsWal}};
                 {error, _} = Error -> Error
             end;

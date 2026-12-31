@@ -435,6 +435,14 @@ journal_projector_specs() ->
     ] ++ projection_lane_specs() ++
         [
             #{
+                id => group_journal_activation,
+                start => {group_journal_activation, start_link, []},
+                restart => permanent,
+                shutdown => 5000,
+                type => worker,
+                modules => [group_journal_activation]
+            },
+            #{
                 id => group_parent_authority_recovery,
                 start => {group_parent_authority_recovery, start_link, []},
                 restart => permanent,

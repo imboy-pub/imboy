@@ -7,12 +7,16 @@
     prepare_tx/3,
     ensure_pg_owner_tx/2,
     dissolution_epoch_tx/2,
+    group_epoch_tx/2,
+    await_revocations/4,
+    await_rejoin/4,
     encryption_target_tx/3,
     project_encryption_tx/3,
     committed_fence/1,
     decode_baseline/1,
     ensure_parent_moderation_roles/5,
     bind_moderation_roles/5,
+    bind_moderation_roles/6,
     active_member_sql/2,
     current_member_sql/2,
     epoch_sql/1,
@@ -104,11 +108,27 @@ ensure_parent_moderation_roles(Tenant, Group, Epoch, Timeout, Scope) ->
     binary(), pos_integer(), pos_integer(), pos_integer(), workspace | channel | personal
 ) -> ok | {error, term()}.
 bind_moderation_roles(Tenant, Group, Epoch, Timeout, Scope) ->
+    bind_moderation_roles(Tenant, Group, Epoch, Timeout, Scope, compatible).
+
+-spec bind_moderation_roles(
+    binary(),
+    pos_integer(),
+    pos_integer(),
+    pos_integer(),
+    workspace | channel | personal,
+    compatible | strict
+) -> ok | {error, term()}.
+bind_moderation_roles(Tenant, Group, Epoch, Timeout, Scope, Mode) ->
     Bind =
         case Scope of
-            workspace -> fun imboy_journal:bind_parent_group_moderation_roles/5;
-            channel -> fun imboy_journal:bind_channel_group_moderation_roles/5;
-            personal -> fun imboy_journal:bind_group_moderation_roles/5
+            workspace ->
+                fun imboy_journal:bind_parent_group_moderation_roles/5;
+            channel ->
+                fun imboy_journal:bind_channel_group_moderation_roles/5;
+            personal when Mode =:= strict ->
+                fun msg_journal_route_group_write:bind_group_moderation_roles/5;
+            personal ->
+                fun imboy_journal:bind_group_moderation_roles/5
         end,
     Sql =
         <<"SELECT gm.user_id,gm.role,coalesce((SELECT max(rj.member_version) ",
@@ -128,7 +148,7 @@ bind_moderation_roles(Tenant, Group, Epoch, Timeout, Scope) ->
             ]),
             case Bind(Tenant, Group, Epoch, Roles, Timeout) of
                 {ok, ok, _} -> ok;
-                {ok, {error, unsupported_command}, _} -> ok;
+                {ok, {error, unsupported_command}, _} when Mode =:= compatible -> ok;
                 {ok, {error, Reason}, _} -> {error, Reason};
                 {timeout, _} -> {error, outcome_unknown};
                 {error, _} = Error -> Error
@@ -180,6 +200,12 @@ project_encryption_tx(Conn, Group, Epoch) ->
 %% Caller holds the group write lock, including when no fence exists.
 -spec dissolution_epoch_tx(pid(), pos_integer()) -> unowned | {ok, pos_integer()}.
 dissolution_epoch_tx(Conn, Gid) ->
+    group_epoch_tx(Conn, Gid).
+
+%% Caller holds the normal group lock. Never interpret a database error as
+%% an unowned group or fall back to a PG membership write after the fence.
+-spec group_epoch_tx(pid(), pos_integer()) -> unowned | {ok, pos_integer()}.
+group_epoch_tx(Conn, Gid) ->
     case lookup(Conn, Gid) of
         [] -> unowned;
         [#{<<"cutover_epoch">> := Epoch}] when is_integer(Epoch), Epoch > 0 -> {ok, Epoch};
@@ -286,3 +312,49 @@ decode_baseline(Encoded) ->
         #{},
         jsone:decode(Encoded)
     ).
+
+%% A durable Journal command is not rolled back by a slow PG projector.
+%% During healthy operation give the projection a bounded opportunity to
+%% become visible; a dependency failure or deadline is explicit pending.
+-spec await_revocations(pos_integer(), pos_integer(), [pos_integer()], pos_integer()) -> boolean().
+await_revocations(Group, Epoch, Targets, Version) ->
+    Sql =
+        <<"SELECT count(DISTINCT rv.user_id)::int AS observed ",
+            "FROM public.msg_journal_c2g_member_revocation rv ",
+            "WHERE rv.group_id=$1 AND rv.cutover_epoch=$2 AND rv.user_id=ANY($3::bigint[]) ",
+            "AND rv.member_version=$4 AND NOT public.fn_msg_journal_c2g_current_member(rv.group_id,rv.user_id)">>,
+    await_projection(
+        Sql,
+        [Group, Epoch, Targets, Version],
+        length(Targets),
+        erlang:monotonic_time(millisecond) + 2000
+    ).
+
+-spec await_rejoin(pos_integer(), pos_integer(), pos_integer(), pos_integer()) -> boolean().
+await_rejoin(Group, Epoch, User, Version) ->
+    Sql =
+        <<"SELECT count(*)::int AS observed ", "FROM public.msg_journal_c2g_member_rejoin rj ",
+            "WHERE rj.group_id=$1 AND rj.cutover_epoch=$2 AND rj.user_id=$3 ",
+            "AND rj.member_version=$4 AND public.fn_msg_journal_c2g_current_member(rj.group_id,rj.user_id)">>,
+    await_projection(
+        Sql,
+        [Group, Epoch, User, Version],
+        1,
+        erlang:monotonic_time(millisecond) + 2000
+    ).
+
+await_projection(Sql, Args, Expected, Deadline) ->
+    case elib_pg:query_ro(Sql, Args) of
+        {ok, [#{<<"observed">> := Expected}]} ->
+            true;
+        {ok, _} ->
+            case erlang:monotonic_time(millisecond) < Deadline of
+                true ->
+                    timer:sleep(50),
+                    await_projection(Sql, Args, Expected, Deadline);
+                false ->
+                    false
+            end;
+        {error, _} ->
+            false
+    end.

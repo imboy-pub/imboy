@@ -423,7 +423,7 @@ nearby_gid_tx(Conn, Lng, Lat, Radius, Limit, Code) ->
 %% 同码匹配串行化，查询与创建共用事务，避免两人同时输入时各自建群。
 -spec face2face(integer(), binary(), float(), float()) -> {ok, integer()} | {error, term()}.
 face2face(Uid, Code, Lng, Lat) ->
-    elib_pg:with_tx(fun(Conn) ->
+    Result = elib_pg:with_tx(fun(Conn) ->
         case
             elib_pg:query(
                 Conn,
@@ -441,14 +441,52 @@ face2face(Uid, Code, Lng, Lat) ->
                 ok = workspace_guard:abort_on_error(
                     workspace_guard:ensure_writable_tx(Conn, {group, Gid})
                 ),
-                case group_member_ds:join_group(Conn, <<"face2face_join">>, Uid, Gid, #{}) of
-                    {ok, _} -> {ok, Gid};
-                    {error, JoinError} -> elib_pg:abort({abort_tx, JoinError})
-                end;
+                face2face_join_tx(Conn, Gid, Uid);
             {error, Reason} ->
                 throw({abort_tx, Reason})
         end
-    end).
+    end),
+    settle_face2face_join(Result).
+
+%% The code/geolocation match is validated server-side under its advisory
+%% transaction lock. The group lock serializes with activation preparation,
+%% so an already-fenced group never falls back to an unfenced member write.
+face2face_join_tx(Conn, Gid, Uid) ->
+    ok = micro_community_access_repo:lock_group_tx(Conn, Gid),
+    case msg_journal_c2g_cutover_repo:group_epoch_tx(Conn, Gid) of
+        unowned ->
+            case group_member_ds:join_group(Conn, <<"face2face_join">>, Uid, Gid, #{}) of
+                {ok, _} -> {ok, Gid};
+                {error, Reason} -> elib_pg:abort({abort_tx, Reason})
+            end;
+        {ok, Epoch} ->
+            case
+                group_member_ds:stage_member_admission_tx(
+                    Conn, Gid, Epoch, Uid, #{face2face_admission => true}
+                )
+            of
+                {ok, already_member} -> {ok, Gid};
+                {ok, Intent} -> {ok, {journal_face2face, Gid, Epoch, Intent}};
+                {error, Reason} -> elib_pg:abort({abort_tx, Reason})
+            end
+    end.
+
+settle_face2face_join({ok, {journal_face2face, Gid, Epoch, {Uid, Capacity, Token, NeedsWal}}}) ->
+    case application:get_env(imboy, journal_lease_tenant) of
+        {ok, {dedicated, Tenant}} when is_binary(Tenant), byte_size(Tenant) > 0 ->
+            case
+                group_journal_rejoin_logic:submit_member_admission(
+                    Tenant, {Gid, Epoch, Uid, Capacity, Token, NeedsWal}
+                )
+            of
+                {ok, admitted} -> {ok, Gid};
+                {error, _} = Error -> Error
+            end;
+        _ ->
+            {error, group_member_admission_unavailable}
+    end;
+settle_face2face_join(Result) ->
+    Result.
 
 %% @doc 面对面建群 - 创建随机码（事务版本）
 %% @return {ok, Gid} | {error, Reason}
@@ -523,6 +561,7 @@ face2face_save(Code, Gid, Uid) ->
         ok = workspace_guard:abort_on_error(
             workspace_guard:ensure_writable_tx(Conn, {group, Gid})
         ),
+        ok = group_journal_activation:enqueue_tx(Conn, Gid),
         {ok, <<"success">>}
     end).
 

@@ -411,7 +411,41 @@ wire_args(channel_audience, [Tenant, Operation, Timeout]) ->
         <<"operation_b64">> => etf_b64(Operation),
         <<"timeout_ms">> => timeout(Timeout)
     };
+wire_args(bind_group_moderation_roles, [Tenant, Group, Epoch, Roles, Timeout]) when
+    is_binary(Tenant),
+    is_integer(Group),
+    is_integer(Epoch),
+    is_map(Roles),
+    map_size(Roles) =< 5000
+->
+    %% Reconstruct the bounded JSON roster without silently dropping malformed entries.
+    Entries = maps:to_list(Roles),
+    WireRoles =
+        case
+            lists:all(
+                fun
+                    ({Uid, {Version, Rank}}) ->
+                        is_integer(Uid) andalso is_integer(Version) andalso is_integer(Rank);
+                    (_) ->
+                        false
+                end,
+                Entries
+            )
+        of
+            true -> [[Uid, Version, Rank] || {Uid, {Version, Rank}} <- lists:sort(Entries)];
+            false -> []
+        end,
+    #{
+        <<"tenant">> => Tenant,
+        <<"group">> => Group,
+        <<"epoch">> => Epoch,
+        <<"roles">> => WireRoles,
+        <<"timeout_ms">> => timeout(Timeout)
+    };
+wire_args(bind_group_moderation_roles, [_Tenant, _Group, _Epoch, _Roles, Timeout]) ->
+    #{<<"timeout_ms">> => timeout(Timeout)};
 wire_args(Op, [Timeout]) when
+    Op =:= supports_personal_group_activation;
     Op =:= supports_channel_admission;
     Op =:= supports_read_only_group_parent
 ->

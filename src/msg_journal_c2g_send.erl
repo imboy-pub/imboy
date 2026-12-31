@@ -15,6 +15,18 @@ route(Id, Uid, To, Group, Data) ->
     case msg_journal_route_lease:partition_cutover(Partition, Timeout) of
         {ok, {ok, #{cutover_epoch := Epoch} = Mapping}, _} ->
             append(Id, Uid, To, Group, Data, Mapping, Epoch, Timeout);
+        {ok, {ok, unowned}, _} ->
+            case group_journal_activation:ensure_ready(Group) of
+                ok ->
+                    case msg_journal_route_lease:partition_cutover(Partition, Timeout) of
+                        {ok, {ok, #{cutover_epoch := Epoch} = Mapping}, _} ->
+                            append(Id, Uid, To, Group, Data, Mapping, Epoch, Timeout);
+                        _ ->
+                            unavailable(Id, To)
+                    end;
+                {error, _} ->
+                    unavailable(Id, To)
+            end;
         _ ->
             unavailable(Id, To)
     end.

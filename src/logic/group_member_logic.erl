@@ -378,13 +378,32 @@ append_http_role_change(Group, Input, Proof) ->
     Reply =
         case imboy_pg_connection:role_projector_ready() of
             true ->
-                msg_journal_route_group_write:append_group_role_change(
-                    Group, Input, Proof, Timeout
-                );
+                append_role_with_activation(Group, Input, Proof, Timeout);
             false ->
                 msg_journal_route_group_read:group_role_receipt(Group, Input, Proof, Timeout)
         end,
     role_http_result(Reply).
+
+%% Only a definitive missing-scope decision permits activation/retry. An
+%% ambiguous append, timeout or denial is never retried by this helper.
+append_role_with_activation(Group, Input, Proof, Timeout) ->
+    case
+        msg_journal_route_group_write:append_group_role_change(
+            Group, Input, Proof, Timeout
+        )
+    of
+        {ok, {error, group_role_scope_unavailable}, _} = Original ->
+            case group_journal_activation:ensure_ready(Group) of
+                ok ->
+                    msg_journal_route_group_write:append_group_role_change(
+                        Group, Input, Proof, Timeout
+                    );
+                {error, _} ->
+                    Original
+            end;
+        Reply ->
+            Reply
+    end.
 
 role_http_result({ok, {ok, Kind, Id, _, Seq}, _}) when Kind =:= committed; Kind =:= duplicate ->
     {ok, #{

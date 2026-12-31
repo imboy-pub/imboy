@@ -2057,6 +2057,13 @@ tables:
     mechanism: 迁移 340 建立短流程意图；确认接纳后按 token 删除，滞留和账号注销待复核
     review: pending-owner
     retention: unknown
+  msg_journal_c2g_activation_intent:
+    action: retain
+    owner: messaging
+    reason: 普通群 Journal 切换的暂存群 ID 和部署租户标识；不含消息正文或成员快照
+    mechanism: 迁移 415 创建；切换激活并绑定角色后删除，未决记录必须恢复而非自动丢弃
+    review: pending-owner
+    retention: unknown
   msg_journal_c2g_member_admission_intent:
     action: retain
     owner: messaging
