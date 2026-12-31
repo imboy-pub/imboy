@@ -82,6 +82,69 @@ jobs:
           [[ "$image" =~ ^sha256:[0-9a-f]{64}$ &&
              "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" == linux/amd64 &&
              "$(docker image inspect --format '{{index .Config.Labels "org.imboy.pg30.apt-snapshot"}}' "$image")" == "$PG30_APT_SNAPSHOT" ]]
+      - name: Provision isolated test runtime (publisher remains unchanged)
+        run: |
+          set -Eeuo pipefail
+          umask 077
+          base=$(cat "$PG30_ROOT/publisher-image-id")
+          uid=$(id -u); gid=$(id -g)
+          [[ "$uid" =~ ^[1-9][0-9]*$ && "$gid" =~ ^[0-9]+$ ]]
+          # The original compiler image intentionally has no Python contract.
+          # Add tools only to a NEW test-runtime layer, before costly builds.
+          # The original publisher image is still used exclusively for both artifacts.
+          cid=$(docker create --pull=never --platform linux/amd64 --user 0:0 \
+            -e "OWN_UID=$uid" -e "OWN_GID=$gid" "$base" bash -euc '
+              dpkg-query -W -f="\${Package}\t\${Version}\n" | sort > /tmp/own-before
+              apt-get --error-on=any update
+              DEBIAN_FRONTEND=noninteractive apt-get -y --no-install-recommends install python3 openssl
+              dpkg-query -W -f="\${Package}\t\${Version}\n" | sort > /tmp/own-after
+              test -z "$(comm -23 /tmp/own-before /tmp/own-after)"
+              rm -f /tmp/own-before /tmp/own-after
+              if ! getent group "$OWN_GID" >/dev/null; then groupadd -g "$OWN_GID" own_fixture; fi
+              if ! getent passwd "$OWN_UID" >/dev/null; then
+                useradd -M -u "$OWN_UID" -g "$OWN_GID" -s /bin/bash own_fixture
+              fi
+              getent passwd "$OWN_UID" >/dev/null
+              python3 --version
+              openssl version
+            ')
+          [[ "$cid" =~ ^[0-9a-f]{64}$ ]]
+          trap 'docker rm "$cid" >/dev/null' EXIT
+          rc=0
+          docker start -a "$cid" > "$PG30_ROOT/own-runtime.private.log" 2>&1 || rc=$?
+          container_rc=$(docker inspect --format '{{.State.ExitCode}}' "$cid")
+          [[ "$rc" == 0 && "$container_rc" == 0 ]] || {
+            printf 'test_runtime=FAIL\nstart_exit=%s\ncontainer_exit=%s\n' "$rc" "$container_rc" > "$PG30_EVIDENCE/own-runtime.txt"
+            exit 2
+          }
+          image=$(docker commit "$cid")
+          [[ "$image" =~ ^sha256:[0-9a-f]{64}$ &&
+             "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" == linux/amd64 ]]
+          printf '%s\n' "$image" > "$PG30_ROOT/own-runtime-image-id"
+          printf 'test_runtime=PASS\noriginal_publisher_unchanged=true\n' > "$PG30_EVIDENCE/own-runtime.txt"
+      - name: Fail fast on isolated non-root runtime prerequisites
+        run: |
+          set -Eeuo pipefail
+          image=$(cat "$PG30_ROOT/own-runtime-image-id")
+          rc=0
+          # Use the exact runtime image, identity and network policy as OWN.
+          # No database, Erlang release, build or service is started.
+          docker run --rm --pull=never --platform linux/amd64 --network none \
+            --user "$(id -u):$(id -g)" \
+            --mount "type=bind,src=$PG30_ROOT,dst=$PG30_ROOT" \
+            -e "HOME=$PG30_ROOT" "$image" bash -euc '
+              test "$(uname -s):$(uname -m)" = Linux:x86_64
+              test "$(id -u)" != 0
+              getent passwd "$(id -u)" >/dev/null
+              for tool in python3 openssl realpath sha256sum timeout tr awk cut grep wc; do
+                command -v "$tool" >/dev/null
+              done
+              python3 -B -c "import pathlib,hashlib,json,ssl; assert pathlib.Path.home().is_dir()"
+              openssl version >/dev/null
+              test -O "$HOME" && test -w "$HOME"
+            ' > "$PG30_ROOT/own-preflight.private.log" 2>&1 || rc=$?
+          printf 'no_database_runtime_preflight_exit=%s\n' "$rc" > "$PG30_EVIDENCE/own-runtime-preflight.txt"
+          [[ "$rc" == 0 ]]
       - name: Build exact blue release and native PostgreSQL without starting it
         run: |
           set -euo pipefail
@@ -145,45 +208,6 @@ jobs:
           [[ "$(git -C "$dep" rev-parse "$OLD_JOURNAL_SHA^{commit}")" == "$OLD_JOURNAL_SHA" ]]
           mkdir -m 700 "$PG30_ROOT/own-legacy-src"
           git -C "$dep" archive "$OLD_JOURNAL_SHA" src | tar -xf - -C "$PG30_ROOT/own-legacy-src"
-      - name: Provision isolated test runtime (publisher remains unchanged)
-        run: |
-          set -Eeuo pipefail
-          umask 077
-          base=$(cat "$PG30_ROOT/publisher-image-id")
-          uid=$(id -u); gid=$(id -g)
-          [[ "$uid" =~ ^[1-9][0-9]*$ && "$gid" =~ ^[0-9]+$ ]]
-          # The original compiler image intentionally has no Python contract.
-          # Add tools only to a NEW test-runtime layer, after the archive comparison.
-          cid=$(docker create --pull=never --platform linux/amd64 --user 0:0 \
-            -e "OWN_UID=$uid" -e "OWN_GID=$gid" "$base" bash -euc '
-              dpkg-query -W -f="\${Package}\t\${Version}\n" | sort > /tmp/own-before
-              apt-get --error-on=any update
-              DEBIAN_FRONTEND=noninteractive apt-get -y --no-install-recommends install python3 openssl
-              dpkg-query -W -f="\${Package}\t\${Version}\n" | sort > /tmp/own-after
-              test -z "$(comm -23 /tmp/own-before /tmp/own-after)"
-              rm -f /tmp/own-before /tmp/own-after
-              if ! getent group "$OWN_GID" >/dev/null; then groupadd -g "$OWN_GID" own_fixture; fi
-              if ! getent passwd "$OWN_UID" >/dev/null; then
-                useradd -M -u "$OWN_UID" -g "$OWN_GID" -s /bin/bash own_fixture
-              fi
-              getent passwd "$OWN_UID" >/dev/null
-              python3 --version
-              openssl version
-            ')
-          [[ "$cid" =~ ^[0-9a-f]{64}$ ]]
-          trap 'docker rm "$cid" >/dev/null' EXIT
-          rc=0
-          docker start -a "$cid" > "$PG30_ROOT/own-runtime.private.log" 2>&1 || rc=$?
-          container_rc=$(docker inspect --format '{{.State.ExitCode}}' "$cid")
-          [[ "$rc" == 0 && "$container_rc" == 0 ]] || {
-            printf 'test_runtime=FAIL\nstart_exit=%s\ncontainer_exit=%s\n' "$rc" "$container_rc" > "$PG30_EVIDENCE/own-runtime.txt"
-            exit 2
-          }
-          image=$(docker commit "$cid")
-          [[ "$image" =~ ^sha256:[0-9a-f]{64}$ &&
-             "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" == linux/amd64 ]]
-          printf '%s\n' "$image" > "$PG30_ROOT/own-runtime-image-id"
-          printf 'test_runtime=PASS\noriginal_publisher_unchanged=true\n' > "$PG30_EVIDENCE/own-runtime.txt"
       - name: Execute independent OWN fixtures, no formal outage
         run: |
           set -Eeuo pipefail
@@ -232,6 +256,7 @@ jobs:
             ${{ env.PG30_EVIDENCE }}/identity.exit
             ${{ env.PG30_EVIDENCE }}/ownership.exit
             ${{ env.PG30_EVIDENCE }}/own-runtime.txt
+            ${{ env.PG30_EVIDENCE }}/own-runtime-preflight.txt
             ${{ env.PG30_EVIDENCE }}/own-stage.tsv
             ${{ env.PG30_EVIDENCE }}/own-cases.tsv
             ${{ env.PG30_EVIDENCE }}/own-native-recheck.json
