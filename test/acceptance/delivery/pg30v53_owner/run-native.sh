@@ -16,13 +16,36 @@ work=$(realpath -e -- "$4"); pg=$(realpath -e -- "$5"); oldsrc=$(realpath -e -- 
 unset PGHOST PGHOSTADDR PGPORT PGDATABASE PGUSER PGPASSWORD PGOPTIONS PGSERVICE PGSERVICEFILE ERL_LIBS
 export PATH="$root/otp/bin:$pg/bin:$PATH" LD_LIBRARY_PATH="$pg/lib" IMBOYENV=test
 export ERL_FLAGS="+S 2:2 +A 2" ERL_CRASH_DUMP=/dev/null
+# Public diagnostics contain only fixed stage names, command names and rc/line;
+# never publish shell traces, SQL errors, credentials or private fixture logs.
+diag="$root/evidence/own-stage.tsv"
+[[ ! -e "$diag" && ! -L "$diag" && -O "$root/evidence" ]]
+printf 'stage\tstatus\tcode\tline\n' > "$diag"
+stage=entry
+trap 'rc=$?; printf "%s\tFAIL\t%s\t%s\n" "$stage" "$rc" "$LINENO" >> "$diag"' ERR
+mark() {
+    stage=$1
+    printf '%s\tSTART\t0\t0\n' "$stage" >> "$diag"
+}
+mark runtime_commands
+for tool in python3 openssl postgres initdb pg_ctl createdb psql pg_isready erlc erl escript timeout sha256sum; do
+    if ! command -v "$tool" >/dev/null; then
+        printf 'missing_%s\tFAIL\t127\t0\n' "$tool" >> "$diag"
+        exit 127
+    fi
+done
+getent passwd "$(id -u)" >/dev/null
+python3 --version
+mark frozen_source
 [[ $(postgres --version) == 'postgres (PostgreSQL) 18.7' ]]
 [[ $(awk '/^dep_imboy_journal = / {print $NF}' "$work/include/deps.mk") == 0227e190929ac032f775ee416661b846ae1cec7c ]]
 mkdir -m 700 "$out"
+mark verify_release
 # Verify each built release at entry; never compile any candidate production BEAM in a test.
 for release in "$blue" "$green"; do
   (cd "$release" && sha256sum --quiet -c BUILD_FILES.sha256)
 done
+mark verify_source_metadata
 python3 - "$self/frozen-identity.json" "$blue" "$green" <<'PY'
 import json, pathlib, sys
 pin=json.load(open(sys.argv[1]))
@@ -42,6 +65,7 @@ OWN_CURRENT_JOURNAL_BEAM=$(printf '%s\n' "$blue"/lib/imboy_journal-*/ebin)
 export OWN_OLD_BEAM="$out/legacy-beam"; mkdir "$OWN_OLD_BEAM"
 ra_beam=$(printf '%s\n' "$blue"/lib/ra-*/ebin)
 [[ -d "$ra_beam" && "$ra_beam" != *$'\n'* ]]
+mark legacy_compile
 erlc -Werror -pa "$ra_beam" -o "$OWN_OLD_BEAM" "$oldsrc"/src/*.erl
 cp "$oldsrc/src/imboy_journal.app.src" "$OWN_OLD_BEAM/imboy_journal.app"
 export M="$work/scripts/ops/migration" LAB_BIN="$pg/bin"
@@ -69,6 +93,7 @@ cleanup_pg() {
     pg_pid=; stopped=0
 }
 trap cleanup_pg EXIT
+mark check_manifest
 (cd "$self" && sha256sum --quiet -c shared.sha256)
 case_list=$(python3 - "$self/case-manifest.json" <<'PY'
 import json,sys
@@ -88,6 +113,7 @@ printf 'case\texit\tstatus\tlog_sha256\n' > "$out/cases.tsv"
 overall=0
 while IFS= read -r name; do
     [[ "$name" =~ ^[a-z_]+$ && -d "$self/cases/$name" ]] || exit 2
+    mark "case_${name}_setup"
     case_dir="$out/$name"; mkdir -m 700 "$case_dir"
     export OWN_CASE_DIR="$case_dir" OWN_DRIVER_BEAM="$case_dir/driver-beam"
     mkdir "$OWN_DRIVER_BEAM" "$case_dir/run"
@@ -99,9 +125,11 @@ while IFS= read -r name; do
         # Own a new socket-only cluster per case; no network or existing DB.
         export SOCK="$case_dir/sock" PGHOST="$case_dir/sock" PGPORT=5432 PGUSER=postgres PGDATABASE=imboy_pg30_isolated
         mkdir -m 700 "$SOCK"
+        mark "case_${name}_initdb"
         initdb --no-locale --encoding=UTF8 --username=postgres --auth-local=trust --auth-host=reject -D "$case_dir/data" > "$case_dir/initdb.private.log" 2>&1
         # Socket path can exceed OS unix socket path limit if long run name.
         [[ ${#SOCK} -lt 90 ]]
+        mark "case_${name}_postgres"
         pg_ctl -D "$case_dir/data" -l "$case_dir/postgres.private.log" -o "-k $SOCK -c listen_addresses='' -p 5432 -c shared_preload_libraries=pg_jieba,timescaledb,pg_stat_statements -c timescaledb.telemetry_level=off -c track_commit_timestamp=on -c max_prepared_transactions=4" -w start
         pg_pid=$(head -1 "$case_dir/data/postmaster.pid"); [[ "$pg_pid" =~ ^[0-9]+$ && "$(readlink -f "/proc/$pg_pid/cwd")" == "$case_dir/data" ]]
         createdb -h "$SOCK" -p 5432 -U postgres imboy_pg30_isolated
@@ -124,8 +152,10 @@ CREATE EXTENSION IF NOT EXISTS unaccent;
 CREATE EXTENSION IF NOT EXISTS intarray;
 CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
 SQL
+        mark "case_${name}_migration"
         PGUSER=imboy IMBOY_DIR="$work" "$root/otp/bin/escript" "$M/drill_migrate.escript" up > "$case_dir/migration.private.log" 2>&1
         [[ $(psql -XqAt -v ON_ERROR_STOP=1 -c "SELECT version||'|'||dirty FROM schema_migrations") == '413|false' ]]
+        mark "case_${name}_witness"
         psql -XqAt -v ON_ERROR_STOP=1 -f "$M/witness/install.sql" > "$case_dir/install.private.log"
         psql -XqAt -v ON_ERROR_STOP=1 -f "$M/witness/vector_check.sql" > "$case_dir/vector.log"
         grep -q 'witness_vector=OK' "$case_dir/vector.log"
@@ -155,8 +185,10 @@ SQL
             psql -XqAt -v ON_ERROR_STOP=1 -f "$self/held_seed.sql"
         fi
         (cd "$case_dir/run"; sh "$self/tls.sh" > "$case_dir/tls.private.log" 2>&1)
+        mark "case_${name}_compile"
         erlc -Werror -pa "$blue"/lib/*/ebin -o "$OWN_DRIVER_BEAM" "$self/cases/$name/"*.erl
         export RUN_DIR="$case_dir/run" PG30_TEST_RA_OVERLAY_DIR="$OWN_DRIVER_BEAM"
+        mark "case_${name}_run"
         (
           cd "$case_dir/run"
           timeout --kill-after=5s 120s erl +S 2:2 +A 2 -noshell -no_dot_erlang -pa "$blue"/lib/*/ebin -pa "$OWN_DRIVER_BEAM" -eval "true=joint:run(),halt(0)."
@@ -184,6 +216,7 @@ SQL
         if wait "$beam_pid"; then rc=0; else rc=$?; fi
         cleanup_pg
     fi
+    mark "case_${name}_receipt"
     # Never upload the full logs; may contain synthetic secret material.
     : > "$case_dir/result.log"
     if [[ -f "$case_dir/pg-binding.log" ]]; then cat "$case_dir/pg-binding.log" >> "$case_dir/result.log"; fi

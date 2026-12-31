@@ -1,5 +1,6 @@
 name: PG30 V5.3 native ownership recheck (no formal stop)
-# Dedicated new-ref-only runner. Rebuilds the frozen pair, compares the original
+# Dedicated isolated runner; explicitly authorized non-forced updates may retry.
+# Rebuilds the frozen pair, compares the original
 # C17 digests and runs ONLY the independent ownership matrix. It cannot call
 # the formal long-window controller or overwrite historical receipts.
 on:
@@ -15,7 +16,7 @@ concurrency:
 
 jobs:
   native-own:
-    if: github.repository == 'imboy-pub/imboy' && github.event.created && !github.event.forced && !github.event.deleted && github.run_attempt == 1
+    if: github.repository == 'imboy-pub/imboy' && !github.event.forced && !github.event.deleted && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     defaults:
@@ -144,12 +145,51 @@ jobs:
           [[ "$(git -C "$dep" rev-parse "$OLD_JOURNAL_SHA^{commit}")" == "$OLD_JOURNAL_SHA" ]]
           mkdir -m 700 "$PG30_ROOT/own-legacy-src"
           git -C "$dep" archive "$OLD_JOURNAL_SHA" src | tar -xf - -C "$PG30_ROOT/own-legacy-src"
+      - name: Provision isolated test runtime (publisher remains unchanged)
+        run: |
+          set -Eeuo pipefail
+          umask 077
+          base=$(cat "$PG30_ROOT/publisher-image-id")
+          uid=$(id -u); gid=$(id -g)
+          [[ "$uid" =~ ^[1-9][0-9]*$ && "$gid" =~ ^[0-9]+$ ]]
+          # The original compiler image intentionally has no Python contract.
+          # Add tools only to a NEW test-runtime layer, after the archive comparison.
+          cid=$(docker create --pull=never --platform linux/amd64 --user 0:0 \
+            -e "OWN_UID=$uid" -e "OWN_GID=$gid" "$base" bash -euc '
+              dpkg-query -W -f="\${Package}\t\${Version}\n" | sort > /tmp/own-before
+              apt-get --error-on=any update
+              DEBIAN_FRONTEND=noninteractive apt-get -y --no-install-recommends install python3 openssl
+              dpkg-query -W -f="\${Package}\t\${Version}\n" | sort > /tmp/own-after
+              test -z "$(comm -23 /tmp/own-before /tmp/own-after)"
+              rm -f /tmp/own-before /tmp/own-after
+              if ! getent group "$OWN_GID" >/dev/null; then groupadd -g "$OWN_GID" own_fixture; fi
+              if ! getent passwd "$OWN_UID" >/dev/null; then
+                useradd -M -u "$OWN_UID" -g "$OWN_GID" -s /bin/bash own_fixture
+              fi
+              getent passwd "$OWN_UID" >/dev/null
+              python3 --version
+              openssl version
+            ')
+          [[ "$cid" =~ ^[0-9a-f]{64}$ ]]
+          trap 'docker rm "$cid" >/dev/null' EXIT
+          rc=0
+          docker start -a "$cid" > "$PG30_ROOT/own-runtime.private.log" 2>&1 || rc=$?
+          container_rc=$(docker inspect --format '{{.State.ExitCode}}' "$cid")
+          [[ "$rc" == 0 && "$container_rc" == 0 ]] || {
+            printf 'test_runtime=FAIL\nstart_exit=%s\ncontainer_exit=%s\n' "$rc" "$container_rc" > "$PG30_EVIDENCE/own-runtime.txt"
+            exit 2
+          }
+          image=$(docker commit "$cid")
+          [[ "$image" =~ ^sha256:[0-9a-f]{64}$ &&
+             "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" == linux/amd64 ]]
+          printf '%s\n' "$image" > "$PG30_ROOT/own-runtime-image-id"
+          printf 'test_runtime=PASS\noriginal_publisher_unchanged=true\n' > "$PG30_EVIDENCE/own-runtime.txt"
       - name: Execute independent OWN fixtures, no formal outage
         run: |
           set -Eeuo pipefail
           suite="$GITHUB_WORKSPACE/acceptance-lane/test/acceptance/delivery/pg30v53_owner"
           pg=/opt/imboy/runtime/postgresql
-          image=$(cat "$PG30_ROOT/publisher-image-id")
+          image=$(cat "$PG30_ROOT/own-runtime-image-id")
           rc=0
           docker run --rm --pull=never --network none --platform linux/amd64 --cpus 3 --memory 4g \
             --user "$(id -u):$(id -g)" \
@@ -191,6 +231,8 @@ jobs:
             ${{ env.PG30_EVIDENCE }}/reproduction-identity.json
             ${{ env.PG30_EVIDENCE }}/identity.exit
             ${{ env.PG30_EVIDENCE }}/ownership.exit
+            ${{ env.PG30_EVIDENCE }}/own-runtime.txt
+            ${{ env.PG30_EVIDENCE }}/own-stage.tsv
             ${{ env.PG30_EVIDENCE }}/own-cases.tsv
             ${{ env.PG30_EVIDENCE }}/own-native-recheck.json
             ${{ env.PG30_EVIDENCE }}/window-verdict.txt
