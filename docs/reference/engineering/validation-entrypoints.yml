@@ -529,6 +529,8 @@ unmapped_ci_commands:
   - {command: "scripts/ci/impact_analysis.py", reason: "ci-impact affected-job selection plumbing"}
   - {command: "scripts/ci/native-eunit-bootstrap.sh", reason: "self-hosted native EUnit lane bootstrap (hardware runner fleet; resources not redeclared here)"}
   - {command: "scripts/ci/native-eunit-run.sh", reason: "self-hosted native EUnit lane runner (hardware runner fleet; resources not redeclared here)"}
+  - {command: "scripts/ci/pg30-v53/ghcr_411_lane.sh", reason: "PG30 private dual-slot rehearsal CI artifact transport: inputs verifies pinned private inputs; publish-t6 pushes and reads back sealed OCI. Invoked only as scoped CI plumbing by pg30-rehearsal-job/dualslot-rehearsal and pg30-x64-dualslot-rehearsal/publish-t6; not standalone product acceptance."}
+  - {command: "scripts/ci/pg30-v53/prepare_oras.sh", reason: "PG30 private dual-slot rehearsal CI toolchain setup: downloads, hashes and extracts pinned ORAS for the scoped artifact transport; same two workflow jobs, not a product validation entrypoint."}
   - {command: "scripts/ci/receipt_producer.py", reason: "ci-impact receipt plumbing"}
   - {command: "scripts/ci/verify_lee5_evidence.py", reason: "audits the lee5-acceptance entrypoint's evidence dir after the run"}
   - {command: "scripts/ops/migration/drill_migrate.escript", reason: "migration drill escript applying migrations to the job-owned scratch PG fixture (setup step, not a standalone gate)"}
