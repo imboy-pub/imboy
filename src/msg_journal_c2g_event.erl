@@ -249,6 +249,20 @@ human_origin(
 human_origin(_, _) ->
     invalid.
 
+message_payload(
+    4,
+    Group,
+    #{
+        <<"msg_type">> := Type,
+        <<"payload">> := Payload,
+        <<"from_id">> := Actor,
+        <<"sender_did">> := Device
+    } = Body
+) when map_size(Body) =:= 7, is_map(Payload) ->
+    case msg_c2g_attachment_logic:valid_body(Type, Payload, Actor, Group, Device) of
+        true -> {Type, Payload};
+        false -> invalid
+    end;
 message_payload(1, _, #{<<"text">> := Text} = Body) when is_binary(Text), byte_size(Text) > 0 ->
     Data = #{<<"content">> => Text, <<"text">> => Text},
     {<<"text">>, maps:merge(Data, maps:with([<<"agent_task">>], Body))};

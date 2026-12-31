@@ -66,7 +66,8 @@ project(
                     _ ->
                         Stage1
                 end,
-            ok = materialize(Conn, Stage2, ReplyMeta, Data),
+            Stage3 = attachment_stage(Stage2, Body),
+            ok = materialize(Conn, Stage3, ReplyMeta, Data),
             project_enterprise_origin(Conn, Id, Sender, Group, Body);
         _ ->
             elib_pg:abort({rollback, invalid_c2g_journal_event})
@@ -170,9 +171,37 @@ materialize(
             {ok, []} -> existing_snapshot(Conn, Id, Created);
             {error, Reason} -> elib_pg:abort({rollback, {c2g_snapshot_projection_failed, Reason}})
         end,
-    msg_c2g_repo:write_staged_msg_tx(
+    ok = msg_c2g_repo:write_staged_msg_tx(
         Conn, Stage, ReplyMeta, Snapshot, Payload, integer_to_binary(Gid)
-    ).
+    ),
+    project_attachment_anchor(Conn, Stage, Data).
+
+attachment_stage(Stage, #{msg_type := Type} = Body) when
+    Type =:= <<"file">>; Type =:= <<"image">>
+->
+    Stage#{attachment_request_hash => msg_c2g_attachment_logic:request_hash(Body)};
+attachment_stage(Stage, _) ->
+    Stage.
+
+project_attachment_anchor(
+    Conn,
+    #{
+        msg_type := Type,
+        msg_id := Id,
+        from_id := Sender,
+        to_id := Group,
+        conv_seq := Seq,
+        attachment_request_hash := Digest
+    },
+    #{<<"uri">> := Key}
+) when Type =:= <<"file">>; Type =:= <<"image">> ->
+    msg_c2g_attachment_repo:project_anchor(Conn, Id, Sender, Group, Seq, Key, Digest);
+project_attachment_anchor(_, #{msg_type := Type}, _) when
+    Type =:= <<"file">>; Type =:= <<"image">>
+->
+    throw({rollback, invalid_c2g_attachment_reference});
+project_attachment_anchor(_, _, _) ->
+    ok.
 
 existing_snapshot(Conn, Id, Created) ->
     Sql =

@@ -10,6 +10,30 @@
 
 -spec route(binary(), pos_integer(), binary(), integer(), map()) -> ok | {reply, map()}.
 route(Id, Uid, To, Group, Data) ->
+    case
+        imboy_policy:validate_e2ee_frame(
+            maps:get(<<"msg_type">>, Data, <<>>),
+            maps:get(<<"action">>, Data, <<>>),
+            maps:get(<<"e2ee">>, Data, null)
+        )
+    of
+        ok ->
+            route_allowed(Id, Uid, To, Group, Data);
+        {error, Reason} ->
+            msg_journal_send_reply:policy_violation(Id, Reason)
+    end.
+
+route_allowed(Id, Uid, To, Group, #{<<"msg_type">> := Type} = Data) when
+    Type =:= <<"file">>; Type =:= <<"image">>
+->
+    case msg_journal_c2g_schema_gate:attachments_enabled() of
+        true -> route_ready(Id, Uid, To, Group, Data);
+        false -> unavailable(Id, To)
+    end;
+route_allowed(Id, Uid, To, Group, Data) ->
+    route_ready(Id, Uid, To, Group, Data).
+
+route_ready(Id, Uid, To, Group, Data) ->
     Timeout = application:get_env(imboy_journal, default_timeout, 5000),
     Partition = msg_archive_repo:conv_key(<<"c2g">>, Uid, Group),
     case msg_journal_route_lease:partition_cutover(Partition, Timeout) of
@@ -31,6 +55,43 @@ route(Id, Uid, To, Group, Data) ->
             unavailable(Id, To)
     end.
 
+append(Id, Uid, To, Group, #{<<"msg_type">> := Type} = Data, Mapping, Epoch, Timeout) when
+    Type =:= <<"file">>; Type =:= <<"image">>
+->
+    Auth = maps:get(journal_auth_context, Data, #{}),
+    case msg_journal_ws_session:group_text_proof(Auth) of
+        {ok, #{actor := Uid, device := Device} = Proof} ->
+            case msg_c2g_attachment_logic:admit(Id, Uid, Group, Data) of
+                {ok, #{sender_did := Device} = Body, Token} ->
+                    Result = msg_journal_writer:append_group_attachment(
+                        Body, Mapping, Proof, Timeout
+                    ),
+                    ok = finish_attachment(Id, Token, Result),
+                    case Result of
+                        {ok, Kind, Seq, #{event_id := EventId}} ->
+                            Ack = message_policy:build_server_ack(Id, elib_dt:millisecond()),
+                            self() !
+                                {journal_commit_ack, Ack#{
+                                    <<"type">> => <<"C2G_SERVER_ACK">>, <<"conv_seq">> => Seq
+                                }},
+                            notify(Kind, Group, Epoch, EventId, Timeout);
+                        {error, {not_appended, encrypted_message_required}} ->
+                            msg_journal_send_reply:policy_violation(
+                                Id, <<"encrypted_message_required">>
+                            );
+                        {error, _} ->
+                            unavailable(Id, To)
+                    end;
+                {error, <<"encrypted_message_required">>} ->
+                    msg_journal_send_reply:policy_violation(Id, <<"encrypted_message_required">>);
+                _ ->
+                    unavailable(Id, To)
+            end;
+        {error, plaintext_forbidden} ->
+            msg_journal_send_reply:policy_violation(Id, <<"encrypted_message_required">>);
+        {error, _} ->
+            unavailable(Id, To)
+    end;
 append(Id, Uid, To, Group, Data, Mapping, Epoch, Timeout) ->
     Auth = maps:get(journal_auth_context, Data, #{}),
     case group_text(Group, Data) of
@@ -73,6 +134,12 @@ append(Id, Uid, To, Group, Data, Mapping, Epoch, Timeout) ->
         unsupported ->
             unavailable(Id, To)
     end.
+
+finish_attachment(Id, Token, {error, {not_appended, _}}) ->
+    msg_c2g_attachment_repo:finish(Id, Token, definite_reject);
+finish_attachment(Id, Token, _) ->
+    %% Both commit (until projection) and ambiguous outcomes retain the reservation.
+    msg_c2g_attachment_repo:finish(Id, Token, uncertain).
 
 group_text(
     Group,

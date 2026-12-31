@@ -131,6 +131,11 @@ real_garage_intent_rollback(C, Old) ->
                         X, <<"UPDATE attachment SET referer_time=0 WHERE id=$1">>, [Id]
                     ),
                     {ok, true} = attachment_repo:refresh_gc_verified_tx(X, Key),
+                    %% Actual retained-reference ordering, using the real Garage
+                    %% object and PG intent in a rollback-only owned transaction.
+                    %% No Ra append is invoked; the synthetic pending marker is
+                    %% deliberately removed before testing the opposite order.
+                    ok = pending_reservation_blocks_gc(X, Id, Key),
                     ok = attachment_repo:intent_ordinary_delete_tx(
                         X, Key, <<"synthetic orphan test">>
                     ),
@@ -148,6 +153,7 @@ real_garage_intent_rollback(C, Old) ->
                             >>,
                             [Key]
                         ),
+                    {error, tombstone} = attachment_repo:bind_reference_lock_tx(X, Key),
                     throw(synthetic_intent_rollback)
                 end,
                 [{reraise, false}]
@@ -169,6 +175,44 @@ real_garage_intent_rollback(C, Old) ->
         end,
         restore_garage(SavedGarage)
     end.
+
+%% Pending wins: refresh refuses, and a deliberately stale true cache bit
+%% cannot bypass the authoritative intent's locked reference check.
+pending_reservation_blocks_gc(Conn, Id, Key) ->
+    MsgId = <<"synthetic-gc-order">>,
+    {ok, 1} = elib_pg:execute(
+        Conn,
+        <<
+            "INSERT INTO public.c2g_attachment_reservation "
+            "(attachment_id,msg_id,creator_user_id,group_id,object_key,request_hash) "
+            "VALUES($1,$2,700001,995301,$3,$4)"
+        >>,
+        [Id, MsgId, Key, binary:copy(<<"a">>, 64)]
+    ),
+    ?assertEqual({ok, false}, attachment_repo:refresh_gc_verified_tx(Conn, Key)),
+    %% Explicit synthetic stale-cache witness; not changing any production guard.
+    {ok, 1} = elib_pg:execute(Conn, <<"UPDATE attachment SET gc_verified=true WHERE id=$1">>, [Id]),
+    ?assertEqual(
+        {error, intent_conflict},
+        attachment_repo:intent_ordinary_delete_tx(
+            Conn, Key, <<"synthetic pending group reference">>
+        )
+    ),
+    {ok, [#{<<"lifecycle_state">> := <<"live">>}]} = elib_pg:query(
+        Conn, <<"SELECT lifecycle_state FROM attachment WHERE id=$1">>, [Id]
+    ),
+    {ok, []} = elib_pg:query(
+        Conn, <<"SELECT path FROM attachment_object_deletion WHERE path=$1">>, [Key]
+    ),
+    %% Test-owned marker only, known no append; normal product never bulk-deletes
+    %% unknown reservations. Now test actual GC wins in the surrounding transaction.
+    {ok, 1} = elib_pg:execute(
+        Conn,
+        <<"DELETE FROM public.c2g_attachment_reservation WHERE attachment_id=$1 AND msg_id=$2">>,
+        [Id, MsgId]
+    ),
+    {ok, true} = attachment_repo:refresh_gc_verified_tx(Conn, Key),
+    ok.
 
 restore_garage({ok, V}) -> ok = application:set_env(imboy, garage, V);
 restore_garage(undefined) -> ok = application:unset_env(imboy, garage).

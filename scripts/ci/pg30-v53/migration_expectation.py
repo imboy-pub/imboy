@@ -22,7 +22,8 @@ from pathlib import Path
 LEGACY_HEAD = 413                      # pre-unify V5.3 rehearsal fixture contract
 UNIFIED_VERSIONS = frozenset({412, 413, 414})
 UNIFIED_HEAD = 414
-ADMITTED_HEADS = (LEGACY_HEAD, UNIFIED_HEAD)  # gates admitting legacy-413 evidence too
+SUPPORTED_UNIFIED_HEADS = (UNIFIED_HEAD, 415, 416)
+ADMITTED_HEADS = (LEGACY_HEAD, *SUPPORTED_UNIFIED_HEADS)  # legacy proofs keep exact pins
 _UP_NAME = re.compile(r"(\d{8})_.+\.up\.sql")
 
 
@@ -44,8 +45,10 @@ def expected_head(repo_root):
 
 
 def require_unified_corpus(repo_root, require):
-    """Assert the candidate carries exactly the unified V5.3-RC corpus (head 414)."""
+    """Require the unified V5.3-RC corpus and consecutive admitted successor migrations."""
     versions = corpus_versions(repo_root)
-    require(UNIFIED_VERSIONS <= versions and max(versions) == UNIFIED_HEAD,
+    head = max(versions)
+    required = UNIFIED_VERSIONS | frozenset(v for v in SUPPORTED_UNIFIED_HEADS if UNIFIED_HEAD < v <= head)
+    require(head in SUPPORTED_UNIFIED_HEADS and required <= versions,
             "candidate migration corpus is not the unified V5.3-RC set")
-    return max(versions)
+    return head

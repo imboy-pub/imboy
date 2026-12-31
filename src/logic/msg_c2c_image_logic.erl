@@ -1,5 +1,5 @@
 -module(msg_c2c_image_logic).
--export([admit/3, valid_body/5]).
+-export([admit/3, valid_body/5, valid_typed_body/5]).
 
 %% Additional authorization for unencrypted personal attachments. The normal
 %% device, peer, deployment policy and Journal append checks still apply.
@@ -36,6 +36,23 @@ valid_body(Type, #{<<"uri">> := Key, <<"size">> := Size} = Body, From, To, Did) 
         fields(Type, maps:without([<<"peer_id">>, <<"sender_did">>, <<"sender_dtype">>], Body));
 valid_body(_, _, _, _, _) ->
     false.
+
+%% Group and organizational wire images preserve the plaintext SHA-256.
+%% Keep the historical personal C2C validator unchanged. Callers must bind a
+%% supplied digest to the actual confirmed object before Journal admission.
+-spec valid_typed_body(binary(), map(), pos_integer(), pos_integer(), binary()) -> boolean().
+valid_typed_body(<<"image">>, Body, From, To, Did) when is_map(Body) ->
+    case maps:take(<<"file_hash256">>, Body) of
+        {Sha, Basic} when is_binary(Sha), byte_size(Sha) =:= 64 ->
+            re:run(Sha, <<"^[a-f0-9]{64}$">>, [{capture, none}]) =:= match andalso
+                valid_body(<<"image">>, Basic, From, To, Did);
+        error ->
+            valid_body(<<"image">>, Body, From, To, Did);
+        _ ->
+            false
+    end;
+valid_typed_body(Type, Body, From, To, Did) ->
+    valid_body(Type, Body, From, To, Did).
 
 fields(<<"image">>, Body) ->
     maps:fold(fun(K, V, Valid) -> Valid andalso field(K, V) end, true, Body);

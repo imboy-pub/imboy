@@ -175,8 +175,18 @@ plaintext_context(MsgId, Uid, ToId, Conv, Org, Data) ->
                         Org, Conv, Uid, ToId, Data1
                     )
                 of
-                    true -> msg_c2c_logic:journal_org_attachment_context(MsgId, Uid, ToId, Data1);
-                    false -> {error, attachment_not_confirmed}
+                    {ok, Guards} ->
+                        case
+                            msg_c2c_logic:journal_org_attachment_context(MsgId, Uid, ToId, Data1)
+                        of
+                            {ok, Context, Event} ->
+                                {ok, Context#{organization_revision_preconditions => Guards},
+                                    Event};
+                            {error, _} = Error ->
+                                Error
+                        end;
+                    false ->
+                        {error, attachment_not_confirmed}
                 end;
             _ ->
                 msg_c2c_logic:journal_text_context(MsgId, Uid, ToId, Data1)
@@ -278,7 +288,24 @@ cutover_mapping(Uid, ToId, Data, Timeout) ->
 
 append_journal(MsgId, To, Auth, Conv, Org, Peer, Context, Event, Mapping, Proof, Timeout) ->
     Epoch = maps:get(cutover_epoch, Mapping),
-    case msg_journal_writer:append_context_with_lease(Context, Epoch, Proof, Timeout) of
+    Result =
+        case Context of
+            #{
+                msg_type := Type,
+                e2ee := null,
+                organization_revision_preconditions := [_ | _] = Guards
+            } when
+                Type =:= <<"file">>; Type =:= <<"image">>
+            ->
+                msg_journal_writer:append_context_with_lease_and_revisions(
+                    Context, Epoch, Proof, Guards, Timeout
+                );
+            #{msg_type := Type, e2ee := null} when Type =:= <<"file">>; Type =:= <<"image">> ->
+                {error, missing_organization_attachment_preconditions};
+            _ ->
+                msg_journal_writer:append_context_with_lease(Context, Epoch, Proof, Timeout)
+        end,
+    case Result of
         {ok, Kind, Partition, JournalSeq} when Kind =:= new; Kind =:= duplicate ->
             committed(Kind, MsgId, To, Partition, JournalSeq, Event, Mapping, Context, Org, Conv);
         {error, lease_fence_mismatch} = Mismatch ->

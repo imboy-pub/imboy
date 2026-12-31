@@ -195,6 +195,13 @@ tables:
     mechanism: append-only，随消息治理域处置
     review: self-evident
     retention: follows message governance
+  c2g_attachment_reservation:
+    action: retain
+    owner: messages
+    reason: 群附件待定Journal受理引用、不可变消息ID与投影序号，防止未知结果误回收或重复绑定
+    mechanism: 未决保持引用直到权威拒绝或投影；已提交按群消息及附件治理删除处置，撤权不恢复访问
+    review: pending-owner
+    retention: follows message governance and pending outcome reconciliation
   c2g_forward_edit_fact:
     action: retain
     owner: messages

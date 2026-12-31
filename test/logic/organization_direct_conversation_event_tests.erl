@@ -146,6 +146,86 @@ owns_frame_and_selection_test() ->
         InvalidSelections
     ).
 
+guarded_writer_retry_keeps_exact_tenure_and_never_falls_back_test_() ->
+    {timeout, 30, fun() -> pure_mock_fixture:run(fun guarded_writer_retry/0) end}.
+
+guarded_writer_retry() ->
+    Context = (context())#{
+        conversation_kind => ?KIND,
+        conversation_id => 42,
+        action => <<>>,
+        e2ee => null,
+        msg_type => <<"file">>,
+        payload_json => <<"{\"uri\":\"u1001/org_dm/file.bin\",\"size\":42}">>,
+        reply_to_msg_id => null,
+        reply_to_from_id => null,
+        reply_snippet => null
+    },
+    {ok, Old0} = msg_journal_c2c_event:encode(Context),
+    Old = Old0#{event_type => <<"message.c2c.accepted">>, revision_preconditions_required => true},
+    Expected = [
+        {<<"organization-member:9:1001">>, 7, <<"member">>},
+        {<<"organization-member:9:2002">>, 8, <<"member">>}
+    ],
+    Digest = crypto:hash(
+        sha256,
+        term_to_binary(
+            lists:sort(Expected),
+            [deterministic, {minor_version, 2}]
+        )
+    ),
+    Stored = Old#{partition_seq => 91, revision_precondition_digest => Digest},
+    NewContext = Context#{
+        server_ts => <<"2026-12-04T10:00:01.000Z">>,
+        accepted_at => <<"2026-12-04T10:00:01.000Z">>
+    },
+    pure_mock_fixture:with_mocks(
+        [
+            {msg_journal_route_lease, [
+                {append_if_owner_and_revisions, 5, fun(E, 1, #{actor := 1001}, Guard, _) ->
+                    ?assertEqual(true, maps:get(revision_preconditions_required, E)),
+                    ?assertNot(maps:is_key(revision_precondition_digest, E)),
+                    case E =:= Old andalso Guard =:= Expected of
+                        true ->
+                            {ok,
+                                {ok, duplicate, maps:get(event_id, E), maps:get(partition_key, E),
+                                    91},
+                                leader};
+                        false ->
+                            {ok, {error, idempotency_conflict}, leader}
+                    end
+                end}
+            ]},
+            {msg_journal_route_ops, [
+                {get_event, 2, fun(_, _) -> {ok, {ok, Stored}, leader} end}
+            ]}
+        ],
+        fun() ->
+            ?assertEqual(
+                {ok, duplicate, maps:get(partition_key, Old), 91},
+                msg_journal_writer:append_context_with_lease_and_revisions(
+                    NewContext, 1, #{actor => 1001}, Expected, 5000
+                )
+            ),
+            ?assertEqual(
+                2, meck:num_calls(msg_journal_route_lease, append_if_owner_and_revisions, 5)
+            ),
+            %% Same msg_id after rehire carries another revision. Even an existing
+            %% successful read receipt cannot grant a duplicate across tenure.
+            Changed = [{<<"organization-member:9:1001">>, 9, <<"member">>} | tl(Expected)],
+            ?assertEqual(
+                {error, idempotency_conflict},
+                msg_journal_writer:append_context_with_lease_and_revisions(
+                    NewContext, 1, #{actor => 1001}, Changed, 5000
+                )
+            ),
+            ?assertEqual(
+                3, meck:num_calls(msg_journal_route_lease, append_if_owner_and_revisions, 5)
+            ),
+            ?assertEqual(0, meck:num_calls(msg_journal_route_lease, append_if_owner_and_lease, 4))
+        end
+    ).
+
 context() ->
     #{
         msg_id => <<"client-msg-1">>,

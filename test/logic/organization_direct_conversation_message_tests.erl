@@ -162,7 +162,9 @@ plain_org_attachments_use_confirmed_organization_scope_and_canonical_event_test(
         ?assertEqual(
             2, meck:num_calls(organization_direct_conversation_attachment_logic, admit, 5)
         ),
-        ?assertEqual(2, meck:num_calls(msg_journal_writer, append_context_with_lease, 4)),
+        ?assertEqual(
+            2, meck:num_calls(msg_journal_writer, append_context_with_lease_and_revisions, 5)
+        ),
         put(attachment_admit, false),
         Bad = (base_data())#{
             <<"msg_type">> => <<"file">>,
@@ -170,7 +172,9 @@ plain_org_attachments_use_confirmed_organization_scope_and_canonical_event_test(
         },
         {reply, Reply} = ?LOGIC:send(<<"org-unconfirmed">>, ?SENDER, <<"202">>, ?PEER, Bad),
         ?assertEqual(<<"service_unavailable">>, maps:get(<<"action">>, Reply)),
-        ?assertEqual(2, meck:num_calls(msg_journal_writer, append_context_with_lease, 4))
+        ?assertEqual(
+            2, meck:num_calls(msg_journal_writer, append_context_with_lease_and_revisions, 5)
+        )
     end).
 
 same_org_attachment_retry_does_not_redeliver_and_revoked_reference_cannot_reauthorise_test() ->
@@ -192,8 +196,30 @@ same_org_attachment_retry_does_not_redeliver_and_revoked_reference_cannot_reauth
         put(attachment_admit, false),
         {reply, Reply} = ?LOGIC:send(Id, ?SENDER, <<"202">>, ?PEER, Data),
         ?assertEqual(<<"service_unavailable">>, maps:get(<<"action">>, Reply)),
-        ?assertEqual(2, meck:num_calls(msg_journal_writer, append_context_with_lease, 4)),
+        ?assertEqual(
+            2, meck:num_calls(msg_journal_writer, append_context_with_lease_and_revisions, 5)
+        ),
         ?assertEqual(1, meck:num_calls(msg_journal_c2c_delivery, after_append, 3))
+    end).
+
+attachment_guard_rejection_never_falls_back_to_old_append_test() ->
+    with_mocks(fun() ->
+        put(encrypted_allowed, false),
+        Data = (base_data())#{
+            <<"msg_type">> => <<"file">>,
+            <<"payload">> => #{<<"uri">> => <<"u101/org_dm/confirmed.bin">>, <<"size">> => 42}
+        },
+        %% The caller obtained the old membership guard, then a mutation won the
+        %% Ra order before the guarded append. No old writer retry is permitted.
+        put(append_result, {error, revision_precondition_failed}),
+        {reply, Reply} = ?LOGIC:send(<<"org-interposed">>, ?SENDER, <<"202">>, ?PEER, Data),
+        ?assertEqual(<<"service_unavailable">>, maps:get(<<"action">>, Reply)),
+        ?assertEqual(attachment_guards(), get(captured_guards)),
+        ?assertEqual(0, meck:num_calls(msg_journal_writer, append_context_with_lease, 4)),
+        ?assertEqual(
+            1, meck:num_calls(msg_journal_writer, append_context_with_lease_and_revisions, 5)
+        ),
+        ?assertEqual(0, meck:num_calls(msg_journal_c2c_delivery, after_append, 3))
     end).
 
 malformed_selection_never_downgrades_to_personal_test() ->
@@ -334,6 +360,7 @@ with_mocks(Fun) ->
                 lease_result,
                 append_result,
                 captured_context,
+                captured_guards,
                 captured_clear,
                 run_async,
                 captured_push,
@@ -345,13 +372,14 @@ with_mocks(Fun) ->
 put_defaults() ->
     put(configured_required, {ok, false}),
     put(encrypted_allowed, true),
-    put(attachment_admit, true),
+    put(attachment_admit, {ok, attachment_guards()}),
     put(pair_org, {ok, ?ORG}),
     put(admit_result, {ok, #{sender => #{}, peer => #{}}}),
     put(cutover_result, {journal, mapping()}),
     put(lease_result, {ok, {#{proof => #{}}, <<0:256>>}, proof()}),
     put(append_result, {ok, new, partition(), 105}),
     put(captured_context, undefined),
+    put(captured_guards, undefined),
     put(captured_clear, 0),
     put(run_async, false),
     put(captured_push, undefined),
@@ -381,6 +409,13 @@ expect_all() ->
         Context, _Epoch, _Proof, _Timeout
     ) ->
         put(captured_context, Context),
+        get(append_result)
+    end),
+    meck:expect(msg_journal_writer, append_context_with_lease_and_revisions, fun(
+        Context, _Epoch, _Proof, Guards, _Timeout
+    ) ->
+        put(captured_context, Context),
+        put(captured_guards, Guards),
         get(append_result)
     end),
     meck:expect(imboy_policy, cached_configured_encryption_required, fun() ->
@@ -433,6 +468,13 @@ mapping() ->
 
 partition() ->
     <<"c2c:101:202">>.
+
+attachment_guards() ->
+    [
+        {<<"organization-member:9001:101">>, 7, <<"member">>},
+        {<<"organization-member:9001:202">>, 8, <<"member">>},
+        {<<"organization-lifecycle:9001">>, 9, <<"active">>}
+    ].
 
 proof() ->
     #{actor => ?SENDER, subject => ?PEER, aud => c2c_send}.

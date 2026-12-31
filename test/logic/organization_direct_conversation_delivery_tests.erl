@@ -90,7 +90,11 @@ malformed_org_attachment_delivery_never_falls_back_test() ->
     ).
 
 attachment_body(<<"image">>) ->
-    #{<<"uri">> => <<"u101/org_dm/20261231/image.png">>, <<"size">> => 42};
+    #{
+        <<"uri">> => <<"u101/org_dm/20261231/image.png">>,
+        <<"size">> => 42,
+        <<"file_hash256">> => <<"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa">>
+    };
 attachment_body(<<"file">>) ->
     #{
         <<"uri">> => <<"u101/org_dm/20261231/file.bin">>,

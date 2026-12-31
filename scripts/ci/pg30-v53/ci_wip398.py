@@ -616,16 +616,16 @@ def main():
 
 
 def clean_schema(sql, head):
-    p.require(head in (397, 398, 411, migration_expectation.LEGACY_HEAD, migration_expectation.UNIFIED_HEAD),
+    p.require(head in (397, 398, 411, *migration_expectation.ADMITTED_HEADS),
               "unrecognized migration head")
     state = sql("SELECT version || '|' || dirty FROM public.schema_migrations")
     p.require(state in (f"{head}|false\n", f"{head}|f\n"), f"fixture migration not clean {head}")
-    if head in (398, 411, migration_expectation.LEGACY_HEAD, migration_expectation.UNIFIED_HEAD):
+    if head in (398, 411, *migration_expectation.ADMITTED_HEADS):
         for name in ("scope", "owner", "decision"):
             table = "msg_journal_projector_" + name
             p.require(sql(f"SELECT to_regclass('public.{table}') IS NOT NULL") == "t\n",
                       "projector ownership migration table absent")
-    if head in (migration_expectation.LEGACY_HEAD, migration_expectation.UNIFIED_HEAD):
+    if head in migration_expectation.ADMITTED_HEADS:
         for table in ("msg_journal_witness_root", "msg_journal_projection_witness"):
             p.require(sql(f"SELECT to_regclass('public.{table}') IS NOT NULL") == "t\n",
                       "projection witness migration table absent")

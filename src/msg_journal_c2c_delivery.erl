@@ -651,7 +651,10 @@ eligible_body(Body, To, Did, #{<<"msg_type">> := Type, <<"from_id">> := From} = 
     attachment_scope_shape(Row) andalso
         maps:get(<<"action">>, Row, <<>>) =:= <<>> andalso
         maps:get(<<"e2ee">>, Row, null) =:= null andalso
-        msg_c2c_image_logic:valid_body(Type, Body, From, To, Did);
+        case maps:get(<<"conversation_kind">>, Row, null) of
+            ?ORG_DIRECT -> msg_c2c_image_logic:valid_typed_body(Type, Body, From, To, Did);
+            _ -> msg_c2c_image_logic:valid_body(Type, Body, From, To, Did)
+        end;
 eligible_body(Body, To, Did, Row) when is_map(Body) ->
     MetadataOrdinary =
         maps:get(<<"e2ee">>, Row, null) =:= null andalso

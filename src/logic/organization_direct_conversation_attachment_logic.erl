@@ -6,7 +6,8 @@ direct conversation. It never reuses the personal attachment grant.
 
 -export([admit/5]).
 
--spec admit(pos_integer(), pos_integer(), pos_integer(), pos_integer(), map()) -> boolean().
+-spec admit(pos_integer(), pos_integer(), pos_integer(), pos_integer(), map()) ->
+    {ok, [{binary(), pos_integer(), binary()}]} | false.
 admit(
     Org,
     Conv,
@@ -38,17 +39,44 @@ admit(
         maps:get(<<"e2ee">>, Data, null) =:= null andalso
         lists:member(maps:get(<<"expire_secs">>, Data, undefined), [undefined, 0]) andalso
         maps:get(<<"reply_to">>, Data, undefined) =:= undefined andalso
-        msg_c2c_image_logic:valid_body(Type, maps:remove(<<"client_send_ts">>, Body), From, To, Did) andalso
+        msg_c2c_image_logic:valid_typed_body(
+            Type, maps:remove(<<"client_send_ts">>, Body), From, To, Did
+        ) andalso
         %% Use the exact org scope adapter, not attach_logic:authorize/2:
         %% the latter can fall back to a forwarding grant. Both participants
         %% must be current and the object's creation-time visibility anchor
         %% must be in their current membership tenure.
-        attach_logic_scope_adapter:authorize(<<"org_dm">>, From, Rec) andalso
-        attach_logic_scope_adapter:authorize(<<"org_dm">>, To, Rec) andalso
-        organization_direct_attachment_repo:confirmed(Key, From, Ref, Size, proof(Type, Body));
+        guards(Org, From, To, Rec, Key, Ref, Size, proof(Type, Body));
 admit(_, _, _, _, _) ->
     false.
 
+guards(Org, From, To, Rec, Key, Ref, Size, Proof) ->
+    case attach_logic_scope_adapter:admission_precondition(<<"org_dm">>, From, Rec) of
+        {ok, SenderGuard} ->
+            case attach_logic_scope_adapter:admission_precondition(<<"org_dm">>, To, Rec) of
+                {ok, PeerGuard} ->
+                    case msg_journal_organization_lifecycle_revision:precondition(Org) of
+                        {ok, LifecycleGuard} ->
+                            case
+                                organization_direct_attachment_repo:confirmed(
+                                    Key, From, Ref, Size, Proof
+                                )
+                            of
+                                true -> {ok, [SenderGuard, PeerGuard, LifecycleGuard]};
+                                false -> false
+                            end;
+                        _ ->
+                            false
+                    end;
+                _ ->
+                    false
+            end;
+        _ ->
+            false
+    end.
+
+proof(<<"image">>, #{<<"file_hash256">> := Sha}) ->
+    {image, Sha};
 proof(<<"image">>, _) ->
     image;
 proof(<<"file">>, Body) ->

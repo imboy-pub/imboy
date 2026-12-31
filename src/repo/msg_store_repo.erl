@@ -17,7 +17,7 @@
 -export([msg_store_e2ee_to_jsonb/1]).
 -export([group_session_operation/4]).
 %% 真库回归导出（group_attachment_acl_integration_tests 直执行生产绑定路径）
--export([bind_group_attachment_anchors/6]).
+-export([bind_group_attachment_anchors/6, audit_group_anchor_binds/6]).
 -export([payload_object_keys/1]).
 
 %% 表管理

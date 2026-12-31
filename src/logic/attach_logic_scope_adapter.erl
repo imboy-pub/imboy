@@ -15,7 +15,7 @@ which keeps the same fail-closed defaults (`{error, forbidden}` / `false`) for
 unknown scopes: nothing falls back to the personal domain.
 """.
 
--export([can_upload/3, authorize/3]).
+-export([can_upload/3, authorize/3, admission_precondition/3]).
 
 %% @doc Upload right; only scope_ref `org_dm:<orgId>:<convId>` can be granted.
 -spec can_upload(integer(), binary(), binary() | undefined) -> ok | {error, forbidden}.
@@ -50,6 +50,35 @@ authorize(<<"org_dm">>, Uid, Rec) ->
 authorize(_Scope, _Uid, _Rec) ->
     false.
 
+%% New attachment send binds the exact member revision to the visibility
+%% decision. The caller passes this tuple to the atomic Journal append.
+-spec admission_precondition(binary(), integer(), map()) ->
+    {ok, {binary(), pos_integer(), binary()}} | false.
+admission_precondition(<<"org_dm">>, Uid, Rec) ->
+    case {parse_org_dm_ref(scope_ref(Rec)), maps:get(<<"path">>, Rec, undefined)} of
+        {{ok, Org, Conv}, Path} when is_binary(Path), Path =/= <<>> ->
+            case org_dm_participant_state(Uid, Org, Conv) of
+                {ok, #{visible_since := Since, revision := Revision, role := Role}} ->
+                    case org_dm_attachment_visible(Since, Path) of
+                        true ->
+                            %% A mutation during PG visibility inspection must
+                            %% not mint a new-tenure guard for the old decision.
+                            case msg_journal_organization_member_revision:precondition(Org, Uid) of
+                                {ok, {_, Revision, Role} = Guard} -> {ok, Guard};
+                                _ -> false
+                            end;
+                        false ->
+                            false
+                    end;
+                _ ->
+                    false
+            end;
+        _ ->
+            false
+    end;
+admission_precondition(_, _, _) ->
+    false.
+
 parse_org_dm_ref(Ref) when is_binary(Ref) ->
     case binary:split(Ref, <<":">>, [global]) of
         [<<"org_dm">>, OrgBin, ConvBin] ->
@@ -77,17 +106,23 @@ positive_decimal(Bin) when is_binary(Bin), byte_size(Bin) > 0, byte_size(Bin) =<
 positive_decimal(_) ->
     error.
 
-org_dm_participant(Uid, Org, Conv) when is_integer(Uid), Uid > 0 ->
+org_dm_participant(Uid, Org, Conv) ->
+    case org_dm_participant_state(Uid, Org, Conv) of
+        {ok, #{visible_since := Since}} -> {ok, Since};
+        _ -> false
+    end.
+
+org_dm_participant_state(Uid, Org, Conv) when is_integer(Uid), Uid > 0 ->
     case organization_direct_conversation_access_ds:attachment_member(Org, Uid) of
-        {ok, #{visible_since := Since}} when Since =/= never ->
+        {ok, #{visible_since := Since} = State} when Since =/= never ->
             case organization_direct_conversation_repo:conversation_peer(Org, Conv, Uid) of
-                {ok, Peer} when is_integer(Peer), Peer > 0 -> {ok, Since};
+                {ok, Peer} when is_integer(Peer), Peer > 0 -> {ok, State};
                 _ -> false
             end;
         _ ->
             false
     end;
-org_dm_participant(_, _, _) ->
+org_dm_participant_state(_, _, _) ->
     false.
 
 org_dm_attachment_visible(unbounded, _Path) ->

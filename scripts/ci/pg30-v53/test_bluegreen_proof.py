@@ -235,9 +235,18 @@ class BlueGreenProofTests(unittest.TestCase):
         self.assertEqual(doc["verdict"], "PASS")
         self.assertIs(formal.validate_bluegreen(doc, candidate(), pg_param())["a2_a3_a4"], "PASS")
 
+    def test_current_known_heads_415_and_416_are_admitted(self):
+        for head in (415, 416):
+            with self.subTest(head=head):
+                def mutate(doc):
+                    doc["bindings"]["migration_head"] = head
+                doc = build("PASS", "DUALSLOT_PASS", mutate)
+                self.assertEqual(doc["verdict"], "PASS")
+                self.assertEqual(formal.validate_bluegreen(doc, candidate(), pg_param())["a2_a3_a4"], "PASS")
+
     def test_unknown_migration_head_is_refused(self):
         def mutate(doc):
-            doc["bindings"]["migration_head"] = 415
+            doc["bindings"]["migration_head"] = 417
         with self.assertRaises(ValueError):
             build(mutate=mutate)
 

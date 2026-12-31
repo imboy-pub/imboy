@@ -13,9 +13,11 @@ result that may be used as the durable SERVER_ACK boundary.
     append/1,
     append_context/1,
     append_context_with_lease/4,
+    append_context_with_lease_and_revisions/5,
     append_enterprise_c2c/5,
     encode_enterprise_c2c/1,
     append_group_text/4,
+    append_group_attachment/4,
     c2c_partition_key/2,
     c2c_idempotency_key/3
 ]).
@@ -54,6 +56,99 @@ append_context_with_lease(Context, Epoch, Proof, Timeout) when
     );
 append_context_with_lease(_, _, _, _) ->
     {error, invalid_owner_lease_append}.
+
+%% Existing attachment admission requires exact current revision facts. The
+%% Journal applies these guards in its single ordered owner+lease append.
+%% No old-server fallback is permitted; ordinary text retains its old path.
+-spec append_context_with_lease_and_revisions(map(), pos_integer(), map(), list(), pos_integer()) ->
+    {ok, new | duplicate, binary(), pos_integer()} | {error, term()}.
+append_context_with_lease_and_revisions(
+    #{enterprise_attribution := _}, _, _, _, _
+) ->
+    {error, enterprise_append_required};
+append_context_with_lease_and_revisions(Context, Epoch, Proof, [_ | _] = Expected, Timeout) when
+    is_integer(Epoch), Epoch > 0, is_map(Proof), is_integer(Timeout), Timeout > 0
+->
+    case msg_journal_c2c_event:encode(Context) of
+        {ok, Encoded} ->
+            Event = Encoded#{
+                event_type => <<"message.c2c.accepted">>,
+                revision_preconditions_required => true
+            },
+            Deadline = erlang:monotonic_time(millisecond) + Timeout,
+            Append = fun(E, T) -> append_guarded(E, Epoch, Proof, Expected, T) end,
+            case Append(Event, Timeout) of
+                {error, idempotency_conflict} ->
+                    guarded_retry(Event, Append, Expected, Deadline);
+                Result ->
+                    Result
+            end;
+        {error, _} = Error ->
+            Error
+    end;
+append_context_with_lease_and_revisions(_, _, _, _, _) ->
+    {error, invalid_owner_lease_append}.
+
+append_guarded(
+    #{event_id := EventId, partition_key := Partition} = Event, Epoch, Proof, Expected, Timeout
+) ->
+    normalize_append_result(
+        msg_journal_route_lease:append_if_owner_and_revisions(
+            Event, Epoch, Proof, Expected, Timeout
+        ),
+        EventId,
+        Partition
+    ).
+
+%% A client retry receives a fresh server timestamp, so recover the old bytes
+%% only for the same immutable request. The guarded command must re-evaluate
+%% identical Expected/digest itself: a read receipt alone cannot authorize a
+%% duplicate across a changed organization tenure.
+guarded_retry(#{event_id := EventId, payload := NewPayload} = Event, Append, Expected, Deadline) ->
+    Timeout = (Deadline - erlang:monotonic_time(millisecond)) div 2,
+    case Timeout > 0 of
+        false ->
+            {error, outcome_unknown};
+        true ->
+            case msg_journal_route_ops:get_event(EventId, Timeout) of
+                {ok,
+                    {ok,
+                        #{
+                            payload := StoredPayload,
+                            partition_seq := Seq,
+                            revision_precondition_digest := Digest
+                        } = Stored},
+                    _} when
+                    is_integer(Seq), Seq > 0, is_binary(Digest)
+                ->
+                    Original = maps:without([partition_seq, revision_precondition_digest], Stored),
+                    ExpectedDigest = crypto:hash(
+                        sha256,
+                        term_to_binary(lists:sort(Expected), [deterministic, {minor_version, 2}])
+                    ),
+                    case
+                        Digest =:= ExpectedDigest andalso
+                            maps:remove(payload, Original) =:= maps:remove(payload, Event) andalso
+                            msg_journal_c2c_event:same_request(NewPayload, StoredPayload)
+                    of
+                        true ->
+                            case Deadline - erlang:monotonic_time(millisecond) of
+                                Left when Left > 0 ->
+                                    case Append(Original, Left) of
+                                        {ok, duplicate, _, Seq} = Duplicate -> Duplicate;
+                                        {ok, _, _, _} -> {error, unexpected_guarded_retry_commit};
+                                        Other -> Other
+                                    end;
+                                _ ->
+                                    {error, outcome_unknown}
+                            end;
+                        false ->
+                            {error, idempotency_conflict}
+                    end;
+                _ ->
+                    {error, outcome_unknown}
+            end
+    end.
 
 %% The enterprise request must bring its own current resource proof and
 %% stable HTTP identity. A conflict never falls through to another writer.
@@ -194,6 +289,61 @@ append_group_text(
 append_group_text(_, _, _, _) ->
     {error, invalid_group_text}.
 
+%% Typed ordinary attachment reference: a new reader contract, never text masquerading.
+-spec append_group_attachment(map(), map(), map(), pos_integer()) ->
+    {ok, new | duplicate, pos_integer(), map()} | {error, term()}.
+append_group_attachment(
+    #{
+        group_id := Group,
+        from_id := Actor,
+        sender_did := Device,
+        msg_id := Id,
+        created_at := Created,
+        msg_type := Type,
+        payload := Payload
+    } = Body,
+    #{cutover_epoch := _, journal_start_seq := _, conv_start_seq := _} = Mapping,
+    #{actor := Actor, device := Device} = Proof,
+    Timeout
+) when
+    map_size(Body) =:= 7,
+    is_integer(Group),
+    Group > 0,
+    is_integer(Actor),
+    Actor > 0,
+    is_binary(Device),
+    byte_size(Device) > 0,
+    byte_size(Device) =< 256,
+    is_binary(Id),
+    byte_size(Id) > 0,
+    byte_size(Id) =< 40,
+    is_integer(Created),
+    Created > 0,
+    is_integer(Timeout),
+    Timeout > 0,
+    is_map(Payload)
+->
+    case
+        msg_c2g_attachment_logic:valid_body(Type, Payload, Actor, Group, Device) andalso
+            msg_journal_c2g_schema_gate:attachments_enabled()
+    of
+        true ->
+            Encoded = #{
+                <<"group_id">> => Group,
+                <<"from_id">> => Actor,
+                <<"sender_did">> => Device,
+                <<"msg_id">> => Id,
+                <<"created_at">> => Created,
+                <<"msg_type">> => Type,
+                <<"payload">> => Payload
+            },
+            append_group_event(Group, Actor, Id, 4, jsone:encode(Encoded), Mapping, Proof, Timeout);
+        false ->
+            {error, {not_appended, invalid_group_attachment}}
+    end;
+append_group_attachment(_, _, _, _) ->
+    {error, {not_appended, invalid_group_attachment}}.
+
 append_group_text_with_meta(
     Group,
     Actor,
@@ -203,15 +353,19 @@ append_group_text_with_meta(
     Proof,
     Timeout
 ) ->
-    Partition = msg_archive_repo:conv_key(<<"c2g">>, Actor, Group),
-    %% The PostgreSQL recipient snapshot uses a single C2G message-ID namespace.
-    %% Keep it global in the WAL while binding retries to the full event body.
-    EventId = msg_journal_c2g_device_ack:message_event_id(Id),
     {Schema, Payload} =
         case is_binary(Body) of
             true -> {3, Body};
             false -> {1, jsone:encode(Body)}
         end,
+    append_group_event(
+        Group, Actor, Id, Schema, Payload, #{cutover_epoch => Epoch}, Proof, Timeout
+    ).
+
+append_group_event(Group, Actor, Id, Schema, Payload, #{cutover_epoch := Epoch}, Proof, Timeout) ->
+    Partition = msg_archive_repo:conv_key(<<"c2g">>, Actor, Group),
+    %% One global C2G message-ID namespace; retries bind the full event body.
+    EventId = msg_journal_c2g_device_ack:message_event_id(Id),
     Event = #{
         event_id => EventId,
         idempotency_key => EventId,
@@ -229,15 +383,29 @@ append_group_text_with_meta(
                 Result = msg_journal_route_group_write:append_group_with_sequence(
                     Request, Group, Epoch, Version, Proof, Budget
                 ),
-                normalize_group_append_result(Result, EventId, Partition)
+                normalize_group_append_schema(Schema, Result, EventId, Partition)
             end,
             case group_append(Event#{recipient_uids => Uids}, Append, Deadline) of
                 {ok, Kind, Partition, ConvSeq, Committed} -> {ok, Kind, ConvSeq, Committed};
                 Error -> Error
             end;
+        _Other when Schema =:= 4 ->
+            %% This attempt has not reached an append command; earlier uncertain
+            %% attempts are protected independently by reservation state.
+            {error, {not_appended, group_send_context_unavailable}};
         Other ->
             normalize_append_result(Other, EventId, Partition)
     end.
+
+normalize_group_append_schema(4, {ok, {error, Reason}, _}, _, _) when
+    Reason =:= encrypted_message_required;
+    Reason =:= group_event_identity_mismatch;
+    Reason =:= invalid_group_append
+->
+    %% These exact ordered Ra rejection branches cannot append an event.
+    {error, {not_appended, Reason}};
+normalize_group_append_schema(_, Result, EventId, Partition) ->
+    normalize_group_append_result(Result, EventId, Partition).
 
 normalize_group_append_result({ok, {ok, committed, Id, Partition, _, Seq}, _}, Id, Partition) when
     is_integer(Seq), Seq > 0
