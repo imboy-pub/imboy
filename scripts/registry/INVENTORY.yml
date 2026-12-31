@@ -950,6 +950,12 @@
   purpose: "WS 连接分层诊断"
   evidence: "docs websocket-testing"
 
+- path: scripts/ops/migration/drill_judge.lib.sh
+  category: core
+  disposition: keep
+  purpose: "迁移演练以真实退出码、历史集合及语义对象共同裁定升级结果"
+  evidence: "scripts/ops/migration/drill_judge.lib.sh"
+
 - path: scripts/ops/migration/drill_migrate.escript
   category: core
   disposition: keep
@@ -3677,6 +3683,12 @@
   purpose: "Init and exec only the ephemeral candidate-bound PostgreSQL fixture"
   evidence: ".github/workflows/pg30-v53-native-preflight.yml"
 
+- path: scripts/ci/pg30-v53/migration_expectation.py
+  category: acceptance
+  disposition: keep
+  purpose: "从候选迁移语料取得期望版本并区分旧 413 与联合 414 的验收契约"
+  evidence: "scripts/ci/pg30-v53/prepare_v53.py; scripts/ci/pg30-v53/migrate_v53.py"
+
 - path: scripts/ci/pg30-v53/prepare_v53.py
   category: acceptance
   disposition: keep
@@ -3935,18 +3947,6 @@
   disposition: keep
   purpose: "Offline tests of PG30 WIP398 workflow scope, slot identity, migration and evidence checks"
   evidence: "scripts/ci/pg30-v53/ci_wip398.py"
-
-- path: test/acceptance/delivery/prepare_prefix_a5.sh
-  category: acceptance
-  disposition: keep
-  purpose: "Build isolated A5 inputs from pinned Backend and Journal revisions"
-  evidence: "test/acceptance/delivery/prepare_prefix_a5.sh"
-
-- path: test/acceptance/delivery/prepare_prefix_dualslot.sh
-  category: acceptance
-  disposition: keep
-  purpose: "Export the two pinned revisions for offline native dual-slot prefix checks"
-  evidence: "test/acceptance/delivery/prepare_prefix_dualslot.sh"
 
 - path: scripts/ci/pg30-v53/ghcr_411.py
   category: acceptance
