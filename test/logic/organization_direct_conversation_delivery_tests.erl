@@ -31,6 +31,74 @@ plaintext_organization_envelope_carries_keys_and_gate_test() ->
         end
     ).
 
+plain_organization_attachment_replay_preserves_type_payload_and_scope_test() ->
+    with_gate(
+        fun(?CONV, ?TO, ?FROM, _At) -> ok end,
+        fun() ->
+            lists:foreach(
+                fun(Type) ->
+                    Body = attachment_body(Type),
+                    Context = (plaintext_context())#{
+                        msg_type => Type,
+                        payload_json => jsone:encode(Body)
+                    },
+                    Event = event(Context),
+                    {ok, Row} = msg_journal_c2c_event:decode(maps:get(payload, Event)),
+                    ?assertEqual(Type, maps:get(<<"msg_type">>, Row)),
+                    ?assertEqual(?KIND, maps:get(<<"conversation_kind">>, Row)),
+                    ?assertEqual(?CONV, maps:get(<<"conversation_id">>, Row)),
+                    ?assertEqual(jsone:encode(Body), maps:get(<<"payload_json">>, Row)),
+                    {ok, Envelope} = msg_journal_c2c_delivery:replay_envelope(?TO, Event, 59),
+                    ?assertEqual(?KIND, maps:get(<<"conversation_kind">>, Envelope)),
+                    ?assertEqual(<<"777">>, maps:get(<<"conversation_id">>, Envelope)),
+                    ?assertEqual(Type, maps:get(<<"msg_type">>, Envelope)),
+                    ?assertEqual(Body, maps:get(<<"payload">>, Envelope)),
+                    ?assertEqual(59, maps:get(<<"conv_seq">>, Envelope))
+                end,
+                [<<"image">>, <<"file">>]
+            )
+        end
+    ).
+
+old_attachment_replay_after_membership_change_is_refused_test() ->
+    with_gate(
+        fun(?CONV, ?TO, ?FROM, _At) -> {error, not_visible} end,
+        fun() ->
+            Context = (plaintext_context())#{
+                msg_type => <<"file">>,
+                payload_json => jsone:encode(attachment_body(<<"file">>))
+            },
+            ?assertEqual(
+                {error, organization_delivery_forbidden},
+                msg_journal_c2c_delivery:replay_envelope(?TO, event(Context), 60)
+            )
+        end
+    ).
+
+malformed_org_attachment_delivery_never_falls_back_test() ->
+    with_gate(
+        fun(?CONV, ?TO, ?FROM, _At) -> ok end,
+        fun() ->
+            Body = (attachment_body(<<"file">>))#{<<"uri">> => <<"u999/org_dm/not-owned">>},
+            Context = (plaintext_context())#{
+                msg_type => <<"file">>, payload_json => jsone:encode(Body)
+            },
+            ?assertMatch(
+                {error, _}, msg_journal_c2c_delivery:replay_envelope(?TO, event(Context), 61)
+            )
+        end
+    ).
+
+attachment_body(<<"image">>) ->
+    #{<<"uri">> => <<"u101/org_dm/20261231/image.png">>, <<"size">> => 42};
+attachment_body(<<"file">>) ->
+    #{
+        <<"uri">> => <<"u101/org_dm/20261231/file.bin">>,
+        <<"size">> => 42,
+        <<"name">> => <<"file.bin">>,
+        <<"file_hash256">> => <<"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa">>
+    }.
+
 e2ee_organization_envelope_is_not_decoded_test() ->
     with_gate(
         fun(_Conv, _User, _Peer, _At) -> ok end,

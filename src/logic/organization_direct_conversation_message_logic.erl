@@ -80,7 +80,7 @@ send(MsgId, _CurrentUid, To, _ToId, _Data) ->
     unavailable(MsgId, To).
 
 send_admitted(MsgId, Uid, To, ToId, Conv, Org, Data) ->
-    case message_context(MsgId, Uid, ToId, Conv, Data) of
+    case message_context(MsgId, Uid, ToId, Conv, Org, Data) of
         {ok, Context, Event} ->
             deliver_to_journal(MsgId, Uid, To, ToId, Conv, Org, Context, Event, Data);
         {error, encrypted_message_required} ->
@@ -98,6 +98,8 @@ send_admitted(MsgId, Uid, To, ToId, Conv, Org, Data) ->
                 ok
             end),
             policy_violation_reply(MsgId, <<"encrypted_message_required">>);
+        {error, e2ee_disabled} ->
+            policy_violation_reply(MsgId, <<"e2ee_disabled">>);
         {error, invalid_encrypted_message} ->
             _ = elib_async:async(fun() ->
                 _ = organization_direct_conversation_audit:record(
@@ -140,22 +142,46 @@ admit(Conv, Uid, Peer) ->
             {error, unavailable}
     end.
 
-message_context(MsgId, Uid, ToId, Conv, Data) ->
-    case maps:get(<<"e2ee">>, Data, null) of
-        null ->
-            case imboy_policy:e2ee_disabled() of
-                true -> plaintext_context(MsgId, Uid, ToId, Conv, Data);
-                false -> {error, encrypted_message_required}
+message_context(MsgId, Uid, ToId, Conv, Org, Data) ->
+    MsgType = maps:get(<<"msg_type">>, Data, <<>>),
+    Action = maps:get(<<"action">>, Data, <<>>),
+    E2EE = maps:get(<<"e2ee">>, Data, null),
+    case imboy_policy:validate_e2ee_frame(MsgType, Action, E2EE) of
+        {error, <<"e2ee_disabled">>} ->
+            {error, e2ee_disabled};
+        ok when E2EE =:= null ->
+            %% The hard-off storage mode is not the inverse of a required
+            %% encryption policy. Ordinary archived+disabled deployments
+            %% can send plain content; an explicitly forced policy must not
+            %% become plaintext just because the feature is unavailable.
+            case imboy_policy:cached_configured_encryption_required() of
+                {ok, true} -> {error, encrypted_message_required};
+                {ok, false} -> plaintext_context(MsgId, Uid, ToId, Conv, Org, Data);
+                {error, _} -> {error, policy_unavailable}
             end;
-        E2EE when is_map(E2EE) ->
+        ok when is_map(E2EE) ->
             encrypted_context(MsgId, Uid, ToId, Conv, Data, E2EE);
         _ ->
             {error, invalid_encrypted_message}
     end.
 
-plaintext_context(MsgId, Uid, ToId, Conv, Data) ->
+plaintext_context(MsgId, Uid, ToId, Conv, Org, Data) ->
     Data1 = Data#{<<"conversation_kind">> => ?KIND, <<"conversation_id">> => Conv},
-    case msg_c2c_logic:journal_text_context(MsgId, Uid, ToId, Data1) of
+    Result =
+        case maps:get(<<"msg_type">>, Data1, <<>>) of
+            Type when Type =:= <<"image">>; Type =:= <<"file">> ->
+                case
+                    organization_direct_conversation_attachment_logic:admit(
+                        Org, Conv, Uid, ToId, Data1
+                    )
+                of
+                    true -> msg_c2c_logic:journal_org_attachment_context(MsgId, Uid, ToId, Data1);
+                    false -> {error, attachment_not_confirmed}
+                end;
+            _ ->
+                msg_c2c_logic:journal_text_context(MsgId, Uid, ToId, Data1)
+        end,
+    case Result of
         {ok, _, _} = Ok -> Ok;
         {error, _} -> {error, invalid_plaintext_message}
     end.

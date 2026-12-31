@@ -207,6 +207,36 @@ route_shape(
     (ReplySnippet =:= null orelse is_binary(ReplySnippet))
 ->
     verified_notify(Destination, Envelope, ConvSeq, Row, From, To, Id, Did);
+%% Organization direct confirmed plaintext attachments retain their own
+%% conversation keys and the recipient membership/visibility gate. Do not
+%% route them through the personal attachment envelope.
+route_shape(
+    Destination,
+    Envelope,
+    ConvSeq,
+    #{
+        <<"from_id">> := From,
+        <<"to_id">> := To,
+        <<"msg_id">> := Id,
+        <<"sender_did">> := Did,
+        <<"msg_type">> := Type,
+        <<"action">> := <<>>,
+        <<"e2ee">> := null,
+        <<"expire_at">> := null,
+        <<"reply_to_msg_id">> := null,
+        <<"reply_to_from_id">> := null,
+        <<"reply_snippet">> := null,
+        <<"conversation_kind">> := ?ORG_DIRECT,
+        <<"conversation_id">> := ConvId
+    } = Row
+) when
+    is_integer(ConvId),
+    ConvId > 0,
+    is_binary(Did),
+    byte_size(Did) > 0,
+    (Type =:= <<"image">> orelse Type =:= <<"file">>)
+->
+    verified_notify(Destination, Envelope, ConvSeq, Row, From, To, Id, Did);
 %% 组织单聊（密文信封）：不解码载荷，只验证信封形状。
 route_shape(
     Destination,
@@ -553,7 +583,7 @@ organization_payload(To, Row) ->
             is_integer(ToId) andalso ToId =:= To andalso
             is_binary(Id) andalso byte_size(Id) > 0 andalso
             is_binary(Did) andalso byte_size(Did) > 0 andalso
-            (MsgType =:= <<"text">> orelse MsgType =:= <<"quote">>) andalso
+            lists:member(MsgType, [<<"text">>, <<"quote">>, <<"image">>, <<"file">>]) andalso
             Action =:= <<>> andalso
             is_integer(ConvId) andalso ConvId > 0,
     case ShapeOk of
@@ -579,7 +609,8 @@ organization_payload(To, Row) ->
                     end;
                 Map when is_map(Map), map_size(Map) > 0 ->
                     case
-                        ExpireAt =:= null andalso
+                        (MsgType =:= <<"text">> orelse MsgType =:= <<"quote">>) andalso
+                            ExpireAt =:= null andalso
                             reply_shape_ok(Row) andalso
                             is_binary(PayloadJson) andalso
                             imboy_policy:encrypted_message_body(MsgType, Map, PayloadJson)
@@ -617,7 +648,7 @@ reply_shape_ok(Row) ->
 eligible_body(Body, To, Did, #{<<"msg_type">> := Type, <<"from_id">> := From} = Row) when
     Type =:= <<"image">>; Type =:= <<"file">>
 ->
-    maps:get(<<"conversation_kind">>, Row, null) =:= null andalso
+    attachment_scope_shape(Row) andalso
         maps:get(<<"action">>, Row, <<>>) =:= <<>> andalso
         maps:get(<<"e2ee">>, Row, null) =:= null andalso
         msg_c2c_image_logic:valid_body(Type, Body, From, To, Did);
@@ -628,6 +659,23 @@ eligible_body(Body, To, Did, Row) when is_map(Body) ->
     MetadataOrdinary andalso body_eligible(Body, To, Did, Row);
 eligible_body(_, _, _, _) ->
     false.
+
+%% Org attachment replay keeps the exact org conversation and the plain
+%% attachment's admission metadata (no quote/burn/encrypted/action fields).
+attachment_scope_shape(Row) ->
+    case maps:get(<<"conversation_kind">>, Row, null) of
+        null ->
+            true;
+        ?ORG_DIRECT ->
+            Conv = maps:get(<<"conversation_id">>, Row, null),
+            is_integer(Conv) andalso Conv > 0 andalso
+                maps:get(<<"expire_at">>, Row, null) =:= null andalso
+                maps:get(<<"reply_to_msg_id">>, Row, null) =:= null andalso
+                maps:get(<<"reply_to_from_id">>, Row, null) =:= null andalso
+                maps:get(<<"reply_snippet">>, Row, null) =:= null;
+        _ ->
+            false
+    end.
 
 %% 卡片行只认卡片形态（其余四支不适用）；非卡片行也不得借卡片通道——
 %% 两侧都与受理面的 MessageClass 逐键镜像。

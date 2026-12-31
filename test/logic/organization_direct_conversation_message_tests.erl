@@ -19,7 +19,7 @@ sequence mapping and S2C reply assembly run the real code.
 
 plaintext_default_build_is_accepted_with_conversation_keys_test() ->
     with_mocks(fun() ->
-        put(e2ee_disabled, true),
+        put(configured_required, {ok, false}),
         Data = base_data(),
         ?assertEqual(
             ok, ?LOGIC:send(<<"org-msg-1">>, ?SENDER, <<"202">>, ?PEER, Data)
@@ -44,7 +44,7 @@ plaintext_default_build_is_accepted_with_conversation_keys_test() ->
 
 encrypted_deployment_accepts_e2ee_envelope_test() ->
     with_mocks(fun() ->
-        put(e2ee_disabled, false),
+        put(configured_required, {ok, true}),
         Data = encrypted_data(),
         ?assertEqual(
             ok, ?LOGIC:send(<<"org-enc-1">>, ?SENDER, <<"202">>, ?PEER, Data)
@@ -100,7 +100,7 @@ attachment_data(Type) ->
 
 encrypted_deployment_rejects_plaintext_test() ->
     with_mocks(fun() ->
-        put(e2ee_disabled, false),
+        put(configured_required, {ok, true}),
         Data = base_data(),
         {reply, Reply} = ?LOGIC:send(<<"org-plain-1">>, ?SENDER, <<"202">>, ?PEER, Data),
         ?assertEqual(<<"policy_violation">>, maps:get(<<"action">>, Reply)),
@@ -112,6 +112,88 @@ encrypted_deployment_rejects_plaintext_test() ->
         ?assertEqual(
             0, meck:num_calls(msg_journal_writer, append_context_with_lease, 4)
         )
+    end).
+
+disabled_feature_with_forced_policy_never_downgrades_test() ->
+    with_mocks(fun() ->
+        put(encrypted_allowed, false),
+        put(configured_required, {ok, true}),
+        {reply, Plain} = ?LOGIC:send(<<"forced-plain">>, ?SENDER, <<"202">>, ?PEER, base_data()),
+        ?assertEqual(
+            <<"encrypted_message_required">>, maps:get(<<"reason">>, maps:get(<<"payload">>, Plain))
+        ),
+        {reply, Enc} = ?LOGIC:send(
+            <<"forced-encrypted">>, ?SENDER, <<"202">>, ?PEER, encrypted_data()
+        ),
+        ?assertEqual(<<"e2ee_disabled">>, maps:get(<<"reason">>, maps:get(<<"payload">>, Enc))),
+        ?assertEqual(0, meck:num_calls(msg_journal_writer, append_context_with_lease, 4))
+    end).
+
+unavailable_raw_policy_fails_closed_test() ->
+    with_mocks(fun() ->
+        put(configured_required, {error, policy_snapshot_unavailable}),
+        {reply, Reply} = ?LOGIC:send(
+            <<"org-unknown-policy">>, ?SENDER, <<"202">>, ?PEER, base_data()
+        ),
+        ?assertEqual(<<"service_unavailable">>, maps:get(<<"action">>, Reply)),
+        ?assertEqual(0, meck:num_calls(msg_journal_writer, append_context_with_lease, 4))
+    end).
+
+plain_org_attachments_use_confirmed_organization_scope_and_canonical_event_test() ->
+    with_mocks(fun() ->
+        put(encrypted_allowed, false),
+        lists:foreach(
+            fun(Type) ->
+                Id = <<"org-plain-", Type/binary>>,
+                Data = (base_data())#{
+                    <<"msg_type">> => Type,
+                    <<"payload">> => #{<<"uri">> => <<"u101/org_dm/fake.bin">>, <<"size">> => 42}
+                },
+                ?assertEqual(ok, ?LOGIC:send(Id, ?SENDER, <<"202">>, ?PEER, Data)),
+                assert_ack(Id),
+                Context = get(captured_context),
+                ?assertEqual(?KIND, maps:get(conversation_kind, Context)),
+                ?assertEqual(?CONV, maps:get(conversation_id, Context)),
+                ?assertEqual(Type, maps:get(msg_type, Context)),
+                ?assertEqual(null, maps:get(e2ee, Context))
+            end,
+            [<<"image">>, <<"file">>]
+        ),
+        ?assertEqual(
+            2, meck:num_calls(organization_direct_conversation_attachment_logic, admit, 5)
+        ),
+        ?assertEqual(2, meck:num_calls(msg_journal_writer, append_context_with_lease, 4)),
+        put(attachment_admit, false),
+        Bad = (base_data())#{
+            <<"msg_type">> => <<"file">>,
+            <<"payload">> => #{<<"uri">> => <<"u101/c2c/wrong.bin">>, <<"size">> => 42}
+        },
+        {reply, Reply} = ?LOGIC:send(<<"org-unconfirmed">>, ?SENDER, <<"202">>, ?PEER, Bad),
+        ?assertEqual(<<"service_unavailable">>, maps:get(<<"action">>, Reply)),
+        ?assertEqual(2, meck:num_calls(msg_journal_writer, append_context_with_lease, 4))
+    end).
+
+same_org_attachment_retry_does_not_redeliver_and_revoked_reference_cannot_reauthorise_test() ->
+    with_mocks(fun() ->
+        put(encrypted_allowed, false),
+        put(run_async, true),
+        Data = (base_data())#{
+            <<"msg_type">> => <<"file">>,
+            <<"payload">> => #{<<"uri">> => <<"u101/org_dm/confirmed.bin">>, <<"size">> => 42}
+        },
+        Id = <<"org-stable-invite-file">>,
+        ?assertEqual(ok, ?LOGIC:send(Id, ?SENDER, <<"202">>, ?PEER, Data)),
+        assert_ack(Id),
+        ?assertEqual(1, meck:num_calls(msg_journal_c2c_delivery, after_append, 3)),
+        put(append_result, {ok, duplicate, partition(), 105}),
+        ?assertEqual(ok, ?LOGIC:send(Id, ?SENDER, <<"202">>, ?PEER, Data)),
+        assert_ack(Id),
+        ?assertEqual(1, meck:num_calls(msg_journal_c2c_delivery, after_append, 3)),
+        put(attachment_admit, false),
+        {reply, Reply} = ?LOGIC:send(Id, ?SENDER, <<"202">>, ?PEER, Data),
+        ?assertEqual(<<"service_unavailable">>, maps:get(<<"action">>, Reply)),
+        ?assertEqual(2, meck:num_calls(msg_journal_writer, append_context_with_lease, 4)),
+        ?assertEqual(1, meck:num_calls(msg_journal_c2c_delivery, after_append, 3))
     end).
 
 malformed_selection_never_downgrades_to_personal_test() ->
@@ -221,6 +303,7 @@ with_mocks(Fun) ->
     Mods = [
         {organization_direct_conversation_repo, [non_strict, no_link]},
         {organization_direct_conversation_access_ds, [non_strict, no_link]},
+        {organization_direct_conversation_attachment_logic, [non_strict, no_link]},
         {organization_direct_conversation_lease_ds, [non_strict, no_link]},
         {msg_journal_writer, [passthrough, no_link]},
         {msg_c2c_logic, [passthrough, no_link]},
@@ -242,7 +325,9 @@ with_mocks(Fun) ->
         lists:foreach(
             fun(Key) -> erase(Key) end,
             [
-                e2ee_disabled,
+                configured_required,
+                encrypted_allowed,
+                attachment_admit,
                 pair_org,
                 admit_result,
                 cutover_result,
@@ -258,7 +343,9 @@ with_mocks(Fun) ->
     end.
 
 put_defaults() ->
-    put(e2ee_disabled, true),
+    put(configured_required, {ok, false}),
+    put(encrypted_allowed, true),
+    put(attachment_admit, true),
     put(pair_org, {ok, ?ORG}),
     put(admit_result, {ok, #{sender => #{}, peer => #{}}}),
     put(cutover_result, {journal, mapping()}),
@@ -296,7 +383,24 @@ expect_all() ->
         put(captured_context, Context),
         get(append_result)
     end),
-    meck:expect(imboy_policy, e2ee_disabled, fun() -> get(e2ee_disabled) end),
+    meck:expect(imboy_policy, cached_configured_encryption_required, fun() ->
+        get(configured_required)
+    end),
+    meck:expect(imboy_policy, validate_e2ee_frame, fun(Type, Action, E2EE) ->
+        case
+            get(encrypted_allowed) orelse
+                (Type =/= <<"e2ee">> andalso Type =/= <<"e2ee_room_key">> andalso
+                    Action =/= <<"e2ee_room_key">> andalso E2EE =:= null)
+        of
+            true -> ok;
+            false -> {error, <<"e2ee_disabled">>}
+        end
+    end),
+    meck:expect(organization_direct_conversation_attachment_logic, admit, fun(
+        ?ORG, ?CONV, ?SENDER, ?PEER, _
+    ) ->
+        get(attachment_admit)
+    end),
     meck:expect(elib_async, async, fun(Fun) ->
         case get(run_async) of
             true -> Fun();
