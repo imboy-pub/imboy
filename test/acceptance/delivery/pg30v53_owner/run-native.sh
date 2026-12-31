@@ -57,6 +57,14 @@ for slot, path in zip(("blue", "green"), map(pathlib.Path, sys.argv[2:])):
     assert "PRODUCT_PROFILE=phase1_delivery" in (path/"delivery-build/build.env").read_text().splitlines()
 PY
 export OWN_BLUE_RELEASE="$blue" OWN_GREEN_RELEASE="$green"
+# erl accepts a list of directories, but erlc consumes only one per -pa.
+# Repeat the option explicitly to avoid treating the second ebin as a source file.
+blue_pa=()
+for ebin in "$blue"/lib/*/ebin; do
+    [[ -d "$ebin" ]]
+    blue_pa+=(-pa "$ebin")
+done
+[[ ${#blue_pa[@]} -gt 2 ]]
 export OWN_CURRENT_JOURNAL_BEAM
 OWN_CURRENT_JOURNAL_BEAM=$(printf '%s\n' "$blue"/lib/imboy_journal-*/ebin)
 [[ -d "$OWN_CURRENT_JOURNAL_BEAM" && "$OWN_CURRENT_JOURNAL_BEAM" != *$'\n'* ]]
@@ -120,7 +128,7 @@ while IFS= read -r name; do
     [[ -O "$case_dir" && ! -L "$case_dir" ]]
     if [[ "$name" == coldmix ]]; then
         erlc -Werror -o "$OWN_DRIVER_BEAM" "$self/cases/coldmix/mix.erl"
-        (cd "$case_dir/run"; timeout 45s erl +S 2:2 -name v53_coldmix_seed@127.0.0.1 -kernel inet_dist_use_interface "{127,0,0,1}" -noshell -pa "$blue"/lib/*/ebin -pa "$OWN_DRIVER_BEAM" -eval "ok=mix:run(cold_mix),halt(0).") > "$case_dir/run.private.log" 2>&1 && rc=0 || rc=$?
+        (cd "$case_dir/run"; timeout 45s erl +S 2:2 -name v53_coldmix_seed@127.0.0.1 -kernel inet_dist_use_interface "{127,0,0,1}" -noshell "${blue_pa[@]}" -pa "$OWN_DRIVER_BEAM" -eval "ok=mix:run(cold_mix),halt(0).") > "$case_dir/run.private.log" 2>&1 && rc=0 || rc=$?
     else
         # Own a new socket-only cluster per case; no network or existing DB.
         export SOCK="$case_dir/sock" PGHOST="$case_dir/sock" PGPORT=5432 PGUSER=postgres PGDATABASE=imboy_pg30_isolated
@@ -186,12 +194,12 @@ SQL
         fi
         (cd "$case_dir/run"; sh "$self/tls.sh" > "$case_dir/tls.private.log" 2>&1)
         mark "case_${name}_compile"
-        erlc -Werror -pa "$blue"/lib/*/ebin -o "$OWN_DRIVER_BEAM" "$self/cases/$name/"*.erl
+        erlc -Werror "${blue_pa[@]}" -o "$OWN_DRIVER_BEAM" "$self/cases/$name/"*.erl
         export RUN_DIR="$case_dir/run" PG30_TEST_RA_OVERLAY_DIR="$OWN_DRIVER_BEAM"
         mark "case_${name}_run"
         (
           cd "$case_dir/run"
-          timeout --kill-after=5s 120s erl +S 2:2 +A 2 -noshell -no_dot_erlang -pa "$blue"/lib/*/ebin -pa "$OWN_DRIVER_BEAM" -eval "true=joint:run(),halt(0)."
+          timeout --kill-after=5s 120s erl +S 2:2 +A 2 -noshell -no_dot_erlang "${blue_pa[@]}" -pa "$OWN_DRIVER_BEAM" -eval "true=joint:run(),halt(0)."
         ) > "$case_dir/run.private.log" 2>&1 &
         beam_pid=$!
         if [[ "$name" == pg_pause ]]; then

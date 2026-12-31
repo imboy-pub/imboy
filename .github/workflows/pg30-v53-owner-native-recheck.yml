@@ -166,6 +166,31 @@ jobs:
           tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
             -C "$PG30_ROOT/backend-out/backend" -cf - bin erts-17.1.4 lib releases | gzip -n > "$PG30_ROOT/frozen-blue.tar.gz"
           mv "$PG30_ROOT/backend-out" "$PG30_ROOT/blue-build"
+      - name: Compile all native fixtures against exact blue release before green build
+        run: |
+          set -Eeuo pipefail
+          suite="$GITHUB_WORKSPACE/acceptance-lane/test/acceptance/delivery/pg30v53_owner"
+          image=$(cat "$PG30_ROOT/own-runtime-image-id")
+          # No database or service; compile public test sources only. Errors here
+          # are safe to show, before any per-case credentials or PG material exists.
+          docker run --rm --pull=never --network none --platform linux/amd64 --user "$(id -u):$(id -g)" \
+            --mount "type=bind,src=$suite,dst=$suite,readonly" \
+            --mount "type=bind,src=$PG30_ROOT,dst=$PG30_ROOT" \
+            -e "HOME=$PG30_ROOT/build-home" "$image" bash -euc '
+              suite=$1; root=$2; blue="$root/blue-build/backend"
+              export PATH="$root/otp/bin:$PATH" ERL_FLAGS="+S 2:2 +A 2"
+              pa=()
+              for ebin in "$blue"/lib/*/ebin; do test -d "$ebin"; pa+=(-pa "$ebin"); done
+              test "${#pa[@]}" -gt 2
+              out="$root/own-compile-preflight"
+              test ! -e "$out" && mkdir -m 700 "$out"
+              for src in "$suite"/cases/*; do
+                name=$(basename "$src"); mkdir "$out/$name"
+                erlc -Werror "${pa[@]}" -o "$out/$name" "$src/"*.erl
+                printf "compile_preflight=%s:PASS\n" "$name"
+              done
+              test "$(find "$out" -mindepth 1 -maxdepth 1 -type d | wc -l)" -eq 17
+            ' bash "$suite" "$PG30_ROOT" > "$PG30_EVIDENCE/own-compile-preflight.txt" 2>&1
       - name: Build exact green release at the original absolute compile path
         run: |
           set -euo pipefail
@@ -257,6 +282,7 @@ jobs:
             ${{ env.PG30_EVIDENCE }}/ownership.exit
             ${{ env.PG30_EVIDENCE }}/own-runtime.txt
             ${{ env.PG30_EVIDENCE }}/own-runtime-preflight.txt
+            ${{ env.PG30_EVIDENCE }}/own-compile-preflight.txt
             ${{ env.PG30_EVIDENCE }}/own-stage.tsv
             ${{ env.PG30_EVIDENCE }}/own-cases.tsv
             ${{ env.PG30_EVIDENCE }}/own-native-recheck.json
