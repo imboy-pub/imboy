@@ -386,8 +386,12 @@ c2g_attachment_reservation_owned_pg(_Config) ->
             PKey = maps:get(<<"uri">>, Payload),
             PDigest = msg_c2g_attachment_logic:request_hash(#{test_id => Mid, payload => Payload}),
             WrongSha = Payload#{<<"file_hash256">> => binary:copy(<<"f">>, 64)},
-            ?assertNot(msg_c2g_attachment_repo:reserve(Mid, ?U_FROM, Group, Type, WrongSha, PDigest)),
-            {ok, PToken} = msg_c2g_attachment_repo:reserve(Mid, ?U_FROM, Group, Type, Payload, PDigest),
+            ?assertNot(
+                msg_c2g_attachment_repo:reserve(Mid, ?U_FROM, Group, Type, WrongSha, PDigest)
+            ),
+            {ok, PToken} = msg_c2g_attachment_repo:reserve(
+                Mid, ?U_FROM, Group, Type, Payload, PDigest
+            ),
             {ok, [#{<<"anchor_msg_id">> := Mid, <<"anchor_conv_seq">> := null}]} =
                 elib_pg:query(
                     <<"SELECT anchor_msg_id,anchor_conv_seq FROM attachment WHERE path=$1">>,
@@ -413,11 +417,28 @@ c2g_attachment_ordered_projection_owned(_Config) ->
             fun({Kind, Type}) ->
                 Mid = elib_id:gen("mf_c2g_actual_attach"),
                 c2g_attachment_ct:with_confirmed(
-                    ?U_FROM, Group, Mid, Kind,
+                    ?U_FROM,
+                    Group,
+                    Mid,
+                    Kind,
                     fun(Payload, _Sha) ->
                         Key = maps:get(<<"uri">>, Payload),
                         Data0 = wal_eunit_support:c2g_data(?U_FROM, Group, Payload, Wal),
-                        Data = Data0#{<<"msg_type">> => Type},
+                        #{current_uid := ?U_FROM, auth_did := Did} =
+                            maps:get(journal_auth_context, Data0),
+                        ?assert(is_binary(Did) andalso byte_size(Did) > 0),
+                        %% Direct CT invokes the logic without the actual
+                        %% WebSocket handler. Mirror its server-authenticated
+                        %% device stamp using this real fixture lease, never
+                        %% a client-supplied identity.
+                        DeviceState = #{did => Did, dtype => <<"phone">>},
+                        StampedPayload = websocket_logic:inject_sender_device(Payload, DeviceState),
+                        Data = websocket_logic:stamp_sender_device(
+                            Data0#{<<"msg_type">> => Type, <<"payload">> => StampedPayload},
+                            DeviceState
+                        ),
+                        ?assertEqual(Did, maps:get(<<"sender_did">>, Data)),
+                        ?assertEqual(Did, maps:get(<<"sender_did">>, StampedPayload)),
                         ?assertNot(attachment_repo:authorize_group_access(Key, ?U_M1)),
                         Seq = actual_attachment_ack(Mid, Data),
                         ?assert(Seq > 0),
