@@ -8,14 +8,14 @@
 
 ## 1. E2EE 加密决策链路
 
-E2EE 是否启用**由后端 capability（`e2ee_mode`）全权控制**，客户端无独立用户级开关。
+E2EE 是否启用由后端构建能力、交付 profile、全局 feature 开关及 capability 共同控制，客户端无独立用户级开关。RC 一期默认关闭（完整启用交付下一期）；功能关闭不能自动解除已声明的强制加密策略。
 
 ### 1.1 后端：policy capability 派生
 
 | 层 | 位置 | 行为 |
 |---|---|---|
 | capability 源 | `src/lib/imboy_policy.erl:121-157` | `effective_capabilities/0` 按 profile（community/enterprise）+ 配置派生，产出 `e2ee_mode` 字段 |
-| 判定函数 | `src/lib/imboy_policy.erl:155-157` | `e2ee_enabled/0` = `e2ee_mode =/= disabled` |
+| 判定函数 | `src/lib/imboy_policy.erl:155-157` | `e2ee_enabled/0` 判定可用性；`configured_message_encryption_required/0` 单独保留声明的加密要求 |
 | handler 守卫 | `src/api/e2ee_handler.erl:47-57`、`src/api/e2ee_backup_handler.erl:37-47`、`src/api/olm_handler.erl:50-60`、`src/api/e2ee_trust_handler.erl:34-43` | 各公开 E2EE handler 入口检查 capability；`e2ee_mode=disabled` 时返回 `ERR_FEATURE_DISABLED` |
 
 ### 1.2 `e2ee_mode` 四态
@@ -24,7 +24,7 @@ E2EE 是否启用**由后端 capability（`e2ee_mode`）全权控制**，客户�
 
 | 值 | 语义 | 后端 `message_encryption_required()` | 客户端 `EncryptionModeService` |
 |---|---|---|---|
-| `disabled` | E2EE 关闭，所有 E2EE API 拒绝（守卫返回 `ERR_FEATURE_DISABLED`） | false | plaintext（API 不可达，无实际加密） |
+| `disabled` | E2EE 关闭，所有 E2EE API 拒绝（守卫返回 `ERR_FEATURE_DISABLED`） | 无强制声明才为 false | 普通明文会话可用；既有强制会话不降级 |
 | `optional` | E2EE 能力开放（API 可用），但**不强制加密**——由本地开关决定 | false | plaintext（本地开关 `isEnabled()` 永远 false，见 §2） |
 | `required` | 强制端到端加密（仅接收方公钥） | true | strictE2ee |
 | `compliance` | 强制加密 + **合规公钥双 wrap**（见 §3） | true | complianceE2ee |

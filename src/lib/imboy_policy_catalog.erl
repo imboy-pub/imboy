@@ -64,7 +64,7 @@ capability_meta_catalog() ->
         storage_mode => #{
             type => enum,
             %% disabled = E2EE 全局硬闸（见 imboy_policy:e2ee_disabled/0）：
-            %% 取该值时密钥端点关闭、明文校验放行、群级加密被忽略。
+            %% 密钥端点与新密文/房间密钥关闭；普通明文可用，已有强制策略不降级。
             options => [disabled, archived, compliance_e2ee, secure_e2ee]
         },
         e2ee_mode => #{

@@ -619,6 +619,7 @@ set_config(State, Target) ->
             manage -> maps:get(manage_url, State)
         end,
     application:set_env(imboy, moderation_detector, [
+        {mode, rust},
         {http_base_url, Url},
         {publish_http_base_url, maps:get(manage_url, State)},
         {token, maps:get(check_token, State)},

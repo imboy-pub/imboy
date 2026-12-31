@@ -764,9 +764,9 @@ behaviour_select_and_legacy() ->
             application:set_env(imboy, moderation_detector, [{transport, legacy}]),
             ?assertEqual(?BEHAVIOUR, ?BEHAVIOUR:select()),
             %% http / grpc
-            application:set_env(imboy, moderation_detector, [{transport, http}]),
+            application:set_env(imboy, moderation_detector, [{mode, rust}, {transport, http}]),
             ?assertEqual(?HTTP_ADAPTER, ?BEHAVIOUR:select()),
-            application:set_env(imboy, moderation_detector, [{transport, grpc}]),
+            application:set_env(imboy, moderation_detector, [{mode, rust}, {transport, grpc}]),
             ?assertEqual(?GRPC_ADAPTER, ?BEHAVIOUR:select()),
             %% 未知值 → fail-safe 回落 legacy
             application:set_env(imboy, moderation_detector, [{transport, carrier_pigeon}]),

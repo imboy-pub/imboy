@@ -1,30 +1,11 @@
 -module(e2ee_switch_contract_tests).
 %% E2EE 全局开关契约（RC v2.2 DF683）。
 %%
-%% 「关」= E2EE 不可用：未编译进构建 / profile 交付锁 / 存储硬闸 / 档位关闭 /
-%% 特性开关关。任一来由下，各条派生路径给出同一个状态：
-%%   * 能力位：e2ee_mode = disabled，存储档不落在 secure_e2ee / compliance_e2ee
-%%     （硬闸档 disabled 原样保留）；
-%%   * 判定：e2ee_enabled/0 恒假，message_encryption_required/0 恒假，
-%%     validate_message_write/5 不以 encrypted_message_required 拒收明文；
-%%   * 入口：不能再开启群级 E2EE；
-%%   * 客户端视图拿到的能力位与服务端判定同源；租约签发不因残留的 required
-%%     拒发明文；
-%%   * IMBOY_E2EE_MODE（application env capabilities）与库内残留的 required
-%%     都不能把加密要求抬回来。
-%%
-%% 关而不降级：关掉的只是 E2EE 体系本身，已经开启群级 E2EE 的群维持原判——
-%% 群级加密门照旧拒收明文，密钥分发帧照常中转。唯一例外是存储硬闸
-%% （storage_mode = disabled，部署声明明文交付）：它让已加密的群回到明文。
-%% 归零只动 e2ee_mode 与两个 E2EE 存储档，不会把别的档变成 disabled。
-%%
-%% 反过来，E2EE 可用的部署里「开」的行为不变：required 仍拒明文。
-%%
-%% 本测试构建的编译特性集是 phase1_delivery（未编译 e2ee），所以：
-%%   * 「未编译」场景不需要任何桩，就是真实的构建事实；
-%%   * 「E2EE 已交付的部署」只能在 imboy_feature:compiled/1 边界上模拟
-%%     （meck_helper:e2ee_compiled_mock/0）。
-
+%% RC一期 OFF means unavailable, not permission to override a previously
+%% explicit encryption requirement. New ciphertext and room-key frames reject
+%% before durable ingress; normal plaintext remains allowed only where policy
+%% does not require encryption. Existing encrypted groups remain protected.
+%% A compiled-on control is simulated at the build feature boundary.
 -include_lib("eunit/include/eunit.hrl").
 -include("eunit_setup.hrl").
 
@@ -102,11 +83,12 @@ with_capability_env(Override, Fun) ->
 label(Saved) ->
     lists:flatten(io_lib:format("~tp", [Saved])).
 
-plain_text_writes_allowed() ->
+assert_plaintext_contract(Required) ->
+    Expected = case Required of true -> ?REQUIRED_ERROR; false -> ok end,
     lists:foreach(
         fun(Type) ->
             ?assertEqual(
-                ok, imboy_policy:validate_message_write(Type, <<"text">>, <<>>, null, ?PLAINTEXT)
+                Expected, imboy_policy:validate_message_write(Type, <<"text">>, <<>>, null, ?PLAINTEXT)
             )
         end,
         [<<"C2C">>, <<"C2G">>]
@@ -115,30 +97,31 @@ plain_text_writes_allowed() ->
 lease_modes(Profile, Saved) ->
     imboy_policy:lease_encryption_modes(Profile, Saved).
 
-%% 「关」的能力位与判定：服务端判定、写准入、客户端视图三处同源。
-assert_caps_and_verdict_off() ->
+required_declaration(Saved) ->
+    lists:member(maps:get(storage_mode, Saved, archived), [secure_e2ee, compliance_e2ee]) orelse
+        lists:member(maps:get(e2ee_mode, Saved, disabled), [required, compliance]).
+
+assert_caps_and_verdict_off(Required) ->
     Effective = imboy_policy:effective_capabilities(),
     ?assertEqual(disabled, maps:get(e2ee_mode, Effective)),
     ?assertNot(lists:member(maps:get(storage_mode, Effective), [secure_e2ee, compliance_e2ee])),
-    ?assertEqual(false, imboy_policy:message_encryption_required()),
+    ?assertEqual(Required, imboy_policy:configured_message_encryption_required()),
+    ?assertEqual(Required, imboy_policy:message_encryption_required()),
     ?assertEqual(false, imboy_policy:e2ee_enabled()),
-    plain_text_writes_allowed(),
+    assert_plaintext_contract(Required),
+    ?assertEqual({error, <<"e2ee_disabled">>},
+        imboy_policy:validate_message_write(<<"C2C">>, <<"text">>, <<>>, #{}, <<"cipher">>)),
+    ?assertEqual({error, <<"e2ee_disabled">>},
+        imboy_policy:validate_message_write(<<"C2G">>, <<"e2ee_room_key">>, <<"e2ee_room_key">>, null, <<"cipher">>)),
     #{<<"capabilities">> := View} = imboy_policy:effective_view(),
-    ?assertEqual(<<"disabled">>, maps:get(<<"e2ee_mode">>, View)),
-    ?assertNot(
-        lists:member(maps:get(<<"storage_mode">>, View), [<<"secure_e2ee">>, <<"compliance_e2ee">>])
-    ).
+    ?assertEqual(<<"disabled">>, maps:get(<<"e2ee_mode">>, View)).
 
-%% 「关」的租约面：构建期位门（未编译 / 交付锁）同样归零租约宣告的档位，
-%% 租约不拒发明文。
 assert_lease_off(Profile, Saved) ->
     Modes = lease_modes(Profile, Saved),
-    ?assertEqual(disabled, maps:get(e2ee_mode, Modes)),
-    ?assertNot(lists:member(maps:get(storage_mode, Modes), [secure_e2ee, compliance_e2ee])),
-    ?assertEqual(true, imboy_policy:lease_allows_plaintext(Modes)).
+    ?assertEqual(not required_declaration(Saved), imboy_policy:lease_allows_plaintext(Modes)).
 
 assert_switch_off(Profile, Saved) ->
-    assert_caps_and_verdict_off(),
+    assert_caps_and_verdict_off(required_declaration(Saved)),
     assert_lease_off(Profile, Saved).
 
 %% 不能再开启群级 E2EE，且拒绝发生在任何群数据访问之前。
@@ -146,7 +129,8 @@ assert_group_switch_closed() ->
     ?assertEqual(?GROUP_SWITCH_CLOSED, group_logic:set_e2ee_mode(1001, 42, 1)),
     ?assertEqual(0, meck:num_calls(group_ds, e2ee_mode, 1)).
 
-%% 关而不降级：已加密的群照旧拒收明文，密钥分发帧照常中转。
+%% 关而不降级：已加密的群照旧拒收明文。注册表可保留协议字典，
+%% 但新 room-key 由 durable 入口的 frame gate 拒绝。
 assert_flagged_group_still_encrypted() ->
     ?assertEqual(
         ?REQUIRED_ERROR,
@@ -240,7 +224,7 @@ static_gate_off_states_match_the_uncompiled_build_test_() ->
      || {Name, Profile, Saved} <- static_gate_off_states()
     ].
 
-%% 特性开关关：密钥端点与加密要求一并关闭，库内残留的 required 不再生效。
+%% 特性开关关：密钥端点关闭，但明确 required 策略继续拒绝明文。
 %% 租约面的明文判定见 lease_path_follows_switch_test_。
 feature_switch_off_closes_key_endpoints_test_() ->
     ?WITH_MECKS(
@@ -252,7 +236,7 @@ feature_switch_off_closes_key_endpoints_test_() ->
         fun() ->
             without_capability_env(fun() ->
                 ?assertEqual(false, maps:get(e2ee, imboy_policy:effective_features())),
-                assert_caps_and_verdict_off(),
+                assert_caps_and_verdict_off(true),
                 assert_group_switch_closed(),
                 assert_flagged_group_still_encrypted()
             end)
@@ -260,10 +244,10 @@ feature_switch_off_closes_key_endpoints_test_() ->
     ).
 
 %% ===================================================================
-%% 关：存储硬闸——唯一让已加密的群回到明文的档位
+%% 关：存储硬闸不能让已加密的群自动回到明文
 %% ===================================================================
 
-hard_gate_returns_flagged_group_to_plaintext_test_() ->
+hard_gate_preserves_flagged_group_policy_test_() ->
     [
         {Name,
             ?WITH_MECKS(
@@ -271,14 +255,14 @@ hard_gate_returns_flagged_group_to_plaintext_test_() ->
                 fun() ->
                     without_capability_env(fun() ->
                         ?assertEqual(false, maps:get(e2ee, imboy_policy:effective_features())),
-                        assert_caps_and_verdict_off(),
+                        assert_caps_and_verdict_off(true),
                         ?assertEqual(
-                            true,
+                            false,
                             imboy_policy:lease_allows_plaintext(lease_modes(community, ?HARD_GATE))
                         ),
                         assert_group_switch_closed(),
                         ?assertEqual(
-                            ok,
+                            ?REQUIRED_ERROR,
                             msg_c2g_logic:group_e2ee_gate(
                                 42, <<"text">>, <<>>, null, <<"{\"plain\":1}">>
                             )
@@ -294,34 +278,33 @@ hard_gate_returns_flagged_group_to_plaintext_test_() ->
     ].
 
 %% ===================================================================
-%% 关：环境覆写与残留的 required 不得把加密要求抬回来
+%% 关：明确 required 声明不因功能关闭而丢失
 %% ===================================================================
 
-env_override_cannot_resurrect_requirement_test_() ->
+env_override_preserves_required_policy_while_off_test_() ->
     ?WITH_MECKS(
         [config_meck(community, #{})],
         fun() ->
             %% imboy_env:override_e2ee_mode/0 在 IMBOY_E2EE_MODE=required 时的落点
             with_capability_env(#{e2ee_mode => required}, fun() ->
-                assert_caps_and_verdict_off()
+                assert_caps_and_verdict_off(true)
             end)
         end
     ).
 
 lease_path_follows_switch_test_() ->
-    %% 租约面的策略快照里 capabilities 仍带 required（特性开关关的部署里
-    %% 构建期位门不归零），此处直接以带 required 的基础档位隔离验证
+    %% 租约包含明确 required 声明；此处直接以基础档位隔离验证
     %% lease_allows_plaintext/1 自己的判定。
     Stale = #{storage_mode => archived, e2ee_mode => required},
     [
-        {"未编译：残留或环境抬回的 required 不得让租约拒发明文",
+        {"未编译：明确 required 拒绝明文租约",
             ?WITH_MECKS([snapshot_meck({ok, #{}})], fun() ->
-                ?assertEqual(true, imboy_policy:lease_allows_plaintext(Stale)),
+                ?assertEqual(false, imboy_policy:lease_allows_plaintext(Stale)),
                 with_capability_env(#{e2ee_mode => required}, fun() ->
-                    ?assertEqual(true, imboy_policy:lease_allows_plaintext(Stale))
+                    ?assertEqual(false, imboy_policy:lease_allows_plaintext(Stale))
                 end)
             end)},
-        {"特性开关关：快照里的特性位为假，租约不拒发明文",
+        {"特性位关闭不得放宽 required 租约",
             ?WITH_MECKS(
                 [
                     meck_helper:e2ee_compiled_mock(),
@@ -329,7 +312,7 @@ lease_path_follows_switch_test_() ->
                 ],
                 fun() ->
                     without_capability_env(fun() ->
-                        ?assertEqual(true, imboy_policy:lease_allows_plaintext(Stale))
+                        ?assertEqual(false, imboy_policy:lease_allows_plaintext(Stale))
                     end)
                 end
             )},
@@ -414,3 +397,9 @@ switch_on_keeps_group_switch_and_gate_test_() ->
             end)
         end
     ).
+
+frame_gate_uncompiled_rejects_new_cipher_and_key_test() ->
+    ?assertEqual({error, <<"e2ee_disabled">>}, imboy_policy:validate_e2ee_frame(<<"text">>, <<>>, #{<<"ct">> => <<"x">>})),
+    ?assertEqual({error, <<"e2ee_disabled">>}, imboy_policy:validate_e2ee_frame(<<"e2ee_room_key">>, <<"e2ee_room_key">>, null)),
+    ?assertEqual(ok, imboy_policy:validate_e2ee_frame(<<"text">>, <<>>, null)),
+    ?assertEqual(ok, imboy_policy:validate_e2ee_frame(<<"custom">>, <<"message_read">>, null)).

@@ -21,7 +21,7 @@
 %% BE-04:LOCAL:03 服务端可信时间窗唯一判定点；== 窗内，> 过期；含低可信回退。
 -export([trusted_window_decision/2]).
 -export([journal_cutover_route/2]).
--export([journal_text_context/4]).
+-export([journal_text_context/4, journal_org_attachment_context/4]).
 -ifdef(TEST).
 -export([trusted_window_decision/3, journal_plain_text/3]).
 -endif.
@@ -44,6 +44,16 @@
 %% 单聊消息
 -spec c2c(binary(), integer(), Data :: map()) -> ok | {reply, Msg :: map()}.
 c2c(MsgId, CurrentUid, Data) ->
+    case imboy_policy:validate_e2ee_frame(
+        maps:get(<<"msg_type">>, Data, <<>>),
+        maps:get(<<"action">>, Data, <<>>),
+        maps:get(<<"e2ee">>, Data, null)
+    ) of
+        ok -> c2c_checked(MsgId, CurrentUid, Data);
+        {error, Reason} -> msg_journal_send_reply:policy_violation(MsgId, Reason)
+    end.
+
+c2c_checked(MsgId, CurrentUid, Data) ->
     To = maps:get(<<"to">>, Data),
     ToId = ec_cnv:to_integer(To),
 
@@ -323,6 +333,19 @@ journal_text_context(_, _, _, #{<<"msg_type">> := Type}) when
     {error, unsupported_journal_c2c_message};
 journal_text_context(MsgId, CurrentUid, ToId, Data) ->
     journal_context(MsgId, CurrentUid, ToId, Data).
+
+%% The organization-specific caller must have independently admitted the
+%% exact scoped attachment proof before constructing this Journal context.
+-spec journal_org_attachment_context(binary(), integer(), integer(), map()) ->
+    {ok, map(), map()} | {error, term()}.
+journal_org_attachment_context(
+    MsgId, CurrentUid, ToId,
+    #{<<"conversation_kind">> := <<"organization_direct">>,
+      <<"conversation_id">> := Conv, <<"msg_type">> := Type} = Data
+) when is_integer(Conv), Conv > 0, (Type =:= <<"image">> orelse Type =:= <<"file">>) ->
+    journal_context(MsgId, CurrentUid, ToId, Data);
+journal_org_attachment_context(_, _, _, _) ->
+    {error, unsupported_journal_c2c_message}.
 
 journal_context(MsgId, CurrentUid, ToId, Data) ->
     {From, Payload, MsgType, Action, E2EE, Timestamps} = prepare_c2c_data(CurrentUid, Data),

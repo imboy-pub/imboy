@@ -213,6 +213,7 @@ case_setup() ->
     textguard_export_tests:trunc(),
     textguard_export_tests:seed_fixed(),
     ok = application:set_env(imboy, textguard_export, [{t2s_table_id, ?T2S}]),
+    ok = application:set_env(imboy, moderation_detector, [{mode, rust}]),
     ?MOCK_TAB = ets:new(?MOCK_TAB, [named_table, public, set]),
     ok.
 

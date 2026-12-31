@@ -44,7 +44,7 @@
 
 | 档位 | e2ee_mode | storage_mode | 客户端行为 | 服务端 |
 |---|---|---|---|---|
-| 关闭（明文交付） | `disabled` | `disabled` | 明文收发，E2EE 入口隐藏 | **硬闸**：密钥端点关闭、明文校验放行、群级加密被忽略 |
+| 关闭（明文交付） | `disabled` | `disabled` | 明文会话正常，E2EE 入口隐藏 | **硬闸**：密钥端点、新密文及房间密钥关闭；既有强制加密策略保留，不自动降级 |
 | 可选（明文归档） | `optional` | `archived` | 明文收发 | 明文归档存储，可搜索/导出 |
 | 合规（可审计） | `compliance` | `compliance_e2ee` | 双密钥加密（接收方 + 合规公钥） | 审计方可凭合规密钥解密存量消息 |
 | 强制（纯端到端） | `required` | `secure_e2ee` | 强制端到端加密 | 服务器不可读；消息搜索/导出自动关闭 |
@@ -52,7 +52,7 @@
 - **判定优先级（客户端）**：`storage_mode=disabled`（硬闸）> `e2ee_mode` > `storage_mode`；
   非标准/未知取值一律回落明文（`imboyapp lib/service/encryption_mode.dart`）。
 - **判定优先级（服务端生效值）**：环境变量覆盖 > DB 持久化（后台保存值）> profile 预设；
-  硬闸（storage_mode=disabled）压倒一切加密档判据（`imboy_policy:e2ee_disabled/0`）。
+  硬闸仅关闭 E2EE 可用性；已声明 required/compliance、secure_e2ee/compliance_e2ee 或既有已开启加密的群仍拒绝明文。冲突配置按禁止明文处理，不能借关闭功能静默降级。
   ⚠️ 部署期注入 `IMBOY_E2EE_MODE` 会覆盖后台保存值——策略页"改不动"先查这一层。
 - **非标准组合**（如企业预设 `disabled + archived`：E2EE 关但无硬闸）仍合法且判定有
   兜底，但不再对应任何档位；后台会提示，选择任一档位即标准化。

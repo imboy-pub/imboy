@@ -145,6 +145,21 @@ shadow_on_dual_runs_without_changing_the_verdict_test_() ->
         end
     ).
 
+%% A stale transport setting cannot override the global OFF switch; rule
+%% publication is rejected before starting a process or scheduling export.
+default_off_ignores_remote_transport_and_publisher_test_() ->
+    ?WITH_MECKS(
+        [{config_ds, [{'env', 2, fun
+            (moderation_detector, []) -> [{transport, grpc}];
+            (_Key, Default) -> Default
+        end}]}],
+        fun() ->
+            ?assertEqual(false, moderation_detector_transport:enabled()),
+            ?assertEqual(moderation_detector_transport, moderation_detector_transport:select()),
+            ?assertEqual({error, textguard_disabled}, textguard_publisher:start_link())
+        end
+    ).
+
 %% ===================================================================
 %% 进程面：影子进程随开关休眠
 %% ===================================================================

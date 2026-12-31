@@ -37,7 +37,7 @@
 -module(moderation_detector_transport).
 
 %% 选择器 + legacy/noop 实现（本模块即 legacy 实现）。
--export([select/0, legacy_check/2, legacy_info/1]).
+-export([select/0, enabled/0, legacy_check/2, legacy_info/1]).
 %% 适配器共享的白名单查表（单一真源，两个适配模块复用）。
 -export([scene_to_binary/1, decision_to_atom/1]).
 -export([
@@ -151,11 +151,17 @@
 -spec select() -> module().
 select() ->
     Conf = config_ds:env(moderation_detector, []),
-    case proplists:get_value(transport, Conf, legacy) of
-        http -> moderation_detector_http;
-        grpc -> moderation_detector_grpc;
+    case {enabled(), proplists:get_value(transport, Conf, legacy)} of
+        {true, http} -> moderation_detector_http;
+        {true, grpc} -> moderation_detector_grpc;
         _ -> ?MODULE
     end.
+
+%% One global detector mode gate for business selection and rule publication.
+-spec enabled() -> boolean().
+enabled() ->
+    Mode = proplists:get_value(mode, config_ds:env(moderation_detector, []), legacy),
+    Mode =:= shadow orelse Mode =:= rust.
 
 %% ===================================================================
 %% legacy / noop 实现：返回标记，绝不出网

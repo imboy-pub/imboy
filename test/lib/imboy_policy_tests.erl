@@ -97,6 +97,7 @@ plaintext_wire_boundaries() ->
     ).
 
 opaque_text_envelope() ->
+    require_text_encryption(),
     Large = binary:copy(<<"a">>, 65537),
     ?assertEqual(
         ok,
@@ -2238,15 +2239,7 @@ message_encryption_not_required_for_default_archived_mode_test_() ->
 
 validate_message_write_allows_encrypted_c2c_content_test_() ->
     ?WITH_MECKS(
-        [
-            {config_ds, [
-                {'get', 2, fun default_config_get/2},
-                {'env', 2, fun
-                    (product_profile, standard) -> community;
-                    (capabilities, #{}) -> #{storage_mode => secure_e2ee}
-                end}
-            ]}
-        ],
+        config_mecks(community, #{storage_mode => secure_e2ee}),
         fun() ->
             ?assertEqual(
                 ok,
@@ -2372,7 +2365,7 @@ encrypted_message_body_matrix_test() ->
 %% ===================================================================
 
 %% 矛盾组合：硬闸 + e2ee_mode=required 时，加密要求与密钥端点必须双双关闭
-hard_off_storage_mode_dominates_e2ee_mode_test_() ->
+hard_off_disables_availability_without_downgrading_required_test_() ->
     ?WITH_MECKS(
         [
             {config_ds, [
@@ -2386,7 +2379,7 @@ hard_off_storage_mode_dominates_e2ee_mode_test_() ->
         ],
         fun() ->
             ?assertEqual(true, imboy_policy:e2ee_disabled()),
-            ?assertEqual(false, imboy_policy:message_encryption_required()),
+            ?assertEqual(true, imboy_policy:message_encryption_required()),
             ?assertEqual(false, imboy_policy:e2ee_enabled())
         end
     ).

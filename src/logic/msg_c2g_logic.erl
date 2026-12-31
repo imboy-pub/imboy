@@ -102,39 +102,36 @@ c2g(MsgId, CurrentUid, Data) ->
             msg_journal_c2g_send:route(MsgId, CurrentUid, Gid, ToGID, Data)
     end.
 
-%% @doc 群级 E2EE fail-closed 门（P0-B B4）
-%% e2ee_mode=1 的群拒收未加密的内容消息；群配置查询失败同样拒发（fail-closed，
-%% 修掉项目欠账"E2EE fail-closed 无群级标志"）。非内容动作（撤回/已读等）放行。
-%% 热路径读走 group_ds:e2ee_mode 缓存，不逐条裸查 PG。
-%% 全局硬闸（storage_mode=disabled）下整门放行：部署已声明不使用 E2EE，此时仍按
-%% 群标志要求密文会把"关掉 E2EE 的部署"里的老群变成发不出消息的死群。
-%% 硬闸判定放在最前，且不看群标志——群标志是历史存量，关档位后它不再有权威性。
+%% Committed group encryption policy remains authoritative when the global
+%% feature is OFF. Never admit new encrypted frames while OFF, and never
+%% silently send plaintext into an explicitly encrypted group. Metadata-only
+%% actions (ACK/read/revoke) continue independently.
 -spec group_e2ee_gate(integer(), binary(), binary(), term(), binary()) ->
     ok | {error, binary()}.
 group_e2ee_gate(Gid, MsgType, Action, E2EE, Payload) ->
-    case imboy_policy:e2ee_disabled() orelse not imboy_policy:content_bearing_action(Action) of
-        true ->
-            ok;
-        false ->
-            case group_ds:e2ee_mode(Gid) of
-                {ok, 1} ->
-                    case imboy_policy:encrypted_message_body(MsgType, E2EE, Payload) of
-                        true ->
-                            ok;
-                        false ->
-                            %% C12-followup（AC-26）：rollout 期旧客户端撞墙的关键信号，
-                            %% 拒收不能只有错误码没有计数（告警 ImBoyGroupE2eePlaintextRejected）
-                            _ = elib_metric:increment(group_e2ee_plaintext_rejected_total),
-                            {error, <<"encrypted_message_required">>}
-                    end;
-                {ok, _} ->
-                    ok;
-                {error, _Reason} ->
-                    _ = ?ERROR_LOG(group_e2ee_gate_query_failed),
-                    %% fail-closed 拒发同样计数：查询故障被误读为"群开着 E2EE"时靠它暴露
-                    _ = elib_metric:increment(group_e2ee_check_failed_total),
-                    {error, <<"group_e2ee_check_failed">>}
+    case imboy_policy:validate_e2ee_frame(MsgType, Action, E2EE) of
+        {error, _} = Error -> Error;
+        ok ->
+            case Action =:= <<"message">> orelse imboy_policy:content_bearing_action(Action) of
+                false -> ok;
+                true -> committed_group_e2ee_gate(Gid, MsgType, E2EE, Payload)
             end
+    end.
+
+committed_group_e2ee_gate(Gid, MsgType, E2EE, Payload) ->
+    case group_ds:e2ee_mode(Gid) of
+        {ok, 1} ->
+            case imboy_policy:encrypted_message_body(MsgType, E2EE, Payload) of
+                true -> ok;
+                false ->
+                    _ = elib_metric:increment(group_e2ee_plaintext_rejected_total),
+                    {error, <<"encrypted_message_required">>}
+            end;
+        {ok, _} -> ok;
+        {error, _Reason} ->
+            _ = ?ERROR_LOG(group_e2ee_gate_query_failed),
+            _ = elib_metric:increment(group_e2ee_check_failed_total),
+            {error, <<"group_e2ee_check_failed">>}
     end.
 
 -spec c2g_client_ack(binary(), integer(), binary()) -> ok.

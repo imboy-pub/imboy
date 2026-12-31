@@ -37,6 +37,9 @@
     message_audit_enabled/0,
     message_body_visible/0,
     message_encryption_required/0,
+    configured_message_encryption_required/0,
+    cached_configured_encryption_required/0,
+    validate_e2ee_frame/3,
     lease_encryption_modes/2,
     lease_rtc_enabled/3,
     lease_allows_plaintext/1,
@@ -179,7 +182,33 @@ message_body_visible() ->
 
 -spec message_encryption_required() -> boolean().
 message_encryption_required() ->
-    encryption_required(effective_capabilities()).
+    configured_message_encryption_required().
+
+%% Availability is not authorization to downgrade a previously required policy.
+%% A deployment may deliberately disable E2EE while retaining a declaration
+%% that plaintext is forbidden. In that case content writes fail closed.
+-spec configured_message_encryption_required() -> boolean().
+configured_message_encryption_required() ->
+    Raw = configured_capabilities_for_profile(current_profile(), load_capability_config()),
+    declared_encryption_required(Raw) orelse
+        declared_encryption_required(apply_capability_env_override(Raw)).
+
+
+%% Owned Journal paths must not synchronously read PostgreSQL. A missing
+%% authoritative snapshot is an error, not a reason to infer plaintext.
+-spec cached_configured_encryption_required() -> {ok, boolean()} | {error, term()}.
+cached_configured_encryption_required() ->
+    case config_ds:cached_policy_values() of
+        {ok, Values} ->
+            Profile = imboy_profile_preset:normalize_profile(
+                snapshot_value(Values, <<"product_profile">>, config_ds:env(product_profile, standard))
+            ),
+            Saved = snapshot_value(Values, <<"capabilities">>, config_ds:env(capabilities, #{})),
+            Raw = configured_capabilities_for_profile(Profile, Saved),
+            {ok, declared_encryption_required(Raw) orelse
+                declared_encryption_required(apply_capability_env_override(Raw))};
+        {error, _} = Error -> Error
+    end.
 
 %% An authorization issuer must distinguish an absent row from a failed read.
 %% The caller supplies decoded settings from the same fresh snapshot as its facts.
@@ -189,31 +218,15 @@ lease_encryption_modes(ProfileConfig, CapabilityConfig) when is_map(CapabilityCo
     Raw = normalize_capability_map(CapabilityConfig),
     ok = validate_lease_modes(Raw, stored),
     maps:with(
-        [storage_mode, e2ee_mode], effective_capabilities_for_profile(Profile, CapabilityConfig)
+        [storage_mode, e2ee_mode], configured_capabilities_for_profile(Profile, CapabilityConfig)
     ).
 
 -spec lease_allows_plaintext(map()) -> boolean().
 lease_allows_plaintext(Base) ->
     Runtime = application:get_env(imboy, capabilities, #{}),
     ok = validate_lease_modes(Runtime, runtime),
-    case encryption_required(maps:merge(Base, Runtime)) of
-        false ->
-            true;
-        true ->
-            %% E2EE 位门同样覆盖租约面，且放在环境覆写之后：特性位为假的部署里，
-            %% 残留的 required（库内或 IMBOY_E2EE_MODE）不得让租约拒发明文。
-            %% 只读缓存策略快照（与 Owned Journal ingress 同源，不触发同步库读）；
-            %% 快照不可用时保持原判定。
-            cached_e2ee_feature_off(Base)
-    end.
-
--spec cached_e2ee_feature_off(map()) -> boolean().
-cached_e2ee_feature_off(Base) ->
-    case cached_effective_features(Base) of
-        %% 特性位缺席同样按关处理（effective_features 始终带全量特性键）。
-        {ok, Features} -> not maps:get(e2ee, Features, false);
-        {error, _} -> false
-    end.
+    not (declared_encryption_required(Base) orelse
+        declared_encryption_required(maps:merge(Base, Runtime))).
 
 validate_lease_modes(Caps, Source) when is_map(Caps) ->
     Modes = [
@@ -233,24 +246,21 @@ validate_lease_modes(Caps, Source) when is_map(Caps) ->
         Modes
     ).
 
-encryption_required(Capabilities) ->
+%% An explicit requirement is authoritative even if contradictory to a
+%% disabled availability switch. Do not grant new plaintext leases.
+declared_encryption_required(Capabilities) ->
     StorageMode = maps:get(storage_mode, Capabilities, archived),
     E2eeMode = maps:get(e2ee_mode, Capabilities, disabled),
-    %% storage_mode=disabled 是硬闸（E2EE 整体关闭）：任一加密档判据都不再生效，
-    %% 包括"storage_mode 在 __e2ee 档强推加密"那条防死锁规则——该规则的前提是
-    %% 部署仍要求加密；硬闸下前提不成立，故必须先判 hard off。
-    not hard_off_storage_mode(StorageMode) andalso
-        (StorageMode =:= secure_e2ee orelse
-            StorageMode =:= compliance_e2ee orelse
-            E2eeMode =:= required orelse
-            E2eeMode =:= compliance).
+    StorageMode =:= secure_e2ee orelse
+        StorageMode =:= compliance_e2ee orelse
+        E2eeMode =:= required orelse
+        E2eeMode =:= compliance.
 
 -spec e2ee_disabled() -> boolean().
-%% @doc E2EE 存储硬闸：`storage_mode = disabled` 时整个 E2EE 体系视为关闭，
-%%  也是唯一让已开启群级 E2EE 的群回到明文交付的档位（群级加密门只认本闸）。
-%%  E2EE 是否可用（密钥端点 / 开启群 E2EE）看 e2ee_enabled/0：特性位为假时
-%%  effective_capabilities/0 已把档位归零为 archived + disabled，e2ee_enabled/0
-%%  恒假；但归零不会把别的存储档变成 disabled，已加密的群不因此降级。
+%% @doc storage_mode=disabled is an availability hard-off, not authority to
+%% downgrade an explicitly encrypted group or a declared global policy.
+%% e2ee_enabled/0 reports actual availability; separate configured policy
+%% helpers preserve declared requirements for writes and leases.
 e2ee_disabled() ->
     hard_off_storage_mode(maps:get(storage_mode, effective_capabilities(), archived)).
 
@@ -260,15 +270,9 @@ hard_off_storage_mode(disabled) -> true;
 hard_off_storage_mode(_) -> false.
 
 -spec e2ee_enabled() -> boolean().
-%% 与 message_encryption_required/0 的判定源对齐：storage_mode 为
-%% secure_e2ee / compliance_e2ee 时消息必须加密，此时任凭 e2ee_mode=disabled，
-%% 密钥上报/查询端点也必须放行——否则形成「要求加密却 5190 拒绝密钥上报」的
-%% 死锁（生产实测 storage_mode=compliance_e2ee + e2ee_mode=disabled 组合，
-%% 客户端 no_recipient_keys，C2C 全部发不出去）。
-%% storage_mode=disabled 硬闸下相反：端点必须**关闭**，否则部署已声明不用 E2EE
-%% 却仍开放密钥面，与"整体关闭"语义自相矛盾。
-%% E2EE 特性位为假的部署（未编译 / 交付锁 / 特性开关关）里，能力位已被
-%% effective_capabilities/0 归零为明文档，本函数同样恒假：没有密钥面就没有 E2EE。
+%% Availability is independent of the declared encryption requirement.
+%% If E2EE is unavailable, all new ciphertext/key ingress is blocked; a
+%% configured required/compliance policy remains authoritative for plaintext.
 e2ee_enabled() ->
     Capabilities = effective_capabilities(),
     StorageMode = maps:get(storage_mode, Capabilities, archived),
@@ -277,6 +281,38 @@ e2ee_enabled() ->
         (StorageMode =:= secure_e2ee orelse
             StorageMode =:= compliance_e2ee orelse
             E2eeMode =/= disabled).
+
+%% New encrypted content and key-distribution frames cannot enter durable
+%% routes when the global feature is unavailable. No synchronous PG query:
+%% plaintext frames bypass this check, and encrypted ones fail closed if the
+%% feature snapshot cannot be proven. Metadata-only ordinary actions remain valid.
+-spec validate_e2ee_frame(binary(), binary(), term()) -> ok | {error, binary()}.
+validate_e2ee_frame(MsgType, Action, E2EE) ->
+    case encrypted_frame(MsgType, Action, E2EE) of
+        false -> ok;
+        true ->
+            case imboy_feature:compiled(e2ee) andalso cached_e2ee_enabled() of
+                true -> ok;
+                false -> {error, <<"e2ee_disabled">>}
+            end
+    end.
+
+encrypted_frame(MsgType, Action, E2EE) ->
+    MsgType =:= <<"e2ee">> orelse
+        MsgType =:= <<"e2ee_room_key">> orelse
+        Action =:= <<"e2ee_room_key">> orelse
+        E2EE =/= null.
+
+cached_e2ee_enabled() ->
+    case cached_effective_policy() of
+        {ok, #{features := Features, capabilities := Caps}} ->
+            Storage = maps:get(storage_mode, Caps, archived),
+            Mode = maps:get(e2ee_mode, Caps, disabled),
+            maps:get(e2ee, Features, false) andalso
+                not hard_off_storage_mode(Storage) andalso
+                (Storage =:= secure_e2ee orelse Storage =:= compliance_e2ee orelse Mode =/= disabled);
+        {error, _} -> false
+    end.
 
 -spec validate_message_write(binary(), binary(), binary(), term(), term()) ->
     ok | {error, binary()}.
@@ -298,14 +334,19 @@ validate_message_write(Type, MsgType, Action, E2EE, Payload) ->
         {error, _} = TextError ->
             TextError;
         ok ->
-            case policy_managed_content_write(Type, Action) andalso message_encryption_required() of
-                false ->
-                    ok;
-                true ->
-                    case encrypted_message_body(MsgType, E2EE, Payload) of
-                        true -> ok;
-                        false -> {error, <<"encrypted_message_required">>}
-                    end
+            case encrypted_frame(MsgType, Action, E2EE) andalso not e2ee_enabled() of
+                true -> {error, <<"e2ee_disabled">>};
+                false -> validate_declared_encryption(Type, MsgType, Action, E2EE, Payload)
+            end
+    end.
+
+validate_declared_encryption(Type, MsgType, Action, E2EE, Payload) ->
+    case policy_managed_content_write(Type, Action) andalso message_encryption_required() of
+        false -> ok;
+        true ->
+            case encrypted_message_body(MsgType, E2EE, Payload) of
+                true -> ok;
+                false -> {error, <<"encrypted_message_required">>}
             end
     end.
 
@@ -376,10 +417,12 @@ effective_features() ->
 %% Owned Journal ingress has no synchronous PostgreSQL read.
 -spec cached_effective_features() -> {ok, map()} | {error, term()}.
 cached_effective_features() ->
-    cached_effective_features(#{}).
+    case cached_effective_policy() of
+        {ok, #{features := Features}} -> {ok, Features};
+        {error, _} = Error -> Error
+    end.
 
-%% 租约已明确要求加密时，空快照或旧档位不能放宽该要求。
-cached_effective_features(Lease) ->
+cached_effective_policy() ->
     case config_ds:cached_policy_values() of
         {ok, Values} ->
             Profile = imboy_profile_preset:normalize_profile(
@@ -388,12 +431,11 @@ cached_effective_features(Lease) ->
                 )
             ),
             Saved = snapshot_value(Values, <<"capabilities">>, config_ds:env(capabilities, #{})),
-            #{features := Features} = effective_from_configs(
+            {ok, effective_from_configs(
                 Profile,
-                maps:merge(normalize_capability_map(Saved), Lease),
+                Saved,
                 snapshot_value(Values, <<"features">>, config_ds:env(features, undefined))
-            ),
-            {ok, Features};
+            )};
         {error, _} = Error ->
             Error
     end.
@@ -623,17 +665,40 @@ resolve_profile(ProfileConfig) ->
 ) ->
     map().
 effective_capabilities_for_profile(Profile, CapabilityConfig) ->
-    Defaults = normalize_capability_map(
-        maps:get(capabilities, imboy_profile_preset:defaults(Profile), #{})
-    ),
-    Overrides = normalize_capability_map(CapabilityConfig),
-    Capabilities = normalize_capabilities(maps:merge(Defaults, Overrides), Defaults),
+    Capabilities = normalized_configured_capabilities(Profile, CapabilityConfig),
     %% 构建期位门只依赖编译集与 profile 交付锁这两个静态事实，不读 features 配置：
     %% 无同步库读的租约签发路径（lease_encryption_modes/2）同样拿到归零后的能力位。
     case e2ee_compiled_for(Profile) of
         true -> Capabilities;
         false -> e2ee_off_capabilities(Capabilities)
     end.
+
+normalized_configured_capabilities(Profile, CapabilityConfig) ->
+    Defaults = normalize_capability_map(
+        maps:get(capabilities, imboy_profile_preset:defaults(Profile), #{})
+    ),
+    Overrides = normalize_capability_map(CapabilityConfig),
+    normalize_capabilities(maps:merge(Defaults, Overrides), Defaults).
+
+configured_capabilities_for_profile(Profile, CapabilityConfig) ->
+    Normalized = normalized_configured_capabilities(Profile, CapabilityConfig),
+    Overrides = normalize_capability_map(CapabilityConfig),
+    %% Normalization of storage=disabled must not erase an explicit
+    %% contradictory required/compliance declaration before enforcement.
+    Modes = maps:with([storage_mode, e2ee_mode], Overrides),
+    maps:fold(
+        fun(storage_mode, Value, Acc) ->
+            Acc#{storage_mode => imboy_policy_normalize:normalize_storage_mode(
+                Value, maps:get(storage_mode, Normalized, archived)
+            )};
+           (e2ee_mode, Value, Acc) ->
+            Acc#{e2ee_mode => imboy_policy_normalize:normalize_e2ee_mode(
+                Value, maps:get(e2ee_mode, Normalized, disabled)
+            )}
+        end,
+        Normalized,
+        Modes
+    ).
 
 -spec effective_policy_components(
     standard | audited | overseas_baseline | phase1_delivery, term(), term()

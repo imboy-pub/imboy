@@ -76,9 +76,13 @@ start_link() ->
 %%% `cas_retry_backoff_ms` / `publish_timeout_ms`。
 -spec start_link(map()) -> {ok, pid()} | {error, term()}.
 start_link(Opts) when is_map(Opts) ->
-    Conf = config_ds:env(textguard_publisher, []),
-    Merged = maps:merge(proplist_to_map(Conf), Opts),
-    gen_server:start_link({local, ?SERVER}, ?MODULE, Merged, []).
+    case moderation_detector_transport:enabled() of
+        false -> {error, textguard_disabled};
+        true ->
+            Conf = config_ds:env(textguard_publisher, []),
+            Merged = maps:merge(proplist_to_map(Conf), Opts),
+            gen_server:start_link({local, ?SERVER}, ?MODULE, Merged, [])
+    end.
 
 -spec stop() -> ok.
 stop() ->
@@ -187,16 +191,20 @@ handle_call(_Other, _From, State) ->
 
 -spec handle_cast(term(), #state{}) -> {noreply, #state{}}.
 handle_cast(mark_dirty, State) ->
-    %% 脏通知：置位；若当前无更近的对账在途，立即触发（不等满周期）
-    {noreply, schedule_reconcile(0, State#state{dirty = true})};
+    case moderation_detector_transport:enabled() of
+        true -> {noreply, schedule_reconcile(0, State#state{dirty = true})};
+        false -> {noreply, dormant(State)}
+    end;
 handle_cast(_Other, State) ->
     {noreply, State}.
 
 -spec handle_info(term(), #state{}) -> {noreply, #state{}}.
 handle_info(reconcile, State) ->
     State1 = run_cycle(State#state{timer_ref = undefined}),
-    %% 周期对账常开（丢失通知/重启恢复都靠它），无论本轮结果如何
-    {noreply, schedule_reconcile(State1#state.interval_ms, State1)};
+    case moderation_detector_transport:enabled() of
+        true -> {noreply, schedule_reconcile(State1#state.interval_ms, State1)};
+        false -> {noreply, dormant(State1)}
+    end;
 handle_info(_Other, State) ->
     {noreply, State}.
 
@@ -215,6 +223,16 @@ run_cycle(State0) ->
 
 -spec run_cycle(#state{}, non_neg_integer()) -> #state{}.
 run_cycle(State0, CasRetriesLeft) ->
+    case moderation_detector_transport:enabled() of
+        true -> run_enabled_cycle(State0, CasRetriesLeft);
+        false -> dormant(State0)
+    end.
+
+dormant(State) ->
+    cancel_timer(State#state.timer_ref),
+    State#state{timer_ref = undefined, state_name = idle, last_error = textguard_disabled}.
+
+run_enabled_cycle(State0, CasRetriesLeft) ->
     State1 = State0#state{state_name = exporting, dirty = true},
     case textguard_export:export_package() of
         {ok, Export} ->
@@ -301,6 +319,12 @@ record_published(State, Remote, Export, _Via) ->
 %% 传输调用防崩溃包装：mock/适配器异常不带走发布者进程。
 -spec safe_call(module(), atom(), [term()]) -> term().
 safe_call(M, F, Args) ->
+    case moderation_detector_transport:enabled() of
+        true -> safe_enabled_call(M, F, Args);
+        false -> {error, textguard_disabled}
+    end.
+
+safe_enabled_call(M, F, Args) ->
     try
         erlang:apply(M, F, Args)
     catch
