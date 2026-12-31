@@ -5,6 +5,7 @@
 
 -export([add/4, add/5, add/6]).
 -export([join_initial_member/4, set_initial_title_tx/3, normalize_initial_title/1]).
+-export([create_group_in_receipt_tx/7]).
 
 -include("log.hrl").
 -include("error_code.hrl").
@@ -78,6 +79,24 @@ add_personal(_, Uid, Type, MemberUids, Title) ->
         ok = group_journal_activation:enqueue_tx(Conn, Gid),
         {ok, Gid}
     end).
+
+%% 受理事务内的群创建（镜像 add/4 与 workspace_add_tx 的既有分工：
+%% personal 预置 join_limit=1，workspace 走归档写守卫 + scoped 创建），
+%% 外加初始名 title 与群行同事务（§6.4：群初始名称目标字段固定为 title）。
+-spec create_group_in_receipt_tx(pid(), integer(), integer(), map(), binary(), integer(), binary()) ->
+    integer().
+create_group_in_receipt_tx(Conn, Uid, Type, Norm, <<"personal">>, _WorkspaceId, Now) ->
+    Gid = group_ds:create_group(Conn, 0, Uid, Now, Type, 1),
+    ok = group_create_logic:set_initial_title_tx(Conn, Gid, maps:get(title, Norm)),
+    Gid;
+create_group_in_receipt_tx(Conn, Uid, Type, Norm, <<"workspace">>, WorkspaceId, Now) ->
+    ok = workspace_guard:abort_on_error(
+        workspace_guard:ensure_writable_tx(Conn, {workspace, WorkspaceId})
+    ),
+    Gid0 = elib_tsid:generate(group_info),
+    Gid = group_ds:create_scoped_group(Conn, Gid0, Uid, Now, Type, <<"workspace">>, WorkspaceId),
+    ok = group_create_logic:set_initial_title_tx(Conn, Gid, maps:get(title, Norm)),
+    Gid.
 
 %% @doc 初始成员归一化并剔除创建者（personal 与 workspace 建群共用）。
 -spec initial_members(integer(), [binary() | integer()]) -> [integer()].

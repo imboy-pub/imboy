@@ -979,7 +979,7 @@ run_first_accept_tx(Uid, Type, Norm, Scope, WorkspaceId, RequestId, Digest) ->
                 )
             of
                 {ok, inserted, _PlaceholderRow} ->
-                    Gid = create_group_in_receipt_tx(
+                    Gid = group_create_logic:create_group_in_receipt_tx(
                         Conn, Uid, Type, Norm, Scope, WorkspaceId, Now
                     ),
                     Members = maps:get(members, Norm),
@@ -1033,24 +1033,6 @@ run_first_accept_tx(Uid, Type, Norm, Scope, WorkspaceId, RequestId, Digest) ->
             ?ERROR_LOG([group_receipt_create_throw, Uid, RequestId, ThrowReason]),
             {error, <<"群创建失败，请稍后重试"/utf8>>}
     end.
-
-%% 受理事务内的群创建（镜像 add/4 与 workspace_add_tx 的既有分工：
-%% personal 预置 join_limit=1，workspace 走归档写守卫 + scoped 创建），
-%% 外加初始名 title 与群行同事务（§6.4：群初始名称目标字段固定为 title）。
--spec create_group_in_receipt_tx(pid(), integer(), integer(), map(), binary(), integer(), binary()) ->
-    integer().
-create_group_in_receipt_tx(Conn, Uid, Type, Norm, <<"personal">>, _WorkspaceId, Now) ->
-    Gid = group_ds:create_group(Conn, 0, Uid, Now, Type, 1),
-    ok = group_create_logic:set_initial_title_tx(Conn, Gid, maps:get(title, Norm)),
-    Gid;
-create_group_in_receipt_tx(Conn, Uid, Type, Norm, <<"workspace">>, WorkspaceId, Now) ->
-    ok = workspace_guard:abort_on_error(
-        workspace_guard:ensure_writable_tx(Conn, {workspace, WorkspaceId})
-    ),
-    Gid0 = elib_tsid:generate(group_info),
-    Gid = group_ds:create_scoped_group(Conn, Gid0, Uid, Now, Type, <<"workspace">>, WorkspaceId),
-    ok = group_create_logic:set_initial_title_tx(Conn, Gid, maps:get(title, Norm)),
-    Gid.
 
 %% 受理通知（J23.c）：初始成员收 group_member_join（载荷与既有
 %% notify_member_join 形状一致）；MsgId 由 (op,request_id,effect_kind,
