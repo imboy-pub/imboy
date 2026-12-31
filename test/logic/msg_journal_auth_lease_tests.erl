@@ -76,6 +76,8 @@ version_and_signature() ->
         ]},
         {config_ds, [
             {cached_policy_values, 0, fun() -> {error, policy_snapshot_unavailable} end},
+            {frozen_policy_context, 0, fun() -> undefined end},
+            {frozen_policy_binding_current, 1, fun(_) -> false end},
             %% env/2 与真实实现同语义：签发密钥 jwt_key 由本用例经 application env 提供
             {env, 2, fun(Attr, Default) ->
                 case application:get_env(imboy, Attr) of
@@ -194,7 +196,31 @@ version_and_signature() ->
         ?assertMatch(
             {ok, _}, msg_journal_auth_lease:verify(PlainSession, State, ordinary_group_text)
         ),
+        %% A genuine immutable group policy reissued from PG after peer loss
+        %% must permit plaintext even when the ordinary replicated cache is dirty.
+        meck:expect(config_ds, cached_policy_values, fun() -> {error, policy_snapshot_dirty} end),
+        ?assertEqual({error, plaintext_forbidden},
+            msg_journal_auth_lease:verify(PlainSession, State, ordinary_group_text)),
+        Context = #{boot => test_boot, generation => 6, authority => <<0:256>>},
+        meck:expect(config_ds, frozen_policy_context, fun() -> Context end),
+        meck:expect(config_ds, frozen_policy_binding_current, fun(B) -> B =:= Context end),
+        {ok, RecoveredSession} = msg_journal_auth_lease:issue(State, P, 30, 5000),
+        ?assertMatch({ok, _}, msg_journal_auth_lease:verify(RecoveredSession, State, ordinary_group_text)),
+        {RecoveredClaims, RecoveredMac} = RecoveredSession,
+        RecoveredPolicy = maps:get(policy, RecoveredClaims),
+        ?assertEqual(Context, maps:get(frozen_policy_binding, RecoveredPolicy)),
+        Forged = RecoveredClaims#{policy := RecoveredPolicy#{frozen_policy_binding :=
+            Context#{generation := 7}}},
+        ?assertEqual({error, invalid_signature},
+            msg_journal_auth_lease:verify({Forged, RecoveredMac}, State, ordinary_group_text)),
+        meck:expect(config_ds, frozen_policy_binding_current, fun(_) -> false end),
+        ?assertEqual({error, plaintext_forbidden},
+            msg_journal_auth_lease:verify(RecoveredSession, State, ordinary_group_text)),
         meck:expect(msg_journal_lease_repo, read, 5, {error, unavailable}),
+        %% Existing valid frozen proof remains usable during PG outage; a
+        %% fresh grant cannot infer the authority from that prior session.
+        meck:expect(config_ds, frozen_policy_binding_current, fun(B) -> B =:= Context end),
+        ?assertMatch({ok, _}, msg_journal_auth_lease:verify(RecoveredSession, State, ordinary_group_text)),
         ?assertEqual(
             {error, lease_storage_unavailable}, msg_journal_auth_lease:issue(State, P, 30, 5000)
         ),

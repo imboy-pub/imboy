@@ -81,6 +81,7 @@ pg_lease_grant(State, Purpose, WantedVersions, Ttl, ReadBudget, Clock) ->
     %% Obtain authoritative PG facts first. Only after user/device/session/
     %% relation/denylist/policy checks pass may missing Journal fences be
     %% initialized; an existing revoked fence is never revived.
+    PolicyContext = frozen_policy_context(Purpose),
     case read_authorization(Purpose, State, Uid, Did, Ep, Peer, Mono + ReadBudget) of
         {ok, #{now_ms := DbWall} = Facts} ->
             require(abs(DbWall - Wall) =< ?MAX_SKEW_MS, clock_uncertain),
@@ -89,7 +90,7 @@ pg_lease_grant(State, Purpose, WantedVersions, Ttl, ReadBudget, Clock) ->
             ConfirmedFacts = confirm_authorization(
                 Purpose, State, Uid, Did, Ep, Peer, Deadline, Facts
             ),
-            Modes = policy(Purpose, ConfirmedFacts),
+            Modes = bind_frozen_policy(policy(Purpose, ConfirmedFacts), PolicyContext),
             ok = check_policy(Purpose, Modes),
             Base = {Scope, Ep, TkExp, Purpose, State},
             {ok, {Base, Modes, Versions, Ttl, DbWall}};
@@ -353,6 +354,22 @@ validate_versions(#{aud := Aud}, Versions) when is_map(Versions) ->
 validate_versions(_, _) ->
     error({deny, invalid_versions}).
 
+%% Capture before the actual primary-PG read and bind only an unchanged
+%% local context afterwards. This evidence is part of the signed lease;
+%% restricted offline issuance and unrelated purposes never invent it.
+frozen_policy_context(ordinary_session) ->
+    try config_ds:frozen_policy_context()
+    catch _:_ -> undefined
+    end;
+frozen_policy_context(_) -> undefined.
+
+bind_frozen_policy(#{group_policy_frozen := true} = Modes, Context) when is_map(Context) ->
+    case frozen_policy_context(ordinary_session) of
+        Context -> Modes#{frozen_policy_binding => Context};
+        _ -> Modes
+    end;
+bind_frozen_policy(Modes, _) -> Modes.
+
 policy(ordinary_session, #{group_policy_frozen := true} = Facts) ->
     (encryption_modes(Facts))#{group_policy_frozen => true};
 policy(web_c2c_receive, _) ->
@@ -391,7 +408,7 @@ check_policy(web_c2c_receive, _) ->
 check_policy(ordinary_session, _) ->
     ok;
 check_policy(ordinary_group_text, #{group_policy_frozen := true} = Modes) ->
-    require(imboy_policy:lease_allows_plaintext(Modes), plaintext_forbidden);
+    require(imboy_policy:frozen_group_lease_allows_plaintext(Modes), plaintext_forbidden);
 check_policy(ordinary_group_text, _) ->
     error({deny, plaintext_policy_unavailable});
 check_policy({ordinary_c2c_text, _}, Modes) ->

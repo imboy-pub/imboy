@@ -6,6 +6,7 @@
 %%%
 
 -export([get/1, get/2, cached_policy_values/0, warm_policy_values/0]).
+-export([frozen_policy_context/0, frozen_policy_binding_current/1]).
 -export([set/2, set/4]).
 -export([aes_encrypt/1]).
 -export([env/1, env/2, env/3]).
@@ -203,6 +204,53 @@ policy_generation() ->
     try {imboy_cache_sync:node_boot(), imboy_cache_sync:generation(?POLICY_CACHE_KEY)}
     catch _:_ -> undefined
     end.
+
+%% The PostgreSQL 317 group policy fence freezes product_profile/capabilities
+%% for the entire lifetime of the activated Journal group authority. A lease
+%% issuer may bind an authoritative frozen read to this local cache generation.
+%% The digest also binds local defaults and authority selection; it conveys no
+%% secret config values. A real local policy write or authority/boot change
+%% cannot be treated as a generic cache topology transition.
+-spec frozen_policy_context() -> map() | undefined.
+frozen_policy_context() ->
+    case policy_generation() of
+        {Boot, Generation} when is_integer(Generation), Generation >= 0 ->
+            Token = persistent_term:get(?POLICY_CHANGE, undefined),
+            Inputs = frozen_policy_authority_inputs(Token),
+            Digest = crypto:hash(sha256, term_to_binary(Inputs, [deterministic])),
+            case Token =:= persistent_term:get(?POLICY_CHANGE, undefined) andalso
+                Inputs =:= frozen_policy_authority_inputs(Token) andalso
+                {Boot, Generation} =:= policy_generation()
+            of
+                true -> #{boot => Boot, generation => Generation, authority => Digest};
+                false -> undefined
+            end;
+        _ -> undefined
+    end.
+
+frozen_policy_authority_inputs(Token) ->
+    {Token, application:get_env(imboy, product_profile),
+        application:get_env(imboy, capabilities), application:get_env(imboy, pg_conf),
+        application:get_env(imboy, journal_lease_tenant)}.
+
+%% A later topology-only generation can be rebound to the immutable, signed
+%% PG policy, but never across a different local token, authority or cache boot.
+%% The current-generation observation must itself be coherent.
+-spec frozen_policy_binding_current(term()) -> boolean().
+frozen_policy_binding_current(#{boot := Boot, generation := Issued, authority := Authority})
+        when is_integer(Issued), Issued >= 0, is_binary(Authority), byte_size(Authority) =:= 32 ->
+    case frozen_policy_context() of
+        #{boot := Boot, generation := Current, authority := Authority} when Current >= Issued ->
+            %% An independently observed required declaration at or after the
+            %% signed snapshot is contradictory evidence, even if its cache
+            %% row was evicted. An older generation may be pre-freeze history.
+            case persistent_term:get(?POLICY_WARM, undefined) of
+                {_, {Boot, Seen}, true} when Seen >= Issued -> false;
+                _ -> true
+            end;
+        _ -> false
+    end;
+frozen_policy_binding_current(_) -> false.
 
 -spec cached_policy_values() -> {ok, map()} |
     {error, policy_snapshot_unavailable | policy_snapshot_dirty}.

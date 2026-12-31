@@ -210,6 +210,79 @@ known_hot_policy_change_fences_old_lease_until_warm() ->
         lists:foreach(fun(M) -> meck:unload(M) end, lists:reverse(Modules))
     end.
 
+%% Actual config_ds generation binding, with only distributed cache storage
+%% and peer boot/generation simulated. No trusted freeze fact => no dirty
+%% bypass. The signed lease issuer is verified separately in auth lease tests.
+frozen_group_policy_recovery_binding_test_() ->
+    {timeout, 30, fun() -> pure_mock_fixture:run(fun frozen_group_policy_recovery_binding/0) end}.
+
+frozen_group_policy_recovery_binding() ->
+    Modules = [imboy_cache, imboy_cache_sync],
+    lists:foreach(fun(M) -> meck:new(M, [non_strict]) end, Modules),
+    S = ets:new(frozen_group_policy_fixture, [public, set]),
+    K = {config5, journal_cs_policy_snapshot_v1},
+    Plain = #{storage_mode => archived, e2ee_mode => optional},
+    Optional = #{<<"capabilities">> => #{<<"e2ee_mode">> => <<"optional">>}},
+    Required = #{<<"capabilities">> => #{<<"e2ee_mode">> => <<"required">>}},
+    ets:insert(S, [{gen, 1}, {boot, synthetic_boot}, {cache, Optional}]),
+    true = register(journal_cs_policy_refresher, self()),
+    try
+        meck:expect(imboy_cache_sync, node_boot, fun() -> ets:lookup_element(S, boot, 2) end),
+        meck:expect(imboy_cache_sync, generation, fun(Key) when Key =:= K -> ets:lookup_element(S, gen, 2) end),
+        meck:expect(imboy_cache, get, fun(Key) when Key =:= K ->
+            case ets:lookup_element(S, cache, 2) of absent -> undefined; V -> {ok, {ok, V}} end
+        end),
+        meck:expect(imboy_cache, memo, fun(_, Key, _) when Key =:= K -> {ok, Optional} end),
+        meck:expect(imboy_cache, invalidate, fun(Key) when Key =:= K -> {error, sync_unavailable} end),
+        ok = config_ds:warm_policy_values(),
+        Binding = config_ds:frozen_policy_context(),
+        ?assert(is_map(Binding)),
+        Frozen = Plain#{group_policy_frozen => true, frozen_policy_binding => Binding},
+        ets:insert(S, [{gen, 2}, {cache, absent}]),
+        ?assertEqual({error, policy_snapshot_dirty}, config_ds:cached_policy_values()),
+        ?assertNot(imboy_policy:lease_allows_plaintext(Plain)),
+        ?assertNot(imboy_policy:frozen_group_lease_allows_plaintext(Plain#{group_policy_frozen => true})),
+        ?assertNot(imboy_policy:frozen_group_lease_allows_plaintext(Frozen#{group_policy_frozen := false})),
+        ?assert(imboy_policy:frozen_group_lease_allows_plaintext(Frozen)),
+        ?assertNot(imboy_policy:frozen_group_lease_allows_plaintext(Frozen#{e2ee_mode := required})),
+        ets:insert(S, {cache, Required}),
+        ?assertNot(imboy_policy:frozen_group_lease_allows_plaintext(Frozen)),
+        %% Contradictory observed required policy at/after issuance stays a
+        %% rejection even after eviction; older pre-freeze history is superseded
+        %% by a freshly issued immutable primary-PG snapshot.
+        ets:insert(S, {cache, absent}),
+        persistent_term:put({config_ds, policy_warmed_snapshot}, {undefined, {synthetic_boot, 2}, true}),
+        ?assertNot(imboy_policy:frozen_group_lease_allows_plaintext(Frozen)),
+        Fresh = Plain#{group_policy_frozen => true, frozen_policy_binding =>
+            config_ds:frozen_policy_context()},
+        ets:insert(S, {gen, 3}),
+        Fresh3 = Fresh#{frozen_policy_binding := config_ds:frozen_policy_context()},
+        ?assert(imboy_policy:frozen_group_lease_allows_plaintext(Fresh3)),
+        persistent_term:put({config_ds, policy_warmed_snapshot}, {undefined, {synthetic_boot, 1}, false}),
+        ets:insert(S, {cache, #{<<"capabilities">> => null}}),
+        ?assertNot(imboy_policy:frozen_group_lease_allows_plaintext(Frozen)),
+        ets:insert(S, {cache, absent}),
+        OldAuthority = application:get_env(imboy, journal_lease_tenant),
+        application:set_env(imboy, journal_lease_tenant, {dedicated, <<"another">>}),
+        ?assertNot(imboy_policy:frozen_group_lease_allows_plaintext(Frozen)),
+        case OldAuthority of {ok, A} -> application:set_env(imboy, journal_lease_tenant, A); undefined -> application:unset_env(imboy, journal_lease_tenant) end,
+        OldCaps = application:get_env(imboy, capabilities),
+        application:set_env(imboy, capabilities, #{e2ee_mode => invalid}),
+        ?assertNot(imboy_policy:frozen_group_lease_allows_plaintext(Frozen)),
+        case OldCaps of {ok, C} -> application:set_env(imboy, capabilities, C); undefined -> application:unset_env(imboy, capabilities) end,
+        ets:insert(S, {boot, another_boot}),
+        ?assertNot(imboy_policy:frozen_group_lease_allows_plaintext(Frozen)),
+        ets:insert(S, {boot, synthetic_boot}),
+        ?assertEqual({error, sync_unavailable}, config_ds:invalidate_policy_values(<<"capabilities">>)),
+        ?assertNot(imboy_policy:frozen_group_lease_allows_plaintext(Frozen))
+    after
+        unregister(journal_cs_policy_refresher),
+        persistent_term:erase({config_ds, policy_change_token}),
+        persistent_term:erase({config_ds, policy_warmed_snapshot}),
+        ets:delete(S),
+        lists:foreach(fun(M) -> meck:unload(M) end, lists:reverse(Modules))
+    end.
+
 stale_adapter_selection_and_connection_off_barrier_test() ->
     Modules = [config_ds, gun],
     lists:foreach(fun(M) -> meck:new(M, [non_strict]) end, Modules),

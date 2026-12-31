@@ -44,6 +44,7 @@
     lease_encryption_modes/2,
     lease_rtc_enabled/3,
     lease_allows_plaintext/1,
+    frozen_group_lease_allows_plaintext/1,
     e2ee_enabled/0,
     e2ee_disabled/0,
     validate_message_write/5,
@@ -290,6 +291,39 @@ lease_allows_plaintext(Base) ->
                 declared_encryption_required(maps:merge(Base, Runtime)) orelse
                 cached_policy_forbids_plaintext());
         {error, _} -> false
+    end.
+
+%% This is exclusively the verified ordinary-group lease path. Its signed
+%% frozen bit comes from the same primary-PG statement as encryption modes;
+%% migration 317 prevents persisted profile/capabilities from changing once
+%% cutover begins. It is not a general override for C2C, organizations, or
+%% arbitrary cached policy, and group membership/mode checks remain in Ra.
+-spec frozen_group_lease_allows_plaintext(map()) -> boolean().
+frozen_group_lease_allows_plaintext(#{group_policy_frozen := true, frozen_policy_binding := Binding} = Base) ->
+    case strict_runtime_capabilities() of
+        {ok, Runtime} ->
+            not (declared_encryption_required(Base) orelse
+                declared_encryption_required(maps:merge(Base, Runtime))) andalso
+                config_ds:frozen_policy_binding_current(Binding) andalso
+                frozen_group_cache_compatible() andalso
+                config_ds:frozen_policy_binding_current(Binding);
+        {error, _} -> false
+    end;
+frozen_group_lease_allows_plaintext(#{group_policy_frozen := true} = Base) ->
+    %% Old leases lacking the explicit bound authority retain their original
+    %% strict cache behavior. Missing evidence never authorizes a dirty cache.
+    lease_allows_plaintext(Base);
+frozen_group_lease_allows_plaintext(_) -> false.
+
+frozen_group_cache_compatible() ->
+    case cached_configured_encryption_required() of
+        {ok, false} -> true;
+        {error, policy_snapshot_unavailable} -> true;
+        %% Partial peer coverage denies a general cache hit by design. Only a
+        %% proven immutable group authority can recover from that condition;
+        %% the binding above rejects actual local token/authority changes.
+        {error, policy_snapshot_dirty} -> true;
+        _ -> false
     end.
 
 %% The lease is already signed and bounded. A known newer declaration or an
