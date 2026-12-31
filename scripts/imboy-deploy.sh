@@ -289,6 +289,11 @@ fi
   || fail "ADMIN_REMOTE_DIR 必须位于 /www/wwwroot/<站点>"
 [[ "$DEPLOY_COOKIE" =~ ^[a-zA-Z0-9_-]+$ ]] \
   || fail "DEPLOY_COOKIE 非法，拒绝建立 SSH"
+if [ -n "${DEPLOY_JOURNAL_ADMIN_NODE:-}" ]; then
+  [[ "$DEPLOY_JOURNAL_ADMIN_NODE" =~ ^[a-zA-Z0-9_-]+@127\.0\.0\.1$ ]] \
+    && [[ "${DEPLOY_JOURNAL_ADMIN_COOKIE:-$DEPLOY_COOKIE}" =~ ^[a-zA-Z0-9_-]+$ ]] \
+    || fail "独立 Journal ctl 身份非法，拒绝建立 SSH"
+fi
 if [[ "$BACKEND_RELEASE" -eq 1 ]]; then
   BACKEND_REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd -P)"
   BACKEND_SOURCE_HEAD="$(git_source_head "$BACKEND_REPO_ROOT" "Backend 源码")"
@@ -468,6 +473,8 @@ deploy_api() {
     "IMBOY_DEPLOY_LEGACY_PORT=${DEPLOY_LEGACY_PORT:-}"
     "IMBOY_DEPLOY_LEGACY_RELEASE_DIR=${DEPLOY_LEGACY_RELEASE_DIR:-}"
     "IMBOY_DEPLOY_COOKIE=$DEPLOY_COOKIE"
+    "IMBOY_DEPLOY_JOURNAL_ADMIN_NODE=${DEPLOY_JOURNAL_ADMIN_NODE:-}"
+    "IMBOY_DEPLOY_JOURNAL_ADMIN_COOKIE=${DEPLOY_JOURNAL_ADMIN_COOKIE:-$DEPLOY_COOKIE}"
     "IMBOY_DEPLOY_BRANCH=$DEPLOY_BRANCH"
     "IMBOY_DEPLOY_SOURCE_HEAD=$BACKEND_SOURCE_HEAD"
     "IMBOY_LOCAL_SRC_DIR=$BACKEND_REPO_ROOT"
@@ -484,6 +491,8 @@ deploy_api() {
     "IMBOY_DEPLOY_START_AUTO_MIGRATE=${DEPLOY_START_AUTO_MIGRATE:-false}"
     "IMBOY_DEPLOY_SALES_RELEASE=${DEPLOY_SALES_RELEASE:-true}"
     "IMBOY_DEPLOY_E2EE_MODE=${DEPLOY_E2EE_MODE:-}"
+    "IMBOY_DEPLOY_FEATURE_E2EE=${DEPLOY_FEATURE_E2EE:-false}"
+    "IMBOY_DEPLOY_TEXTGUARD_MODE=${DEPLOY_TEXTGUARD_MODE:-legacy}"
     "IMBOY_DEPLOY_PLUGIN_TRUSTED_PUBLIC_KEY_FILE=${DEPLOY_PLUGIN_TRUSTED_PUBLIC_KEY_FILE:-}"
     "IMBOY_DEPLOY_TSID_DC_ID=$DEPLOY_TSID_DC_ID"
     "IMBOY_DEPLOY_TSID_DC_BITS=$DEPLOY_TSID_DC_BITS"
@@ -761,6 +770,8 @@ rollback() {
   IMBOY_DEPLOY_BLUE_PORT="$DEPLOY_BLUE_PORT" \
   IMBOY_DEPLOY_GREEN_PORT="$DEPLOY_GREEN_PORT" \
   IMBOY_DEPLOY_COOKIE="$DEPLOY_COOKIE" \
+  IMBOY_DEPLOY_JOURNAL_ADMIN_NODE="${DEPLOY_JOURNAL_ADMIN_NODE:-}" \
+  IMBOY_DEPLOY_JOURNAL_ADMIN_COOKIE="${DEPLOY_JOURNAL_ADMIN_COOKIE:-$DEPLOY_COOKIE}" \
   IMBOY_DEPLOY_BRANCH="$DEPLOY_BRANCH" \
   IMBOY_DEPLOY_JOURNAL_DATA_DIR="${DEPLOY_JOURNAL_DATA_DIR:-}" \
   IMBOY_DEPLOY_INTERNAL=1 \
@@ -780,7 +791,7 @@ if [[ "$LOCAL_MODE" -eq 1 ]]; then
   SOURCE_MODE=local-rsync
   [[ "$OFFLINE_MIGRATE" -eq 0 ]] || SOURCE_MODE=local-sql
 fi
-log "策略: sales=${DEPLOY_SALES_RELEASE:-true} | e2ee=${DEPLOY_E2EE_MODE:-auto} | expand=${#CONFIGURED_EXPAND_MIGRATIONS[@]} | stop_old=${DEPLOY_STOP_OLD:-true} | source=$SOURCE_MODE | verbose=$([[ "$VERBOSE" -eq 1 ]] && echo true || echo false) | journal_dir=${DEPLOY_JOURNAL_DATA_DIR:-<sys.pro.config>} | c2g_backfill=$C2G_BACKFILL"
+log "策略: sales=${DEPLOY_SALES_RELEASE:-true} | e2ee=${DEPLOY_E2EE_MODE:-disabled} | e2ee_feature=${DEPLOY_FEATURE_E2EE:-false} | textguard=${DEPLOY_TEXTGUARD_MODE:-legacy} | expand=${#CONFIGURED_EXPAND_MIGRATIONS[@]} | stop_old=${DEPLOY_STOP_OLD:-true} | source=$SOURCE_MODE | verbose=$([[ "$VERBOSE" -eq 1 ]] && echo true || echo false) | journal_dir=${DEPLOY_JOURNAL_DATA_DIR:-<sys.pro.config>} | c2g_backfill=$C2G_BACKFILL"
 if [[ "$COMPONENT" == cs || "$COMPONENT" == all ]]; then
   # I7: cookie 仅以脱敏占位出现；证书内容/私钥/secret 永不打印
   log "CS: domain=$CS_WIDGET_DOMAIN | root=$CS_REMOTE_ROOT | vhost=$CS_NGINX_CONF | build=$CS_BUILD_PATH | smoke_origin=$CS_SMOKE_SHOP_ORIGIN | mode=source-build | cookie=$(cs_redact "${DEPLOY_COOKIE:-}")"

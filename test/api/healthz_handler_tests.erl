@@ -244,9 +244,11 @@ rollback_contract_on_degraded_loopback() ->
         {ok, {503, Local}, _} = healthz_handler:init(#{peer => {{127, 0, 0, 1}, 51000}}, #{}),
         ?assertEqual(<<"40">>, maps:get(<<"x-imboy-journal-group-control">>, Local)),
         ?assertEqual(<<"1">>, maps:get(<<"x-imboy-s2c-archive-contract">>, Local)),
+        ?assertEqual(<<"4">>, maps:get(<<"x-imboy-c2g-attachment-reader">>, Local)),
         {ok, {503, External}, _} = healthz_handler:init(#{peer => {{203, 0, 113, 7}, 51001}}, #{}),
         ?assertNot(maps:is_key(<<"x-imboy-journal-group-control">>, External)),
-        ?assertNot(maps:is_key(<<"x-imboy-s2c-archive-contract">>, External))
+        ?assertNot(maps:is_key(<<"x-imboy-s2c-archive-contract">>, External)),
+        ?assertNot(maps:is_key(<<"x-imboy-c2g-attachment-reader">>, External))
     after
         meck:unload(cowboy_req)
     end.

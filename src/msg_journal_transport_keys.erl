@@ -294,6 +294,8 @@ keys() ->
         <<"revision_fence_keys">> => revision_fence_keys,
         <<"revision_fence_watermark">> => revision_fence_watermark,
         <<"revision_fences">> => revision_fences,
+        <<"revision_precondition_digest">> => revision_precondition_digest,
+        <<"revision_preconditions_required">> => revision_preconditions_required,
         <<"roles">> => roles,
         <<"rtc_calls">> => rtc_calls,
         <<"rtc_connection_key">> => rtc_connection_key,

@@ -73,6 +73,8 @@ request(ReqId, Op, Args) ->
 %% append_if_owner_and_lease 命名为 append_owned_c2c。
 op_name(append_if_owner_and_lease) ->
     <<"append_owned_c2c">>;
+op_name(append_if_owner_and_revisions) ->
+    <<"append_owned_c2c_with_revisions">>;
 op_name(Op) ->
     atom_to_binary(Op, utf8).
 
@@ -131,6 +133,21 @@ wire_args(checkpoint, [Consumer, Key, Through, Timeout]) ->
         <<"through_seq">> => Through,
         <<"timeout_ms">> => timeout(Timeout)
     };
+wire_args(append_if_owner_and_revisions, [
+    #{revision_preconditions_required := true} = Event, Epoch, Proof, Expected, Timeout
+]) ->
+    #{
+        <<"event">> => (event(Event))#{<<"revision_preconditions_required">> => true},
+        <<"epoch">> => Epoch,
+        <<"proof">> => proof(c2c_send, Proof),
+        <<"expected_revisions_b64">> => etf_b64(Expected),
+        <<"timeout_ms">> => timeout(Timeout)
+    };
+wire_args(append_if_owner_and_lease, [Event, _, _, _]) when
+    is_map_key(revision_preconditions_required, Event);
+    is_map_key(revision_precondition_digest, Event)
+->
+    error(revision_precondition_required);
 wire_args(append_if_owner_and_lease, [Event, Epoch, Proof, Timeout]) ->
     #{
         <<"event">> => event(Event),
@@ -446,6 +463,8 @@ wire_args(bind_group_moderation_roles, [_Tenant, _Group, _Epoch, _Roles, Timeout
     #{<<"timeout_ms">> => timeout(Timeout)};
 wire_args(Op, [Timeout]) when
     Op =:= supports_personal_group_activation;
+    Op =:= c2g_attachment_write_ready;
+    Op =:= c2g_attachment_reader_identity;
     Op =:= supports_channel_admission;
     Op =:= supports_read_only_group_parent
 ->

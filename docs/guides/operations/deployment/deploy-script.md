@@ -90,8 +90,10 @@ DEPLOY_TSID_GREEN_NODE_ID=2                        # 绿槽 TSID node_id
 DEPLOY_LEGACY_STOP_ACK=                            # 首次 legacy 割接停写确认（I-CONFIRM-OLD-WRITER-STOPPED）
 DEPLOY_EXPAND_MIGRATIONS=""                        # 切流前 expand 迁移清单（留空 = 自动模式）
 DEPLOY_START_AUTO_MIGRATE=false                    # 只给批准的可加迁移选择在线候选启动时执行
-DEPLOY_SALES_RELEASE=true                          # 销售版门禁（社区部署改 false，并同时 E2EE_MODE=disabled）
-DEPLOY_E2EE_MODE=required                          # disabled / optional / compliance / required
+DEPLOY_SALES_RELEASE=true                          # 销售版频道/支付门禁
+DEPLOY_E2EE_MODE=disabled                          # disabled / optional / compliance / required
+DEPLOY_FEATURE_E2EE=false                          # 一期默认关闭，不降级原有强制加密政策
+DEPLOY_TEXTGUARD_MODE=legacy                       # 一期仅本地敏感词；shadow / rust 需明确启用
 DEPLOY_JOURNAL_DATA_DIR=/var/lib/imboy/journal     # Journal 数据目录（绝对路径；留空 = 以服务器 sys.pro.config 为准）
 
 # ── 管理后台 ─────────────────────────────────────────────
@@ -727,3 +729,48 @@ curl -fsSL https://bun.sh/install | bash
 - 备份与恢复：[backup-restore.md](./backup-restore.md)
 - 监控：[monitoring.md](./monitoring.md)
 - 生产架构图：[production-architecture.md](./production-architecture.md)
+
+## C2G 附件 schema 4 读端兼容准入（Journal Ra v67）
+
+图片和文件是独立的明文消息类型，不能伪装成文本，也不使用密文 schema 3。
+已开启强制加密的历史群仍由 Journal 拒绝明文；全局关闭 E2EE 不改变既有群加密要求。
+schema 4 的写入必须在读端兼容 floor 已经持久化后进行。
+/healthz 的 x-imboy-c2g-attachment-reader: 4 仅宣告编译后的读端能力，不代表写入已获准。
+
+- **嵌入式单节点**：实际 Ra 成员仅本机、Journal 独立 TLS listener 未配置且未运行、
+  Backend 未配置多节点，应用已运行并绑定实际加载的 decoder/projector/delivery/replay
+  BEAM 后，由可信本地应用自动安装持久 floor；不配置人工功能开关。
+- **单宿主独立 Journal + 蓝绿 Backend**：预置独立 Journal 的受信本机 ctl 身份
+  DEPLOY_JOURNAL_ADMIN_NODE（仅 name@127.0.0.1）及既有认证
+  DEPLOY_JOURNAL_ADMIN_COOKIE（可与已有合法 ctl cookie 相同）。使用私有部署配置，
+  不把真实 cookie、证书私钥提交到代码库。每个不可变 Backend 制品应有已签发且不同的
+  mTLS 客户端身份，且证书指纹必须在该 Journal 现有可信 roles 配置中明确供给。
+  控制器在候选发布时自动核对真实证书握手身份、实际加载 reader BEAM 摘要和当前 cohort。
+  初次从旧读端升级时，先让新读端准备就绪、切流、排空并停止旧槽位、核对端口关闭、
+  完成对应数据库迁移，再提交 floor 4；后续兼容版本以仅返回自己身份的预准入探针纳入
+  新 reader，完成切流与排空后再退役旧证书。旧证书、同证书复用、未知实例和未知 RPC
+  结果不得被视为通过。远端该路径不可与跳过旧节点排空的 --no-migrate 混用。
+- **多 Journal 节点/多宿主**：v67 保持原有文本及旧事件协议；schema 4 新写入在未证实
+  全体 transport 成员及 reader cohort 原子排空/身份准入前保持关闭。单 Journal 读端
+  控制器不能证明多 Journal transport 拓扑。不得使用单宿主的回执宣告多节点通过。
+
+运行期间可使用原有可信 ctl 认证执行只读命令
+db c2g-reader-inventory 查看该独立 Journal 的 floor、准入与退役指纹集合，
+以及 db c2g-reader-probe 查看指定 Backend 的真实 reader 身份/epoch。
+输出仅包含指纹与代码摘要，不包含认证秘密。
+控制面 db c2g-reader-transition 专供部署编排调用，不是手工启用开关。
+
+退役身份为永久、单调、有界集合（最多 4096 个 SHA-256 指纹）。
+达到上限时拒绝后续 cohort 变化；不可按时间清除、重用旧证书或删除 floor。
+应预先规划证书轮换与容量；安全回收需要可信证书撤销/过期及不存在旧连接的独立证明，
+当前流程不自动实施回收。新身份需经现有受信配置预置；不得自动生成生产私钥。
+未知状态必须停止推进，保留可恢复的部署及 WAL 状态。
+既有独立 read_only 监控认证可继续调用 health/overview；不得读取事件正文、分区或快照，
+亦不得借角色变更重新接入已退役的 Backend 证书。
+
+旧 release 的静态 reader 能力缺失或较低，或远端目标不在当前持久 cohort，
+均不得切回。退役的旧兼容制品也不能通过旧证书重新接入，需使用新的独立身份走正式
+兼容发布流程。新 WAL 一旦记录 v67，现有机器版本启动门拒绝运行低版本 release；
+不能靠恢复旧备份丢弃已接受消息。v66 的历史 witness 证据和 PG30 长窗证据保留为其
+原候选证据，新 v67 仍需要按当前制品执行针对性 reader/attachment 联合验收；
+任何未实际启动的正式路径都不得标记通过。

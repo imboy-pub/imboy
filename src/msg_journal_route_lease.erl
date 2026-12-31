@@ -12,6 +12,7 @@
     activate_partition_cutover/7,
     append_fenced_event/3,
     append_if_owner_and_lease/4,
+    append_if_owner_and_revisions/5,
     checkpoint/4,
     checkpoint_position/2,
     expiring_grant/3,
@@ -26,7 +27,14 @@
 
 ?MIRROR7(activate_partition_cutover, Partition, Tenant, Epoch, JStart, CStart, High, Timeout).
 ?MIRROR3(append_fenced_event, Request, Proof, Timeout).
-?MIRROR4(append_if_owner_and_lease, Event, Epoch, Proof, Timeout).
+append_if_owner_and_lease(Event, _, _, _) when
+    is_map_key(revision_preconditions_required, Event);
+    is_map_key(revision_precondition_digest, Event)
+->
+    {error, revision_precondition_required};
+append_if_owner_and_lease(Event, Epoch, Proof, Timeout) ->
+    msg_journal_route_dispatch:dispatch(append_if_owner_and_lease, [Event, Epoch, Proof, Timeout]).
+?MIRROR5(append_if_owner_and_revisions, Event, Epoch, Proof, Expected, Timeout).
 ?MIRROR4(checkpoint, Consumer, Partition, Through, Timeout).
 ?MIRROR2(checkpoint_position, Consumer, Partition).
 ?MIRROR3(expiring_grant, Tenant, Operation, Timeout).

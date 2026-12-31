@@ -114,7 +114,10 @@ journal_rollback_headers(_, Headers) ->
 journal_local_capabilities(Headers) ->
     Headers#{
         <<"x-imboy-journal-group-control">> => <<"40">>,
-        <<"x-imboy-s2c-archive-contract">> => <<"1">>
+        <<"x-imboy-s2c-archive-contract">> => <<"1">>,
+        %% Code reader capability only. This is NOT authorization to append
+        %% schema 4 before the durable reader admission floor is active.
+        <<"x-imboy-c2g-attachment-reader">> => <<"4">>
     }.
 
 %% Fingerprint 为 {Vsn, Otp, Erts, Os}：内网请求给精确版本，公网请求全为 hidden。

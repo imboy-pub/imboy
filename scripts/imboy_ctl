@@ -198,6 +198,19 @@ cli_spec() ->
                     "pg30-pretraffic-check" => #{help => "核对 PG30 表结构、权限和群接管"},
                     "c2g-cutover-check" => #{help => "核对活跃普通群的 PG 围栏和 Ra 所有权"},
                     "c2g-backfill" => #{help => "接管活跃普通群（会写入 PG 和 Ra）"},
+                    "c2g-reader-probe" => #{help => "只读探测当前 Backend 真实 C2G 读端身份"},
+                    "c2g-reader-inventory" => #{help => "只读核对独立 Journal 读端 cohort"},
+                    "c2g-reader-transition" => #{
+                        help => "可信部署控制器专用：推进持久 C2G 读端 cohort",
+                        arguments => [
+                            #{name => reader_action, long => "-action", type => binary, required => true},
+                            #{name => candidate_node, long => "-candidate-node", type => binary, required => true},
+                            #{name => old_node, long => "-old-node", type => binary, default => <<>>},
+                            #{name => old_fp, long => "-old-fingerprint", type => binary, default => <<>>},
+                            #{name => old_digest, long => "-old-digest", type => binary, default => <<>>},
+                            #{name => drain_digest, long => "-drain-digest", type => binary, required => true}
+                        ]
+                    },
                     "c2g-repair-history" => #{
                         help => "修复指定群保留的 WAL 历史投影（会写入 PostgreSQL）",
                         arguments => [#{name => group_id, type => integer, help => "群 ID"}]
@@ -293,6 +306,9 @@ dispatch(["db", "pool"], Args) -> handle_db_pool(Args);
 dispatch(["db", "pg30-pretraffic-check"], Args) -> handle_pg30_pretraffic(Args);
 dispatch(["db", "c2g-cutover-check"], Args) -> handle_c2g_cutover(Args, check);
 dispatch(["db", "c2g-backfill"], Args) -> handle_c2g_cutover(Args, backfill);
+dispatch(["db", "c2g-reader-probe"], Args) -> handle_c2g_reader_probe(Args);
+dispatch(["db", "c2g-reader-inventory"], Args) -> handle_c2g_reader_inventory(Args);
+dispatch(["db", "c2g-reader-transition"], Args) -> handle_c2g_reader_transition(Args);
 dispatch(["db", "c2g-repair-history"], Args) -> handle_c2g_history_repair(Args);
 dispatch(["diagnose", "config"], Args) -> handle_diagnose_config(Args);
 dispatch(["diagnose", "boundaries"], Args) -> handle_diagnose_boundaries(Args);
@@ -884,6 +900,128 @@ handle_db_pool(Args) ->
 
 %% Operator preflight only. A PostgreSQL outage after rollout must not cause
 %% the ordinary service health probe to re-run this migration coverage check.
+%% Dedicated Journal reader admission uses the existing trusted local
+%% distribution controller only. No public HTTP or normal transport role can
+%% raise the floor, and no credential is printed by these commands.
+handle_c2g_reader_probe(Args) ->
+    {ok,Node}=connect_node(Args),
+    case do_rpc(Node,Args,application,get_env,[imboy,journal_transport,local]) of
+        local -> io:format("C2G_READER_MODE=local~n");
+        remote ->
+            case do_rpc(Node,Args,code,ensure_loaded,[msg_journal_c2g_schema_gate]) of
+                {module,msg_journal_c2g_schema_gate} ->
+                    case do_rpc(Node,Args,msg_journal_c2g_schema_gate,reader_binding,[]) of
+                        {ok,Fp,Digest,Admission} ->
+                            io:format("C2G_READER_BINDING=~s|~s|~s~n",
+                                [Fp,binary:encode_hex(Digest,lowercase),reader_admission(Admission)]);
+                        _ -> reader_fail("candidate binding unavailable")
+                    end;
+                {error,nofile} ->
+                    %% The legacy client forces an actual authenticated request
+                    %% before the Journal controller snapshots its observed cohort.
+                    case do_rpc(Node,Args,msg_journal_route_ops,health,[]) of
+                        {ok,[_],_} -> io:format("C2G_READER_MODE=legacy_remote~n");
+                        _ -> reader_fail("legacy reader observation failed")
+                    end;
+                _ -> reader_fail("unknown reader code")
+            end;
+        _ -> reader_fail("unknown reader deployment mode")
+    end.
+
+reader_admission(legacy) -> "legacy";
+reader_admission({active,N}) when is_integer(N), N>0 -> "active:"++integer_to_list(N);
+reader_admission({inactive,N}) when is_integer(N), N>0 -> "inactive:"++integer_to_list(N);
+reader_admission(_) -> reader_fail("invalid reader admission reply").
+
+handle_c2g_reader_inventory(Args) ->
+    {ok,Node}=connect_node(Args),
+    case do_rpc(Node,Args,imboy_journal_transport,reader_floor_inventory,[]) of
+        #{floor:=Floor,backend_fingerprints:=Allowed,observed_backend:=Observed} ->
+            case Floor of
+                legacy ->
+                    io:format("C2G_READER_INVENTORY=legacy|0|-|~s|~s|-~n",
+                        [reader_csv(Allowed),reader_csv(Observed)]);
+                #{epoch:=Epoch,cohort:=Cohort,retired:=Retired} ->
+                    io:format("C2G_READER_INVENTORY=active|~B|~s|~s|~s|~s~n",
+                        [Epoch,reader_csv(Cohort),reader_csv(Allowed),reader_csv(Observed),reader_csv(Retired)]);
+                _ -> reader_fail("durable floor unknown")
+            end;
+        _ -> reader_fail("reader inventory unavailable")
+    end.
+
+reader_csv([]) -> "-";
+reader_csv(Values) -> iolist_to_binary(lists:join($,,Values)).
+
+reader_node(Bin) when is_binary(Bin), byte_size(Bin)>0, byte_size(Bin)=<255 ->
+    case binary:split(Bin,<<"@">>,[global]) of
+        [Name,<<"127.0.0.1">>] when byte_size(Name)>0 ->
+            case lists:all(fun(C)->(C >= $a andalso C =< $z) orelse
+                (C >= $A andalso C =< $Z) orelse (C >= $0 andalso C =< $9) orelse
+                C =:= $_ orelse C =:= $- end,binary_to_list(Name)) of
+                true -> binary_to_atom(Bin,utf8);
+                false -> reader_fail("reader node is not trusted loopback form")
+            end;
+        _ -> reader_fail("reader node is not trusted loopback form")
+    end;
+reader_node(_) -> reader_fail("missing reader node").
+
+reader_digest_hex(Bin) when is_binary(Bin), byte_size(Bin)=:=64 ->
+    try binary:decode_hex(Bin) catch _:_ -> reader_fail("invalid reader digest") end;
+reader_digest_hex(_) -> reader_fail("missing reader digest").
+
+reader_fail(Message) ->
+    io:format(standard_error,"C2G_READER_FLOOR=HOLD (~s)~n",[Message]),
+    halt(1).
+
+handle_c2g_reader_transition(Args) ->
+    {ok,J}=connect_node(Args),
+    Candidate=reader_node(maps:get(candidate_node,Args)),
+    Action=case maps:get(reader_action,Args) of
+        <<"legacy_first">> -> legacy_first;
+        <<"compatible_add">> -> compatible_add;
+        <<"compatible_retire">> -> compatible_retire;
+        _ -> reader_fail("unknown transition")
+    end,
+    %% This ctl process may use the provisioned existing Backend ctl cookie
+    %% while connected to a distinct dedicated-Journal admin cookie. The
+    %% candidate app itself is never granted Journal admin distribution access.
+    BackendCookie=os:getenv("IMBOY_C2G_READER_BACKEND_COOKIE",""),
+    case BackendCookie of
+        "" -> reader_fail("missing authorized Backend ctl cookie");
+        _ -> true=erlang:set_cookie(Candidate,list_to_atom(BackendCookie))
+    end,
+    {ok,NewFp,NewDigest,Admission}=do_rpc(Candidate,Args,msg_journal_c2g_schema_gate,reader_binding,[]),
+    Binding=#{fingerprint=>NewFp,digest=>NewDigest,admission=>Admission},
+    Old=case maps:get(old_node,Args) of
+        <<>> when Action=:=legacy_first -> legacy;
+        OldNodeBin ->
+            OldNode=reader_node(OldNodeBin),
+            OldFp=maps:get(old_fp,Args),
+            OldDigest=reader_digest_hex(maps:get(old_digest,Args)),
+            true=erlang:set_cookie(OldNode,list_to_atom(BackendCookie)),
+            case Action of
+                compatible_add ->
+                    {ok,OldFp,OldDigest,{active,_}}=do_rpc(OldNode,Args,msg_journal_c2g_schema_gate,reader_binding,[]);
+                _ ->
+                    %% The outer deployment script also proves the exact
+                    %% release's process group and listener have stopped.
+                    pang=net_adm:ping(OldNode)
+            end,
+            {OldFp,OldDigest}
+    end,
+    Drain=reader_digest_hex(maps:get(drain_digest,Args)),
+    Inventory=do_rpc(J,Args,imboy_journal_transport,reader_floor_inventory,[]),
+    case do_rpc(Candidate,Args,msg_journal_c2g_reader_controller,plan,[Action,Inventory,Binding,Old,Drain]) of
+        {ok,Epoch,Cohort,Retiring,Receipt} ->
+            case do_rpc(J,Args,imboy_journal_transport,install_reader_floor,[Epoch,Cohort,Retiring,Receipt]) of
+                {ok,ok,_} -> io:format("C2G_READER_FLOOR=COMMITTED|~B|~s~n",
+                    [Epoch,binary:encode_hex(Receipt,lowercase)]);
+                {error,readers_inflight} -> reader_fail("in-flight Journal operations still exist");
+                _ -> reader_fail("durable install rejected or outcome unknown")
+            end;
+        _ -> reader_fail("candidate/cohort/drain binding failed")
+    end.
+
 handle_pg30_pretraffic(Args) ->
     {ok, Node} = connect_node(Args),
     case do_rpc(Node, Args, imboy_journal, group_control_ready, [5000]) of

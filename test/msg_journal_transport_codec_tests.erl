@@ -1735,12 +1735,14 @@ window11_all_wire_args_journal_decode_and_exports_test() ->
             #{status => <<0, 159, 255>>, mode => active}, {ok, <<"two-v">>}, [1, 2, <<"tri">>], 250
         ]},
         {supports_personal_group_activation, [250]},
+        {c2g_attachment_write_ready, [250]},
+        {c2g_attachment_reader_identity, [250]},
         {bind_group_moderation_roles, [<<"t">>, 19, 1, #{101 => {1, 5}, 102 => {1, 1}}, 250]},
         {supports_channel_admission, [250]},
         {supports_read_only_group_parent, [250]},
         {verify_cs_device_ack, [#{status => <<0, 159, 255>>, mode => active}, 250]}
     ],
-    ?assertEqual(68, length(Cases)),
+    ?assertEqual(70, length(Cases)),
     lists:foreach(
         fun({Op, Args}) ->
             Timeout = lists:last(Args),
@@ -1877,3 +1879,48 @@ personal_group_activation_remote_codec_test() ->
             [<<"t">>, 19, 1, Roles, 0]
         )
     ).
+
+organization_revision_append_wire_test() ->
+    Op = append_if_owner_and_revisions,
+    E = (c2c_event())#{revision_preconditions_required => true},
+    R = [
+        {<<"organization-member:99:1">>, 1, <<"owner">>},
+        {<<"organization-member:99:2">>, 2, <<"member">>}
+    ],
+    Args = [E, 3, c2c_proof(), R, 900],
+    ?assertEqual(
+        {ok, {append_owned_c2c_with_revisions, E, 3, wire_c2c_proof(), R, 900}},
+        decode_with_journal(Op, Args)
+    ),
+    ?assertEqual({error, <<"bad_request">>}, decode_with_journal(Op, [E, 3, c2c_proof(), [], 900])),
+    ?assertEqual(
+        {error, <<"bad_request">>},
+        decode_with_journal(Op, [E, 3, c2c_proof(), [hd(R), hd(R)], 900])
+    ),
+    ?assertEqual(
+        {error, revision_precondition_required},
+        msg_journal_route_lease:append_if_owner_and_lease(E, 3, c2c_proof(), 900)
+    ),
+    ?assertError(
+        revision_precondition_required,
+        msg_journal_transport_codec:wire_args(append_if_owner_and_lease, [E, 3, c2c_proof(), 900])
+    ),
+    ?assertEqual(
+        {error, invalid_timeout},
+        msg_journal_transport_client:call_op(Op, [E, 3, c2c_proof(), R, 0])
+    ),
+    OldReply = iolist_to_binary(
+        json:encode(#{
+            v => 1,
+            req => <<"rq-1">>,
+            ok => false,
+            error => <<"unknown_op">>,
+            result_unknown => false
+        })
+    ),
+    ?assertEqual({error, unknown_op}, msg_journal_transport_codec:reply(Op, OldReply)),
+    ?assert(erlang:function_exported(msg_journal_route_lease, Op, 5)),
+    Digest = crypto:hash(sha256, <<"opaque org revision expected set">>),
+    Stored = E#{revision_precondition_digest => Digest, partition_seq => 1},
+    Native = {ok, {ok, Stored}, {imboy_journal, 'journal@127.0.0.1'}},
+    ?assertEqual(Native, roundtrip_native(get_event, Native)).

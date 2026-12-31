@@ -30,7 +30,9 @@
     parent_group_moderation_roles_ready/5,
     personal_group_scope_ready/4,
     record_personal_group_scope/4,
-    supports_read_only_group_parent/1
+    supports_read_only_group_parent/1,
+    c2g_attachment_write_ready/1,
+    c2g_attachment_reader_identity/1
 ]).
 
 ?MIRROR5(check_group_action_replay, Arg1, Arg2, Arg3, Arg4, Arg5).
@@ -55,3 +57,5 @@
 ?MIRROR4(personal_group_scope_ready, Arg1, Arg2, Arg3, Arg4).
 ?MIRROR4(record_personal_group_scope, Arg1, Arg2, Arg3, Arg4).
 ?MIRROR1(supports_read_only_group_parent, Arg1).
+?MIRROR1(c2g_attachment_write_ready, Timeout).
+?MIRROR1(c2g_attachment_reader_identity, Timeout).

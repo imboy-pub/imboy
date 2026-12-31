@@ -63,7 +63,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 #   IMBOY_DEPLOY_START_AUTO_MIGRATE true=现有槽在线候选启动时执行批准的可加迁移；
 #                                  现有槽默认 false，离线迁移与首次 bootstrap 不受此开关控制
 #   IMBOY_DEPLOY_SALES_RELEASE 销售版门禁 true/false（default: true）
-#   IMBOY_DEPLOY_E2EE_MODE     节点 E2EE 模式（销售版 default: required；其他: disabled）
+#   IMBOY_DEPLOY_E2EE_MODE     节点 E2EE 策略模式（默认 disabled）
+#   IMBOY_DEPLOY_FEATURE_E2EE   E2EE 功能开关（默认 false）
+#   IMBOY_DEPLOY_TEXTGUARD_MODE 外部 TextGuard 模式（默认 legacy，仅本地敏感词）
 #   IMBOY_DEPLOY_PLUGIN_TRUSTED_PUBLIC_KEY_FILE 本地 32 字节 Ed25519 公钥
 #   IMBOY_DEPLOY_PROD_ENV_FILE  环境层配置文件（default: /usr/local/imboy-prod.env；
 #                               启动节点前 source，含 IMBOY_ATTACHMENT_REGISTRY 等）
@@ -141,6 +143,17 @@ LEGACY_PORT="${IMBOY_DEPLOY_LEGACY_PORT:-}"
 LEGACY_RELEASE_DIR="${IMBOY_DEPLOY_LEGACY_RELEASE_DIR:-}"
 NODE_HOST="${IMBOY_DEPLOY_NODE_HOST:-127.0.0.1}"
 COOKIE="${IMBOY_DEPLOY_COOKIE:-imboy_local_dev_only}"
+# Explicit trusted loopback admin identity of the single dedicated Journal.
+# This is an existing ctl authentication input, NOT a feature enable switch.
+READER_ADMIN_NODE="${IMBOY_DEPLOY_JOURNAL_ADMIN_NODE:-}"
+READER_ADMIN_COOKIE="${IMBOY_DEPLOY_JOURNAL_ADMIN_COOKIE:-$COOKIE}"
+READER_OLD_MODE=""
+READER_OLD_FP=""
+READER_OLD_DIGEST=""
+READER_NEW_FP=""
+READER_NEW_DIGEST=""
+READER_INITIAL=""
+
 BRANCH="${IMBOY_DEPLOY_BRANCH:-main}"
 SOURCE_HEAD="${IMBOY_DEPLOY_SOURCE_HEAD:-}"
 LEGACY_NAME_MIGRATION="${IMBOY_DEPLOY_LEGACY_NAME_MIGRATION:-0}"
@@ -175,11 +188,9 @@ LEGACY_STOP_ACK="${IMBOY_DEPLOY_LEGACY_STOP_ACK:-}"
 BOUNDARY_CUTOVER_MARKER="$PROJECT_DIR/.deploy-c2g-boundary-v109-ready"
 E2EE_ATTESTATION_SCHEMA_PREDICATE="to_regclass('public.e2ee_group_session_attestation') IS NOT NULL AND to_regclass('public.e2ee_group_session_member') IS NOT NULL AND (SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND table_name='e2ee_group_session_attestation' AND is_nullable='NO' AND (ordinal_position || ':' || column_name || ':' || udt_name) IN ('1:group_id:int8','2:session_id:varchar','3:sender_uid:int8','4:sender_did:varchar','5:room_key_msg_id:varchar','6:recipient_uids:_int8','7:start_seq:int8','8:end_seq:int8','9:created_at:timestamptz','10:updated_at:timestamptz')) = 10 AND (SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND table_name='e2ee_group_session_attestation' AND (column_name, character_maximum_length) IN (('session_id',256),('sender_did',128),('room_key_msg_id',40))) = 3 AND (SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND table_name='e2ee_group_session_member' AND is_nullable='NO' AND (ordinal_position || ':' || column_name || ':' || udt_name) IN ('1:group_id:int8','2:session_id:varchar','3:user_id:int8','4:generation_no:int4','5:generation_start_seq:int8')) = 5 AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='e2ee_group_session_member' AND column_name='session_id' AND character_maximum_length=256) AND (SELECT count(*) FROM pg_constraint WHERE conrelid=to_regclass('public.e2ee_group_session_attestation') AND convalidated AND ((conname='e2ee_group_session_attestation_pkey' AND contype='p' AND conkey=ARRAY[1,2]::smallint[]) OR (conname='e2ee_group_session_attestation_session_id_key' AND contype='u' AND conkey=ARRAY[2]::smallint[]) OR (conname='e2ee_group_session_attestation_room_key_msg_id_key' AND contype='u' AND conkey=ARRAY[5]::smallint[]) OR (conname='chk_e2ee_group_session_ids' AND contype='c' AND conkey=ARRAY[1,3,2,4,5]::smallint[] AND pg_get_constraintdef(oid,true)='CHECK (group_id > 0 AND sender_uid > 0 AND octet_length(session_id::text) >= 1 AND octet_length(session_id::text) <= 256 AND octet_length(sender_did::text) >= 1 AND octet_length(sender_did::text) <= 128 AND octet_length(room_key_msg_id::text) >= 1 AND octet_length(room_key_msg_id::text) <= 40)') OR (conname='chk_e2ee_group_session_range' AND contype='c' AND conkey=ARRAY[7,8]::smallint[] AND pg_get_constraintdef(oid,true)='CHECK (start_seq >= 1 AND end_seq >= start_seq)') OR (conname='chk_e2ee_group_session_recipients' AND contype='c' AND conkey=ARRAY[6]::smallint[] AND pg_get_constraintdef(oid,true)='CHECK (array_ndims(recipient_uids) = 1 AND cardinality(recipient_uids) >= 1 AND cardinality(recipient_uids) <= 5000 AND array_position(recipient_uids, NULL::bigint) IS NULL AND (0 < ALL (recipient_uids)))'))) = 6 AND (SELECT count(*) FROM pg_constraint WHERE conrelid=to_regclass('public.e2ee_group_session_member') AND convalidated AND ((conname='e2ee_group_session_member_pkey' AND contype='p' AND conkey=ARRAY[1,2,3]::smallint[]) OR (conname='fk_e2ee_group_session_member_session' AND contype='f' AND conkey=ARRAY[1,2]::smallint[] AND confrelid=to_regclass('public.e2ee_group_session_attestation') AND confkey=ARRAY[1,2]::smallint[] AND confupdtype='a' AND confdeltype='a' AND confmatchtype='s') OR (conname='chk_e2ee_group_session_member_values' AND contype='c' AND conkey=ARRAY[1,3,4,5]::smallint[] AND pg_get_constraintdef(oid,true)='CHECK (group_id > 0 AND user_id > 0 AND generation_no > 0 AND generation_start_seq >= 1)'))) = 3 AND EXISTS (SELECT 1 FROM pg_indexes WHERE schemaname='public' AND tablename='e2ee_group_session_member' AND indexname='idx_e2ee_group_session_member_grant' AND indexdef LIKE '%(group_id, user_id, generation_no, session_id)%')"
 SALES_RELEASE="${IMBOY_DEPLOY_SALES_RELEASE:-true}"
-if [ "$SALES_RELEASE" = "true" ]; then
-  E2EE_MODE="${IMBOY_DEPLOY_E2EE_MODE:-required}"
-else
-  E2EE_MODE="${IMBOY_DEPLOY_E2EE_MODE:-disabled}"
-fi
+E2EE_MODE="${IMBOY_DEPLOY_E2EE_MODE:-disabled}"
+FEATURE_E2EE="${IMBOY_DEPLOY_FEATURE_E2EE:-false}"
+TEXTGUARD_MODE="${IMBOY_DEPLOY_TEXTGUARD_MODE:-legacy}"
 # --local 模式：从本地 rsync 源码到远端，跳过 git pull
 # --local mode: rsync local source to remote, skip git pull
 LOCAL_SRC_DIR="${IMBOY_LOCAL_SRC_DIR:-$(cd "$SCRIPT_DIR/.." && pwd)}"
@@ -220,6 +231,11 @@ PLUGIN_TRUSTED_PUBLIC_KEY_REMOTE="$RELEASE_DIR/etc/plugin_trusted_ed25519.pub"
 [[ "$NODE_NAME" =~ ^[a-zA-Z0-9_-]+$  ]] || { echo "NODE_NAME 含非法字符 / invalid NODE_NAME: $NODE_NAME" >&2; exit 1; }
 [[ "$NODE_HOST" =~ ^[a-zA-Z0-9._-]+$ ]] || { echo "NODE_HOST 含非法字符 / invalid NODE_HOST" >&2; exit 1; }
 [[ "$COOKIE"    =~ ^[a-zA-Z0-9_-]+$  ]] || { echo "COOKIE 含非法字符 / invalid COOKIE: $COOKIE" >&2; exit 1; }
+if [ -n "$READER_ADMIN_NODE" ]; then
+  [[ "$READER_ADMIN_NODE" =~ ^[a-zA-Z0-9_-]+@127\.0\.0\.1$ ]] \
+    && [[ "$READER_ADMIN_COOKIE" =~ ^[a-zA-Z0-9_-]+$ ]] \
+    || { echo "Invalid dedicated Journal ctl identity" >&2; exit 1; }
+fi
 [[ "$BLUE_PORT" =~ ^[0-9]+$ ]] && [ "$BLUE_PORT" -ge 1024 ] && [ "$BLUE_PORT" -le 65535 ] \
   || { echo "无效 BLUE_PORT / invalid BLUE_PORT" >&2; exit 1; }
 [[ "$GREEN_PORT" =~ ^[0-9]+$ ]] && [ "$GREEN_PORT" -ge 1024 ] && [ "$GREEN_PORT" -le 65535 ] \
@@ -269,6 +285,8 @@ fi
   || { echo "LOCAL_SRC_DIR 必须是存在的绝对目录 / invalid LOCAL_SRC_DIR" >&2; exit 1; }
 case "$SALES_RELEASE" in true|false) ;; *) echo "IMBOY_DEPLOY_SALES_RELEASE 只能为 true/false" >&2; exit 1 ;; esac
 case "$E2EE_MODE" in disabled|optional|required|compliance) ;; *) echo "IMBOY_DEPLOY_E2EE_MODE 非法" >&2; exit 1 ;; esac
+case "$FEATURE_E2EE" in true|false) ;; *) echo "IMBOY_DEPLOY_FEATURE_E2EE 非法" >&2; exit 1 ;; esac
+case "$TEXTGUARD_MODE" in legacy|shadow|rust) ;; *) echo "IMBOY_DEPLOY_TEXTGUARD_MODE 非法" >&2; exit 1 ;; esac
 matches_release_node() {
   [[ "$2" =~ ^prod_([0-9a-f]{9,40})@127\.0\.0\.1$ && "$1" == "${BASH_REMATCH[1]}"* ]]
 }
@@ -289,10 +307,6 @@ if [ "$ROLLBACK" -eq 0 ]; then
     [ "$(git -C "$LOCAL_SRC_DIR" rev-parse --verify 'HEAD^{commit}')" = "$SOURCE_HEAD" ] \
       || { echo "发布源码检出的完整提交不匹配，拒绝建立 SSH" >&2; exit 1; }
   fi
-fi
-if [ "$SALES_RELEASE" = "true" ] && [ "$E2EE_MODE" != "required" ] && [ "$E2EE_MODE" != "compliance" ]; then
-  echo "销售版 IMBOY_DEPLOY_E2EE_MODE 必须为 required/compliance" >&2
-  exit 1
 fi
 # product_profile=enterprise 时插件签名在 boot 强制（imboy_plugin_signature:signature_required/0），
 # 缺可信公钥 = 启动即崩（invalid_plugin_signature_config）+ heart 复活循环。
@@ -1793,13 +1807,152 @@ start_candidate() {
     $(release_effective_inputs_check "$RELEASE_DIR")
     export VMARGS_PATH=\"\$args\" RELX_CONFIG_PATH=\"\$cfg\"
     ( set -C; printf '%s\n' '$CANDIDATE_BOUND_SHA' > 'log/deploy-attempt-$CANDIDATE_LAUNCH_ID' )
-    IMBOYENV=pro IMBOY_AUTO_MIGRATE='$START_AUTO_MIGRATE' HTTP_PORT='$port' IMBOY_HTTP_PORT='$port' IMBOY_E2EE_MODE='$E2EE_MODE' IMBOY_PLUGIN_TRUSTED_PUBLIC_KEY_FILES='$PLUGIN_TRUSTED_PUBLIC_KEY_REMOTE' $identity_env timeout $timeout_args -k 5 $HEALTH_TIMEOUT_SECS ./bin/imboy daemon </dev/null >\"\$launch_log\" 2>&1
+    IMBOYENV=pro IMBOY_AUTO_MIGRATE='$START_AUTO_MIGRATE' HTTP_PORT='$port' IMBOY_HTTP_PORT='$port' IMBOY_E2EE_MODE='$E2EE_MODE' IMBOY_FEATURE_E2EE='$FEATURE_E2EE' IMBOY_TEXTGUARD_MODE='$TEXTGUARD_MODE' IMBOY_PLUGIN_TRUSTED_PUBLIC_KEY_FILES='$PLUGIN_TRUSTED_PUBLIC_KEY_REMOTE' $identity_env timeout $timeout_args -k 5 $HEALTH_TIMEOUT_SECS ./bin/imboy daemon </dev/null >\"\$launch_log\" 2>&1
   "; then
     return 0
   else
     rc=$?
     fail "候选 daemon 启动失败或超时 (rc=$rc，启动预算 ${HEALTH_TIMEOUT_SECS}s + 5s 回收宽限)；启动日志：$RELEASE_DIR/log/deploy-launch.*"
   fi
+}
+
+# C2G schema 4 reader admission. Candidate and old slot bindings come from
+# the actual authenticated Journal peer, never the static healthz header.
+# The dedicated setup must supply a trusted local admin node, pre-provision
+# per-release independent identities, and have exactly the declared old/new
+# Backend slots. No manual feature-flag override is accepted.
+reader_digest() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum | awk '{print $1}'
+  else shasum -a 256 | awk '{print $1}'
+  fi
+}
+
+reader_probe() {
+  local node=$1 dir=${2:-$RELEASE_DIR}
+  [[ "$node" =~ ^[a-zA-Z0-9_-]+@127\.0\.0\.1$ ]] || return 1
+  safe_release_dir "$dir" || return 1
+  ssh_capture "cd '$dir' && IMBOY_CTL_NODE='$node' IMBOY_CTL_COOKIE='$COOKIE' escript bin/imboy_ctl db c2g-reader-probe"
+}
+
+reader_inventory() {
+  [ -n "$READER_ADMIN_NODE" ] || return 1
+  ssh_capture "cd '$RELEASE_DIR' && IMBOY_CTL_NODE='$READER_ADMIN_NODE' IMBOY_CTL_COOKIE='$READER_ADMIN_COOKIE' escript bin/imboy_ctl db c2g-reader-inventory"
+}
+
+snapshot_old_reader() {
+  [ -n "${ACTIVE_NODE_FULL:-}" ] && [ "$OLD_NODE_STOPPED" -eq 0 ] || return 0
+  local probe inv phase epoch cohort allowed observed retired admission
+  probe="$(reader_probe "$ACTIVE_NODE_FULL")" || fail "不能证明当前运行 Backend 的真实读端身份"
+  case "$probe" in
+    C2G_READER_MODE=local) READER_OLD_MODE=local; return 0 ;;
+    C2G_READER_MODE=legacy_remote)
+      READER_OLD_MODE=remote
+      inv="$(reader_inventory)" || fail "缺独立 Journal 可信 ctl 或读端清单，旧流量保持"
+      IFS='|' read -r phase epoch cohort allowed observed retired <<< "${inv#C2G_READER_INVENTORY=}"
+      [[ "$inv" == C2G_READER_INVENTORY=* && "$phase" = legacy && "$observed" =~ ^[0-9a-f]{64}$ ]] \
+        || fail "旧 TLS 读端不是唯一已观测身份，拒绝首轮 floor"
+      READER_OLD_FP="$observed"
+      READER_OLD_DIGEST="$(printf '%s' "$ACTIVE_SOURCE_HEAD|$ACTIVE_NODE_FULL|$ACTIVE_DIR" | reader_digest)"
+      ;;
+    C2G_READER_BINDING=*)
+      READER_OLD_MODE=remote
+      IFS='|' read -r READER_OLD_FP READER_OLD_DIGEST admission <<< "${probe#C2G_READER_BINDING=}"
+      [[ "$READER_OLD_FP" =~ ^[0-9a-f]{64}$ && "$READER_OLD_DIGEST" =~ ^[0-9a-f]{64}$ && "$admission" =~ ^active:[1-9][0-9]*$ ]] \
+        || fail "不能证明现有远端读端兼容已持久 floor"
+      ;;
+    *) fail "当前 Backend 读端身份未知" ;;
+  esac
+}
+
+reader_transition() {
+  local action=$1 proof result old_args="" i
+  [[ "$READER_NEW_FP" =~ ^[0-9a-f]{64}$ && "$READER_NEW_DIGEST" =~ ^[0-9a-f]{64}$ ]] || return 1
+  [ -n "$READER_ADMIN_NODE" ] || return 1
+  if [ -n "$READER_OLD_FP" ]; then
+    [[ "$READER_OLD_FP" =~ ^[0-9a-f]{64}$ && "$READER_OLD_DIGEST" =~ ^[0-9a-f]{64}$ \
+      && "$ACTIVE_NODE_FULL" =~ ^[a-zA-Z0-9_-]+@127\.0\.0\.1$ ]] || return 1
+    old_args="--old-node '$ACTIVE_NODE_FULL' --old-fingerprint '$READER_OLD_FP' --old-digest '$READER_OLD_DIGEST'"
+  fi
+  proof="$(printf '%s' "$action|$SOURCE_HEAD|$NODE_NAME@$NODE_HOST|$CANDIDATE_BOUND_SHA|${ACTIVE_NODE_FULL:-}|$READER_OLD_FP|$READER_NEW_FP|$OLD_NODE_STOPPED|$TRAFFIC_SWITCHED" | reader_digest)"
+  [[ "$proof" =~ ^[0-9a-f]{64}$ ]] || return 1
+  # Only an explicit in-flight refusal may be retried. An ambiguous RPC
+  # outcome must not be converted into a fresh transition.
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    if result="$(ssh_capture "cd '$RELEASE_DIR' && IMBOY_CTL_NODE='$READER_ADMIN_NODE' IMBOY_CTL_COOKIE='$READER_ADMIN_COOKIE' IMBOY_C2G_READER_BACKEND_COOKIE='$COOKIE' escript bin/imboy_ctl db c2g-reader-transition --action '$action' --candidate-node '$NODE_NAME@$NODE_HOST' $old_args --drain-digest '$proof'" 2>&1)"; then
+      [[ "$result" =~ ^C2G_READER_FLOOR=COMMITTED\|[1-9][0-9]*\|[0-9a-f]{64}$ ]] && return 0
+      return 1
+    fi
+    [[ "$result" == *"in-flight Journal operations still exist"* ]] || return 1
+    sleep 1
+  done
+  return 1
+}
+
+prepare_candidate_reader() {
+  local probe admission i inv phase epoch cohort allowed observed retired
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    if probe="$(reader_probe "$NODE_NAME@$NODE_HOST")"; then break; fi
+    sleep 1
+  done
+  [ -n "${probe:-}" ] || fail "候选读端身份不可判定"
+  if [ "$probe" = C2G_READER_MODE=local ]; then
+    [ "$READER_OLD_MODE" != remote ] || fail "不允许从远端读端静默降级到本地模式"
+    return 0
+  fi
+  [[ "$probe" == C2G_READER_BINDING=* ]] || fail "候选缺真实 reader binding"
+  IFS='|' read -r READER_NEW_FP READER_NEW_DIGEST admission <<< "${probe#C2G_READER_BINDING=}"
+  [[ "$READER_NEW_FP" =~ ^[0-9a-f]{64}$ && "$READER_NEW_DIGEST" =~ ^[0-9a-f]{64}$ ]] \
+    || fail "候选 reader binding 形态错误"
+  [ -n "$READER_ADMIN_NODE" ] || fail "缺少独立 Journal 本机 ctl 身份"
+  [ "$SKIP_MIGRATE" -eq 0 ] || fail "remote schema4 发布要求排空旧 slot，不支持 --no-migrate"
+  if [ -n "${OLD_PORT:-}" ]; then
+    [[ "$READER_OLD_MODE" = remote && "$READER_OLD_FP" =~ ^[0-9a-f]{64}$ && "$READER_OLD_FP" != "$READER_NEW_FP" ]] \
+      || fail "旧槽未知或与候选共享 TLS 身份，不能开放 schema4"
+  fi
+  # Before a compatible_add, /readyz need not be up yet because the new
+  # identity has not been admitted. Bind the actual process and immutable
+  # installed release without using a degraded health status as readiness.
+  [ "$(find_running_release_for_port "$APP_PORT")" = "$RELEASE_DIR" ] \
+    && managed_release_identity "$RELEASE_DIR" "$SOURCE_HEAD" >/dev/null \
+    || fail "候选 reader 运行制品归属未证"
+  inv="$(reader_inventory)" || fail "独立 Journal 读端清单不可达"
+  IFS='|' read -r phase epoch cohort allowed observed retired <<< "${inv#C2G_READER_INVENTORY=}"
+  case "$admission:$phase" in
+    legacy:legacy) READER_INITIAL=legacy ;;
+    inactive:*:active)
+      [ -n "$READER_OLD_FP" ] || fail "缺已兼容旧槽，拒绝 cohort add"
+      reader_transition compatible_add || fail "兼容读端 cohort add 失败，旧流量保留"
+      READER_INITIAL=active
+      ;;
+    active:*:active)
+      # Same candidate after an already committed add. Verify exact two
+      # members; never quietly reuse a different admitted artifact.
+      [[ "$cohort" = "$READER_OLD_FP,$READER_NEW_FP" || "$cohort" = "$READER_NEW_FP,$READER_OLD_FP" ]] \
+        || fail "已准入 cohort 与本次蓝绿身份不一致"
+      READER_INITIAL=active
+      ;;
+    *) fail "候选 reader admission 与持久 floor 不一致" ;;
+  esac
+}
+
+finalize_candidate_reader() {
+  [ -n "$READER_INITIAL" ] || return 0
+  if [ -n "${OLD_PORT:-}" ]; then
+    [ "$OLD_NODE_STOPPED" -eq 1 ] && wait_for_port_closed "$OLD_PORT" \
+      || fail "旧槽进程与连接尚未排空，拒绝推进 reader floor"
+  fi
+  [ "$(probe_nginx_port)" = "$APP_PORT" ] \
+    && require_running_release_identity "$APP_PORT" "$RELEASE_DIR" "$SOURCE_HEAD" \
+    || fail "候选流量及真实节点归属未证，拒绝推进 reader floor"
+  case "$READER_INITIAL" in
+    legacy) reader_transition legacy_first || fail "初次 reader-floor 未通过，禁用 typed 写入" ;;
+    active) reader_transition compatible_retire || fail "退役旧 reader 未通过" ;;
+    *) fail "未知 reader floor 迁移状态" ;;
+  esac
+  local probe
+  probe="$(reader_probe "$NODE_NAME@$NODE_HOST")" || fail "reader floor 后验身份不可达"
+  [[ "$probe" =~ ^C2G_READER_BINDING=$READER_NEW_FP\|$READER_NEW_DIGEST\|active:[1-9][0-9]*$ ]] \
+    || fail "reader floor 后验身份不符，禁止认定 schema4 已启用"
 }
 
 # 首次把含 Journal C2G 接管的版本上线到存量实例：C2G 没有懒激活，存量群在回填之前
@@ -2170,6 +2323,16 @@ if [ "$ROLLBACK" -eq 1 ]; then
   # 在其后才读当前槽 healthz 会读不到——契约比较本身要求停槽前拿到当前值）。
   CURRENT_GROUP_CONTROL=$(release_health_contract "$CUR_PORT" x-imboy-journal-group-control) \
     || fail "无法确认当前槽的 Journal 群控制契约，拒绝回滚"
+  # Reader capability is not writer admission. Conservatively refuse rollback
+  # to a slot with unknown/older C2G attachment decoder before starting or
+  # stopping any node: retained WAL may already contain schema 4.
+  CURRENT_C2G_ATTACHMENT_READER=$(release_health_contract "$CUR_PORT" x-imboy-c2g-attachment-reader) \
+    || fail "无法确认当前槽的 C2G 附件读端契约，拒绝回滚"
+  TARGET_C2G_ATTACHMENT_READER=$(release_health_contract "$RB_PORT" x-imboy-c2g-attachment-reader) \
+    || fail "无法确认回滚槽的 C2G 附件读端契约，拒绝回滚"
+  if (( 10#$CURRENT_C2G_ATTACHMENT_READER < 4 || 10#$TARGET_C2G_ATTACHMENT_READER < 10#$CURRENT_C2G_ATTACHMENT_READER )); then
+    fail "目标槽不能消费当前 C2G 附件事件，拒绝回滚"
+  fi
 
   # 切之前必须确认目标色真的能服务 —— 切到一个死节点上比不回滚更糟。
   # 允许回切旧应用版本，群控制事件兼容性由下方独立核对。
@@ -2238,6 +2401,23 @@ if [ "$ROLLBACK" -eq 1 ]; then
 
   require_running_release_identity "$RB_PORT" "$RB_DIR_RB" \
     || fail "切流前回滚目标的实际节点与其原始 Git 提交不相符"
+  # Static reader code capability alone does not prove the target credential
+  # is still in the durable cohort. A retired remote slot must be redeployed
+  # with a new independently authenticated reader identity, not switched back.
+  CUR_DIR_RB="$(find_running_release_for_port "$CUR_PORT")" || fail "当前 reader release 不可定位"
+  CUR_ID_RB="$(managed_release_identity "$CUR_DIR_RB")" || fail "当前 reader release 身份未证"
+  TARGET_ID_RB="$(managed_release_identity "$RB_DIR_RB")" || fail "回滚 reader release 身份未证"
+  CUR_READER_RB="$(reader_probe "${CUR_ID_RB#* }" "$CUR_DIR_RB")" || fail "当前 reader binding 未证"
+  TARGET_READER_RB="$(reader_probe "${TARGET_ID_RB#* }" "$CUR_DIR_RB")" || fail "目标 reader binding 未证"
+  if [ "$CUR_READER_RB" = C2G_READER_MODE=local ]; then
+    [ "$TARGET_READER_RB" = C2G_READER_MODE=local ] || fail "回滚 reader 拓扑不匹配"
+  else
+    [[ "$CUR_READER_RB" =~ ^C2G_READER_BINDING=[0-9a-f]{64}\|[0-9a-f]{64}\|active:([1-9][0-9]*)$ ]] \
+      || fail "当前远端 reader floor 未证"
+    CUR_READER_EPOCH="${BASH_REMATCH[1]}"
+    [[ "$TARGET_READER_RB" =~ ^C2G_READER_BINDING=[0-9a-f]{64}\|[0-9a-f]{64}\|active:$CUR_READER_EPOCH$ ]] \
+      || fail "目标远端 reader 未获当前持久 cohort 准入，拒绝回滚"
+  fi
   ssh_exec "
     : imboy-nginx-rollback
     set -eu
@@ -2639,7 +2819,7 @@ log "编译 release（独立输出: $BUILD_OUTPUT_DIR）... / Building release..
 ssh_exec "
   set -e
   cd '$PROJECT_DIR'
-  # 销售版必须显式开启严格 E2EE、频道和付费频道入口；sys.pro.config
+  # 销售版必须显式开启频道和付费频道入口；一期 E2EE/TextGuard 独立配置；sys.pro.config
   # 是部署环境提供的忽略文件，校验器只输出策略布尔值，不输出任何密钥。
   test -f config/sys.pro.config || {
     echo '缺少 config/sys.pro.config：拒绝生成销售版 release' >&2
@@ -2653,7 +2833,7 @@ ssh_exec "
     echo '销售版配置校验脚本不存在（scripts/release/）' >&2
     exit 1
   }
-  IMBOY_SALES_RELEASE=$SALES_RELEASE \
+  IMBOY_SALES_RELEASE=$SALES_RELEASE IMBOY_E2EE_MODE=$E2EE_MODE IMBOY_FEATURE_E2EE=$FEATURE_E2EE IMBOY_TEXTGUARD_MODE=$TEXTGUARD_MODE \
     escript '$PROJECT_DIR/scripts/release/validate_sales_release_config.escript' config/sys.pro.config
   # 依赖检出先与 include/deps.mk 的 pin 对齐：erlang.mk 只在 deps/<name> 缺失时才拉取，
   # 持久构建树里的旧检出会让 pin 升级被静默忽略（2026-12-15：旧 Journal 库配新后端，
@@ -2721,6 +2901,9 @@ ssh_exec "
 -heart
 -kernel inet_dist_use_interface '{127,0,0,1}'
 -env ERL_EPMD_ADDRESS 127.0.0.1
+-env IMBOY_E2EE_MODE $E2EE_MODE
+-env IMBOY_FEATURE_E2EE $FEATURE_E2EE
+-env IMBOY_TEXTGUARD_MODE $TEXTGUARD_MODE
 +K true
 +A 256
 +S 4
@@ -2970,11 +3153,15 @@ fi
 if [ "$CURRENT_COLOR" = legacy ]; then
   [ "$LEGACY_STOP_ACK" = "I-CONFIRM-OLD-WRITER-STOPPED" ] \
     || fail "legacy 首次割接要求在 .env.deploy 配置 DEPLOY_LEGACY_STOP_ACK"
+  snapshot_old_reader
   stop_old_node
+else
+  snapshot_old_reader
 fi
 
 log "启动新节点 (port=$APP_PORT)... / Starting new node..."
 start_candidate "$APP_PORT" "$TSID_NODE_ENV"
+prepare_candidate_reader
 
 # 轮询取代原来的固定 sleep 5，在慢服务器上不会误报失败
 # Polling replaces fixed sleep 5; won't false-fail on slow servers
@@ -3085,6 +3272,8 @@ else
   fi
   ok "数据库迁移完成 / DB migrations applied"
 fi
+
+finalize_candidate_reader
 
 if [ "$BOUNDARY_CUTOVER_PENDING" -eq 1 ]; then
   [ "$(probe_boundary_schema)" = 1 ] \

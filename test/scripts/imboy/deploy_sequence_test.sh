@@ -359,6 +359,14 @@ case "$cmd" in
       *"IMBOY_E2EE_MODE='disabled'"*) printf '%s\n' E2EE_DISABLED >>"$MOCK_LOG" ;;
     esac
     case "$cmd" in
+      *"IMBOY_FEATURE_E2EE='false'"*) printf '%s\n' FEATURE_E2EE_OFF >>"$MOCK_LOG" ;;
+      *"IMBOY_FEATURE_E2EE='true'"*) printf '%s\n' FEATURE_E2EE_ON >>"$MOCK_LOG" ;;
+    esac
+    case "$cmd" in
+      *"IMBOY_TEXTGUARD_MODE='legacy'"*) printf '%s\n' TEXTGUARD_OFF >>"$MOCK_LOG" ;;
+      *"IMBOY_TEXTGUARD_MODE='rust'"*) printf '%s\n' TEXTGUARD_RUST >>"$MOCK_LOG" ;;
+    esac
+    case "$cmd" in
       *"IMBOY_PLUGIN_TRUSTED_PUBLIC_KEY_FILES="*) printf '%s\n' PLUGIN_KEY_CONFIGURED >>"$MOCK_LOG" ;;
     esac
     case "$cmd" in
@@ -388,6 +396,10 @@ case "$cmd" in
   *"PORTS="*"sed -nE"*"server[[:space:]]"*)
     [ "${MOCK_FAIL_AT:-}" != "rollback_unknown" ] || exit 2
     [ "${MOCK_FAIL_AT:-}" != "discovery_tool" ] || exit 2
+    if [[ "${MOCK_FAIL_AT:-}" = reader_* ]] && grep -qx SWITCH "$MOCK_LOG"; then
+      cat "$MOCK_LOG.candidate"
+      exit 0
+    fi
     if [ -n "${MOCK_NGINX_PORT:-}" ]; then
       printf '%s\n' "$MOCK_NGINX_PORT"
     elif [ -n "${MOCK_NGINX_COLOR:-}" ]; then
@@ -501,6 +513,64 @@ case "$cmd" in
     esac
     exit 0
     ;;
+  *"db c2g-reader-probe"*)
+    OLD_FP=$(printf '%064d' 0 | tr 0 a)
+    NEW_FP=$(printf '%064d' 0 | tr 0 b)
+    DIGEST=$(printf '%064d' 0 | tr 0 c)
+    case "${MOCK_FAIL_AT:-}" in
+      reader_legacy_success|reader_same_cert|reader_missing_admin|reader_bad_drain|reader_auth_fail)
+        if [[ "$cmd" == *"IMBOY_CTL_NODE='$TEST_ACTIVE_NODE@127.0.0.1'"* ]]; then
+          ! grep -qx STOP "$MOCK_LOG" || exit 1
+          echo READER_OLD_PROBE >>"$MOCK_LOG"
+          echo C2G_READER_MODE=legacy_remote
+        else
+          [ "${MOCK_FAIL_AT:-}" != reader_same_cert ] || NEW_FP="$OLD_FP"
+          if grep -qx READER_FIRST "$MOCK_LOG"; then state=active:1; else state=legacy; fi
+          printf 'C2G_READER_BINDING=%s|%s|%s\n' "$NEW_FP" "$DIGEST" "$state"
+        fi
+        ;;
+      reader_rollover)
+        if [[ "$cmd" == *"IMBOY_CTL_NODE='$TEST_ACTIVE_NODE@127.0.0.1'"* ]]; then
+          printf 'C2G_READER_BINDING=%s|%s|active:1\n' "$OLD_FP" "$DIGEST"
+        else
+          if grep -qx READER_RETIRE "$MOCK_LOG"; then state=active:3
+          elif grep -qx READER_ADD "$MOCK_LOG"; then state=active:2
+          else state=inactive:1; fi
+          printf 'C2G_READER_BINDING=%s|%s|%s\n' "$NEW_FP" "$DIGEST" "$state"
+        fi
+        ;;
+      *) echo C2G_READER_MODE=local ;;
+    esac
+    exit 0
+    ;;
+  *"db c2g-reader-inventory"*)
+    [ "${MOCK_FAIL_AT:-}" != reader_auth_fail ] || exit 1
+    OLD_FP=$(printf '%064d' 0 | tr 0 a)
+    NEW_FP=$(printf '%064d' 0 | tr 0 b)
+    if grep -qx DAEMON "$MOCK_LOG"; then OBS="$OLD_FP,$NEW_FP"; else OBS="$OLD_FP"; fi
+    if [ "${MOCK_FAIL_AT:-}" = reader_rollover ]; then
+      printf 'C2G_READER_INVENTORY=active|1|%s|%s,%s|%s|-\n' "$OLD_FP" "$OLD_FP" "$NEW_FP" "$OBS"
+    else
+      printf 'C2G_READER_INVENTORY=legacy|0|-|%s,%s|%s|-\n' "$OLD_FP" "$NEW_FP" "$OBS"
+    fi
+    exit 0
+    ;;
+  *"db c2g-reader-transition"*)
+    case "$cmd" in
+      *"--action 'legacy_first'"*)
+        grep -qx STOP "$MOCK_LOG" && grep -qx MIGRATE "$MOCK_LOG" || exit 1
+        echo READER_FIRST >>"$MOCK_LOG"; epoch=1 ;;
+      *"--action 'compatible_add'"*)
+        ! grep -qx SWITCH "$MOCK_LOG" || exit 1
+        echo READER_ADD >>"$MOCK_LOG"; epoch=2 ;;
+      *"--action 'compatible_retire'"*)
+        grep -qx STOP "$MOCK_LOG" && grep -qx MIGRATE "$MOCK_LOG" || exit 1
+        echo READER_RETIRE >>"$MOCK_LOG"; epoch=3 ;;
+      *) exit 1 ;;
+    esac
+    printf 'C2G_READER_FLOOR=COMMITTED|%s|%064d\n' "$epoch" 0
+    exit 0
+    ;;
   *"db pg30-pretraffic-check"*)
     echo PG30_PREFLIGHT >>"$MOCK_LOG"
     [ "${MOCK_FAIL_AT:-}" != "pg30_pretraffic" ]
@@ -508,6 +578,18 @@ case "$cmd" in
     ;;
   *"curl --silent --show-error --max-time 4 -i"*"/healthz"*)
     printf 'HTTP/1.1 200 OK\r\nx-imboy-journal-group-control: 40\r\n'
+    case "${MOCK_FAIL_AT:-}" in
+      c2g_reader_missing|c2g_reader_old)
+        # rollback tests use green (9801) as current; only the blue target
+        # loses compatibility. A healthy active reader still advertises 4.
+        if [[ "$cmd" == *":9801/healthz"* ]]; then
+          printf 'x-imboy-c2g-attachment-reader: 4\r\n'
+        elif [ "${MOCK_FAIL_AT:-}" = c2g_reader_old ]; then
+          printf 'x-imboy-c2g-attachment-reader: 3\r\n'
+        fi
+        ;;
+      *) printf 'x-imboy-c2g-attachment-reader: 4\r\n' ;;
+    esac
     if [ "${MOCK_FAIL_AT:-}" != "old_s2c_archive" ]; then
       printf 'x-imboy-s2c-archive-contract: 1\r\n'
     fi
@@ -571,7 +653,7 @@ case "$cmd" in
   *"LISTENERS="*"ss -tlnH"*)
     case "${MOCK_FAIL_AT:-}" in
       ss_error) exit 2 ;;
-      port_open) exit 1 ;;
+      port_open|reader_bad_drain) exit 1 ;;
       *) exit 0 ;;
     esac
     ;;
@@ -731,6 +813,7 @@ run_deploy() {
     IMBOY_DEPLOY_LEGACY_RELEASE_DIR="${TEST_LEGACY_RELEASE_DIR:-}" \
     IMBOY_DEPLOY_NODE_HOST=127.0.0.1 \
     IMBOY_DEPLOY_COOKIE=testcookie \
+    IMBOY_DEPLOY_JOURNAL_ADMIN_NODE="${TEST_READER_ADMIN_NODE:-}" \
     IMBOY_DEPLOY_BRANCH=main \
     IMBOY_DEPLOY_SOURCE_HEAD="$TEST_SOURCE_HEAD" \
     IMBOY_LOCAL_SRC_DIR="$MOCK_PROJECT_DIR" \
@@ -743,6 +826,8 @@ run_deploy() {
     IMBOY_DEPLOY_DB_USER=postgres \
     IMBOY_DEPLOY_SALES_RELEASE="${TEST_SALES_RELEASE:-true}" \
     IMBOY_DEPLOY_E2EE_MODE="${TEST_E2EE_MODE:-}" \
+    IMBOY_DEPLOY_FEATURE_E2EE="${TEST_FEATURE_E2EE:-false}" \
+    IMBOY_DEPLOY_TEXTGUARD_MODE="${TEST_TEXTGUARD_MODE:-legacy}" \
     IMBOY_DEPLOY_PLUGIN_TRUSTED_PUBLIC_KEY_FILE="$TEST_PLUGIN_KEY" \
     IMBOY_DEPLOY_TSID_DC_ID="${TEST_TSID_DC_ID:-1}" \
     IMBOY_DEPLOY_TSID_DC_BITS="${TEST_TSID_DC_BITS:-3}" \
@@ -1022,10 +1107,10 @@ if run_deploy "" blue; then
   else
     bad "候选TSID身份未固化" "$(tr '\n' ',' <"$MOCK_LOG")"
   fi
-  if grep -q -x E2EE_REQUIRED "$MOCK_LOG"; then
-    ok "销售版默认以 required E2EE 启动"
+  if grep -q -x E2EE_DISABLED "$MOCK_LOG" && grep -q -x FEATURE_E2EE_OFF "$MOCK_LOG" && grep -q -x TEXTGUARD_OFF "$MOCK_LOG"; then
+    ok "销售版一期默认 E2EE 和远端 TextGuard OFF"
   else
-    bad "销售版门禁通过后未以 required E2EE 启动" "$(tr '\n' ',' <"$MOCK_LOG")"
+    bad "销售版一期默认双 OFF 异常" "$(tr '\n' ',' <"$MOCK_LOG")"
   fi
   if grep -q -x PLUGIN_KEY_CONFIGURED "$MOCK_LOG"; then
     ok "销售版新节点显式加载 release 内可信插件公钥"
@@ -1371,12 +1456,23 @@ else
   bad "非销售版默认 E2EE 控制流应退出 0" "$(<"$TMP_ROOT/output.log")"
 fi
 
-if TEST_E2EE_MODE=disabled run_deploy "" blue; then
-  bad "销售版不得显式降级到 disabled E2EE" ""
-elif grep -q "销售版 IMBOY_DEPLOY_E2EE_MODE 必须为 required/compliance" "$TMP_ROOT/output.log"; then
-  ok "销售版显式降级 E2EE 会在连接服务器前失败"
+if TEST_E2EE_MODE=required TEST_FEATURE_E2EE=false TEST_TEXTGUARD_MODE=legacy run_deploy "" blue; then
+  if grep -q -x E2EE_REQUIRED "$MOCK_LOG" && grep -q -x FEATURE_E2EE_OFF "$MOCK_LOG" && grep -q -x TEXTGUARD_OFF "$MOCK_LOG"; then
+    ok "明确 required 策略保留且两个功能仍关闭"
+  else
+    bad "显式 required 策略/双OFF 传输异常" "$(tr '\n' ',' <"$MOCK_LOG")"
+  fi
 else
-  bad "销售版 E2EE 降级错误文案异常" "$(<"$TMP_ROOT/output.log")"
+  bad "明确 required 政策与功能 OFF 应可部署" "$(<"$TMP_ROOT/output.log")"
+fi
+if TEST_FEATURE_E2EE=true TEST_TEXTGUARD_MODE=legacy run_deploy "" blue; then
+  if grep -q -x FEATURE_E2EE_ON "$MOCK_LOG" && grep -q -x TEXTGUARD_OFF "$MOCK_LOG"; then
+    ok "功能开关独立传递，非完整启用交付"
+  else
+    bad "独立功能开关传递错误" "$(tr '\n' ',' <"$MOCK_LOG")"
+  fi
+else
+  bad "独立开关传递流程应退出0" "$(<"$TMP_ROOT/output.log")"
 fi
 
 if MOCK_BOUNDARY_READY=0 run_deploy "" blue; then
@@ -1637,6 +1733,55 @@ else
   bad "停机预恢复后再次失败未二次恢复原节点" "$(tr '\n' ',' <"$MOCK_LOG")"
 fi
 
+# First typed writer activation must follow the complete old drain and schema migration.
+if TEST_READER_ADMIN_NODE=journal@127.0.0.1 run_deploy reader_legacy_success blue \
+  && [ "$(event_line MIGRATE)" -lt "$(event_line READER_FIRST)" ]; then
+  ok "首轮 remote reader floor 在旧槽退出和迁移后提交"
+else
+  bad "首轮 remote reader floor 时序失败" "$(tr '\n' ',' <"$MOCK_LOG") $(cat "$TMP_ROOT/output.log")"
+fi
+
+if TEST_READER_ADMIN_NODE=journal@127.0.0.1 MOCK_NGINX_PORT=9802 TEST_LEGACY_PORT=9802 TEST_LEGACY_STOP_ACK=I-CONFIRM-OLD-WRITER-STOPPED run_deploy reader_legacy_success legacy \
+  && [ "$(event_line READER_OLD_PROBE)" -lt "$(event_line STOP)" ] \
+  && [ "$(event_line STOP)" -lt "$(event_line DAEMON)" ] \
+  && [ "$(event_line MIGRATE)" -lt "$(event_line READER_FIRST)" ]; then
+  ok "legacy remote 先证明旧身份再停旧槽"
+else
+  bad "legacy remote 旧身份/停旧时序错误" "$(tr '\n' ',' <"$MOCK_LOG") $(cat "$TMP_ROOT/output.log")"
+fi
+
+if TEST_READER_ADMIN_NODE="" MOCK_NGINX_PORT=9802 TEST_LEGACY_PORT=9802 TEST_LEGACY_STOP_ACK=I-CONFIRM-OLD-WRITER-STOPPED run_deploy reader_missing_admin legacy; then
+  bad "legacy remote 缺 Journal admin 仍发布" "$(cat "$TMP_ROOT/output.log")"
+else
+  assert_absent "legacy remote 缺授权不停止旧槽" STOP
+  assert_absent "legacy remote 缺授权不启动候选" DAEMON
+  assert_absent "legacy remote 缺授权不开放 floor" READER_FIRST
+fi
+
+if TEST_READER_ADMIN_NODE=journal@127.0.0.1 run_deploy reader_rollover blue \
+  && [ "$(event_line READER_ADD)" -lt "$(event_line SWITCH)" ] \
+  && [ "$(event_line MIGRATE)" -lt "$(event_line READER_RETIRE)" ]; then
+  ok "remote reader rollover 先纳入兼容reader再退旧"
+else
+  bad "remote reader rollover 时序失败" "$(tr '\n' ',' <"$MOCK_LOG") $(cat "$TMP_ROOT/output.log")"
+fi
+
+for failure in reader_same_cert reader_missing_admin reader_auth_fail; do
+  if [ "$failure" = reader_missing_admin ]; then admin=""; else admin=journal@127.0.0.1; fi
+  if TEST_READER_ADMIN_NODE="$admin" run_deploy "$failure" blue; then
+    bad "remote reader $failure 未拒绝" "$(cat "$TMP_ROOT/output.log")"
+  else
+    assert_absent "remote reader $failure 未切流" SWITCH
+    assert_absent "remote reader $failure 未开放 floor" READER_FIRST
+  fi
+done
+
+if TEST_READER_ADMIN_NODE=journal@127.0.0.1 run_deploy reader_bad_drain blue; then
+  bad "remote reader 未排空仍开放" "$(cat "$TMP_ROOT/output.log")"
+else
+  assert_absent "remote reader 旧槽端口未关闭，不提交 floor" READER_FIRST
+fi
+
 if run_rollback "" green && grep -q -x ROLLBACK "$MOCK_LOG"; then
   ok "两色同时存活时按 Nginx 当前 green 精确回滚到 blue"
 else
@@ -1651,6 +1796,17 @@ else
     && ok "回切确由归档契约拒绝" \
     || bad "回切没有触达归档契约" "$(cat "$TMP_ROOT/output.log")"
 fi
+
+# A missing/obsolete reader contract must refuse before Nginx or old process changes.
+for failure in c2g_reader_missing c2g_reader_old; do
+  if run_rollback "$failure" green; then
+    bad "rollback C2G reader compatibility $failure was allowed" "$(cat "$TMP_ROOT/output.log")"
+  elif grep -q -x ROLLBACK "$MOCK_LOG"; then
+    bad "rollback C2G reader compatibility $failure still changed upstream" "$(cat "$TMP_ROOT/output.log")"
+  else
+    ok "rollback C2G reader compatibility $failure refused"
+  fi
+done
 
 if run_rollback rollback_unknown green; then
   bad "未知或非唯一 upstream 应拒绝回滚" ""
