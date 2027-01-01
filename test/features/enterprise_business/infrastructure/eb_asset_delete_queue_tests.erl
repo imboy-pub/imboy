@@ -54,6 +54,12 @@ purge_reports_only_its_own_scope_failures_test_() ->
     ).
 
 drain_case(DeleteResult, AckResult, Expected) ->
+    pure_mock_fixture:isolated(fun() ->
+        drain_case_in_peer(DeleteResult, AckResult, Expected)
+    end).
+
+drain_case_in_peer(DeleteResult, AckResult, Expected) ->
+    %% Atomics handles are VM-local. Create after entering the fresh peer.
     Calls = atomics:new(1, []),
     Frozen = #{
         <<"storage_driver">> => <<"disk">>,
@@ -73,7 +79,7 @@ drain_case(DeleteResult, AckResult, Expected) ->
             <<"out_object_key">> => <<"claimed-key">>
         }
     ),
-    isolated_mecks(
+    pure_mock_fixture:with_mocks(
         [
             {elib_pg, [
                 {'query', 2, fun

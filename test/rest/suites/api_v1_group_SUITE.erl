@@ -499,7 +499,8 @@ group_008_workspace_activation_recovery(Config) ->
                     [Gid]),
                 {ok, []} = elib_pg:query(
                     <<"SELECT group_id FROM msg_journal_c2g_cutover WHERE group_id=$1">>, [Gid]),
-                MsgId = elib_id:gen("workspace_recovered_first_send"),
+                MsgId = elib_id:gen("ws_recovered_first_send"),
+                true = byte_size(MsgId) =< 40,
                 Frame = wal_eunit_support:c2g_data(OwnerId, Gid, <<"recover first message">>, Wal),
                 wal_eunit_support:flush_acks(),
                 {reply, _} = msg_c2g_logic:c2g(MsgId, OwnerId, Frame),
@@ -591,7 +592,8 @@ seed_activation_workspace(Owner, Member) ->
     Ws.
 
 assert_workspace_first_send(Group, Owner, Member, Outsider, Wal) ->
-    Mid = elib_id:gen("workspace_group_first_send"),
+    Mid = elib_id:gen("ws_group_first_send"),
+    true = byte_size(Mid) =< 40,
     Data = wal_eunit_support:c2g_data(Owner, Group, <<"first message">>, Wal),
     wal_eunit_support:flush_acks(),
     ok = msg_c2g_logic:c2g(Mid, Owner, Data),
