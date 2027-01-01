@@ -200,7 +200,7 @@ classify_current(FS, Ap, Current, Allowlist) ->
 
 %% @doc 升级完成后按 Current 校验三组语义对象真实存在（历史存在而对象缺失
 %% = 历史被伪造/库被部分恢复 → 拒绝，不做任何写操作）。
--spec verify_semantic_objects(epgsql:connection(), non_neg_integer()) -> ok.
+-spec verify_semantic_objects(epgsql:connection(), integer() | undefined) -> ok.
 verify_semantic_objects(Conn, Current) when is_integer(Current) ->
     Checks = [
         {412, <<"billing_group_id column on billing_subscription">>, <<
