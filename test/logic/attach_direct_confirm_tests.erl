@@ -23,11 +23,27 @@ confirm_test_() ->
         end}
      || Scope <- [<<"group">>, <<"channel">>], Denial <- [nonmember, archived]
     ],
-    {foreach, fun setup/0, fun cleanup/1, Success ++ Missing ++ Denied ++ [
+    Cases = Success ++ Missing ++ Denied ++ [
         {"background projector probe stays inside the mock face", fun
             projector_probe_covered/0
         }
-    ]}.
+    ],
+    %% A global meck in the full application VM can intercept real Journal
+    %% activation/projector queries. Keep each original named case and its
+    %% setup/cleanup inside a fresh peer without the application supervisors.
+    [{Name, pure_mock_fixture:isolated(fun() -> run_isolated_case(TestFun) end)}
+     || {Name, TestFun} <- Cases].
+
+run_isolated_case(TestFun) ->
+    false = lists:keymember(imboy, 1, application:which_applications()),
+    undefined = whereis(group_journal_activation),
+    undefined = whereis(msg_journal_projector),
+    State = setup(),
+    try
+        TestFun()
+    after
+        cleanup(State)
+    end.
 
 mock_modules() ->
     [
