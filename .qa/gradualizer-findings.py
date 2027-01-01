@@ -294,7 +294,7 @@ def findings(log, source):
                     and block[1].startswith('['), f'{source}: malformed include warning')
         payload='\n'.join(block).strip('\n')
         output.append((kind,payload));block=[]
-    for line in log.read_text(encoding='utf-8').splitlines():
+    for line in log.read_text(encoding='utf-8').split('\n'):
         if WARNING.fullmatch(line):
             flush();kind='include';continue
         match=DIAG.fullmatch(line)
@@ -310,22 +310,168 @@ def findings(log, source):
     flush();return output
 
 
+def source_verified_context(text, n, rest):
+    # Tool stdout may print source UTF-8 bytes as Latin-1 code points.
+    # Decode only source context, never the diagnostic's expected/actual type
+    # or caret. A reversible transform must match the exact source at its line.
+    # The first diagnostic line was already partitioned by anchor().
+    # A leading LF is the context boundary for a one-line diagnostic; do
+    # not mistake a later blank source display line for that boundary.
+    if rest.startswith('\n'):
+        diagnostic, sep, context = '', '\n', rest[1:]
+    else:
+        diagnostic, sep, context = rest.partition('\n\n')
+        if not sep:
+            return rest
+    if not context:
+        return rest
+    rows=context.split('\n')
+    if not rows or not re.fullmatch(r'[ \t]*\^+\s*',rows[-1]):
+        return rest
+    code_indices=[i for i,row in enumerate(rows) if not re.fullmatch(r'[ \t]*\^+\s*',row)]
+    body=[rows[i] for i in code_indices]
+    if not body or not (0 <= n < len(text.split('\n'))):
+        return rest
+    source=text.split('\n')
+    # The pinned formatter can display fewer preceding lines near file start,
+    # and may display following lines. Require an exact contiguous source
+    # slice covering the reported line, preserving indentation and contents.
+    def exact(values):
+        # Formatter may insert blank display separators. They remain in the
+        # fingerprint; only for source authentication compare all nonblank
+        # bytes with one contiguous source slice (allow blank lines in either).
+        wanted=[v for v in values if v.strip()]
+        if not wanted:
+            return False
+        matches=0
+        for i in range(max(0,n-len(values)*2),n+1):
+            if source[i]!=wanted[0]:
+                continue
+            got=[];j=i
+            while j<len(source) and len(got)<len(wanted):
+                if source[j].strip():
+                    got.append(source[j])
+                j+=1
+            if got==wanted and i<=n<j:
+                matches+=1
+        return matches==1
+    if exact(body):
+        return rest
+    try:
+        recovered=[line.encode('latin1').decode('utf8') for line in body]
+    except UnicodeError:
+        return rest
+    if (recovered==body or not exact(recovered)
+        or [line.encode('utf8').decode('latin1') for line in recovered]!=body):
+        return rest
+    for i,row in zip(code_indices,recovered):
+        rows[i]=row
+    return diagnostic+sep+'\n'.join(rows)
+
+
+def clause_span(lines, lo, hi):
+    # HEAD boundaries include trailing inter-function documentation and the
+    # following function's -spec. Trim only an exact suffix after a completed
+    # Erlang form and before a subsequent top-level -spec or next HEAD.
+    # Never truncate at a comment or period inside a function body.
+    end=hi
+    next_specs=[i for i in range(lo+1,hi) if lines[i].startswith('-spec ')]
+    if len(next_specs)==1:
+        start=next_specs[0]
+        suffix=''.join(lines[start:hi]).strip()
+        if '->' in suffix and suffix.endswith('.'):
+            end=start
+    while end>lo+1 and (not lines[end-1].strip() or lines[end-1].startswith('%')):
+        end-=1
+    if end<hi and lines[end-1].rstrip().endswith('.'):
+        return end
+    return hi
+
+
+# Only the exact known pinned pick_value exception prints an Erlang literal
+# env whose maps have unordered display. Parse the complete arguments, reject
+# duplicate map keys before term normalization, and keep all values/stack.
+PICK_VALUE_PREFIX = ('escript: exception error: no function clause matching \n'
+                     '                 gradualizer_lib:pick_value(')
+PICK_VALUE_SUFFIX = ') (src/gradualizer_lib.erl:168)'
+PICK_VALUE_LITERAL = r"""
+{ok,B}=file:read_file(os:getenv("GRADUALIZER_LITERAL_FILE")),
+{ok,Tokens,_}=erl_scan:string(unicode:characters_to_list(B)),
+{ok,[Expr]}=erl_parse:parse_exprs(Tokens),
+Unique=fun Walk({map,_,Fields}) ->
+    true=lists:all(fun({map_field_assoc,_,K,V})->Walk(K) andalso Walk(V);(_)->false end,Fields),
+    Ks=[erl_parse:normalise(K)||{map_field_assoc,_,K,_}<-Fields],
+    length(Ks)=:=map_size(maps:from_list([{K,true}||K<-Ks]));
+  Walk(T) when is_tuple(T) -> lists:all(Walk,tuple_to_list(T));
+  Walk(L) when is_list(L) -> lists:all(Walk,L);
+  Walk(_) -> true
+end,
+true=Unique(Expr),
+{ok,Term}=erl_parse:parse_term(Tokens),
+{{type,0,none,[]},Env}=Term,
+true=is_tuple(Env), true=(tuple_size(Env)=:=12), env=element(1,Env),
+true=is_map(element(2,Env)),
+io:put_chars(base64:encode(term_to_binary(Term,[deterministic,{minor_version,2}]))),
+halt().
+"""
+
+
+def exception_fingerprint(payload):
+    raw=digest(payload.encode())
+    if not payload.startswith(PICK_VALUE_PREFIX):return raw
+    args,sep,stack=payload[len(PICK_VALUE_PREFIX):].partition(PICK_VALUE_SUFFIX)
+    require(sep and stack.startswith('\n  in function  gradualizer_lib:') and PICK_VALUE_SUFFIX not in stack,
+            'malformed pinned pick_value exception')
+    # Parse only a literal, never evaluate diagnostic text. Preserve source
+    # hash in anchor(), exact raw hash in reviewed_rows and complete stack here.
+    with tempfile.NamedTemporaryFile() as f:
+        f.write(('{'+args+'}.\n').encode());f.flush()
+        env=dict(os.environ,GRADUALIZER_LITERAL_FILE=f.name,ERL_CRASH_DUMP="/dev/null")
+        result=subprocess.run(['erl','+S','1:1','+SDcpu','1','+SDio','1','-noshell','-eval',PICK_VALUE_LITERAL],
+                              env=env,capture_output=True,timeout=10)
+    require(result.returncode==0 and re.fullmatch(rb'[A-Za-z0-9+/]+={0,2}',result.stdout),
+            'unparseable/ambiguous pinned pick_value literal')
+    return digest(encode(['pinned_pick_value_literal_v1',PICK_VALUE_PREFIX,
+                          result.stdout.decode('ascii'),PICK_VALUE_SUFFIX,stack]))
+
+
+# Canonical-only reviewed secondary anchors, exact three source expressions.
+# Proof SHA256 5948457e4682a975bbb32e4100923b0b98d758d24af5254d8edbeaeb01101666.
+# No general same-diagnostic fallback: the full raw diagnostic and all three
+# physical source lines ending on the exact absolute line/column must match.
+REVIEWED_ABSOLUTE_EXPRESSIONS = {
+    ('src/adm/adm_finance_handler.erl',391,34):
+        ('f172514d49053649bd2a08f4f93614a3af05467a325ecd03b7643bdb3369a726','4b284f845a7966d3323ef9241e4d79f45e593d3e28f1ae2c5e8c6f4170046db0'),
+    ('src/ds/message_ds.erl',710,13):
+        ('4c7b1addbc3b685d1d3533c43aef5c41b3b0eccb3c4a2970d9222b7adc2615f8','bad0800d01858f8068cdcc69c2b0c9b0e72d08034f33c887d9556662a1128e2b'),
+    ('src/logic/enterprise_group_logic.erl',614,52):
+        ('522bea0b72e111c5bd4a49f8f817f4bdab9e452493f09cfa6b6f8bc806b287a1','eb81256bba37d64f525e0976df3144f1bd3dd4f92bd9d1abc2b3452408cb22b4'),
+}
+
+
 def anchor(source, text, kind, payload):
     raw=digest(payload.encode())
-    if kind!='type':return kind,source,'absolute',digest((text if kind=='exception' else source).encode()),raw
+    if kind!='type':return kind,source,'absolute',digest((text if kind=='exception' else source).encode()),exception_fingerprint(payload) if kind=='exception' else raw
     first,sep,rest=payload.partition('\n');m=DIAG.fullmatch(first);n=int(m[2])-1
+    physical=text.split('\n')
+    reviewed=REVIEWED_ABSOLUTE_EXPRESSIONS.get((source,n+1,int(m[3]))) if m[3] else None
+    if reviewed and 2<=n<len(physical):
+        diagnostic_sha,context_sha=reviewed
+        if raw==diagnostic_sha and digest('\n'.join(physical[n-2:n+1]).encode())==context_sha:
+            return kind,source,'reviewed_absolute_expression',context_sha,raw
+    rest=source_verified_context(text,n,rest)
     lines=text.splitlines(keepends=True);starts=[i for i,line in enumerate(lines) if HEAD.match(line)]
     if 0<=n<len(lines):
         candidates=[i for i in starts if i<=n]
         if candidates:
-            lo=candidates[-1];hi=next((i for i in starts if i>lo),len(lines))
-            span=''.join(lines[lo:hi]); occurrences=sum(''.join(lines[i:(starts[j+1] if j+1<len(starts) else len(lines))])==span for j,i in enumerate(starts))
-            if occurrences==1:
+            lo=candidates[-1];hi=clause_span(lines,lo,next((i for i in starts if i>lo),len(lines)))
+            span=''.join(lines[lo:hi]); occurrences=sum(''.join(lines[i:clause_span(lines,i,(starts[j+1] if j+1<len(starts) else len(lines)))])==span for j,i in enumerate(starts))
+            if n<hi and occurrences==1:
                 normalized=first[:m.start(2)]+str(n-lo+1)+first[m.end(2):]+sep+rest
                 return kind,source,'clause',digest(span.encode()),digest(normalized.encode())
     # Module-level/ambiguous diagnostics cannot inherit a shifted anchor. Exact
     # payload/path/absolute position still match, including all diagnostic text.
-    return kind,source,'absolute',digest(text.encode()),raw
+    return kind,source,'absolute',digest(text.encode()),digest((first+sep+rest).encode())
 
 
 def summary(text):
@@ -385,7 +531,7 @@ def reviewed_rows(entry):
     for row in entry['findings']:
         require(isinstance(row,dict) and set(row)==ROW_KEYS,'bad finding row schema')
         kind,p,mode=row['kind'],row['path'],row['anchor'];n=row['count'];key=kind,p,mode,row['anchor_sha256'],row['diagnostic_sha256']
-        require(kind in ('type','include','exception') and PATH.fullmatch(p) and relative_path(p) and mode in ('absolute','clause') and (kind=='type' or mode=='absolute'),'bad finding identity')
+        require(kind in ('type','include','exception') and PATH.fullmatch(p) and relative_path(p) and mode in ('absolute','clause','reviewed_absolute_expression') and (kind=='type' or mode=='absolute'),'bad finding identity')
         require(all(isinstance(row[x],str) and SHA.fullmatch(row[x]) for x in ('anchor_sha256','diagnostic_sha256')) and isinstance(row['raw_sha256'],list) and row['raw_sha256'] and all(isinstance(h,str) and SHA.fullmatch(h) for h in row['raw_sha256']) and len(set(row['raw_sha256']))==len(row['raw_sha256']),'bad finding digest')
         require(type(n) is int and n>0 and key not in counts,'duplicate/nonpositive finding count')
         require(row['disposition']==({'type':'reviewed_inherited_type','include':'reviewed_include_warning','exception':'reviewed_tool_not_analyzed'}[kind]),'unreviewed finding')
@@ -451,6 +597,40 @@ def audit(args):
     return int(failed>args.budget)
 
 
+def approved_tool_warnings(path,repo,profile,raw_new,statuses):
+    """Separate exact reviewed rc0 secondary-import warnings; never type debt."""
+    accepted=Counter()
+    if path is None or not path.exists():return accepted
+    data=read_json(path)
+    require(set(data)=={'schema','profiles'} and data['schema']==1 and isinstance(data['profiles'],list),'bad tool warning approval schema')
+    seen_profiles=set()
+    for entry in data['profiles']:
+        require(set(entry)=={'profile','receipt_sha256','approvals'} and isinstance(entry['approvals'],list),'bad tool warning profile')
+        validate_profile(entry['profile']);ph=digest(encode(entry['profile']))
+        require(ph not in seen_profiles and SHA.fullmatch(entry['receipt_sha256']),'duplicate/invalid tool warning profile')
+        seen_profiles.add(ph);seen=set()
+        for row in entry['approvals']:
+            require(set(row)=={'path','source_sha256','diagnostic_sha256','raw_log_sha256','count','headers'},'bad tool warning approval')
+            p=row['path'];h=row['diagnostic_sha256']
+            require(PATH.fullmatch(p) and relative_path(p) and all(SHA.fullmatch(row[k]) for k in ('source_sha256','diagnostic_sha256','raw_log_sha256')) and type(row['count']) is int and row['count']>0,'bad warning identity')
+            key=('include',p,'absolute',digest(p.encode()),h)
+            require(key not in seen and isinstance(row['headers'],list) and row['headers'],'duplicate/missing warning approval fields')
+            seen.add(key);names=set()
+            for header in row['headers']:
+                require(set(header)=={'path','sha256','source_line'} and re.fullmatch(r'include/[^/]+[.]hrl',header['path']) and SHA.fullmatch(header['sha256']) and type(header['source_line']) is int and header['source_line']>0,'bad warning header binding')
+                require(header['path'] not in names,'duplicate warning header');names.add(header['path'])
+            if entry['profile']!=profile or not raw_new[key]:continue
+            # Changed source/header/status does not inherit this approval.
+            if statuses.get(p)!=0 or sha_file(repo/p)!=row['source_sha256']:continue
+            lines=(repo/p).read_text().split('\n')
+            verified=all(sha_file(repo/header['path'])==header['sha256']
+                         and header['source_line']<=len(lines)
+                         and lines[header['source_line']-1].strip()=='-include("'+Path(header['path']).name+'").'
+                         for header in row['headers'])
+            if verified:accepted[key]=min(raw_new[key],row['count'])
+    return accepted
+
+
 def classify(args):
     repo=args.repo.resolve();meta,current,_=snapshot(repo,args.audit_dir,args.log)
     selected=baseline(args.baseline,meta['profile'])
@@ -464,15 +644,21 @@ def classify(args):
         print(f'QA_GRADUALIZER FINDING_PROFILE_NOT_RUN=1 TOOL_NOT_ANALYZED={exceptions} INCLUDE_WARNINGS={includes}')
         return 1 if args.gate_rc else 4
     require(meta['dependency_provenance_sha256'] is not None,'registered profile requires sealed dependency provenance')
-    entry,known=selected;new=current-known;fixed=known-current
+    entry,known=selected;raw_new=current-known;fixed=known-current
+    statuses={p:int(rc) for p,rc in (args.audit_dir/'status.tsv').read_text().splitlines() and
+              (line.split('	') for line in (args.audit_dir/'status.tsv').read_text().splitlines())}
+    warning_path=getattr(args,'warning_approvals',None) or repo/'.qa/gradualizer-tool-warnings.json'
+    tool_warnings=approved_tool_warnings(warning_path,repo,meta['profile'],raw_new,statuses)
+    new=raw_new-tool_warnings
     blocked=bool(new) or bool(args.gate_rc) or (exceptions>0 and entry['exception_policy']!='reviewed_known_not_analyzed')
-    verdict='NEW_FAILURE' if new else 'TOOL_EXCEPTION' if exceptions and entry['exception_policy']!='reviewed_known_not_analyzed' else 'BUDGET_FAILURE' if args.gate_rc else 'KNOWN_TOOL_DEBT' if exceptions else 'RATCHET' if fixed else 'PASS'
+    verdict='NEW_FAILURE' if new else 'TOOL_EXCEPTION' if exceptions and entry['exception_policy']!='reviewed_known_not_analyzed' else 'BUDGET_FAILURE' if args.gate_rc else 'KNOWN_TOOL_DEBT' if exceptions else 'TOOL_WARNING_NOT_CLEAN' if tool_warnings else 'RATCHET' if fixed else 'PASS'
     machine=f'QA_CLASSIFY gate=gradualizer NEW={sum(new.values())} KNOWN={sum((current&known).values())} FIXED={sum(fixed.values())} FLAKY=0 INFRA=0 VERDICT={verdict}'
     emit(machine,args.gh_output)
-    print(f'QA_GRADUALIZER TOOL_NOT_ANALYZED={exceptions} INCLUDE_WARNINGS={includes} REVIEWED_PROFILE={digest(encode(meta["profile"]))}')
+    print(f'QA_GRADUALIZER TOOL_NOT_ANALYZED={exceptions} INCLUDE_WARNINGS={includes} TOOL_WARNING_NOT_CLEAN={sum(tool_warnings.values())} REVIEWED_PROFILE={digest(encode(meta["profile"]))}')
     if new:
         print('-- NEW (kind / path / diagnostic fingerprint / count):')
         for (kind,p,_,_,h),n in sorted(new.items()):print(f'   {kind} {p} {h} +{n}')
+    for (_,p,_,_,h),n in sorted(tool_warnings.items()):print(f'-- TOOL_WARNING_NOT_CLEAN {p} {h} +{n}')
     if fixed:print(f'-- FIXED: {sum(fixed.values())} prior findings disappeared; review only, no automatic enrollment')
     return int(blocked)
 
@@ -486,7 +672,7 @@ def emit(line,gh):
 def main():
     ap=argparse.ArgumentParser();sub=ap.add_subparsers(dest='command',required=True)
     a=sub.add_parser('audit');a.add_argument('--repo',type=Path,required=True);a.add_argument('--tool',required=True);a.add_argument('--pin',required=True);a.add_argument('--opts',required=True);a.add_argument('--budget',type=int,required=True);a.add_argument('--exclude',nargs='+',required=True)
-    c=sub.add_parser('classify');c.add_argument('--repo',type=Path,required=True);c.add_argument('--audit-dir',type=Path,required=True);c.add_argument('--log',type=Path,required=True);c.add_argument('--baseline',type=Path,required=True);c.add_argument('--gate-rc',type=int,default=0);c.add_argument('--gh-output',type=Path)
+    c=sub.add_parser('classify');c.add_argument('--repo',type=Path,required=True);c.add_argument('--audit-dir',type=Path,required=True);c.add_argument('--log',type=Path,required=True);c.add_argument('--baseline',type=Path,required=True);c.add_argument('--gate-rc',type=int,default=0);c.add_argument('--gh-output',type=Path);c.add_argument('--warning-approvals',type=Path)
     for command in ('verify-tool-inputs','record-tool-build'):
         t=sub.add_parser(command);t.add_argument('--repo',type=Path,required=True);t.add_argument('--flags',required=True)
     args=ap.parse_args()

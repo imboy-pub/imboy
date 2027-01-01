@@ -45,6 +45,31 @@ class Fixture(unittest.TestCase):
         args=types.SimpleNamespace(repo=self.repo,audit_dir=self.run,log=self.outer,baseline=self.baseline,gate_rc=gate_rc,gh_output=None);out=io.StringIO()
         with contextlib.redirect_stdout(out):result=G.classify(args)
         return result,out.getvalue()
+    def test_source_context_encoding_is_reversible_and_exact(self):
+        source='-module(main).\nf() ->\n    %% 消息测试\n    bad.\n'
+        body='    %% 消息测试\n    bad.\n    ^^^'
+        header=f'{SOURCE}:4:5: Expected ok but found bad\n\n'
+        original=header+body
+        encoded=header+body.encode('utf8').decode('latin1')
+        self.assertEqual(G.anchor(SOURCE,source,'type',original),G.anchor(SOURCE,source,'type',encoded))
+        # Original raw document remains distinct, diagnostic types and source
+        # context changes must not be hidden by the encoding adapter.
+        self.assertNotEqual(G.digest(original.encode()),G.digest(encoded.encode()))
+        self.assertNotEqual(G.anchor(SOURCE,source,'type',original),G.anchor(SOURCE,source,'type',encoded.replace('found bad','found new')))
+        self.assertNotEqual(G.anchor(SOURCE,source,'type',original),G.anchor(SOURCE,source,'type',(header+body.replace('测试','改变').encode('utf8').decode('latin1'))))
+        log=self.root/'encoding.log';log.write_text(encoded+'\n')
+        self.assertEqual([('type',encoded)],G.findings(log,SOURCE))
+        multi='    %% 消息测试\n    ^^^\n\n    bad.\n    ^^^'
+        self.assertEqual(G.anchor(SOURCE,source,'type',header+multi),G.anchor(SOURCE,source,'type',header+multi.encode('utf8').decode('latin1')))
+        self.assertNotEqual(G.anchor(SOURCE,source,'type',header+multi),G.anchor(SOURCE,source,'type',header+multi.encode('utf8').decode('latin1').replace('^^^','^^')))
+
+    def test_following_spec_not_part_of_current_function(self):
+        source='-module(main).\n-spec f() -> atom().\nf() -> bad.\n\n%% next old\n-spec g() -> atom().\ng() -> ok.\n'
+        changed=source.replace('%% next old\n-spec g() -> atom().','%% next rewritten\n-spec g() ->\n    atom() | integer().')
+        diagnostic=f'{SOURCE}:3:8: Expected ok but found bad\n\nf() -> bad.\n       ^^^'
+        self.assertEqual(G.anchor(SOURCE,source,'type',diagnostic),G.anchor(SOURCE,changed,'type',diagnostic))
+        self.assertNotEqual(G.anchor(SOURCE,source,'type',diagnostic),G.anchor(SOURCE,changed.replace('f() -> bad.','f() -> new.'),'type',diagnostic))
+
     def test_same_module_new_changed_and_multiple_block(self):
         self.write_run(D1);self.enroll_fixture();self.assertIn('NEW=0 KNOWN=1',self.classify()[1]);self.assertEqual(0,self.classify()[0])
         self.write_run(D2);self.assertIn('NEW=1',self.classify()[1]);self.assertEqual(1,self.classify()[0])
@@ -116,6 +141,22 @@ class Fixture(unittest.TestCase):
         subprocess.run(['git','-C',str(self.repo),'add',SOURCE],check=True)
         path.write_text(TEXT)
         with patch.dict(os.environ,{},clear=True),self.assertRaises(ValueError):G.clean_revision(self.repo)
+    def test_exact_approved_rc0_tool_warning_only(self):
+        import collections
+        source=self.repo/SOURCE;source.write_text('-include("fixture.hrl").\n'+TEXT)
+        (self.repo/'include').mkdir();header=self.repo/'include/fixture.hrl';header.write_text('-define(X, ok).\n')
+        h='a'*64;key=('include',SOURCE,'absolute',G.digest(SOURCE.encode()),h)
+        row=dict(path=SOURCE,source_sha256=G.sha_file(source),diagnostic_sha256=h,raw_log_sha256='b'*64,count=1,
+                 headers=[dict(path='include/fixture.hrl',sha256=G.sha_file(header),source_line=1)])
+        approval=self.root/'warnings.json';approval.write_text(json.dumps(dict(schema=1,profiles=[dict(profile=self.profile,receipt_sha256='c'*64,approvals=[row])])))
+        current=collections.Counter({key:2,('type',SOURCE,'absolute',key[3],h):1})
+        accepted=G.approved_tool_warnings(approval,self.repo,self.profile,current,{SOURCE:0})
+        self.assertEqual(collections.Counter({key:1}),accepted)
+        self.assertEqual({},G.approved_tool_warnings(approval,self.repo,self.profile,current,{SOURCE:1}))
+        header.write_text('-define(X, changed).\n')
+        self.assertEqual({},G.approved_tool_warnings(approval,self.repo,self.profile,current,{SOURCE:0}))
+        header.write_text('-define(X, ok).\n');source.write_text(TEXT)
+        self.assertEqual({},G.approved_tool_warnings(approval,self.repo,self.profile,current,{SOURCE:0}))
     def test_source_change_invalidates_raw_snapshot(self):
         self.write_run(D1);self.enroll_fixture();(self.repo/SOURCE).write_text(TEXT+'\n')
         with self.assertRaises(ValueError):self.classify()
@@ -124,6 +165,28 @@ class PureAnchors(unittest.TestCase):
     def test_exact_clause_shift_and_changed_context(self):
         a=G.anchor(SOURCE,TEXT,'type',D1.strip());shift=TEXT.replace('-module(main).\n','-module(main).\n% inserted before clause\n');b=G.anchor(SOURCE,shift,'type',D1.replace(':2:8',':3:8').strip());self.assertEqual(a,b)
         changed=shift.replace('f() -> bad.','f() -> bad. % changed');self.assertNotEqual(a,G.anchor(SOURCE,changed,'type',D1.replace(':2:8',':3:8').strip()))
+    def test_reviewed_absolute_expression_exact_only(self):
+        source='-module(main).\nf() ->\n    bad.\n';payload=f'{SOURCE}:3:5: Expected ok but found bad'
+        context=G.digest('\n'.join(source.split('\n')[:3]).encode())
+        rule={(SOURCE,3,5):(G.digest(payload.encode()),context)}
+        with patch.object(G,'REVIEWED_ABSOLUTE_EXPRESSIONS',rule):
+            self.assertEqual('reviewed_absolute_expression',G.anchor(SOURCE,source,'type',payload)[2])
+            self.assertNotEqual('reviewed_absolute_expression',G.anchor(SOURCE,source.replace('bad.','other.'),'type',payload)[2])
+            self.assertNotEqual('reviewed_absolute_expression',G.anchor(SOURCE,source,'type',payload.replace('found bad','found other'))[2])
+            self.assertNotEqual('reviewed_absolute_expression',G.anchor(SOURCE,source,'type',payload.replace(':3:5',':3:6'))[2])
+    def test_pick_value_exact_term_map_order_only(self):
+        def payload(mapping,stack="\n  in function  gradualizer_lib:pick_values/2"):
+            tail=','.join(['none']*8+['false','false'])
+            return G.PICK_VALUE_PREFIX+'{type,0,none,[]},{env,'+mapping+','+tail+'}'+G.PICK_VALUE_SUFFIX+stack
+        a=payload('#{a=>1,b=>#{x=>2,y=>3}}')
+        b=payload('#{b=>#{y=>3,x=>2},a=>1}')
+        self.assertNotEqual(a,b)
+        self.assertEqual(G.exception_fingerprint(a),G.exception_fingerprint(b))
+        self.assertNotEqual(G.exception_fingerprint(a),G.exception_fingerprint(payload('#{a=>2,b=>#{x=>2,y=>3}}')))
+        self.assertNotEqual(G.exception_fingerprint(a),G.exception_fingerprint(payload('#{a=>1,b=>#{x=>2,y=>3}}',stack="\n  in function  gradualizer_lib:changed/2")))
+        self.assertNotEqual(G.anchor(SOURCE,TEXT,'exception',a),G.anchor(SOURCE,TEXT+'% changed','exception',b))
+        with self.assertRaises(ValueError):G.exception_fingerprint(payload('#{a=>1,a=>1}'))
+        with self.assertRaises(ValueError):G.exception_fingerprint(payload('#{a=>1,broken}'))
     def test_exact_spec_roster_and_no_symlink(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);directory=root/'priv/extra_specs';directory.mkdir(parents=True)

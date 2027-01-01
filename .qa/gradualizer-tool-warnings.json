@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "profiles": [
+    {
+      "profile": {
+        "pin": "23533d7eb7541d8a146a507e837fdfff6499a202",
+        "tool_source_sha256": "a526d70454b6d08da7b57b65cedb6b1da12ac2c64e238bb2ae3698837a4a737c",
+        "extra_specs_sha256": "c4233c4e178882781b8b2db5c4b37830164f7aee379fe09eb0a2bd4b38cecc07",
+        "otp": "28",
+        "erts": "16.4.0.10",
+        "architecture": "aarch64-unknown-linux-gnu",
+        "os": "Linux",
+        "cli": [
+          "-pa",
+          "ebin",
+          "-pa",
+          "<ordered dependency ebin roster>",
+          "-I",
+          "include",
+          "--no_color",
+          "--fmt_location",
+          "brief",
+          "--specs_override_dir",
+          "tools/gradualizer/priv/extra_specs"
+        ],
+        "tool_build_flags": [
+          "-I",
+          "include",
+          "-I",
+          "src",
+          "-pa",
+          "ebin",
+          "+debug_info",
+          "+nowarn_match_alias_pats"
+        ]
+      },
+      "receipt_sha256": "6702e95c3bc0fa42fa92a1ef29523a47ce188a33699e5fdff8f63f50347081e2",
+      "approvals": [
+        {
+          "path": "src/logic/enterprise_owner_claim_logic.erl",
+          "source_sha256": "3226c8a647ad1629e3435a3304db6ad6acc66991c18e05e6eadf6594d05def89",
+          "diagnostic_sha256": "8a8c05079a99c01ce928ba57cdf197b0ed95e2e0fdbd2c4f0a9b76b743bb7005",
+          "raw_log_sha256": "c2312c62d0860f967d3abef9fd907979fd93ca9624a2b114068ca373535ee6e8",
+          "count": 1,
+          "headers": [
+            {
+              "path": "include/imboy_const.hrl",
+              "sha256": "b83d20aa902fe07cdca010e2f9680bc2ed521470ffe34f8fe777a54e0dddaffc",
+              "source_line": 25
+            },
+            {
+              "path": "include/log.hrl",
+              "sha256": "710cf33aa5c35cef485f3fdb79e63c27c0ab06f0ef076571b07a2e9327d2a34a",
+              "source_line": 26
+            }
+          ]
+        },
+        {
+          "path": "src/moderation/moderation_shadow.erl",
+          "source_sha256": "9a4060f89a708df557ba7809664e053fb0acb72041bf0b2198d94e9d40825f8d",
+          "diagnostic_sha256": "1cd93f22df56257dd6e98bf9e857d13c48426679a8b3dba09af2e4d5f0828ac4",
+          "raw_log_sha256": "853b6f50e3baec365d8d53df8fb7497a951f3f098623584c0ea6d3d77e3eeb2b",
+          "count": 1,
+          "headers": [
+            {
+              "path": "include/log.hrl",
+              "sha256": "710cf33aa5c35cef485f3fdb79e63c27c0ab06f0ef076571b07a2e9327d2a34a",
+              "source_line": 12
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
