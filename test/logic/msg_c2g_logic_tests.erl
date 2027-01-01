@@ -2,6 +2,7 @@
 -include_lib("eunit/include/eunit.hrl").
 -include("eunit_setup.hrl").
 -include("chat.hrl").
+-include("msg_e2ee_enabled_fixture.hrl").
 
 c2g_success_sends_server_ack_and_dispatch_test_() ->
     MsgId = <<"msg_c2g_ok_001">>,
@@ -454,8 +455,9 @@ c2g_staging_failure_returns_retryable_error_test_() ->
 
 c2g_session_conflict_reply_identifies_group_for_rotation_test_() ->
     ?WITH_MECKS(
-        wal_send_mecks(#{}),
+        wal_send_mecks(#{}) ++ e2ee_enabled_frame_mecks(optional),
         fun() ->
+            assert_e2ee_enabled_frame_fixture(),
             MsgId = <<"msg_c2g_session_conflict_001">>,
             Data = #{
                 <<"to">> => <<"100">>,
@@ -1230,8 +1232,9 @@ c2g_plaintext_blocked_when_encryption_required_test_() ->
 
 c2g_e2ee_message_allowed_when_encryption_required_test_() ->
     ?WITH_MECKS(
-        wal_send_mecks(#{}),
+        wal_send_mecks(#{}) ++ e2ee_enabled_frame_mecks(required),
         fun() ->
+            assert_e2ee_enabled_frame_fixture(),
             MsgId = <<"msg_c2g_e2ee_allowed_001">>,
             Data = #{
                 <<"to">> => <<"100">>,
@@ -1379,6 +1382,7 @@ c2g_edit_plaintext_blocked_when_group_e2ee_required_test_() ->
 
 c2g_edit_e2ee_payload_is_opaque_and_relayed_test_() ->
     ?WITH_MECKS(
+        e2ee_enabled_frame_mecks(optional) ++
         [
             {group_ds, [
                 {'is_member', 2, fun(1001, 88) -> true end},
@@ -1430,6 +1434,7 @@ c2g_edit_e2ee_payload_is_opaque_and_relayed_test_() ->
             ]}
         ],
         fun() ->
+            assert_e2ee_enabled_frame_fixture(),
             OpaquePayload = <<"v3-megolm-ciphertext-edit-body">>,
             Data = #{
                 <<"to">> => <<"88">>,
@@ -1462,8 +1467,9 @@ c2g_edit_e2ee_payload_is_opaque_and_relayed_test_() ->
 %% contract; fail closed with no legacy e2ee_mode gate/opaque relay path.
 c2g_e2ee_room_key_relayed_opaque_and_skips_gate_test_() ->
     ?WITH_MECKS(
-        wal_send_mecks(#{}),
+        wal_send_mecks(#{}) ++ e2ee_enabled_frame_mecks(optional),
         fun() ->
+            assert_e2ee_enabled_frame_fixture(),
             MsgId = <<"msg_c2g_room_key_001">>,
             OpaqueKeys = [
                 #{

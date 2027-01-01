@@ -2,6 +2,7 @@
 -include_lib("eunit/include/eunit.hrl").
 -include("eunit_setup.hrl").
 -include("msg_c2c_journal_fixture.hrl").
+-include("msg_e2ee_enabled_fixture.hrl").
 
 c2c_success_sends_server_ack_and_dispatch_test_() ->
     ?WITH_MECKS(
@@ -344,8 +345,9 @@ c2c_plaintext_allowed_for_agent_peer_when_encryption_required_test_() ->
 %% path (journal_text_context rejects any non-null e2ee) with zero side effects.
 c2c_e2ee_message_allowed_when_encryption_required_test_() ->
     ?WITH_MECKS(
-        c2c_journal_mecks(#{}),
+        c2c_journal_mecks(#{}) ++ e2ee_enabled_frame_mecks(required),
         fun() ->
+            assert_e2ee_enabled_frame_fixture(),
             MsgId = <<"msg_c2c_e2ee_allowed_001">>,
             Data = (c2c_wal_stamped())#{
                 <<"payload">> => <<"nonce.ciphertext">>,
@@ -1720,8 +1722,9 @@ c2c_plaintext_blocked_when_storage_mode_secure_e2ee_test_() ->
 %% WAL-only plaintext path even when encryption is required by deployment.
 c2c_encrypted_allowed_when_msg_type_stays_text_test_() ->
     ?WITH_MECKS(
-        c2c_journal_mecks(#{}),
+        c2c_journal_mecks(#{}) ++ e2ee_enabled_frame_mecks(required),
         fun() ->
+            assert_e2ee_enabled_frame_fixture(),
             MsgId = <<"msg_enc_allowed_001">>,
             Data = (c2c_wal_stamped())#{
                 <<"payload">> => <<"bm9uY2U=.Y2lwaGVydGV4dA==">>,
@@ -1748,8 +1751,9 @@ c2c_encrypted_allowed_when_msg_type_stays_text_test_() ->
 %% by the WAL-only context boundary without touching append or billing.
 c2c_encrypted_allowed_when_payload_is_map_test_() ->
     ?WITH_MECKS(
-        c2c_journal_mecks(#{}),
+        c2c_journal_mecks(#{}) ++ e2ee_enabled_frame_mecks(optional),
         fun() ->
+            assert_e2ee_enabled_frame_fixture(),
             MsgId = <<"msg_enc_allowed_002">>,
             Data = (c2c_wal_stamped())#{
                 <<"payload">> => #{<<"content">> => <<"bm9uY2U=.Y2lwaGVy">>},
