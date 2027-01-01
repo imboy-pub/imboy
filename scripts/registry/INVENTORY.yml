@@ -3105,6 +3105,11 @@
   disposition: keep
   purpose: "NEW-10 清单 schema/pin/diff 语义与变异 fixture 回归"
   evidence: ".github/workflows/contract-gate.yml"
+- path: test/scripts/imboy/test_gradualizer_findings.py
+  category: core
+  disposition: keep
+  purpose: "Gradualizer finding-level ratchet schema、证据绑定、profile 与失败关闭回归"
+  evidence: ".github/workflows/backend-ci.yml: Gradualizer finding ratchet tests"
 - path: test/scripts/imboy/journal_node_rekey_test.py
   category: core
   disposition: keep
