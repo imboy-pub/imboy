@@ -142,7 +142,7 @@ create_channel_with_receipt(
 -spec first_accept_channel(
     integer(), binary(), map(), integer(), binary(), integer(), binary(), binary()
 ) ->
-    {ok, map(), accepted}
+    {ok, map(), accepted | replayed}
     | {error, binary()}
     | {error, {integer(), binary()}}
     | {error, request_id_conflict}
@@ -200,8 +200,8 @@ run_first_accept_channel_tx(Uid, NameNorm, Opts, MaxChannels, RequestId, Digest)
                     ),
                     {ok, ChannelId};
                 {ok, existing, Row} ->
-                    %% 同键并发前事务已提交：事务内重放，不再创建。
-                    replay_channel_receipt(Uid, Digest, Row);
+                    %% 同键前事务已提交；释放连接后再做 live resource read。
+                    {existing_receipt, Row};
                 {error, Reason} ->
                     throw({abort_tx, {receipt_placeholder_failed, Reason}})
             end
@@ -210,9 +210,8 @@ run_first_accept_channel_tx(Uid, NameNorm, Opts, MaxChannels, RequestId, Digest)
         {ok, ChannelId} ->
             {ok, Channel} = fetch_created_channel(ChannelId),
             {ok, Channel, accepted};
-        {ok, ChannelId, replayed} ->
-            {ok, Channel} = fetch_created_channel(ChannelId),
-            {ok, Channel, replayed};
+        {existing_receipt, ExistingRow} ->
+            replay_and_fetch(Uid, Digest, ExistingRow);
         {error, {Code, Msg}} when is_integer(Code) ->
             {error, {Code, Msg}};
         {error, channel_creation_limit} ->

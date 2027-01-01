@@ -1001,8 +1001,9 @@ run_first_accept_tx(Uid, Type, Norm, Scope, WorkspaceId, RequestId, Digest) ->
                     ),
                     {ok, Gid};
                 {ok, existing, Row} ->
-                    %% 同键并发前事务已提交：事务内重放，不再创建/入队。
-                    replay_receipt(Digest, Row, Uid);
+                    %% 同键前事务已提交；只返回取证行，释放事务后再做 live
+                    %% resource/authority reads，禁止事务体隐式获取第二连接。
+                    {existing_receipt, Row};
                 {error, Reason} ->
                     throw({abort_tx, {receipt_placeholder_failed, Reason}})
             end
@@ -1010,9 +1011,9 @@ run_first_accept_tx(Uid, Type, Norm, Scope, WorkspaceId, RequestId, Digest) ->
     of
         {ok, Gid} ->
             {ok, Gid, accepted};
-        %% 事务内占位命中既有受理（同键并发前事务已提交）：重放结果原样透传。
-        {ok, _Gid, replayed} = Replayed ->
-            Replayed;
+        %% 只有已确认事务成功并释放连接后才走标准重放授权。
+        {existing_receipt, ExistingRow} ->
+            replay_receipt(Digest, ExistingRow, Uid);
         {error, request_id_conflict} = Conflict ->
             Conflict;
         {error, {create_recovery_expired, _}} = Expired ->

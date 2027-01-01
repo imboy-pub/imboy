@@ -641,25 +641,17 @@ j23b_concurrent_same_key_single_acceptance_test_() ->
     ?TEST_WITH_DB_TIMEOUT(60, fun() ->
         Fixture = seed_test_rows(),
         begin
-            Self = self(),
+            Uid = maps:get(creator_uid, Fixture),
+            RequestId = <<"req-j23b-race">>,
             Members = [integer_to_binary(maps:get(member_uid, Fixture)), integer_to_binary(maps:get(member2_uid, Fixture))],
             Fun = fun() ->
-                Result =
-                    group_logic:add_with_receipt(
-                        0,
-                        maps:get(creator_uid, Fixture),
-                        2,
-                        Members,
-                        {<<"workspace">>, maps:get(ws_id, Fixture)},
-                        <<"req-j23b-race">>,
-                        <<"并发名"/utf8>>,
-                        false
-                    ),
-                Self ! {j23b_result, self(), Result}
+                group_logic:add_with_receipt(
+                    0, Uid, 2, Members,
+                    {<<"workspace">>, maps:get(ws_id, Fixture)},
+                    RequestId, <<"并发名"/utf8>>, false
+                )
             end,
-            P1 = spawn(Fun),
-            P2 = spawn(Fun),
-            Results = wait_j23b_results([P1, P2], 30),
+            Results = resource_receipt_race_fixture:run(Uid, <<"create_group">>, RequestId, Fun),
 
             %% 两个调用都不崩、都返回完整三元组
             ?assert(
@@ -680,7 +672,10 @@ j23b_concurrent_same_key_single_acceptance_test_() ->
             %% 单一逻辑受理结果：一资源/一 receipt/每成员一份通知
             ?assertEqual(1, scoped_group_count(Fixture)),
             ?assertEqual(1, receipt_count(Fixture)),
-            ?assertEqual(2, msg_effect_count(Fixture, GidA))
+            ?assertEqual(2, msg_effect_count(Fixture, GidA)),
+            %% The genuine nested-connection guard remains in force.
+            ?assertEqual({error, nested_connection_unsupported},
+                elib_pg:with_tx(fun(_) -> elib_pg:query(<<"SELECT 1">>, []) end))
         end
     end).
 
@@ -752,27 +747,6 @@ j23c_fixed_effect_identity_and_duplicate_stage_rejected_test_() ->
 %%%===================================================================
 %%% J23 辅助
 %%%===================================================================
-
-%% 收集并发受理结果（J23.b）：逐进程等待，超时视为失败。
-wait_j23b_results(Pids, TimeoutSec) ->
-    Deadline = erlang:monotonic_time(millisecond) + TimeoutSec * 1000,
-    wait_j23b_results(Pids, Deadline, []).
-
-wait_j23b_results([], _Deadline, Acc) ->
-    lists:reverse(Acc);
-wait_j23b_results(Pids, Deadline, Acc) ->
-    Left = max(0, Deadline - erlang:monotonic_time(millisecond)),
-    receive
-        {j23b_result, Pid, Result} ->
-            case lists:member(Pid, Pids) of
-                true ->
-                    wait_j23b_results(Pids -- [Pid], Deadline, [Result | Acc]);
-                false ->
-                    wait_j23b_results(Pids, Deadline, Acc)
-            end
-    after Left ->
-        error({j23b_concurrent_timeout, Pids, Acc})
-    end.
 
 %% 固定效果身份 → 稳定 MsgId（J23.c）：镜像
 %% msg_s2c_ds:deterministic_msg_id/2 的派生合同（sha256 前 16 字节小写

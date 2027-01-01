@@ -240,6 +240,38 @@ j23a_channel_precommit_failure_rolls_back_receipt_test_() ->
         end
     end).
 
+%% Both real independent requests see the absent key before either can
+%% acquire the transaction advisory lock. The second placeholder must
+%% observe the committed existing receipt, not the fast lookup path.
+j23b_channel_concurrent_same_key_single_acceptance_test_() ->
+    ?TEST_WITH_DB_TIMEOUT(60, fun() ->
+        cleanup_test_rows(),
+        try
+            seed_test_rows(),
+            Req = <<"req-ch-j23b-race">>,
+            Fun = fun() ->
+                channel_logic:create_channel_with_receipt(
+                    ?CREATOR_UID, ?CH_NAME, #{}, ?MAX_CHANNELS,
+                    {<<"personal">>, 0}, Req, false)
+            end,
+            Results = resource_receipt_race_fixture:run(
+                ?CREATOR_UID, <<"create_channel">>, Req, Fun),
+            [{ok, #{<<"id">> := Cid}, _}, {ok, #{<<"id">> := Cid}, _}] = Results,
+            ?assertEqual(1, length([ok || {ok, _, accepted} <- Results])),
+            ?assertEqual(1, length([ok || {ok, _, replayed} <- Results])),
+            ?assertEqual(1, channel_count()),
+            ?assertEqual(1, receipt_count()),
+            ?assertMatch({ok, [#{<<"resource_id">> := Cid, <<"resource_deleted">> := false}]},
+                receipt_row(Req)),
+            ?assertMatch({ok, [#{<<"user_id">> := ?CREATOR_UID}]},
+                elib_pg:query(<<"SELECT user_id FROM channel_subscription WHERE channel_id=$1">>, [Cid])),
+            ?assertMatch({ok, [#{<<"user_id">> := ?CREATOR_UID}]},
+                elib_pg:query(<<"SELECT user_id FROM channel_admin WHERE channel_id=$1">>, [Cid]))
+        after
+            cleanup_test_rows()
+        end
+    end).
+
 %% J23.b / J24.c：首受理（personal）→ 重放同 ID 同载荷零新资源；名称
 %% trim 规范等价仍是 replayed；真实载荷变化（可见性）→ conflict。
 channel_receipt_first_accept_replay_conflict_test_() ->
