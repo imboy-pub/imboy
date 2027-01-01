@@ -488,7 +488,7 @@ group_case() ->
     %% A normal parent refresh deliberately excludes revoked membership. Use
     %% the same normal staging and recovery APIs as the scheduled product worker,
     %% on this isolated marker group only (no manual grant mutation/time change).
-    {RefreshRevision, false} = refresh_parent_for_fixture(Gid, Epoch, Tenant, Old),
+    {RefreshRevision, false} = refresh_parent_for_fixture(Gid, Epoch, Tenant, Old, false),
     {ok, {error, group_parent_denied}, _} = msg_journal_route_group_read:check_group_parent_authority(
         Tenant, Gid, Epoch, Old, 5000),
     {ok, {ok, RefreshRevision, 1}, _} = msg_journal_route_group_read:check_group_parent_authority(
@@ -500,7 +500,7 @@ group_case() ->
     %% 实时授权下的既有事实（"不复活"指回执不制造授权，非冻结对象）。
     {ok, #{<<"token">> := Invite}} = group_logic:issue_qrcode_invite(New, Gid),
     ?assertMatch({error,{403,_}},group_logic:redeem_qrcode_invite(Old,Gid,<<Invite/binary,"x">>)),
-    ?assertEqual({RefreshRevision,false},parent_snapshot(Gid,Epoch,Old)),
+    ?assertEqual({RefreshRevision,false},parent_snapshot(Gid,Epoch,Tenant,Old)),
     {ok, journal_rejoined} = group_logic:redeem_qrcode_invite(Old, Gid, Invite),
     ok = wait_projection(fun() -> msg_journal_c2g_cutover_repo:await_rejoin(
         Gid, Epoch, Old, 3) end),
@@ -508,13 +508,13 @@ group_case() ->
         Gid, Tenant, Epoch, Old, 5000),
     ?assertEqual(true, creator_is_member(Gid, Old)),
     RejoinRevision=RefreshRevision+1,
-    ?assertEqual({RejoinRevision,true},parent_snapshot(Gid,Epoch,Old)),
+    ?assertEqual({RejoinRevision,true},parent_snapshot(Gid,Epoch,Tenant,Old)),
     {ok,{ok,RejoinRevision,3},_}=msg_journal_route_group_read:check_group_parent_authority(
         Tenant,Gid,Epoch,Old,5000),
-    {LaterRevision,true}=refresh_parent_for_fixture(Gid,Epoch,Tenant,Old),
+    {LaterRevision,true}=refresh_parent_for_fixture(Gid,Epoch,Tenant,Old,true),
     ?assertEqual(RejoinRevision+1,LaterRevision),
     {ok,journal_rejoined}=group_logic:redeem_qrcode_invite(Old,Gid,Invite),
-    ?assertEqual({LaterRevision,true},parent_snapshot(Gid,Epoch,Old)),
+    ?assertEqual({LaterRevision,true},parent_snapshot(Gid,Epoch,Tenant,Old)),
     {ok,{ok,active,3},_}=msg_journal_route_group_read:group_member_status(Gid,Tenant,Epoch,Old,5000),
     {ok,[#{<<"amount">>:=1}]}=elib_pg:query(
         <<"SELECT count(*)::int AS amount FROM public.msg_journal_c2g_member_rejoin WHERE group_id=$1 AND cutover_epoch=$2 AND user_id=$3">>,
@@ -540,27 +540,43 @@ group_case() ->
 
 %% Force just the exact normal refresh transaction, without waiting for the
 %% scheduled age threshold. Reads verify the committed ordinary snapshot.
-refresh_parent_for_fixture(Gid,Epoch,Tenant,Uid) ->
-    {Before,_}=parent_snapshot(Gid,Epoch,Uid),
+refresh_parent_for_fixture(Gid,Epoch,Tenant,Uid,ExpectedContains) ->
+    {Before,_}=parent_snapshot(Gid,Epoch,Tenant,Uid),
     Token = <<"workspace-refresh:",(binary:encode_hex(crypto:strong_rand_bytes(16)))/binary>>,
     Ttl=application:get_env(imboy,journal_lease_ttl_seconds,2040),
+    %% Inspect the exact roster within the production staging transaction,
+    %% after its reservation/group lock; return the unchanged production map.
+    ReadGrants=fun(Conn,Group,GroupEpoch,TtlMs)->
+        {ok,Grants}=group_parent_authority_intent_repo:workspace_grants_tx(
+            Conn,Group,GroupEpoch,TtlMs),
+        ?assertEqual(ExpectedContains,maps:is_key(Uid,Grants)),
+        {ok,Grants}
+    end,
     ok=elib_pg:with_tx(fun(Conn)->group_parent_authority_intent_repo:stage_parent_refresh_tx(
-        Conn,Tenant,Gid,Epoch,Token,Ttl*1000,fun group_parent_authority_intent_repo:workspace_grants_tx/4) end),
+        Conn,Tenant,Gid,Epoch,Token,Ttl*1000,ReadGrants) end),
     {ok,Cursor,[]}=group_parent_authority_logic:recover_page(Gid-1,5000),
     true=Cursor=:=Gid orelse Cursor=:=0,
-    {Revision,Contains}=parent_snapshot(Gid,Epoch,Uid),
+    {Revision,Contains}=parent_snapshot(Gid,Epoch,Tenant,Uid),
+    ?assertEqual(ExpectedContains,Contains),
     ?assertEqual(Before+1,Revision),
     {ok,[#{<<"token">>:=Token}]}=elib_pg:query(
         <<"SELECT token FROM public.msg_journal_c2g_parent_authority_intent WHERE group_id=$1 AND cutover_epoch=$2 AND revision=$3 AND state='published'">>,
         [Gid,Epoch,Revision]),
     {Revision,Contains}.
 
-parent_snapshot(Gid,Epoch,Uid) ->
-    {ok,[#{<<"revision">>:=Revision,<<"state">>:=<<"published">>,<<"contains_target">>:=Contains}]}=
-        elib_pg:query(<<"SELECT revision,state, EXISTS(SELECT 1 FROM jsonb_array_elements(grants) e(value) WHERE (e.value->>0)::bigint=$3) AS contains_target ",
+%% Published snapshots deliberately clear grants in PG. Verify the exact
+%% persisted revision and actual current Ra grant decision instead. A prior
+%% normal refresh proved roster exclusion/inclusion before publication above.
+parent_snapshot(Gid,Epoch,Tenant,Uid) ->
+    {ok,[#{<<"revision">>:=Revision,<<"state">>:=<<"published">>,<<"grants_cleared">>:=true}]}=
+        elib_pg:query(<<"SELECT revision,state,grants IS NULL AS grants_cleared ",
             "FROM public.msg_journal_c2g_parent_authority_intent WHERE group_id=$1 AND cutover_epoch=$2 ORDER BY revision DESC LIMIT 1">>,
-            [Gid,Epoch,Uid]),
-    {Revision,Contains}.
+            [Gid,Epoch]),
+    case msg_journal_route_group_read:check_group_parent_authority(Tenant,Gid,Epoch,Uid,5000) of
+        {ok,{ok,Revision,Version},_} when is_integer(Version),Version>0 -> {Revision,true};
+        {ok,{error,group_parent_denied},_} -> {Revision,false};
+        Other -> error({j25a_parent_snapshot_mismatch,Other})
+    end.
 
 %%%===================================================================
 %%% BS：频道撤权向量
