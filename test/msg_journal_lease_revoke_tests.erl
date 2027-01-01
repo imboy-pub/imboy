@@ -176,7 +176,10 @@ wal_drill(Dir) ->
         Partition, Tenant, Epoch, 1, 43, 42, 5000
     ),
     ok = account_pg_fixture(),
+    {Cache, Metric, CacheSync} = policy_cache_fixture(),
     try
+        ok = config_ds:warm_policy_values(),
+        {ok, false} = imboy_policy:cached_configured_encryption_required(),
         #{epoch := Epoch} =
             lists:foldl(
                 fun(Leg, State) -> Leg(State) end,
@@ -202,10 +205,36 @@ wal_drill(Dir) ->
                 ]
             )
     after
+        [gen_server:stop(Pid) || Pid <- [CacheSync, Metric, Cache]],
         meck:unload(elib_pg),
         meck:unload(msg_journal_enterprise_account_revision)
     end,
     ok.
+
+%% The live Backend supervises both cache workers before issuing leases.
+%% This peer starts Journal only, so give it the real local policy cache,
+%% warmed against the same synthetic PG defaults as the lease-repo fixture.
+policy_cache_fixture() ->
+    ok = application:set_env(imboy, dsync_enabled, false),
+    ok = application:set_env(imboy, cluster_nodes, []),
+    ok = application:set_env(imboy, cache_fenced_namespaces, []),
+    {ok, _} = application:ensure_all_started(syn),
+    syn:add_node_to_scopes([imboy_cache]),
+    {ok, Cache} = imboy_cache:start_link([{depcache_memory_max, 64}]),
+    {ok, Metric} = elib_metric:start_link(),
+    {ok, CacheSync} = imboy_cache_sync:start_link(),
+    wait_policy_cache_ready(100),
+    {Cache, Metric, CacheSync}.
+
+wait_policy_cache_ready(0) ->
+    error(policy_cache_not_ready);
+wait_policy_cache_ready(N) ->
+    case imboy_cache_sync:status() of
+        ready -> ok;
+        _ ->
+            timer:sleep(25),
+            wait_policy_cache_ready(N - 1)
+    end.
 
 %% --- rotation invalidates in-flight proofs, future issuance survives ---
 rotation_leg(
@@ -499,6 +528,14 @@ account_pg_fixture() ->
     ok = meck:new(msg_journal_enterprise_account_revision, [non_strict, no_link]),
     meck:expect(msg_journal_enterprise_account_revision, prepare_change_tx, 2, ok),
     meck:expect(elib_pg, with_tx, 1, fun(Work) -> Work(tx) end),
+    %% Absent persisted settings mean the deployment defaults, just as the
+    %% lease-repo fixture's empty profile/capabilities lists do.
+    meck:expect(elib_pg, query, 2, fun(
+        <<"SELECT key, decode", _/binary>>,
+        [_AesKey, [<<"product_profile">>, <<"capabilities">>, <<"features">>]]
+    ) ->
+        {ok, []}
+    end),
     meck:expect(elib_pg, query, 3, fun
         (tx, <<"SELECT status FROM", _/binary>>, [Uid]) ->
             Statuses = application:get_env(imboy, drill_account_status, #{}),
