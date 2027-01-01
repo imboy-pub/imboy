@@ -1,7 +1,13 @@
 -module(msg_journal_c2g_event).
 -moduledoc "Decode WAL group message bodies for projection and socket delivery.".
 
--export([encrypted_text/3, decode/2, decode_event/1, normalize_history_text/1]).
+-export([encrypted_text/3, decode/2, decode_event/1, normalize_history_text/1, attachment_request_hash/1]).
+
+%% Canonical immutable attachment request identity used at admission and
+%% projection. Preserve the deterministic ETF bytes and lowercase SHA256.
+-spec attachment_request_hash(map()) -> binary().
+attachment_request_hash(Request) ->
+    binary:encode_hex(crypto:hash(sha256, term_to_binary(Request, [deterministic])), lowercase).
 
 %% Older projected Journal rows can contain content without text. Adapt only
 %% outgoing plaintext group messages, leaving their stored snapshots intact.

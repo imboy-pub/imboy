@@ -1,6 +1,28 @@
 -module(msg_journal_c2g_attachment_tests).
 -include_lib("eunit/include/eunit.hrl").
 
+attachment_request_hash_known_wire_test() ->
+    Request = #{<<"text">> => <<"hello">>},
+    Expected = <<"672c38cec72380a57d58004daf473f42bd0ca9f94ee9dbc711b11156e2f41107">>,
+    ?assertEqual(Expected, msg_journal_c2g_event:attachment_request_hash(Request)),
+    ?assertEqual(Expected, msg_c2g_attachment_logic:request_hash(Request)).
+
+attachment_request_hash_immutable_identity_test() ->
+    A = maps:from_list([{group_id, 19}, {payload, file_body()}, {msg_id, <<"message-id">>}]),
+    B = maps:from_list(lists:reverse(maps:to_list(A))),
+    Hash = msg_journal_c2g_event:attachment_request_hash(A),
+    ?assertEqual(Hash, msg_journal_c2g_event:attachment_request_hash(B)),
+    ?assertEqual(Hash, msg_c2g_attachment_logic:request_hash(A)),
+    ?assertNotEqual(Hash, msg_journal_c2g_event:attachment_request_hash(A#{group_id := 20})),
+    ?assertMatch({match, _}, re:run(Hash, <<"^[0-9a-f]{64}$">>)).
+
+attachment_request_hash_invalid_term_preserves_legacy_test() ->
+    %% This pure helper is not the admission validator. Keep the old
+    %% runtime behavior for terms outside its map() contract.
+    Expected = binary:encode_hex(crypto:hash(sha256, term_to_binary(invalid, [deterministic])), lowercase),
+    ?assertEqual(Expected, apply(msg_journal_c2g_event, attachment_request_hash, [invalid])),
+    ?assertEqual(Expected, apply(msg_c2g_attachment_logic, request_hash, [invalid])).
+
 typed_payload_roundtrip_test_() ->
     [
         fun() -> typed_payload_roundtrip(Type, Payload) end

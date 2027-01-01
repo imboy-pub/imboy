@@ -83,4 +83,4 @@ created_ms(Created) -> elib_dt:rfc3339_to(Created, millisecond).
 %% Canonical immutable request identity (not server accepted-at or attempt token).
 -spec request_hash(map()) -> binary().
 request_hash(Request) ->
-    binary:encode_hex(crypto:hash(sha256, term_to_binary(Request, [deterministic])), lowercase).
+    msg_journal_c2g_event:attachment_request_hash(Request).

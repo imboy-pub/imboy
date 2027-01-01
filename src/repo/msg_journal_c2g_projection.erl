@@ -187,7 +187,7 @@ materialize(
 attachment_stage(Stage, #{msg_type := Type} = Body) when
     Type =:= <<"file">>; Type =:= <<"image">>
 ->
-    Stage#{attachment_request_hash => msg_c2g_attachment_logic:request_hash(Body)};
+    Stage#{attachment_request_hash => msg_journal_c2g_event:attachment_request_hash(Body)};
 attachment_stage(Stage, _) ->
     Stage.
 
