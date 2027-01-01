@@ -658,20 +658,20 @@ lease_status_wire(_) -> <<>>.
 lease_key_wire({user, T, U}) ->
     #{<<"kind">> => <<"user">>, <<"tenant">> => T, <<"user">> => U};
 lease_key_wire({Kind, T, U, Id}) when Kind =:= session; Kind =:= device ->
-    #{<<"kind">> => atom_to_binary(Kind, utf8), <<"tenant">> => T, <<"user">> => U, <<"id">> => Id};
+    #{<<"kind">> => atom_to_binary(Kind, utf8), <<"tenant">> => T, <<"user">> => U, <<"id">> => opaque_bin_wire(Id)};
 lease_key_wire({relation, T, U, Peer}) ->
     #{<<"kind">> => <<"relation">>, <<"tenant">> => T, <<"user">> => U, <<"peer">> => Peer};
 lease_key_wire(_) ->
     #{}.
 
 grant_operation_wire({read, Key}) when is_binary(Key) ->
-    #{<<"op">> => <<"read">>, <<"key">> => Key};
+    #{<<"op">> => <<"read">>, <<"key">> => opaque_bin_wire(Key)};
 grant_operation_wire({put, Key, Expected, Expires, Value}) when
     is_binary(Key), is_integer(Expires), is_binary(Value)
 ->
     #{
         <<"op">> => <<"put">>,
-        <<"key">> => Key,
+        <<"key">> => opaque_bin_wire(Key),
         <<"expected">> => grant_expected_wire(Expected),
         <<"expires_at">> => Expires,
         <<"value_b64">> => base64:encode(Value)
@@ -778,7 +778,7 @@ proof(Aud, Proof) ->
             session -> ?IDENTITY_KEYS ++ ?PROOF_KEYS;
             c2c_send -> ?IDENTITY_KEYS ++ ?C2C_KEYS ++ ?PROOF_KEYS
         end,
-    (pick(Proof, Keys))#{<<"aud">> => aud(Aud), <<"versions">> => versions(Aud, Proof)}.
+    (opaque_lease_identity(pick(Proof, Keys)))#{<<"aud">> => aud(Aud), <<"versions">> => versions(Aud, Proof)}.
 
 versions(Aud, #{versions := V}) when is_map(V) ->
     Keys =
@@ -796,7 +796,25 @@ identity(Aud, Identity) ->
             session -> ?IDENTITY_KEYS;
             c2c_send -> ?IDENTITY_KEYS ++ ?C2C_KEYS
         end,
-    pick(Identity, Keys).
+    opaque_lease_identity(pick(Identity, Keys)).
+
+%% The existing JSON reply convention already represents opaque non-UTF8
+%% bytes using a single-key base64 object. Keep valid textual identifiers
+%% byte-for-byte on the old wire; never replace an opaque Ra key with a hash.
+opaque_bin_wire(B) when is_binary(B) ->
+    case unicode:characters_to_binary(B, utf8, utf8) of
+        U when is_binary(U) -> B;
+        _ -> #{<<"$et_b64">> => base64:encode(B)}
+    end;
+opaque_bin_wire(Other) -> Other.
+
+opaque_lease_identity(Map) ->
+    lists:foldl(fun(Key, Acc) ->
+        case maps:find(Key, Acc) of
+            {ok, B} -> Acc#{Key := opaque_bin_wire(B)};
+            error -> Acc
+        end
+    end, Map, [<<"device">>, <<"session">>]).
 
 -define(EVENT_KEYS, [
     event_id,

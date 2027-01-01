@@ -54,7 +54,7 @@ dep_ra = git https://github.com/rabbitmq/ra.git v3.3.0
 # v60 idempotency capacity reclamation (retention policy off by default).
 # Machine versions only move forward: a v58/v59 release cannot open a store
 # that has taken effect at v60. Use an immutable commit in releases.
-dep_imboy_journal = git https://github.com/imboy-pub/imboy-journal.git 13a259b2506dcade5fb928ea89d24917c3270674
+dep_imboy_journal = git https://github.com/imboy-pub/imboy-journal.git f6eb21c77f396b3602e24081451bb32dff19a036
 
 # Khepri 是一个用于 Erlang 和 Elixir 的树状复制磁盘数据库库。
 dep_khepri = git https://gitee.com/imboy-tripartite-deps/khepri.git main
