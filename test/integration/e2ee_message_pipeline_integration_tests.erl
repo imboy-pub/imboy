@@ -16,6 +16,7 @@
 
 -include_lib("eunit/include/eunit.hrl").
 -include("imboy_frame.hrl").
+-include("e2ee_pipeline_enabled_fixture.hrl").
 
 e2ee_pipeline_test_() ->
     _ = eunit_runner:eunit_setup(),
@@ -26,7 +27,9 @@ e2ee_pipeline_test_() ->
                 {"数字开头裸密文 payload + e2ee envelope 全链路落正式表保真",
                     fun test_raw_ciphertext_payload_survives_pipeline/0},
                 {"经 msg_c2c_logic:c2c/3 的 e2ee 发送按 WAL fail-closed 拒收且不落库",
-                    fun test_via_c2c_logic_e2ee_fail_closed/0},
+                    enabled_e2ee_pipeline_test(fun test_via_c2c_logic_e2ee_fail_closed/0)},
+                {"RC 默认关闭 E2EE：真实 C2C 入口拒绝并且无落库、无 ACK",
+                    fun test_via_c2c_logic_e2ee_default_off/0},
                 {"E2EE-060 PFv3 per-device fan-out 信封经 staging 落 jsonb 后再出站线上帧逐字节保真",
                     fun test_pfv3_fanout_survives_staging_and_wire/0},
                 {"A2-a sender_did 从 staging 经 worker 落 msg_c2c，并出现在离线信封顶层",
@@ -99,6 +102,38 @@ test_raw_ciphertext_payload_survives_pipeline() ->
 %% 不写 staging/正式表，也不产生 journal ack；密文保真由原始 staging
 %% 边界测试（上方 raw ciphertext / PFv3）继续覆盖。
 test_via_c2c_logic_e2ee_fail_closed() ->
+    {MsgId, User1, Data} = c2c_e2ee_test_frame(),
+    assert_e2ee_enabled_frame_fixture(),
+    ?assertMatch(
+        {reply, #{
+            <<"id">> := MsgId,
+            <<"type">> := <<"S2C">>,
+            <<"action">> := <<"service_unavailable">>
+        }},
+        msg_c2c_logic:c2c(MsgId, User1, Data)
+    ),
+    assert_c2c_e2ee_not_persisted(MsgId),
+    ok.
+
+test_via_c2c_logic_e2ee_default_off() ->
+    {MsgId, User1, Data} = c2c_e2ee_test_frame(),
+    %% This case has no compiled-bit or policy snapshot mocks.
+    ?assertEqual({error, <<"e2ee_disabled">>}, imboy_policy:validate_e2ee_frame(
+        <<"text">>, <<>>, maps:get(<<"e2ee">>, Data)
+    )),
+    ?assertMatch(
+        {reply, #{
+            <<"id">> := MsgId,
+            <<"type">> := <<"S2C">>,
+            <<"action">> := <<"policy_violation">>,
+            <<"payload">> := #{<<"reason">> := <<"e2ee_disabled">>}
+        }},
+        msg_c2c_logic:c2c(MsgId, User1, Data)
+    ),
+    assert_c2c_e2ee_not_persisted(MsgId),
+    ok.
+
+c2c_e2ee_test_frame() ->
     Context = get_context(),
     User1 = maps:get(user1, Context),
     User2 = maps:get(user2, Context),
@@ -123,14 +158,9 @@ test_via_c2c_logic_e2ee_fail_closed() ->
         <<"sender_dtype">> => <<"phone">>,
         journal_auth_context => Auth
     },
-    ?assertMatch(
-        {reply, #{
-            <<"id">> := MsgId,
-            <<"type">> := <<"S2C">>,
-            <<"action">> := <<"service_unavailable">>
-        }},
-        msg_c2c_logic:c2c(MsgId, User1, Data)
-    ),
+    {MsgId, User1, Data}.
+
+assert_c2c_e2ee_not_persisted(MsgId) ->
     ?assertEqual({error, not_found}, msg_c2c_repo:find_msg_by_id(MsgId)),
     ?assertEqual(
         {ok, []},
@@ -139,6 +169,11 @@ test_via_c2c_logic_e2ee_fail_closed() ->
             [MsgId]
         )
     ),
+    receive
+        {journal_commit_ack, #{<<"in_reply_to">> := MsgId}} -> ?assert(false)
+    after 0 ->
+        ok
+    end,
     ok.
 
 %% E2EE-060：闭合 "客户端 fixture → 生产入口 → PostgreSQL jsonb → 出站 WS 帧"

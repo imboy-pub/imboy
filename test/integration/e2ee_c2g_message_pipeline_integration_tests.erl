@@ -12,6 +12,7 @@
 -module(e2ee_c2g_message_pipeline_integration_tests).
 
 -include_lib("eunit/include/eunit.hrl").
+-include("e2ee_pipeline_enabled_fixture.hrl").
 
 e2ee_c2g_pipeline_test_() ->
     _ = eunit_runner:eunit_setup(),
@@ -20,7 +21,9 @@ e2ee_c2g_pipeline_test_() ->
         {ok, _Driver, _Conn} ->
             {foreach, fun setup/0, fun cleanup/1, [
                 {"经 msg_c2g_logic:c2g/3 的群聊 e2ee 发送按 WAL fail-closed 拒收且不落库",
-                    fun test_via_c2g_logic_e2ee_fail_closed/0},
+                    enabled_e2ee_pipeline_test(fun test_via_c2g_logic_e2ee_fail_closed/0)},
+                {"RC 默认关闭 E2EE：真实 C2G 入口拒绝并且无落库、无 ACK",
+                    fun test_via_c2g_logic_e2ee_default_off/0},
                 {"直接 staging 边界：group_to_id_list 多接收者 + e2ee envelope 落正式表保真",
                     fun test_raw_stage_multi_recipient_survives_pipeline/0}
             ]};
@@ -50,6 +53,38 @@ get_context() ->
 %% ===================================================================
 
 test_via_c2g_logic_e2ee_fail_closed() ->
+    {MsgId, Owner, Data} = c2g_e2ee_test_frame(),
+    assert_e2ee_enabled_frame_fixture(),
+    ?assertMatch(
+        {reply, #{
+            <<"id">> := MsgId,
+            <<"type">> := <<"S2C">>,
+            <<"action">> := <<"service_unavailable">>
+        }},
+        msg_c2g_logic:c2g(MsgId, Owner, Data)
+    ),
+    assert_c2g_e2ee_not_persisted(MsgId),
+    ok.
+
+test_via_c2g_logic_e2ee_default_off() ->
+    {MsgId, Owner, Data} = c2g_e2ee_test_frame(),
+    %% This case has no compiled-bit or policy snapshot mocks.
+    ?assertEqual({error, <<"e2ee_disabled">>}, imboy_policy:validate_e2ee_frame(
+        <<"text">>, <<>>, maps:get(<<"e2ee">>, Data)
+    )),
+    ?assertMatch(
+        {reply, #{
+            <<"id">> := MsgId,
+            <<"type">> := <<"S2C">>,
+            <<"action">> := <<"policy_violation">>,
+            <<"payload">> := #{<<"reason">> := <<"e2ee_disabled">>}
+        }},
+        msg_c2g_logic:c2g(MsgId, Owner, Data)
+    ),
+    assert_c2g_e2ee_not_persisted(MsgId),
+    ok.
+
+c2g_e2ee_test_frame() ->
     #{owner := Owner, gid := Gid} = get_context(),
     ok = wal_eunit_support:prepare_group(Gid),
     MsgId = integer_to_binary(elib_tsid:generate(msg_c2g)),
@@ -67,14 +102,9 @@ test_via_c2g_logic_e2ee_fail_closed() ->
         <<"action">> => <<>>,
         <<"e2ee">> => E2EE
     },
-    ?assertMatch(
-        {reply, #{
-            <<"id">> := MsgId,
-            <<"type">> := <<"S2C">>,
-            <<"action">> := <<"service_unavailable">>
-        }},
-        msg_c2g_logic:c2g(MsgId, Owner, Data)
-    ),
+    {MsgId, Owner, Data}.
+
+assert_c2g_e2ee_not_persisted(MsgId) ->
     ?assertEqual({error, not_found}, msg_c2g_repo:find_msg_by_id(MsgId)),
     ?assertEqual(
         {ok, []},
@@ -83,6 +113,18 @@ test_via_c2g_logic_e2ee_fail_closed() ->
             [MsgId]
         )
     ),
+    ?assertEqual(
+        {ok, []},
+        elib_pg:query(
+            <<"SELECT 1 FROM public.msg_store_staging WHERE type='c2g' AND msg_id=$1">>,
+            [MsgId]
+        )
+    ),
+    receive
+        {journal_commit_ack, #{<<"in_reply_to">> := MsgId}} -> ?assert(false)
+    after 0 ->
+        ok
+    end,
     ok.
 
 test_raw_stage_multi_recipient_survives_pipeline() ->
