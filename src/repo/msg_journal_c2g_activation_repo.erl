@@ -1,20 +1,43 @@
 -module(msg_journal_c2g_activation_repo).
 -moduledoc "Durable activation intent and restricted PG fence preparation for ordinary groups.".
 
--export([enqueue_tx/3, prepare/2, pending_page/3, complete/2]).
+-export([enqueue_tx/3, scope/2, prepare/2, pending_page/3, complete/2]).
 
 -spec enqueue_tx(pid(), pos_integer(), binary()) -> ok.
 enqueue_tx(Conn, Group, Tenant) ->
     Sql =
         <<"INSERT INTO public.msg_journal_c2g_activation_intent(group_id,tenant) ",
             "SELECT g.id,$2 FROM public.\"group\" g WHERE g.id=$1 AND g.status=1 ",
-            "AND g.scope='personal' AND g.e2ee_mode=0 ",
+            "AND g.scope IN ('personal','workspace') AND g.e2ee_mode=0 ",
             "AND NOT EXISTS (SELECT 1 FROM public.channel c WHERE c.discussion_group_id=g.id) ",
             "AND NOT EXISTS (SELECT 1 FROM public.msg_journal_c2g_cutover c WHERE c.group_id=g.id) ",
             "ON CONFLICT (group_id) DO NOTHING">>,
     case elib_pg:execute(Conn, Sql, [Group, Tenant]) of
         {ok, _} -> ok;
         {error, Reason} -> elib_pg:abort({rollback, {group_activation_enqueue_failed, Reason}})
+    end.
+
+%% Scope is server-derived; a conflicting tenant cannot prepare or claim readiness.
+-spec scope(pos_integer(), binary()) -> {ok, personal | workspace} | {error, term()}.
+scope(Group, Tenant) ->
+    Sql =
+        <<"SELECT g.scope,i.tenant FROM public.\"group\" g ",
+            "LEFT JOIN public.msg_journal_c2g_activation_intent i ON i.group_id=g.id ",
+            "WHERE g.id=$1 AND g.status=1 AND g.scope IN ('personal','workspace') ",
+            "AND NOT EXISTS (SELECT 1 FROM public.channel c WHERE c.discussion_group_id=g.id)">>,
+    case elib_pg:query(Sql, [Group]) of
+        {ok, [#{<<"tenant">> := Owner}]} when Owner =/= null, Owner =/= Tenant ->
+            {error, group_activation_tenant_conflict};
+        {ok, [#{<<"scope">> := <<"personal">>}]} ->
+            {ok, personal};
+        {ok, [#{<<"scope">> := <<"workspace">>}]} ->
+            {ok, workspace};
+        {ok, []} ->
+            {error, group_activation_not_pending};
+        {ok, _} ->
+            {error, group_activation_scope_unavailable};
+        {error, _} = Error ->
+            Error
     end.
 
 -spec prepare(pos_integer(), binary()) -> {ok, pos_integer()} | {error, term()}.

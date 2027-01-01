@@ -14,6 +14,7 @@ retry_committed_epoch() ->
                     {supports_personal_group_activation, 1, fun(_) -> {ok, ok, leader} end}
                 ]},
                 {msg_journal_c2g_activation_repo, [
+                    {scope, 2, fun(17, <<"owned">>) -> {ok, personal} end},
                     {prepare, 2, fun(17, <<"owned">>) -> {ok, 1} end},
                     {complete, 2, fun(17, <<"owned">>) -> ok end}
                 ]},
@@ -56,6 +57,7 @@ remote_transport_cannot_leave_an_unfinishable_fence_test_() ->
                             end}
                         ]},
                         {msg_journal_c2g_activation_repo, [
+                            {scope, 2, fun(17, <<"owned">>) -> {ok, personal} end},
                             {prepare, 2, fun(_, _) -> error(unexpected_prepare) end}
                         ]}
                     ],
@@ -81,6 +83,7 @@ no_intent_never_implies_readiness_test_() ->
                             {supports_personal_group_activation, 1, fun(_) -> {ok, ok, leader} end}
                         ]},
                         {msg_journal_c2g_activation_repo, [
+                            {scope, 2, fun(17, <<"owned">>) -> {ok, personal} end},
                             {prepare, 2, fun(17, <<"owned">>) ->
                                 {error, group_activation_not_pending}
                             end}
@@ -88,7 +91,7 @@ no_intent_never_implies_readiness_test_() ->
                         {msg_journal_route_lease, [
                             {partition_cutover, 2, fun(<<"c2g:17">>, _) ->
                                 case get(mapping) of
-                                    true -> {ok, {ok, #{cutover_epoch => 1}}, leader};
+                                    true -> {ok, {ok, #{tenant => <<"owned">>, cutover_epoch => 1}}, leader};
                                     _ -> {ok, {ok, unowned}, leader}
                                 end
                             end}

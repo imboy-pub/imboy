@@ -22,7 +22,7 @@ from pathlib import Path
 LEGACY_HEAD = 413                      # pre-unify V5.3 rehearsal fixture contract
 UNIFIED_VERSIONS = frozenset({412, 413, 414})
 UNIFIED_HEAD = 414
-SUPPORTED_UNIFIED_HEADS = (UNIFIED_HEAD, 415, 416)
+SUPPORTED_UNIFIED_HEADS = (UNIFIED_HEAD, 415, 416, 417)
 ADMITTED_HEADS = (LEGACY_HEAD, *SUPPORTED_UNIFIED_HEADS)  # legacy proofs keep exact pins
 _UP_NAME = re.compile(r"(\d{8})_.+\.up\.sql")
 

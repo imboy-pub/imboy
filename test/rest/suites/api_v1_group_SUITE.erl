@@ -29,7 +29,9 @@
     group_003_dissolve_requires_owner_outider_join_denied/1,
     group_004_missing_gid_semantics/1,
     group_005_role_management_boundaries/1,
-    group_006_join_validation_and_rejoin_idempotent/1
+    group_006_join_validation_and_rejoin_idempotent/1,
+    group_007_workspace_first_send/1,
+    group_008_workspace_activation_recovery/1
 ]).
 
 -define(ADD, <<"/api/v1/group/add">>).
@@ -47,7 +49,9 @@ all() ->
         group_003_dissolve_requires_owner_outider_join_denied,
         group_004_missing_gid_semantics,
         group_005_role_management_boundaries,
-        group_006_join_validation_and_rejoin_idempotent
+        group_006_join_validation_and_rejoin_idempotent,
+        group_007_workspace_first_send,
+        group_008_workspace_activation_recovery
     ].
 
 init_per_suite(Config0) ->
@@ -404,6 +408,225 @@ group_006_join_validation_and_rejoin_idempotent(Config) ->
             )
         end
     ).
+
+%% Real HTTP creation and first Journal send. No prepare_group or manual
+%% activation; actual authenticated member receipt, parent roles and PG projection.
+group_007_workspace_first_send(Config) ->
+    Owner = login_user(Config),
+    Member = login_user(Config),
+    Outsider = login_user(Config),
+    OwnerId = uid(Owner),
+    MemberId = uid(Member),
+    OutsiderId = uid(Outsider),
+    Workspace = seed_activation_workspace(OwnerId, MemberId),
+    Wal = wal_eunit_support:install([OwnerId, MemberId, OutsiderId]),
+    try
+        Body = #{<<"scope">> => <<"workspace">>, <<"workspace_id">> => Workspace,
+            <<"member_uids">> => [uid_bin(Member)], <<"title">> => <<"workspace first send">>},
+        Request = Body#{<<"request_id">> => elib_id:gen("group_activation_receipt")},
+        Receipt = post(Config, Owner, ?ADD, Request),
+        Gid = extract_gid(Receipt),
+        %% Assert first send with real Ra capability and no manual fixture activation.
+        assert_workspace_first_send(Gid, OwnerId, MemberId, OutsiderId, Wal),
+        %% Respect the product's 3s throttle; the legacy entry is independent.
+        timer:sleep(3100),
+        Legacy = post(Config, Owner, ?ADD, Body),
+        Gid2 = extract_gid(Legacy),
+        true = Gid2 =/= Gid,
+        assert_workspace_first_send(Gid2, OwnerId, MemberId, OutsiderId, Wal),
+        verify(<<"GROUP-007">>, <<"POST">>, ?ADD, Request, Receipt,
+            #{<<"http_status">> => 200, <<"code">> => 0},
+            fun(Resp) ->
+                common_assertions(Legacy),
+                rest_assert:json_contains(#{<<"code">> => 0}, Legacy),
+                common_assertions(Resp),
+                rest_assert:json_contains(#{<<"code">> => 0}, Resp)
+            end)
+    after
+        wal_eunit_support:cleanup(Wal)
+    end.
+
+%% Run only in this suite's owned isolated Backend/PG/Journal. Suspend the
+%% actual coordinator (not a fake authority), accept creation durably, and
+%% verify first send remains unavailable until normal recovery. No manual
+%% activation/fence creation is performed by the test.
+group_008_workspace_activation_recovery(Config) ->
+    Owner = login_user(Config),
+    Member = login_user(Config),
+    OwnerId = uid(Owner),
+    MemberId = uid(Member),
+    Workspace = seed_activation_workspace(OwnerId, MemberId),
+    Wal = wal_eunit_support:install([OwnerId, MemberId]),
+    RequestId = elib_id:gen("workspace_activation_recovery"),
+    Body = #{<<"scope">> => <<"workspace">>, <<"workspace_id">> => Workspace,
+        <<"member_uids">> => [uid_bin(Member)], <<"title">> => <<"recover activation">>,
+        <<"request_id">> => RequestId},
+    Worker = whereis(group_journal_activation),
+    true = is_pid(Worker),
+    try
+        ok = sys:suspend(Worker),
+        {Receipt, Group, Mid, Data} =
+            try
+                %% Client timeout may coincide with the coordinator call timeout:
+                %% this is the expected lost-response seam, never a second create.
+                Initial = try post(Config, Owner, ?ADD, Body) of
+                    Response -> {response, Response}
+                catch
+                    error:{http_request_failed, {error, timeout}} -> response_timeout
+                end,
+                {ok, [#{<<"id">> := Gid}]} = elib_pg:query(
+                    <<"SELECT id FROM "group" WHERE workspace_id=$1">>, [Workspace]),
+                assert_creation_effects(Gid, Workspace, OwnerId, RequestId),
+                case Initial of
+                    {response, R} -> Gid = extract_gid(R);
+                    response_timeout -> ok
+                end,
+                %% HTTP throttle remains live; recover_only is a read-only replay.
+                timer:sleep(3100),
+                R0 = post(Config, Owner, ?ADD, Body#{<<"recover_only">> => true}),
+                Gid = extract_gid(R0),
+                rest_assert:json_contains(
+                    #{<<"payload">> => #{<<"creation_state">> => <<"replayed">>}}, R0),
+                assert_creation_effects(Gid, Workspace, OwnerId, RequestId),
+                timer:sleep(3100),
+                R1 = post(Config, Owner, ?ADD, Body),
+                Gid = extract_gid(R1),
+                rest_assert:json_contains(
+                    #{<<"payload">> => #{<<"creation_state">> => <<"replayed">>}}, R1),
+                assert_creation_effects(Gid, Workspace, OwnerId, RequestId),
+                {ok, [#{<<"group_id">> := Gid}]} = elib_pg:query(
+                    <<"SELECT group_id FROM msg_journal_c2g_activation_intent WHERE group_id=$1">>,
+                    [Gid]),
+                {ok, []} = elib_pg:query(
+                    <<"SELECT group_id FROM msg_journal_c2g_cutover WHERE group_id=$1">>, [Gid]),
+                MsgId = elib_id:gen("workspace_recovered_first_send"),
+                Frame = wal_eunit_support:c2g_data(OwnerId, Gid, <<"recover first message">>, Wal),
+                wal_eunit_support:flush_acks(),
+                {reply, _} = msg_c2g_logic:c2g(MsgId, OwnerId, Frame),
+                receive
+                    {journal_commit_ack, Ack} ->
+                        error({ghost_commit_ack, Ack})
+                after 100 -> ok
+                end,
+                {ok, [#{<<"count">> := 0}]} = elib_pg:query(
+                    <<"SELECT count(*) AS count FROM (",
+                      "SELECT msg_id FROM msg_c2g WHERE msg_id=$1 UNION ALL ",
+                      "SELECT msg_id FROM msg_store_staging WHERE msg_id=$1 UNION ALL ",
+                      "SELECT msg_id FROM msg_store WHERE msg_id=$1) rejected">>, [MsgId]),
+                {R0, Gid, MsgId, Frame}
+            after
+                %% Restore the exact owned coordinator on every assertion/error.
+                ok = sys:resume(Worker)
+            end,
+        ok = await_activation_drain(Group, 240),
+        %% Retry the SAME unchanged message identity after real recovery.
+        wal_eunit_support:flush_acks(),
+        ok = msg_c2g_logic:c2g(Mid, OwnerId, Data),
+        Seq = receive
+            {journal_commit_ack, #{<<"type">> := <<"C2G_SERVER_ACK">>, <<"conv_seq">> := S} = Ack2} ->
+                Mid = maps:get(<<"id">>, Ack2, maps:get(<<"in_reply_to">>, Ack2, undefined)), S
+        after 5000 -> error(missing_recovered_commit_ack)
+        end,
+        true = Seq > 0,
+        ok = wal_eunit_support:wait_c2g(Mid),
+        {ok, [#{<<"conv_seq">> := Seq}]} = elib_pg:query(
+            <<"SELECT conv_seq FROM msg_store WHERE msg_id=$1 AND group_id=$2">>, [Mid, Group]),
+        {ok, [#{<<"conv_seq">> := Seq, <<"recipient_uids">> := Recipients}]} = elib_pg:query(
+            <<"SELECT conv_seq,recipient_uids FROM msg_c2g_recipient_snapshot WHERE msg_id=$1">>,
+            [Mid]),
+        true = lists:member(MemberId, Recipients),
+        {ok, [#{<<"count">> := 1}]} = elib_pg:query(
+            <<"SELECT count(*) AS count FROM msg_c2g_timeline WHERE msg_id=$1 AND to_uid=$2">>,
+            [Mid, MemberId]),
+        assert_creation_effects(Group, Workspace, OwnerId, RequestId),
+        verify(<<"GROUP-008">>, <<"POST">>, ?ADD, Body#{<<"recover_only">> => true}, Receipt,
+            #{<<"http_status">> => 200, <<"code">> => 0}, fun common_assertions/1)
+    after
+        wal_eunit_support:cleanup(Wal)
+    end.
+
+assert_creation_effects(Group, Workspace, Owner, RequestId) ->
+    {ok, [#{<<"id">> := Group}]} = elib_pg:query(
+        <<"SELECT id FROM "group" WHERE workspace_id=$1">>, [Workspace]),
+    {ok, [#{<<"count">> := 2}]} = elib_pg:query(
+        <<"SELECT count(*) AS count FROM group_member WHERE group_id=$1 AND status=1">>,
+        [Group]),
+    {ok, [#{<<"resource_id">> := Group}]} = elib_pg:query(
+        <<"SELECT resource_id FROM resource_create_receipt WHERE uid=$1 ",
+          "AND operation='create_group' AND request_id=$2">>, [Owner, RequestId]),
+    {ok, [#{<<"count">> := 1}]} = elib_pg:query(
+        <<"SELECT count(DISTINCT msg_id) AS count FROM (",
+          "SELECT msg_id FROM msg_store_staging WHERE from_id=$1 AND action='group_member_join' ",
+          "AND payload->>'gid'=$2 UNION ALL ",
+          "SELECT msg_id FROM msg_s2c WHERE from_id=$1 AND action='group_member_join' ",
+          "AND payload->>'gid'=$2) effects">>, [Owner, integer_to_binary(Group)]),
+    ok.
+
+await_activation_drain(_Group, 0) -> error(workspace_activation_recovery_timeout);
+await_activation_drain(Group, Attempts) ->
+    case elib_pg:query(
+        <<"SELECT group_id FROM msg_journal_c2g_activation_intent WHERE group_id=$1">>, [Group]
+    ) of
+        {ok, []} -> ok;
+        {ok, [_]} -> timer:sleep(50), await_activation_drain(Group, Attempts - 1)
+    end.
+
+seed_activation_workspace(Owner, Member) ->
+    Org = elib_tsid:generate(organization),
+    Ws = elib_tsid:generate(workspace),
+    {ok, _} = elib_pg:execute(
+        <<"INSERT INTO organization (id,name,owner_id) VALUES($1,'activation-org',$2)">>,
+        [Org, Owner]),
+    {ok, _} = elib_pg:execute(
+        <<"INSERT INTO organization_member(organization_id,user_id,status) VALUES($1,$2,'active')">>,
+        [Org, Member]),
+    {ok, _} = elib_pg:execute(
+        <<"INSERT INTO workspace(id,name,owner_id,organization_id,status,branding) ",
+          "VALUES($1,'activation-ws',$2,$3,'active','{}'::jsonb)">>,
+        [Ws, Owner, Org]),
+    {ok, _} = elib_pg:execute(
+        <<"INSERT INTO workspace_member(workspace_id,user_id,status) ",
+          "VALUES($1,$2,'active'),($1,$3,'active') ON CONFLICT DO NOTHING">>,
+        [Ws, Owner, Member]),
+    Ws.
+
+assert_workspace_first_send(Group, Owner, Member, Outsider, Wal) ->
+    Mid = elib_id:gen("workspace_group_first_send"),
+    Data = wal_eunit_support:c2g_data(Owner, Group, <<"first message">>, Wal),
+    wal_eunit_support:flush_acks(),
+    ok = msg_c2g_logic:c2g(Mid, Owner, Data),
+    Seq = receive
+        {journal_commit_ack, #{<<"type">> := <<"C2G_SERVER_ACK">>, <<"conv_seq">> := S} = Ack} ->
+            Mid = maps:get(<<"id">>, Ack, maps:get(<<"in_reply_to">>, Ack, undefined)),
+            S
+    after 5000 -> error(missing_workspace_first_message_ack)
+    end,
+    true = Seq > 0,
+    ok = wal_eunit_support:wait_c2g(Mid),
+    {ok, [#{<<"conv_seq">> := Seq, <<"recipient_uids">> := Recipients}]} = elib_pg:query(
+        <<"SELECT conv_seq,recipient_uids FROM msg_c2g_recipient_snapshot WHERE msg_id=$1">>,
+        [Mid]),
+    true = lists:member(Member, Recipients),
+    false = lists:member(Outsider, Recipients),
+    {ok, [#{<<"conv_seq">> := Seq}]} = elib_pg:query(
+        <<"SELECT conv_seq FROM msg_store WHERE msg_id=$1 AND group_id=$2">>, [Mid, Group]),
+    {ok, [#{<<"state">> := <<"published">>, <<"revision">> := 1, <<"tenant">> := Tenant}]} =
+        elib_pg:query(
+            <<"SELECT state,revision,tenant FROM msg_journal_c2g_parent_authority_intent ",
+              "WHERE group_id=$1 AND revision=1">>, [Group]),
+    {ok, []} = elib_pg:query(
+        <<"SELECT group_id FROM msg_journal_c2g_activation_intent WHERE group_id=$1">>, [Group]),
+    {ok, {ok, #{tenant := Tenant, cutover_epoch := Epoch}}, _} =
+        msg_journal_route_lease:partition_cutover(
+            msg_archive_repo:conv_key(<<"c2g">>, Owner, Group), 5000),
+    {ok, {ok, true}, _} = msg_journal_route_group_read:parent_group_moderation_roles_ready(
+        Tenant, Group, Epoch, workspace, 5000),
+    Denied = elib_id:gen("workspace_outsider"),
+    DeniedData = wal_eunit_support:c2g_data(Outsider, Group, <<"denied">>, Wal),
+    {reply, _} = msg_c2g_logic:c2g(Denied, Outsider, DeniedData),
+    {ok, [#{<<"count">> := 0}]} = elib_pg:query(
+        <<"SELECT count(*) AS count FROM msg_c2g WHERE msg_id=$1">>, [Denied]),
+    ok.
 
 %% ===================================================================
 %% Helpers

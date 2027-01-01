@@ -11,7 +11,9 @@
 -export([
     activate_group_baseline/6,
     supports_personal_group_activation/1,
+    supports_workspace_group_activation/1,
     bind_group_moderation_roles/5,
+    bind_parent_group_moderation_roles/5,
     activate_parent_group_baseline/7,
     admit_channel_group_member/8,
     append_authorized_group_mute/4,
@@ -34,7 +36,9 @@
 
 ?MIRROR6(activate_group_baseline, Arg1, Arg2, Arg3, Arg4, Arg5, Arg6).
 ?MIRROR1(supports_personal_group_activation, Timeout).
+?MIRROR1(supports_workspace_group_activation, Timeout).
 ?MIRROR5(bind_group_moderation_roles, Tenant, Group, Epoch, Roles, Timeout).
+?MIRROR5(bind_parent_group_moderation_roles, Tenant, Group, Epoch, Roles, Timeout).
 ?MIRROR7(activate_parent_group_baseline, Arg1, Arg2, Arg3, Arg4, Arg5, Arg6, Arg7).
 ?MIRROR8(admit_channel_group_member, Arg1, Arg2, Arg3, Arg4, Arg5, Arg6, Arg7, Arg8).
 ?MIRROR4(append_authorized_group_mute, Arg1, Arg2, Arg3, Arg4).

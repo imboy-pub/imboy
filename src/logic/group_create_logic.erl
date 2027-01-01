@@ -217,6 +217,7 @@ create_workspace_group_tx(Conn, Uid, Type, MemberUids4, WorkspaceId, Title, Now)
         end,
         MemberUids4
     ),
+    ok = group_journal_activation:enqueue_tx(Conn, Gid2),
     {ok, Gid2}.
 
 %% @doc App 建群混批拒绝文案（AC-G1-2：含可执行原因；取第一个被拒成员）。

@@ -246,7 +246,7 @@ add_scope_validation_test_() ->
                         )
                     ),
                     ?assertMatch(
-                        {_, _}, binary:match(Sql, <<"g.scope='personal' AND g.e2ee_mode=0">>)
+                        {_, _}, binary:match(Sql, <<"g.scope IN ('personal','workspace') AND g.e2ee_mode=0">>)
                     ),
                     put(t_gs_activation_intent, {?GID, <<"scope-test">>}),
                     {ok, 1}
@@ -340,6 +340,8 @@ add_scope_validation_body() ->
             "t05 admission must run before group creation (app_jwt scope)"
         ),
         ?assertEqual(committed, erase(t_gs_tx_outcome)),
+        ?assertEqual({?GID, <<"scope-test">>}, erase(t_gs_activation_intent)),
+        ?assertEqual(registered, erase(t_gs_activation_after_commit)),
         %% An invalid returned result raises badmatch inside the transaction;
         %% the real wrapper catches runtime errors and rolls back as well.
         %% 非法返回值触发事务内 badmatch；真实包装同样捕获并回滚。
@@ -351,6 +353,7 @@ add_scope_validation_body() ->
             group_logic:add(0, ?UID, 2, [<<"900009">>], {<<"workspace">>, ?WS_ID})
         ),
         ?assertEqual(rolled_back, erase(t_gs_tx_outcome)),
+        ?assertEqual(undefined, get(t_gs_activation_intent)),
         %% workspace group create blocked by membership subset rolls back
         meck(group_member_ds, [
             {'join_group', 5, fun(_, _, _, _, _) ->

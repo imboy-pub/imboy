@@ -2068,7 +2068,7 @@ tables:
     action: retain
     owner: messaging
     reason: 普通群 Journal 切换的暂存群 ID 和部署租户标识；不含消息正文或成员快照
-    mechanism: 迁移 415 创建；切换激活并绑定角色后删除，未决记录必须恢复而非自动丢弃
+    mechanism: 迁移 415 创建、417 扩展到工作区群；切换激活并绑定角色后删除，未决记录必须恢复而非自动丢弃
     review: pending-owner
     retention: unknown
   msg_journal_c2g_member_admission_intent:

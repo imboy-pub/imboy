@@ -15,6 +15,7 @@
     committed_fence/1,
     decode_baseline/1,
     ensure_parent_moderation_roles/5,
+    ensure_parent_moderation_roles/6,
     bind_moderation_roles/5,
     bind_moderation_roles/6,
     active_member_sql/2,
@@ -91,14 +92,22 @@ committed_fence(Gid) ->
     binary(), pos_integer(), pos_integer(), pos_integer(), workspace | channel | personal
 ) -> ok | {error, term()}.
 ensure_parent_moderation_roles(Tenant, Group, Epoch, Timeout, Scope) ->
+    ensure_parent_moderation_roles(Tenant, Group, Epoch, Timeout, Scope, compatible).
+
+-spec ensure_parent_moderation_roles(
+    binary(), pos_integer(), pos_integer(), pos_integer(), workspace | channel | personal,
+    compatible | strict
+) -> ok | {error, term()}.
+ensure_parent_moderation_roles(Tenant, Group, Epoch, Timeout, Scope, Mode) ->
     case
         msg_journal_route_group_read:parent_group_moderation_roles_ready(
             Tenant, Group, Epoch, Scope, Timeout
         )
     of
         {ok, {ok, true}, _} -> ok;
-        {ok, {ok, false}, _} -> bind_moderation_roles(Tenant, Group, Epoch, Timeout, Scope);
-        {ok, {error, unsupported_command}, _} -> ok;
+        {ok, {ok, false}, _} ->
+            bind_moderation_roles(Tenant, Group, Epoch, Timeout, Scope, Mode);
+        {ok, {error, unsupported_command}, _} when Mode =:= compatible -> ok;
         {ok, {error, Reason}, _} -> {error, Reason};
         {error, _} = Error -> Error;
         _ -> {error, group_moderation_authority_unavailable}
@@ -121,6 +130,8 @@ bind_moderation_roles(Tenant, Group, Epoch, Timeout, Scope) ->
 bind_moderation_roles(Tenant, Group, Epoch, Timeout, Scope, Mode) ->
     Bind =
         case Scope of
+            workspace when Mode =:= strict ->
+                fun msg_journal_route_group_write:bind_parent_group_moderation_roles/5;
             workspace ->
                 fun imboy_journal:bind_parent_group_moderation_roles/5;
             channel ->

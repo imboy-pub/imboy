@@ -612,6 +612,7 @@ insert_group_with_members(Conn, OrgId, Scope, WsId, Title, Intro, Members, Owner
     {ok, map()} | {error, {binary(), term()}}.
 register_source_and_reply(Conn, Gid, OrgId, Scope, WsId, OwnerUid, UidRoles) ->
     {ok, _} = register_origin_tx(Conn, Gid, OrgId, Scope, WsId),
+    ok = group_journal_activation:enqueue_tx(Conn, Gid),
     {ok,
         maps:merge(
             #{

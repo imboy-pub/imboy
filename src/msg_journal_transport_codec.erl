@@ -428,7 +428,8 @@ wire_args(channel_audience, [Tenant, Operation, Timeout]) ->
         <<"operation_b64">> => etf_b64(Operation),
         <<"timeout_ms">> => timeout(Timeout)
     };
-wire_args(bind_group_moderation_roles, [Tenant, Group, Epoch, Roles, Timeout]) when
+wire_args(Op, [Tenant, Group, Epoch, Roles, Timeout]) when
+    (Op =:= bind_group_moderation_roles orelse Op =:= bind_parent_group_moderation_roles),
     is_binary(Tenant),
     is_integer(Group),
     is_integer(Epoch),
@@ -459,10 +460,13 @@ wire_args(bind_group_moderation_roles, [Tenant, Group, Epoch, Roles, Timeout]) w
         <<"roles">> => WireRoles,
         <<"timeout_ms">> => timeout(Timeout)
     };
-wire_args(bind_group_moderation_roles, [_Tenant, _Group, _Epoch, _Roles, Timeout]) ->
+wire_args(Op, [_Tenant, _Group, _Epoch, _Roles, Timeout]) when
+    Op =:= bind_group_moderation_roles; Op =:= bind_parent_group_moderation_roles
+->
     #{<<"timeout_ms">> => timeout(Timeout)};
 wire_args(Op, [Timeout]) when
     Op =:= supports_personal_group_activation;
+    Op =:= supports_workspace_group_activation;
     Op =:= c2g_attachment_write_ready;
     Op =:= c2g_attachment_reader_identity;
     Op =:= supports_channel_admission;

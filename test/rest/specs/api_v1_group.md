@@ -141,9 +141,26 @@ owner 建群并邀请 member（role=1）；stranger 已登录、不在群内。
 - 步骤 4：`code=0`，成员列表含 member。
 - 步骤 5：`code=0`，`payload.member_list` 仍含 member —— 重复加入幂等（handler 命中已有成员直接回成功），登记为真实 Idempotency 语义。
 
+### GROUP-007: Workspace first message on the real Journal
+
+Owner creates an enterprise workspace group via both receipt and legacy HTTP entry points.
+The first real Journal text append must return a server commit ACK and exactly matching
+PG projection and recipient snapshot without an explicit prepare/activation fixture.
+The initial parent authority must be published, the moderation roster ready, and the
+activation intent drained; an outsider cannot send or appear in recipient snapshot.
+
+### GROUP-008: Workspace create receipt and first message recovery
+
+In the owned suite only, suspend the actual activation coordinator during create.
+The receipt and notification remain durable and uniquely replayable; recover_only
+and identical request ID leave the same effects. Before coordinator recovery, the
+first text message has no commit ACK or legacy PG write. Resume the coordinator,
+let the ordinary durable recovery finish, and retry the exact message ID: exactly
+one ACK-sequence, archive and recipient-visible timeline row.
+
 ## 无法覆盖项（本批不做及原因）
 
 - `group/qrcode_token` / `group/qrcode`：服务端签发绑定 gid、邀请者及有效期的 token；旧客户端 MD5 群码拒绝，先部署后端，再更新客户端并重新生成群码。合成回归见 `group_invite_logic_tests` / `group_handler_tests`。Server-issued invitations only; deploy the backend first and regenerate group codes with the updated client. This REST suite does not yet exercise QR redemption.
 - `face2face/face2face_save`：地理位置场景留待专门任务 / geolocation flows remain outside this suite.
-- workspace 群（scope=workspace 的 403/409/980 语义）：依赖 workspace 域 fixture，超出 RTF-07 范围。
+- workspace 群（scope=workspace 的其余 403/409/980 边界）：除 GROUP-007 外依赖专项 workspace 域 fixture。
 - `group/edit`、`group/page`、`transfer`、`mute/unmute`、`alias`：首批最小闭环不含；角色 Authorization 已由 `role`/`dissolve` 覆盖。

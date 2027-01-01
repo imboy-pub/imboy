@@ -97,31 +97,69 @@ activation(Group) ->
     end.
 
 activate(Group, Tenant) ->
-    %% Capability is checked before PG fence creation, including old remote peers.
-    case msg_journal_route_group_write:supports_personal_group_activation(?ACTIVATE_TIMEOUT) of
-        {ok, ok, _} -> activate_supported(Group, Tenant);
-        _ -> {error, group_activation_control_unsupported}
+    case msg_journal_c2g_activation_repo:scope(Group, Tenant) of
+        {ok, Scope} ->
+            %% A remote peer lacking this complete control path cannot leave a PG fence.
+            case supports(Scope) of
+                {ok, ok, _} -> activate_supported(Group, Tenant, Scope);
+                _ -> {error, group_activation_control_unsupported}
+            end;
+        {error, _} = Error ->
+            Error
     end.
 
-activate_supported(Group, Tenant) ->
+supports(personal) ->
+    msg_journal_route_group_write:supports_personal_group_activation(?ACTIVATE_TIMEOUT);
+supports(workspace) ->
+    msg_journal_route_group_write:supports_workspace_group_activation(?ACTIVATE_TIMEOUT).
+
+activate_supported(Group, Tenant, Scope) ->
     case msg_journal_c2g_activation_repo:prepare(Group, Tenant) of
         {ok, Epoch} ->
-            case
-                msg_journal_c2g_cutover_logic:activate_new_personal(Group, Epoch, ?ACTIVATE_TIMEOUT)
-            of
+            case activate_scope(Scope, Group, Epoch) of
                 {ok, _} -> msg_journal_c2g_activation_repo:complete(Group, Tenant);
                 {error, _} = Error -> Error
             end;
         {error, group_activation_not_pending} ->
-            %% Another owner may have completed the intent before this call.
-            %% Never claim readiness based on an absent PG intent alone.
-            Partition = msg_archive_repo:conv_key(<<"c2g">>, 0, Group),
-            case msg_journal_route_lease:partition_cutover(Partition, ?ACTIVATE_TIMEOUT) of
-                {ok, {ok, #{cutover_epoch := Epoch}}, _} when Epoch > 0 -> ok;
-                _ -> {error, group_activation_not_pending}
-            end;
+            %% Another coordinator may have completed the intent. A mapping by
+            %% itself is not a published workspace authority or moderation roster.
+            verify_completed(Group, Tenant, Scope);
         {error, _} = Error ->
             Error
+    end.
+
+activate_scope(personal, Group, Epoch) ->
+    msg_journal_c2g_cutover_logic:activate_new_personal(Group, Epoch, ?ACTIVATE_TIMEOUT);
+activate_scope(workspace, Group, Epoch) ->
+    msg_journal_c2g_cutover_logic:activate_new_workspace(Group, Epoch, ?ACTIVATE_TIMEOUT).
+
+verify_completed(Group, Tenant, Scope) ->
+    Partition = msg_archive_repo:conv_key(<<"c2g">>, 0, Group),
+    case msg_journal_route_lease:partition_cutover(Partition, ?ACTIVATE_TIMEOUT) of
+        {ok, {ok, #{tenant := Tenant, cutover_epoch := Epoch}}, _} when Epoch > 0 ->
+            verify_scope(Scope, Tenant, Group, Epoch);
+        _ ->
+            {error, group_activation_not_pending}
+    end.
+
+verify_scope(personal, _Tenant, _Group, _Epoch) ->
+    ok;
+verify_scope(workspace, Tenant, Group, Epoch) ->
+    Token =
+        <<"workspace-initial:", (integer_to_binary(Group))/binary, ":",
+            (integer_to_binary(Epoch))/binary>>,
+    case msg_journal_route_group_read:group_parent_departure_ready(
+        Tenant, Group, Epoch, Token, ?ACTIVATE_TIMEOUT
+    ) of
+        {ok, {ok, true}, _} ->
+            case msg_journal_route_group_read:parent_group_moderation_roles_ready(
+                Tenant, Group, Epoch, workspace, ?ACTIVATE_TIMEOUT
+            ) of
+                {ok, {ok, true}, _} -> ok;
+                _ -> {error, group_activation_not_pending}
+            end;
+        _ ->
+            {error, group_activation_not_pending}
     end.
 
 tenant() ->
