@@ -56,7 +56,8 @@ chain_drill(Dir) ->
         msg_c2c_repo,
         personal_message_order_repo,
         ai_agent_reply,
-        msg_journal_lease_repo
+        msg_journal_lease_repo,
+        elib_pg
     ],
     lists:foreach(fun(M) -> ok = meck:new(M, [non_strict, no_link]) end, Mecked),
     meck:expect(msg_rate_logic, check_and_record, 1, ok),
@@ -65,7 +66,75 @@ chain_drill(Dir) ->
     meck:expect(msg_journal_lease_repo, read, 5, fun(_, _, _, _, _) ->
         {ok, #{now_ms => erlang:system_time(millisecond), profile => [], capabilities => []}}
     end),
+    %% The same synthetic PG defaults feed the real local policy cache.
+    %% Do not replace policy validation or the Ra lease checks with mocks.
+    meck:expect(elib_pg, query, 2, fun(
+        <<"SELECT key, decode", _/binary>>,
+        [_AesKey, [<<"product_profile">>, <<"capabilities">>, <<"features">>]]
+    ) ->
+        {ok, []}
+    end),
+    try
+        with_policy_cache(fun() -> run_chain(Tenant) end)
+    after
+        lists:foreach(
+            fun(M) ->
+                case lists:member(M, meck:mocked()) of
+                    true -> ok = meck:unload(M);
+                    false -> ok
+                end
+            end,
+            [ra | Mecked]
+        )
+    end.
 
+%% imboy_syn:init/0 above already starts syn and creates the cache scope.
+%% As in the lease-revocation drill, the Journal peer also needs the actual
+%% local Backend cache and generation metadata before lease issuance.
+with_policy_cache(Fun) ->
+    Keys = [dsync_enabled, cluster_nodes, cache_fenced_namespaces],
+    Saved = [{K, application:get_env(imboy, K)} || K <- Keys],
+    try
+        ok = application:set_env(imboy, dsync_enabled, false),
+        ok = application:set_env(imboy, cluster_nodes, []),
+        ok = application:set_env(imboy, cache_fenced_namespaces, []),
+        {ok, Cache} = imboy_cache:start_link([{depcache_memory_max, 64}]),
+        try
+            {ok, Metric} = elib_metric:start_link(),
+            try
+                {ok, CacheSync} = imboy_cache_sync:start_link(),
+                try
+                    wait_policy_cache_ready(100),
+                    ok = config_ds:warm_policy_values(),
+                    {ok, false} = imboy_policy:cached_configured_encryption_required(),
+                    Fun()
+                after
+                    gen_server:stop(CacheSync)
+                end
+            after
+                gen_server:stop(Metric)
+            end
+        after
+            gen_server:stop(Cache)
+        end
+    after
+        lists:foreach(fun({K, V}) -> restore_fixture_env(K, V) end, Saved)
+    end.
+
+restore_fixture_env(Key, undefined) -> application:unset_env(imboy, Key);
+restore_fixture_env(Key, {ok, Value}) -> application:set_env(imboy, Key, Value).
+
+wait_policy_cache_ready(0) ->
+    error(policy_cache_not_ready);
+wait_policy_cache_ready(N) ->
+    case imboy_cache_sync:status() of
+        ready -> ok;
+        _ ->
+            timer:sleep(25),
+            wait_policy_cache_ready(N - 1)
+    end.
+
+run_chain(Tenant) ->
     Sender = 2001,
     Peer1 = 2002,
     Did = <<"m05-device">>,
@@ -161,13 +230,28 @@ chain_drill(Dir) ->
     true = Conv6 > Conv4,
     _Frame6 = recv_offer(),
 
-    %% --- 2. E2EE fails closed on the Journal-owned route (no legacy PG write,
-    %%        no journal event) ---
+    %% --- 2. Both E2EE default-OFF ingress and explicitly enabled downstream
+    %%        Journal context fail closed (no billing, delivery or event). ---
     SeqBefore = seq_head(Partition),
-    {reply, #{<<"action">> := <<"service_unavailable">>}} =
-        send_reply_e2ee(Sender, Peer1, Did, <<"m05-7">>),
+    BillingBeforeE2ee = meck:num_calls(billing_meter, meter, '_'),
+    {reply, #{
+        <<"action">> := <<"policy_violation">>,
+        <<"payload">> := #{<<"reason">> := <<"e2ee_disabled">>}
+    }} = send_reply_e2ee(Sender, Peer1, Did, <<"m05-7-disabled">>),
     ?assertEqual(SeqBefore, seq_head(Partition)),
+    ?assertEqual(BillingBeforeE2ee, meck:num_calls(billing_meter, meter, '_')),
     no_offer(),
+    with_e2ee_enabled(fun() ->
+        {reply, #{<<"action">> := <<"service_unavailable">>}} =
+            send_reply_e2ee(Sender, Peer1, Did, <<"m05-7">>),
+        ?assertEqual(SeqBefore, seq_head(Partition)),
+        ?assertEqual(BillingBeforeE2ee, meck:num_calls(billing_meter, meter, '_')),
+        no_offer()
+    end),
+    ?assertEqual(
+        {error, <<"e2ee_disabled">>},
+        imboy_policy:validate_e2ee_frame(<<"text">>, <<>>, #{})
+    ),
 
     %% --- 3. forged client DID cannot enter the accepted event ---
     {reply, #{<<"action">> := <<"service_unavailable">>}} =
@@ -191,22 +275,30 @@ chain_drill(Dir) ->
         ]
     ),
 
-    lists:foreach(
-        fun(M) ->
-            try
-                meck:unload(M)
-            catch
-                _:_ -> ok
-            end
-        end,
-        Mecked
-    ),
-    try
-        meck:unload(ra)
-    catch
-        _:_ -> ok
-    end,
     ok.
+
+%% The product build and default switch are unchanged. Simulate only an
+%% enabled deployment in this isolated peer, using the actual policy cache:
+%% absent persisted features fall back to the explicit application env.
+with_e2ee_enabled(Fun) ->
+    Previous = application:get_env(imboy, features),
+    ok = meck:new(imboy_feature, [passthrough, no_link]),
+    try
+        ok = meck:expect(imboy_feature, compiled, fun
+            (e2ee) -> true;
+            (Feature) -> meck:passthrough([Feature])
+        end),
+        %% The default runtime switch still denies, even with the compiled
+        %% feature bit simulated true.
+        {error, <<"e2ee_disabled">>} =
+            imboy_policy:validate_e2ee_frame(<<"text">>, <<>>, #{}),
+        ok = application:set_env(imboy, features, #{e2ee => true}),
+        ok = imboy_policy:validate_e2ee_frame(<<"text">>, <<>>, #{}),
+        Fun()
+    after
+        restore_fixture_env(features, Previous),
+        ok = meck:unload(imboy_feature)
+    end.
 
 %% ------------------------------------------------------------------
 %% Harness
@@ -271,13 +363,9 @@ recv_offer() ->
     end.
 
 no_offer() ->
-    try
-        receive
-            {journal_c2c_delivery, _, _, _, _} -> error(unexpected_delivery)
-        after 50 -> ok
-        end
-    catch
-        _:_ -> ok
+    receive
+        {journal_c2c_delivery, _, _, _, _} -> error(unexpected_delivery)
+    after 50 -> ok
     end.
 
 %% Tolerate both list shapes: main journal returns {ok, List, Leader}, the
