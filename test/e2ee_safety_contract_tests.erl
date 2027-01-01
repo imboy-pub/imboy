@@ -26,17 +26,62 @@
 %% 桩
 %% ===================================================================
 
-%% 部署配置桩：required 档。同 msg_c2c_logic_tests:policy_config_meck/1 口径——
+%% 部署配置桩：配置读取与租约权威快照保持同档，避免借用全量 VM 的缓存。
 %% 只桩 config_ds 配置边界，imboy_policy 判定链全程真实。
 required_config_meck() ->
+    encryption_config_meck(required).
+
+encryption_config_meck(Mode) ->
+    Capabilities = #{storage_mode => archived, e2ee_mode => Mode},
+    Features = #{e2ee => true},
     {config_ds, [
         {'get', 2, fun(_Key, Default) -> Default end},
         {'env', 2, fun
-            (product_profile, community) -> community;
-            (capabilities, #{}) -> #{e2ee_mode => required};
+            (product_profile, _) -> standard;
+            (capabilities, _) -> Capabilities;
+            (features, _) -> Features;
             (_Key, Default) -> Default
+        end},
+        {'cached_policy_values', 0, fun() ->
+            {ok, #{
+                <<"product_profile">> => standard,
+                <<"capabilities">> => Capabilities,
+                <<"features">> => Features
+            }}
         end}
     ]}.
+
+%% 不让全量 VM 的运行时覆写掩盖本用例对权威快照的断言；失败时也恢复。
+without_capability_env(Fun) ->
+    Saved = application:get_env(imboy, capabilities),
+    ok = application:unset_env(imboy, capabilities),
+    try
+        Fun()
+    after
+        restore_capability_env(Saved)
+    end.
+
+restore_capability_env(Saved) ->
+    ok =
+        case Saved of
+            undefined -> application:unset_env(imboy, capabilities);
+            {ok, Value} -> application:set_env(imboy, capabilities, Value)
+        end,
+    ?assertEqual(Saved, application:get_env(imboy, capabilities)).
+
+%% EUnit 超时可终止测试进程而跳过其 after；外层 fixture 清理再次恢复。
+%% 复用 WITH_MECKS 的既有 boot/mock/cleanup，不让其它用例继承覆写。
+with_capability_cleanup({setup, Setup, Cleanup, Test}) ->
+    {setup,
+        fun() -> {Setup(), application:get_env(imboy, capabilities)} end,
+        fun({State, Saved}) ->
+            try
+                restore_capability_env(Saved)
+            after
+                Cleanup(State)
+            end
+        end,
+        fun({State, _Saved}) -> Test(State) end}.
 
 %% lager 捕获桩：所有级别日志收进 meck history，供全文哨兵扫描
 lager_meck() ->
@@ -53,13 +98,35 @@ captured_log_text() ->
 %% 用例
 %% ===================================================================
 
+%% 独立正例：只有权威快照确为 optional，旧 optional 租约才允许明文；
+%% required 租约自身的声明在此部署下也不得被降级。
+optional_lease_allows_plaintext_under_optional_policy_test_() ->
+    with_capability_cleanup(?WITH_MECKS(
+        [meck_helper:e2ee_compiled_mock(), encryption_config_meck(optional)],
+        fun() ->
+            without_capability_env(fun() ->
+                ?assertEqual({ok, false}, imboy_policy:cached_configured_encryption_required()),
+                ?assert(
+                    imboy_policy:lease_allows_plaintext(
+                        imboy_policy:lease_encryption_modes(standard, #{e2ee_mode => optional})
+                    )
+                ),
+                ?assertNot(
+                    imboy_policy:lease_allows_plaintext(
+                        imboy_policy:lease_encryption_modes(standard, #{e2ee_mode => required})
+                    )
+                )
+            end)
+        end
+    )).
+
 %% 验收·日志面（C2C）：required 部署下明文哨兵消息被真实 policy 判定拒收，
 %% 全程日志无哨兵、无落库、无投递，S2C 错误回执不回显内容。
 %% WAL-only 受理链的拒绝点是租约/证明策略校验（plaintext_forbidden）；此处
 %% 固定该拒绝并保留 imboy_policy 真值断言与日志扫描，生产租约路径由
 %% msg_journal_auth_lease_tests 覆盖。
 c2c_required_plaintext_never_reaches_logs_test_() ->
-    ?WITH_MECKS(
+    with_capability_cleanup(?WITH_MECKS(
         [
             %% required 部署以 E2EE 已编译进构建为前提（本仓 CI 构建未编译 e2ee）
             meck_helper:e2ee_compiled_mock(),
@@ -104,16 +171,20 @@ c2c_required_plaintext_never_reaches_logs_test_() ->
             ]}
         ],
         fun() ->
-            ?assertNot(
-                imboy_policy:lease_allows_plaintext(
-                    imboy_policy:lease_encryption_modes(standard, #{e2ee_mode => required})
+            without_capability_env(fun() ->
+                ?assertEqual({ok, true}, imboy_policy:cached_configured_encryption_required()),
+                ?assertNot(
+                    imboy_policy:lease_allows_plaintext(
+                        imboy_policy:lease_encryption_modes(standard, #{e2ee_mode => required})
+                    )
+                ),
+                %% 旧的 optional 租约不得降低当前权威 required 策略。
+                ?assertNot(
+                    imboy_policy:lease_allows_plaintext(
+                        imboy_policy:lease_encryption_modes(standard, #{e2ee_mode => optional})
+                    )
                 )
-            ),
-            ?assert(
-                imboy_policy:lease_allows_plaintext(
-                    imboy_policy:lease_encryption_modes(standard, #{e2ee_mode => optional})
-                )
-            ),
+            end),
             Data = #{
                 <<"to">> => <<"456">>,
                 <<"payload">> => #{<<"content">> => ?SENTINEL},
@@ -150,7 +221,7 @@ c2c_required_plaintext_never_reaches_logs_test_() ->
             %% 验收核心：日志系统全程未见过明文哨兵
             ?assertEqual(nomatch, binary:match(captured_log_text(), [?SENTINEL]))
         end
-    ).
+    )).
 
 %% 验收·日志面（C2G）：同上，群聊路径（WAL proof 策略拒绝 plaintext_forbidden）。
 c2g_required_plaintext_never_reaches_logs_test_() ->
