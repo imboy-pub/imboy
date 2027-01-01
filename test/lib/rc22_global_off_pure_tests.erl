@@ -5,7 +5,10 @@
 %% Standalone: no application boot, PG, Journal, transport, or devices. Real
 %% ingress/policy/matcher code; only configuration and word persistence seams
 %% plus forbidden side-effect sentinels are mocked.
-global_off_no_durable_or_external_side_effects_test() ->
+global_off_no_durable_or_external_side_effects_test_() ->
+    pure_mock_fixture:isolated(fun global_off_no_durable_or_external_side_effects/0).
+
+global_off_no_durable_or_external_side_effects() ->
     Modules = [config_ds, group_ds, elib_metric, imboy_cache,
         msg_rate_logic, msg_journal_writer, msg_journal_route_lease,
         moderation_shadow, moderation_detector_http, moderation_detector_grpc, textguard_export],
@@ -72,7 +75,10 @@ set_config(Caps, Mode) ->
         {ok, #{<<"product_profile">> => <<"phase1_delivery">>, <<"capabilities">> => Caps}}
     end).
 
-publisher_switch_off_cancels_pending_work_test() ->
+publisher_switch_off_cancels_pending_work_test_() ->
+    pure_mock_fixture:isolated(fun publisher_switch_off_cancels_pending_work/0).
+
+publisher_switch_off_cancels_pending_work() ->
     Modules = [config_ds, textguard_export, moderation_detector_http],
     lists:foreach(fun(M) -> meck:new(M, [non_strict]) end, Modules),
     Owner = self(),
@@ -99,7 +105,10 @@ publisher_switch_off_cancels_pending_work_test() ->
         lists:foreach(fun(M) -> meck:unload(M) end, lists:reverse(Modules))
     end.
 
-malformed_snapshot_never_grants_plaintext_test() ->
+malformed_snapshot_never_grants_plaintext_test_() ->
+    pure_mock_fixture:isolated(fun malformed_snapshot_never_grants_plaintext/0).
+
+malformed_snapshot_never_grants_plaintext() ->
     meck:new(config_ds, [non_strict]),
     try
         set_config(#{}, legacy),
@@ -291,7 +300,10 @@ frozen_group_policy_recovery_binding() ->
         lists:foreach(fun(M) -> meck:unload(M) end, lists:reverse(Modules))
     end.
 
-stale_adapter_selection_and_connection_off_barrier_test() ->
+stale_adapter_selection_and_connection_off_barrier_test_() ->
+    pure_mock_fixture:isolated(fun stale_adapter_selection_and_connection_off_barrier/0).
+
+stale_adapter_selection_and_connection_off_barrier() ->
     Modules = [config_ds, gun],
     lists:foreach(fun(M) -> meck:new(M, [non_strict]) end, Modules),
     State = ets:new(textguard_switch_test, [public, set]),

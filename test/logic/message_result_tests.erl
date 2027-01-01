@@ -2,7 +2,7 @@
 -include_lib("eunit/include/eunit.hrl").
 
 message_result_test_() ->
-    {foreach, fun setup/0, fun cleanup/1, [
+    Cases = [
         fun original_sender_and_conversation_are_bound/0,
         fun missing_archive_is_unknown/0,
         fun invalid_sequence_is_unknown/0,
@@ -17,7 +17,15 @@ message_result_test_() ->
         fun c2s_result_requires_positive_sender_peer_fact/0,
         fun c2s_missing_and_failure_do_not_confirm/0,
         fun c2s_query_is_scoped/0
-    ]}.
+    ],
+    [{atom_to_list(element(2, erlang:fun_info(TestFun, name))),
+        pure_mock_fixture:isolated(fun() ->
+            false = lists:keymember(imboy, 1, application:which_applications()),
+            undefined = whereis(group_journal_activation),
+            State = setup(),
+            try TestFun() after cleanup(State) end
+        end)}
+     || TestFun <- Cases].
 
 setup() ->
     lists:foreach(

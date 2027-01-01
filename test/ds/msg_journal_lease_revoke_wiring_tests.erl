@@ -7,7 +7,7 @@
 %% moves the fence synchronously inside the status transaction. The fence
 %% itself, on real PostgreSQL, is user_repo_fence_pg_tests' job.
 wiring_test_() ->
-    {foreach, fun setup/0, fun cleanup/1, [
+    Cases = [
         fun bump_publishes_user_fence/0,
         fun bump_in_tx_publishes_user_fence_after_commit/0,
         fun device_delete_publishes_device_fence/0,
@@ -28,7 +28,15 @@ wiring_test_() ->
         fun owner_activation_releases_the_fence_inside_the_transaction/0,
         fun owner_activation_of_an_active_owner_leaves_the_fence_alone/0,
         fun owner_activation_whose_fence_does_not_land_is_rolled_back/0
-    ]}.
+    ],
+    [{atom_to_list(element(2, erlang:fun_info(TestFun, name))),
+        pure_mock_fixture:isolated(fun() ->
+            false = lists:keymember(imboy, 1, application:which_applications()),
+            undefined = whereis(group_journal_activation),
+            State = setup(),
+            try TestFun() after cleanup(State) end
+        end)}
+     || TestFun <- Cases].
 
 setup() ->
     ok = meck:new(msg_journal_lease_revoke, [non_strict, no_link]),

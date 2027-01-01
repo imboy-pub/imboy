@@ -6,7 +6,7 @@
 -define(UK3, <<"C2G_101_202">>).
 
 transaction_read_failure_test_() ->
-    {foreach, fun setup/0, fun cleanup/1, [
+    Cases = [
         fun count_reads_abort/0,
         fun count_reads_preserve_values/0,
         fun generation_read_aborts/0,
@@ -18,7 +18,15 @@ transaction_read_failure_test_() ->
         fun settings_write_errors_abort/0,
         fun settings_update_preserves_other_keys/0,
         fun manual_pending_noop_and_conflict/0
-    ]}.
+    ],
+    [{atom_to_list(element(2, erlang:fun_info(TestFun, name))),
+        pure_mock_fixture:isolated(fun() ->
+            false = lists:keymember(imboy, 1, application:which_applications()),
+            undefined = whereis(group_journal_activation),
+            State = setup(),
+            try TestFun() after cleanup(State) end
+        end)}
+     || TestFun <- Cases].
 
 setup() ->
     Modules = [elib_pg, elib_pg_sql, elib_dt, elib_tsid],

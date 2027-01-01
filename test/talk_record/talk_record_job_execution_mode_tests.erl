@@ -193,6 +193,11 @@ expect_insert(Mode) ->
     end).
 
 with_mocks(Fun) ->
+    pure_mock_fixture:run(fun() -> with_mocks_isolated(Fun) end).
+
+with_mocks_isolated(Fun) ->
+    false = lists:keymember(imboy, 1, application:which_applications()),
+    undefined = whereis(group_journal_activation),
     Modules = [elib_pg, elib_pg_sql, elib_tsid, elib_dt],
     lists:foreach(fun(M) -> meck:new(M, [non_strict, no_link]) end, Modules),
     try

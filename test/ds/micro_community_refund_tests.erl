@@ -62,7 +62,7 @@ revocation_failure_aborts_successful_refund_test_() ->
     end).
 
 fixture(From, To, Cas, Delete, Test) ->
-    ?MC_WITH_MECKS(
+    isolated_mecks(
         [
             {elib_pg, [
                 {with_tx, 1, fun(Fun) ->
@@ -121,3 +121,12 @@ fixture(From, To, Cas, Delete, Test) ->
 assert_no_revocation() ->
     ?assertEqual(0, meck:num_calls(channel_subscription_repo, delete, '_')),
     ?assertEqual(0, meck:num_calls(micro_community_access_ds, revoke_channel_tx, '_')).
+
+
+isolated_mecks(Configs, TestFun) ->
+    pure_mock_fixture:isolated(fun() ->
+        false = lists:keymember(imboy, 1, application:which_applications()),
+        undefined = whereis(group_journal_activation),
+        Modules = mc_setup(Configs),
+        try TestFun() after mc_cleanup(Modules) end
+    end).

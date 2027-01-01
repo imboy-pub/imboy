@@ -32,7 +32,7 @@ ack_error_is_not_success_test_() ->
 purge_reports_only_its_own_scope_failures_test_() ->
     Own = #{organization_id => 99, workspace_id => 88, asset_id => 44, reason => unavailable},
     Foreign = #{organization_id => 11, workspace_id => 22, asset_id => 33, reason => unavailable},
-    ?WITH_MECKS(
+    isolated_mecks(
         [
             {elib_pg, [
                 {'with_tx', 2, fun(_, [{reraise, true}]) ->
@@ -73,7 +73,7 @@ drain_case(DeleteResult, AckResult, Expected) ->
             <<"out_object_key">> => <<"claimed-key">>
         }
     ),
-    ?WITH_MECKS(
+    isolated_mecks(
         [
             {elib_pg, [
                 {'query', 2, fun
@@ -120,3 +120,9 @@ drain_case(DeleteResult, AckResult, Expected) ->
             )
         end
     ).
+
+
+isolated_mecks(Configs, TestFun) ->
+    pure_mock_fixture:isolated(fun() ->
+        pure_mock_fixture:with_mocks(Configs, TestFun)
+    end).

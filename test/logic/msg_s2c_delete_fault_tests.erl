@@ -1,7 +1,10 @@
 -module(msg_s2c_delete_fault_tests).
 -include_lib("eunit/include/eunit.hrl").
 
-unverified_record_has_no_effect_test() ->
+unverified_record_has_no_effect_test_() ->
+    pure_mock_fixture:isolated(fun unverified_record_has_no_effect/0).
+
+unverified_record_has_no_effect() ->
     with_mocks([imboy_journal, elib_pg, msg_s2c_delete_repo], fun() ->
         meck:expect(elib_pg, abort, fun(R) -> throw(R) end),
         [
@@ -17,7 +20,10 @@ unverified_record_has_no_effect_test() ->
         ]
     end).
 
-invalid_private_audience_has_no_effect_test() ->
+invalid_private_audience_has_no_effect_test_() ->
+    pure_mock_fixture:isolated(fun invalid_private_audience_has_no_effect/0).
+
+invalid_private_audience_has_no_effect() ->
     with_mocks([imboy_journal, elib_pg, msg_s2c_delete_repo], fun() ->
         meck:expect(elib_pg, abort, fun(R) -> throw(R) end),
         meck:expect(imboy_journal, verify_s2c_delete, fun(_, _) -> {ok, ok, leader} end),
@@ -51,7 +57,9 @@ invalid_private_audience_has_no_effect_test() ->
 
 invalid_everyone_audience_test_() ->
     [
-        {Name, fun() -> invalid_everyone_audience(Action, Scope, Audience) end}
+        {Name, pure_mock_fixture:isolated(fun() ->
+            invalid_everyone_audience(Action, Scope, Audience)
+        end)}
      || {Name, Action, Scope, Audience} <- [
             {"direct missing actor", <<"C2C_DEL_EVERYONE">>, 4, [4]},
             {"direct wrong peer", <<"C2C_DEL_EVERYONE">>, 4, [1, 3]},
@@ -102,7 +110,10 @@ invalid_everyone_audience(Action, Scope, Audience) ->
         ?assertNot(meck:called(msg_s2c_delete_repo, source_ready_tx, '_'))
     end).
 
-actor_everyone_notice_needs_current_authority_test() ->
+actor_everyone_notice_needs_current_authority_test_() ->
+    pure_mock_fixture:isolated(fun actor_everyone_notice_needs_current_authority/0).
+
+actor_everyone_notice_needs_current_authority() ->
     with_mocks([imboy_journal, msg_s2c_delete_repo], fun() ->
         ActorNotice = (notice())#{<<"to">> => <<"1">>},
         meck:expect(
@@ -127,14 +138,20 @@ actor_everyone_notice_needs_current_authority_test() ->
         ?assertNot(meck:called(msg_s2c_delete_repo, recipient_allowed, '_'))
     end).
 
-revoked_member_is_denied_test() ->
+revoked_member_is_denied_test_() ->
+    pure_mock_fixture:isolated(fun revoked_member_is_denied/0).
+
+revoked_member_is_denied() ->
     with_mocks([imboy_journal, msg_s2c_delete_repo], fun() ->
         status({ok, {ok, false}, leader}),
         ?assertEqual({ok, false}, delivered(4, notice())),
         ?assertNot(meck:called(msg_s2c_delete_repo, recipient_allowed, '_'))
     end).
 
-retained_member_needs_pg_acl_test() ->
+retained_member_needs_pg_acl_test_() ->
+    pure_mock_fixture:isolated(fun retained_member_needs_pg_acl/0).
+
+retained_member_needs_pg_acl() ->
     with_mocks([imboy_journal, msg_s2c_delete_repo], fun() ->
         status({ok, {ok, true}, leader}),
         [
@@ -146,13 +163,19 @@ retained_member_needs_pg_acl_test() ->
         ]
     end).
 
-unavailable_authority_preserves_pending_device_test() ->
+unavailable_authority_preserves_pending_device_test_() ->
+    pure_mock_fixture:isolated(fun unavailable_authority_preserves_pending_device/0).
+
+unavailable_authority_preserves_pending_device() ->
     with_mocks([imboy_journal], fun() ->
         status({timeout, leader}),
         ?assertMatch({error, {delete_recipient_authority, _}}, delivered(4, notice()))
     end).
 
-offline_storage_error_never_marks_device_acked_test() ->
+offline_storage_error_never_marks_device_acked_test_() ->
+    pure_mock_fixture:isolated(fun offline_storage_error_never_marks_device_acked/0).
+
+offline_storage_error_never_marks_device_acked() ->
     Modules = [
         imboy_journal, msg_s2c_delete_repo, msg_s2c_repo, msg_delivery_repo, elib_response, elib_log
     ],
@@ -191,14 +214,20 @@ offline_storage_error_never_marks_device_acked_test() ->
         ?assertEqual(1, meck:num_calls(msg_delivery_repo, mark_acked_batch, 4))
     end).
 
-wrong_destination_and_private_actor_test() ->
+wrong_destination_and_private_actor_test_() ->
+    pure_mock_fixture:isolated(fun wrong_destination_and_private_actor/0).
+
+wrong_destination_and_private_actor() ->
     with_mocks([imboy_journal], fun() ->
         ?assertEqual({ok, false}, delivered(2, notice())),
         ?assertEqual({ok, false}, delivered(4, (notice())#{<<"action">> => <<"C2G_DEL_FOR_ME">>})),
         ?assertNot(meck:called(imboy_journal, s2c_group_recipient_status, '_'))
     end).
 
-legacy_group_user_id_collision_test() ->
+legacy_group_user_id_collision_test_() ->
+    pure_mock_fixture:isolated(fun legacy_group_user_id_collision/0).
+
+legacy_group_user_id_collision() ->
     with_mocks([group_history_access_repo], fun() ->
         Legacy = (notice())#{<<"payload">> => #{<<"old_msg_id">> => <<"old">>}},
         ?assertEqual({ok, false}, delivered(4, Legacy)),

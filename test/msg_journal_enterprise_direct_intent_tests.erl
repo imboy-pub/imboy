@@ -1,7 +1,10 @@
 -module(msg_journal_enterprise_direct_intent_tests).
 -include_lib("eunit/include/eunit.hrl").
 
-direct_intent_is_tied_to_signed_request_scope_and_policy_test() ->
+direct_intent_is_tied_to_signed_request_scope_and_policy_test_() ->
+    pure_mock_fixture:isolated(fun direct_intent_is_tied_to_signed_request_scope_and_policy/0).
+
+direct_intent_is_tied_to_signed_request_scope_and_policy() ->
     Ctx = #{
         authentication => hmac,
         source_kind => integration_system,
@@ -152,7 +155,10 @@ direct_intent_is_tied_to_signed_request_scope_and_policy_test() ->
         meck:unload(Mods)
     end.
 
-integration_intent_does_not_inherit_a_caller_principal_test() ->
+integration_intent_does_not_inherit_a_caller_principal_test_() ->
+    pure_mock_fixture:isolated(fun integration_intent_does_not_inherit_a_caller_principal/0).
+
+integration_intent_does_not_inherit_a_caller_principal() ->
     Ctx = #{
         authentication => hmac,
         source_kind => integration_system,
@@ -205,7 +211,10 @@ integration_intent_does_not_inherit_a_caller_principal_test() ->
         meck:unload(Mods)
     end.
 
-message_input_keeps_known_content_and_forbidden_fields_test() ->
+message_input_keeps_known_content_and_forbidden_fields_test_() ->
+    pure_mock_fixture:isolated(fun message_input_keeps_known_content_and_forbidden_fields/0).
+
+message_input_keeps_known_content_and_forbidden_fields() ->
     FreshName = <<"pg30_unknown_", (integer_to_binary(erlang:unique_integer([positive])))/binary>>,
     ?assertError(badarg, binary_to_existing_atom(FreshName)),
     ?assertEqual(
@@ -219,7 +228,10 @@ message_input_keeps_known_content_and_forbidden_fields_test() ->
     ),
     ?assertError(badarg, binary_to_existing_atom(FreshName)).
 
-enterprise_intent_wal_event_preserves_payload_and_origin_test() ->
+enterprise_intent_wal_event_preserves_payload_and_origin_test_() ->
+    pure_mock_fixture:isolated(fun enterprise_intent_wal_event_preserves_payload_and_origin/0).
+
+enterprise_intent_wal_event_preserves_payload_and_origin() ->
     Payload = #{<<"content">> => <<"hello">>, <<"origin">> => #{<<"application_id">> => 7}},
     Intent = #{
         sender_uid => 100,
@@ -264,7 +276,10 @@ enterprise_intent_wal_event_preserves_payload_and_origin_test() ->
         )
     ).
 
-resource_grant_rebuilds_fresh_inline_payload_and_rejects_scope_change_test() ->
+resource_grant_rebuilds_fresh_inline_payload_and_rejects_scope_change_test_() ->
+    pure_mock_fixture:isolated(fun resource_grant_rebuilds_fresh_inline_payload_and_rejects_scope_change/0).
+
+resource_grant_rebuilds_fresh_inline_payload_and_rejects_scope_change() ->
     Binding = #{credential_domain => integration_system, organization_id => 9, credential_id => 8},
     Expiry = erlang:system_time(millisecond) + 60000,
     Scope = {<<"human">>, <<"employee">>, <<"to">>, inline},
@@ -320,7 +335,10 @@ resource_grant_rebuilds_fresh_inline_payload_and_rejects_scope_change_test() ->
         ]
     ).
 
-replicated_resource_grant_roundtrip_and_tamper_test() ->
+replicated_resource_grant_roundtrip_and_tamper_test_() ->
+    pure_mock_fixture:isolated(fun replicated_resource_grant_roundtrip_and_tamper/0).
+
+replicated_resource_grant_roundtrip_and_tamper() ->
     Binding = #{credential_domain => integration_system, organization_id => 9, credential_id => 8},
     Expiry = erlang:system_time(millisecond) + 60000,
     Rules = [
@@ -489,7 +507,10 @@ replicated_resource_grant_roundtrip_and_tamper_test() ->
         end
     end.
 
-resource_warm_transaction_failure_does_not_publish_test() ->
+resource_warm_transaction_failure_does_not_publish_test_() ->
+    pure_mock_fixture:isolated(fun resource_warm_transaction_failure_does_not_publish/0).
+
+resource_warm_transaction_failure_does_not_publish() ->
     lists:foreach(
         fun assert_resource_warm_rollback/1,
         [
@@ -570,7 +591,10 @@ assert_resource_warm_rollback(Path) ->
         meck:unload(Mods)
     end.
 
-enterprise_send_binds_receipt_and_rejects_mismatched_lease_test() ->
+enterprise_send_binds_receipt_and_rejects_mismatched_lease_test_() ->
+    pure_mock_fixture:isolated(fun enterprise_send_binds_receipt_and_rejects_mismatched_lease/0).
+
+enterprise_send_binds_receipt_and_rejects_mismatched_lease() ->
     Request = #{
         method => <<"POST">>, path => <<"/api/internal/v1/messages/direct">>, headers => #{}
     },
@@ -759,7 +783,10 @@ enterprise_send_binds_receipt_and_rejects_mismatched_lease_test() ->
 
 %% 历史应用代发测试已收敛为系统来源：企业来源消息此前只落 WAL、不触发在线投递；
 %% 现在与 human 走同一条 after_enterprise_append 链。
-enterprise_system_send_notifies_recipient_test() ->
+enterprise_system_send_notifies_recipient_test_() ->
+    pure_mock_fixture:isolated(fun enterprise_system_send_notifies_recipient/0).
+
+enterprise_system_send_notifies_recipient() ->
     Request = #{
         method => <<"POST">>, path => <<"/api/internal/v1/messages/direct">>, headers => #{}
     },
@@ -861,7 +888,10 @@ enterprise_system_send_notifies_recipient_test() ->
 %% 切换到 Journal 后凭证授权此前没有任何生产入口（warm_tx/7 零调用）。惰性准入：
 %% Journal 里没有可用授权时，按 PG 复核同一个已签名请求并发布授权；发送 nonce 不被
 %% 准入占用（只由最后的 Ra 追加消费），之后 Journal 仍是唯一权威。
-cold_credential_is_admitted_from_pg_without_reserving_the_nonce_test() ->
+cold_credential_is_admitted_from_pg_without_reserving_the_nonce_test_() ->
+    pure_mock_fixture:isolated(fun cold_credential_is_admitted_from_pg_without_reserving_the_nonce/0).
+
+cold_credential_is_admitted_from_pg_without_reserving_the_nonce() ->
     Request = signed_direct_request(),
     Signed = #{
         credential_domain => integration_system,
@@ -984,7 +1014,10 @@ cold_credential_is_admitted_from_pg_without_reserving_the_nonce_test() ->
     end.
 
 %% 授权缺失/漂移之外的状态不进 PG；准入的各类结局如何落到调用方。
-credential_refresh_outcomes_test() ->
+credential_refresh_outcomes_test_() ->
+    pure_mock_fixture:isolated(fun credential_refresh_outcomes/0).
+
+credential_refresh_outcomes() ->
     Request = signed_direct_request(),
     Witness = #{admitted => true},
     Env = application:get_env(imboy, journal_lease_tenant),
@@ -1080,7 +1113,10 @@ credential_refresh_outcomes_test() ->
     end.
 
 %% reader 把"只有 PG 能裁决"的两种状态单列出来，其余失败保持原样。
-credential_reader_names_the_states_postgresql_can_decide_test() ->
+credential_reader_names_the_states_postgresql_can_decide_test_() ->
+    pure_mock_fixture:isolated(fun credential_reader_names_the_states_postgresql_can_decide/0).
+
+credential_reader_names_the_states_postgresql_can_decide() ->
     Now = erlang:system_time(millisecond),
     Request = signed_direct_request(),
     Signed = #{
@@ -1208,7 +1244,10 @@ admission_read(Tested, _) ->
 
 %% 已备路由钉住的修订发生移动（如身份映射写入）后，Ra 在追加前拒绝该路由。
 %% 同一个已签名请求在重新备路由后重试一次：拒绝发生在任何追加之前，nonce 未被消费。
-stale_direct_route_is_provisioned_once_before_failing_test() ->
+stale_direct_route_is_provisioned_once_before_failing_test_() ->
+    pure_mock_fixture:isolated(fun stale_direct_route_is_provisioned_once_before_failing/0).
+
+stale_direct_route_is_provisioned_once_before_failing() ->
     Now = erlang:system_time(millisecond),
     Request = #{
         method => <<"POST">>, path => <<"/api/internal/v1/messages/direct">>, headers => #{}
@@ -1329,7 +1368,10 @@ stale_direct_route_is_provisioned_once_before_failing_test() ->
         end
     end.
 
-http_messages_use_wal_after_cutover_without_pg_fallback_test() ->
+http_messages_use_wal_after_cutover_without_pg_fallback_test_() ->
+    pure_mock_fixture:isolated(fun http_messages_use_wal_after_cutover_without_pg_fallback/0).
+
+http_messages_use_wal_after_cutover_without_pg_fallback() ->
     lists:foreach(
         fun assert_http_message_uses_wal/1,
         [
@@ -1390,7 +1432,10 @@ assert_http_message_uses_wal(Path) ->
         end
     end.
 
-unsupported_attachment_does_not_enter_cold_pg_preparation_test() ->
+unsupported_attachment_does_not_enter_cold_pg_preparation_test_() ->
+    pure_mock_fixture:isolated(fun unsupported_attachment_does_not_enter_cold_pg_preparation/0).
+
+unsupported_attachment_does_not_enter_cold_pg_preparation() ->
     Request = #{
         method => <<"POST">>,
         path => <<"/api/internal/v1/messages/direct">>,

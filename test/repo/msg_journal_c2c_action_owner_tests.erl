@@ -5,7 +5,10 @@
 -define(P, <<"act:12:34">>).
 -define(C, <<"consumer">>).
 
-owned_tx_test() ->
+owned_tx_test_() ->
+    pure_mock_fixture:isolated(fun owned_tx/0).
+
+owned_tx() ->
     fixture(fun() ->
         ?assertEqual(ok, apply_owned(event(<<"read">>))),
         ?assertEqual(ok, apply_owned(event(<<"ack">>))),
@@ -20,7 +23,10 @@ owned_tx_test() ->
         ?assertEqual(0, meck:num_calls(elib_pg, execute, 3))
     end).
 
-invalid_binding_test() ->
+invalid_binding_test_() ->
+    pure_mock_fixture:isolated(fun invalid_binding/0).
+
+invalid_binding() ->
     fixture(fun() ->
         E = event(<<"read">>),
         ?assertThrow({rollback, invalid_owned_action}, apply_owned(E#{partition_seq => 2})),
@@ -33,7 +39,10 @@ invalid_binding_test() ->
         ?assertEqual(0, meck:num_calls(msg_read_repo, save_read_batch_tx, 6))
     end).
 
-old_path_test() ->
+old_path_test_() ->
+    pure_mock_fixture:isolated(fun old_path/0).
+
+old_path() ->
     fixture(fun() ->
         E = event(<<"read">>),
         lists:foreach(
@@ -53,7 +62,10 @@ old_path_test() ->
         ?assertEqual(1, meck:num_calls(elib_pg, execute, [conn, '_', [?C, ?P, 0, 1]]))
     end).
 
-replay_prefix_test() ->
+replay_prefix_test_() ->
+    pure_mock_fixture:isolated(fun replay_prefix/0).
+
+replay_prefix() ->
     fixture(fun() ->
         status(<<"UNREGISTERED">>, 100),
         Read = event(<<"read">>),
@@ -71,7 +83,10 @@ replay_prefix_test() ->
         ?assertEqual(3, meck:num_calls(elib_pg, with_tx, 1))
     end).
 
-replay_seen_test() ->
+replay_seen_test_() ->
+    pure_mock_fixture:isolated(fun replay_seen/0).
+
+replay_seen() ->
     fixture(fun() ->
         status(<<"UNREGISTERED">>, 2),
         Read = event(<<"read">>),
@@ -83,7 +98,10 @@ replay_seen_test() ->
         ?assertEqual(1, meck:num_calls(elib_pg, execute, [conn, '_', [?C, ?P, 2, 3]]))
     end).
 
-owned_callback_test() ->
+owned_callback_test_() ->
+    pure_mock_fixture:isolated(fun owned_callback/0).
+
+owned_callback() ->
     fixture(fun() ->
         status(<<"ACTIVE">>),
         Cap = binary:copy(<<"a">>, 64),
@@ -128,7 +146,10 @@ owned_callback_test() ->
         ?assertEqual({error, projector_checkpoint_not_advanced}, Submit(Grant))
     end).
 
-deadline_test() ->
+deadline_test_() ->
+    pure_mock_fixture:isolated(fun deadline/0).
+
+deadline() ->
     fixture(fun() ->
         meck:expect(msg_journal_projector, timeout_ms, 0, 0),
         ?assertMatch(
@@ -138,7 +159,10 @@ deadline_test() ->
         ?assertEqual(0, meck:num_calls(elib_pg, execute, 3))
     end).
 
-failed_ack_aborts_before_cleanup_test() ->
+failed_ack_aborts_before_cleanup_test_() ->
+    pure_mock_fixture:isolated(fun failed_ack_aborts_before_cleanup/0).
+
+failed_ack_aborts_before_cleanup() ->
     fixture(fun() ->
         meck:expect(msg_delivery_repo, mark_acked_batch_tx, fun(_, _, _, _, _) ->
             meck:exception(throw, {rollback, failed})
@@ -147,7 +171,10 @@ failed_ack_aborts_before_cleanup_test() ->
         ?assertEqual(0, meck:num_calls(msg_delivery_repo, delete_delivered_batch, 5))
     end).
 
-failed_read_test() ->
+failed_read_test_() ->
+    pure_mock_fixture:isolated(fun failed_read/0).
+
+failed_read() ->
     fixture(fun() ->
         meck:expect(msg_read_repo, save_read_batch_tx, 6, {error, failed}),
         ?assertThrow({rollback, failed}, apply_owned(event(<<"read">>))),
@@ -264,7 +291,10 @@ event(Kind) ->
         payload => jsone:encode(Data)
     }.
 
-read_notice_savepoint_test() ->
+read_notice_savepoint_test_() ->
+    pure_mock_fixture:isolated(fun read_notice_savepoint/0).
+
+read_notice_savepoint() ->
     Modules = [epgsql, elib_pg_sql, elib_tsid, personal_message_order_repo],
     lists:foreach(fun(M) -> meck:new(M, [non_strict, no_link]) end, Modules),
     try
