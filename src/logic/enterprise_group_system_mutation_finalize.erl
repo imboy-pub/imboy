@@ -4,7 +4,7 @@
 -define(R,enterprise_group_system_mutation_repo).
 -define(I,enterprise_internal_idempotency).
 -define(T,msg_journal_route_enterprise).
--spec advance(binary(),pos_integer()) -> {ok,binary()} | {error,term()}.
+-spec advance(binary(),pos_integer()) -> {ok,binary()} | {error,term()} | {rollback,term()}.
 advance(Id,Timeout) ->
     case enterprise_group_system_mutation_decide:advance(Id,Timeout) of
         {ok,#{<<"state">>:= <<"decided">>,<<"decision">>:= <<"committed">>}=Row}->

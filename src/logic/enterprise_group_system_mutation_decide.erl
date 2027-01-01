@@ -8,7 +8,7 @@
 %% No business HTTP success here; caller must complete projection, parent
 %% publication, exact audit + idempotent response, then settle. Every retry
 %% uses the SAME immutable operation id/intent and reserved parent token.
--spec advance(binary(),pos_integer()) -> {ok,map()} | {error,term()}.
+-spec advance(binary(),pos_integer()) -> {ok,map()} | {error,term()} | {rollback,term()}.
 advance(Id,Timeout) ->
     case row(Id) of
         {ok,#{<<"state">>:= <<"reserved">>,<<"tenant">>:=T,<<"group_id">>:=G,

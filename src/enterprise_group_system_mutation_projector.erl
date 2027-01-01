@@ -103,4 +103,5 @@ must_true(C,Sql,Args)->
         {ok,[#{<<"applied">>:=true}]}->ok;
         _->abort(system_member_projection_mismatch)
     end.
+-spec abort(term()) -> no_return().
 abort(Reason)->elib_pg:abort({rollback,Reason}).

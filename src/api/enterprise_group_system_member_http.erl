@@ -53,8 +53,7 @@ classify(Ctx,G) ->
                     {ok,[#{<<"cutover_epoch">>:=null,<<"activating">>:=null}]}->unowned;
                     _->{error,security_gate_closed}
                 end;
-            {error,{Code,_}}->{error,Code};
-            _->{error,security_gate_closed}
+            {error,{Code,_}}->{error,Code}
         end
     end) of
         V when V=:=owned;V=:=unowned->V;

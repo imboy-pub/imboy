@@ -10,7 +10,7 @@
 %% under the same group lock and run the state/recovery coordinator. Never
 %% interpret not_owned as permission to bypass a pending activation.
 -spec reserve(map(),binary(),pos_integer(),add|remove|roles,binary(),binary(),term()) ->
-    {ok,binary()} | {ok,replay,map()} | {ok,pending} | {error,term()}.
+    {ok,binary()} | {ok,replay,map()} | {ok,pending} | {error,term()} | {rollback,term()}.
 reserve(Ctx,Alias,G,Kind,Key,Digest,Input) ->
     case parse(Kind,Input) of
         {ok,Ordered} ->
