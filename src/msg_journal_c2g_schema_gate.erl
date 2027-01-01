@@ -4,6 +4,10 @@
 -export([attachments_enabled/0, reader_binding/0, system_reader_binding/0,
     bootstrap_embedded_reader/0, install_embedded_system_reader_floor/3, embedded_system_reader_binding/0]).
 
+-ifdef(TEST).
+-export([await_embedded_reader_floor/5]).
+-endif.
+
 -spec attachments_enabled() -> boolean().
 attachments_enabled() ->
     Timeout = application:get_env(imboy_journal, default_timeout, 5000),
@@ -93,19 +97,71 @@ bootstrap_embedded_reader() ->
     case {msg_journal_route_dispatch:mode(), application:get_env(imboy_journal, mode, single)} of
         {remote,_} -> ok;
         {local,disabled} -> ok;
+        {local,cluster} ->
+            %% A fresh non-seed has published its bootstrap offer, but its
+            %% Journal server_id is still member_not_ready until the seed has
+            %% synchronized and activated the Ra member. Keep this OTP app
+            %% starting (no listeners) while the independently running
+            %% Journal cluster elects a leader and admits a consistent query.
+            Timeout = application:get_env(imboy_journal, default_timeout, 5000),
+            Budget = application:get_env(imboy_journal, cluster_bootstrap_timeout, 60000),
+            case is_integer(Timeout) andalso Timeout > 0 andalso is_integer(Budget) andalso Budget > 0 of
+                true ->
+                    Clock = fun() -> erlang:monotonic_time(millisecond) end,
+                    Deadline = Clock() + Budget,
+                    Floor = await_embedded_reader_floor(
+                        Deadline, Timeout,
+                        fun imboy_journal:c2g_reader_floor_status/1, Clock, fun timer:sleep/1
+                    ),
+                    case Deadline - Clock() of
+                        Left when Left > 0 -> apply_embedded_reader_floor(Floor, erlang:min(Timeout, Left));
+                        _ -> erlang:error(embedded_reader_floor_unknown)
+                    end;
+                false ->
+                    erlang:error(embedded_reader_floor_unknown)
+            end;
         {local,_} ->
             Timeout=application:get_env(imboy_journal,default_timeout,5000),
-            case imboy_journal:c2g_reader_floor_status(Timeout) of
-                {ok,legacy,_} -> ok;
-                {ok,#{schema:=4},_} -> ok;
-                {ok,#{schema:=5},_} ->
-                    case imboy_journal:register_embedded_system_reader(system_reader_modules(),Timeout) of
-                        ok -> ok;
-                        {error,Reason} -> erlang:error({embedded_reader_admission_failed,Reason})
-                    end;
-                _ -> erlang:error(embedded_reader_floor_unknown)
+            apply_embedded_reader_floor(imboy_journal:c2g_reader_floor_status(Timeout), Timeout)
+    end.
+
+apply_embedded_reader_floor({ok,legacy,_}, _) -> ok;
+apply_embedded_reader_floor({ok,#{schema:=4},_}, _) -> ok;
+apply_embedded_reader_floor({ok,#{schema:=5},_}, Timeout) ->
+    case imboy_journal:register_embedded_system_reader(system_reader_modules(),Timeout) of
+        ok -> ok;
+        {error,Reason} -> erlang:error({embedded_reader_admission_failed,Reason})
+    end;
+apply_embedded_reader_floor(_, _) -> erlang:error(embedded_reader_floor_unknown).
+
+%% Never infer a floor from a timeout or from local uncommitted state.
+%% Budget and per-query timeout are both monotonic and bounded; any unsupported
+%% non-transient reply terminates startup. No floor installation is reachable.
+await_embedded_reader_floor(Deadline, Timeout, Query, Clock, Sleep) ->
+    Remaining = Deadline - Clock(),
+    case Remaining > 0 of
+        false -> erlang:error(embedded_reader_floor_unknown);
+        true ->
+            Reply = Query(erlang:min(Timeout, Remaining)),
+            Left = Deadline - Clock(),
+            case Left > 0 of
+                false -> erlang:error(embedded_reader_floor_unknown);
+                true ->
+                    case retry_reader_floor(Reply) of
+                        true ->
+                            Sleep(erlang:min(100, Left)),
+                            await_embedded_reader_floor(Deadline, Timeout, Query, Clock, Sleep);
+                        false -> Reply
+                    end
             end
     end.
+
+retry_reader_floor({error,member_not_ready}) -> true;
+retry_reader_floor({error,no_leader}) -> true;
+retry_reader_floor({error,timeout}) -> true;
+retry_reader_floor({error,{journal_unavailable,_}}) -> true;
+retry_reader_floor({timeout,_}) -> true;
+retry_reader_floor(_) -> false.
 
 %% Explicit deployment-controller call, never on normal read/send/start.
 -spec install_embedded_system_reader_floor(pos_integer(), [binary()], binary()) -> term().
