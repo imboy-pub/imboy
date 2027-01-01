@@ -28,7 +28,7 @@ project(
                 payload := Data
             } = Body} ->
             %% PG30 quote/burn 白名单扩展（投影透传）：
-            validate_identity(Partition, Producer, Group, Sender, Recipients),
+            validate_identity(Partition, Producer, Group, Sender, Recipients, Body),
             %%  * expire_at = 事件**原始接受时刻** + expire_secs（时点保真——
             %%    R05-A 基准 accepted_at，非投影执行时点；重复投影/重放结果
             %%    确定）；引用 accepted_at_ms 信封字段即原始接受时刻。
@@ -95,17 +95,25 @@ group_reply_meta(#{msg_id := Id, from_id := FromId}) when
 group_reply_meta(_) ->
     elib_pg:abort({rollback, invalid_c2g_journal_event}).
 
-validate_identity(Partition, Producer, Group, Sender, Recipients) ->
+validate_identity(Partition, Producer, Group, Sender, Recipients, Body) ->
     case
         Partition =:= msg_archive_repo:conv_key(<<"c2g">>, Sender, Group) andalso
             Producer =:= integer_to_binary(Sender) andalso
-            length(Recipients) =< 5000 andalso lists:member(Sender, Recipients) andalso
+            length(Recipients) =< 5000 andalso recipient_sender_relation(Body, Sender, Recipients) andalso
             lists:usort(Recipients) =:= Recipients andalso
             lists:all(fun(Uid) -> is_integer(Uid) andalso Uid > 0 end, Recipients)
     of
         true -> ok;
         false -> elib_pg:abort({rollback, invalid_c2g_journal_identity})
     end.
+
+%% System schema5 can only reach this decoded shape via an admitted typed
+%% event. Do not inject shadow into recipient roster; human paths unchanged.
+recipient_sender_relation(#{enterprise_attribution := #{<<"sender_kind">> := <<"system">>,
+        <<"source_kind">> := <<"integration_system">>}}, Sender, Recipients) ->
+    Recipients =/= [] andalso not lists:member(Sender, Recipients);
+recipient_sender_relation(_, Sender, Recipients) ->
+    lists:member(Sender, Recipients).
 
 %% Machine version 28 allocates ONE conversation sequence per group for both the
 %% message lane and the action lane (`conv_seq` in the event metadata), so a

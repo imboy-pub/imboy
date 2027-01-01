@@ -449,6 +449,12 @@ journal_projector_specs() ->
                 shutdown => 5000,
                 type => worker,
                 modules => [group_parent_authority_recovery]
+            },
+            #{
+                id => enterprise_group_system_mutation_recovery,
+                start => {enterprise_group_system_mutation_recovery, start_link, []},
+                restart => permanent, shutdown => 5000, type => worker,
+                modules => [enterprise_group_system_mutation_recovery]
             }
         ].
 

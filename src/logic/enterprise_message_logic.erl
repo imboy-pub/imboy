@@ -13,6 +13,7 @@
 -export([
     resolve_sender/3,
     direct_resource_scope/1,
+    system_group_resource_scope/1,
     build_payload/5, build_payload/6,
     finish_accept/7, finish_accept/8
 ]).
@@ -264,6 +265,13 @@ direct_resource_scope(
     end;
 direct_resource_scope(_) ->
     {error, invalid_request}.
+
+%% Cached system group send must enforce the same caller-field restrictions
+%% as the live sender resolver. No synthetic recipient or human identity.
+-spec system_group_resource_scope(map()) -> boolean().
+system_group_resource_scope(#{sender_mode := <<"system">>, msg_type := <<"text">>} = Input) ->
+    forbidden_alias(Input) =:= false andalso not maps:is_key(sender_user_id, Input);
+system_group_resource_scope(_) -> false.
 
 payload_scope(Type, _) when
     Type =:= <<"text">>; Type =:= <<"link_card">>; Type =:= <<"business_action_card">>

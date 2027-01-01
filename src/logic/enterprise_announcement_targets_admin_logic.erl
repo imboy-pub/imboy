@@ -61,6 +61,9 @@ replace_tx(Conn, SystemId, OrgId, {Version, Targets}, Actor) ->
     {ok, #{<<"configuration_version">> => NewVersion, <<"targets">> => Rows}}.
 
 persist(Conn, SystemId, OrgId, Targets, {Before, After}, Actor) ->
+    ok = must(enterprise_announcement_group_revision:prepare_replace_tx(
+        Conn, OrgId, SystemId, Before, After
+    )),
     ok = must(enterprise_announcement_target_grant_repo:replace_tx(Conn, SystemId, OrgId, Targets)),
     Version = must(
         enterprise_integration_system_repo:bump_configuration_version_tx(Conn, SystemId)

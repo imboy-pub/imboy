@@ -216,12 +216,36 @@ admitted_payload(
         _ ->
             invalid
     end;
+admitted_payload(
+    5, Group,
+    #{<<"enterprise_attribution">> := Attribution, <<"from_id">> := Sender,
+      <<"sender_did">> := <<"enterprise-http:v1">>, <<"text">> := Text} = Body,
+    true
+) when map_size(Body) =:= 7, is_binary(Text), byte_size(Text) > 0, byte_size(Text) =< 4000 ->
+    case {message_payload(1, Group, Body), system_origin(Attribution, Sender)} of
+        {{<<"text">>, Data}, {ok, Origin}} -> {<<"text">>, Data#{<<"origin">> => Origin}};
+        _ -> invalid
+    end;
 admitted_payload(_, _, #{<<"enterprise_attribution">> := _}, _) ->
     invalid;
 admitted_payload(Version, Group, Body, false) ->
     message_payload(Version, Group, Body);
 admitted_payload(_, _, _, _) ->
     invalid.
+
+system_origin(
+    #{<<"sender_kind">> := <<"system">>, <<"source_kind">> := <<"integration_system">>,
+      <<"source_id">> := Source, <<"organization_id">> := Org, <<"row_id">> := Row,
+      <<"display_name">> := Display, <<"correlation_id">> := Correlation} = Attribution, Sender
+) when map_size(Attribution) =:= 7, is_integer(Source), Source > 0,
+       is_integer(Org), Org > 0, is_integer(Row), Row > 0, is_integer(Sender), Sender > 0,
+       is_binary(Display), byte_size(Display) > 0, byte_size(Display) =< 256 ->
+    case enterprise_internal_idempotency:valid_key(Correlation) of
+        true -> {ok, #{<<"kind">> => <<"integration_system">>, <<"integration_system_id">> => Source,
+            <<"sender_kind">> => <<"system">>, <<"system_display_name">> => Display}};
+        false -> invalid
+    end;
+system_origin(_,_) -> invalid.
 
 human_origin(
     #{

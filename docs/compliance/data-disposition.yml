@@ -1547,6 +1547,20 @@ tables:
     mechanism: delete rows by user ownership column
     review: self-evident
     retention: n/a
+  enterprise_group_system_mutation_intent:
+    action: retain
+    owner: enterprise
+    reason: OA 工作区群成员治理的暂存操作、来源/请求摘要、目标成员与 Journal 裁决回执
+    mechanism: 迁移 418；未决操作必须恢复而非 TTL 删除，已完成记录的审计和匿名化/留存期限待复核；不存 ibs 密钥
+    review: pending-owner
+    retention: unknown
+  enterprise_group_system_mutation_target:
+    action: retain
+    owner: enterprise
+    reason: OA 群成员操作的目标用户保留坐标，供并发授权变更围栏
+    mechanism: 迁移 418 绑定操作意图外键；未决记录不可丢弃，完成记录的注销处置随意图审计留存复核
+    review: pending-owner
+    retention: unknown
   enterprise_internal_idempotency:
     action: delete
     owner: enterprise

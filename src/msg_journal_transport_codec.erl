@@ -476,6 +476,7 @@ wire_args(Op, [Timeout]) when
         <<"timeout_ms">> => timeout(Timeout)
     };
 wire_args(Op, [A1, Timeout]) when
+    Op =:= enterprise_system_group_member_context;
     Op =:= append;
     Op =:= c2c_read_source_positions;
     Op =:= group_action_replay_ranges;
@@ -508,6 +509,10 @@ wire_args(Op, [A1, A2, Timeout]) when
         <<"timeout_ms">> => timeout(Timeout)
     };
 wire_args(Op, [A1, A2, A3, Timeout]) when
+    Op =:= mutate_enterprise_system_group_members;
+    Op =:= enterprise_system_group_member_receipt;
+    Op =:= enterprise_system_group_member_publication;
+    Op =:= settle_enterprise_system_group_member_receipt;
     Op =:= append_authorized_group_mute;
     Op =:= append_enterprise_channel;
     Op =:= append_group_role_change;
@@ -555,6 +560,7 @@ wire_args(Op, [A1, A2, A3, A4, Timeout]) when
         <<"timeout_ms">> => timeout(Timeout)
     };
 wire_args(Op, [A1, A2, A3, A4, A5, Timeout]) when
+    Op =:= append_enterprise_system_group;
     Op =:= activate_group_baseline;
     Op =:= append_group_alias;
     Op =:= hold_group_parent_authority;
@@ -572,6 +578,7 @@ wire_args(Op, [A1, A2, A3, A4, A5, Timeout]) when
 wire_args(Op, [A1, A2, A3, A4, A5, A6, Timeout]) when
     Op =:= activate_parent_group_baseline;
     Op =:= append_enterprise_group;
+    Op =:= enterprise_system_group_send_context;
     Op =:= group_parent_departure_snapshot;
     Op =:= publish_group_parent_authority
 ->

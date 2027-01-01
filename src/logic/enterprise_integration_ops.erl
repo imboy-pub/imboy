@@ -170,10 +170,21 @@ update_system_status(Conn, SystemId, ExpectedVersion, Status) ->
 %% BE08 GI-15：事务内 display_name CAS 修改（返回新 configuration_version）。
 -spec set_display_name_cas_tx(any(), integer(), pos_integer(), binary()) ->
     {ok, pos_integer()} | {error, not_found | version_conflict | invalid_request | term()}.
-set_display_name_cas_tx(Conn, SystemId, ExpectedVersion, DisplayName) ->
-    enterprise_integration_system_repo:update_display_name_cas_tx(
-        Conn, SystemId, ExpectedVersion, DisplayName
-    ).
+set_display_name_cas_tx(Conn, SystemId, ExpectedVersion, DisplayName)
+    when is_integer(SystemId), is_integer(ExpectedVersion), is_binary(DisplayName),
+         byte_size(DisplayName) >= 1, byte_size(DisplayName) =< 256 ->
+    %% Same system lock as target configuration mutation, before advisory target locks.
+    case enterprise_integration_system_repo:lock_tx(Conn, SystemId) of
+        {ok, #{<<"configuration_version">> := ExpectedVersion}} ->
+            case enterprise_announcement_group_revision:prepare_display_tx(Conn, SystemId) of
+                ok -> enterprise_integration_system_repo:update_display_name_cas_tx(
+                    Conn, SystemId, ExpectedVersion, DisplayName);
+                {error, Reason} -> elib_pg:abort({rollback, Reason})
+            end;
+        {ok, _} -> {error, version_conflict};
+        {error, _} = Error -> Error
+    end;
+set_display_name_cas_tx(_,_,_,_) -> {error, invalid_request}.
 
 %% @doc 池化 display_name CAS 修改。
 -spec set_display_name_cas(integer(), pos_integer(), binary()) ->

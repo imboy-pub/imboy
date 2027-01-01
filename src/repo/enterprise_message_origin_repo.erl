@@ -283,8 +283,73 @@ project_c2g_tx(Conn, MsgId, From, Group, #{
         <<"journal_to_id">> => Group
     },
     project_origin(Conn, MsgId, Expected, insert);
+project_c2g_tx(Conn, MsgId, From, Group, #{
+    <<"organization_id">> := Org,
+    <<"source_kind">> := <<"integration_system">>,
+    <<"source_id">> := Source,
+    <<"sender_kind">> := <<"system">>,
+    <<"row_id">> := RowId,
+    <<"display_name">> := Display,
+    <<"correlation_id">> := Correlation
+} = Attribution) when map_size(Attribution) =:= 7, is_integer(Org), Org > 0,
+        is_integer(Source), Source > 0, is_integer(From), From > 0,
+        is_integer(Group), Group > 0, is_integer(RowId), RowId > 0,
+        is_binary(Display), byte_size(Display) > 0, byte_size(Display) =< 256 ->
+    case enterprise_internal_idempotency:valid_key(Correlation) of
+        true ->
+            Expected = (origin_snapshot(Org, <<"integration_system">>, Source, <<"system">>, RowId, null))#{
+                <<"conversation_kind">> := <<"group">>, <<"journal_from_id">> => From,
+                <<"journal_to_id">> => Group
+            },
+            Detail = #{<<"msg_id">> => MsgId, <<"origin_kind">> => <<"integration_system">>,
+                <<"origin_application_id">> => null, <<"integration_system_id">> => Source,
+                <<"display_name">> => Display, <<"sender_kind">> => <<"system">>,
+                <<"sender_user_id">> => null, <<"resource_type">> => <<"msg_c2g">>,
+                <<"correlation_id">> => Correlation},
+            project_system_c2g_origin(Conn, MsgId, Org, RowId, Expected, Detail);
+        false -> {error, invalid_origin}
+    end;
 project_c2g_tx(_, _, _, _, _) ->
     {error, invalid_origin}.
+
+%% Origin, accepted audit and projection checkpoint share the caller's
+%% transaction. On replay require the exact existing row and audit; never
+%% append a second acceptance event or silently repair a mismatched one.
+project_system_c2g_origin(Conn, MsgId, Org, RowId, Expected, Detail) ->
+    case find_projected_origin(Conn, MsgId, Expected) of
+        {ok, Stored} ->
+            case maps:with(maps:keys(Expected), Stored) of
+                Expected -> verify_system_c2g_audit(Conn, Org, RowId, Detail);
+                _ -> {error, enterprise_origin_conflict}
+            end;
+        {error, not_found} ->
+            case insert_projected_origin(Conn, MsgId, Expected) of
+                {ok, _} ->
+                    case enterprise_message_repo:insert_audit_tx(Conn, Org,
+                            #{resource_type => <<"msg_c2g">>, resource_id => RowId,
+                              action => <<"message.enterprise.accepted">>, actor_user_id => null}, Detail) of
+                        {ok, _} -> ok;
+                        {error, _} = Error -> Error
+                    end;
+                {error, _} = Error -> Error
+            end;
+        {error, _} = Error -> Error
+    end.
+
+verify_system_c2g_audit(Conn, Org, RowId, Detail) ->
+    Sql = <<"SELECT actor_user_id, actor_role, detail::text AS detail"
+        " FROM public.enterprise_audit_event WHERE organization_id=$1 AND resource_type='msg_c2g'"
+        " AND resource_id=$2 AND action='message.enterprise.accepted' LIMIT 2">>,
+    case elib_pg:query(Conn, Sql, [Org, RowId]) of
+        {ok, [#{<<"actor_user_id">> := null, <<"actor_role">> := <<"enterprise_application">>,
+                <<"detail">> := Json}]} ->
+            try jsone:decode(Json) of
+                Detail -> ok;
+                _ -> {error, enterprise_origin_audit_conflict}
+            catch error:_ -> {error, enterprise_origin_audit_conflict} end;
+        {ok, _} -> {error, enterprise_origin_audit_conflict};
+        {error, _} = Error -> Error
+    end.
 
 -spec project_channel_tx(
     epgsql:connection(), binary(), pos_integer(), pos_integer(), pos_integer(), map()

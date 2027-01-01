@@ -22,6 +22,22 @@
 %% Caller commits the reservation before holding authority in Ra. A different
 %% token may advance the revision only after the preceding publication finished.
 reserve_tx(Conn, Tenant, Group, Epoch, Token) ->
+    %% Separate lock statement before pending lookup sees a fresh READ
+    %% COMMITTED snapshot after any contested lock. Exact typed token alone
+    %% may advance while the system member receipt is not settled.
+    case elib_pg:query(Conn, <<"SELECT id FROM public.\"group\" WHERE id=$1 FOR UPDATE">>, [Group]) of
+        {ok, [_]} -> reserve_locked_tx(Conn,Tenant,Group,Epoch,Token);
+        _ -> {error,group_parent_intent_conflict}
+    end.
+
+reserve_locked_tx(Conn,Tenant,Group,Epoch,Token) ->
+    case elib_pg:query(Conn, <<"SELECT 1 FROM public.enterprise_group_system_mutation_intent ",
+        "WHERE group_id=$1 AND cutover_epoch=$2 AND settled_at IS NULL AND parent_token<>$3">>,
+        [Group,Epoch,Token]) of
+        {ok,[]} -> reserve_unblocked_tx(Conn,Tenant,Group,Epoch,Token);
+        _ -> {error,group_parent_intent_conflict}
+    end.
+reserve_unblocked_tx(Conn,Tenant,Group,Epoch,Token) ->
     Sql =
         <<"WITH known AS (SELECT revision,state FROM public.msg_journal_c2g_parent_authority_intent ",
             "WHERE group_id=$1 AND cutover_epoch=$2 AND tenant=$3 AND token=$4), ",

@@ -35,6 +35,8 @@
 -export([
     request_digest/3,
     begin_tx/5,
+    peek_member_tx/5,
+    begin_member_completion_tx/6,
     serialize_tx/3,
     complete_tx/7,
     must_complete_tx/7,
@@ -91,6 +93,19 @@ begin_tx(Conn, Ctx, ResourceType, Key, Digest) when
     is_binary(ResourceType), is_binary(Key), Key =/= <<>>, is_binary(Digest)
 ->
     ok = serialize_tx(Conn, Ctx, Key),
+    {_, Source} = source_dims(Ctx),
+    Org = maps:get(organization_id, Ctx),
+    case enterprise_group_system_mutation_repo:pending_tx(Conn, Org, Source, Key) of
+        {ok, missing} -> begin_selected_tx(Conn, Ctx, ResourceType, Key, Digest);
+        {ok, #{<<"request_digest">> := PendingDigest}} ->
+            case raw_digest(Digest) of
+                {ok, PendingDigest} -> {ok, pending};
+                _ -> {error, digest_conflict}
+            end;
+        {error, _} = Error -> Error
+    end.
+
+begin_selected_tx(Conn, Ctx, ResourceType, Key, Digest) ->
     case enterprise_receipt_snapshot_repo:state(Conn) of
         {ok, pg} ->
             record_pg(Conn, Ctx, ResourceType, Key, Digest);
@@ -99,6 +114,58 @@ begin_tx(Conn, Ctx, ResourceType, Key, Digest) when
         _ ->
             {error, security_gate_closed}
     end.
+
+%% Typed group reservation must not claim an external Ra receipt in its
+%% initial PG transaction. Migration 351 requires the 2xx snapshot be written
+%% in the SAME xid as the claim; final completion below preserves that gate.
+%% This read-only selection may replay an already completed row, never accept
+%% a new claim. Caller must rollback on any error.
+-spec peek_member_tx(pid(), map(), binary(), binary(), binary()) ->
+    {ok, new | pending} | {ok, replay, map()} | {error, term()}.
+peek_member_tx(Conn, Ctx, Type, Key, Digest) ->
+    ok = serialize_tx(Conn, Ctx, Key),
+    {Domain, Source} = source_dims(Ctx),
+    Org = maps:get(organization_id, Ctx),
+    case enterprise_internal_idempotency_repo:find_tx(Conn, Org, Domain, Source, Key) of
+        {error, not_found} -> {ok, new};
+        {ok, #{<<"expired">> := true}} -> {ok, new};
+        {ok, #{<<"request_digest">> := Other}} when Other =/= Digest -> {error, digest_conflict};
+        {ok, #{<<"expired">> := false, <<"request_digest">> := Digest,
+                <<"resource_type">> := Type, <<"response_code">> := null}} -> {ok, pending};
+        {ok, #{<<"expired">> := false, <<"request_digest">> := Digest,
+                <<"resource_type">> := Type, <<"response_code">> := Code}} when is_integer(Code) ->
+            case begin_selected_tx(Conn, Ctx, Type, Key, Digest) of
+                {ok, replay, _}=Replay -> Replay;
+                {error,_}=Error -> Error;
+                _ -> {error, security_gate_closed}
+            end;
+        {ok,_} -> {error,digest_conflict};
+        {error,_}=Error -> Error
+    end.
+
+%% Same advisory scope lock, exact pending intent and published committed
+%% decision, no generic bypass. Final caller performs audit/webhook, exact
+%% snapshot and durable completion all inside this one PG transaction.
+-spec begin_member_completion_tx(pid(),map(),binary(),binary(),binary(),binary()) ->
+    {ok,inserted | pending} | {ok,replay,map()} | {error,term()}.
+begin_member_completion_tx(Conn,Ctx,Type,Key,Digest,OperationId) ->
+    ok=serialize_tx(Conn,Ctx,Key),
+    {_,Source}=source_dims(Ctx),Org=maps:get(organization_id,Ctx),
+    case {raw_digest(Digest),enterprise_group_system_mutation_repo:pending_tx(Conn,Org,Source,Key)} of
+        {{ok,Raw},{ok,#{<<"operation_id">>:=OperationId,<<"request_digest">>:=Raw,
+            <<"state">>:=<<"published">>,<<"decision">>:=<<"committed">>,
+            <<"mutation_kind">>:=Kind}}} ->
+            case member_resource_type(Kind)=:=Type of
+                true->begin_selected_tx(Conn,Ctx,Type,Key,Digest);
+                false->{error,digest_conflict}
+            end;
+        _->{error,security_gate_closed}
+    end.
+
+member_resource_type(<<"roles">>)-><<"group_member_roles">>;
+member_resource_type(<<"add">>)-><<"group_members">>;
+member_resource_type(<<"remove">>)-><<"group_members">>;
+member_resource_type(_)->undefined.
 
 begin_sealed_tx(_, _, Type, _, _, _) when
     Type =:= <<"enterprise_message">>; Type =:= <<"enterprise_channel_message">>

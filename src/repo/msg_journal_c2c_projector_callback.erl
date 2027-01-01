@@ -295,6 +295,8 @@ project_group_control_runs(Auth, Consumer, Partition, [First | _] = Events) ->
 
 is_group_role_event(#{event_type := <<"group.encryption.enabled">>}) -> true;
 is_group_role_event(#{event_type := <<"group.member.role.changed">>}) -> true;
+is_group_role_event(#{event_type := <<"group.member.system.batch.v1">>}) -> true;
+is_group_role_event(#{event_type := <<"group.member.system.item.v1">>}) -> true;
 is_group_role_event(_) -> false.
 
 project_ordered_batch(Auth, ConsumerId, Partition, Events, Project) ->

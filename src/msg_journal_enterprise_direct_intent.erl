@@ -110,22 +110,19 @@ prepare_target_grant_tx(
                     target_scope(Path, Input)
                 }
             of
-                {{ok, Fingerprint}, {ok, {<<"human">>, External, {Kind, Target}, inline} = Scope}} ->
+                {{ok, Fingerprint}, {ok, {SenderKind, External, {Kind, Target}, inline} = Scope}}
+                    when SenderKind =:= <<"human">>; SenderKind =:= <<"system">> ->
                     Key = maps:get(<<"idempotency-key">>, Headers, undefined),
                     case
                         msg_journal_enterprise_idempotency:prepare(Ctx, Key, <<"POST">>, Path, Body)
                     of
                         {ok, Receipt} ->
                             case prepare_authorized_target(Conn, Ctx, Kind, Target, Input) of
-                                {ok, #{sender_uid := Sender} = Prepared} ->
+                                {ok, #{sender_uid := Sender} = Prepared} when SenderKind =:= <<"human">>; map_get(sender_kind, Prepared) =:= SenderKind ->
                                     case
-                                        resource_revisions(
-                                            Conn,
-                                            Org,
-                                            Domain,
-                                            Source,
-                                            [{Sender, <<"active:0">>}],
-                                            [{Sender, External}]
+                                        target_resource_revisions(
+                                            Conn, Org, Domain, Source, Kind, Target,
+                                            SenderKind, Sender, External, Prepared
                                         )
                                     of
                                         {ok, Rules} ->
@@ -137,6 +134,7 @@ prepare_target_grant_tx(
                                                 resource_scope => Scope,
                                                 message_fingerprint => Fingerprint,
                                                 receipt => Receipt,
+                                                correlation_id => Key,
                                                 expires_at_ms => Expiry,
                                                 credential_binding => Binding
                                             }};
@@ -165,17 +163,27 @@ target_scope(<<"/api/internal/v1/channels/", Rest/binary>>, Input) ->
 target_scope(_, _) ->
     {error, invalid_request}.
 
+target_scope(group, Rest, #{sender_mode := <<"system">>} = Input) ->
+    case enterprise_message_logic:system_group_resource_scope(Input) of
+        true -> target_scope_id(group, Rest, <<"system">>, undefined);
+        false -> {error, invalid_request}
+    end;
 target_scope(Kind, Rest, #{
     sender_mode := <<"human">>, sender_user_id := External, msg_type := <<"text">>
 }) when
     is_binary(External), byte_size(External) > 0
 ->
+    target_scope_id(Kind, Rest, <<"human">>, External);
+target_scope(_, _, _) ->
+    {error, invalid_request}.
+
+target_scope_id(Kind, Rest, SenderKind, External) ->
     case binary:split(Rest, <<"/">>) of
         [GroupBin, <<"messages">>] when byte_size(GroupBin) > 0, byte_size(GroupBin) =< 19 ->
             try binary_to_integer(GroupBin) of
                 Group when Group > 0, Group =< 16#7fffffffffffffff ->
                     case integer_to_binary(Group) of
-                        GroupBin -> {ok, {<<"human">>, External, {Kind, Group}, inline}};
+                        GroupBin -> {ok, {SenderKind, External, {Kind, Group}, inline}};
                         _ -> {error, invalid_request}
                     end;
                 _ ->
@@ -185,9 +193,22 @@ target_scope(Kind, Rest, #{
             end;
         _ ->
             {error, invalid_request}
+    end.
+
+target_resource_revisions(Conn, Org, Domain, Source, _, _, <<"human">>, Sender, External, _) ->
+    resource_revisions(Conn, Org, Domain, Source, [{Sender, <<"active:0">>}], [{Sender, External}]);
+target_resource_revisions(Conn, Org, integration_system, Source, group, Group, <<"system">>, Sender,
+        undefined, #{origin_extra := #{integration_system_id := Source, display_name := Display}}) ->
+    case resource_revisions(Conn, Org, integration_system, Source, [{Sender, <<"active:3">>}], []) of
+        {ok, Rules} ->
+            case enterprise_announcement_group_revision:verified_tx(Conn, Org, Source, Group,
+                    #{shadow_uid => Sender, display_name => Display}) of
+                {ok, Rule} -> {ok, [Rule | Rules]};
+                {error, _} = Error -> Error
+            end;
+        {error, _} = Error -> Error
     end;
-target_scope(_, _, _) ->
-    {error, invalid_request}.
+target_resource_revisions(_,_,_,_,_,_,_,_,_,_) -> {error, invalid_enterprise_resource}.
 
 -spec reuse_target_grant({map(), map()}, map()) -> {ok, map()} | {error, term()}.
 reuse_target_grant(
@@ -198,7 +219,8 @@ reuse_target_grant(
     }},
     #{
         credential_binding := Binding,
-        resource_scope := {<<"human">>, _, {Kind, _}, inline} = Scope,
+        resource_scope := {SenderKind, _, {Kind, _}, inline} = Scope,
+        sender_kind := SenderKind,
         sender_uid := Sender,
         source_id := Source,
         source_kind := Domain,
@@ -206,7 +228,9 @@ reuse_target_grant(
         expires_at_ms := Expiry
     } = Resource
 ) when
-    is_integer(Expiry), is_integer(CredentialExpiry), (Kind =:= group orelse Kind =:= channel)
+    is_integer(Expiry), is_integer(CredentialExpiry),
+    ((SenderKind =:= <<"human">> andalso (Kind =:= group orelse Kind =:= channel)) orelse
+        (SenderKind =:= <<"system">> andalso Kind =:= group andalso Domain =:= integration_system))
 ->
     Current = min(Expiry, CredentialExpiry) > erlang:system_time(millisecond),
     Input = enterprise_internal_request:message_input(
@@ -235,7 +259,7 @@ reuse_target_grant(
                 {ok, Receipt} ->
                     case
                         enterprise_message_logic:build_payload(
-                            undefined, Ctx, Input, <<"human">>, Sender, undefined
+                            undefined, Ctx, Input, SenderKind, Sender, maps:get(origin_extra, Resource, undefined)
                         )
                     of
                         {ok, <<"text">>, Payload} ->
@@ -243,6 +267,7 @@ reuse_target_grant(
                                 msg_type => <<"text">>,
                                 payload => Payload,
                                 receipt => Receipt,
+                                correlation_id => maps:get(<<"idempotency-key">>, Headers),
                                 message_fingerprint => Fingerprint,
                                 expires_at_ms := min(Expiry, CredentialExpiry)
                             }};

@@ -65,6 +65,7 @@ start(_Type, _Args) ->
     ok = imboy_migrate:maybe_migrate(),
     %% Journal is a normal OTP application; startup validates its persistent topology and data directory.
     ok = imboy_journal_boot:start_journal(),
+    ok = msg_journal_c2g_schema_gate:bootstrap_embedded_reader(),
     %% OpenTelemetry 遥测（Uptrace 对接）：未配 IMBOY_UPTRACE_DSN 则完全跳过，
     %% 内部异常自吞，不阻断主启动链
     ok = imboy_telemetry:init(),

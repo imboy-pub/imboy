@@ -310,7 +310,7 @@ eval_group_scope(Conn, OrgId, Gid, AllUids, Eligible, WillJoin, Rejected) ->
 already_then_capacity(Conn, OrgId, Gid, Max, AllUids, Eligible, WillJoin, Rejected) ->
     {ok, Already} = group_already_active_tx(Conn, Gid, Eligible),
     Newcomers = Eligible -- Already,
-    CountSql = <<"SELECT count(*)::int AS n FROM group_member WHERE group_id = $1 AND status = 1">>,
+    CountSql = <<"SELECT count(*)::int AS n FROM group_member WHERE group_id = $1 AND status = 1 AND public.fn_msg_journal_c2g_current_member(group_id,user_id)">>,
     {ok, [#{<<"n">> := ActiveCount}]} = elib_pg:query(Conn, CountSql, [Gid]),
     case ActiveCount + length(Newcomers) =< Max of
         true ->
@@ -523,7 +523,7 @@ group_already_active_tx(Conn, Gid, Uids) ->
     Sql =
         <<
             "SELECT user_id FROM group_member "
-            "WHERE group_id = $1 AND status = 1 AND user_id IN ",
+            "WHERE group_id = $1 AND status = 1 AND public.fn_msg_journal_c2g_current_member(group_id,user_id) AND user_id IN ",
             (in_clause(Uids, 2))/binary
         >>,
     case elib_pg:query(Conn, Sql, [Gid | Uids]) of

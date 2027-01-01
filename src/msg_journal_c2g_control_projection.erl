@@ -6,6 +6,9 @@
 -define(MAX_BIGINT, 16#7fffffffffffffff).
 
 -spec project(pid(), binary(), pos_integer(), map()) -> ok.
+project(Conn, Partition, Seq, #{event_type := Type} = Event)
+    when Type =:= <<"group.member.system.batch.v1">>; Type =:= <<"group.member.system.item.v1">> ->
+    enterprise_group_system_mutation_projector:project(Conn, Partition, Seq, Event);
 project(
     Conn,
     Partition,

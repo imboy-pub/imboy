@@ -151,7 +151,7 @@ deactivate_member_tx(Conn, Gid, Uid, Reason) when
 refresh_member_count_tx(Conn, Gid) when is_integer(Gid), Gid > 0 ->
     SqlCount =
         <<"SELECT COUNT(*) AS member_count FROM group_member ",
-            "WHERE group_id = $1 AND status = 1">>,
+            "WHERE group_id = $1 AND status = 1 AND public.fn_msg_journal_c2g_current_member(group_id,user_id)">>,
     case elib_pg:query(Conn, SqlCount, [Gid]) of
         {ok, [#{<<"member_count">> := Count}]} ->
             Update =
@@ -233,7 +233,7 @@ non_ws_member_uids_tx(Conn, WsId, Uids) when is_list(Uids) ->
 -spec active_member_uids_tx(any(), pos_integer()) -> {ok, [integer()]} | {error, term()}.
 active_member_uids_tx(Conn, Gid) when is_integer(Gid), Gid > 0 ->
     Sql =
-        <<"SELECT user_id FROM group_member WHERE group_id = $1 AND status = 1">>,
+        <<"SELECT user_id FROM group_member WHERE group_id = $1 AND status = 1 AND public.fn_msg_journal_c2g_current_member(group_id,user_id)">>,
     case elib_pg:query(Conn, Sql, [Gid]) of
         {ok, Rows} ->
             {ok, [Uid || #{<<"user_id">> := Uid} <- Rows]};
@@ -246,7 +246,7 @@ active_member_uids_tx(Conn, Gid) when is_integer(Gid), Gid > 0 ->
 count_active_owners_tx(Conn, Gid) when is_integer(Gid), Gid > 0 ->
     Sql =
         <<"SELECT COUNT(*) AS owners FROM group_member ",
-            "WHERE group_id = $1 AND role = 4 AND status = 1">>,
+            "WHERE group_id = $1 AND role = 4 AND status = 1 AND public.fn_msg_journal_c2g_current_member(group_id,user_id)">>,
     case elib_pg:query(Conn, Sql, [Gid]) of
         {ok, [#{<<"owners">> := Count}]} ->
             {ok, Count};
@@ -262,7 +262,7 @@ group_member_status_tx(Conn, Gid, Uid) when
     is_integer(Gid), Gid > 0, is_integer(Uid), Uid > 0
 ->
     Sql =
-        <<"SELECT id, group_id, user_id, role, status FROM group_member ",
+        <<"SELECT id, group_id, user_id, role, CASE WHEN status=1 AND NOT public.fn_msg_journal_c2g_current_member(group_id,user_id) THEN 0 ELSE status END AS status FROM group_member ",
             "WHERE group_id = $1 AND user_id = $2 LIMIT 1">>,
     case elib_pg:query(Conn, Sql, [Gid, Uid]) of
         {ok, [Row | _]} ->
@@ -369,7 +369,7 @@ active_member_rows_tx(Conn, Gid) when is_integer(Gid), Gid > 0 ->
         Conn,
         ?DETAIL_MEMBER_LIMIT,
         <<"SELECT user_id, role, status FROM group_member ",
-            "WHERE group_id = $1 AND status = 1 ORDER BY user_id LIMIT $2">>,
+            "WHERE group_id = $1 AND status = 1 AND public.fn_msg_journal_c2g_current_member(group_id,user_id) ORDER BY user_id LIMIT $2">>,
         [Gid]
     ).
 
@@ -386,7 +386,7 @@ active_member_rows_in_ws_tx(Conn, Gid, WsId) when
         <<"SELECT gm.user_id, gm.role, gm.status FROM group_member gm ",
             "JOIN workspace_member wm ON wm.workspace_id = $2 ",
             "AND wm.user_id = gm.user_id AND wm.status = 'active' ",
-            "WHERE gm.group_id = $1 AND gm.status = 1 ORDER BY gm.user_id LIMIT $3">>,
+            "WHERE gm.group_id = $1 AND gm.status = 1 AND public.fn_msg_journal_c2g_current_member(gm.group_id,gm.user_id) ORDER BY gm.user_id LIMIT $3">>,
         [Gid, WsId]
     ).
 
@@ -461,7 +461,7 @@ internal_member_page_tx(Conn, Gid, Pivot, Limit) when
         end,
     Sql =
         <<"SELECT m.id, m.user_id, m.role, m.created_at FROM group_member m",
-            " WHERE m.group_id = $1 AND m.status = 1", KeysetClause/binary,
+            " WHERE m.group_id = $1 AND m.status = 1 AND public.fn_msg_journal_c2g_current_member(m.group_id,m.user_id)", KeysetClause/binary,
             " ORDER BY m.created_at ASC, m.id ASC", " LIMIT $",
             (integer_to_binary(2 + length(Params0)))/binary>>,
     case elib_pg:query(Conn, Sql, [Gid] ++ Params0 ++ [Limit]) of

@@ -275,7 +275,7 @@ publish_exact_event_grant(Tenant, Event, Authority, Expiry, Deadline) ->
     | {error, term()}.
 submit_group(
     #{
-        sender_kind := <<"human">>,
+        sender_kind := SenderKind,
         sender_uid := Actor,
         group_id := Group,
         msg_type := <<"text">>,
@@ -304,6 +304,7 @@ submit_group(
     is_list(Rules),
     Rules =/= [],
     Domain =:= integration_system,
+    (SenderKind =:= <<"human">> orelse SenderKind =:= <<"system">>),
     is_integer(Source),
     Source > 0,
     is_integer(Org),
@@ -337,11 +338,10 @@ submit_group_snapshot(
     of
         {ok, {ready, ReceiptEpoch, _, _}, _} ->
             case
-                msg_journal_route_enterprise:enterprise_group_send_context(
-                    Group, Epoch, Lease, remaining(Deadline)
-                )
+                group_send_context(Resource, Witness, Group, Epoch, Lease, remaining(Deadline))
             of
-                {ok, {ok, #{member_version := Version, recipient_uids := Uids}}, _} ->
+                {ok, {ok, #{member_version := Version, recipient_uids := Uids}}, _}
+                    when map_get(sender_kind, Resource) =:= <<"human">> ->
                     append_group(
                         Resource,
                         Witness,
@@ -354,14 +354,28 @@ submit_group_snapshot(
                         Expiry,
                         Deadline
                     );
+                {ok, {ok, #{recipient_uids := Uids}}, _}
+                    when map_get(sender_kind, Resource) =:= <<"system">> ->
+                    append_group(Resource, Witness, Epoch, Lease, ReceiptEpoch, system, Uids,
+                        Now, Expiry, Deadline);
                 {ok, {error, Reason}, _} ->
                     {error, Reason};
+                {error, _} = Error -> Error;
                 _ ->
                     {error, security_gate_closed}
             end;
         _ ->
             {error, enterprise_receipt_not_ready}
     end.
+
+group_send_context(#{sender_kind := <<"human">>}, _, Group, Epoch, Lease, Timeout) ->
+    msg_journal_route_enterprise:enterprise_group_send_context(Group, Epoch, Lease, Timeout);
+group_send_context(#{sender_kind := <<"system">>, source_id := Source,
+        origin_extra := #{integration_system_id := Source, display_name := Display},
+        resource_revisions := Rules}, Witness, Group, Epoch, Lease, Timeout) ->
+    msg_journal_route_enterprise:enterprise_system_group_send_context(Group, Epoch, Lease,
+        Source, Display, Witness#{resource_revisions => Rules}, Timeout);
+group_send_context(_,_,_,_,_,_) -> {error, invalid_enterprise_resource}.
 
 append_group(
     #{
@@ -396,22 +410,38 @@ append_group(
     },
     case publish_exact_event_grant(Tenant, Event, Authority, Expiry, Deadline) of
         {ok, Key} ->
-            Result = msg_journal_route_enterprise:append_enterprise_group(
-                Event,
-                Group,
-                Epoch,
-                Version,
-                Lease,
-                Authority#{resource_grant_key => Key},
-                remaining(Deadline)
-            ),
+            Result = case Version of
+                system -> msg_journal_route_enterprise:append_enterprise_system_group(
+                    Event, Group, Epoch, Lease, Authority#{resource_grant_key => Key}, remaining(Deadline));
+                _ -> msg_journal_route_enterprise:append_enterprise_group(
+                    Event, Group, Epoch, Version, Lease, Authority#{resource_grant_key => Key}, remaining(Deadline))
+            end,
             group_result(Result, Group, Epoch);
         Error ->
             Error
     end.
 
 group_event(
+    #{sender_kind := <<"system">>, group_id := Group, sender_uid := Sender,
+      source_kind := integration_system, source_id := Source, organization_id := Org,
+      origin_extra := #{integration_system_id := Source, display_name := Display},
+      correlation_id := Correlation, payload := #{<<"content">> := Text}},
+    MsgId, RowId, Uids, Now
+) ->
+    Id = msg_journal_c2g_device_ack:message_event_id(MsgId),
+    Body = #{<<"group_id">> => Group, <<"from_id">> => Sender,
+        <<"sender_did">> => <<"enterprise-http:v1">>, <<"msg_id">> => MsgId,
+        <<"created_at">> => Now, <<"text">> => Text,
+        <<"enterprise_attribution">> => #{<<"organization_id">> => Org,
+            <<"source_kind">> => <<"integration_system">>, <<"source_id">> => Source,
+            <<"sender_kind">> => <<"system">>, <<"row_id">> => RowId,
+            <<"display_name">> => Display, <<"correlation_id">> => Correlation}},
+    #{event_id => Id, idempotency_key => Id, partition_key => <<"c2g:", (integer_to_binary(Group))/binary>>,
+        event_type => <<"message.c2g.accepted">>, producer_id => integer_to_binary(Sender),
+        schema_version => 5, accepted_at_ms => Now, recipient_uids => Uids, payload => jsone:encode(Body)};
+group_event(
     #{
+        sender_kind := <<"human">>,
         group_id := Group,
         sender_uid := Sender,
         source_kind := Domain,

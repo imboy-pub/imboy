@@ -12,8 +12,15 @@
     append_enterprise_c2c/5,
     append_enterprise_channel/4,
     append_enterprise_group/7,
+    append_enterprise_system_group/6,
     claim_external_enterprise_receipt/4,
     enterprise_group_send_context/4,
+    enterprise_system_group_send_context/7,
+    enterprise_system_group_member_context/2,
+    mutate_enterprise_system_group_members/4,
+    enterprise_system_group_member_receipt/4,
+    enterprise_system_group_member_publication/3,
+    settle_enterprise_system_group_member_receipt/4,
     enterprise_nonce_cutover/3,
     enterprise_receipt_cutover/3,
     publish_enterprise_resource/3,
@@ -24,8 +31,15 @@
 ?MIRROR5(append_enterprise_c2c, Arg1, Arg2, Arg3, Arg4, Arg5).
 ?MIRROR4(append_enterprise_channel, Arg1, Arg2, Arg3, Arg4).
 ?MIRROR7(append_enterprise_group, Arg1, Arg2, Arg3, Arg4, Arg5, Arg6, Arg7).
+?MIRROR6(append_enterprise_system_group, Arg1, Arg2, Arg3, Arg4, Arg5, Arg6).
 ?MIRROR4(claim_external_enterprise_receipt, Arg1, Arg2, Arg3, Arg4).
 ?MIRROR4(enterprise_group_send_context, Arg1, Arg2, Arg3, Arg4).
+?MIRROR7(enterprise_system_group_send_context, Arg1, Arg2, Arg3, Arg4, Arg5, Arg6, Arg7).
+?MIRROR2(enterprise_system_group_member_context, Arg1, Arg2).
+?MIRROR4(mutate_enterprise_system_group_members, Arg1, Arg2, Arg3, Arg4).
+?MIRROR4(enterprise_system_group_member_receipt, Arg1, Arg2, Arg3, Arg4).
+?MIRROR3(enterprise_system_group_member_publication, Arg1, Arg2, Arg3).
+?MIRROR4(settle_enterprise_system_group_member_receipt, Arg1, Arg2, Arg3, Arg4).
 ?MIRROR3(enterprise_nonce_cutover, Arg1, Arg2, Arg3).
 ?MIRROR3(enterprise_receipt_cutover, Arg1, Arg2, Arg3).
 ?MIRROR3(publish_enterprise_resource, Arg1, Arg2, Arg3).

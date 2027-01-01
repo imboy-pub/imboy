@@ -10,6 +10,12 @@
     ok | {error, security_gate_closed}.
 prepare_tx(Conn, Domain, SourceId) ->
     case enterprise_internal_signature_repo:authority_for_revocation_tx(Conn) of
+        {ok, pg} when Domain =:= integration_system ->
+            case enterprise_group_system_mutation_repo:pending_source_tx(Conn, SourceId) of
+                {ok, true} -> prepare_ra_tx(Conn, Domain, SourceId);
+                {ok, false} -> ok;
+                _ -> {error, security_gate_closed}
+            end;
         {ok, pg} ->
             ok;
         {ok, {ra, Epoch}} ->

@@ -58,26 +58,30 @@ upsert_active_tx(Conn, Workspace, User, Role, InvitedBy) ->
 
 -spec prepare_change_tx(pid(), pos_integer(), pos_integer()) -> ok.
 prepare_change_tx(Conn, Workspace, User) ->
+    %% Workspace lock precedes pending check; no active-target mutation
+    %% while J effect is committed but the same PG projection is pending.
+    %% The trusted typed projector calls real prepare_tx directly only for
+    %% exact immutable backfill targets, through its restricted SQL function.
     case workspace_member_repo:lock_channel_membership_scope_tx(Conn, Workspace) of
-        {ok, true} ->
-            _ = prepare_tx(Conn, Workspace, User),
-            Context = <<
-                (integer_to_binary(Workspace))/binary, $:, (integer_to_binary(User))/binary
-            >>,
-            case
-                elib_pg:query(
-                    Conn,
-                    <<"SELECT set_config('imboy.workspace_member_revision', $1, true)">>,
-                    [Context]
-                )
-            of
-                {ok, [_]} -> ok;
-                {error, Reason} -> elib_pg:abort({abort_tx, Reason})
+        {ok,Owned} ->
+            case enterprise_group_system_mutation_repo:pending_workspace_user_tx(Conn,Workspace,User) of
+                {ok,false} when Owned->prepare_member_change_tx(Conn,Workspace,User);
+                {ok,false}->ok;
+                _->elib_pg:abort({abort_tx,security_gate_closed})
             end;
-        {ok, false} ->
-            ok;
-        {error, Reason} ->
-            elib_pg:abort({abort_tx, Reason})
+        {error, Reason} -> elib_pg:abort({abort_tx,Reason})
+    end.
+
+prepare_member_change_tx(Conn, Workspace, User) ->
+    _ = prepare_tx(Conn, Workspace, User),
+    Context = <<
+        (integer_to_binary(Workspace))/binary, $:, (integer_to_binary(User))/binary
+    >>,
+    case elib_pg:query(
+        Conn, <<"SELECT set_config('imboy.workspace_member_revision', $1, true)">>, [Context]
+    ) of
+        {ok, [_]} -> ok;
+        {error, Reason} -> elib_pg:abort({abort_tx, Reason})
     end.
 
 -spec precondition(pos_integer(), pos_integer()) ->

@@ -8,7 +8,13 @@
 prepare_tx(Conn, System, External) ->
     case enterprise_internal_signature_repo:authority_for_revocation_tx(Conn) of
         {ok, pg} ->
-            ok;
+            case enterprise_group_system_mutation_repo:pending_binding_tx(
+                Conn, key(System, External)
+            ) of
+                {ok, true} -> prepare_revision(Conn, System, External);
+                {ok, false} -> ok;
+                _ -> {error, security_gate_closed}
+            end;
         {ok, {ra, Epoch}} ->
             Timeout = application:get_env(imboy_journal, default_timeout, 5000),
             case msg_journal_enterprise_nonce:check_ready_epoch(Epoch, Timeout) of

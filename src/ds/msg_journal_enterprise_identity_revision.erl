@@ -10,6 +10,12 @@
 ) -> ok.
 prepare_change_tx(Conn, Org, Domain, Source) ->
     case enterprise_internal_signature_repo:authority_for_revocation_tx(Conn) of
+        {ok, pg} when Domain =:= integration_system ->
+            case enterprise_group_system_mutation_repo:pending_mapping_tx(Conn, Org, Source) of
+                {ok, true} -> prepare_once_tx(Conn, Org, Domain, Source);
+                {ok, false} -> ok;
+                {error, Reason} -> elib_pg:abort({abort_tx, Reason})
+            end;
         {ok, pg} ->
             ok;
         {ok, {ra, Epoch}} ->

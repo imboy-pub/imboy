@@ -11,9 +11,15 @@ prepare_tx(Conn, Organization, User) ->
 
 -spec prepare_change_tx(pid(), pos_integer(), pos_integer()) -> ok.
 prepare_change_tx(Conn, Organization, User) ->
+    %% has_owned_workspace_channels_tx obtains the canonical Organization
+    %% row lock before this fresh pending lookup. No check-then-reserve gap.
     case organization_member_repo:has_owned_workspace_channels_tx(Conn, Organization) of
-        {ok, true} -> prepare_once_tx(Conn, Organization, User);
-        {ok, false} -> prepare_enterprise_change_tx(Conn, Organization, User);
+        {ok,Owned} ->
+            case enterprise_group_system_mutation_repo:pending_org_user_tx(Conn,Organization,User) of
+                {ok,false} when Owned -> prepare_once_tx(Conn,Organization,User);
+                {ok,false}->prepare_enterprise_change_tx(Conn,Organization,User);
+                _->elib_pg:abort({abort_tx,security_gate_closed})
+            end;
         {error, Reason} -> elib_pg:abort({abort_tx, Reason})
     end.
 

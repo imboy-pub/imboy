@@ -10,15 +10,18 @@ prepare_tx(Conn, Organization) ->
 -spec prepare_change_tx(pid(), pos_integer()) -> ok.
 prepare_change_tx(Conn, Organization) ->
     case organization_member_repo:has_owned_workspace_channels_tx(Conn, Organization) of
-        {ok, OwnedChannels} -> prepare_enterprise_change(Conn, Organization, OwnedChannels);
+        {ok, OwnedChannels} ->
+            case enterprise_group_system_mutation_repo:pending_org_tx(Conn,Organization) of
+                {ok,false}->prepare_enterprise_change(Conn,Organization,OwnedChannels);
+                _->elib_pg:abort({abort_tx,security_gate_closed})
+            end;
         {error, Reason} -> elib_pg:abort({abort_tx, Reason})
     end.
 
 prepare_enterprise_change(Conn, Organization, OwnedChannels) ->
     case enterprise_internal_signature_repo:authority_for_revocation_tx(Conn) of
         {ok, pg} when OwnedChannels -> prepare_change_fence(Conn, Organization);
-        {ok, pg} ->
-            ok;
+        {ok, pg} -> ok;
         {ok, {ra, Epoch}} ->
             Timeout = application:get_env(imboy_journal, default_timeout, 5000),
             case msg_journal_enterprise_nonce:check_ready_epoch(Epoch, Timeout) of

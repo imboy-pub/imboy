@@ -88,6 +88,7 @@ members_op(Op, Method, Req0, State) ->
     case enterprise_internal_idempotency:request_digest(Method, members_path(GroupId), Params) of
         {ok, Digest} ->
             RouteId = route_id_of(Op),
+            enterprise_group_system_member_http:dispatch(Req0,Ctx,GroupId,Op,IdemKey,Digest,fun()->
             with_idempotency(
                 Req0,
                 Ctx,
@@ -109,7 +110,7 @@ members_op(Op, Method, Req0, State) ->
                         end
                     end)
                 end
-            );
+            ) end);
         {error, non_canonical} ->
             enterprise_internal_error:reply(Req0, <<"invalid_request">>)
     end.
@@ -244,11 +245,13 @@ write_group(Op, RouteId, Method, Req0, State) ->
     ResourceType = resource_type_of(Op),
     case enterprise_internal_idempotency:request_digest(Method, group_path(Op, GroupId), Params) of
         {ok, Digest} ->
-            with_idempotency(Req0, Ctx, ResourceType, IdemKey, Digest, fun(Conn) ->
-                with_group_boundary(Conn, Ctx, RouteId, GroupId, fun() ->
-                    do_write_group(Conn, Ctx, Op, GroupId, Params)
-                end)
-            end);
+            Legacy=fun()->with_idempotency(Req0,Ctx,ResourceType,IdemKey,Digest,fun(Conn) ->
+                with_group_boundary(Conn,Ctx,RouteId,GroupId,fun()->do_write_group(Conn,Ctx,Op,GroupId,Params) end)
+            end) end,
+            case Op of
+                set_roles -> enterprise_group_system_member_http:dispatch(Req0,Ctx,GroupId,roles,IdemKey,Digest,Legacy);
+                _ -> Legacy()
+            end;
         {error, non_canonical} ->
             enterprise_internal_error:reply(Req0, <<"invalid_request">>)
     end.

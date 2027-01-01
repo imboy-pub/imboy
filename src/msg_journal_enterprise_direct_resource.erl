@@ -187,7 +187,7 @@ provision_route(
 -spec provision_group_route(map(), pos_integer()) -> {ok, map()} | {error, term()}.
 provision_group_route(
     #{
-        sender_kind := <<"human">>,
+        sender_kind := SenderKind,
         sender_uid := Sender,
         group_id := Group,
         expires_at_ms := Expiry,
@@ -199,7 +199,8 @@ provision_group_route(
     } = Resource,
     Timeout
 ) when
-    (Domain =:= application orelse Domain =:= integration_system),
+    ((SenderKind =:= <<"human">> andalso (Domain =:= application orelse Domain =:= integration_system)) orelse
+        (SenderKind =:= <<"system">> andalso Domain =:= integration_system)),
     is_integer(Credential),
     Credential > 0,
     is_integer(Org),
@@ -226,6 +227,9 @@ provision_owned_group(Resource, Tenant, Sender, Group, Expiry, Deadline) ->
         {ok, {ok, #{tenant := Tenant, cutover_epoch := Epoch}}, _} ->
             Identity = lease_identity(Resource, Tenant, Sender),
             case issue_lease(Resource, session, Identity, Epoch, Expiry, Deadline) of
+                {ok, #{sender_kind := <<"system">>} = Provisioned} ->
+                    %% Fresh signed system context is rechecked in submit_group.
+                    {ok, Provisioned};
                 {ok, #{route := {Epoch, Lease}} = Provisioned} ->
                     case
                         msg_journal_route_enterprise:enterprise_group_send_context(
@@ -415,6 +419,15 @@ publish(
         Key, Expiry, {group, Source, Sender, Group, Rules, Route}, Rules, Witness, Timeout
     );
 publish(
+    Key, Binding, {<<"system">>, undefined, {group, Group}, inline} = Scope, Witness,
+    #{credential_binding := Binding, resource_scope := Scope, group_id := Group,
+        sender_kind := <<"system">>, sender_uid := Sender, source_id := Source,
+        origin_extra := #{integration_system_id := Source, display_name := Display},
+        resource_revisions := Rules, expires_at_ms := Expiry, route := Route}, Timeout
+) ->
+    publish_sealed(Key, Expiry, {system_group, Source, Sender, Group, Display, Rules, Route},
+        Rules, Witness, Timeout);
+publish(
     Key,
     Binding,
     Scope,
@@ -527,6 +540,18 @@ open(
                             expires_at_ms => Expiry,
                             route => Route
                         }};
+                    {system_group, Source, Sender, Target, Display, Rules, Route} when
+                        is_integer(Source), Source > 0, is_integer(Sender), Sender > 0,
+                        is_integer(Target), Target > 0, is_binary(Display),
+                        byte_size(Display) > 0, byte_size(Display) =< 256,
+                        is_list(Rules), Rules =/= [], length(Rules) =< 16,
+                        Scope =:= {<<"system">>, undefined, {group, Target}, inline},
+                        Domain =:= integration_system ->
+                        {ok, #{credential_binding => Binding, resource_scope => Scope,
+                            sender_kind => Kind, source_id => Source, organization_id => Org,
+                            source_kind => Domain, sender_uid => Sender, group_id => Target,
+                            origin_extra => #{integration_system_id => Source, display_name => Display},
+                            resource_revisions => Rules, expires_at_ms => Expiry, route => Route}};
                     {Source, Sender, Recipient, Extra, Rules, Route} when
                         is_integer(Source),
                         Source > 0,

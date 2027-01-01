@@ -10,6 +10,15 @@
     ok | {error, security_gate_closed}.
 prepare_revoke_tx(Conn, Domain, CredentialId) ->
     case enterprise_internal_signature_repo:authority_for_revocation_tx(Conn) of
+        {ok, pg} when Domain =:= integration_system ->
+            %% A pending typed OA operation can commit in dedicated Journal
+            %% before the enterprise HTTP nonce cutover. Fence that exact
+            %% credential, without changing unrelated PG-only revocations.
+            case enterprise_group_system_mutation_repo:pending_credential_tx(Conn, CredentialId) of
+                {ok, true} -> prepare_ra_revoke_tx(Conn, Domain, CredentialId);
+                {ok, false} -> ok;
+                _ -> {error, security_gate_closed}
+            end;
         {ok, pg} ->
             ok;
         {ok, {ra, Epoch}} ->

@@ -6,9 +6,17 @@
 -spec prepare_change_tx(epgsql:connection(), pos_integer()) -> ok.
 prepare_change_tx(Conn, User) ->
     ok = lock_account(Conn, User, <<"FOR NO KEY UPDATE">>),
+    %% Physical account deletion/disable must not race a durable committed
+    %% typed group decision awaiting PG projection. Lock above serializes
+    %% reservation vs writer; if a pending exact target exists retry later.
+    case enterprise_group_system_mutation_repo:pending_user_tx(Conn, User) of
+        {ok,false}->prepare_unblocked_tx(Conn,User);
+        _->elib_pg:abort({abort_tx,security_gate_closed})
+    end.
+
+prepare_unblocked_tx(Conn,User) ->
     case enterprise_internal_signature_repo:authority_for_revocation_tx(Conn) of
-        {ok, pg} ->
-            ok;
+        {ok, pg} -> ok;
         {ok, {ra, Epoch}} ->
             Timeout = application:get_env(imboy_journal, default_timeout, 5000),
             case msg_journal_enterprise_nonce:check_ready_epoch(Epoch, Timeout) of

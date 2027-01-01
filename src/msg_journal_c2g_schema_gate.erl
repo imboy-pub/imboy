@@ -1,7 +1,8 @@
 -module(msg_journal_c2g_schema_gate).
 -moduledoc "Typed C2G attachment writing requires the Journal reader-cohort admission floor.".
 
--export([attachments_enabled/0, reader_binding/0]).
+-export([attachments_enabled/0, reader_binding/0, system_reader_binding/0,
+    bootstrap_embedded_reader/0, install_embedded_system_reader_floor/3]).
 
 -spec attachments_enabled() -> boolean().
 attachments_enabled() ->
@@ -46,13 +47,78 @@ reader_binding() ->
         _:_ -> {error, unavailable}
     end.
 
-reader_digest() ->
-    Readers = [
-        msg_journal_c2g_event,
-        msg_journal_c2g_projection,
-        msg_journal_c2g_delivery,
-        msg_journal_c2g_offline
-    ],
+%% Trusted rollout inventory only: separate domain tag, same actual loaded
+%% reader hashes. A v4 receipt cannot authorize the new schema-5 floor.
+%% No embedded auto-install or production controller action here.
+-spec system_reader_binding() ->
+    {ok, binary(), binary(), legacy | {active, pos_integer()} | {inactive, pos_integer()}}
+    | {error, unavailable}.
+system_reader_binding() ->
+    try
+        remote = msg_journal_route_dispatch:mode(),
+        Lifecycle = application:get_env(imboy, lifecycle, starting),
+        true = (Lifecycle =:= starting orelse Lifecycle =:= ready),
+        true = is_pid(whereis(msg_journal_transport_client)),
+        {ok, Fingerprint, Admission} = msg_journal_route_group_read:c2g_attachment_reader_identity(5000),
+        true = is_binary(Fingerprint) andalso byte_size(Fingerprint) =:= 64,
+        {ok, Fingerprint, reader_digest(c2g_reader_v5, system_reader_modules()), Admission}
+    catch
+        _:_ -> {error, unavailable}
+    end.
+
+%% No auto upgrade during startup. Existing floor5 must match actual loaded
+%% reader bundle; legacy/schema4 keeps the existing ordinary startup.
+bootstrap_embedded_reader() ->
+    case {msg_journal_route_dispatch:mode(), application:get_env(imboy_journal, mode, single)} of
+        {remote,_} -> ok;
+        {local,disabled} -> ok;
+        {local,_} ->
+            Timeout=application:get_env(imboy_journal,default_timeout,5000),
+            case imboy_journal:c2g_reader_floor_status(Timeout) of
+                {ok,legacy,_} -> ok;
+                {ok,#{schema:=4},_} -> ok;
+                {ok,#{schema:=5},_} ->
+                    case imboy_journal:register_embedded_system_reader(system_reader_modules(),Timeout) of
+                        ok -> ok;
+                        {error,Reason} -> erlang:error({embedded_reader_admission_failed,Reason})
+                    end;
+                _ -> erlang:error(embedded_reader_floor_unknown)
+            end
+    end.
+
+%% Explicit deployment-controller call, never on normal read/send/start.
+-spec install_embedded_system_reader_floor(pos_integer(), [binary()], binary()) -> term().
+install_embedded_system_reader_floor(Epoch, Retiring, Receipt) ->
+    try
+        local=msg_journal_route_dispatch:mode(),
+        []=application:get_env(imboy,cluster_nodes,[]),
+        Lifecycle=application:get_env(imboy,lifecycle,starting),
+        true=(Lifecycle=:=starting orelse Lifecycle=:=draining),
+        Timeout=application:get_env(imboy_journal,default_timeout,5000),
+        case imboy_journal:install_embedded_system_reader_floor(
+            Epoch,system_reader_modules(),Retiring,Receipt,Timeout) of
+            {ok,ok,_}=Success ->
+                case imboy_journal:install_enterprise_group_member_control_floor(
+                    Epoch,Receipt,Timeout) of
+                    {ok,ok,_}->Success;
+                    MarkerError->MarkerError
+                end;
+            FloorError->FloorError
+        end
+    catch _:_ -> {error,reader_controller_precondition_failed} end.
+
+reader_digest() -> reader_digest(c2g_reader_v4, attachment_reader_modules()).
+attachment_reader_modules() -> [
+    msg_journal_c2g_event,msg_journal_c2g_projection,msg_journal_c2g_delivery,msg_journal_c2g_offline].
+%% Membership integration must extend this same exact manifest with its
+%% new control codec/projector/consumer modules before shared floor install.
+system_reader_modules() -> attachment_reader_modules() ++ [
+    imboy_journal_enterprise_group_member_event,
+    enterprise_group_system_mutation_projector,
+    msg_journal_c2g_control_projection,
+    msg_journal_c2c_projector_callback].
+
+reader_digest(Domain, Readers) ->
     Digests = [
         begin
             {module, M} = code:ensure_loaded(M),
@@ -63,4 +129,4 @@ reader_digest() ->
         end
      || M <- Readers
     ],
-    crypto:hash(sha256, term_to_binary({c2g_reader_v4, Digests}, [deterministic])).
+    crypto:hash(sha256, term_to_binary({Domain, Digests}, [deterministic])).
