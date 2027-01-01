@@ -265,7 +265,9 @@ classify_group_context_error(group_parent_denied,
             Status = try
                 msg_journal_route_group_read:group_member_status(Group, Tenant, Epoch, Actor, Remaining)
             catch
-                _:_ -> unavailable
+                Class:_ ->
+                    logger:warning("Enterprise group member status classification unavailable class=~p", [Class]),
+                    unavailable
             end,
             case Deadline > erlang:monotonic_time(millisecond) of
                 true -> classify_confirmed_membership(Status);

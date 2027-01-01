@@ -359,7 +359,10 @@ validate_versions(_, _) ->
 %% group or personal-peer lease; offline issuance and other purposes never invent it.
 frozen_policy_context(Purpose) when Purpose =:= ordinary_session; element(1, Purpose) =:= ordinary_c2c_text ->
     try config_ds:frozen_policy_context()
-    catch _:_ -> undefined
+    catch
+        Class:_ ->
+            logger:warning("Frozen policy lease context read failed class=~p", [Class]),
+            undefined
     end;
 frozen_policy_context(_) -> undefined.
 

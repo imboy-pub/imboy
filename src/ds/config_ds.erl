@@ -202,7 +202,13 @@ finish_policy_warm(Token, Generation, Values) ->
 policy_generation() ->
     %% The pure/cold test boundary may have no cache ETS yet.
     try {imboy_cache_sync:node_boot(), imboy_cache_sync:generation(?POLICY_CACHE_KEY)}
-    catch _:_ -> undefined
+    catch
+        error:badarg ->
+            logger:debug("Policy cache generation unavailable during cold read class=error"),
+            undefined;
+        Class:_ ->
+            logger:warning("Policy cache generation read failed class=~p", [Class]),
+            undefined
     end.
 
 %% The PostgreSQL 317 group policy fence freezes product_profile/capabilities

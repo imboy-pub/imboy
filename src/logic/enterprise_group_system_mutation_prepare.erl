@@ -107,7 +107,11 @@ expected_tx(C,G,E,Uids) ->
     try
         Pairs=[{U,expected_one(C,G,E,U)}||U<-lists:usort(Uids)],
         {ok,maps:from_list(Pairs),[expected_json(U,V)||{U,V}<-Pairs]}
-    catch _:_ -> {error,security_gate_closed} end.
+    catch
+        Class:_ ->
+            logger:warning("Enterprise group member generation snapshot failed class=~p", [Class]),
+            {error,security_gate_closed}
+    end.
 
 expected_one(C,G,E,U) ->
     Sql = <<"SELECT gm.status,gm.role,COALESCE(rv.v,0) AS revoked_version,COALESCE(rj.v,0) AS rejoin_version ",
@@ -147,7 +151,11 @@ revisions_tx(C,Org,Ws,#{source_id:=S,credential_id:=K},External,Uids) ->
         {ok,Mapping}=msg_journal_enterprise_identity_revision:verified_tx(C,Org,integration_system,S),
         TargetEntries=lists:append([target_revisions(C,Org,Ws,U)||U<-lists:usort(Uids)]),
         {ok,lists:sort([Source,Credential,Binding,OrgEntry,Mapping|TargetEntries])}
-    catch _:_ -> {error,security_gate_closed} end.
+    catch
+        Class:_ ->
+            logger:warning("Enterprise group member authority revision snapshot failed class=~p", [Class]),
+            {error,security_gate_closed}
+    end.
 
 target_revisions(C,Org,Ws,U) ->
     [verified(C,key(<<"enterprise-account">>,[U]),fun(X)->account(X,U) end),

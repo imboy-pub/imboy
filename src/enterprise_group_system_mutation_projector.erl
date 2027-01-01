@@ -20,7 +20,11 @@ project(C,P,S,#{event_type:= <<"group.member.system.item.v1">>,payload:=Payload}
             <<"SELECT public.fn_egsm_projected_receipt($1,$2) AS receipt">>,[Op,Digest]),
         #{decision:=committed,receipt:=Receipt,receipt_digest:=Digest}=safe_term(Bytes),
         ok=?CODEC:verify_followup(P,S,Event,Receipt)
-    catch _:_ -> abort(invalid_system_member_followup) end;
+    catch
+        Class:_ ->
+            logger:warning("Enterprise group member followup projection failed class=~p", [Class]),
+            abort(invalid_system_member_followup)
+    end;
 project(_,_,_,_)->abort(invalid_system_member_control).
 
 project_batch(C,#{identity:=I,effects:=Effects,coordinates:=Coords,group_position:=Pos,

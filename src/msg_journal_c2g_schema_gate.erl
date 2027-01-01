@@ -81,7 +81,11 @@ embedded_system_reader_binding() ->
         {ok,Fingerprint,Digest}=imboy_journal_embedded_reader:identity(system_reader_modules()),
         {ok,Floor,_}=imboy_journal:c2g_reader_floor_status(5000),
         {ok,Fingerprint,Digest,Floor}
-    catch _:_ -> {error,unavailable} end.
+    catch
+        Class:_ ->
+            logger:warning("Embedded system reader binding unavailable class=~p", [Class]),
+            {error,unavailable}
+    end.
 
 %% No auto upgrade during startup. Existing floor5 must match actual loaded
 %% reader bundle; legacy/schema4 keeps the existing ordinary startup.
@@ -122,7 +126,11 @@ install_embedded_system_reader_floor(Epoch, Retiring, Receipt) ->
                 end;
             FloorError->FloorError
         end
-    catch _:_ -> {error,reader_controller_precondition_failed} end.
+    catch
+        Class:_ ->
+            logger:warning("Embedded system reader controller precondition failed class=~p", [Class]),
+            {error,reader_controller_precondition_failed}
+    end.
 
 reader_digest() -> reader_digest(c2g_reader_v4, attachment_reader_modules()).
 attachment_reader_modules() -> [
