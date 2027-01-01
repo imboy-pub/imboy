@@ -1128,7 +1128,7 @@ replay_decision(Gid, false, false, Uid) ->
 group_receipt_resource_alive(Uid, Gid) ->
     case find_by_id(Gid, <<"status">>) of
         #{<<"status">> := 1} ->
-            group_member_ds:is_member(Gid, Uid);
+            group_member_ds:is_receipt_member(Gid, Uid);
         _ ->
             false
     end.

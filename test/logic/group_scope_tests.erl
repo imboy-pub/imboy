@@ -711,7 +711,7 @@ j24_group_receipt_mocks() ->
             end}
         ]},
         {group_member_ds, [
-            {'is_member', 2, fun(_Gid, _Uid) -> j24_get(j24_is_member, true) end}
+            {'is_receipt_member', 2, fun(_Gid, _Uid) -> j24_get(j24_is_member, true) end}
         ]}
     ].
 

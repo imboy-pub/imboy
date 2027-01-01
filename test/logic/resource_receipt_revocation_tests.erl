@@ -296,7 +296,8 @@ receipt_count(Uid, Operation) ->
 creator_is_member(Gid, Uid) ->
     {ok, [#{<<"active">> := Active}]} = elib_pg:query(
         <<"SELECT public.fn_msg_journal_c2g_current_member($1,$2) AS active">>, [Gid, Uid]),
-    Active =:= group_member_ds:is_member(Gid, Uid) orelse error(receipt_membership_projection_mismatch),
+    Active =:= group_member_ds:is_receipt_member(Gid, Uid)
+        orelse error(receipt_membership_projection_mismatch),
     Active.
 
 seed_native_device(Uid, Did) ->
@@ -507,6 +508,10 @@ group_case() ->
     {ok, {ok, active, 3}, _} = msg_journal_route_group_read:group_member_status(
         Gid, Tenant, Epoch, Old, 5000),
     ?assertEqual(true, creator_is_member(Gid, Old)),
+    %% The original tenure remains denied by the legacy/history predicate;
+    %% current receipt authority follows exact projected and live tenure 3.
+    ?assertEqual(false, group_member_ds:is_member(Gid, Old)),
+    ?assertEqual(true, group_member_ds:is_receipt_member(Gid, Old)),
     RejoinRevision=RefreshRevision+1,
     ?assertEqual({RejoinRevision,true},parent_snapshot(Gid,Epoch,Tenant,Old)),
     {ok,{ok,RejoinRevision,3},_}=msg_journal_route_group_read:check_group_parent_authority(
@@ -531,6 +536,11 @@ group_case() ->
             ?G_TITLE,
             false
         )
+    ),
+    ?assertEqual(
+        {ok, Gid, replayed},
+        group_logic:add_with_receipt(0, ?CREATOR_UID, 2, Payload,
+            {<<"workspace">>, ?WS_ID}, ?G_REQ, ?G_TITLE, true)
     ),
     ?assertEqual(1, receipt_count(?CREATOR_UID, <<"create_group">>)),
     ?assertEqual(1, group_count()),

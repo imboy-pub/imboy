@@ -9,7 +9,7 @@
 -export([add/2]).
 -export([upsert_active/5]).
 -export([ensure_capacity_tx/3]).
--export([find_rejoined_card/2]).
+-export([find_rejoined_card/2, receipt_member_current/2]).
 -export([find/3, find_result/3]).
 -export([find_tx/4, member_uids_tx/2]).
 -export([lock_inviter_tx/3, lock_public_join_policy_tx/2, ensure_join_capacity_tx/3]).
@@ -183,6 +183,59 @@ lock_public_join_policy_tx(Conn, Gid) ->
 -spec ensure_join_capacity_tx(pid(), integer(), integer()) -> ok | {error, term()}.
 ensure_join_capacity_tx(Conn, Gid, Uid) ->
     ensure_capacity_tx(Conn, Gid, Uid).
+
+%% Creation receipts disclose the current resource, not a historical tenure.
+%% Keep all legacy/history predicates unchanged; require the exact projected
+%% current generation and, when owned, its authoritative Ra authorization.
+-spec receipt_member_current(integer(), integer()) -> boolean().
+receipt_member_current(Gid, Uid) when
+    is_integer(Gid), Gid > 0, is_integer(Uid), Uid > 0
+->
+    Entitlement = micro_community_access_repo:predicate_sql(<<"gm.group_id">>, <<"gm.user_id">>),
+    Active = msg_journal_c2g_cutover_repo:current_member_sql(<<"gm.group_id">>, <<"gm.user_id">>),
+    Sql =
+        <<"SELECT COALESCE(gc.cutover_epoch,0) AS epoch, ",
+            "COALESCE((SELECT max(r.member_version) FROM public.msg_journal_c2g_member_rejoin r ",
+            "WHERE r.group_id=gm.group_id AND r.user_id=gm.user_id ",
+            "AND r.cutover_epoch=gc.cutover_epoch),1) AS member_version, ",
+            "(g.scope='workspace' OR EXISTS (SELECT 1 FROM public.channel c ",
+            "WHERE c.discussion_group_id=g.id)) AS parent_required ",
+            "FROM public.group_member gm JOIN public.\"group\" g ON g.id=gm.group_id ",
+            "LEFT JOIN public.msg_journal_c2g_cutover gc ON gc.group_id=g.id ",
+            "WHERE gm.group_id=$1 AND gm.user_id=$2 AND gm.status=1 AND g.status=1 AND ",
+            Entitlement/binary, " AND ", Active/binary>>,
+    case elib_pg:query(Sql, [Gid, Uid]) of
+        {ok, [#{<<"epoch">> := Epoch, <<"member_version">> := Version,
+                <<"parent_required">> := Parent}]}
+          when is_integer(Epoch), Epoch >= 0, is_integer(Version), Version > 0,
+               is_boolean(Parent) ->
+            case msg_journal_c2g_cutover_repo:current_member(Gid, Uid, Epoch, Version) of
+                ok -> receipt_parent_current(Gid, Uid, Epoch, Version, Parent);
+                {error, _} -> false
+            end;
+        _ -> false
+    end;
+receipt_member_current(_, _) -> false.
+
+receipt_parent_current(_, _, 0, 1, _) -> true;
+receipt_parent_current(_, _, _, _, false) -> true;
+receipt_parent_current(Gid, Uid, Epoch, Version, true) ->
+    %% A current read-only parent grant is sufficient. A held, missing,
+    %% expired or changed-tenure parent must not disclose receipt content.
+    case application:get_env(imboy, journal_lease_tenant) of
+        {ok, {dedicated, Tenant}} when is_binary(Tenant), byte_size(Tenant) > 0 ->
+            Timeout = application:get_env(imboy_journal, default_timeout, 5000),
+            try msg_journal_route_group_read:check_group_parent_authority(
+                Tenant, Gid, Epoch, Uid, Timeout) of
+                {ok, {ok, Revision, Version}, _} when is_integer(Revision), Revision > 0 -> true;
+                _ -> false
+            catch
+                Class:_ ->
+                    ?LOG_WARNING("Group receipt parent authority unavailable: ~p", [Class]),
+                    false
+            end;
+        _ -> false
+    end.
 
 %% QR card only: permit the existing ordinary member row after the new
 %% generation is projected and verified against Ra. This does not grant role

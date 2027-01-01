@@ -30,7 +30,7 @@
 -export([update_mute/4]).
 -export([get_member_info/3]).
 -export([find_by_gid_and_uid/3]).
--export([is_member/2]).
+-export([is_member/2, is_receipt_member/2]).
 -export([check_admin/2]).
 -export([list_same_group/2]).
 -export([count_by_uid/1]).
@@ -59,6 +59,11 @@ is_member(Gid, Uid) ->
         #{<<"id">> := _Id} -> true;
         _ -> false
     end.
+
+%% Current resource receipt access is separate from historical membership.
+-spec is_receipt_member(integer(), integer()) -> boolean().
+is_receipt_member(Gid, Uid) ->
+    group_member_repo:receipt_member_current(Gid, Uid).
 
 %% @doc 兼容旧测试接口：添加群成员（事务内复用 join_group）
 -spec add_member(integer(), integer()) -> ok | {error, any()}.
