@@ -191,7 +191,7 @@ encode_and_append(
                 response_code => 200,
                 response_body => jsone:encode(response_body(Resource, MsgId, RowId, Now))
             },
-            Authority = Witness#{
+            Authority = (msg_journal_enterprise_machine_authority:from_witness(Witness))#{
                 receipt => Receipt#{response => Response},
                 receipt_epoch => ReceiptEpoch,
                 resource_revisions => Rules,
@@ -374,7 +374,8 @@ group_send_context(#{sender_kind := <<"system">>, source_id := Source,
         origin_extra := #{integration_system_id := Source, display_name := Display},
         resource_revisions := Rules}, Witness, Group, Epoch, Lease, Timeout) ->
     msg_journal_route_enterprise:enterprise_system_group_send_context(Group, Epoch, Lease,
-        Source, Display, Witness#{resource_revisions => Rules}, Timeout);
+        Source, Display, (msg_journal_enterprise_machine_authority:from_witness(Witness))#{
+            resource_revisions => Rules}, Timeout);
 group_send_context(_,_,_,_,_,_) -> {error, invalid_enterprise_resource}.
 
 append_group(
@@ -402,7 +403,7 @@ append_group(
         response_code => 200,
         response_body => jsone:encode(response_body(Resource, MsgId, RowId, Now))
     },
-    Authority = Witness#{
+    Authority = (msg_journal_enterprise_machine_authority:from_witness(Witness))#{
         receipt => Receipt#{response => Response},
         receipt_epoch => ReceiptEpoch,
         resource_revisions => Rules,
@@ -578,7 +579,7 @@ submit_channel(
                         response_code => 200,
                         response_body => jsone:encode(response_body(Resource, MsgId, RowId, Now))
                     },
-                    Authority = Witness#{
+                    Authority = (msg_journal_enterprise_machine_authority:from_witness(Witness))#{
                         receipt => Receipt#{response => Response},
                         receipt_epoch => ReceiptEpoch,
                         resource_revisions => Rules,
