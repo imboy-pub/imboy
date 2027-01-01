@@ -774,3 +774,76 @@ db c2g-reader-inventory 查看该独立 Journal 的 floor、准入与退役指�
 不能靠恢复旧备份丢弃已接受消息。v66 的历史 witness 证据和 PG30 长窗证据保留为其
 原候选证据，新 v67 仍需要按当前制品执行针对性 reader/attachment 联合验收；
 任何未实际启动的正式路径都不得标记通过。
+
+### V68 / schema 5：显式单 Journal 读端切换（不可逆）
+
+schema 5 绑定系统身份群文本和成员控制事件的同一组真实 reader BEAM；
+它不是普通功能开关。V4 的蓝绿发布流程不自动升级 V5，也拒绝已进入 V5 的
+实例继续调用 V4 transition：必须在切换生产流量前明确停止该发布流程。
+本版本 V5 控制器只支持实际单成员 Journal；独立三成员或多宿主
+V5 迁移没有本文的准入证明，必须保持 HOLD。原有多成员旧协议能力保持。
+
+执行前由可信部署者验证：
+
+1. 候选不可变 release、完整迁移及真实加载的八个 reader BEAM 摘要，通过
+   候选运行中的 db c2g-system-reader-probe 与独立制品清单比对。
+2. 使用既有私有 ctl 认证；独立 Journal 预置不同的旧/新客户端证书及
+   Backend 角色权限，不提交私钥/cookie。只读 db c2g-system-reader-inventory
+   必须证明精确允许/已观测集合、当前 schema、epoch、cohort 和退役集合。
+3. 先隔离外部流量、排空并停止旧 release 的进程/监听器（嵌入式同样先
+   隔离流量），保留实际排空、版本与拓扑不可变证据且计算 SHA-256。
+   旧节点不可达不是排空的唯一证明。没有独立真实排空证据不可调用
+   transition。持久化 V5 后不能回退旧代码或使用旧证书。
+
+独立 Journal（可信控制器连接 Journal 管理节点，候选 Backend 使用已有单独认证）：
+
+    # 在候选管理通道只读采集实际指纹、摘要、能力。
+    IMBOY_CTL_NODE=<candidate@127.0.0.1> IMBOY_CTL_COOKIE=<private-cookie> escript bin/imboy_ctl db c2g-system-reader-probe
+    IMBOY_CTL_NODE=<journal@127.0.0.1> IMBOY_CTL_COOKIE=<private-journal-cookie> escript bin/imboy_ctl db c2g-system-reader-inventory
+
+    # 真正全新 legacy floor：仅新证书允许且已观测。
+    IMBOY_CTL_NODE=<journal@127.0.0.1> IMBOY_CTL_COOKIE=<private-journal-cookie> IMBOY_C2G_READER_BACKEND_COOKIE=<private-backend-cookie> escript bin/imboy_ctl db c2g-system-reader-transition --action fresh --candidate-node <candidate@127.0.0.1> --candidate-fingerprint <actual-new-fp> --candidate-digest <verified-reader-digest> --drain-digest <actual-drain-sha256>
+
+    # 已有 V4 单旧 reader：旧槽已排空、停止、旧节点不可达。
+    IMBOY_CTL_NODE=<journal@127.0.0.1> IMBOY_CTL_COOKIE=<private-journal-cookie> IMBOY_C2G_READER_BACKEND_COOKIE=<private-backend-cookie> escript bin/imboy_ctl db c2g-system-reader-transition --action upgrade --candidate-node <candidate@127.0.0.1> --candidate-fingerprint <actual-new-fp> --candidate-digest <actual-new-reader-digest> --old-node <stopped-old@127.0.0.1> --old-fingerprint <actual-old-fp> --old-digest <actual-old-reader-digest> --drain-digest <actual-drain-sha256>
+
+旧、新 cohort 不得共用证书。PLANNED 是准备提交的 receipt，不是成功。
+只有 COMMITTED、实际候选证书 active 同 epoch、真实 member-control-v68
+能力探针 ready、持久退役集合核对、独立旧证书实际 mTLS 拒绝正文、
+以及真实业务正负验收全部通过，才可恢复流量。超时或中断后只读核对同一持久
+receipt；若已提交 V5 但 marker 未完成，可显式 --action resume，继续传原始旧节点/指纹/摘要（fresh 无旧节点）、
+原始 --drain-digest（不是 receipt 或新摘要）及同一实际候选摘要；控制器重新计算与
+持久化完全相同的 receipt，只补同一 marker，
+不提高 epoch、不扩大 cohort；任何未知状态保持 HOLD。
+
+嵌入式单节点（先隔离外部流量，使用相同候选节点私有 ctl）：
+
+    escript bin/imboy_ctl db c2g-system-reader-probe
+    escript bin/imboy_ctl db c2g-system-reader-embedded-drain --candidate-fingerprint <actual-new-fp> --candidate-digest <actual-new-reader-digest>
+    escript bin/imboy_ctl db c2g-system-reader-embedded-transition --action upgrade --candidate-fingerprint <actual-new-fp> --candidate-digest <actual-new-reader-digest> --drain-digest <actual-drain-sha256>
+
+全新真实 legacy floor 使用 fresh；实际已是 V4 使用 upgrade；已提交同一
+V5 marker 补验使用 resume（同上 receipt）。排空命令调用既有应用停止
+接收/关闭监听器逻辑，仅用于受控部署，不自动切换 schema。
+INSTALLED_RESTART_REQUIRED 不是对外就绪：须用相同候选标准入口重启同一
+持久 Journal，重新验证 reader 指纹/摘要、V5 floor、成员能力 ready、
+真实历史消息/ACK 与成员控制恢复。在未知结果或旧版本仍可读正文时保持 HOLD，
+不降低 floor、清库、重用旧证书或恢复会丢事件的备份。
+
+已持久化 schema 5 的本地实例，旧 c2g-reader-probe 也拒绝返回普通 local；
+因此原自动蓝绿发布/回滚命令在旧槽快照或回滚读端检查处保持 HOLD，不得在
+旧读端失败之前先停旧槽/切流。仅真实 legacy、有效 schema 4 或精确证明
+旧 API 不存在的旧 release 保持本地兼容路径；RPC 错误、未知或畸形 floor
+不是 legacy。V68 后续发布须走上述显式受控流程；当前不宣告 V68 自动蓝绿
+滚动升级/自动回滚可用。
+
+普通离线升级或重签中断恢复的 reader 证明必须在任何停止、重签或迁移前
+核对。活旧槽先用候选控制器只读探测，schema5 或未知立即拒绝；只有
+实际旧 writer 停止后才原子保存权限 0600 的
+.imboy-offline-upgrade.reader-floor-v4，绑定本次候选与旧完整源码/节点名/
+release/端口/Journal 配置以及实际旧 reader 观察结果。远端还绑定精确
+持久 inventory 摘要。中断后旧槽已停只能复用这份完全匹配的已停证明；
+没有该证明、版本身份或 inventory 已变化，不得猜测 V4 或自动 resume。
+先通过原版本及原数据的受控恢复/独立核验确认当前真实 reader floor，
+再决定是否走显式 V68 部署控制器；禁止人工伪造证明文件。成功完成离线
+维护清理该证明。正常启动或切流前不会自动提高 schema5。

@@ -211,6 +211,38 @@ cli_spec() ->
                             #{name => drain_digest, long => "-drain-digest", type => binary, required => true}
                         ]
                     },
+                    "c2g-system-reader-probe" => #{help => "V68：只读探测真实已加载 reader 身份与成员能力"},
+                    "c2g-system-reader-inventory" => #{help => "V68：只读核对持久 schema/epoch/cohort/receipt"},
+                    "c2g-system-reader-transition" => #{
+                        help => "V68 独立单 Journal 专用显式控制器（不可逆，非自动发布）",
+                        arguments => [
+                            #{name => reader_action, long => "-action", type => binary, required => true},
+                            #{name => candidate_node, long => "-candidate-node", type => binary, required => true},
+                            #{name => candidate_fp, long => "-candidate-fingerprint", type => binary, required => true},
+                            #{name => candidate_digest, long => "-candidate-digest", type => binary, required => true},
+                            #{name => old_node, long => "-old-node", type => binary, default => <<>>},
+                            #{name => old_fp, long => "-old-fingerprint", type => binary, default => <<>>},
+                            #{name => old_digest, long => "-old-digest", type => binary, default => <<>>},
+                            #{name => drain_digest, long => "-drain-digest", type => binary, required => true}
+                        ]
+                    },
+                    "c2g-system-reader-embedded-drain" => #{
+                        help => "V68 嵌入式单节点：已隔离流量后排空本机监听器",
+                        arguments => [
+                            #{name => candidate_fp, long => "-candidate-fingerprint", type => binary, required => true},
+                            #{name => candidate_digest, long => "-candidate-digest", type => binary, required => true}
+                        ]
+                    },
+                    "c2g-system-reader-embedded-transition" => #{
+                        help => "V68 嵌入式单节点显式控制器：排空后提交并要求标准重启",
+                        arguments => [
+                            #{name => reader_action, long => "-action", type => binary, required => true},
+                            #{name => candidate_fp, long => "-candidate-fingerprint", type => binary, required => true},
+                            #{name => candidate_digest, long => "-candidate-digest", type => binary, required => true},
+                            #{name => drain_digest, long => "-drain-digest", type => binary, required => true},
+                            #{name => old_fp, long => "-old-fingerprint", type => binary, default => <<>>}
+                        ]
+                    },
                     "c2g-repair-history" => #{
                         help => "修复指定群保留的 WAL 历史投影（会写入 PostgreSQL）",
                         arguments => [#{name => group_id, type => integer, help => "群 ID"}]
@@ -309,6 +341,11 @@ dispatch(["db", "c2g-backfill"], Args) -> handle_c2g_cutover(Args, backfill);
 dispatch(["db", "c2g-reader-probe"], Args) -> handle_c2g_reader_probe(Args);
 dispatch(["db", "c2g-reader-inventory"], Args) -> handle_c2g_reader_inventory(Args);
 dispatch(["db", "c2g-reader-transition"], Args) -> handle_c2g_reader_transition(Args);
+dispatch(["db", "c2g-system-reader-probe"], Args) -> handle_system_reader_probe(Args);
+dispatch(["db", "c2g-system-reader-inventory"], Args) -> handle_system_reader_inventory(Args);
+dispatch(["db", "c2g-system-reader-transition"], Args) -> handle_system_reader_transition(Args);
+dispatch(["db", "c2g-system-reader-embedded-drain"], Args) -> handle_system_reader_embedded_drain(Args);
+dispatch(["db", "c2g-system-reader-embedded-transition"], Args) -> handle_system_reader_embedded_transition(Args);
 dispatch(["db", "c2g-repair-history"], Args) -> handle_c2g_history_repair(Args);
 dispatch(["diagnose", "config"], Args) -> handle_diagnose_config(Args);
 dispatch(["diagnose", "boundaries"], Args) -> handle_diagnose_boundaries(Args);
@@ -906,7 +943,27 @@ handle_db_pool(Args) ->
 handle_c2g_reader_probe(Args) ->
     {ok,Node}=connect_node(Args),
     case do_rpc(Node,Args,application,get_env,[imboy,journal_transport,local]) of
-        local -> io:format("C2G_READER_MODE=local~n");
+        local ->
+            Floor = case do_rpc(Node,Args,code,ensure_loaded,[imboy_journal]) of
+                {module,imboy_journal} ->
+                    case do_rpc(Node,Args,erlang,function_exported,[imboy_journal,c2g_reader_floor_status,1]) of
+                        true -> do_rpc(Node,Args,imboy_journal,c2g_reader_floor_status,[5000]);
+                        false -> legacy_api_absent;
+                        _ -> unknown
+                    end;
+                Missing when Missing=:= {error,nofile}; Missing=:= {error,embedded} ->
+                    case reader_module_absent(Missing,do_rpc(Node,Args,code,which,[imboy_journal]),
+                        do_rpc(Node,Args,code,is_loaded,[imboy_journal])) of
+                        true -> legacy_api_absent;
+                        false -> unknown
+                    end;
+                _ -> unknown
+            end,
+            case local_reader_floor_mode(Floor) of
+                local -> io:format("C2G_READER_MODE=local~n");
+                schema5 -> reader_fail("local schema5 requires explicit V68 deployment controller");
+                unknown -> reader_fail("local durable reader floor unknown")
+            end;
         remote ->
             case do_rpc(Node,Args,code,ensure_loaded,[msg_journal_c2g_schema_gate]) of
                 {module,msg_journal_c2g_schema_gate} ->
@@ -936,6 +993,24 @@ handle_c2g_reader_probe(Args) ->
         _ -> reader_fail("unknown reader deployment mode")
     end.
 
+%% Evaluated from actual floor-status RPC; only a positively absent older
+%% API may use legacy compatibility. Errors or unknown floor never mean legacy.
+local_reader_floor_mode(legacy_api_absent) -> local;
+local_reader_floor_mode({ok,legacy,_}) -> local;
+local_reader_floor_mode({ok,#{schema:=5},_}) -> schema5;
+local_reader_floor_mode({ok,#{schema:=4,epoch:=Epoch,cohort:=Cohort,retired:=Retired,receipt:=Receipt}=Floor,_})
+    when map_size(Floor)=:=5, is_integer(Epoch),Epoch>0,is_list(Cohort),Cohort=/=[],
+         is_list(Retired),is_binary(Receipt),byte_size(Receipt)=:=32 ->
+    Valid=fun(F)->is_binary(F) andalso byte_size(F)=:=64 andalso
+        lists:all(fun(C)->(C>=$0 andalso C=<$9) orelse (C>=$a andalso C=<$f) end,binary_to_list(F))
+    end,
+    case lists:all(Valid,Cohort++Retired) andalso
+        length(lists:usort(Cohort))=:=length(Cohort) andalso
+        not lists:any(fun(F)->lists:member(F,Retired) end,Cohort) of
+        true -> local; false -> unknown
+    end;
+local_reader_floor_mode(_) -> unknown.
+
 reader_module_absent({error,nofile},non_existing,false) -> true;
 reader_module_absent({error,embedded},non_existing,false) -> true;
 reader_module_absent(_,_,_) -> false.
@@ -953,6 +1028,7 @@ handle_c2g_reader_inventory(Args) ->
                 legacy ->
                     io:format("C2G_READER_INVENTORY=legacy|0|-|~s|~s|-~n",
                         [reader_csv(Allowed),reader_csv(Observed)]);
+                #{schema:=5} -> reader_fail("schema5 requires explicit V68 controller/inventory");
                 #{epoch:=Epoch,cohort:=Cohort,retired:=Retired} ->
                     io:format("C2G_READER_INVENTORY=active|~B|~s|~s|~s|~s~n",
                         [Epoch,reader_csv(Cohort),reader_csv(Allowed),reader_csv(Observed),reader_csv(Retired)]);
@@ -1023,6 +1099,7 @@ handle_c2g_reader_transition(Args) ->
     end,
     Drain=reader_digest_hex(maps:get(drain_digest,Args)),
     Inventory=do_rpc(J,Args,imboy_journal_transport,reader_floor_inventory,[]),
+    case Inventory of #{floor:=#{schema:=5}} -> reader_fail("schema5 cannot use automatic schema4 transition"); _ -> ok end,
     case do_rpc(Candidate,Args,msg_journal_c2g_reader_controller,plan,[Action,Inventory,Binding,Old,Drain]) of
         {ok,Epoch,Cohort,Retiring,Receipt} ->
             case do_rpc(J,Args,imboy_journal_transport,install_reader_floor,[Epoch,Cohort,Retiring,Receipt]) of
@@ -1033,6 +1110,151 @@ handle_c2g_reader_transition(Args) ->
             end;
         _ -> reader_fail("candidate/cohort/drain binding failed")
     end.
+
+%% Explicit versioned V68 controller. Existing v4 automation cannot perform
+%% this irreversible transition and remains unchanged for legacy/v4.
+system_reader_fail() ->
+    io:format(standard_error,"C2G_SYSTEM_READER_FLOOR=HOLD~n",[]),halt(1).
+
+system_reader_action(<<"fresh">>)->fresh;
+system_reader_action(<<"upgrade">>)->upgrade;
+system_reader_action(<<"resume">>)->resume;
+system_reader_action(_)->system_reader_fail().
+
+system_reader_cap(Node,Args) ->
+    Probe=#{<<"capability_probe">>=><<"member-control-v68">>},
+    case do_rpc(Node,Args,msg_journal_route_enterprise,enterprise_system_group_member_context,[Probe,5000]) of
+        {ok,<<"member-control-v68">>,_}->ready;
+        {error,reader_admission_required}->denied;
+        {ok,{error,reader_admission_required},_}->denied;
+        _->unknown
+    end.
+
+system_reader_expect(Fp,Digest,Args) ->
+    Fp=maps:get(candidate_fp,Args),
+    Digest=reader_digest_hex(maps:get(candidate_digest,Args)),
+    ok.
+
+system_reader_floor(legacy)->"legacy";
+system_reader_floor(#{schema:=Schema,epoch:=Epoch,cohort:=Cohort,retired:=Retired,receipt:=Receipt}) ->
+    iolist_to_binary(io_lib:format("~B|~B|~s|~s|~s",[Schema,Epoch,reader_csv(Cohort),
+        reader_csv(Retired),binary:encode_hex(Receipt,lowercase)]));
+system_reader_floor(_)->system_reader_fail().
+
+handle_system_reader_probe(Args) ->
+    try
+        {ok,Node}=connect_node(Args),
+        case do_rpc(Node,Args,msg_journal_route_dispatch,mode,[]) of
+            remote ->
+                {ok,Fp,Digest,Admission}=do_rpc(Node,Args,msg_journal_c2g_schema_gate,system_reader_binding,[]),
+                io:format("C2G_SYSTEM_READER_BINDING=remote|~s|~s|~s|~p~n",
+                    [Fp,binary:encode_hex(Digest,lowercase),reader_admission(Admission),system_reader_cap(Node,Args)]);
+            local ->
+                {ok,Fp,Digest,Floor}=do_rpc(Node,Args,msg_journal_c2g_schema_gate,embedded_system_reader_binding,[]),
+                io:format("C2G_SYSTEM_READER_BINDING=local|~s|~s|~s|~p~n",
+                    [Fp,binary:encode_hex(Digest,lowercase),system_reader_floor(Floor),system_reader_cap(Node,Args)]);
+            _->system_reader_fail()
+        end
+    catch _:_ -> system_reader_fail() end.
+
+handle_system_reader_inventory(Args) ->
+    try
+        {ok,J}=connect_node(Args),
+        #{floor:=Floor,backend_fingerprints:=Allowed,observed_backend:=Observed}=
+            do_rpc(J,Args,imboy_journal_transport,reader_floor_inventory,[]),
+        io:format("C2G_SYSTEM_READER_INVENTORY=~s|~s|~s~n",
+            [system_reader_floor(Floor),reader_csv(Allowed),reader_csv(Observed)])
+    catch _:_ -> system_reader_fail() end.
+
+handle_system_reader_transition(Args) ->
+    try
+        {ok,J}=connect_node(Args),
+        Action=system_reader_action(maps:get(reader_action,Args)),
+        Candidate=reader_node(maps:get(candidate_node,Args)),
+        true=Candidate=/=J,
+        BackendCookie=os:getenv("IMBOY_C2G_READER_BACKEND_COOKIE",""),
+        true=BackendCookie=/="",
+        true=erlang:set_cookie(Candidate,list_to_atom(BackendCookie)),
+        {ok,New,Digest,Admission}=do_rpc(Candidate,Args,msg_journal_c2g_schema_gate,system_reader_binding,[]),
+        ok=system_reader_expect(New,Digest,Args),
+        Binding=#{fingerprint=>New,digest=>Digest,admission=>Admission},
+        Inventory=do_rpc(J,Args,imboy_journal_transport,reader_floor_inventory,[]),
+        ReceiptOrDrain=reader_digest_hex(maps:get(drain_digest,Args)),
+        Old=case maps:get(old_node,Args) of
+            <<>> when Action=:=fresh; Action=:=resume ->
+                <<>>=maps:get(old_fp,Args), <<>>=maps:get(old_digest,Args), legacy;
+            OldNodeBin ->
+                OldNode=reader_node(OldNodeBin),true=OldNode=/=Candidate andalso OldNode=/=J,
+                true=erlang:set_cookie(OldNode,list_to_atom(BackendCookie)),
+                %% Outer deployment independently proves process and listener drain.
+                pang=net_adm:ping(OldNode),
+                {maps:get(old_fp,Args),reader_digest_hex(maps:get(old_digest,Args))}
+        end,
+        {ok,Epoch,Cohort,Retiring,Receipt}=case Action of
+            resume ->
+                do_rpc(Candidate,Args,msg_journal_c2g_system_reader_controller,resume,
+                    [Inventory,Binding,Old,ReceiptOrDrain]);
+            _ ->
+                denied=system_reader_cap(Candidate,Args),
+                do_rpc(Candidate,Args,msg_journal_c2g_system_reader_controller,plan,
+                    [Action,Inventory,Binding,Old,ReceiptOrDrain])
+        end,
+        io:format("C2G_SYSTEM_READER_FLOOR=PLANNED|~B|~s~n",[Epoch,binary:encode_hex(Receipt,lowercase)]),
+        {ok,ok,_}=do_rpc(J,Args,imboy_journal_transport,install_system_reader_floor,
+            [Epoch,Cohort,Retiring,Receipt]),
+        {ok,New,Digest,{active,Epoch}}=do_rpc(Candidate,Args,msg_journal_c2g_schema_gate,system_reader_binding,[]),
+        ready=system_reader_cap(Candidate,Args),
+        #{floor:=#{schema:=5,epoch:=Epoch,cohort:=Cohort,receipt:=Receipt,retired:=Retired}}=
+            do_rpc(J,Args,imboy_journal_transport,reader_floor_inventory,[]),
+        true=lists:all(fun(F)->lists:member(F,Retired) end,Retiring),
+        io:format("C2G_SYSTEM_READER_FLOOR=COMMITTED|~B|~s~n",[Epoch,binary:encode_hex(Receipt,lowercase)])
+    catch _:_ -> system_reader_fail() end.
+
+system_reader_embedded_binding(Node,Args) ->
+    {ok,Fp,Digest,Floor}=do_rpc(Node,Args,msg_journal_c2g_schema_gate,embedded_system_reader_binding,[]),
+    ok=system_reader_expect(Fp,Digest,Args),
+    {#{fingerprint=>Fp,digest=>Digest},Floor}.
+
+system_reader_no_listeners(Node,Args) ->
+    Listeners=do_rpc(Node,Args,ranch,info,[]),
+    true=is_map(Listeners),
+    false=maps:is_key(imboy_listener,Listeners),
+    false=maps:is_key(imboy_listener_tls,Listeners),
+    ok.
+
+handle_system_reader_embedded_drain(Args) ->
+    try
+        {ok,Node}=connect_node(Args),
+        _=system_reader_embedded_binding(Node,Args),
+        ready=do_rpc(Node,Args,imboy_app,readiness,[]),
+        %% Explicit operator drain only; not a boot path. Outer proxy traffic
+        %% must already be detached before invoking this existing callback.
+        undefined=do_rpc(Node,Args,imboy_app,prep_stop,[undefined]),
+        draining=do_rpc(Node,Args,imboy_app,readiness,[]),
+        ok=system_reader_no_listeners(Node,Args),
+        io:format("C2G_SYSTEM_READER_EMBEDDED=DRAINED~n")
+    catch _:_ -> system_reader_fail() end.
+
+handle_system_reader_embedded_transition(Args) ->
+    try
+        {ok,Node}=connect_node(Args),
+        Action=system_reader_action(maps:get(reader_action,Args)),
+        {Binding,Floor}=system_reader_embedded_binding(Node,Args),
+        draining=do_rpc(Node,Args,imboy_app,readiness,[]),
+        ok=system_reader_no_listeners(Node,Args),
+        case Action of resume->ok; _->denied=system_reader_cap(Node,Args) end,
+        {ok,Epoch,Retiring,Receipt}=do_rpc(Node,Args,msg_journal_c2g_system_reader_controller,embedded_plan,
+            [Action,Floor,Binding,reader_digest_hex(maps:get(drain_digest,Args)),maps:get(old_fp,Args)]),
+        io:format("C2G_SYSTEM_READER_FLOOR=PLANNED|~B|~s~n",[Epoch,binary:encode_hex(Receipt,lowercase)]),
+        {ok,ok,_}=do_rpc(Node,Args,msg_journal_c2g_schema_gate,install_embedded_system_reader_floor,
+            [Epoch,Retiring,Receipt]),
+        Fp=maps:get(fingerprint,Binding),
+        {Binding,#{schema:=5,epoch:=Epoch,cohort:=[Fp],receipt:=Receipt}}=
+            system_reader_embedded_binding(Node,Args),
+        ready=system_reader_cap(Node,Args),
+        io:format("C2G_SYSTEM_READER_EMBEDDED=INSTALLED_RESTART_REQUIRED|~B|~s~n",
+            [Epoch,binary:encode_hex(Receipt,lowercase)])
+    catch _:_ -> system_reader_fail() end.
 
 handle_pg30_pretraffic(Args) ->
     {ok, Node} = connect_node(Args),

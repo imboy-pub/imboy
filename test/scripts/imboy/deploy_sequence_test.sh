@@ -202,6 +202,22 @@ case "$cmd" in
     printf '%s\n' "${MOCK_REKEY_TXN:-NONE}"
     exit 0
     ;;
+  *": imboy-offline-reader-proof-clear"*)
+    rm -f -- "$MOCK_LOG.reader"
+    exit 0
+    ;;
+  *": imboy-offline-reader-proof-read"*)
+    [ -s "$MOCK_LOG.reader" ] && cat "$MOCK_LOG.reader"
+    exit
+    ;;
+  *": imboy-offline-reader-proof-write"*)
+    payload=${cmd#*"printf '%s\n' '"}
+    payload=${payload%%"'"*}
+    [[ "$payload" =~ ^[0-9a-f]{64}\| ]] || exit 1
+    printf '%s\n' "$payload" >"$MOCK_LOG.reader"
+    echo OFFLINE_READER_PROOF_WRITE >>"$MOCK_LOG"
+    exit 0
+    ;;
   *": imboy-offline-state"*)
     if [ -f "$MOCK_LOG.upgrade" ]; then cat "$MOCK_LOG.upgrade"; fi
     exit 0
@@ -228,6 +244,7 @@ case "$cmd" in
     ;;
   *"rm -- '/srv/imboy/.imboy-offline-upgrade'"*)
     rm -- "$MOCK_LOG.upgrade"
+    rm -f -- "$MOCK_LOG.reader"
     exit
     ;;
   *": imboy-deploy-lock"*)
@@ -518,6 +535,21 @@ case "$cmd" in
     NEW_FP=$(printf '%064d' 0 | tr 0 b)
     DIGEST=$(printf '%064d' 0 | tr 0 c)
     case "${MOCK_FAIL_AT:-}" in
+      reader_v68_local)
+        if [[ "$cmd" == *"IMBOY_CTL_NODE='$TEST_ACTIVE_NODE@127.0.0.1'"* ]]; then
+          echo READER_V68_DENIED >>"$MOCK_LOG"
+          echo 'C2G_READER_FLOOR=HOLD (local schema5 requires explicit V68 deployment controller)' >&2
+          exit 1
+        fi
+        echo C2G_READER_MODE=local
+        ;;
+      reader_local_legacy)
+        if [[ "$cmd" == *"IMBOY_CTL_NODE='$TEST_ACTIVE_NODE@127.0.0.1'"* ]]; then
+          ! grep -qx STOP "$MOCK_LOG" || exit 1
+          echo READER_OLD_LOCAL_PROBE >>"$MOCK_LOG"
+        fi
+        echo C2G_READER_MODE=local
+        ;;
       reader_legacy_success|reader_same_cert|reader_missing_admin|reader_bad_drain|reader_auth_fail)
         if [[ "$cmd" == *"IMBOY_CTL_NODE='$TEST_ACTIVE_NODE@127.0.0.1'"* ]]; then
           ! grep -qx STOP "$MOCK_LOG" || exit 1
@@ -911,6 +943,46 @@ if run_deploy '' blue --offline && [ ! -e "$MOCK_LOG.upgrade" ] \
 else
   bad "维护升级时序" "$(tr '\n' ',' <"$MOCK_LOG") $(cat "$TMP_ROOT/output.log")"
 fi
+# V68 local automatic offline path must HOLD before any stop/rekey/resume/migrate.
+if ! run_deploy reader_v68_local blue --offline; then
+  assert_absent 'V68 offline reader 拒绝前不停止旧节点' STOP
+  assert_absent 'V68 offline reader 拒绝前不重签或 resume' JOURNAL_REKEY_MUTATION
+  assert_absent 'V68 offline reader 拒绝前不迁移' OFFLINE_MIGRATE
+  assert_absent 'V68 offline reader 拒绝前不切流' SWITCH
+  if grep -qx READER_V68_DENIED "$MOCK_LOG" && ! grep -qx BOOT_GUARD "$MOCK_LOG"; then
+    ok 'V68 local floor 在启动前守卫与遗留 rekey resume 之前拒绝'
+  else
+    bad 'V68 local floor 检查发生太晚' "$(cat "$MOCK_LOG")"
+  fi
+else
+  bad 'V68 local floor 离线自动路径未拒绝'
+fi
+# Legitimate V4/legacy live snapshot still succeeds; exact proof persists
+# only after actual stop, before any destructive follow-up or migration.
+if run_deploy reader_local_legacy blue --offline \
+   && [ "$(event_line READER_OLD_LOCAL_PROBE)" -lt "$(event_line STOP)" ] \
+   && [ "$(event_line STOP)" -lt "$(event_line OFFLINE_READER_PROOF_WRITE)" ] \
+   && [ "$(event_line OFFLINE_READER_PROOF_WRITE)" -lt "$(event_line OFFLINE_MIGRATE)" ]; then
+  ok 'V4/legacy local 离线保留实际停前探测、停后证明、迁移次序'
+else
+  bad 'V4/legacy local 离线证明/次序回归' "$(cat "$MOCK_LOG") $(cat "$TMP_ROOT/output.log")"
+fi
+rm -f -- "$MOCK_LOG.reader" "$MOCK_LOG.upgrade"
+# A stopped old writer without the exact prior proof cannot enter boot
+# guard/rekey resume even if the maintenance marker was lost.
+if ! MOCK_NGINX_COLOR=blue MOCK_TSID_STORED_IDENTITY='{1,1,3}' run_deploy '' none --offline; then
+  assert_absent '未知离线停止旧槽不重签' JOURNAL_REKEY_MUTATION
+  assert_absent '未知离线停止旧槽不迁移' OFFLINE_MIGRATE
+  assert_absent '未知离线停止旧槽不切流' SWITCH
+  if grep -q '无精确 reader 证明' "$TMP_ROOT/output.log" && ! grep -qx BOOT_GUARD "$MOCK_LOG"; then
+    ok '无确切停前 reader 证明的离线 resume 在 boot guard 前 HOLD'
+  else
+    bad '离线 resume 未证 reader 拒绝点' "$(cat "$MOCK_LOG") $(cat "$TMP_ROOT/output.log")"
+  fi
+else
+  bad '未知 reader 证明的停止旧槽被恢复'
+fi
+rm -f -- "$MOCK_LOG.reader" "$MOCK_LOG.upgrade"
 for failure in offline_probe offline_backup offline_migrate health; do
   if ! run_deploy "$failure" blue --offline; then
     assert_absent "$failure 时不切流" SWITCH

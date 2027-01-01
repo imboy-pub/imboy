@@ -2,7 +2,7 @@
 -moduledoc "Typed C2G attachment writing requires the Journal reader-cohort admission floor.".
 
 -export([attachments_enabled/0, reader_binding/0, system_reader_binding/0,
-    bootstrap_embedded_reader/0, install_embedded_system_reader_floor/3]).
+    bootstrap_embedded_reader/0, install_embedded_system_reader_floor/3, embedded_system_reader_binding/0]).
 
 -spec attachments_enabled() -> boolean().
 attachments_enabled() ->
@@ -65,6 +65,23 @@ system_reader_binding() ->
     catch
         _:_ -> {error, unavailable}
     end.
+
+%% Versioned explicit local controller inventory. Identity independently
+%% validates actual module bytes and the local single-member topology.
+-spec embedded_system_reader_binding() -> {ok,binary(),binary(),term()} | {error,unavailable}.
+embedded_system_reader_binding() ->
+    try
+        local=msg_journal_route_dispatch:mode(),
+        []=application:get_env(imboy,cluster_nodes,[]),
+        single=application:get_env(imboy_journal,mode,single),
+        []=imboy_journal_sup:transport_children(),
+        undefined=whereis(imboy_journal_transport),
+        {ok,[Member],Member}=imboy_journal:health(),
+        true=element(2,Member)=:=node(),
+        {ok,Fingerprint,Digest}=imboy_journal_embedded_reader:identity(system_reader_modules()),
+        {ok,Floor,_}=imboy_journal:c2g_reader_floor_status(5000),
+        {ok,Fingerprint,Digest,Floor}
+    catch _:_ -> {error,unavailable} end.
 
 %% No auto upgrade during startup. Existing floor5 must match actual loaded
 %% reader bundle; legacy/schema4 keeps the existing ordinary startup.

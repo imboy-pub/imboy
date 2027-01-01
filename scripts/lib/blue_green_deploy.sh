@@ -1853,14 +1853,88 @@ snapshot_old_reader() {
         || fail "旧 TLS 读端不是唯一已观测身份，拒绝首轮 floor"
       READER_OLD_FP="$observed"
       READER_OLD_DIGEST="$(printf '%s' "$ACTIVE_SOURCE_HEAD|$ACTIVE_NODE_FULL|$ACTIVE_DIR" | reader_digest)"
+      READER_OLD_LEDGER="$(printf '%s' "$inv" | reader_digest)"
       ;;
     C2G_READER_BINDING=*)
       READER_OLD_MODE=remote
       IFS='|' read -r READER_OLD_FP READER_OLD_DIGEST admission <<< "${probe#C2G_READER_BINDING=}"
       [[ "$READER_OLD_FP" =~ ^[0-9a-f]{64}$ && "$READER_OLD_DIGEST" =~ ^[0-9a-f]{64}$ && "$admission" =~ ^active:[1-9][0-9]*$ ]] \
         || fail "不能证明现有远端读端兼容已持久 floor"
+      # The V68 release's legacy inventory command refuses schema5; check
+      # durable floor before any offline stop, expand, rekey or rollback work.
+      inv="$(reader_inventory)" || fail "旧远端读端持久 floor 未证或为 V68；拒绝自动发布"
+      IFS='|' read -r phase epoch cohort allowed observed retired <<< "${inv#C2G_READER_INVENTORY=}"
+      [[ "$inv" == C2G_READER_INVENTORY=* && "$phase" = active && "$admission" = "active:$epoch" &&
+         ",$cohort," == *",$READER_OLD_FP,"* ]] || fail "旧远端读端不属于当前 V4 cohort"
+      READER_OLD_LEDGER="$(printf '%s' "$inv" | reader_digest)"
       ;;
     *) fail "当前 Backend 读端身份未知" ;;
+  esac
+}
+
+# Offline rekey/resume may occur before the ordinary later reader snapshot.
+# Bind an actual pre-stop legacy/V4 snapshot to this exact old release and
+# candidate; persist only AFTER the verified stop. A missing or stale proof
+# cannot be manufactured from a stopped node or incomplete transaction.
+offline_reader_binding() {
+  printf '%s' "offline-reader-v1|$SOURCE_HEAD|$NODE_NAME@$NODE_HOST|$RELEASE_DIR|${ACTIVE_SOURCE_HEAD:-}|${ACTIVE_NODE_FULL:-}|${ACTIVE_DIR:-}|$OLD_PORT|${UPGRADE_FROM_PORT:-}|$JOURNAL_DATA_DIR|$UPGRADE_KEY" | reader_digest
+}
+
+offline_reader_proof() {
+  local action=$1 proof binding mode fp digest ledger inv extra captured
+  [ "$OFFLINE_UPGRADE" -eq 1 ] || return 0
+  [ -n "${ACTIVE_NODE_FULL:-}" ] || {
+    [ "$CURRENT_COLOR" = none ] && [ "$UPGRADE_PENDING" -eq 0 ] && return 0
+    fail "旧活动 reader 身份未知，拒绝离线恢复"
+  }
+  binding="$(offline_reader_binding)" || fail "离线 reader 归属摘要无法计算"
+  [[ "$binding" =~ ^[0-9a-f]{64}$ ]] || fail "离线 reader 归属摘要异常"
+  case "$action" in
+    before)
+      if [ "$OLD_NODE_STOPPED" -eq 0 ]; then
+        snapshot_old_reader
+        # A previous pre-stop attempt is not proof that a later stop occurred.
+        ssh_exec ": imboy-offline-reader-proof-clear; rm -f -- '$UPGRADE_MARKER.reader-floor-v4'" \
+          || fail "无法清除旧离线 reader 证明"
+      else
+        captured="$(ssh_capture ": imboy-offline-reader-proof-read; set -eu
+          f='$UPGRADE_MARKER.reader-floor-v4'; test -f \"\$f\" && test ! -L \"\$f\"
+          test \"\$(stat -c %a \"\$f\")\" = 600; cat \"\$f\"")" \
+          || fail "活动旧节点已停且无精确 reader 证明；拒绝离线恢复，走显式 V68 控制器"
+        IFS='|' read -r proof mode fp digest ledger extra <<< "$captured"
+        [[ "$captured" != *$'\n'* && "$proof" = "$binding" && -z "${extra:-}" ]] \
+          || fail "离线 reader 证明不匹配当前候选与旧 release；拒绝恢复"
+        case "$mode" in
+          local) [[ "$fp" = - && "$digest" = - && "$ledger" = - ]] || fail "离线本地 reader 证明异常"
+            READER_OLD_MODE=local ;;
+          remote) [[ "$fp" =~ ^[0-9a-f]{64}$ && "$digest" =~ ^[0-9a-f]{64}$ && "$ledger" =~ ^[0-9a-f]{64}$ ]] || fail "离线远端 reader 证明异常"
+            # Revalidate durable remote V4/legacy inventory: unrelated floor
+            # advancement while Backend was down must not be ignored.
+            inv="$(reader_inventory)" || fail "离线期间独立 Journal floor 已变化或不可证"
+            [ "$(printf '%s' "$inv" | reader_digest)" = "$ledger" ] || fail "离线期间独立 Journal reader 清单已变化"
+            READER_OLD_MODE=remote; READER_OLD_FP="$fp"; READER_OLD_DIGEST="$digest"; READER_OLD_LEDGER="$ledger" ;;
+          *) fail "离线 reader 证明类型未知" ;;
+        esac
+      fi
+      ;;
+    stopped)
+      [ "$OLD_NODE_STOPPED" -eq 1 ] || fail "未证旧 writer 停止，禁止落 reader 证明"
+      case "$READER_OLD_MODE" in
+        local) fp=-;digest=-;ledger=- ;;
+        remote) fp="$READER_OLD_FP";digest="$READER_OLD_DIGEST";ledger="${READER_OLD_LEDGER:-}";
+          [[ "$fp" =~ ^[0-9a-f]{64}$ && "$digest" =~ ^[0-9a-f]{64}$ && "$ledger" =~ ^[0-9a-f]{64}$ ]] || fail "远端 reader 证明异常" ;;
+        *) fail "旧 reader 未获实际核验" ;;
+      esac
+      # Candidate/old release binding, exact validated observation and
+      # stopped-only write, under existing deploy lock. No credential stored.
+      ssh_exec ": imboy-offline-reader-proof-write; set -eu; umask 077
+        f='$UPGRADE_MARKER.reader-floor-v4'; tmp=\$(mktemp \"\$f.XXXXXX\")
+        trap 'rm -f -- \"\$tmp\"' EXIT
+        printf '%s\n' '$binding|$READER_OLD_MODE|$fp|$digest|$ledger' > \"\$tmp\"
+        chmod 600 \"\$tmp\"; mv -f -- \"\$tmp\" \"\$f\"" \
+        || fail "无法保存已停止旧 writer 的 reader 证明；拒绝重签/迁移"
+      ;;
+    *) fail "未知离线 reader 证明动作" ;;
   esac
 }
 
@@ -2662,6 +2736,7 @@ if ssh_exec "[ -d '$RELEASE_DIR' ]"; then
     ssh_exec "test \"\$(cat '$RELEASE_DIR/etc/source-head' 2>/dev/null)\" = '$SOURCE_HEAD'" \
       || fail "同版本活动 release 的 source HEAD 与本次候选不一致，拒绝幂等误判"
     if [ "$OFFLINE_UPGRADE" -eq 1 ]; then
+      offline_reader_proof before
       offline_upgrade_db verify || fail "活动候选的数据库核验失败"
       if [ "$UPGRADE_PENDING" -eq 1 ]; then
         [ "$UPGRADE_FROM_PORT" != "$OLD_PORT" ] && wait_for_port_closed "$UPGRADE_FROM_PORT" \
@@ -2681,7 +2756,7 @@ ${JOURNAL_STORE_OUT:-（远端校验未产出判定行）}$(journal_store_hint "
         pin_release_for_port "$OLD_PORT" "$RELEASE_DIR" || fail "续跑时无法绑定候选归属，拒绝切流"
         switch_nginx "$UPGRADE_FROM_PORT" "$OLD_PORT" || fail "续跑时 Nginx 切流失败"
         TRAFFIC_SWITCHED=1
-        ssh_exec "rm -- '$UPGRADE_MARKER'" || fail "维护升级状态未能清除"
+        ssh_exec "rm -- '$UPGRADE_MARKER' && rm -f -- '$UPGRADE_MARKER.reader-floor-v4'" || fail "维护升级状态未能清除"
       fi
     fi
     wait_for_health "$OLD_PORT" "$VSN" \
@@ -3018,6 +3093,13 @@ boot_guard_run() {
   printf '%s\n' \"\$GUARD_OUT\" | grep -E '^(JOURNAL_STORE=|journal_machine_version=)' || true
   "
 }
+# Current release's versioned probe must run while the exact old reader is
+# alive, before even the boot guard can reach incomplete rekey resume.
+if [ "$OFFLINE_UPGRADE" -eq 1 ]; then
+  offline_reader_proof before
+else
+  snapshot_old_reader
+fi
 BOOT_GUARD_OK=0
 if BOOT_GUARD_OUT="$(boot_guard_run)"; then
   BOOT_GUARD_OK=1
@@ -3027,6 +3109,7 @@ elif [ "$OFFLINE_UPGRADE" -eq 1 ] \
   # resume 之前先核对事务清单的目标名：外来候选的遗留事务绝不代为恢复（resume 会改写
   # 目录身份，恢复错目标后只能 reverse-rekey 返工）；清单不可读或目标名不是本候选 →
   # 拒绝并给处置提示。清单格式见重签工具文档（顶层字符串键 "new" = 完整 name@host）。
+  [ "$OLD_NODE_STOPPED" -eq 1 ] || fail "旧 writer 仍在线，拒绝自动恢复重签事务"
   JDIR_TXN="$(printf '%s\n' "${BOOT_GUARD_OUT:-}" | sed -n 's/^journal_data_dir=//p' | head -n 1)"
   # 清单由工具按固定契约写：顶层字符串键 "new"（完整 name@host，值域无引号字符），
   # sed 提取安全；取最新一份清单。
@@ -3103,8 +3186,12 @@ $(printf '%s\n' "${BOOT_GUARD_OUT:-}" | grep -E '^(BOOT_CONFIG=|JOURNAL_STORE=|j
   禁止停旧节点或绕过守卫。修复 release/数据目录可读性后以同一候选重试 api --offline。"
   fi
   offline_upgrade_db probe || fail "候选数据库预检未通过"
-  if [ "$OLD_NODE_STOPPED" -eq 0 ]; then UPGRADE_STOPPED_ACTIVE=1; fi
+  if [ "$OLD_NODE_STOPPED" -eq 0 ]; then
+    offline_reader_proof before
+    UPGRADE_STOPPED_ACTIVE=1
+  fi
   stop_old_node
+  if [ "$UPGRADE_STOPPED_ACTIVE" -eq 1 ]; then offline_reader_proof stopped; fi
   run_deploy_hook IMBOY_DEPLOY_POST_STOP_HOOK post_stop
   # B-31 ①：仅 C 类升级（candidate machine version > on-disk）做升级前一致性备份；
   # 同版本（A/B）跳过整库备份（不 cp -a 整个 Journal 目录、不产生 .preupgrade-*），
@@ -3243,7 +3330,7 @@ fi
 phase "完整迁移与最终检查"
 if [ "$OFFLINE_UPGRADE" -eq 1 ]; then
   offline_upgrade_db verify || fail "切流后数据库台账核验失败"
-  ssh_exec "rm -- '$UPGRADE_MARKER'" || fail "维护升级状态未能清除"
+  ssh_exec "rm -- '$UPGRADE_MARKER' && rm -f -- '$UPGRADE_MARKER.reader-floor-v4'" || fail "维护升级状态未能清除"
 elif [ "$SKIP_MIGRATE" -eq 1 ]; then
   log "跳过数据库迁移（--no-migrate）/ Skipping DB migrations"
 elif [ "$CURRENT_COLOR" = "none" ]; then
