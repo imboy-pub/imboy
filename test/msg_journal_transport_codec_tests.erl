@@ -935,6 +935,31 @@ decode_with_journal(Op, Args) ->
     {_, OpBin, WArgs} = decode_request(Line),
     imboy_journal_transport:decode_op(OpBin, WArgs, 5000).
 
+%% The projected intent's publication probe is exactly two opaque ETF args
+%% plus a timeout; settlement is three ETF args plus timeout. Keep the two
+%% adjacent lifecycle operations distinct on the real Journal decoder.
+enterprise_system_group_member_publication_wire_test() ->
+    Intent = #{identity => #{operation_id => <<1:128>>, group_id => 19, epoch => 1}},
+    Digest = crypto:hash(sha256, <<"owned projected member receipt">>),
+    Token = <<"held-parent-token">>,
+    Publish = enterprise_system_group_member_publication,
+    Settle = settle_enterprise_system_group_member_receipt,
+    Args = [Intent, Digest, 400],
+    Line = msg_journal_transport_codec:request(<<"rq-1">>, Publish, Args),
+    {_, OpBin, WArgs} = decode_request(Line),
+    ?assertEqual(lists:sort([<<"arg1_b64">>, <<"arg2_b64">>, <<"timeout_ms">>]),
+        lists:sort(maps:keys(WArgs))),
+    ?assertEqual({ok, {Publish, Intent, Digest, 400}}, decode_with_journal(Publish, Args)),
+    ?assertEqual({ok, {Settle, Intent, Digest, Token, 400}},
+        decode_with_journal(Settle, [Intent, Digest, Token, 400])),
+    ?assertEqual({error, <<"bad_request">>},
+        decode_with_journal(Publish, [Intent, <<0:8>>, 400])),
+    ?assertEqual({error, <<"bad_request">>},
+        imboy_journal_transport:decode_op(OpBin, WArgs#{<<"arg3_b64">> => maps:get(<<"arg2_b64">>, WArgs)}, 5000)),
+    ?assertEqual({ok, true, ?SERVER}, roundtrip_native(Publish, {ok, true, ?SERVER})),
+    ?assertEqual({ok, false, ?SERVER}, roundtrip_native(Publish, {ok, false, ?SERVER})),
+    ?assertEqual({ok, ok, ?SERVER}, roundtrip_native(Settle, {ok, ok, ?SERVER})).
+
 c2g_action_wire_args_roundtrip_through_journal_decode_test_() ->
     Proof = session_proof(),
     ReadReq = #{

@@ -490,6 +490,7 @@ wire_args(Op, [A1, Timeout]) when
     };
 wire_args(Op, [A1, A2, Timeout]) when
     Op =:= append_cs_device_ack;
+    Op =:= enterprise_system_group_member_publication;
     Op =:= append_cs_widget_event;
     Op =:= check_rtc_sender_at_head;
     Op =:= cs_conversation_replay;
@@ -512,7 +513,6 @@ wire_args(Op, [A1, A2, Timeout]) when
 wire_args(Op, [A1, A2, A3, Timeout]) when
     Op =:= mutate_enterprise_system_group_members;
     Op =:= enterprise_system_group_member_receipt;
-    Op =:= enterprise_system_group_member_publication;
     Op =:= settle_enterprise_system_group_member_receipt;
     Op =:= append_authorized_group_mute;
     Op =:= append_enterprise_channel;
