@@ -17,7 +17,7 @@
 %% The QR route supplies only a verified issuer, never an issuer from raw
 %% request fields. The PG fallback is selected only when no fence exists.
 -spec join_invited(pos_integer(), pos_integer(), pos_integer(), binary()) ->
-    {ok, journal_rejoined} | unowned | {error, term()}.
+    ok | {ok, journal_rejoined} | unowned | {error, term()}.
 join_invited(Gid, Uid, Issuer, RequestId) ->
     case
         elib_pg:with_tx(
@@ -25,6 +25,8 @@ join_invited(Gid, Uid, Issuer, RequestId) ->
                 case group_member_ds:authorize_journal_rejoin_tx(Conn, Gid, Uid, Issuer) of
                     {ok, Epoch, Capacity} ->
                         stage_invited_tx(Conn, Gid, Epoch, Uid, Issuer, Capacity, RequestId);
+                    {self_read_candidate, Epoch} when Uid =:= Issuer ->
+                        read_original_self_member(Gid, Epoch, Uid);
                     Other ->
                         Other
                 end
@@ -45,6 +47,21 @@ join_invited(Gid, Uid, Issuer, RequestId) ->
             {error, Reason};
         Other ->
             Other
+    end.
+
+%% No admission intent or append is reachable from the non-ordinary self-read
+%% tag. Later generations keep the existing ordinary request-matching contract.
+read_original_self_member(Gid, Epoch, Uid) ->
+    case application:get_env(imboy, journal_lease_tenant) of
+        {ok, {dedicated, Tenant}} when is_binary(Tenant), byte_size(Tenant) > 0 ->
+            case msg_journal_route_group_read:group_member_status(Gid, Tenant, Epoch, Uid, timeout()) of
+                {ok, {ok, active, 1}, _} -> ok;
+                {ok, {ok, _, _}, _} -> {error, invalid_group_invitation};
+                {ok, {ok, absent}, _} -> {error, invalid_group_invitation};
+                _ -> {error, group_rejoin_unavailable}
+            end;
+        _ ->
+            {error, journal_tenant_unavailable}
     end.
 
 stage_invited_tx(Conn, Gid, Epoch, Uid, Issuer, Capacity, RequestId) ->

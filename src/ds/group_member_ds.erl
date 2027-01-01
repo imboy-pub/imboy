@@ -191,7 +191,7 @@ join_group_after_capacity(Conn, JoinMode, Uid, Gid, Role) ->
 %% QR redemption has already verified its signed invitation. Keep the PG
 %% scope/policy checks under the normal locks before staging a WAL rejoin.
 -spec authorize_journal_rejoin_tx(pid(), pos_integer(), pos_integer(), pos_integer()) ->
-    unowned | {ok, pos_integer(), pos_integer()} | {error, term()}.
+    unowned | {ok, pos_integer(), pos_integer()} | {self_read_candidate, pos_integer()} | {error, term()}.
 authorize_journal_rejoin_tx(Conn, Gid, Uid, Issuer) ->
     ok = workspace_guard:abort_on_error(workspace_guard:ensure_writable_tx(Conn, {group, Gid})),
     ok = micro_community_access_repo:lock_group_tx(Conn, Gid),
@@ -202,9 +202,29 @@ authorize_journal_rejoin_tx(Conn, Gid, Uid, Issuer) ->
             ok = ensure_join_authorization(Conn, Gid, #{invite_issuer => Issuer}),
             ok = ensure_workspace_membership(Conn, Gid, Uid),
             case micro_community_access_ds:eligible_tx(Conn, Gid, Uid) of
-                true -> ordinary_rejoin_capacity(Conn, Gid, Uid, Epoch);
+                true ->
+                    case ordinary_rejoin_capacity(Conn, Gid, Uid, Epoch) of
+                        {error, journal_rejoin_requires_ordinary_member} when Uid =:= Issuer ->
+                            %% The same issuer is already locked as a current member.
+                            %% This tag never provides capacity for a rejoin or writes.
+                            privileged_self_read_candidate(Conn, Gid, Uid, Epoch);
+                        Result ->
+                            Result
+                    end;
                 false -> {error, discussion_access_denied}
             end
+    end.
+
+%% Only the documented privileged roles are eligible for this read-only
+%% exception. Undefined and guest roles preserve the previous denial.
+privileged_self_read_candidate(Conn, Gid, Uid, Epoch) ->
+    Sql = <<"SELECT role FROM public.group_member WHERE group_id=$1 AND user_id=$2 ",
+        "AND status=1 AND role IN (3,4,5)">>,
+    case elib_pg:query(Conn, Sql, [Gid, Uid]) of
+        {ok, [#{<<"role">> := Role}]} when Role =:= 3; Role =:= 4; Role =:= 5 ->
+            {self_read_candidate, Epoch};
+        {ok, _} -> {error, journal_rejoin_requires_ordinary_member};
+        {error, _} = Error -> Error
     end.
 
 ordinary_rejoin_capacity(Conn, Gid, Uid, Epoch) ->

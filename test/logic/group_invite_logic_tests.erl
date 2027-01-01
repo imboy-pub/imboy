@@ -234,3 +234,121 @@ check_self_qr(Status, Expected) ->
             end
         )
     end).
+
+%% Execute the production DS and its role=1 query (rather than mocking the DS
+%% as ordinary). The active issuer lock can succeed for an owner/admin even
+%% when the retained row fails the ordinary rejoin filter.
+privileged_self_qr_read_only_test() ->
+    check_privileged_qr(7, 4, {ok, [#{<<"id">> => 777}]}, {ok, {ok, active, 1}, peer}, ok).
+privileged_self_qr_revoked_test() ->
+    check_privileged_qr(7, 4, {ok, [#{<<"id">> => 777}]}, {ok, {ok, revoked, 2}, peer},
+        {error, invalid_group_invitation}).
+privileged_self_qr_absent_test() ->
+    check_privileged_qr(7, 4, {ok, [#{<<"id">> => 777}]}, {ok, {ok, absent}, peer},
+        {error, invalid_group_invitation}).
+privileged_self_qr_later_generation_denied_test() ->
+    check_privileged_qr(7, 4, {ok, [#{<<"id">> => 777}]}, {ok, {ok, active, 2}, peer},
+        {error, invalid_group_invitation}).
+privileged_self_qr_unavailable_test() ->
+    check_privileged_qr(7, 4, {ok, [#{<<"id">> => 777}]}, {error, timeout},
+        {error, group_rejoin_unavailable}).
+privileged_foreign_qr_keeps_ordinary_fence_test() ->
+    check_privileged_qr(8, 4, {ok, [#{<<"id">> => 777}]}, {ok, {ok, active, 1}, peer},
+        {error, journal_rejoin_requires_ordinary_member}).
+privileged_invalid_inviter_denied_before_hint_test() ->
+    check_privileged_qr(7, 4, {ok, []}, {ok, {ok, active, 1}, peer},
+        {error, invalid_group_invitation}).
+
+privileged_admin_self_qr_read_only_test() ->
+    check_privileged_qr(7, 3, {ok, [#{<<"id">> => 777}]}, {ok, {ok, active, 1}, peer}, ok).
+privileged_vice_owner_self_qr_read_only_test() ->
+    check_privileged_qr(7, 5, {ok, [#{<<"id">> => 777}]}, {ok, {ok, active, 1}, peer}, ok).
+undefined_role_self_qr_denied_test() ->
+    check_privileged_qr(7, 0, {ok, [#{<<"id">> => 777}]}, {ok, {ok, active, 1}, peer},
+        {error, journal_rejoin_requires_ordinary_member}).
+guest_self_qr_denied_test() ->
+    check_privileged_qr(7, 2, {ok, [#{<<"id">> => 777}]}, {ok, {ok, active, 1}, peer},
+        {error, journal_rejoin_requires_ordinary_member}).
+missing_role_self_qr_denied_test() ->
+    check_privileged_qr(7, absent, {ok, [#{<<"id">> => 777}]}, {ok, {ok, active, 1}, peer},
+        {error, journal_rejoin_requires_ordinary_member}).
+
+privileged_self_qr_invalid_token_denied_test() ->
+    pure_mock_fixture:run(fun() ->
+        pure_mock_fixture:with_mocks(
+            [
+                {config_ds, [{env, 2, fun(jwt_key, <<>>) -> ?KEY end}]},
+                {group_member_logic, [
+                    {get_group_capacity, 1, fun(_) -> error(unexpected_capacity) end},
+                    {join_group, 4, fun(_, _, _, _) -> error(unexpected_join) end}
+                ]}
+            ],
+            fun() ->
+                ?assertMatch({error, {403, _}}, group_invite_logic:redeem(7, 101, <<"badtoken">>)),
+                ?assertEqual(0, meck:num_calls(group_member_logic, get_group_capacity, 1)),
+                ?assertEqual(0, meck:num_calls(group_member_logic, join_group, 4))
+            end
+        )
+    end).
+
+check_privileged_qr(Uid, Role, InviterLock, RaStatus, Expected) ->
+    pure_mock_fixture:run(fun() ->
+        ok = application:set_env(imboy, journal_lease_tenant, {dedicated, <<"tenant">>}),
+        pure_mock_fixture:with_mocks(
+            [
+                {elib_pg, [
+                    {with_tx, 2, fun(F, _) ->
+                        try F(tx) catch throw:Reason -> {rollback, Reason} end
+                    end},
+                    {query, 3, fun
+                        (tx, <<"SELECT workspace_id FROM \"group\" WHERE id = $1 AND scope = 'workspace'">>, [101]) ->
+                            {ok, []};
+                        (tx, <<"SELECT role FROM public.group_member WHERE group_id=$1 AND user_id=$2 ",
+                            "AND status=1 AND role IN (3,4,5)">>, [101, 7]) ->
+                            case Role of
+                                R when R =:= 3; R =:= 4; R =:= 5 -> {ok, [#{<<"role">> => R}]};
+                                _ -> {ok, []}
+                            end;
+                        (tx, Sql, [101, Target]) when Target =:= Uid ->
+                            ?assertNotEqual(nomatch, binary:match(Sql, <<"gm.role=1">>)),
+                            ?assertNotEqual(nomatch, binary:match(Sql, <<"gm.status=1">>)),
+                            {ok, []}
+                    end}
+                ]},
+                {workspace_guard, [
+                    {ensure_writable_tx, 2, fun(tx, {group, 101}) -> ok end},
+                    {abort_on_error, 1, fun(ok) -> ok end}
+                ]},
+                {micro_community_access_repo, [{lock_group_tx, 2, fun(tx, 101) -> ok end}]},
+                {msg_journal_c2g_cutover_repo, [
+                    {dissolution_epoch_tx, 2, fun(tx, 101) -> {ok, 3} end}
+                ]},
+                {group_member_repo, [{lock_inviter_tx, 3, fun(tx, 101, 7) -> InviterLock end}]},
+                {micro_community_access_ds, [{eligible_tx, 3, fun(tx, 101, Target) when Target =:= Uid -> true end}]},
+                {group_rejoin_intent_repo, [
+                    {stage_tx, 4, fun(_, _, _, _) -> error(unexpected_intent) end},
+                    {fetch, 2, fun(_, _) -> error(unexpected_fetch) end}
+                ]},
+                {imboy_journal, [
+                    {group_member_status, 5, fun(101, <<"tenant">>, 3, 7, _) -> RaStatus end},
+                    {group_rejoin_context, 5, fun(_, _, _, _, _) -> error(unexpected_context) end},
+                    {rejoin_group, 9, fun(_, _, _, _, _, _, _, _, _) -> error(unexpected_rejoin) end}
+                ]}
+            ],
+            fun() ->
+                Opts = #{invite_issuer => 7, journal_request_id => crypto:hash(sha256, <<"qr">>)},
+                ?assertEqual(Expected, group_member_logic:join_group(<<"scan_qr_code">>, Uid, 101, Opts)),
+                ?assertEqual(1, meck:num_calls(group_member_repo, lock_inviter_tx, 3)),
+                ?assertEqual(0, meck:num_calls(group_rejoin_intent_repo, stage_tx, 4)),
+                ?assertEqual(0, meck:num_calls(group_rejoin_intent_repo, fetch, 2)),
+                ?assertEqual(0, meck:num_calls(imboy_journal, group_rejoin_context, 5)),
+                ?assertEqual(0, meck:num_calls(imboy_journal, rejoin_group, 9)),
+                ?assertEqual(0, meck:num_calls(elib_pg, execute, 3)),
+                ExpectedReads = case Uid =:= 7 andalso InviterLock =/= {ok, []} andalso lists:member(Role, [3, 4, 5]) of
+                    true -> 1;
+                    false -> 0
+                end,
+                ?assertEqual(ExpectedReads, meck:num_calls(imboy_journal, group_member_status, 5))
+            end
+        )
+    end).
