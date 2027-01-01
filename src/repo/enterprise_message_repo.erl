@@ -98,6 +98,12 @@ archive_direct_tx(Conn, MsgId) ->
 ) ->
     {ok, pos_integer()} | {error, term()}.
 insert_group_tx(Conn, MsgId, FromId, GroupId, MsgType, Payload) ->
+    case lock_pg_group_owner(Conn, GroupId) of
+        ok -> insert_pg_group(Conn, MsgId, FromId, GroupId, MsgType, Payload);
+        {error, _} = Error -> Error
+    end.
+
+insert_pg_group(Conn, MsgId, FromId, GroupId, MsgType, Payload) ->
     RowId = next_id(msg_c2g),
     Sql =
         <<
@@ -118,9 +124,24 @@ insert_group_tx(Conn, MsgId, FromId, GroupId, MsgType, Payload) ->
 -spec insert_system_group_tx(pid(), binary(), pos_integer(), pos_integer(), binary(), map()) ->
     {ok, pos_integer()} | {error, term()}.
 insert_system_group_tx(Conn, MsgId, From, Group, Kind, Body) ->
-    case msg_journal_c2g_cutover_repo:dissolution_epoch_tx(Conn, Group) of
-        unowned -> insert_pg_system_group(Conn, MsgId, From, Group, Kind, Body);
-        {ok, _} -> {error, group_not_pg_owned}
+    case lock_pg_group_owner(Conn, Group) of
+        ok -> insert_pg_system_group(Conn, MsgId, From, Group, Kind, Body);
+        {error, _} = Error -> Error
+    end.
+
+%% Global nonce authority may still be PG while this particular group has
+%% committed its Journal fence. Serialize on the same group row used by
+%% activation preparation, then inspect the fence under that lock. No legacy
+%% raw row or success receipt for an owned (or unverified) group.
+lock_pg_group_owner(Conn, Group) ->
+    case elib_pg:query(Conn, <<"SELECT id FROM public.\"group\" WHERE id=$1 FOR UPDATE">>, [Group]) of
+        {ok, [#{<<"id">> := Group}]} ->
+            case msg_journal_c2g_cutover_repo:group_epoch_tx(Conn, Group) of
+                unowned -> ok;
+                {ok, _} -> {error, group_not_pg_owned}
+            end;
+        {ok, _} -> {error, group_not_pg_owned};
+        {error, _} = Error -> Error
     end.
 
 insert_pg_system_group(Conn, MsgId, From, Group, Kind, Body) ->
