@@ -475,7 +475,7 @@ group_008_workspace_activation_recovery(Config) ->
                     error:{http_request_failed, {error, timeout}} -> response_timeout
                 end,
                 {ok, [#{<<"id">> := Gid}]} = elib_pg:query(
-                    <<"SELECT id FROM "group" WHERE workspace_id=$1">>, [Workspace]),
+                    <<"SELECT id FROM \"group\" WHERE workspace_id=$1">>, [Workspace]),
                 assert_creation_effects(Gid, Workspace, OwnerId, RequestId),
                 case Initial of
                     {response, R} -> Gid = extract_gid(R);
@@ -547,7 +547,7 @@ group_008_workspace_activation_recovery(Config) ->
 
 assert_creation_effects(Group, Workspace, Owner, RequestId) ->
     {ok, [#{<<"id">> := Group}]} = elib_pg:query(
-        <<"SELECT id FROM "group" WHERE workspace_id=$1">>, [Workspace]),
+        <<"SELECT id FROM \"group\" WHERE workspace_id=$1">>, [Workspace]),
     {ok, [#{<<"count">> := 2}]} = elib_pg:query(
         <<"SELECT count(*) AS count FROM group_member WHERE group_id=$1 AND status=1">>,
         [Group]),
