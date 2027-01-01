@@ -34,9 +34,12 @@ reserve_reply(Req,Ctx,Alias,G,Kind,Key,Digest,Input)->
 %% the original signature window when a background mutation is recovered.
 signed_deadline(Req)->
     try
-        Raw=cowboy_req:header(<<"x-imboy-timestamp">>,Req),
-        S=binary_to_integer(Raw),true=integer_to_binary(S)=:=Raw,
-        {ok,(S+300)*1000}
+        case cowboy_req:header(<<"x-imboy-timestamp">>,Req) of
+            Raw when is_binary(Raw) ->
+                S=binary_to_integer(Raw),true=integer_to_binary(S)=:=Raw,
+                {ok,(S+300)*1000};
+            _ -> {error,security_gate_closed}
+        end
     catch _:_->{error,security_gate_closed} end.
 
 classify(Ctx,G) ->

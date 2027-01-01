@@ -69,7 +69,7 @@ info(Ctx) ->
 -spec with_config(
     fun((map(), fun(), pos_integer()) -> R),
     moderation_detector_transport:ctx()
-) -> R.
+) -> R | {error, not_ready}.
 with_config(Fun, Ctx) ->
     case moderation_detector_transport:enabled() of
         true -> with_enabled_config(Fun, Ctx);
@@ -184,7 +184,7 @@ normalize_fields(_, _Acc) ->
     map(),
     pos_integer(),
     fun((map()) -> R)
-) -> R.
+) -> R | {error, moderation_detector_transport:error_reason()}.
 call(Transport, Endpoint, Method, Request, Deadline, Validator) ->
     case moderation_detector_transport:enabled() of
         true -> enabled_call(Transport, Endpoint, Method, Request, Deadline, Validator);

@@ -314,15 +314,14 @@ baseline_sql() ->
 %% Inverse of the member_baseline jsonb written by prepare_tx/3.
 -spec decode_baseline(binary()) -> map().
 decode_baseline(Encoded) ->
-    maps:fold(
-        fun(Uid, #{<<"muted_until_ms">> := Mute}, Acc) ->
-            Acc#{
-                binary_to_integer(Uid) => #{version => 1, status => active, muted_until_ms => Mute}
-            }
-        end,
-        #{},
-        jsone:decode(Encoded)
-    ).
+    case jsone:decode(Encoded) of
+        Map when is_map(Map) ->
+            maps:fold(fun(Uid, #{<<"muted_until_ms">> := Mute}, Acc) ->
+                Acc#{binary_to_integer(Uid) => #{version => 1, status => active, muted_until_ms => Mute}}
+            end, #{}, Map);
+        Invalid ->
+            erlang:error({badmap, Invalid})
+    end.
 
 %% A durable Journal command is not rolled back by a slow PG projector.
 %% During healthy operation give the projection a bounded opportunity to

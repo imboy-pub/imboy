@@ -41,3 +41,6 @@ decode_baseline_restores_frozen_members_test() ->
         )
     ),
     ?assertEqual(#{}, msg_journal_c2g_cutover_repo:decode_baseline(<<"{}">>)).
+
+decode_baseline_non_object_fails_closed_test() ->
+    ?assertError({badmap, []}, msg_journal_c2g_cutover_repo:decode_baseline(<<"[]">>)).

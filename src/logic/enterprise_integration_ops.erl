@@ -175,7 +175,7 @@ set_display_name_cas_tx(Conn, SystemId, ExpectedVersion, DisplayName)
          byte_size(DisplayName) >= 1, byte_size(DisplayName) =< 256 ->
     %% Same system lock as target configuration mutation, before advisory target locks.
     case enterprise_integration_system_repo:lock_tx(Conn, SystemId) of
-        {ok, #{<<"configuration_version">> := ExpectedVersion}} ->
+        {ok, #{<<"configuration_version">> := ExpectedVersion}} when SystemId > 0 ->
             case enterprise_announcement_group_revision:prepare_display_tx(Conn, SystemId) of
                 ok -> enterprise_integration_system_repo:update_display_name_cas_tx(
                     Conn, SystemId, ExpectedVersion, DisplayName);

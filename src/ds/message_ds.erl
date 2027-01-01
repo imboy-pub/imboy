@@ -797,7 +797,7 @@ send_pull_offline_msg(Uid, DID) ->
     ok.
 
 %% 发送离线消息（v2.0 格式）
--spec sent_offline_msg(integer(), binary(), binary(), list()) -> ok.
+-spec sent_offline_msg(pos_integer() | binary(), binary(), binary(), list()) -> ok.
 sent_offline_msg(_Uid, _DID, _Type, []) ->
     ok;
 sent_offline_msg(Uid, DID, Type, [Row | Tail]) ->

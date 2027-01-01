@@ -54,7 +54,7 @@ authorize(_Scope, _Uid, _Rec) ->
 %% decision. The caller passes this tuple to the atomic Journal append.
 -spec admission_precondition(binary(), integer(), map()) ->
     {ok, {binary(), pos_integer(), binary()}} | false.
-admission_precondition(<<"org_dm">>, Uid, Rec) ->
+admission_precondition(<<"org_dm">>, Uid, Rec) when is_integer(Uid), Uid > 0 ->
     case {parse_org_dm_ref(scope_ref(Rec)), maps:get(<<"path">>, Rec, undefined)} of
         {{ok, Org, Conv}, Path} when is_binary(Path), Path =/= <<>> ->
             case org_dm_participant_state(Uid, Org, Conv) of

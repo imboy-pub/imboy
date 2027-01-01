@@ -159,7 +159,7 @@ face2face_save(Code, Gid, Uid) ->
         valid_face2face_code(Code) andalso is_integer(Gid) andalso Gid > 0 andalso
             Gid =< 9223372036854775807
     of
-        true ->
+        true when Gid > 0 ->
             try group_ds:face2face_save(Code, Gid, Uid) of
                 {ok, _} = Result ->
                     Result;
@@ -871,7 +871,7 @@ add(Count, Uid, Type, MemberUids, ScopeCtx, Title) ->
     {ok, integer(), accepted | replayed}
     | {error, request_id_conflict | create_not_accepted | binary()}
     | {error, {create_recovery_expired | create_resource_unavailable, integer() | undefined}}
-    | {error, {integer(), binary()}}.
+    | {error, {integer(), binary()}} | {error, ?ERR_WORKSPACE_ARCHIVED}.
 add_with_receipt(
     _Count, _Uid, _Type, _MemberUids, {Scope, _}, _RequestId, _Title, _RecoverOnly
 ) when
@@ -937,7 +937,7 @@ normalize_receipt_payload(Uid, MemberUids, Title) ->
 ) ->
     {ok, integer(), accepted | replayed}
     | {error, binary()}
-    | {error, {integer(), binary()}}
+    | {error, {integer(), binary()}} | {error, ?ERR_WORKSPACE_ARCHIVED}
     | {error, request_id_conflict | create_not_accepted | binary()}
     | {error, {create_recovery_expired | create_resource_unavailable, integer() | undefined}}.
 first_accept_with_receipt(
@@ -962,7 +962,7 @@ first_accept_with_receipt(_Count, Uid, Type, Norm, <<"personal">>, _WsId, Reques
 -spec run_first_accept_tx(integer(), integer(), map(), binary(), integer(), binary(), binary()) ->
     {ok, integer(), accepted | replayed}
     | {error, binary()}
-    | {error, {integer(), binary()}}
+    | {error, {integer(), binary()}} | {error, ?ERR_WORKSPACE_ARCHIVED}
     | {error, request_id_conflict | create_not_accepted | binary()}
     | {error, {create_recovery_expired | create_resource_unavailable, integer() | undefined}}.
 run_first_accept_tx(Uid, Type, Norm, Scope, WorkspaceId, RequestId, Digest) ->

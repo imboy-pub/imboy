@@ -815,6 +815,20 @@ authorize_c2c_third_party_denies_test_() ->
         end
     ).
 
+%% Invalid/missing C2C scope metadata must deny before any membership lookup.
+authorize_c2c_invalid_ref_denies_test() ->
+    Base = #{<<"scope">> => <<"c2c">>},
+    ?assertNot(attach_logic:authorize(2, Base)),
+    lists:foreach(
+        fun(Ref) ->
+            ?assertNot(attach_logic:authorize(2, Base#{<<"scope_ref">> => Ref}))
+        end,
+        [null, undefined, 42, [<<"c2c:1:2">>], <<>>, <<"invalid">>]
+    ),
+    ValidRef = Base#{<<"scope_ref">> => <<"c2c:1:2">>},
+    ?assertNot(attach_logic:authorize(0, ValidRef)),
+    ?assertNot(attach_logic:authorize(-1, ValidRef)).
+
 %% group：同一 statement 校验 active 当前世代与 attachment anchor
 authorize_group_member_grants_test_() ->
     ?WITH_MECKS(

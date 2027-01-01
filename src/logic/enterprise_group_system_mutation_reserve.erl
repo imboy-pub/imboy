@@ -192,9 +192,9 @@ intent(#{<<"state">>:= State,<<"operation_id">>:=Id,<<"organization_id">>:=Org,
         Kind=kind(K),
         #{<<"max_active">>:=Max,<<"deadline_ms">>:=Deadline,<<"targets">>:=RawTargets}=
             jsone:decode(InputBin),
-        Targets=targets(Kind,RawTargets),
-        Expected=maps:from_list([expected(X)||X<-jsone:decode(ExpectedBin)]),
-        Revs=lists:sort([revision(X)||X<-jsone:decode(RevsBin)]),
+        Targets=targets(Kind,require_list(RawTargets)),
+        Expected=maps:from_list([expected(X)||X<-require_list(jsone:decode(ExpectedBin))]),
+        Revs=lists:sort([revision(X)||X<-require_list(jsone:decode(RevsBin))]),
         true=hash(Revs)=:=ED,
         {ok,#{identity=>#{tenant=>T,organization_id=>Org,source_id=>S,group_id=>G,epoch=>E,
             operation_id=>Id,request_digest=>D,parent_revision=>PR,parent_token_digest=>crypto:hash(sha256,Token),
@@ -204,6 +204,11 @@ intent(#{<<"state">>:= State,<<"operation_id">>:=Id,<<"organization_id">>:=Org,
             parent_token=>Token,revisions=>Revs}}
     catch _:_->{error,invalid_system_member_intent} end;
 intent(_) -> {error,invalid_system_member_intent}.
+
+%% A persisted array cannot be interpreted as a scalar, null or object.
+-spec require_list(term()) -> list().
+require_list(X) when is_list(X)->X;
+require_list(X)->erlang:error({bad_generator,X}).
 
 expected(#{<<"user_id">>:=U,<<"status">>:= <<"absent">>})->{U,absent};
 expected(#{<<"user_id">>:=U,<<"status">>:= <<"active">>,<<"version">>:=V,<<"rank">>:=R})->{U,{active,V,R}};

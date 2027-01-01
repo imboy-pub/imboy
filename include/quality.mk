@@ -165,8 +165,12 @@ GRADUALIZE_EXCLUDE := src/imboy_pb.erl src/lib/elib_str.erl \
                       src/mcp/barrel_mcp_protocol.erl src/mcp/barrel_mcp_registry.erl \
                       src/mcp/barrel_mcp_session.erl src/mcp/barrel_mcp_tasks.erl \
                       src/mcp/barrel_mcp_schema.erl src/mcp/barrel_mcp_uri_template.erl
+# Pinned upstream compatibility specs include OTP28 timer nominal time/0;
+# the upstream Gradualizer self-check explicitly imports this directory.
+# This is a type environment input, not a diagnostic filter or exclusion.
 GRADUALIZER_OPTS ?= -pa ebin $(addprefix -pa ,$(wildcard deps/*/ebin)) \
-                    -I $(CURDIR)/include --no_color --fmt_location brief
+                    -I $(CURDIR)/include --specs_override_dir $(GRADUALIZER_DIR)/priv/extra_specs \
+                    --no_color --fmt_location brief
 # OTP 29 的 match_alias_pats 尚未被上游适配。
 GRADUALIZER_ERLC_OPTS = -I include -I src -pa ebin +debug_info +nowarn_match_alias_pats
 

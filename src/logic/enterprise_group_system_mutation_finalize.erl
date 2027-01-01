@@ -148,7 +148,7 @@ terminal(#{<<"state">>:= <<"completed">>,<<"response_digest">>:=D}=Row)->
 
 ctx(#{<<"organization_id">>:=O,<<"source_id">>:=S,<<"credential_id">>:=C,
         <<"normalized_input">>:=Input})->
-    M=jsone:decode(Input),#{authentication=>hmac,source_kind=>integration_system,source_id=>S,
+    M=decode_map(Input),#{authentication=>hmac,source_kind=>integration_system,source_id=>S,
         integration_system_id=>S,organization_id=>O,credential_id=>C,principal_user_id=>null,
         correlation_id=>maps:get(<<"correlation_id">>,M,null)}.
 
@@ -163,7 +163,7 @@ result(#{<<"mutation_kind">>:=Kind,<<"group_id">>:=G,
         <<"projection_summary">>:=SummaryBin,<<"normalized_input">>:=InputBin}=Row)->
     #{decision:=committed,receipt:=#{effects:=Effects}}=receipt(Row),
     Changed=length([E||#{changed:=true}=E<-Effects]),Same=length(Effects)-Changed,
-    Input=jsone:decode(InputBin),Summary=jsone:decode(SummaryBin),
+    Input=decode_map(InputBin),Summary=decode_map(SummaryBin),
     Base=#{<<"group_id">>=>G},
     case Kind of
         <<"add">>->Base#{<<"member_count">>=>maps:get(<<"member_count">>,Summary),
@@ -207,11 +207,19 @@ emit(C,Ctx,G,#{<<"operation_id">>:=Id},Result)->
 recover_page(Cursor,Timeout)->
     case ?R:recovery_page(Cursor,16,Timeout) of
         {ok,[]}->{ok,<<>>,[]};
-        {ok,Rows}->
-            Ids=[maps:get(<<"operation_id">>,Row)||Row<-Rows],
+        {ok,[First|Rest]}->
+            Ids=[maps:get(<<"operation_id">>,First)|[maps:get(<<"operation_id">>,Row)||Row<-Rest]],
             Outcomes=[{Id,advance(Id,Timeout)}||Id<-Ids],
             {ok,lists:last(Ids),Outcomes};
         E->E
+    end.
+%% Persisted JSON is authoritative only after its expected object shape.
+%% Preserve the old maps:get badmap failure instead of treating invalid input as empty.
+-spec decode_map(binary()) -> map().
+decode_map(Bytes)->
+    case jsone:decode(Bytes) of
+        M when is_map(M)->M;
+        Other->erlang:error({badmap,Other})
     end.
 must({error,R})->throw({abort_tx,R});
 must(X)->X.

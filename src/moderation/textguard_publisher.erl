@@ -66,7 +66,7 @@
 %% ===================================================================
 
 %% @doc 按配置启动（supervision 接线归 T19/T20；当前显式启动）。
--spec start_link() -> {ok, pid()} | {error, term()}.
+-spec start_link() -> gen_server:start_ret().
 start_link() ->
     start_link(#{}).
 
@@ -74,7 +74,7 @@ start_link() ->
 %%%
 %%% Opts：`transport` / `reconcile_interval_ms` / `cas_max_retries` /
 %%% `cas_retry_backoff_ms` / `publish_timeout_ms`。
--spec start_link(map()) -> {ok, pid()} | {error, term()}.
+-spec start_link(map()) -> gen_server:start_ret().
 start_link(Opts) when is_map(Opts) ->
     case moderation_detector_transport:enabled() of
         false -> {error, textguard_disabled};

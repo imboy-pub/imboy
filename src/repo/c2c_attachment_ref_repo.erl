@@ -3,7 +3,7 @@
 
 %% Preserve conversation access for unbound legacy uploads. Once bound, an
 %% independent surviving message is required after a global deletion.
--spec recipient_allowed(pos_integer(), pos_integer(), pid() | undefined) -> boolean().
+-spec recipient_allowed(pos_integer(), pos_integer(), epgsql:connection() | undefined) -> boolean().
 recipient_allowed(Id, Uid, Conn) ->
     Sql = <<
         "SELECT coalesce(bool_or(t.event_id IS NULL),true) AS allowed "
@@ -16,7 +16,7 @@ recipient_allowed(Id, Uid, Conn) ->
     Result =
         case Conn of
             undefined -> elib_pg:query(Sql, [Id, Uid]);
-            _ -> elib_pg:query(Conn, Sql, [Id, Uid])
+            C when is_pid(C) -> elib_pg:query(C, Sql, [Id, Uid])
         end,
     case Result of
         {ok, [#{<<"allowed">> := true}]} -> true;

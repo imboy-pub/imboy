@@ -20,7 +20,7 @@ list(Query) when is_list(Query) ->
         After = resolve(maps:get(<<"cursor">>, Params, undefined), Filter),
         case enterprise_webhook_repo:page_deliveries_admin(Filter, After, Size + 1) of
             {ok, Rows} when length(Rows) > Size ->
-                {Items, _} = lists:split(Size, Rows),
+                {[_ | _] = Items, _} = lists:split(Size, Rows),
                 reply(Items, Size, cursor(lists:last(Items), Filter));
             {ok, Rows} when is_list(Rows) -> reply(Rows, Size, null);
             _ ->

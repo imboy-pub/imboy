@@ -826,11 +826,10 @@ schedule_partition_poll(State) ->
         max(1, maps:get(retry_after_ms, Entry) - Now)
      || {_Partition, Entry} <- maps:to_list(maps:get(partition_retries, State, #{}))
     ],
-    Delay =
-        case Pending of
-            [] -> Base;
-            _ -> min(Base, lists:min(Pending))
-        end,
+    %% Base and each pending retry delay are milliseconds. Folding from Base
+    %% is the same minimum for empty and nonempty lists, without requiring
+    %% the analyzer to infer that the original Pending is nonempty.
+    Delay = lists:foldl(fun erlang:min/2, Base, Pending),
     Ref = erlang:send_after(Delay, self(), poll),
     State#{idle_poll => Ref, consecutive_failures => 0, retry_delay_ms => Delay}.
 

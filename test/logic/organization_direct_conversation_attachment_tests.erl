@@ -132,6 +132,12 @@ adapter_revision() ->
         ],
         fun() ->
             Rec = #{<<"scope_ref">> => ?REF, <<"path">> => ?KEY},
+            %% Invalid caller IDs must fail before any member/peer/attachment lookup.
+            ?assertNot(attach_logic_scope_adapter:admission_precondition(<<"org_dm">>, 0, Rec)),
+            ?assertNot(attach_logic_scope_adapter:admission_precondition(<<"org_dm">>, -1, Rec)),
+            ?assertEqual(0, meck:num_calls(organization_direct_conversation_access_ds, attachment_member, 2)),
+            ?assertEqual(0, meck:num_calls(organization_direct_conversation_repo, conversation_peer, 3)),
+            ?assertEqual(0, meck:num_calls(msg_journal_organization_member_revision, precondition, 2)),
             put(created_ms, 101),
             put(member_precondition, {ok, member_guard(101)}),
             ?assertEqual(

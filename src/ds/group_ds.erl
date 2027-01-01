@@ -313,7 +313,7 @@ check_avatar(_NonMap) ->
 %% @doc 创建群组（事务版本）
 %% @return integer() 创建的群组ID
 -spec create_group(pid(), integer() | binary(), integer(), binary(), integer(), integer()) ->
-    integer().
+    pos_integer().
 create_group(Conn, Gid, Uid, Now, Type, JoinLimit) ->
     %% 【TSID 修复】group.id 是 BIGINT NOT NULL 且无 default。
     %% BIGSERIAL→TSID 迁移后必须预生成 id；缺失 id 会触发 NOT NULL 违反，
@@ -340,7 +340,7 @@ create_group(Conn, Gid, Uid, Now, Type, JoinLimit) ->
 %% 调用方（group_logic:add/5）须先完成 Workspace Owner/Member 角色校验。
 %% scope/workspace_id 创建后不可变（§1.4.2 规则 9）。
 -spec create_scoped_group(pid(), integer(), integer(), binary(), integer(), binary(), integer()) ->
-    integer().
+    pos_integer().
 create_scoped_group(Conn, Gid, Uid, Now, Type, Scope, WorkspaceId) ->
     GMap = #{
         id => Gid,
@@ -355,7 +355,7 @@ create_scoped_group(Conn, Gid, Uid, Now, Type, Scope, WorkspaceId) ->
 
 %% @doc 建群公共实现：INSERT 群行 + 创建者群主成员行（同事务）
 %% （create_group/6 与 create_scoped_group/7 共用，行为一致）
--spec do_create_group(pid(), map(), integer(), binary()) -> integer().
+-spec do_create_group(pid(), map(), integer(), binary()) -> pos_integer().
 do_create_group(Conn, GMap, Uid, _Now) ->
     Gid_for_insert = maps:get(id, GMap),
     %% 【一致性修复】INSERT 失败时 throw，让外层 with_tx 回滚事务，
@@ -542,7 +542,7 @@ ensure_face2face_quota(Conn, Uid) ->
 
 %% @doc 面对面建群 - 保存（事务版本）
 %% @return {ok, binary()} | {error, Reason}
--spec face2face_save(binary(), integer(), integer()) ->
+-spec face2face_save(binary(), pos_integer(), integer()) ->
     {ok, binary()} | {error, binary() | atom()} | {rollback, term()}.
 face2face_save(Code, Gid, Uid) ->
     elib_pg:with_tx(fun(Conn) ->

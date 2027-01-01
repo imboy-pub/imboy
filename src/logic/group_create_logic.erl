@@ -84,7 +84,7 @@ add_personal(_, Uid, Type, MemberUids, Title) ->
 %% personal 预置 join_limit=1，workspace 走归档写守卫 + scoped 创建），
 %% 外加初始名 title 与群行同事务（§6.4：群初始名称目标字段固定为 title）。
 -spec create_group_in_receipt_tx(pid(), integer(), integer(), map(), binary(), integer(), binary()) ->
-    integer().
+    pos_integer().
 create_group_in_receipt_tx(Conn, Uid, Type, Norm, <<"personal">>, _WorkspaceId, Now) ->
     Gid = group_ds:create_group(Conn, 0, Uid, Now, Type, 1),
     ok = group_create_logic:set_initial_title_tx(Conn, Gid, maps:get(title, Norm)),
@@ -203,7 +203,7 @@ workspace_organization_id_tx(Conn, WorkspaceId) ->
 %% + 初始成员入群（非 active workspace_member 仍由 DS 层 abort 整体回滚）。
 -spec create_workspace_group_tx(
     any(), integer(), integer(), [integer()], integer(), binary(), binary()
-) -> {ok, integer()}.
+) -> {ok, pos_integer()}.
 create_workspace_group_tx(Conn, Uid, Type, MemberUids4, WorkspaceId, Title, Now) ->
     Gid = elib_tsid:generate(group_info),
     Gid2 = group_ds:create_scoped_group(

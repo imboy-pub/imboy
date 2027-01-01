@@ -19,7 +19,10 @@ project(C,P,S,#{event_type:= <<"group.member.system.item.v1">>,payload:=Payload}
         {ok,[#{<<"receipt">>:=Bytes}]}=elib_pg:query(C,
             <<"SELECT public.fn_egsm_projected_receipt($1,$2) AS receipt">>,[Op,Digest]),
         #{decision:=committed,receipt:=Receipt,receipt_digest:=Digest}=safe_term(Bytes),
-        ok=?CODEC:verify_followup(P,S,Event,Receipt)
+        case ?CODEC:verify_followup(P,S,Event,Receipt) of
+            ok->ok;
+            {error,_}=Failure->erlang:error({badmatch,Failure})
+        end
     catch
         Class:_ ->
             logger:warning("Enterprise group member followup projection failed class=~p", [Class]),

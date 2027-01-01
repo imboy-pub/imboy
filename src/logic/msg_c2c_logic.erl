@@ -359,7 +359,7 @@ journal_context(MsgId, CurrentUid, ToId, Data) ->
     SenderDid = maps:get(<<"sender_did">>, Data, <<>>),
     Reply = reply_reference(Data, MsgType, Payload),
     #{
-        now_ts := ServerTs,
+        now_ts := ServerTs, now_ms := ServerMs,
         created_at_rfc := CreatedAt,
         accepted_at_rfc := AcceptedAt,
         expire_at_rfc := ExpireAt
@@ -368,7 +368,7 @@ journal_context(MsgId, CurrentUid, ToId, Data) ->
     ValidBody = valid_journal_body(MsgType, JournalPayload, Data, ToId, SenderDid, Reply, ExpireAt),
     ConversationKeys = msg_c2c_journal_payload:conversation_context_keys(Data),
     case
-        ConversationKeys =/= error andalso
+        ConversationKeys =/= error andalso is_integer(ServerMs) andalso
             ValidBody andalso Action =:= <<>> andalso E2EE =:= null andalso
             ValidReply andalso
             is_binary(SenderDid) andalso byte_size(SenderDid) > 0
@@ -398,7 +398,7 @@ journal_context(MsgId, CurrentUid, ToId, Data) ->
             },
             Context = maps:merge(Context0, ConversationKeys),
             case msg_journal_c2c_event:encode(Context) of
-                {ok, Event} -> {ok, Context, Event};
+                {ok, Event} -> {ok, Context#{server_ts_ms => ServerMs}, Event};
                 {error, _} = Error -> Error
             end;
         false ->
@@ -454,8 +454,8 @@ journal_plain_text(Payload, ToId, SenderDid) ->
         maps:get(<<"sender_did">>, Payload, SenderDid) =:= SenderDid andalso
         is_binary(maps:get(<<"sender_dtype">>, Payload, <<>>)).
 
-journal_c2c_committed(Kind, Context, To, Partition, JournalSeq, Event, Mapping) ->
-    #{msg_id := MsgId, server_ts := ServerTs} = Context,
+journal_c2c_committed(Kind, #{msg_id := MsgId, server_ts_ms := ServerMs} = Context, To,
+    Partition, JournalSeq, Event, Mapping) when is_integer(ServerMs) ->
     case
         msg_journal_c2c_sequence:map(
             JournalSeq,
@@ -464,7 +464,7 @@ journal_c2c_committed(Kind, Context, To, Partition, JournalSeq, Event, Mapping) 
         )
     of
         {ok, ConvSeq} ->
-            Ack = message_policy:build_server_ack(MsgId, elib_dt:rfc3339_to(ServerTs, millisecond)),
+            Ack = message_policy:build_server_ack(MsgId, ServerMs),
             self() ! {journal_commit_ack, Ack#{<<"conv_seq">> => ConvSeq}},
             _ =
                 case Kind of
@@ -817,7 +817,7 @@ c2c_input(MsgId, CurrentUid, Data) ->
         pass ->
             IsFriend = ToId > 0 andalso friend_ds:is_friend(ToId, CurrentUid),
             case IsFriend andalso user_logic:is_online(ToId) of
-                true ->
+                true when ToId > 0 ->
                     Msg = Data#{
                         <<"from">> => ec_cnv:to_binary(CurrentUid),
                         <<"server_ts">> => elib_dt:millisecond()

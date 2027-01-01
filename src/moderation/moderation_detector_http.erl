@@ -133,7 +133,7 @@ request_options(Ctx) ->
     end.
 
 %% 发布面配置：http_base_url + publish_token（独立于检测 token）。
--spec with_publish_config(fun((binary(), binary(), proplists:proplist()) -> R)) -> R.
+-spec with_publish_config(fun((binary(), binary(), proplists:proplist()) -> R)) -> R | {error, not_ready}.
 with_publish_config(Fun) ->
     case moderation_detector_transport:enabled() of
         true -> with_enabled_publish_config(Fun);
@@ -162,7 +162,7 @@ with_enabled_publish_config(Fun) ->
 %% 配置装载（fail-closed：缺配置 = not_ready）
 %% ===================================================================
 
--spec with_config(fun((binary(), binary(), proplists:proplist()) -> R)) -> R.
+-spec with_config(fun((binary(), binary(), proplists:proplist()) -> R)) -> R | {error, not_ready}.
 with_config(Fun) ->
     case moderation_detector_transport:enabled() of
         true -> with_enabled_config(Fun);
@@ -272,7 +272,7 @@ normalize_fields(_, _Acc) ->
     proplists:proplist(),
     fun((binary()) -> R),
     map()
-) -> R.
+) -> R | {error, moderation_detector_transport:error_reason()}.
 request(Method, Path, Body, BaseUrl, Token, Deadline, Conf, Validator, Opts) ->
     case moderation_detector_transport:enabled() of
         true -> enabled_request(Method, Path, Body, BaseUrl, Token, Deadline, Conf, Validator, Opts);

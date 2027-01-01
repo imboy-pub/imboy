@@ -992,12 +992,18 @@ authorize(<<"public">>, _Uid, _Rec) ->
 authorize(<<"private">>, Uid, Rec) ->
     Uid =:= maps:get(<<"creator_user_id">>, Rec, 0) orelse
         authorize_legacy_channel_avatar(Uid, maps:get(<<"path">>, Rec, undefined));
-authorize(<<"c2c">>, Uid, Rec) ->
-    Ref = scope_ref(Rec),
-    case is_binary(Ref) andalso conv_key_vo:c2c_members(Ref) of
-        {ok, {A, B}} when Uid =:= A; Uid =:= B -> attachment_ds:authorize_c2c_access(Uid, Rec);
+authorize(<<"c2c">>, Uid, Rec) when is_integer(Uid), Uid > 0 ->
+    case scope_ref(Rec) of
+        Ref when is_binary(Ref) ->
+            case conv_key_vo:c2c_members(Ref) of
+                {ok, {A, B}} when Uid =:= A; Uid =:= B ->
+                    attachment_ds:authorize_c2c_access(Uid, Rec);
+                _ -> false
+            end;
         _ -> false
     end;
+authorize(<<"c2c">>, _Uid, _Rec) ->
+    false;
 authorize(<<"group">>, Uid, Rec) ->
     case maps:get(<<"path">>, Rec, undefined) of
         ObjectKey when is_binary(ObjectKey), ObjectKey =/= <<>> ->
