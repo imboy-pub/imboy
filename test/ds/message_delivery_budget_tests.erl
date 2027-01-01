@@ -426,6 +426,17 @@ pg_body() ->
         %% 事实滞留：慢端降级期间事实仍可回读（补齐来源不丢）。
         Rows1 = msg_c2g_ds:read_msg(?BE14_PG_UID, 10, undefined),
         ?assertEqual(3, length(Rows1)),
+        %% Real PG recipient timeline -> exact reconnect WS envelope. The
+        %% delivered body carries the business msg_id and authority facts.
+        Frames = [message_ds:offline_envelope(<<"C2G">>, Row) || Row <- Rows1],
+        ?assertEqual([1, 2, 3], lists:sort([maps:get(<<"conv_seq">>, F) || F <- Frames])),
+        ?assertEqual(
+            lists:sort([maps:get(<<"msg_id">>, Row) || Row <- Rows1]),
+            lists:sort([maps:get(<<"id">>, F) || F <- Frames])
+        ),
+        ?assert(lists:all(fun(F) ->
+            maps:get(<<"created_at">>, F) =:= elib_dt:rfc3339_to(?BE14_PG_AT)
+        end, Frames)),
         %% 删除：timeline 行删除后被读路径尊重（不复活）。
         {ok, _} = elib_pg:execute(
             <<"DELETE FROM msg_c2g_timeline WHERE to_uid = $1 AND msg_id = $2">>,
