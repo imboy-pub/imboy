@@ -45,7 +45,7 @@
 -export([find_path_by_group_file/2]).
 
 %% @doc 单 statement 校验群附件的当前世代边界。
--export([authorize_group_access/2]).
+-export([authorize_group_access/2, group_view_projection_state/4]).
 -export([authorize_channel_scope/2, channel_scope_access_sql/0]).
 -export([authorize_group_scope/2]).
 -export([
@@ -54,7 +54,7 @@
     authorize_upload_scope_tx_retryable/4
 ]).
 %% 真库回归直接执行生产 SQL，避免用 mock/字符串包含断言替代 PostgreSQL 语义。
--export([group_access_sql/1]).
+-export([group_access_sql/1, group_view_projection_sql/1]).
 
 -include_lib("eunit/include/eunit.hrl").
 -include("log.hrl").
@@ -538,7 +538,7 @@ find_by_path(ObjectKey) ->
     Sql = [
         <<"SELECT ">>,
         metadata_columns(),
-        <<" FROM ">>,
+        <<", anchor_conv_seq, group_file_id FROM ">>,
         tablename(),
         <<" WHERE path = $1 AND status >= 0 LIMIT 1">>
     ],
@@ -623,21 +623,53 @@ authorize_group_access(ObjectKey, Uid) ->
             false
     end.
 
+%% Internal wait hint only: no reservation state confers download permission.
+%% Require the same group membership, history generation and parent predicates as
+%% ordinary group access, and exact reservation identity; never use this to mint.
+-spec group_view_projection_state(binary(), pos_integer(), binary(), pos_integer()) ->
+    pending | committed | none.
+group_view_projection_state(Key, Id, ScopeRef, Uid) when
+    is_binary(Key), Key =/= <<>>, is_integer(Id), Id > 0,
+    is_binary(ScopeRef), ScopeRef =/= <<>>, is_integer(Uid), Uid > 0
+->
+    case elib_pg:query(group_view_projection_sql(tablename()), [Key, Uid, Id, ScopeRef]) of
+        {ok, [#{
+            <<"state">> := State,
+            <<"group_id">> := Gid,
+            <<"journal_epoch">> := Epoch,
+            <<"journal_member_version">> := Version
+        }]} when
+            is_integer(Epoch), Epoch > 0, is_integer(Version), Version > 0,
+            (State =:= <<"pending">> orelse State =:= <<"committed">>)
+        ->
+            case msg_journal_c2g_cutover_repo:current_member(Gid, Uid, Epoch, Version) of
+                ok when State =:= <<"pending">> -> pending;
+                ok -> committed;
+                _ -> none
+            end;
+        _ -> none
+    end;
+group_view_projection_state(_, _, _, _) ->
+    none.
+
+-spec group_view_projection_sql(binary()) -> binary().
+group_view_projection_sql(Tb) ->
+    Base = group_access_base_sql(
+        Tb,
+        <<", r.state">>,
+        <<"JOIN public.c2g_attachment_reservation r ON r.attachment_id=a.id ">>
+    ),
+    <<Base/binary,
+        "AND a.id=$3 AND a.scope_ref=$4 AND a.status=1 AND a.lifecycle_state='live' ",
+        "AND a.group_file_id IS NULL AND cutover.cutover_epoch>0 ",
+        "AND ((r.state='pending' AND a.anchor_conv_seq IS NULL) ",
+        "OR (r.state='committed' AND a.anchor_conv_seq IS NOT NULL ",
+        "AND history_window.start_seq<=a.anchor_conv_seq))">>.
+
 -spec group_access_sql(binary()) -> binary().
 group_access_sql(Tb) ->
-    Entitlement = micro_community_access_repo:predicate_sql(<<"grp.id">>, <<"$2">>),
-    ScopeSql = resource_scope_access_sql(),
-    {_Columns, Joins, Active} = group_history_access_repo:history_window_sql(),
-    <<"WITH authorized AS (SELECT DISTINCT gmg.group_id, ",
-        "COALESCE(cutover.cutover_epoch,0) AS journal_epoch, ",
-        "history_window.member_version AS journal_member_version FROM ", Tb/binary, " a ",
-        "JOIN public.group_member_generation gmg ",
-        " ON a.scope_ref = gmg.group_id::text AND gmg.user_id = $2 ", " AND gmg.end_seq IS NULL ",
-        "JOIN public.group_member gm ON gm.group_id = gmg.group_id ",
-        " AND gm.user_id = gmg.user_id AND gm.status = 1 ",
-        "JOIN public.\"group\" grp ON grp.id = gmg.group_id AND grp.status = 1 ", Joins/binary,
-        "WHERE a.path = $1 AND a.scope = 'group' AND a.status >= 0 AND ", Entitlement/binary,
-        " AND ", Active/binary, <<" ">>/binary, ScopeSql/binary,
+    Base = group_access_base_sql(Tb, <<>>, <<>>),
+    <<"WITH authorized AS (", Base/binary,
         "AND ((a.group_file_id IS NULL AND a.anchor_conv_seq IS NOT NULL ",
         "      AND history_window.start_seq <= a.anchor_conv_seq) ",
         " OR (a.group_file_id IS NOT NULL AND EXISTS (",
@@ -650,6 +682,22 @@ group_access_sql(Tb) ->
         "SELECT count(*)=1 AS allowed, min(group_id) AS group_id, ",
         "min(journal_epoch) AS journal_epoch, min(journal_member_version) AS journal_member_version ",
         "FROM authorized">>.
+
+group_access_base_sql(Tb, SelectExtra, JoinExtra) ->
+    Entitlement = micro_community_access_repo:predicate_sql(<<"grp.id">>, <<"$2">>),
+    ScopeSql = resource_scope_access_sql(),
+    {_Columns, Joins, Active} = group_history_access_repo:history_window_sql(),
+    <<"SELECT DISTINCT gmg.group_id, ",
+        "COALESCE(cutover.cutover_epoch,0) AS journal_epoch, ",
+        "history_window.member_version AS journal_member_version", SelectExtra/binary,
+        " FROM ", Tb/binary, " a ", JoinExtra/binary,
+        "JOIN public.group_member_generation gmg ",
+        " ON a.scope_ref = gmg.group_id::text AND gmg.user_id = $2 ", " AND gmg.end_seq IS NULL ",
+        "JOIN public.group_member gm ON gm.group_id = gmg.group_id ",
+        " AND gm.user_id = gmg.user_id AND gm.status = 1 ",
+        "JOIN public.\"group\" grp ON grp.id = gmg.group_id AND grp.status = 1 ", Joins/binary,
+        "WHERE a.path = $1 AND a.scope = 'group' AND a.status >= 0 AND ", Entitlement/binary,
+        " AND ", Active/binary, <<" ">>/binary, ScopeSql/binary>>.
 
 %% @doc 频道附件的父级范围资格；订阅/付费/频道角色仍由原逻辑裁决。
 -spec authorize_channel_scope(integer(), integer()) -> boolean().

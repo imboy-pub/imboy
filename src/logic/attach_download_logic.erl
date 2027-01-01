@@ -32,7 +32,9 @@ view_url_with_expiry(Uid, ObjectKey) ->
         {ok, Rec} ->
             case attach_logic:authorize(Uid, Rec) of
                 true -> authorized_mint_view(Rec, ObjectKey);
-                false -> {error, forbidden}
+                false -> maybe_wait_for_group_projection(
+                    Uid, ObjectKey, Rec, fun authorized_mint_view/2
+                )
             end;
         {error, not_found} ->
             {error, forbidden};
@@ -67,10 +69,62 @@ web_view_url_with_expiry(Uid, ObjectKey) ->
         {ok, Rec} ->
             case attach_logic:authorize(Uid, Rec) of
                 true -> web_authorized_mint(Rec, ObjectKey);
-                false -> {error, forbidden}
+                false -> maybe_wait_for_group_projection(
+                    Uid, ObjectKey, Rec, fun web_authorized_mint/2
+                )
             end;
         _ ->
             {error, forbidden}
+    end.
+
+%% A live Journal message can arrive just before its PG anchor transaction
+%% commits. One short wait is only a hint, never an authorization decision.
+%% Each DB call is independent; no transaction/connection is held by the wait.
+maybe_wait_for_group_projection(
+    Uid,
+    Key,
+    #{
+        <<"id">> := Id,
+        <<"path">> := Key,
+        <<"scope">> := <<"group">>,
+        <<"scope_ref">> := ScopeRef,
+        <<"status">> := 1,
+        <<"lifecycle_state">> := <<"live">>,
+        <<"anchor_conv_seq">> := null,
+        <<"group_file_id">> := null
+    },
+    Mint
+) when is_integer(Id), Id > 0, is_binary(ScopeRef), ScopeRef =/= <<>> ->
+    case attachment_ds:group_view_projection_state(Key, Id, ScopeRef, Uid) of
+        pending ->
+            timer:sleep(500),
+            retry_group_view(Uid, Key, Id, ScopeRef, Mint);
+        committed ->
+            %% Anchor committed after the initial lookup/denial.
+            retry_group_view(Uid, Key, Id, ScopeRef, Mint);
+        _ ->
+            {error, forbidden}
+    end;
+maybe_wait_for_group_projection(_, _, _, _) ->
+    {error, forbidden}.
+
+retry_group_view(Uid, Key, Id, ScopeRef, Mint) ->
+    case attachment_ds:find_by_path(Key) of
+        {ok, #{
+            <<"id">> := Id,
+            <<"path">> := Key,
+            <<"scope">> := <<"group">>,
+            <<"scope_ref">> := ScopeRef,
+            <<"status">> := 1,
+            <<"lifecycle_state">> := <<"live">>,
+            <<"group_file_id">> := null,
+            <<"anchor_conv_seq">> := Seq
+        } = Current} when is_integer(Seq), Seq > 0 ->
+            case attach_logic:authorize(Uid, Current) of
+                true -> Mint(Current, Key);
+                false -> {error, forbidden}
+            end;
+        _ -> {error, forbidden}
     end.
 
 web_authorized_mint(

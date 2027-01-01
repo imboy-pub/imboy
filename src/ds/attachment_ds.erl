@@ -26,7 +26,7 @@
 
 -export([find_path_by_id/1]).
 -export([find_path_by_group_file/2]).
--export([authorize_group_access/2, authorize_c2c_access/2]).
+-export([authorize_group_access/2, authorize_c2c_access/2, group_view_projection_state/4]).
 -export([authorize_channel_scope/2]).
 -export([authorize_group_scope/2]).
 -export([ensure_upload_scope_tx/3]).
@@ -331,6 +331,11 @@ authorize_c2c_access(_, _) ->
 -spec authorize_group_access(binary(), integer()) -> boolean().
 authorize_group_access(ObjectKey, Uid) ->
     attachment_repo:authorize_group_access(ObjectKey, Uid).
+
+-spec group_view_projection_state(binary(), pos_integer(), binary(), pos_integer()) ->
+    pending | committed | none.
+group_view_projection_state(Key, Id, ScopeRef, Uid) ->
+    attachment_repo:group_view_projection_state(Key, Id, ScopeRef, Uid).
 
 %% @doc 在同一发帖事务连接上绑定作者的全部媒体附件
 -spec bind_moment_scope_ref(

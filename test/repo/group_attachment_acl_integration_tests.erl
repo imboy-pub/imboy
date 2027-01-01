@@ -8,6 +8,7 @@
 
 -include_lib("eunit/include/eunit.hrl").
 -include_lib("epgsql/include/epgsql.hrl").
+-export([projection_hint_matrix/1]).
 
 -define(USER_CURRENT, 91080101).
 -define(USER_NEW, 91080102).
@@ -42,7 +43,8 @@ run(State) ->
                 authorization_matrix(Conn),
                 legacy_anchor_fallback_matrix(Conn),
                 action_recipient_matrix(Conn),
-                member_public_keys_matrix(Conn)
+                member_public_keys_matrix(Conn),
+                projection_hint_matrix(State)
             end)}
     ].
 
@@ -338,6 +340,184 @@ authorization_matrix(Conn) ->
     after
         ok = squery(Conn, <<"ROLLBACK">>)
     end.
+
+%% Exact production group view SQL, real current schema and runtime role.
+%% The synthetic writer deliberately holds the materialized facts uncommitted
+%% while a separate reader proves no early ACL grant. The real definer binds
+%% the exact message/recipient snapshot/archive; normal ACL remains definitive.
+projection_hint_matrix(#{conn := Conn} = State) ->
+    Control = maps:get(control_conn, State, Conn),
+    seed_acl_rows(Control),
+    ok = squery(Control, <<
+        "INSERT INTO msg_journal_c2g_cutover "
+        "(group_id,cutover_epoch,pg_high_water_seq,member_baseline) "
+        "VALUES(91080201,1,0,'{}');"
+        "INSERT INTO c2g_attachment_reservation "
+        "(attachment_id,msg_id,creator_user_id,group_id,object_key,request_hash) VALUES "
+        "(91080513,'msg-ga/chat-null',91080101,91080201,'ga/chat-null',repeat('a',64)),"
+        "(91080519,'msg-ga/unbound',91080101,91080201,'ga/unbound',repeat('b',64))"
+    >>),
+    verify_projection_roles(Control, Conn),
+    Key = <<"ga/chat-null">>,
+    ?assertEqual([{91080201, 1, 1, <<"pending">>}], projection_hint(
+        Conn, Key, ?USER_CURRENT, 91080513, <<"91080201">>
+    )),
+    ?assertNot(allowed(Conn, Key, ?USER_CURRENT)),
+    ?assertEqual([], projection_hint(Conn, Key, 999999, 91080513, <<"91080201">>)),
+    ?assertEqual([], projection_hint(Conn, Key, ?USER_CURRENT, 91080519, <<"91080201">>)),
+    ?assertEqual([], projection_hint(Conn, Key, ?USER_CURRENT, 91080513, <<"91080202">>)),
+    ?assertEqual([], projection_hint(
+        Conn, <<"ga/absent">>, ?USER_CURRENT, 91080513, <<"91080201">>
+    )),
+    ?assertNot(allowed(Conn, <<"ga/unbound">>, ?USER_CURRENT)),
+    projection_writer_window(State, Key, 91080513, 91080777, 10, $a, false),
+    ?assertEqual([{91080201, 1, 1, <<"committed">>}], projection_hint(
+        Conn, Key, ?USER_CURRENT, 91080513, <<"91080201">>
+    )),
+    ?assert(allowed(Conn, Key, ?USER_CURRENT)),
+    ?assertEqual([], projection_hint(Conn, Key, ?USER_NEW, 91080513, <<"91080201">>)),
+    ?assertNot(allowed(Conn, Key, ?USER_NEW)),
+    %% Both anchor and revocation become visible together in the second
+    %% window. A valid earlier pending hint cannot authorize after revoke.
+    projection_writer_window(State, <<"ga/unbound">>, 91080519, 91080778, 30, $b, true),
+    ?assertEqual([], projection_hint(
+        Conn, <<"ga/unbound">>, ?USER_CURRENT, 91080519, <<"91080201">>
+    )),
+    ?assertNot(allowed(Conn, <<"ga/unbound">>, ?USER_CURRENT)),
+    ?assertNot(allowed(Conn, Key, ?USER_CURRENT)).
+
+%% The attachment capability role is deliberately not the ordinary table
+%% owner. The product's runtime login owns ordinary tables and inherits this
+%% capability role after migration; SET ROLE to the bare role drops ownership.
+verify_projection_roles(Control, Reader) ->
+    ok = squery(Control, <<"SET ROLE v5_app_runtime">>),
+    try
+        ?assertMatch({ok, _, [{<<"v5_app_runtime">>}]}, epgsql:equery(
+            Control, <<"SELECT current_role::text">>, []
+        )),
+        ?assertMatch({ok, _, [{91080513, <<"pending">>}]}, epgsql:equery(
+            Control, <<"SELECT attachment_id,state FROM c2g_attachment_reservation WHERE attachment_id=91080513">>, []
+        )),
+        ?assertMatch({error, #error{code = <<"42501">>}}, epgsql:equery(
+            Control, <<"SELECT object_key FROM c2g_attachment_reservation">>, []
+        )),
+        ?assertMatch({error, #error{code = <<"42501">>}}, epgsql:equery(
+            Control, attachment_repo:group_access_sql(<<"public.attachment">>),
+            [<<"ga/chat-null">>, ?USER_CURRENT]
+        )),
+        ?assertMatch({error, #error{code = <<"42501">>}}, epgsql:equery(
+            Control, attachment_repo:group_view_projection_sql(<<"public.attachment">>),
+            [<<"ga/chat-null">>, ?USER_CURRENT, 91080513, <<"91080201">>]
+        ))
+    after
+        ok = squery(Control, <<"RESET ROLE">>)
+    end,
+    %% The normal marker suite can use its bootstrap owner. The dedicated
+    %% target additionally supplies a separate real non-superuser login.
+    case Reader =:= Control of
+        true -> ok;
+        false ->
+            ?assertMatch({ok, _, [{true, true, true, true, true, false}]}, epgsql:equery(
+                Reader, <<
+                    "SELECT NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls),"
+                    "pg_has_role(current_user,'v5_app_runtime','USAGE'),"
+                    "has_table_privilege('public.group_member_generation','SELECT'),"
+                    "has_column_privilege('public.c2g_attachment_reservation','attachment_id','SELECT'),"
+                    "has_column_privilege('public.c2g_attachment_reservation','state','SELECT'),"
+                    "has_column_privilege('public.c2g_attachment_reservation','object_key','SELECT') "
+                    "FROM pg_roles WHERE rolname=current_user"
+                >>, []
+            )),
+            io:format("GROUP_VIEW_REAL_NON_SUPER_RUNTIME_INHERITANCE_OK~n")
+    end.
+
+projection_writer_window(#{conn := Reader, server := Server, db := Db} = State, Key, Id, Row, Seq, Hex, Revoke) ->
+    %% Fixture materialization uses the control writer, not the ordinary archive
+    %% connection: the read target is intentionally independent of archive DDL
+    %% permissions. The actual binding function executes under its runtime role.
+    WriterOpts = maps:get(projection_writer_opts, State, inttest_marker_db:connect_opts(Server, Db)),
+    Parent = self(),
+    Token = make_ref(),
+    {Pid, Mon} = spawn_monitor(fun() ->
+        {ok, Writer} = inttest_marker_db:safe_connect(WriterOpts),
+        try
+            ok = squery(Writer, <<"BEGIN">>),
+            Msg = <<"msg-", Key/binary>>,
+            ok = equery(Writer, <<
+                "INSERT INTO msg_c2g(id,topic_id,from_id,to_id,msg_id,msg_type,e2ee,payload,created_at,sender_did) "
+                "VALUES($1,0,91080101,91080201,$2,'file',NULL,jsonb_build_object('uri',$3::text),now(),'qa-projection')"
+            >>, [Row, Msg, Key]),
+            ok = equery(Writer, <<
+                "INSERT INTO msg_store(id,chat_type,conv_key,conv_seq,msg_id,msg_type,from_id,group_id,payload,created_at,server_ts) "
+                "VALUES($1,'c2g','c2g:91080201',$2,$3,'file',91080101,91080201,"
+                "jsonb_build_object('uri',$4::text)::text,now(),now())"
+            >>, [Row, Seq, Msg, Key]),
+            ok = equery(Writer, <<
+                "INSERT INTO msg_c2g_recipient_snapshot(msg_id,from_id,to_gid,conv_seq,recipient_uids,created_at) "
+                "VALUES($1,91080101,91080201,$2,ARRAY[91080101]::bigint[],now())"
+            >>, [Msg, Seq]),
+            ok = squery(Writer, <<"SET LOCAL ROLE v5_app_runtime">>),
+            ?assertMatch({ok, _, [{<<"v5_app_runtime">>}]}, epgsql:equery(
+                Writer, <<"SELECT current_role::text">>, []
+            )),
+            ?assertMatch({ok, _, [{Id, true}]}, epgsql:equery(Writer, <<
+                "SELECT * FROM public.fn_c2g_attachment_project($1,91080101,91080201,$2,$3,$4)"
+            >>, [Msg, Seq, Key, binary:copy(<<Hex>>, 64)])),
+            case Revoke of
+                true ->
+                    ok = squery(Writer, <<
+                        "INSERT INTO msg_journal_c2g_member_revocation "
+                        "(group_id,cutover_epoch,user_id,member_version,partition_seq) "
+                        "VALUES(91080201,1,91080101,2,31)"
+                    >>);
+                false -> ok
+            end,
+            Parent ! {Token, uncommitted},
+            receive
+                {Token, commit} -> timer:sleep(250)
+            after 5000 -> error(projection_fixture_commit_not_requested)
+            end,
+            ok = squery(Writer, <<"COMMIT">>),
+            Parent ! {Token, committed}
+        after
+            epgsql:close(Writer)
+        end
+    end),
+    try
+        receive
+            {Token, uncommitted} -> ok;
+            {'DOWN', Mon, process, Pid, Reason} -> error({projection_fixture_writer, Reason})
+        after 5000 -> error(projection_fixture_not_ready)
+        end,
+        ?assertEqual([{91080201, 1, 1, <<"pending">>}], projection_hint(
+            Reader, Key, ?USER_CURRENT, Id, <<"91080201">>
+        )),
+        ?assertNot(allowed(Reader, Key, ?USER_CURRENT)),
+        Pid ! {Token, commit},
+        receive
+            {Token, committed} -> ok;
+            {'DOWN', Mon, process, Pid, Reason2} -> error({projection_fixture_writer, Reason2})
+        after 5000 -> error(projection_fixture_not_committed)
+        end,
+        receive
+            {'DOWN', Mon, process, Pid, normal} -> ok;
+            {'DOWN', Mon, process, Pid, Reason3} -> error({projection_fixture_writer, Reason3})
+        after 5000 -> error(projection_fixture_not_closed)
+        end
+    after
+        case is_process_alive(Pid) of
+            true -> exit(Pid, kill);
+            false -> ok
+        end,
+        erlang:demonitor(Mon, [flush])
+    end.
+
+projection_hint(Conn, Key, Uid, Id, Scope) ->
+    {ok, _, Rows} = epgsql:equery(
+        Conn, attachment_repo:group_view_projection_sql(<<"public.attachment">>),
+        [Key, Uid, Id, Scope]
+    ),
+    Rows.
 
 %% 旧客户端兜底绑定（purpose="attachment" 旧合同不落 anchor_msg_id）：
 %% bind_group_attachment_anchors/6 在 anchor_msg_id 零命中时按 payload
