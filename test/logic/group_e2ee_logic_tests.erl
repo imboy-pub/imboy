@@ -2,6 +2,7 @@
 -include_lib("eunit/include/eunit.hrl").
 -include("eunit_setup.hrl").
 -include("group_role.hrl").
+-include("msg_e2ee_enabled_fixture.hrl").
 
 %%%===================================================================
 %%% @doc 群级 E2EE 开关与 fail-closed 门测试（P0-B B4）
@@ -158,17 +159,66 @@ gate_rejects_plaintext_when_required_test_() ->
 
 gate_allows_encrypted_when_required_test_() ->
     ?WITH_MECKS(
-        [
+        e2ee_enabled_frame_mecks(required) ++ [
             {group_ds, [
                 {'e2ee_mode', 1, fun(42) -> {ok, 1} end}
             ]}
         ],
         fun() ->
+            assert_e2ee_enabled_frame_fixture(),
             ?assertEqual(
                 ok,
                 msg_c2g_logic:group_e2ee_gate(
                     42, <<"text">>, <<>>, encrypted_e2ee(), <<"{\"e2ee\":true}">>
                 )
+            )
+        end
+    ).
+
+%% Even if the feature is compiled, an explicitly OFF deployment cannot admit
+%% ciphertext. A previously committed encrypted group must not downgrade to
+%% plaintext. No database mode read is needed for the rejected ciphertext.
+gate_rejects_encrypted_when_global_off_test_() ->
+    ?WITH_MECKS(
+        [
+            {imboy_feature, [
+                {'compiled', 1, fun
+                    (e2ee) -> true;
+                    (Feature) -> meck:passthrough([Feature])
+                end}
+            ]},
+            {config_ds, [
+                {'cached_policy_values', 0, fun() ->
+                    {ok, #{
+                        <<"product_profile">> => standard,
+                        <<"capabilities">> => #{storage_mode => archived, e2ee_mode => disabled},
+                        <<"features">> => #{e2ee => false}
+                    }}
+                end}
+            ]},
+            {group_ds, [
+                {'e2ee_mode', 1, fun(42) -> {ok, 1} end}
+            ]},
+            {elib_metric, [
+                {'increment', 1, fun(_) -> ok end}
+            ]}
+        ],
+        fun() ->
+            ?assertEqual(
+                {error, <<"e2ee_disabled">>},
+                msg_c2g_logic:group_e2ee_gate(
+                    42, <<"text">>, <<>>, encrypted_e2ee(), <<"{\"e2ee\":true}">>
+                )
+            ),
+            ?assertEqual(0, meck:num_calls(group_ds, e2ee_mode, 1)),
+            ?assertEqual(
+                {error, <<"encrypted_message_required">>},
+                msg_c2g_logic:group_e2ee_gate(42, <<"text">>, <<>>, null, <<"{\"plain\":1}">>)
+            ),
+            ?assertEqual(1, meck:num_calls(group_ds, e2ee_mode, 1)),
+            ?assertEqual(
+                1,
+                meck:num_calls(elib_metric, increment, [group_e2ee_plaintext_rejected_total])
             )
         end
     ).
