@@ -33,6 +33,14 @@ if [ "${1:-}" = "elvis" ]; then
   exec bash "$(dirname "${BASH_SOURCE[0]}")/classify-elvis.sh" "$@"
 fi
 
+# Gradualizer is governed by a reviewed per-finding/tool-profile baseline.
+# Only explicitly unregistered, proof-validated x64 profile returns 4 for unchanged legacy policy.
+if [ "${1:-}" = "gradualizer" ]; then
+  finding_rc=0
+  bash "$(dirname "${BASH_SOURCE[0]}")/classify-gradualizer.sh" "$@" || finding_rc=$?
+  [ "$finding_rc" -eq 4 ] || exit "$finding_rc"
+fi
+
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DEFAULT_KNOWN="${REPO_ROOT}/.qa/known-failures.yaml"
 

@@ -106,8 +106,10 @@ pre-push:
         files=$(for f in $files; do [ -f "$f" ] && echo "$f"; done)
         [ -z "$files" ] && exit 0
         [ -x tools/gradualizer/bin/gradualizer ] || { echo "⚠️ 未安装 Gradualizer，跳过（make gradualizer-setup 安装）"; exit 0; }
+        [ "$(cat tools/gradualizer/PINNED 2>/dev/null)" = 23533d7eb7541d8a146a507e837fdfff6499a202 ] &&
+          [ -f tools/gradualizer/priv/extra_specs/timer.specs.erl ] || { echo "Gradualizer pinned compatibility specs missing; run make gradualizer-setup"; exit 1; }
         pa="-pa ebin"; for d in deps/*/ebin; do [ -d "$d" ] && pa="$pa -pa $d"; done
-        out=$(tools/gradualizer/bin/gradualizer $pa -I "$PWD/include" --no_color --fmt_location brief $files 2>&1) && exit 0
+        out=$(tools/gradualizer/bin/gradualizer $pa -I "$PWD/include" --no_color --fmt_location brief --specs_override_dir "$PWD/tools/gradualizer/priv/extra_specs" $files 2>&1) && exit 0
         failing=$(printf '%s\n' "$out" | grep -oE '^src/[^:]+\.erl' | sort -u)
         if [ -z "$failing" ]; then
           echo "⚠️ Gradualizer 运行异常（非类型错误），放行（CI 兜底）:"

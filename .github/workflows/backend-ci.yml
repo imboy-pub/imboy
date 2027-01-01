@@ -249,6 +249,9 @@ jobs:
       - name: Check nightly QA summary
         run: python3 -m unittest discover -s test/scripts/imboy -p test_nightly_summary.py -v
 
+      - name: Gradualizer finding ratchet fixture contracts
+        run: python3 -B -m unittest discover -s test/scripts/imboy -p test_gradualizer_findings.py -v
+
       - name: Check LEE-5 evidence guard regressions (no PostgreSQL)
         run: |
           python3 -m venv "$RUNNER_TEMP/lee5-python"

@@ -169,18 +169,21 @@ GRADUALIZE_EXCLUDE := src/imboy_pb.erl src/lib/elib_str.erl \
 # the upstream Gradualizer self-check explicitly imports this directory.
 # This is a type environment input, not a diagnostic filter or exclusion.
 GRADUALIZER_OPTS ?= -pa ebin $(addprefix -pa ,$(wildcard deps/*/ebin)) \
-                    -I $(CURDIR)/include --specs_override_dir $(GRADUALIZER_DIR)/priv/extra_specs \
-                    --no_color --fmt_location brief
+                    -I $(CURDIR)/include --no_color --fmt_location brief \
+                    --specs_override_dir $(CURDIR)/$(GRADUALIZER_DIR)/priv/extra_specs
 # OTP 29 的 match_alias_pats 尚未被上游适配。
 GRADUALIZER_ERLC_OPTS = -I include -I src -pa ebin +debug_info +nowarn_match_alias_pats
 
 .PHONY: gradualizer-setup
 gradualizer-setup: ## 拉取并构建 Gradualizer escript（pin 版本）
-	@test -x $(GRADUALIZER) || { \
+	@test -d $(GRADUALIZER_DIR) || { \
 		git clone https://github.com/josefs/Gradualizer.git $(GRADUALIZER_DIR) && \
 		git -C $(GRADUALIZER_DIR) checkout $(GRADUALIZER_REF) && \
-		git -C $(GRADUALIZER_DIR) rev-parse HEAD > $(GRADUALIZER_DIR)/PINNED && \
-		$(MAKE) -C $(GRADUALIZER_DIR) escript ERLC_OPTS="$(GRADUALIZER_ERLC_OPTS)"; }
+		git -C $(GRADUALIZER_DIR) rev-parse HEAD > $(GRADUALIZER_DIR)/PINNED; }
+	@python3 .qa/gradualizer-findings.py verify-tool-inputs --repo . --flags="$(GRADUALIZER_ERLC_OPTS)"
+	@rm -f $(GRADUALIZER_DIR)/.imboy-build-receipt.json
+	@$(MAKE) -B -C $(GRADUALIZER_DIR) escript ERLC_OPTS="$(GRADUALIZER_ERLC_OPTS)"
+	@python3 .qa/gradualizer-findings.py record-tool-build --repo . --flags="$(GRADUALIZER_ERLC_OPTS)"
 	@echo "✅ Gradualizer ready ($(GRADUALIZER_REF))"
 
 .PHONY: gradualize
@@ -196,18 +199,9 @@ gradualize-layer: ## 分层门禁（单发模式，用于转绿层）: make grad
 
 .PHONY: gradualize-audit
 gradualize-audit: ## 全仓逐模块审计（预算制，基线期）: make gradualize-audit
-	@mkdir -p .gradualizer/logs; rm -f .gradualizer/logs/*.log; fail=0; total=0; \
-	for f in $(filter-out $(GRADUALIZE_EXCLUDE),$(shell find src -name '*.erl' -type f | LC_ALL=C sort)); do \
-		case "$$f" in *_tests.erl) continue;; esac; \
-		total=$$((total+1)); \
-		log=.gradualizer/logs/$$(basename $$f .erl).log; \
-		if ! $(GRADUALIZER) $(GRADUALIZER_OPTS) $$f > $$log 2>&1; then \
-			fail=$$((fail+1)); echo "❌ $$f"; \
-		fi; \
-	done; \
-	echo "== gradualize-audit: modules=$$total failing=$$fail budget=$(GRADUALIZE_BUDGET)"; \
-	echo "gradualizer_failing $$fail" > .gradualizer/metrics.txt; \
-	test $$fail -le $(GRADUALIZE_BUDGET)
+	@python3 .qa/gradualizer-findings.py audit --repo . --tool "$(GRADUALIZER)" \
+		--pin "$(GRADUALIZER_REF)" --budget "$(GRADUALIZE_BUDGET)" \
+		--opts="$(GRADUALIZER_OPTS)" --exclude $(GRADUALIZE_EXCLUDE)
 
 .PHONY: gradualize-baseline
 gradualize-baseline: ## 从最近一次 gradualize-audit 日志重建 pre-push ratchet 基线（入仓，只准减不准增）

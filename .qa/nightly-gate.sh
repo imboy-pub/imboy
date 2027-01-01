@@ -35,8 +35,14 @@ run_gate() {  # run_gate <logfile> <cmd...>；退出码 = gate 命令退出码�
   local rc=0
   [ "$GATE" != dialyze ] || rm -f dialyze-last.log "${logfile}.raw"
   local statuses
-  "$@" 2>&1 | tee "$logfile"
-  statuses=("${PIPESTATUS[@]}")
+  if [ "$GATE" = gradualizer ]; then
+    # One immutable snapshot per attempt; retry may never reuse first raw logs.
+    GRADUALIZER_AUDIT_DIR="${logfile}.gradualizer" "$@" 2>&1 | tee "$logfile"
+    statuses=("${PIPESTATUS[@]}")
+  else
+    "$@" 2>&1 | tee "$logfile"
+    statuses=("${PIPESTATUS[@]}")
+  fi
   rc=${statuses[0]}
   if [ "${statuses[1]}" -ne 0 ]; then return 3; fi
   if [ "$GATE" = dialyze ] && [ -f dialyze-last.log ]; then
@@ -107,6 +113,13 @@ rc2=$?
 
 if [ "$rc2" -eq 0 ]; then
   echo "== nightly-gate: retry rc=0 -> 校验结果后分类首跑失败"
+  if [ "$GATE" = gradualizer ]; then
+    # Budget/tool failures and findings must not be waived by a retry rc=0.
+    # Classify the matching retry for evidence, then preserve the first red result.
+    "$CLASSIFY" "$GATE" "$RETRY_LOG" --gate-rc "$rc2" || true
+    capture_classify "$LOGFILE" --gate-rc "$rc1"
+    exit $?
+  fi
   if [ "$GATE" = dialyze ]; then
     # rc=0 alone is insufficient: validate retry frame before declaring flaky.
     retry_check="$("$CLASSIFY" "$GATE" "$RETRY_LOG" --gate-rc 0 2>&1)"
