@@ -53,7 +53,10 @@ wrong_targets_test() ->
         )
     end).
 
-connection_bypass_rejected_test() ->
+connection_bypass_rejected_test_() ->
+    pure_mock_fixture:isolated(fun connection_bypass_rejected/0).
+
+connection_bypass_rejected() ->
     with_env(fun() ->
         with_epgsql(fun() ->
             meck:expect(epgsql, connect, fun(_) -> error(unexpected_connection) end),
@@ -70,11 +73,18 @@ connection_bypass_rejected_test() ->
         end)
     end).
 
-old_owner_rejected_before_settings_test() ->
+old_owner_rejected_before_settings_test_() ->
+    pure_mock_fixture:isolated(fun old_owner_rejected_before_settings/0).
+
+old_owner_rejected_before_settings() ->
     with_env(fun() ->
         with_epgsql(fun() ->
-            meck:expect(epgsql, connect, fun(_) -> {ok, synthetic_connection} end),
-            meck:expect(epgsql, equery, fun(synthetic_connection, _, []) ->
+            meck:expect(epgsql, connect, fun(Opts) ->
+                ?assertEqual(opts(), Opts),
+                {ok, synthetic_connection}
+            end),
+            meck:expect(epgsql, equery, fun(synthetic_connection, Sql, []) ->
+                ?assertEqual(owner_query(), Sql),
                 {ok, [], [
                     {<<"delivery_v3_mc">>,
                         <<"Owned by MC run mc-20261008T083109Z; synthetic micro-community test data only">>}
@@ -85,27 +95,44 @@ old_owner_rejected_before_settings_test() ->
                 {error, owned_target_rejected},
                 micro_community_owned_http_fixture:connect_owned(opts())
             ),
+            ?assertEqual(1, meck:num_calls(epgsql, connect, '_')),
+            ?assertEqual(1, meck:num_calls(epgsql, equery, '_')),
             ?assertEqual(1, meck:num_calls(epgsql, close, '_')),
+            ?assertEqual(1, meck:num_calls(epgsql, close, [synthetic_connection])),
             ?assertEqual(0, meck:num_calls(epgsql, squery, '_'))
         end)
     end).
 
-current_owner_connects_test() ->
+current_owner_connects_test_() ->
+    pure_mock_fixture:isolated(fun current_owner_connects/0).
+
+current_owner_connects() ->
     with_env(fun() ->
         with_epgsql(fun() ->
             Owner = maps:get(owner, target()),
-            meck:expect(epgsql, connect, fun(_) -> {ok, synthetic_connection} end),
-            meck:expect(epgsql, equery, fun(synthetic_connection, _, []) ->
+            meck:expect(epgsql, connect, fun(Opts) ->
+                ?assertEqual(opts(), Opts),
+                {ok, synthetic_connection}
+            end),
+            meck:expect(epgsql, equery, fun(synthetic_connection, Sql, []) ->
+                ?assertEqual(owner_query(), Sql),
                 {ok, [], [{<<"delivery_v3_mc">>, Owner}]}
             end),
-            meck:expect(epgsql, squery, fun(synthetic_connection, _) ->
+            meck:expect(epgsql, squery, fun(synthetic_connection, Sql) ->
+                ?assertEqual(settings_query(), Sql),
                 [{ok, [], []}, {ok, [], []}]
             end),
             ?assertEqual(
                 {ok, synthetic_connection},
                 micro_community_owned_http_fixture:connect_owned(opts())
             ),
-            ?assertEqual(1, meck:num_calls(epgsql, squery, '_'))
+            ?assertEqual(1, meck:num_calls(epgsql, connect, '_')),
+            ?assertEqual(1, meck:num_calls(epgsql, equery, '_')),
+            ?assertEqual(1, meck:num_calls(epgsql, squery, '_')),
+            ?assertEqual(
+                1, meck:num_calls(epgsql, squery, [synthetic_connection, settings_query()])
+            ),
+            ?assertEqual(0, meck:num_calls(epgsql, close, '_'))
         end)
     end).
 
@@ -174,20 +201,32 @@ private_config_file_test() ->
         end
     end).
 
-rejected_database_results_close_test() ->
+rejected_database_results_close_test_() ->
+    pure_mock_fixture:isolated(fun rejected_database_results_close/0).
+
+rejected_database_results_close() ->
     with_env(fun() ->
         Owner = maps:get(owner, target()),
         lists:foreach(
             fun(Result) ->
                 with_epgsql(fun() ->
-                    meck:expect(epgsql, connect, fun(_) -> {ok, synthetic_connection} end),
-                    meck:expect(epgsql, equery, fun(synthetic_connection, _, []) -> Result end),
+                    meck:expect(epgsql, connect, fun(Opts) ->
+                        ?assertEqual(opts(), Opts),
+                        {ok, synthetic_connection}
+                    end),
+                    meck:expect(epgsql, equery, fun(synthetic_connection, Sql, []) ->
+                        ?assertEqual(owner_query(), Sql),
+                        Result
+                    end),
                     meck:expect(epgsql, close, fun(synthetic_connection) -> ok end),
                     ?assertEqual(
                         {error, owned_target_rejected},
                         micro_community_owned_http_fixture:connect_owned(opts())
                     ),
+                    ?assertEqual(1, meck:num_calls(epgsql, connect, '_')),
+                    ?assertEqual(1, meck:num_calls(epgsql, equery, '_')),
                     ?assertEqual(1, meck:num_calls(epgsql, close, '_')),
+                    ?assertEqual(1, meck:num_calls(epgsql, close, [synthetic_connection])),
                     ?assertEqual(0, meck:num_calls(epgsql, squery, '_'))
                 end)
             end,
@@ -205,6 +244,12 @@ write_config(Path, Opts) ->
 restore(Key, false) -> os:unsetenv(Key);
 restore(Key, Value) -> os:putenv(Key, Value).
 
+owner_query() ->
+    <<
+        "SELECT current_database(),shobj_description(oid,'pg_database') "
+        "FROM pg_database WHERE datname=current_database()"
+    >>.
+settings_query() -> <<"SET statement_timeout='15000'; SET lock_timeout='10000'">>.
 target() -> micro_community_owned_http_fixture:expected_target().
 opts() -> #{host => "127.0.0.1", port => 56624, database => "delivery_v3_mc"}.
 environment() ->
@@ -228,10 +273,15 @@ with_env(Fun) ->
          || {Key, Value} <- Saved
         ]
     end.
+%% Each caller runs in a pure_mock_fixture peer: epgsql replacement must
+%% never intercept connections or rollbacks from the suite's real projectors.
 with_epgsql(Fun) ->
+    false = lists:keymember(imboy, 1, application:which_applications()),
     ok = meck:new(epgsql, [non_strict, no_link]),
     try
-        Fun()
+        Result = Fun(),
+        ?assert(meck:validate(epgsql)),
+        Result
     after
         meck:unload(epgsql)
     end.
