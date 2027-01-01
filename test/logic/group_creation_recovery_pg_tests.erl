@@ -29,83 +29,70 @@
 %%% DB 不可用时按 TEST_WITH_DB 惯例 skip（PG-absent 运行不得计为通过）。
 %%%===================================================================
 
--define(ORG_ID, 880001).
--define(CREATOR_UID, 880011).
--define(MEMBER_UID, 880012).
--define(OUTSIDER_UID, 880013).
--define(MEMBER2_UID, 880014).
--define(WS_ID, 880021).
--define(FIXTURE_UIDS, [?CREATOR_UID, ?MEMBER_UID, ?OUTSIDER_UID, ?MEMBER2_UID]).
--define(MEMBER_UID_BIN, <<"880012">>).
--define(OUTSIDER_UID_BIN, <<"880013">>).
--define(MEMBER2_UID_BIN, <<"880014">>).
+%% Each case creates a fresh synthetic aggregate. Once an actual group is
+%% Journal-owned, physical DELETE of its PG rows is deliberately fenced.
+%% The owned test database lifecycle disposes those durable rows; do not
+%% bypass authority, reuse identities, or silently ignore failed deletes.
+new_fixture() ->
+    #{
+        org_id => elib_tsid:generate(organization),
+        creator_uid => elib_tsid:generate(user),
+        member_uid => elib_tsid:generate(user),
+        outsider_uid => elib_tsid:generate(user),
+        member2_uid => elib_tsid:generate(user),
+        ws_id => elib_tsid:generate(workspace)
+    }.
 
-%%%===================================================================
-%%% 夹具
-%%%===================================================================
-
-cleanup_test_rows() ->
-    WsParams = [?WS_ID],
-    lists:foreach(
-        fun({Sql, Params}) -> _ = elib_pg:execute(Sql, Params) end,
-        [
-            {<<"DELETE FROM resource_create_receipt WHERE uid = $1">>, [?CREATOR_UID]},
-            {<<"DELETE FROM msg_store_staging WHERE from_id = $1">>, [?CREATOR_UID]},
-            {<<"DELETE FROM msg_s2c WHERE from_id = $1">>, [?CREATOR_UID]},
-            {<<"DELETE FROM group_log WHERE option_uid = $1">>, [?CREATOR_UID]},
-            {<<"DELETE FROM \"group\" WHERE workspace_id = $1">>, WsParams},
-            {<<"DELETE FROM workspace_member WHERE workspace_id = $1">>, WsParams},
-            {<<"DELETE FROM workspace WHERE id = $1">>, WsParams},
-            {<<"DELETE FROM organization WHERE id = $1">>, [?ORG_ID]},
-            {<<"DELETE FROM group_member WHERE user_id = ANY($1)">>, [?FIXTURE_UIDS]},
-            {<<"DELETE FROM \"user\" WHERE id = ANY($1)">>, [?FIXTURE_UIDS]}
-        ]
-    ),
-    ok.
+fixture_account(Uid) ->
+    <<"w04b-pg-", (integer_to_binary(Uid))/binary>>.
 
 seed_test_rows() ->
+    Fixture = new_fixture(),
+    Uids = [maps:get(Key, Fixture) || Key <- [creator_uid, member_uid, outsider_uid, member2_uid]],
+    Accounts = [fixture_account(Uid) || Uid <- Uids],
     lists:foreach(
         fun({Sql, Params}) -> {ok, _} = elib_pg:execute(Sql, Params) end,
         [
             {
                 <<
                     "INSERT INTO \"user\" (id, account, nickname, password, reg_ip, reg_cosv) VALUES ",
-                    "($1,'w04b-pg-creator','w04b-pg-creator','w04b-synthetic','127.0.0.1','w04b-synthetic'),",
-                    "($2,'w04b-pg-member','w04b-pg-member','w04b-synthetic','127.0.0.1','w04b-synthetic'),",
-                    "($3,'w04b-pg-outsider','w04b-pg-outsider','w04b-synthetic','127.0.0.1','w04b-synthetic'),",
-                    "($4,'w04b-pg-member2','w04b-pg-member2','w04b-synthetic','127.0.0.1','w04b-synthetic')"
+                    "($1,$5,$5,'w04b-synthetic','127.0.0.1','w04b-synthetic'),",
+                    "($2,$6,$6,'w04b-synthetic','127.0.0.1','w04b-synthetic'),",
+                    "($3,$7,$7,'w04b-synthetic','127.0.0.1','w04b-synthetic'),",
+                    "($4,$8,$8,'w04b-synthetic','127.0.0.1','w04b-synthetic')"
                 >>,
-                [?CREATOR_UID, ?MEMBER_UID, ?OUTSIDER_UID, ?MEMBER2_UID]
+                Uids ++ Accounts
             },
             {<<"INSERT INTO organization (id, name, owner_id) VALUES ($1,'w04b-pg-org',$2)">>, [
-                ?ORG_ID, ?CREATOR_UID
+                maps:get(org_id, Fixture), maps:get(creator_uid, Fixture)
             ]},
             {
                 <<"INSERT INTO workspace (id, name, owner_id, organization_id, status, branding) ",
                     "VALUES ($1,'w04b-pg-ws',$2,$3,'active','{}'::jsonb)">>,
-                [?WS_ID, ?CREATOR_UID, ?ORG_ID]
+                [maps:get(ws_id, Fixture), maps:get(creator_uid, Fixture), maps:get(org_id, Fixture)]
             },
             %% 组织成员行：资源谓词要求 workspace 归属 org 时用户为 active
             %% organization_member。owner（CREATOR_UID）由
             %% trg_organization_owner_member_sync 自动同步，这里只补 MEMBER_UID；
             %% OUTSIDER_UID 仍然故意缺席两级成员表。
             {<<"INSERT INTO organization_member (organization_id, user_id, status) VALUES ($1,$2,'active')">>,
-                [?ORG_ID, ?MEMBER_UID]},
+                [maps:get(org_id, Fixture), maps:get(member_uid, Fixture)]},
             {<<"INSERT INTO organization_member (organization_id, user_id, status) VALUES ($1,$2,'active')">>,
-                [?ORG_ID, ?MEMBER2_UID]},
+                [maps:get(org_id, Fixture), maps:get(member2_uid, Fixture)]},
             %% 初始成员只有 MEMBER_UID/MEMBER2_UID 有 active 资格；OUTSIDER_UID 故意缺席。
             {<<"INSERT INTO workspace_member (workspace_id, user_id, status) VALUES ($1,$2,'active'),($1,$3,'active'),($1,$4,'active')">>,
                 [
-                    ?WS_ID, ?CREATOR_UID, ?MEMBER_UID, ?MEMBER2_UID
+                    maps:get(ws_id, Fixture), maps:get(creator_uid, Fixture), maps:get(member_uid, Fixture), maps:get(member2_uid, Fixture)
                 ]}
         ]
-    ).
+    ),
+    Fixture.
 
-scoped_group_count() ->
+scoped_group_count(Fixture) ->
     case
         elib_pg:query(
             <<"SELECT COUNT(*) AS cnt FROM \"group\" WHERE workspace_id = $1">>,
-            [?WS_ID]
+            [maps:get(ws_id, Fixture)]
         )
     of
         {ok, [#{<<"cnt">> := Cnt}]} -> Cnt;
@@ -118,12 +105,11 @@ scoped_group_count() ->
 
 workspace_member_failure_rolls_back_creation_test_() ->
     ?TEST_WITH_DB_TIMEOUT(30, fun() ->
-        cleanup_test_rows(),
-        try
-            seed_test_rows(),
+        Fixture = seed_test_rows(),
+        begin
             %% 对照组：资格齐全的初始成员 → 建群成功并落库。
             {ok, Gid} = group_logic:add(
-                0, ?CREATOR_UID, 2, [?MEMBER_UID_BIN], {<<"workspace">>, ?WS_ID}
+                0, maps:get(creator_uid, Fixture), 2, [integer_to_binary(maps:get(member_uid, Fixture))], {<<"workspace">>, maps:get(ws_id, Fixture)}
             ),
             ?assertMatch(
                 {ok, [#{<<"id">> := Gid, <<"scope">> := <<"workspace">>}]},
@@ -138,7 +124,7 @@ workspace_member_failure_rolls_back_creation_test_() ->
                     [Gid]
                 )
             ),
-            BaseCount = scoped_group_count(),
+            BaseCount = scoped_group_count(Fixture),
             ?assertEqual(1, BaseCount),
 
             %% 失败组：OUTSIDER_UID 无 workspace_member 资格 → DS 层
@@ -148,19 +134,19 @@ workspace_member_failure_rolls_back_creation_test_() ->
                 {error, {409, _}},
                 group_logic:add(
                     0,
-                    ?CREATOR_UID,
+                    maps:get(creator_uid, Fixture),
                     2,
-                    [?OUTSIDER_UID_BIN],
-                    {<<"workspace">>, ?WS_ID}
+                    [integer_to_binary(maps:get(outsider_uid, Fixture))],
+                    {<<"workspace">>, maps:get(ws_id, Fixture)}
                 )
             ),
             %% 前一成功群仍在，失败群未落库（群行数不变，无半成品）。
-            ?assertEqual(BaseCount, scoped_group_count()),
+            ?assertEqual(BaseCount, scoped_group_count(Fixture)),
             ?assertMatch(
                 {ok, []},
                 elib_pg:query(
                     <<"SELECT id FROM \"group\" WHERE workspace_id = $1 AND id <> $2">>,
-                    [?WS_ID, Gid]
+                    [maps:get(ws_id, Fixture), Gid]
                 )
             ),
 
@@ -170,21 +156,19 @@ workspace_member_failure_rolls_back_creation_test_() ->
                 {error, {409, _}},
                 group_logic:add(
                     0,
-                    ?CREATOR_UID,
+                    maps:get(creator_uid, Fixture),
                     2,
-                    [?MEMBER_UID_BIN, ?OUTSIDER_UID_BIN],
-                    {<<"workspace">>, ?WS_ID}
+                    [integer_to_binary(maps:get(member_uid, Fixture)), integer_to_binary(maps:get(outsider_uid, Fixture))],
+                    {<<"workspace">>, maps:get(ws_id, Fixture)}
                 )
             ),
-            ?assertEqual(BaseCount, scoped_group_count()),
+            ?assertEqual(BaseCount, scoped_group_count(Fixture)),
             %% 回滚后资格成员与无资格成员都不落任何新群的群成员行。
             {ok, []} = elib_pg:query(
                 <<"SELECT user_id FROM group_member WHERE user_id IN ($1, $2) ",
                     "AND group_id <> $3">>,
-                [?MEMBER_UID, ?OUTSIDER_UID, Gid]
+                [maps:get(member_uid, Fixture), maps:get(outsider_uid, Fixture), Gid]
             )
-        after
-            cleanup_test_rows()
         end
     end).
 
@@ -240,16 +224,15 @@ canonical_digest_properties_test_() ->
 %% 新意图；真实载荷变化才 request_id_conflict。
 receipt_first_accept_replay_conflict_test_() ->
     ?TEST_WITH_DB_TIMEOUT(60, fun() ->
-        cleanup_test_rows(),
-        try
-            seed_test_rows(),
-            Members = [?MEMBER_UID_BIN, ?MEMBER2_UID_BIN],
+        Fixture = seed_test_rows(),
+        begin
+            Members = [integer_to_binary(maps:get(member_uid, Fixture)), integer_to_binary(maps:get(member2_uid, Fixture))],
             {ok, Gid, accepted} = group_logic:add_with_receipt(
                 0,
-                ?CREATOR_UID,
+                maps:get(creator_uid, Fixture),
                 2,
                 Members,
-                {<<"workspace">>, ?WS_ID},
+                {<<"workspace">>, maps:get(ws_id, Fixture)},
                 <<"req-acc-1">>,
                 <<"W04b初始名"/utf8>>,
                 false
@@ -269,10 +252,10 @@ receipt_first_accept_replay_conflict_test_() ->
             %% receipt 已受理且未删除、未过期
             ?assertMatch(
                 {ok, [#{<<"resource_id">> := Gid, <<"resource_deleted">> := false}]},
-                receipt_row(<<"req-acc-1">>)
+                receipt_row(Fixture, <<"req-acc-1">>)
             ),
             %% 初始成员各一份持久通知（效果身份计数=成员数）
-            N1 = msg_effect_count(Gid),
+            N1 = msg_effect_count(Fixture, Gid),
             ?assertEqual(length(Members), N1),
 
             %% J23.b：重放（响应丢失场景）——同 ID 同载荷
@@ -280,55 +263,53 @@ receipt_first_accept_replay_conflict_test_() ->
                 {ok, Gid, replayed},
                 group_logic:add_with_receipt(
                     0,
-                    ?CREATOR_UID,
+                    maps:get(creator_uid, Fixture),
                     2,
                     Members,
-                    {<<"workspace">>, ?WS_ID},
+                    {<<"workspace">>, maps:get(ws_id, Fixture)},
                     <<"req-acc-1">>,
                     <<"W04b初始名"/utf8>>,
                     false
                 )
             ),
-            ?assertEqual(1, scoped_group_count()),
+            ?assertEqual(1, scoped_group_count(Fixture)),
             ?assertEqual(3, group_member_count(Gid)),
-            ?assertEqual(1, receipt_count()),
+            ?assertEqual(1, receipt_count(Fixture)),
             %% 不重复通知（J23.c 业务邀请仅一份；staging/promoted 联合计数）
-            ?assertEqual(N1, msg_effect_count(Gid)),
+            ?assertEqual(N1, msg_effect_count(Fixture, Gid)),
 
             %% J24.c：顺序不同 + 重复成员 → 规范等价，仍是 replayed
             ?assertEqual(
                 {ok, Gid, replayed},
                 group_logic:add_with_receipt(
                     0,
-                    ?CREATOR_UID,
+                    maps:get(creator_uid, Fixture),
                     2,
-                    [?MEMBER2_UID_BIN, ?MEMBER_UID_BIN, ?MEMBER_UID_BIN],
-                    {<<"workspace">>, ?WS_ID},
+                    [integer_to_binary(maps:get(member2_uid, Fixture)), integer_to_binary(maps:get(member_uid, Fixture)), integer_to_binary(maps:get(member_uid, Fixture))],
+                    {<<"workspace">>, maps:get(ws_id, Fixture)},
                     <<"req-acc-1">>,
                     <<"W04b初始名"/utf8>>,
                     false
                 )
             ),
-            ?assertEqual(N1, msg_effect_count(Gid)),
+            ?assertEqual(N1, msg_effect_count(Fixture, Gid)),
 
             %% J24.c：同键真实载荷变化（成员集不同）→ conflict，不剥键不换键
             ?assertEqual(
                 {error, request_id_conflict},
                 group_logic:add_with_receipt(
                     0,
-                    ?CREATOR_UID,
+                    maps:get(creator_uid, Fixture),
                     2,
-                    [?OUTSIDER_UID_BIN],
-                    {<<"workspace">>, ?WS_ID},
+                    [integer_to_binary(maps:get(outsider_uid, Fixture))],
+                    {<<"workspace">>, maps:get(ws_id, Fixture)},
                     <<"req-acc-1">>,
                     <<"W04b初始名"/utf8>>,
                     false
                 )
             ),
-            ?assertEqual(1, scoped_group_count()),
-            ?assertEqual(N1, msg_effect_count(Gid))
-        after
-            cleanup_test_rows()
+            ?assertEqual(1, scoped_group_count(Fixture)),
+            ?assertEqual(N1, msg_effect_count(Fixture, Gid))
         end
     end).
 
@@ -337,73 +318,70 @@ receipt_first_accept_replay_conflict_test_() ->
 %% 首次受理一次）；已知键只查返回同 ID replayed；只查载荷变化同样 conflict。
 receipt_recover_only_semantics_test_() ->
     ?TEST_WITH_DB_TIMEOUT(60, fun() ->
-        cleanup_test_rows(),
-        try
-            seed_test_rows(),
+        Fixture = seed_test_rows(),
+        begin
             %% 未知键只查：create_not_accepted + 零副作用
             ?assertEqual(
                 {error, create_not_accepted},
                 group_logic:add_with_receipt(
                     0,
-                    ?CREATOR_UID,
+                    maps:get(creator_uid, Fixture),
                     2,
-                    [?MEMBER_UID_BIN],
-                    {<<"workspace">>, ?WS_ID},
+                    [integer_to_binary(maps:get(member_uid, Fixture))],
+                    {<<"workspace">>, maps:get(ws_id, Fixture)},
                     <<"req-ro-1">>,
                     <<"只查名"/utf8>>,
                     true
                 )
             ),
-            ?assertEqual(0, receipt_count()),
-            ?assertEqual(0, scoped_group_count()),
+            ?assertEqual(0, receipt_count(Fixture)),
+            ?assertEqual(0, scoped_group_count(Fixture)),
 
             %% 同键正常提交：迟到场景仍可首次受理一次
             {ok, Gid, accepted} = group_logic:add_with_receipt(
                 0,
-                ?CREATOR_UID,
+                maps:get(creator_uid, Fixture),
                 2,
-                [?MEMBER_UID_BIN],
-                {<<"workspace">>, ?WS_ID},
+                [integer_to_binary(maps:get(member_uid, Fixture))],
+                {<<"workspace">>, maps:get(ws_id, Fixture)},
                 <<"req-ro-1">>,
                 <<"只查名"/utf8>>,
                 false
             ),
-            ?assertEqual(1, receipt_count()),
+            ?assertEqual(1, receipt_count(Fixture)),
 
             %% 已知键只查：同 ID replayed（无新资源/通知）
-            N1 = msg_effect_count(Gid),
+            N1 = msg_effect_count(Fixture, Gid),
             ?assertEqual(
                 {ok, Gid, replayed},
                 group_logic:add_with_receipt(
                     0,
-                    ?CREATOR_UID,
+                    maps:get(creator_uid, Fixture),
                     2,
-                    [?MEMBER_UID_BIN],
-                    {<<"workspace">>, ?WS_ID},
+                    [integer_to_binary(maps:get(member_uid, Fixture))],
+                    {<<"workspace">>, maps:get(ws_id, Fixture)},
                     <<"req-ro-1">>,
                     <<"只查名"/utf8>>,
                     true
                 )
             ),
-            ?assertEqual(1, scoped_group_count()),
-            ?assertEqual(N1, msg_effect_count(Gid)),
+            ?assertEqual(1, scoped_group_count(Fixture)),
+            ?assertEqual(N1, msg_effect_count(Fixture, Gid)),
 
             %% 只查路径同样拒绝载荷漂移
             ?assertEqual(
                 {error, request_id_conflict},
                 group_logic:add_with_receipt(
                     0,
-                    ?CREATOR_UID,
+                    maps:get(creator_uid, Fixture),
                     2,
-                    [?MEMBER_UID_BIN],
-                    {<<"workspace">>, ?WS_ID},
+                    [integer_to_binary(maps:get(member_uid, Fixture))],
+                    {<<"workspace">>, maps:get(ws_id, Fixture)},
                     <<"req-ro-1">>,
                     <<"别的名"/utf8>>,
                     true
                 )
             )
-        after
-            cleanup_test_rows()
         end
     end).
 
@@ -411,42 +389,39 @@ receipt_recover_only_semantics_test_() ->
 %% 同键之后仍可首次受理。
 receipt_member_failure_rolls_back_receipt_test_() ->
     ?TEST_WITH_DB_TIMEOUT(60, fun() ->
-        cleanup_test_rows(),
-        try
-            seed_test_rows(),
+        Fixture = seed_test_rows(),
+        begin
             ?assertMatch(
                 {error, {409, _}},
                 group_logic:add_with_receipt(
                     0,
-                    ?CREATOR_UID,
+                    maps:get(creator_uid, Fixture),
                     2,
-                    [?OUTSIDER_UID_BIN],
-                    {<<"workspace">>, ?WS_ID},
+                    [integer_to_binary(maps:get(outsider_uid, Fixture))],
+                    {<<"workspace">>, maps:get(ws_id, Fixture)},
                     <<"req-fail-1">>,
                     <<"失败名"/utf8>>,
                     false
                 )
             ),
             %% 全回滚：无资源、无 receipt、无通知副作用
-            ?assertEqual(0, scoped_group_count()),
-            ?assertEqual(0, receipt_count()),
+            ?assertEqual(0, scoped_group_count(Fixture)),
+            ?assertEqual(0, receipt_count(Fixture)),
             %% 同键可再次首次受理
             {ok, Gid, accepted} = group_logic:add_with_receipt(
                 0,
-                ?CREATOR_UID,
+                maps:get(creator_uid, Fixture),
                 2,
-                [?MEMBER_UID_BIN],
-                {<<"workspace">>, ?WS_ID},
+                [integer_to_binary(maps:get(member_uid, Fixture))],
+                {<<"workspace">>, maps:get(ws_id, Fixture)},
                 <<"req-fail-1">>,
                 <<"失败名"/utf8>>,
                 false
             ),
             ?assertMatch(
-                {ok, [#{<<"resource_id">> := Gid}]}, receipt_row(<<"req-fail-1">>)
+                {ok, [#{<<"resource_id">> := Gid}]}, receipt_row(Fixture, <<"req-fail-1">>)
             ),
-            ?assertEqual(1, msg_effect_count(Gid))
-        after
-            cleanup_test_rows()
+            ?assertEqual(1, msg_effect_count(Fixture, Gid))
         end
     end).
 
@@ -455,33 +430,32 @@ receipt_member_failure_rolls_back_receipt_test_() ->
 %% 过 7d 只给核对元信息（create_recovery_expired），receipt 仍阻止重建。
 receipt_delete_and_expiry_window_test_() ->
     ?TEST_WITH_DB_TIMEOUT(60, fun() ->
-        cleanup_test_rows(),
-        try
-            seed_test_rows(),
+        Fixture = seed_test_rows(),
+        begin
             {ok, Gid, accepted} = group_logic:add_with_receipt(
                 0,
-                ?CREATOR_UID,
+                maps:get(creator_uid, Fixture),
                 2,
-                [?MEMBER_UID_BIN],
-                {<<"workspace">>, ?WS_ID},
+                [integer_to_binary(maps:get(member_uid, Fixture))],
+                {<<"workspace">>, maps:get(ws_id, Fixture)},
                 <<"req-del-1">>,
                 <<"待删名"/utf8>>,
                 false
             ),
             %% 群主解散（同事务置位删除标识）
-            ok = group_logic:dissolve(?CREATOR_UID, Gid),
+            ok = group_logic:dissolve(maps:get(creator_uid, Fixture), Gid),
             ?assertMatch(
-                {ok, [#{<<"resource_deleted">> := true}]}, receipt_row(<<"req-del-1">>)
+                {ok, [#{<<"resource_deleted">> := true}]}, receipt_row(Fixture, <<"req-del-1">>)
             ),
             %% 删除例外优先：重放/只查都不复活、不泄露（错误≠首次创建）
             ?assertEqual(
                 {error, {create_resource_unavailable, Gid}},
                 group_logic:add_with_receipt(
                     0,
-                    ?CREATOR_UID,
+                    maps:get(creator_uid, Fixture),
                     2,
-                    [?MEMBER_UID_BIN],
-                    {<<"workspace">>, ?WS_ID},
+                    [integer_to_binary(maps:get(member_uid, Fixture))],
+                    {<<"workspace">>, maps:get(ws_id, Fixture)},
                     <<"req-del-1">>,
                     <<"待删名"/utf8>>,
                     false
@@ -491,10 +465,10 @@ receipt_delete_and_expiry_window_test_() ->
                 {error, {create_resource_unavailable, Gid}},
                 group_logic:add_with_receipt(
                     0,
-                    ?CREATOR_UID,
+                    maps:get(creator_uid, Fixture),
                     2,
-                    [?MEMBER_UID_BIN],
-                    {<<"workspace">>, ?WS_ID},
+                    [integer_to_binary(maps:get(member_uid, Fixture))],
+                    {<<"workspace">>, maps:get(ws_id, Fixture)},
                     <<"req-del-1">>,
                     <<"待删名"/utf8>>,
                     true
@@ -504,10 +478,10 @@ receipt_delete_and_expiry_window_test_() ->
             %% 7d 窗口：服务端受理年龄（fixture 注入 8d 前）独立判定过期
             {ok, Gid2, accepted} = group_logic:add_with_receipt(
                 0,
-                ?CREATOR_UID,
+                maps:get(creator_uid, Fixture),
                 2,
-                [?MEMBER_UID_BIN],
-                {<<"workspace">>, ?WS_ID},
+                [integer_to_binary(maps:get(member_uid, Fixture))],
+                {<<"workspace">>, maps:get(ws_id, Fixture)},
                 <<"req-exp-1">>,
                 <<"过期名"/utf8>>,
                 false
@@ -516,14 +490,14 @@ receipt_delete_and_expiry_window_test_() ->
                 <<"UPDATE resource_create_receipt SET server_accepted_at = ",
                     "CURRENT_TIMESTAMP - INTERVAL '8 days' ",
                     "WHERE uid = $1 AND request_id = $2">>,
-                [?CREATOR_UID, <<"req-exp-1">>]
+                [maps:get(creator_uid, Fixture), <<"req-exp-1">>]
             ),
             {error, {create_recovery_expired, Gid2}} = group_logic:add_with_receipt(
                 0,
-                ?CREATOR_UID,
+                maps:get(creator_uid, Fixture),
                 2,
-                [?MEMBER_UID_BIN],
-                {<<"workspace">>, ?WS_ID},
+                [integer_to_binary(maps:get(member_uid, Fixture))],
+                {<<"workspace">>, maps:get(ws_id, Fixture)},
                 <<"req-exp-1">>,
                 <<"过期名"/utf8>>,
                 false
@@ -531,19 +505,17 @@ receipt_delete_and_expiry_window_test_() ->
             %% 过窗只查：仍禁止重建，只给核对 ID
             {error, {create_recovery_expired, Gid2}} = group_logic:add_with_receipt(
                 0,
-                ?CREATOR_UID,
+                maps:get(creator_uid, Fixture),
                 2,
-                [?MEMBER_UID_BIN],
-                {<<"workspace">>, ?WS_ID},
+                [integer_to_binary(maps:get(member_uid, Fixture))],
+                {<<"workspace">>, maps:get(ws_id, Fixture)},
                 <<"req-exp-1">>,
                 <<"过期名"/utf8>>,
                 true
             ),
             %% receipt 事实仍在：同键不产生第二个资源
-            ?assertEqual(2, receipt_count()),
-            ?assertEqual(1, scoped_group_count())
-        after
-            cleanup_test_rows()
+            ?assertEqual(2, receipt_count(Fixture)),
+            ?assertEqual(1, scoped_group_count(Fixture))
         end
     end).
 
@@ -560,9 +532,8 @@ receipt_delete_and_expiry_window_test_() ->
 %% 同键随后仍可首次受理一次。
 j23a_crash_mid_tx_rolls_back_all_and_key_reusable_test_() ->
     ?TEST_WITH_DB_TIMEOUT(60, fun() ->
-        cleanup_test_rows(),
+        Fixture = seed_test_rows(),
         try
-            seed_test_rows(),
             {ok, _} = meck_helper:setup_mock(group_repo, [
                 {'update_by_id_tx', 3, fun(_C, _Gid0, _D0) ->
                     exit({j23a_crash_injected, title_update})
@@ -572,41 +543,40 @@ j23a_crash_mid_tx_rolls_back_all_and_key_reusable_test_() ->
                 {error, <<"群创建失败，请稍后重试"/utf8>>},
                 group_logic:add_with_receipt(
                     0,
-                    ?CREATOR_UID,
+                    maps:get(creator_uid, Fixture),
                     2,
-                    [?MEMBER_UID_BIN],
-                    {<<"workspace">>, ?WS_ID},
+                    [integer_to_binary(maps:get(member_uid, Fixture))],
+                    {<<"workspace">>, maps:get(ws_id, Fixture)},
                     <<"req-j23a-crash">>,
                     <<"崩溃名"/utf8>>,
                     false
                 )
             ),
             %% 全回滚：无资源、无 receipt、无任何通知效果（staging∪msg_s2c）
-            ?assertEqual(0, scoped_group_count()),
-            ?assertEqual(0, receipt_count()),
-            ?assertEqual(0, receipt_notify_effect_count()),
+            ?assertEqual(0, scoped_group_count(Fixture)),
+            ?assertEqual(0, receipt_count(Fixture)),
+            ?assertEqual(0, receipt_notify_effect_count(Fixture)),
 
             %% 注入移除后同键可首次受理（占位行已随事务消失）
             meck_helper:cleanup_mock(group_repo),
             {ok, Gid, accepted} = group_logic:add_with_receipt(
                 0,
-                ?CREATOR_UID,
+                maps:get(creator_uid, Fixture),
                 2,
-                [?MEMBER_UID_BIN],
-                {<<"workspace">>, ?WS_ID},
+                [integer_to_binary(maps:get(member_uid, Fixture))],
+                {<<"workspace">>, maps:get(ws_id, Fixture)},
                 <<"req-j23a-crash">>,
                 <<"崩溃名"/utf8>>,
                 false
             ),
-            ?assertEqual(1, scoped_group_count()),
+            ?assertEqual(1, scoped_group_count(Fixture)),
             ?assertMatch(
                 {ok, [#{<<"resource_id">> := Gid, <<"resource_deleted">> := false}]},
-                receipt_row(<<"req-j23a-crash">>)
+                receipt_row(Fixture, <<"req-j23a-crash">>)
             ),
-            ?assertEqual(1, receipt_notify_effect_count())
+            ?assertEqual(1, receipt_notify_effect_count(Fixture))
         after
-            meck_helper:cleanup_mock(group_repo),
-            cleanup_test_rows()
+            meck_helper:cleanup_mock(group_repo)
         end
     end).
 
@@ -616,9 +586,8 @@ j23a_crash_mid_tx_rolls_back_all_and_key_reusable_test_() ->
 %% 占位全部随事务回滚；同键随后可首次受理且通知恰好一份。
 j23a_notify_stage_failure_rolls_back_receipt_test_() ->
     ?TEST_WITH_DB_TIMEOUT(60, fun() ->
-        cleanup_test_rows(),
+        Fixture = seed_test_rows(),
         try
-            seed_test_rows(),
             {ok, _} = meck_helper:setup_mock(msg_store_repo, [
                 {'stage_s2c_tx', 7, fun(
                     _C, _Mid, _Act, _Pld, _Fid, _Tid, _Cat
@@ -630,38 +599,37 @@ j23a_notify_stage_failure_rolls_back_receipt_test_() ->
                 {error, <<"群创建失败，请稍后重试"/utf8>>},
                 group_logic:add_with_receipt(
                     0,
-                    ?CREATOR_UID,
+                    maps:get(creator_uid, Fixture),
                     2,
-                    [?MEMBER_UID_BIN],
-                    {<<"workspace">>, ?WS_ID},
+                    [integer_to_binary(maps:get(member_uid, Fixture))],
+                    {<<"workspace">>, maps:get(ws_id, Fixture)},
                     <<"req-j23a-notify">>,
                     <<"入队失败名"/utf8>>,
                     false
                 )
             ),
-            ?assertEqual(0, scoped_group_count()),
-            ?assertEqual(0, receipt_count()),
-            ?assertEqual(0, receipt_notify_effect_count()),
+            ?assertEqual(0, scoped_group_count(Fixture)),
+            ?assertEqual(0, receipt_count(Fixture)),
+            ?assertEqual(0, receipt_notify_effect_count(Fixture)),
 
             %% 注入移除后同键可首次受理
             meck_helper:cleanup_mock(msg_store_repo),
             {ok, Gid, accepted} = group_logic:add_with_receipt(
                 0,
-                ?CREATOR_UID,
+                maps:get(creator_uid, Fixture),
                 2,
-                [?MEMBER_UID_BIN],
-                {<<"workspace">>, ?WS_ID},
+                [integer_to_binary(maps:get(member_uid, Fixture))],
+                {<<"workspace">>, maps:get(ws_id, Fixture)},
                 <<"req-j23a-notify">>,
                 <<"入队失败名"/utf8>>,
                 false
             ),
-            ?assertEqual(1, scoped_group_count()),
-            ?assertEqual(1, receipt_count()),
+            ?assertEqual(1, scoped_group_count(Fixture)),
+            ?assertEqual(1, receipt_count(Fixture)),
             %% 每个初始成员恰好一份持久通知效果
-            ?assertEqual(1, msg_effect_count(Gid))
+            ?assertEqual(1, msg_effect_count(Fixture, Gid))
         after
-            meck_helper:cleanup_mock(msg_store_repo),
-            cleanup_test_rows()
+            meck_helper:cleanup_mock(msg_store_repo)
         end
     end).
 
@@ -671,19 +639,18 @@ j23a_notify_stage_failure_rolls_back_receipt_test_() ->
 %% 恰为 {accepted, replayed}（不可能双 accepted）。
 j23b_concurrent_same_key_single_acceptance_test_() ->
     ?TEST_WITH_DB_TIMEOUT(60, fun() ->
-        cleanup_test_rows(),
-        try
-            seed_test_rows(),
+        Fixture = seed_test_rows(),
+        begin
             Self = self(),
-            Members = [?MEMBER_UID_BIN, ?MEMBER2_UID_BIN],
+            Members = [integer_to_binary(maps:get(member_uid, Fixture)), integer_to_binary(maps:get(member2_uid, Fixture))],
             Fun = fun() ->
                 Result =
                     group_logic:add_with_receipt(
                         0,
-                        ?CREATOR_UID,
+                        maps:get(creator_uid, Fixture),
                         2,
                         Members,
-                        {<<"workspace">>, ?WS_ID},
+                        {<<"workspace">>, maps:get(ws_id, Fixture)},
                         <<"req-j23b-race">>,
                         <<"并发名"/utf8>>,
                         false
@@ -711,11 +678,9 @@ j23b_concurrent_same_key_single_acceptance_test_() ->
             ?assertEqual(GidA, GidB),
 
             %% 单一逻辑受理结果：一资源/一 receipt/每成员一份通知
-            ?assertEqual(1, scoped_group_count()),
-            ?assertEqual(1, receipt_count()),
-            ?assertEqual(2, msg_effect_count(GidA))
-        after
-            cleanup_test_rows()
+            ?assertEqual(1, scoped_group_count(Fixture)),
+            ?assertEqual(1, receipt_count(Fixture)),
+            ?assertEqual(2, msg_effect_count(Fixture, GidA))
         end
     end).
 
@@ -728,16 +693,15 @@ j23b_concurrent_same_key_single_acceptance_test_() ->
 %%  3. 已提交未响应重放不再入队（效果计数不变）。
 j23c_fixed_effect_identity_and_duplicate_stage_rejected_test_() ->
     ?TEST_WITH_DB_TIMEOUT(60, fun() ->
-        cleanup_test_rows(),
-        try
-            seed_test_rows(),
-            Members = [?MEMBER_UID_BIN, ?MEMBER2_UID_BIN],
+        Fixture = seed_test_rows(),
+        begin
+            Members = [integer_to_binary(maps:get(member_uid, Fixture)), integer_to_binary(maps:get(member2_uid, Fixture))],
             {ok, Gid, accepted} = group_logic:add_with_receipt(
                 0,
-                ?CREATOR_UID,
+                maps:get(creator_uid, Fixture),
                 2,
                 Members,
-                {<<"workspace">>, ?WS_ID},
+                {<<"workspace">>, maps:get(ws_id, Fixture)},
                 <<"req-j23c-id">>,
                 <<"身份名"/utf8>>,
                 false
@@ -746,9 +710,9 @@ j23c_fixed_effect_identity_and_duplicate_stage_rejected_test_() ->
             %% 1. 效果身份复算：staging∪msg_s2c 的 msg_id 集合 == 派生集合
             EffectKey = <<"create_group|req-j23c-id|group_member_join">>,
             ExpectedIds =
-                [expected_receipt_msg_id(EffectKey, M) || M <- [?MEMBER_UID, ?MEMBER2_UID]],
+                [expected_receipt_msg_id(EffectKey, M) || M <- [maps:get(member_uid, Fixture), maps:get(member2_uid, Fixture)]],
             ?assertEqual(
-                lists:sort(ExpectedIds), lists:sort(receipt_effect_msg_ids(Gid))
+                lists:sort(ExpectedIds), lists:sort(receipt_effect_msg_ids(Fixture, Gid))
             ),
 
             %% 2. 重复入队兜底：同一 MsgId 再走一次独立事务 staging → 唯一
@@ -759,31 +723,29 @@ j23c_fixed_effect_identity_and_duplicate_stage_rejected_test_() ->
                     hd(ExpectedIds),
                     <<"group_member_join">>,
                     #{<<"gid">> => Gid},
-                    ?CREATOR_UID,
-                    ?MEMBER_UID,
+                    maps:get(creator_uid, Fixture),
+                    maps:get(member_uid, Fixture),
                     elib_dt:now()
                 )
             end),
             ?assertMatch({error, _}, DuplicateRes),
-            ?assertEqual(2, msg_effect_count(Gid)),
+            ?assertEqual(2, msg_effect_count(Fixture, Gid)),
 
             %% 3. 重放（响应丢失场景）零新效果
             ?assertEqual(
                 {ok, Gid, replayed},
                 group_logic:add_with_receipt(
                     0,
-                    ?CREATOR_UID,
+                    maps:get(creator_uid, Fixture),
                     2,
                     Members,
-                    {<<"workspace">>, ?WS_ID},
+                    {<<"workspace">>, maps:get(ws_id, Fixture)},
                     <<"req-j23c-id">>,
                     <<"身份名"/utf8>>,
                     false
                 )
             ),
-            ?assertEqual(2, msg_effect_count(Gid))
-        after
-            cleanup_test_rows()
+            ?assertEqual(2, msg_effect_count(Fixture, Gid))
         end
     end).
 
@@ -823,7 +785,7 @@ expected_receipt_msg_id(EffectKey, ToUid) ->
 
 %% 受理通知效果的 msg_id 集合（J23.c）：staging 与已晋升两侧按 msg_id
 %% 去重联合——与 worker 晋升/清理进度无关，只取决于效果身份本身。
-receipt_effect_msg_ids(Gid) ->
+receipt_effect_msg_ids(Fixture, Gid) ->
     GidBin = integer_to_binary(Gid),
     case
         elib_pg:query(
@@ -832,7 +794,7 @@ receipt_effect_msg_ids(Gid) ->
                 "AND action = 'group_member_join' AND payload->>'gid' = $2 ", "UNION ",
                 "SELECT msg_id FROM msg_s2c WHERE from_id = $1 ",
                 "AND action = 'group_member_join' AND payload->>'gid' = $2", ") ids">>,
-            [?CREATOR_UID, GidBin]
+            [maps:get(creator_uid, Fixture), GidBin]
         )
     of
         {ok, Rows} -> [M || #{<<"msg_id">> := M} <- Rows];
@@ -841,7 +803,7 @@ receipt_effect_msg_ids(Gid) ->
 
 %% 提交前失败向量（J23.a）：本夹具创作者名下不得残留任何
 %% group_member_join 通知效果（staging∪msg_s2c 联合去重计数）。
-receipt_notify_effect_count() ->
+receipt_notify_effect_count(Fixture) ->
     case
         elib_pg:query(
             <<"SELECT COUNT(DISTINCT msg_id) AS cnt FROM (",
@@ -849,7 +811,7 @@ receipt_notify_effect_count() ->
                 "AND action = 'group_member_join' ", "UNION ",
                 "SELECT msg_id FROM msg_s2c WHERE from_id = $1 ",
                 "AND action = 'group_member_join'", ") effects">>,
-            [?CREATOR_UID]
+            [maps:get(creator_uid, Fixture)]
         )
     of
         {ok, [#{<<"cnt">> := Cnt}]} -> Cnt;
@@ -860,18 +822,18 @@ receipt_notify_effect_count() ->
 %%% W04.b 辅助
 %%%===================================================================
 
-receipt_row(RequestId) ->
+receipt_row(Fixture, RequestId) ->
     elib_pg:query(
         <<"SELECT resource_id, resource_deleted FROM resource_create_receipt ",
             "WHERE uid = $1 AND request_id = $2">>,
-        [?CREATOR_UID, RequestId]
+        [maps:get(creator_uid, Fixture), RequestId]
     ).
 
-receipt_count() ->
+receipt_count(Fixture) ->
     case
         elib_pg:query(
             <<"SELECT COUNT(*) AS cnt FROM resource_create_receipt WHERE uid = $1">>,
-            [?CREATOR_UID]
+            [maps:get(creator_uid, Fixture)]
         )
     of
         {ok, [#{<<"cnt">> := Cnt}]} -> Cnt;
@@ -892,7 +854,7 @@ group_member_count(Gid) ->
 %% （msg_s2c）两侧按 msg_id 去重联合计数——worker 晋升后 staging 行保留
 %%（processed_at 标记、延迟清理），两侧并存的同一效果身份只计一次；
 %% (action, payload->>gid, from_id) 定位本用例创建的 group_member_join。
-msg_effect_count(Gid) ->
+msg_effect_count(Fixture, Gid) ->
     GidBin = integer_to_binary(Gid),
     case
         elib_pg:query(
@@ -901,7 +863,7 @@ msg_effect_count(Gid) ->
                 "AND action = 'group_member_join' AND payload->>'gid' = $2 ", "UNION ALL ",
                 "SELECT msg_id FROM msg_s2c WHERE from_id = $1 ",
                 "AND action = 'group_member_join' AND payload->>'gid' = $2", ") effects">>,
-            [?CREATOR_UID, GidBin]
+            [maps:get(creator_uid, Fixture), GidBin]
         )
     of
         {ok, [#{<<"cnt">> := Cnt}]} -> Cnt;

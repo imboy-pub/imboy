@@ -14,6 +14,14 @@
 -define(GUEST, 900003).
 -define(OUTSIDER, 900004).
 
+-define(PENDING_WORKSPACE_USER_SQL, <<
+    "SELECT EXISTS(SELECT 1 FROM public.enterprise_group_system_mutation_intent",
+    " i WHERE i.settled_at IS NULL AND workspace_id=$1 AND EXISTS (SELECT 1 ",
+    "FROM public.enterprise_group_system_mutation_target t WHERE t.operation_id=i.operation_id ",
+    "AND t.user_id=$2)) AS pending"
+>>).
+
+
 ws_row() ->
     #{
         <<"id">> => ?WS_ID,
@@ -28,6 +36,22 @@ ws_row() ->
 %% change; this workspace has no cut-over group, so the scope query is empty.
 lifecycle_query_mock() ->
     {'query', 3, fun
+        (_Conn, <<"SELECT status FROM public.workspace WHERE id=$1 FOR UPDATE">>, _) ->
+            {ok, [#{<<"status">> => <<"active">>}]};
+        (_Conn, _Sql, _Params) ->
+            {ok, []}
+    end}.
+
+%% Only the four member writers exercise the pending-target admission gate.
+%% Keep all other fixture queries on their historical shapes.
+lifecycle_query_mock(TargetUid) ->
+    {'query', 3, fun
+        (fake_conn, ?PENDING_WORKSPACE_USER_SQL, [?WS_ID, Uid]) when Uid =:= TargetUid ->
+            case get(t_guard_mode) of
+                pending_target -> {ok, [#{<<"pending">> => true}]};
+                pending_lookup_error -> {error, unavailable};
+                _ -> {ok, [#{<<"pending">> => false}]}
+            end;
         (_Conn, <<"SELECT status FROM public.workspace WHERE id=$1 FOR UPDATE">>, _) ->
             {ok, [#{<<"status">> => <<"active">>}]};
         (_Conn, _Sql, _Params) ->
@@ -185,7 +209,7 @@ invite_idempotent_and_no_auto_join_test_() ->
             ]},
             {elib_pg, [
                 {'with_tx', 1, fun(Fun) -> Fun(fake_conn) end},
-                lifecycle_query_mock()
+                lifecycle_query_mock(?OUTSIDER)
             ]},
             %% I14 红线：邀请只写 workspace_member，不得自动写群成员/频道订阅
             {group_member_ds, [
@@ -246,6 +270,8 @@ invite_idempotent_and_no_auto_join_body() ->
             {error, {409, _}},
             workspace_logic:invite(?OWNER, ?WS_ID, ?OUTSIDER, <<"member">>)
         ),
+
+        ?assertEqual(3, meck:num_calls(elib_pg, query, [fake_conn, ?PENDING_WORKSPACE_USER_SQL, [?WS_ID, ?OUTSIDER]])),
 
         %% 全程不得触碰群成员/频道订阅
         ?assert(undefined =:= get(t_wl_auto_join), "join_group must not be called by invite"),
@@ -463,7 +489,7 @@ remove_member_cascades_group_members_test_() ->
             ]},
             {elib_pg, [
                 {'with_tx', 1, fun(Fun) -> Fun(fake_conn) end},
-                lifecycle_query_mock(),
+                lifecycle_query_mock(?MEMBER),
                 %% E2EE-2026-012：workspace 移除级联关闭世代（首子句，不入清单）；
                 %% 原成员禁用记录为第二子句
                 {'execute', 3, fun
@@ -535,6 +561,7 @@ remove_member_cascades_group_members_body() ->
             }},
             workspace_logic:remove_member(?OWNER, ?WS_ID, ?MEMBER)
         ),
+        ?assertEqual(1, meck:num_calls(elib_pg, query, [fake_conn, ?PENDING_WORKSPACE_USER_SQL, [?WS_ID, ?MEMBER]])),
         DisableCalls = erase(t_wl_disable_calls),
         {SqlA, 555001} = lists:keyfind(555001, 2, DisableCalls),
         ?assert(
@@ -1372,7 +1399,7 @@ join_by_code_happy_and_idempotent_test_() ->
             ]},
             {elib_pg, [
                 {'with_tx', 1, fun(Fun) -> Fun(fake_conn) end},
-                lifecycle_query_mock()
+                lifecycle_query_mock(?OUTSIDER)
             ]},
             {workspace_invite_repo, [
                 {'find_active_by_code_tx', 2, fun(_, <<"ABCD2345">>) ->
@@ -1427,6 +1454,7 @@ join_by_code_happy_and_idempotent_test_() ->
                 ),
                 %% 幂等路径不得再次 upsert（upsert 哨兵已在上一步 erase 清空）
                 ?assertEqual(undefined, get(t_joined_upsert)),
+                ?assertEqual(1, meck:num_calls(elib_pg, query, [fake_conn, ?PENDING_WORKSPACE_USER_SQL, [?WS_ID, ?OUTSIDER]])),
                 ok
             end
         end
@@ -1481,7 +1509,7 @@ join_by_code_guard_passthrough_test_() ->
                         throw:{abort_tx, Reason} -> {error, Reason}
                     end
                 end},
-                lifecycle_query_mock()
+                lifecycle_query_mock(?OUTSIDER)
             ]},
             {workspace_invite_repo, [
                 {'find_active_by_code_tx', 2, fun(_, <<"ABCD2345">>) ->
@@ -1513,6 +1541,10 @@ join_by_code_guard_passthrough_test_() ->
                         archived ->
                             {error, {980, <<"工作区已归档，写操作被拒绝"/utf8>>}};
                         role_conflict ->
+                            ok;
+                        pending_target ->
+                            ok;
+                        pending_lookup_error ->
                             ok
                     end
                 end}
@@ -1532,6 +1564,16 @@ join_by_code_guard_passthrough_test_() ->
                     {error, {409, _}},
                     workspace_logic:join_by_code(?OUTSIDER, <<"ABCD2345">>)
                 ),
+                %% Exact typed membership intent blocks a further user write;
+                %% a failed lookup must close the same gate, not bypass it.
+                ?assertEqual(1, meck:num_calls(workspace_member_repo, upsert_active_tx, 5)),
+                lists:foreach(fun(Mode) ->
+                    put(t_guard_mode, Mode),
+                    ?assertMatch({error, {500, _}},
+                        workspace_logic:join_by_code(?OUTSIDER, <<"ABCD2345">>))
+                end, [pending_target, pending_lookup_error]),
+                ?assertEqual(1, meck:num_calls(workspace_member_repo, upsert_active_tx, 5)),
+                ?assertEqual(3, meck:num_calls(elib_pg, query, [fake_conn, ?PENDING_WORKSPACE_USER_SQL, [?WS_ID, ?OUTSIDER]])),
                 erase(t_guard_mode),
                 ok
             end

@@ -141,7 +141,14 @@ verified_qr_rejoin_uses_only_wal_after_cutover_test() ->
         ok = application:set_env(imboy, journal_lease_tenant, {dedicated, <<"tenant">>}),
         pure_mock_fixture:with_mocks(
             [
-                {elib_pg, [{with_tx, 2, fun(F, _) -> F(tx) end}]},
+                {elib_pg, [
+                    {with_tx, 2, fun(F, _) -> F(tx) end},
+                    %% This preexisting ordinary personal group keeps the
+                    %% legacy WAL command; workspace staging is separate.
+                    {query, 3, fun(tx, <<"SELECT scope FROM ",_/binary>>, [101]) ->
+                        {ok, [#{<<"scope">> => <<"personal">>}]}
+                    end}
+                ]},
                 {group_member_ds, [
                     {authorize_journal_rejoin_tx, 4, fun(tx, 101, 8, 7) -> {ok, 3, 10} end}
                 ]},
@@ -178,6 +185,81 @@ verified_qr_rejoin_uses_only_wal_after_cutover_test() ->
                 ?assertEqual(1, meck:num_calls(imboy_journal, rejoin_group, 9))
             end
         )
+    end).
+
+%% The first append committed in Ra but its PG projection is still at the
+%% exact preceding revoked generation. Only the stored QR identity may
+%% retrieve the existing typed receipt. No parent grant or intent write.
+workspace_qr_replay_before_projection_test() ->
+    pure_mock_fixture:run(fun() ->
+        Token = imboy_jwt:sign(claims(), invite_key()),
+        Request = crypto:hash(sha256, Token),
+        Key = {101, 3, 8, 2},
+        ok = application:set_env(imboy, journal_lease_tenant, {dedicated, <<"tenant">>}),
+        pure_mock_fixture:with_mocks([
+            {elib_pg, [
+                {with_tx, 2, fun(F, _) -> F(tx) end},
+                {query, 3, fun
+                    (tx, <<"SELECT scope FROM ",_/binary>>, [101]) ->
+                        {ok, [#{<<"scope">> => <<"workspace">>}]};
+                    (tx, <<"SELECT 1 AS eligible FROM ",_/binary>>=Sql, [101,3,8,2,7]) ->
+                        %% Only the exact previous revoke, or new projected
+                        %% generation, may satisfy this read-only query.
+                        ?assertNotEqual(nomatch,binary:match(Sql,<<"=$4::bigint+1)">>)),
+                        ?assertNotEqual(nomatch,binary:match(Sql,<<"OR (NOT public.fn_msg_journal_c2g_current_member">>)),
+                        ?assertNotEqual(nomatch,binary:match(Sql,<<"max(rv.member_version)">>)),
+                        ?assertNotEqual(nomatch,binary:match(Sql,<<"rv.user_id=$3)=$4)">>)),
+                        {ok, [#{<<"eligible">> => 1}]}
+                end}
+            ]},
+            {group_member_ds, [
+                {authorize_journal_rejoin_tx, 4, fun(tx,101,8,7) -> {ok,3,10} end}
+            ]},
+            {group_rejoin_intent_repo, [
+                {matches_request_tx, 4, fun(tx,K,7,R) ->
+                    case K =:= Key andalso R =:= Request of
+                        true -> ok;
+                        false -> {error,group_rejoin_intent_conflict}
+                    end
+                end},
+                {stage_tx, 4, fun(_,_,_,_) -> error(unexpected_new_intent) end},
+                {fetch, 2, fun(K,7) when K=:=Key -> {ok,10,19,{inviter,7,1}} end}
+            ]},
+            {group_parent_authority_intent_repo, [
+                {reserve_tx,5,fun(_,_,_,_,_) -> error(unexpected_parent_grant) end},
+                {stage_tx,6,fun(_,_,_,_,_,_) -> error(unexpected_parent_grant) end}
+            ]},
+            {imboy_journal, [
+                {group_member_status,5,fun
+                    (101,<<"tenant">>,3,7,_) -> {ok,{ok,active,1},peer};
+                    (101,<<"tenant">>,3,8,_) -> {ok,{ok,active,3},peer}
+                end},
+                {group_rejoin_context,5,fun(<<"tenant">>,101,3,8,_) ->
+                    {ok,{error,group_member_version_mismatch},peer}
+                end},
+                {rejoin_group,9,fun(<<"tenant">>,101,3,8,2,19,10,
+                    {workspace_inviter_replay,7,1,R},_) when R=:=Request ->
+                    {ok,{ok,duplicate,<<"receipt">>,<<"c2gctl:101">>,1},peer}
+                end}
+            ]}
+        ],fun() ->
+            Options = #{invite_issuer=>7,journal_request_id=>Request},
+            ?assertEqual({ok,journal_rejoined},
+                group_member_logic:join_group(<<"scan_qr_code">>,8,101,Options)),
+            ?assertEqual({error,group_rejoin_intent_conflict},
+                group_member_logic:join_group(<<"scan_qr_code">>,8,101,
+                    Options#{journal_request_id=><<9:256>>})),
+            meck:expect(imboy_journal, group_member_status, fun
+                (101,<<"tenant">>,3,7,_) -> {ok,{ok,active,1},peer};
+                (101,<<"tenant">>,3,8,_) -> {ok,{ok,active,5},peer}
+            end),
+            ?assertEqual({error,group_rejoin_intent_conflict},
+                group_member_logic:join_group(<<"scan_qr_code">>,8,101,Options)),
+            ?assertEqual(1,meck:num_calls(imboy_journal,rejoin_group,9)),
+            ?assertEqual(0,meck:num_calls(group_rejoin_intent_repo,stage_tx,4)),
+            ?assertEqual(0,meck:num_calls(group_parent_authority_intent_repo,reserve_tx,5)),
+            ?assertEqual(0,meck:num_calls(group_parent_authority_intent_repo,stage_tx,6))
+        end)
     end).
 
 redeem_capacity_conflict_has_409_code_test_() ->

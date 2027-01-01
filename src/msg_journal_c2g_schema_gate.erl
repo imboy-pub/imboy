@@ -5,7 +5,7 @@
     bootstrap_embedded_reader/0, install_embedded_system_reader_floor/3, embedded_system_reader_binding/0]).
 
 -ifdef(TEST).
--export([await_embedded_reader_floor/5]).
+-export([await_embedded_reader_floor/5, system_reader_modules/0]).
 -endif.
 
 -spec attachments_enabled() -> boolean().
@@ -191,13 +191,20 @@ install_embedded_system_reader_floor(Epoch, Retiring, Receipt) ->
 reader_digest() -> reader_digest(c2g_reader_v4, attachment_reader_modules()).
 attachment_reader_modules() -> [
     msg_journal_c2g_event,msg_journal_c2g_projection,msg_journal_c2g_delivery,msg_journal_c2g_offline].
-%% Membership integration must extend this same exact manifest with its
-%% new control codec/projector/consumer modules before shared floor install.
+%% Bind the same exact schema-5 manifest to membership control and the
+%% workspace-human removal/rejoin producer, facade, receipt and parent-grant
+%% contract. Do not change the earlier attachment-only schema-4 identity.
 system_reader_modules() -> attachment_reader_modules() ++ [
     imboy_journal_enterprise_group_member_event,
     enterprise_group_system_mutation_projector,
     msg_journal_c2g_control_projection,
-    msg_journal_c2c_projector_callback].
+    msg_journal_c2c_projector_callback,
+    imboy_journal_group_removal,
+    imboy_journal_member_receipt,
+    imboy_journal,
+    imboy_journal_group_auth,
+    workspace_qr_rejoin_authority,
+    group_journal_rejoin_logic].
 
 reader_digest(Domain, Readers) ->
     Digests = [

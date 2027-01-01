@@ -2,6 +2,14 @@
 -include_lib("eunit/include/eunit.hrl").
 -include("eunit_setup.hrl").
 
+-define(PENDING_USER_SQL, <<
+    "SELECT EXISTS(SELECT 1 FROM public.enterprise_group_system_mutation_intent",
+    " i WHERE i.settled_at IS NULL AND EXISTS (SELECT 1 FROM ",
+    "public.enterprise_group_system_mutation_target t WHERE t.operation_id=i.operation_id ",
+    "AND t.user_id=$1)) AS pending"
+>>).
+
+
 title_returns_nickname_when_present_test_() ->
     ?WITH_MOCK(
         user_repo,
@@ -139,9 +147,11 @@ delete_all_related_data_cascades_e2ee_tables_test_() ->
             ]},
             {elib_pg, [
                 {'with_tx', 1, fun(Fun) -> Fun(fake_conn) end},
-                {'query', 3, fun(fake_conn, Sql, _Params) ->
-                    case Sql of
-                        <<"SELECT to_regclass", _/binary>> ->
+                {'query', 3, fun(fake_conn, Sql, Params) ->
+                    case {Sql, Params} of
+                        {?PENDING_USER_SQL, [42]} ->
+                            {ok, [#{<<"pending">> => false}]};
+                        {<<"SELECT to_regclass", _/binary>>, _} ->
                             {ok, [#{<<"present">> => true}]};
                         _ ->
                             {ok, []}
@@ -159,6 +169,7 @@ delete_all_related_data_cascades_e2ee_tables_test_() ->
         ],
         fun() ->
             ok = user_ds:delete_all_related_data(42),
+            ?assertEqual(1, meck:num_calls(elib_pg, query, [fake_conn, ?PENDING_USER_SQL, [42]])),
             Deleted = collect_deleted_tables([]),
             E2ee = [T || T <- Deleted, binary:match(T, <<"e2ee_">>) =/= nomatch],
             %% 自研 social/transfer 表已下线；剩云端加密备份两张
@@ -184,9 +195,11 @@ delete_all_related_data_cascades_olm_tables_test_() ->
             ]},
             {elib_pg, [
                 {'with_tx', 1, fun(Fun) -> Fun(fake_conn) end},
-                {'query', 3, fun(fake_conn, Sql, _Params) ->
-                    case Sql of
-                        <<"SELECT to_regclass", _/binary>> ->
+                {'query', 3, fun(fake_conn, Sql, Params) ->
+                    case {Sql, Params} of
+                        {?PENDING_USER_SQL, [42]} ->
+                            {ok, [#{<<"pending">> => false}]};
+                        {<<"SELECT to_regclass", _/binary>>, _} ->
                             {ok, [#{<<"present">> => true}]};
                         _ ->
                             {ok, []}
@@ -204,6 +217,7 @@ delete_all_related_data_cascades_olm_tables_test_() ->
         ],
         fun() ->
             ok = user_ds:delete_all_related_data(42),
+            ?assertEqual(1, meck:num_calls(elib_pg, query, [fake_conn, ?PENDING_USER_SQL, [42]])),
             Pairs = collect_deleted_pairs([]),
             Tables = [T || {T, _P} <- Pairs],
             ?assert(lists:member(<<"public.olm_identity">>, Tables)),
@@ -214,6 +228,37 @@ delete_all_related_data_cascades_olm_tables_test_() ->
             OlmPairs = [{T, P} || {T, P} <- Pairs, binary:match(T, <<"olm_">>) =/= nomatch],
             ?assertEqual(3, length(OlmPairs)),
             ?assertEqual([], [{T, P} || {T, P} <- OlmPairs, P =/= [42]])
+        end
+    ).
+
+%% A pending exact user target or failed lookup must close the account
+%% revision gate before authority lookup. Do not simulate a PG commit in
+%% these pure fixtures; the actual cascade is a separate transaction.
+pending_account_target_closes_revision_gate_test_() ->
+    pending_account_target_case({ok, [#{<<"pending">> => true}]}).
+
+pending_account_lookup_failure_closes_revision_gate_test_() ->
+    pending_account_target_case({error, unavailable}).
+
+pending_account_target_case(PendingResult) ->
+    ?WITH_MECKS(
+        [
+            {enterprise_internal_signature_repo, [
+                {authority_for_revocation_tx, 1, fun(fake_conn) -> {ok, pg} end}
+            ]},
+            {elib_pg, [
+                {query, 3, fun
+                    (fake_conn, <<"SELECT id FROM public.\"user\" WHERE id=$1 FOR NO KEY UPDATE">>,
+                        [42]) -> {ok, [#{<<"id">> => 42}]};
+                    (fake_conn, ?PENDING_USER_SQL, [42]) -> PendingResult
+                end}
+            ]}
+        ],
+        fun() ->
+            ?assertThrow({abort_tx, security_gate_closed},
+                msg_journal_enterprise_account_revision:prepare_change_tx(fake_conn, 42)),
+            ?assertEqual(1, meck:num_calls(elib_pg, query, [fake_conn, ?PENDING_USER_SQL, [42]])),
+            ?assertEqual(0, meck:num_calls(enterprise_internal_signature_repo, authority_for_revocation_tx, 1))
         end
     ).
 

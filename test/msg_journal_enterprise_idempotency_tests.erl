@@ -259,7 +259,10 @@ sealed_existing_route_replays_with_read_only_pg_lookup_test() ->
             {error, security_gate_closed},
             enterprise_internal_idempotency:begin_tx(conn, Ctx, Resource, Key, Digest)
         ),
-        ?assertEqual(0, meck:num_calls(enterprise_internal_idempotency_repo, record_tx, '_'))
+        ?assertEqual(0, meck:num_calls(enterprise_internal_idempotency_repo, record_tx, '_')),
+        ?assertEqual(3, meck:num_calls(
+            enterprise_group_system_mutation_repo, pending_tx, [conn, 3, 7, Key]
+        ))
     end).
 
 sealed_external_new_grant_records_only_allowed_resource_test() ->
@@ -300,14 +303,56 @@ sealed_external_new_grant_records_only_allowed_resource_test() ->
             )
         ),
         ?assertEqual(1, meck:num_calls(msg_journal_enterprise_external_receipt, admit_tx, '_')),
-        ?assertEqual(1, meck:num_calls(enterprise_internal_idempotency_repo, record_tx, '_'))
+        ?assertEqual(1, meck:num_calls(enterprise_internal_idempotency_repo, record_tx, '_')),
+        ?assertEqual(2, meck:num_calls(
+            enterprise_group_system_mutation_repo, pending_tx, [conn, 3, 7, Key]
+        ))
+    end).
+
+sealed_pending_typed_membership_preempts_ordinary_receipt_test() ->
+    with_sealed_idempotency(fun(Ctx, Key, Digest) ->
+        %% Typed membership stores raw SHA256 in its durable intent, whereas
+        %% ordinary receipt begin takes the HTTP canonical hex digest.
+        Raw = binary:decode_hex(Digest),
+        Different = binary:copy(<<"b">>, 64),
+        Pending = {ok, #{<<"request_digest">> => Raw}},
+        meck:expect(
+            enterprise_group_system_mutation_repo,
+            pending_tx,
+            [conn, 3, 7, Key],
+            meck:seq([Pending, Pending, {error, simulated_pending_lookup_failure}])
+        ),
+        Resource = <<"enterprise_friend_request">>,
+        ?assertEqual(
+            {ok, pending},
+            enterprise_internal_idempotency:begin_tx(conn, Ctx, Resource, Key, Digest)
+        ),
+        ?assertEqual(
+            {error, digest_conflict},
+            enterprise_internal_idempotency:begin_tx(conn, Ctx, Resource, Key, Different)
+        ),
+        ?assertEqual(
+            {error, simulated_pending_lookup_failure},
+            enterprise_internal_idempotency:begin_tx(conn, Ctx, Resource, Key, Digest)
+        ),
+        ?assertEqual(3, meck:num_calls(
+            enterprise_internal_idempotency_repo, serialize_tx, [conn, integration_system, 7, Key]
+        )),
+        ?assertEqual(3, meck:num_calls(
+            enterprise_group_system_mutation_repo, pending_tx, [conn, 3, 7, Key]
+        )),
+        ?assertEqual(0, meck:num_calls(enterprise_receipt_snapshot_repo, state, '_')),
+        ?assertEqual(0, meck:num_calls(msg_journal_enterprise_external_receipt, admit_tx, '_')),
+        ?assertEqual(0, meck:num_calls(enterprise_internal_idempotency_repo, record_tx, '_')),
+        ?assertEqual(0, meck:num_calls(enterprise_internal_idempotency_repo, find_tx, '_'))
     end).
 
 with_sealed_idempotency(Test) ->
     Modules = [
         enterprise_receipt_snapshot_repo,
         enterprise_internal_idempotency_repo,
-        msg_journal_enterprise_external_receipt
+        msg_journal_enterprise_external_receipt,
+        enterprise_group_system_mutation_repo
     ],
     meck:new(Modules, [non_strict]),
     try
@@ -317,10 +362,15 @@ with_sealed_idempotency(Test) ->
             fun(conn) -> {ok, #{epoch => 11, total => 1, sealed_digest => <<1:256>>}} end
         ),
         meck:expect(enterprise_internal_idempotency_repo, serialize_tx, fun(
-            conn, integration_system, 7, _
+            conn, integration_system, 7, <<"scope-key">>
         ) ->
             ok
         end),
+        meck:expect(
+            enterprise_group_system_mutation_repo,
+            pending_tx,
+            fun(conn, 3, 7, <<"scope-key">>) -> {ok, missing} end
+        ),
         Test(
             #{organization_id => 3, source_kind => integration_system, source_id => 7},
             <<"scope-key">>,

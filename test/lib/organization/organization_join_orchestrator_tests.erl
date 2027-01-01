@@ -14,6 +14,20 @@
 -define(CID, 331).
 -define(OWNER, 401).
 -define(TARGET, 402).
+-define(PENDING_WS_SQL, <<
+    "SELECT EXISTS(SELECT 1 FROM public.enterprise_group_system_mutation_intent"
+    " i WHERE i.settled_at IS NULL AND workspace_id=$1 AND EXISTS (SELECT 1 "
+    "FROM public.enterprise_group_system_mutation_target t "
+    "WHERE t.operation_id=i.operation_id AND t.user_id=$2)) AS pending"
+>>).
+-define(GENERAL_SQL, <<
+    "SELECT id FROM \"group\" WHERE workspace_id = $1 AND scope = 'workspace'"
+    " AND status = 1 ORDER BY created_at ASC, id ASC LIMIT 1"
+>>).
+-define(ANNOUNCEMENT_SQL, <<
+    "SELECT id FROM channel WHERE workspace_id = $1 AND scope = 'workspace'"
+    " AND status = 1 ORDER BY created_at ASC, id ASC LIMIT 1"
+>>).
 
 record_event(E) -> erlang:put(t_events, [E | erlang:get(t_events)]).
 events() -> lists:reverse(erlang:get(t_events)).
@@ -52,24 +66,31 @@ default_mocks() ->
         ]},
         {workspace_member_repo, [
             %% 成员修订先锁工作区的频道成员作用域；本工作区无 journal feed
-            %% （返回 false），因此不做修订准备，直接走 upsert。
-            {'lock_channel_membership_scope_tx', 2, fun(fake_conn, ?WS_ID) -> {ok, false} end},
+            %% （返回 false）；仍须先在该锁下核对精确 pending target。
+            {'lock_channel_membership_scope_tx', 2, fun(fake_conn, ?WS_ID) ->
+                erlang:put(t_workspace_scope_locked, true),
+                {ok, false}
+            end},
             {'upsert_active_tx', 5, fun(fake_conn, _W, _U, _R, _B) ->
                 record_event(upsert_ws_member),
                 {ok, changed, #{}}
             end}
         ]},
         {elib_pg, [
-            %% 群/频道查找（one_id_tx）：按 SQL 表名区分返回
-            {'query', 3, fun(fake_conn, Sql, _P) when is_binary(Sql) ->
-                case binary:match(Sql, [<<"\"group\"">>]) of
-                    nomatch ->
-                        record_event(find_channel),
-                        {ok, [#{<<"id">> => ?CID}]};
-                    _ ->
-                        record_event(find_group),
-                        {ok, [#{<<"id">> => ?GID}]}
-                end
+            %% 三类 SQL 明确区分，不能把 pending 误模拟成频道记录。
+            {'query', 3, fun
+                (fake_conn, ?PENDING_WS_SQL, [?WS_ID, ?TARGET]) ->
+                    pending_workspace_result();
+                (fake_conn, ?GENERAL_SQL, [?WS_ID]) ->
+                    record_event(find_group),
+                    {ok, [#{<<"id">> => ?GID}]};
+                (fake_conn, ?ANNOUNCEMENT_SQL, [?WS_ID]) ->
+                    record_event(find_channel),
+                    {ok, [#{<<"id">> => ?CID}]}
+            end},
+            %% Preserve the real transaction abort class and tag.
+            {'abort', 1, fun({Tag, _} = Failure) when Tag =:= abort_tx; Tag =:= rollback ->
+                throw(Failure)
             end}
         ]},
         {group_member_ds, [
@@ -88,8 +109,14 @@ default_mocks() ->
         ]}
     ].
 
+pending_workspace_result() ->
+    ?assertEqual(true, erlang:get(t_workspace_scope_locked)),
+    erlang:get(t_pending_workspace_result).
+
 with_mocks(Extra, TestFun) ->
     erlang:put(t_events, []),
+    erlang:put(t_workspace_scope_locked, false),
+    erlang:put(t_pending_workspace_result, {ok, [#{<<"pending">> => false}]}),
     Mocks = merge_mocks(default_mocks(), Extra),
     Mods = [M || {M, _} <- Mocks],
     lists:foreach(fun(M) -> meck:new(M, [non_strict, no_link]) end, Mods),
@@ -106,7 +133,9 @@ with_mocks(Extra, TestFun) ->
         TestFun()
     after
         lists:foreach(fun(M) -> meck:unload(M) end, Mods),
-        erlang:erase(t_events)
+        erlang:erase(t_events),
+        erlang:erase(t_workspace_scope_locked),
+        erlang:erase(t_pending_workspace_result)
     end.
 
 %% Base/Extra 均为 [{Module, [{Name, Arity, Fun}]}]：
@@ -331,7 +360,12 @@ join_tx_guards_test_() ->
             with_mocks(
                 [
                     {elib_pg, [
-                        {'query', 3, fun(_C, _Sql, _P) -> {ok, []} end}
+                        {'query', 3, fun
+                            (fake_conn, ?PENDING_WS_SQL, [?WS_ID, ?TARGET]) ->
+                                pending_workspace_result();
+                            (fake_conn, ?GENERAL_SQL, [?WS_ID]) -> {ok, []};
+                            (fake_conn, ?ANNOUNCEMENT_SQL, [?WS_ID]) -> {ok, []}
+                        end}
                     ]}
                 ],
                 fun() ->
@@ -366,6 +400,39 @@ join_tx_guards_test_() ->
                 end
             )
         end}
+    ].
+
+%% Existing workspace writes must stop before upsert/group/channel when the
+%% exact user has an unsettled typed OA projection, or its lookup is unavailable.
+join_tx_pending_workspace_guard_test_() ->
+    [
+        {Name, fun() ->
+            with_mocks([], fun() ->
+                erlang:put(t_pending_workspace_result, Result),
+                ?assertThrow(
+                    {abort_tx, security_gate_closed},
+                    organization_join_orchestrator:join_tx(
+                        fake_conn, ?ORG_ID, ?TARGET, ?OWNER, <<"member">>
+                    )
+                ),
+                ?assertEqual(
+                    [lock_org, upsert_org_member, find_default_ws, guard_ws],
+                    events()
+                ),
+                ?assertEqual(
+                    1, meck:num_calls(elib_pg, query, [fake_conn, ?PENDING_WS_SQL, [?WS_ID, ?TARGET]])
+                ),
+                ?assertEqual(0, meck:num_calls(workspace_member_repo, upsert_active_tx, 5)),
+                ?assertEqual(0, meck:num_calls(group_member_ds, join_group, 5)),
+                ?assertEqual(0, meck:num_calls(channel_subscription_ds, activate_tx, 3))
+            end)
+        end}
+     || {Name, Result} <- [
+            {"workspace target pending -> abort before membership write",
+                {ok, [#{<<"pending">> => true}]}},
+            {"workspace pending lookup error -> abort before membership write",
+                {error, simulated_lookup_unavailable}}
+        ]
     ].
 
 %%--------------------------------------------------------------------

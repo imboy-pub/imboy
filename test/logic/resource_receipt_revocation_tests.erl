@@ -1,6 +1,7 @@
 -module(resource_receipt_revocation_tests).
 -include_lib("eunit/include/eunit.hrl").
 -include("eunit_setup.hrl").
+-export([owned_case/2]).
 
 %%%===================================================================
 %%% @doc
@@ -18,8 +19,8 @@
 %%%     （group_logic.erl group_receipt_resource_alive/2）；频道侧
 %%%     replay_channel_decision/4 判定 status=1 且 creator_uid 仍为本
 %%%     人（channel_logic_message.erl）。本文件以真实业务动作触发撤权：
-%%%     群=转让后新群主移除原创建者（transfer/3 + group_member_logic:
-%%%     leave/3 群角色权限矩阵）；频道=创建者归档（archive_channel/2，
+%%%     群=真实 native Journal 租约转让后新群主移除原创建者（权威角色及代际投影，
+%%%     再由新群主签发二维码恢复原创建者）；频道=创建者归档（archive_channel/2，
 %%%     status 1→0，不置 resource_deleted）。
 %%%
 %%% 断言合同（§9 J25.a 行）：
@@ -37,14 +38,13 @@
 %%% DB 不可用时按 TEST_WITH_DB 惯例 skip（PG-absent 运行不得计为通过）。
 %%%===================================================================
 
--define(ORG_ID, 880201).
--define(WS_ID, 880202).
--define(CREATOR_UID, 880211).
--define(MEMBER_UID, 880212).
--define(MEMBER2_UID, 880213).
--define(MEMBER_UID_BIN, <<"880212">>).
--define(MEMBER2_UID_BIN, <<"880213">>).
--define(FIXTURE_UIDS, [?CREATOR_UID, ?MEMBER_UID, ?MEMBER2_UID]).
+-define(ORG_ID, fixture_id(organization)).
+-define(WS_ID, fixture_id(workspace)).
+-define(CREATOR_UID, fixture_id(creator)).
+-define(MEMBER_UID, fixture_id(member)).
+-define(MEMBER2_UID, fixture_id(member2)).
+-define(MEMBER_UID_BIN, integer_to_binary(?MEMBER_UID)).
+-define(MEMBER2_UID_BIN, integer_to_binary(?MEMBER2_UID)).
 
 -define(G_REQ, <<"req-j25a-group">>).
 -define(G_TITLE, <<"J25a撤权名"/utf8>>).
@@ -59,46 +59,188 @@
 %%% 同构；UID 段独立避免串扰）
 %%%===================================================================
 
-cleanup_test_rows() ->
-    lists:foreach(
-        fun({Sql, Params}) -> _ = elib_pg:execute(Sql, Params) end,
-        [
-            %% 频道侧
-            {
-                <<"DELETE FROM channel_admin WHERE channel_id IN ",
-                    "(SELECT id FROM channel WHERE creator_uid = $1)">>,
-                [?CREATOR_UID]
-            },
-            {
-                <<"DELETE FROM channel_subscription WHERE channel_id IN ",
-                    "(SELECT id FROM channel WHERE creator_uid = $1)">>,
-                [?CREATOR_UID]
-            },
-            {<<"DELETE FROM channel WHERE creator_uid = $1">>, [?CREATOR_UID]},
-            %% 群侧
-            {
-                <<"DELETE FROM group_member WHERE group_id IN ",
-                    "(SELECT id FROM \"group\" WHERE workspace_id = $1)">>,
-                [?WS_ID]
-            },
-            {
-                <<"DELETE FROM group_log WHERE group_id IN ",
-                    "(SELECT id FROM \"group\" WHERE workspace_id = $1)">>,
-                [?WS_ID]
-            },
-            {<<"DELETE FROM \"group\" WHERE workspace_id = $1">>, [?WS_ID]},
-            {<<"DELETE FROM msg_store_staging WHERE from_id = $1">>, [?CREATOR_UID]},
-            {<<"DELETE FROM msg_s2c WHERE from_id = $1">>, [?CREATOR_UID]},
-            %% 公共
-            {<<"DELETE FROM resource_create_receipt WHERE uid = $1">>, [?CREATOR_UID]},
-            {<<"DELETE FROM workspace_member WHERE workspace_id = $1">>, [?WS_ID]},
-            {<<"DELETE FROM workspace WHERE id = $1">>, [?WS_ID]},
-            {<<"DELETE FROM organization_member WHERE organization_id = $1">>, [?ORG_ID]},
-            {<<"DELETE FROM organization WHERE id = $1">>, [?ORG_ID]},
-            {<<"DELETE FROM \"user\" WHERE id = ANY($1)">>, [?FIXTURE_UIDS]}
-        ]
-    ),
+%% The normal Journal authority deliberately forbids physical deletion of an
+%% owned group's PG rows. Each case boots a fresh peer on its own marker DB;
+%% the established marker helper is the only physical teardown.
+with_owned_case(Case) ->
+    State = inttest_marker_db:provision(#{
+        env_prefix => <<"IMBOY_INTTEST">>,
+        connect_extra => #{codecs => [{epgsql_codec_rfc3339_bin, []}]},
+        candidate_template => true
+    }),
+    Role = <<"j25a_projection_", (binary:encode_hex(crypto:strong_rand_bytes(12), lowercase))/binary>>,
+    Password = binary:encode_hex(crypto:strong_rand_bytes(24), lowercase),
+    %% The default EUnit config deliberately has no deployment-specific role
+    %% login. Provision only our unique restricted login, on the exact marker
+    %% server, as the established REST test runner does for its own role.
+    try create_owned_projector(State, Role, Password) of
+        ok ->
+            try
+                ok = role_ddl(maps:get(maint_conn, State),
+                    <<"GRANT imboy_journal_role_projector TO ", Role/binary>>),
+                run_owned_case(Case, State, #{username => binary_to_list(Role),
+                password => binary_to_list(Password)})
+            after
+                try
+                    release_owned_db(State)
+                after
+                    drop_owned_projector(State, Role)
+                end
+            end
+    catch
+        Class:Reason:Stack ->
+            %% CREATE did not succeed; never drop a possibly pre-existing role.
+            release_owned_db(State),
+            erlang:raise(Class, Reason, Stack)
+    end.
+
+create_owned_projector(#{maint_conn := Conn}, Role, Password) ->
+    role_ddl(Conn, <<"CREATE ROLE ", Role/binary,
+        " LOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '",
+        Password/binary, "'">>).
+
+role_ddl(Conn, Sql) ->
+    %% Never include SQL or the password in an assertion/error payload.
+    case epgsql:squery(Conn, Sql) of
+        {ok, _, []} -> ok;
+        {ok, _} -> ok;
+        _ -> erlang:error(j25a_projector_role_ddl_failed)
+    end.
+
+drop_owned_projector(#{server := Server}, Role) ->
+    {ok, Conn} = inttest_marker_db:safe_connect(
+        inttest_marker_db:connect_opts(Server, maps:get(maint_db, Server))),
+    try
+        ok = role_ddl(Conn, <<"DROP ROLE ", Role/binary>>),
+        {ok, _, [{false}]} = epgsql:equery(Conn,
+            <<"SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname=$1)">>, [Role]),
+        ok
+    after
+        epgsql:close(Conn)
+    end.
+
+release_owned_db(State) ->
+    inttest_marker_db:release(State),
+    %% The marker release helper's warning-only failure is not a PASS here.
+    {ok, [#{<<"remaining">> := 0}]} = elib_pg:query(
+        <<"SELECT count(*)::int AS remaining FROM pg_database WHERE datname=$1">>,
+        [maps:get(db, State)]),
     ok.
+
+run_owned_case(Case, #{db := <<"inttest_", _/binary>> = Db} = State, RoleConf) ->
+    Dir = filename:join(imboy_eunit_tmp:root(),
+        "j25a-" ++ binary_to_list(binary:encode_hex(crypto:strong_rand_bytes(12)))),
+    ok = file:make_dir(Dir),
+    ok = file:change_mode(Dir, 8#700),
+    try
+        Config = filename:join(Dir, "sys.config"),
+        Tenant = <<"j25a-", (binary:encode_hex(crypto:strong_rand_bytes(12)))/binary>>,
+        ok = write_owned_config(Config, Db, Tenant, State, RoleConf),
+        Paths = [filename:absname(P) || P <- code:get_path(), filelib:is_dir(P)],
+        Env = [
+            {"IMBOY_TEST_CONFIG", Config}, {"TEST_HTTP_PORT", "0"}, {"HTTP_PORT", "0"},
+            {"IMBOY_PG_DATABASE", binary_to_list(Db)}, {"IMBOY_PG_DB", binary_to_list(Db)},
+            {"PGDATABASE", binary_to_list(Db)}
+        ],
+        Args = ["+S", "2", "+SDcpu", "1", "+SDio", "1", "-config", Config, "-pa" |
+            lists:reverse(Paths)],
+        {ok, Peer, _} = peer:start_link(#{connection => standard_io, args => Args, env => Env}),
+        try
+            ok = peer:call(Peer, ?MODULE, owned_case, [Case, Db], 150000)
+        after
+            peer:stop(Peer)
+        end
+    after
+        ok = file:del_dir_r(Dir)
+    end.
+
+explicit_config_path() ->
+    case os:getenv("IMBOY_TEST_CONFIG") of
+        Path when is_list(Path), Path =/= [] -> filename:absname(Path);
+        _ ->
+            case init:get_argument(config) of
+                {ok, [[Path]]} ->
+                    Absolute = filename:absname(Path),
+                    case filelib:is_regular(Absolute) of
+                        true -> Absolute;
+                        false -> Absolute ++ ".config"
+                    end;
+                _ -> filename:absname("config/sys.config")
+            end
+    end.
+
+write_owned_config(Path, Db, Tenant, #{server := Server}, #{username := RoleUser} = RoleConf) ->
+    {ok, [Config]} = file:consult(explicit_config_path()),
+    {imboy, Imboy0} = lists:keyfind(imboy, 1, Config),
+    %% The test-owned restricted login is independent of app/super logins.
+    %% It is passed only through the 0700 directory / 0600 config file.
+    Pg0 = proplists:get_value(pg_conf, Imboy0),
+    #{start_mfa := {M, F, [PgConnection]}} = Pg0,
+    true = unicode:characters_to_binary(maps:get(host, PgConnection)) =:=
+        unicode:characters_to_binary(maps:get(host, Server)),
+    true = maps:get(port, PgConnection) =:= maps:get(port, Server),
+    true = maps:get(username, PgConnection) =/= RoleUser,
+    Pg = Pg0#{start_mfa := {M, F, [PgConnection#{database => binary_to_list(Db)}]},
+        max_count => 8, init_count => 1},
+    Super0 = proplists:get_value(super_account, Imboy0),
+    Super = Super0#{database => binary_to_list(Db)},
+    Imboy = lists:foldl(fun({Key, Value}, Acc) -> lists:keystore(Key, 1, Acc, {Key, Value}) end,
+        Imboy0, [{pg_conf, Pg}, {super_account, Super}, {journal_role_pg_conf, RoleConf},
+            {journal_lease_tenant, {dedicated, Tenant}}, {start_mode, http}]),
+    Owned = lists:keyreplace(imboy, 1, Config, {imboy, Imboy}),
+    ok = file:write_file(Path, io_lib:format("~p.~n", [Owned]), [exclusive]),
+    file:change_mode(Path, 8#600).
+
+%% Actual DB, native identity/HMAC, Ra and restricted role-projector pool:
+%% no meck, no manual activation or write through a legacy control fence.
+owned_case(Case, Db) ->
+    try
+        {ok, Conn} = eunit_runner:eunit_setup_with_db(),
+        try
+            {ok, [#{<<"db">> := Db}]} =
+                elib_pg:query(<<"SELECT current_database() AS db">>, []),
+            true = imboy_pg_connection:role_projector_ready(),
+            {ok, {dedicated, _}} = application:get_env(imboy, journal_lease_tenant),
+            ok = new_fixture_ids(),
+            ok = seed_test_rows(),
+            case Case of
+                group -> group_case();
+                channel -> channel_case()
+            end
+        after
+            erase(j25a_ids),
+            eunit_runner:eunit_cleanup_db(Conn)
+        end
+    after
+        _ = application:stop(imboy),
+        _ = application:stop(imboy_journal),
+        ok = cleanup_owned_journal()
+    end.
+
+cleanup_owned_journal() ->
+    %% eunit_runner owns a fresh per-VM absolute Journal path; a failure
+    %% before it creates the directory does not authorize any other path.
+    case application:get_env(imboy_journal, data_dir) of
+        {ok, JournalDir} when is_list(JournalDir) ->
+            case filename:dirname(JournalDir) =:= "/tmp" andalso
+                lists:prefix("imboy-journal-eunit-" ++ os:getpid() ++ "-",
+                    filename:basename(JournalDir)) andalso filelib:is_dir(JournalDir) of
+                true ->
+                    ok = file:del_dir_r(JournalDir),
+                    {error, enoent} = file:read_link_info(JournalDir),
+                    ok;
+                false -> ok
+            end;
+        _ -> ok
+    end.
+
+new_fixture_ids() ->
+    put(j25a_ids, #{organization => elib_tsid:generate(organization),
+        workspace => elib_tsid:generate(workspace), creator => elib_tsid:generate(user),
+        member => elib_tsid:generate(user), member2 => elib_tsid:generate(user)}),
+    ok.
+
+fixture_id(Name) -> maps:get(Name, get(j25a_ids)).
 
 seed_test_rows() ->
     lists:foreach(
@@ -152,16 +294,67 @@ receipt_count(Uid, Operation) ->
     end.
 
 creator_is_member(Gid, Uid) ->
-    case
-        elib_pg:query(
-            <<"SELECT 1 AS one FROM group_member WHERE group_id = $1 AND user_id = $2">>,
-            [Gid, Uid]
-        )
-    of
-        {ok, [_ | _]} -> true;
-        {ok, []} -> false;
-        Other -> error({member_probe_failed, Other})
+    {ok, [#{<<"active">> := Active}]} = elib_pg:query(
+        <<"SELECT public.fn_msg_journal_c2g_current_member($1,$2) AS active">>, [Gid, Uid]),
+    Active =:= group_member_ds:is_member(Gid, Uid) orelse error(receipt_membership_projection_mismatch),
+    Active.
+
+seed_native_device(Uid, Did) ->
+    {ok, _} = elib_pg:execute(
+        <<"INSERT INTO public.user_device (id,user_id,device_id,device_type,status,created_at) ",
+          "VALUES ($1,$2,$3,'ios',1,now())">>,
+        [elib_tsid:generate(user_device), Uid, Did]),
+    {ok, _} = elib_pg:execute(
+        <<"INSERT INTO public.user_auth_epoch(user_id,epoch,updated_at) VALUES ($1,1,now()) ",
+          "ON CONFLICT (user_id) DO NOTHING">>, [Uid]),
+    {ok, [#{<<"epoch">> := 1}]} = elib_pg:query(
+        <<"SELECT epoch FROM public.user_auth_epoch WHERE user_id=$1">>, [Uid]),
+    ok.
+
+native_authorization(Uid) ->
+    Did = <<"j25a-", (integer_to_binary(Uid))/binary>>,
+    ok = seed_native_device(Uid, Did),
+    Now = erlang:system_time(second),
+    Key = config_ds:env(jwt_key, <<>>),
+    true = is_binary(Key) andalso byte_size(Key) >= 32,
+    Token = imboy_jwt:sign(#{<<"uid">> => Uid, <<"did">> => Did,
+        <<"ep">> => 1, <<"sub">> => <<"tk">>, <<"iat">> => Now,
+        <<"exp">> => Now + 300}, Key),
+    Authorization = <<"Bearer ", Token/binary>>,
+    {ok, #{current_uid := Uid, auth_did := Did} = Identity} =
+        auth_ds:native_journal_identity(Authorization),
+    {ok, Auth} = msg_journal_ws_session:authorize_http(Identity),
+    {Authorization, Did, Auth}.
+
+wait_projection(Fun) ->
+    wait_projection(Fun, erlang:monotonic_time(millisecond) + 15000).
+
+wait_projection(Fun, Deadline) ->
+    case Fun() of
+        true -> ok;
+        false ->
+            case erlang:monotonic_time(millisecond) < Deadline of
+                true -> timer:sleep(50), wait_projection(Fun, Deadline);
+                false -> error(j25a_projection_timeout)
+            end
     end.
+
+role_state(Gid, Old, New) ->
+    case elib_pg:query(
+        <<"SELECT g.owner_uid AS owner,om.role AS old_role,nm.role AS new_role ",
+          "FROM public.\"group\" g ",
+          "JOIN public.group_member om ON om.group_id=g.id AND om.user_id=$2 ",
+          "JOIN public.group_member nm ON nm.group_id=g.id AND nm.user_id=$3 WHERE g.id=$1">>,
+        [Gid, Old, New]) of
+        {ok, [#{<<"owner">> := New, <<"old_role">> := 1, <<"new_role">> := 4}]} -> true;
+        {ok, [_]} -> false;
+        Other -> error({role_probe_failed, Other})
+    end.
+
+group_count() ->
+    {ok, [#{<<"cnt">> := Count}]} = elib_pg:query(
+        <<"SELECT count(*) AS cnt FROM public.\"group\" WHERE workspace_id=$1">>, [?WS_ID]),
+    Count.
 
 %%%===================================================================
 %%% BG：群撤权向量
@@ -170,128 +363,204 @@ creator_is_member(Gid, Uid) ->
 %% BG（J25.a）：创建受理 → 转让 → 新群主移除原创建者 → 同键重放/只查
 %% 均 unavailable；不复活、不重建、最小事实保留、冲突绑定仍在。
 group_receipt_revocation_replay_and_recover_only_test_() ->
-    ?TEST_WITH_DB_TIMEOUT(60, fun() ->
-        cleanup_test_rows(),
-        try
-            seed_test_rows(),
-            Payload = [?MEMBER_UID_BIN, ?MEMBER2_UID_BIN],
-            {ok, Gid, accepted} = group_logic:add_with_receipt(
-                0,
-                ?CREATOR_UID,
-                2,
-                Payload,
-                {<<"workspace">>, ?WS_ID},
-                ?G_REQ,
-                ?G_TITLE,
-                false
-            ),
-            %% 基线：撤权前同键重放可得完整结果
-            ?assertEqual(
-                {ok, Gid, replayed},
-                group_logic:add_with_receipt(
-                    0,
-                    ?CREATOR_UID,
-                    2,
-                    Payload,
-                    {<<"workspace">>, ?WS_ID},
-                    ?G_REQ,
-                    ?G_TITLE,
-                    false
-                )
-            ),
-            {ok, [#{<<"request_digest">> := Digest0}]} = receipt_row(
-                ?CREATOR_UID, <<"create_group">>, ?G_REQ
-            ),
+    ?TEST_WITH_DB_TIMEOUT(240, fun() -> with_owned_case(group) end).
 
-            %% 撤权动作（真实业务路径）：转让给初始成员 MEMBER2 →
-            %% 创建者降为普通成员 → 新群主按角色矩阵移除创建者。
-            ok = group_logic:transfer(?CREATOR_UID, Gid, ?MEMBER2_UID),
-            ok = group_member_logic:leave(?CREATOR_UID, Gid, ?MEMBER2_UID),
-            ?assertEqual(false, creator_is_member(Gid, ?CREATOR_UID)),
+group_case() ->
+    Payload = [?MEMBER_UID_BIN, ?MEMBER2_UID_BIN],
+    {ok, Gid, accepted} = group_logic:add_with_receipt(
+        0,
+        ?CREATOR_UID,
+        2,
+        Payload,
+        {<<"workspace">>, ?WS_ID},
+        ?G_REQ,
+        ?G_TITLE,
+        false
+    ),
+    %% 基线：撤权前同键重放可得完整结果
+    ?assertEqual(
+        {ok, Gid, replayed},
+        group_logic:add_with_receipt(
+            0,
+            ?CREATOR_UID,
+            2,
+            Payload,
+            {<<"workspace">>, ?WS_ID},
+            ?G_REQ,
+            ?G_TITLE,
+            false
+        )
+    ),
+    {ok, [#{<<"request_digest">> := Digest0}]} = receipt_row(
+        ?CREATOR_UID, <<"create_group">>, ?G_REQ
+    ),
 
-            %% 同键重放：撤权优先——不返回无权内容（仅核对 ID）、不复活
-            %%（成员不回）、不重建（错误 ≠ 首次创建）。
-            ?assertEqual(
-                {error, {create_resource_unavailable, Gid}},
-                group_logic:add_with_receipt(
-                    0,
-                    ?CREATOR_UID,
-                    2,
-                    Payload,
-                    {<<"workspace">>, ?WS_ID},
-                    ?G_REQ,
-                    ?G_TITLE,
-                    false
-                )
-            ),
-            %% 只查同款：不新增占位/资源。
-            ?assertEqual(
-                {error, {create_resource_unavailable, Gid}},
-                group_logic:add_with_receipt(
-                    0,
-                    ?CREATOR_UID,
-                    2,
-                    Payload,
-                    {<<"workspace">>, ?WS_ID},
-                    ?G_REQ,
-                    ?G_TITLE,
-                    true
-                )
-            ),
-            ?assertEqual(false, creator_is_member(Gid, ?CREATOR_UID)),
-            %% 不重建：资源与 receipt 各仍一行；对象存活（撤权 ≠ 删除）。
-            ?assertEqual(1, receipt_count(?CREATOR_UID, <<"create_group">>)),
-            ?assertMatch(
-                {ok, [#{<<"status">> := 1}]},
-                elib_pg:query(<<"SELECT status FROM \"group\" WHERE id = $1">>, [Gid])
-            ),
-            %% 最小受理事实保留：resource_id/resource_deleted/digest 原值不动。
-            ?assertMatch(
-                {ok, [#{<<"resource_id">> := Gid, <<"resource_deleted">> := false}]},
-                receipt_row(?CREATOR_UID, <<"create_group">>, ?G_REQ)
-            ),
-            {ok, [#{<<"request_digest">> := Digest1}]} = receipt_row(
-                ?CREATOR_UID, <<"create_group">>, ?G_REQ
-            ),
-            ?assertEqual(Digest0, Digest1),
-            %% 撤权后事实绑定优先：同键不同规范载荷仍 conflict（不因不可用
-            %% 降级为首次创建或换键）。
-            ?assertEqual(
-                {error, request_id_conflict},
-                group_logic:add_with_receipt(
-                    0,
-                    ?CREATOR_UID,
-                    2,
-                    Payload,
-                    {<<"workspace">>, ?WS_ID},
-                    ?G_REQ,
-                    ?G_TITLE_OTHER,
-                    false
-                )
-            ),
+    %% 撤权动作（真实业务路径）：转让给初始成员 MEMBER2 →
+    %% 创建者降为普通成员 → 新群主按角色矩阵移除创建者。
+    {ok, Epoch} = group_member_logic:journal_group_epoch(Gid),
+    Old = ?CREATOR_UID,
+    New = ?MEMBER2_UID,
+    {_, _, OldAuth} = native_authorization(Old),
+    {NewAuthorization, NewDid, _} = native_authorization(New),
+    {ok, #{<<"journal_event_id">> := _}} = group_member_logic:role_change_http(
+        Gid, New, transfer, 1, <<"j25a-owner-transfer-01">>,
+        #{journal_http_auth => OldAuth}),
+    ok = wait_projection(fun() -> role_state(Gid, Old, New) end),
+    {ok, {dedicated, Tenant}} = application:get_env(imboy, journal_lease_tenant),
+    {ok, {ok, active, 1}, _} = msg_journal_route_group_read:group_member_status(
+        Gid, Tenant, Epoch, Old, 5000),
+    {ok, {ok, active, 1}, _} = msg_journal_route_group_read:group_member_status(
+        Gid, Tenant, Epoch, New, 5000),
+    {ok, #{<<"journal_member_version">> := 2}} =
+        group_member_removal_logic:remove([Old], Gid, New,
+            #{authorization => NewAuthorization, did => NewDid,
+              body => #{<<"journal_member_epoch">> => Epoch,
+                  <<"journal_actor_version">> => 1, <<"journal_member_version">> => 1}},
+            #{current_uid => New, current_did => NewDid, jwt_purpose => human}),
+    ok = wait_projection(fun() -> msg_journal_c2g_cutover_repo:await_revocations(
+        Gid, Epoch, [Old], 2) end),
+    {ok, {ok, revoked, 2}, _} = msg_journal_route_group_read:group_member_status(
+        Gid, Tenant, Epoch, Old, 5000),
+    ?assertEqual(false, creator_is_member(Gid, Old)),
 
-            %% 撤权态实时派生：真实业务重加成员（add_member 内部走 join_group
-            %% 事务）后，重放回到 replayed——receipt 从不发放授权，只回放
-            %% 实时授权下的既有事实（"不复活"指回执不制造授权，非冻结对象）。
-            ok = group_member_ds:add_member(Gid, ?CREATOR_UID),
-            ?assertEqual(
-                {ok, Gid, replayed},
-                group_logic:add_with_receipt(
-                    0,
-                    ?CREATOR_UID,
-                    2,
-                    Payload,
-                    {<<"workspace">>, ?WS_ID},
-                    ?G_REQ,
-                    ?G_TITLE,
-                    false
-                )
-            ),
-            ?assertEqual(1, receipt_count(?CREATOR_UID, <<"create_group">>))
-        after
-            cleanup_test_rows()
-        end
-    end).
+    %% 同键重放：撤权优先——不返回无权内容（仅核对 ID）、不复活
+    %%（成员不回）、不重建（错误 ≠ 首次创建）。
+    ?assertEqual(
+        {error, {create_resource_unavailable, Gid}},
+        group_logic:add_with_receipt(
+            0,
+            ?CREATOR_UID,
+            2,
+            Payload,
+            {<<"workspace">>, ?WS_ID},
+            ?G_REQ,
+            ?G_TITLE,
+            false
+        )
+    ),
+    %% 只查同款：不新增占位/资源。
+    ?assertEqual(
+        {error, {create_resource_unavailable, Gid}},
+        group_logic:add_with_receipt(
+            0,
+            ?CREATOR_UID,
+            2,
+            Payload,
+            {<<"workspace">>, ?WS_ID},
+            ?G_REQ,
+            ?G_TITLE,
+            true
+        )
+    ),
+    ?assertEqual(false, creator_is_member(Gid, ?CREATOR_UID)),
+    %% 不重建：资源与 receipt 各仍一行；对象存活（撤权 ≠ 删除）。
+    ?assertEqual(1, receipt_count(?CREATOR_UID, <<"create_group">>)),
+    ?assertEqual(1, group_count()),
+    ?assertMatch(
+        {ok, [#{<<"status">> := 1}]},
+        elib_pg:query(<<"SELECT status FROM \"group\" WHERE id = $1">>, [Gid])
+    ),
+    %% 最小受理事实保留：resource_id/resource_deleted/digest 原值不动。
+    ?assertMatch(
+        {ok, [#{<<"resource_id">> := Gid, <<"resource_deleted">> := false}]},
+        receipt_row(?CREATOR_UID, <<"create_group">>, ?G_REQ)
+    ),
+    {ok, [#{<<"request_digest">> := Digest1}]} = receipt_row(
+        ?CREATOR_UID, <<"create_group">>, ?G_REQ
+    ),
+    ?assertEqual(Digest0, Digest1),
+    %% 撤权后事实绑定优先：同键不同规范载荷仍 conflict（不因不可用
+    %% 降级为首次创建或换键）。
+    ?assertEqual(
+        {error, request_id_conflict},
+        group_logic:add_with_receipt(
+            0,
+            ?CREATOR_UID,
+            2,
+            Payload,
+            {<<"workspace">>, ?WS_ID},
+            ?G_REQ,
+            ?G_TITLE_OTHER,
+            false
+        )
+    ),
+
+    %% A normal parent refresh deliberately excludes revoked membership. Use
+    %% the same normal staging and recovery APIs as the scheduled product worker,
+    %% on this isolated marker group only (no manual grant mutation/time change).
+    {RefreshRevision, false} = refresh_parent_for_fixture(Gid, Epoch, Tenant, Old),
+    {ok, {error, group_parent_denied}, _} = msg_journal_route_group_read:check_group_parent_authority(
+        Tenant, Gid, Epoch, Old, 5000),
+    {ok, {ok, RefreshRevision, 1}, _} = msg_journal_route_group_read:check_group_parent_authority(
+        Tenant, Gid, Epoch, New, 5000),
+    ?assertEqual(false, creator_is_member(Gid, Old)),
+
+    %% 撤权态实时派生：新群主签发并核验真实二维码、Journal rejoin 后，
+    %% 重放回到 replayed——receipt 从不发放授权，只回放
+    %% 实时授权下的既有事实（"不复活"指回执不制造授权，非冻结对象）。
+    {ok, #{<<"token">> := Invite}} = group_logic:issue_qrcode_invite(New, Gid),
+    ?assertMatch({error,{403,_}},group_logic:redeem_qrcode_invite(Old,Gid,<<Invite/binary,"x">>)),
+    ?assertEqual({RefreshRevision,false},parent_snapshot(Gid,Epoch,Old)),
+    {ok, journal_rejoined} = group_logic:redeem_qrcode_invite(Old, Gid, Invite),
+    ok = wait_projection(fun() -> msg_journal_c2g_cutover_repo:await_rejoin(
+        Gid, Epoch, Old, 3) end),
+    {ok, {ok, active, 3}, _} = msg_journal_route_group_read:group_member_status(
+        Gid, Tenant, Epoch, Old, 5000),
+    ?assertEqual(true, creator_is_member(Gid, Old)),
+    RejoinRevision=RefreshRevision+1,
+    ?assertEqual({RejoinRevision,true},parent_snapshot(Gid,Epoch,Old)),
+    {ok,{ok,RejoinRevision,3},_}=msg_journal_route_group_read:check_group_parent_authority(
+        Tenant,Gid,Epoch,Old,5000),
+    {LaterRevision,true}=refresh_parent_for_fixture(Gid,Epoch,Tenant,Old),
+    ?assertEqual(RejoinRevision+1,LaterRevision),
+    {ok,journal_rejoined}=group_logic:redeem_qrcode_invite(Old,Gid,Invite),
+    ?assertEqual({LaterRevision,true},parent_snapshot(Gid,Epoch,Old)),
+    {ok,{ok,active,3},_}=msg_journal_route_group_read:group_member_status(Gid,Tenant,Epoch,Old,5000),
+    {ok,[#{<<"amount">>:=1}]}=elib_pg:query(
+        <<"SELECT count(*)::int AS amount FROM public.msg_journal_c2g_member_rejoin WHERE group_id=$1 AND cutover_epoch=$2 AND user_id=$3">>,
+        [Gid,Epoch,Old]),
+    ?assertEqual(
+        {ok, Gid, replayed},
+        group_logic:add_with_receipt(
+            0,
+            ?CREATOR_UID,
+            2,
+            Payload,
+            {<<"workspace">>, ?WS_ID},
+            ?G_REQ,
+            ?G_TITLE,
+            false
+        )
+    ),
+    ?assertEqual(1, receipt_count(?CREATOR_UID, <<"create_group">>)),
+    ?assertEqual(1, group_count()),
+    %% No physical deletion of owned rows: marker DB+Journal teardown owns all
+    %% synthetic state without crossing the production fence.
+    ok.
+
+%% Force just the exact normal refresh transaction, without waiting for the
+%% scheduled age threshold. Reads verify the committed ordinary snapshot.
+refresh_parent_for_fixture(Gid,Epoch,Tenant,Uid) ->
+    {Before,_}=parent_snapshot(Gid,Epoch,Uid),
+    Token = <<"workspace-refresh:",(binary:encode_hex(crypto:strong_rand_bytes(16)))/binary>>,
+    Ttl=application:get_env(imboy,journal_lease_ttl_seconds,2040),
+    ok=elib_pg:with_tx(fun(Conn)->group_parent_authority_intent_repo:stage_parent_refresh_tx(
+        Conn,Tenant,Gid,Epoch,Token,Ttl*1000,fun group_parent_authority_intent_repo:workspace_grants_tx/4) end),
+    {ok,Cursor,[]}=group_parent_authority_logic:recover_page(Gid-1,5000),
+    true=Cursor=:=Gid orelse Cursor=:=0,
+    {Revision,Contains}=parent_snapshot(Gid,Epoch,Uid),
+    ?assertEqual(Before+1,Revision),
+    {ok,[#{<<"token">>:=Token}]}=elib_pg:query(
+        <<"SELECT token FROM public.msg_journal_c2g_parent_authority_intent WHERE group_id=$1 AND cutover_epoch=$2 AND revision=$3 AND state='published'">>,
+        [Gid,Epoch,Revision]),
+    {Revision,Contains}.
+
+parent_snapshot(Gid,Epoch,Uid) ->
+    {ok,[#{<<"revision">>:=Revision,<<"state">>:=<<"published">>,<<"contains_target">>:=Contains}]}=
+        elib_pg:query(<<"SELECT revision,state, EXISTS(SELECT 1 FROM jsonb_array_elements(grants) e(value) WHERE (e.value->>0)::bigint=$3) AS contains_target ",
+            "FROM public.msg_journal_c2g_parent_authority_intent WHERE group_id=$1 AND cutover_epoch=$2 ORDER BY revision DESC LIMIT 1">>,
+            [Gid,Epoch,Uid]),
+    {Revision,Contains}.
 
 %%%===================================================================
 %%% BS：频道撤权向量
@@ -301,79 +570,75 @@ group_receipt_revocation_replay_and_recover_only_test_() ->
 %% resource_deleted）→ 同键重放/只查均 unavailable；归档与删除语义分开
 %%（归档保留受理事实、删除置位删除标识），恢复归档后重放回 replayed。
 channel_receipt_revocation_replay_and_recover_only_test_() ->
-    ?TEST_WITH_DB_TIMEOUT(60, fun() ->
-        cleanup_test_rows(),
-        try
-            seed_test_rows(),
-            Opts = #{},
-            {ok, Channel, accepted} = channel_logic:create_channel_with_receipt(
-                ?CREATOR_UID, ?C_NAME, Opts, 20, {<<"personal">>, 0}, ?C_REQ, false
-            ),
-            Cid = maps:get(<<"id">>, Channel),
-            %% 基线：撤权前重放可得完整 DTO
-            ?assertMatch(
-                {ok, #{<<"id">> := Cid}, replayed},
-                channel_logic:create_channel_with_receipt(
-                    ?CREATOR_UID, ?C_NAME, Opts, 20, {<<"personal">>, 0}, ?C_REQ, false
-                )
-            ),
-            {ok, [#{<<"request_digest">> := Digest0}]} = receipt_row(
-                ?CREATOR_UID, <<"create_channel">>, ?C_REQ
-            ),
+    ?TEST_WITH_DB_TIMEOUT(240, fun() -> with_owned_case(channel) end).
 
-            %% 撤权动作：创建者归档频道（频道无创建者转让——status 变更即
-            %% 创建者回执不可用态；archive 与 delete 是两条不同代码路径，
-            %% 本断言同时钉住两者不混淆）。
-            {ok, _} = channel_logic:archive_channel(?CREATOR_UID, integer_to_binary(Cid)),
-            ?assertMatch(
-                {ok, [#{<<"status">> := 0}]},
-                elib_pg:query(<<"SELECT status FROM channel WHERE id = $1">>, [Cid])
-            ),
-            ?assertMatch(
-                {ok, [#{<<"resource_deleted">> := false}]},
-                receipt_row(?CREATOR_UID, <<"create_channel">>, ?C_REQ)
-            ),
+channel_case() ->
+    Opts = #{},
+    {ok, Channel, accepted} = channel_logic:create_channel_with_receipt(
+        ?CREATOR_UID, ?C_NAME, Opts, 20, {<<"personal">>, 0}, ?C_REQ, false
+    ),
+    Cid = maps:get(<<"id">>, Channel),
+    %% 基线：撤权前重放可得完整 DTO
+    ?assertMatch(
+        {ok, #{<<"id">> := Cid}, replayed},
+        channel_logic:create_channel_with_receipt(
+            ?CREATOR_UID, ?C_NAME, Opts, 20, {<<"personal">>, 0}, ?C_REQ, false
+        )
+    ),
+    {ok, [#{<<"request_digest">> := Digest0}]} = receipt_row(
+        ?CREATOR_UID, <<"create_channel">>, ?C_REQ
+    ),
 
-            %% 同键重放/只查：不返回无权内容、不复活、不重建。
-            ?assertEqual(
-                {error, {create_resource_unavailable, Cid}},
-                channel_logic:create_channel_with_receipt(
-                    ?CREATOR_UID, ?C_NAME, Opts, 20, {<<"personal">>, 0}, ?C_REQ, false
-                )
-            ),
-            ?assertEqual(
-                {error, {create_resource_unavailable, Cid}},
-                channel_logic:create_channel_with_receipt(
-                    ?CREATOR_UID, ?C_NAME, Opts, 20, {<<"personal">>, 0}, ?C_REQ, true
-                )
-            ),
-            ?assertEqual(1, receipt_count(?CREATOR_UID, <<"create_channel">>)),
-            %% 最小受理事实保留：resource_id/resource_deleted/digest 原值。
-            ?assertMatch(
-                {ok, [#{<<"resource_id">> := Cid, <<"resource_deleted">> := false}]},
-                receipt_row(?CREATOR_UID, <<"create_channel">>, ?C_REQ)
-            ),
-            {ok, [#{<<"request_digest">> := Digest1}]} = receipt_row(
-                ?CREATOR_UID, <<"create_channel">>, ?C_REQ
-            ),
-            ?assertEqual(Digest0, Digest1),
-            %% 撤权后冲突绑定仍在。
-            ?assertEqual(
-                {error, request_id_conflict},
-                channel_logic:create_channel_with_receipt(
-                    ?CREATOR_UID, ?C_NAME_OTHER, Opts, 20, {<<"personal">>, 0}, ?C_REQ, false
-                )
-            ),
+    %% 撤权动作：创建者归档频道（频道无创建者转让——status 变更即
+    %% 创建者回执不可用态；archive 与 delete 是两条不同代码路径，
+    %% 本断言同时钉住两者不混淆）。
+    {ok, _} = channel_logic:archive_channel(?CREATOR_UID, integer_to_binary(Cid)),
+    ?assertMatch(
+        {ok, [#{<<"status">> := 0}]},
+        elib_pg:query(<<"SELECT status FROM channel WHERE id = $1">>, [Cid])
+    ),
+    ?assertMatch(
+        {ok, [#{<<"resource_deleted">> := false}]},
+        receipt_row(?CREATOR_UID, <<"create_channel">>, ?C_REQ)
+    ),
 
-            %% 撤权态实时派生：业务恢复归档（restore_channel）后重放回
-            %% replayed，同 ID 零新资源。
-            {ok, _} = channel_logic:restore_channel(?CREATOR_UID, integer_to_binary(Cid)),
-            {ok, Channel2, replayed} = channel_logic:create_channel_with_receipt(
-                ?CREATOR_UID, ?C_NAME, Opts, 20, {<<"personal">>, 0}, ?C_REQ, false
-            ),
-            ?assertEqual(Cid, maps:get(<<"id">>, Channel2)),
-            ?assertEqual(1, receipt_count(?CREATOR_UID, <<"create_channel">>))
-        after
-            cleanup_test_rows()
-        end
-    end).
+    %% 同键重放/只查：不返回无权内容、不复活、不重建。
+    ?assertEqual(
+        {error, {create_resource_unavailable, Cid}},
+        channel_logic:create_channel_with_receipt(
+            ?CREATOR_UID, ?C_NAME, Opts, 20, {<<"personal">>, 0}, ?C_REQ, false
+        )
+    ),
+    ?assertEqual(
+        {error, {create_resource_unavailable, Cid}},
+        channel_logic:create_channel_with_receipt(
+            ?CREATOR_UID, ?C_NAME, Opts, 20, {<<"personal">>, 0}, ?C_REQ, true
+        )
+    ),
+    ?assertEqual(1, receipt_count(?CREATOR_UID, <<"create_channel">>)),
+    %% 最小受理事实保留：resource_id/resource_deleted/digest 原值。
+    ?assertMatch(
+        {ok, [#{<<"resource_id">> := Cid, <<"resource_deleted">> := false}]},
+        receipt_row(?CREATOR_UID, <<"create_channel">>, ?C_REQ)
+    ),
+    {ok, [#{<<"request_digest">> := Digest1}]} = receipt_row(
+        ?CREATOR_UID, <<"create_channel">>, ?C_REQ
+    ),
+    ?assertEqual(Digest0, Digest1),
+    %% 撤权后冲突绑定仍在。
+    ?assertEqual(
+        {error, request_id_conflict},
+        channel_logic:create_channel_with_receipt(
+            ?CREATOR_UID, ?C_NAME_OTHER, Opts, 20, {<<"personal">>, 0}, ?C_REQ, false
+        )
+    ),
+
+    %% 撤权态实时派生：业务恢复归档（restore_channel）后重放回
+    %% replayed，同 ID 零新资源。
+    {ok, _} = channel_logic:restore_channel(?CREATOR_UID, integer_to_binary(Cid)),
+    {ok, Channel2, replayed} = channel_logic:create_channel_with_receipt(
+        ?CREATOR_UID, ?C_NAME, Opts, 20, {<<"personal">>, 0}, ?C_REQ, false
+    ),
+    ?assertEqual(Cid, maps:get(<<"id">>, Channel2)),
+    ?assertEqual(1, receipt_count(?CREATOR_UID, <<"create_channel">>)),
+    ok.

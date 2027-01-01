@@ -7,7 +7,8 @@ source_status_fence_test() ->
         enterprise_integration_system_repo,
         enterprise_internal_signature_repo,
         msg_journal_enterprise_nonce,
-        journal_revision_guard
+        journal_revision_guard,
+        elib_pg
     ],
     [ok = meck:new(Module, [non_strict, no_link]) || Module <- Modules],
     try
@@ -15,6 +16,7 @@ source_status_fence_test() ->
         mock_fence(),
         [exercise_status_fence(Domain) || Domain <- [application, integration_system]]
     after
+        erase(pending_lookup),
         meck:unload(Modules)
     end.
 
@@ -38,6 +40,15 @@ mock_sources() ->
     end).
 
 mock_fence() ->
+    meck:expect(elib_pg, query, fun(
+        conn,
+        <<"SELECT EXISTS(SELECT 1 FROM public.enterprise_group_system_mutation_intent"
+          " i WHERE i.settled_at IS NULL AND source_id=$1) AS pending">>,
+        [41]
+    ) ->
+        ?assertEqual(integration_system, get(locked)),
+        get(pending_lookup)
+    end),
     meck:expect(enterprise_internal_signature_repo, authority_for_revocation_tx, fun(conn) ->
         ?assert(lists:member(get(locked), [application, integration_system])),
         get(authority)
@@ -63,9 +74,27 @@ mock_fence() ->
 exercise_status_fence(Domain) ->
     put(Domain, <<"active">>),
     put(authority, {ok, pg}),
+    put(pending_lookup, {ok, [#{<<"pending">> => false}]}),
     ?assertEqual(ok, set_status(Domain, 1, <<"disabled">>)),
     ?assertEqual(ok, set_status(Domain, 1, <<"active">>)),
     ?assertEqual(undefined, get(pending)),
+    case Domain of
+        application ->
+            ?assertEqual(0, meck:num_calls(elib_pg, query, 3));
+        integration_system ->
+            CallsBeforePending = meck:num_calls(journal_revision_guard, prepare_tx, 3),
+            put(pending_lookup, {error, simulated_lookup_unavailable}),
+            ?assertEqual({error, security_gate_closed}, set_status(Domain, 1, <<"disabled">>)),
+            ?assertEqual(<<"active">>, get(Domain)),
+            ?assertEqual(CallsBeforePending, meck:num_calls(journal_revision_guard, prepare_tx, 3)),
+            put(pending_lookup, {ok, [#{<<"pending">> => true}]}),
+            put(fence_available, true),
+            ?assertEqual(ok, set_status(Domain, 1, <<"disabled">>)),
+            ?assertEqual({ok, <<0>>}, resolve_snapshot(Domain)),
+            ?assertEqual(ok, set_status(Domain, 1, <<"active">>)),
+            ?assertEqual({ok, <<1>>}, resolve_snapshot(Domain)),
+            put(pending_lookup, {ok, [#{<<"pending">> => false}]})
+    end,
     put(authority, {ok, {ra, 3}}),
     put(ready_epoch, 2),
     Authority = enterprise_internal_signature_repo,
@@ -94,7 +123,12 @@ source(Domain) ->
 update(Domain, Status) ->
     ?assertEqual(Domain, get(locked)),
     case get(authority) of
-        {ok, pg} -> ?assertEqual(undefined, get(pending));
+        {ok, pg} ->
+            case {Domain, get(pending_lookup)} of
+                {integration_system, {ok, [#{<<"pending">> := true}]}} ->
+                    ?assertMatch({Domain, _}, get(pending));
+                _ -> ?assertEqual(undefined, get(pending))
+            end;
         {ok, {ra, _}} -> ?assertMatch({Domain, _}, get(pending))
     end,
     put(Domain, Status),

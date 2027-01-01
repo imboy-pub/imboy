@@ -94,7 +94,9 @@ channel_removal_test_() ->
         removal_case(channel_error),
         removal_case(parent_error),
         removal_case(notice_error),
-        removal_case(channel_owner)
+        removal_case(channel_owner),
+        removal_case(pending_intent),
+        removal_case(pending_lookup_error)
     ].
 
 removal_case(Mode) ->
@@ -154,6 +156,16 @@ removal_case(Mode) ->
                 {query, 3, fun
                     (conn, <<"SELECT status FROM public.workspace WHERE id=$1 FOR UPDATE">>, _) ->
                         {ok, [#{<<"status">> => <<"active">>}]};
+                    (conn, <<"SELECT EXISTS(SELECT 1 FROM public.enterprise_group_system_mutation_intent",
+        " i WHERE i.settled_at IS NULL AND workspace_id=$1 AND EXISTS (",
+        "SELECT 1 FROM public.enterprise_group_system_mutation_target t ",
+        "WHERE t.operation_id=i.operation_id AND t.user_id=$2)) AS pending">>, [10, 2]) ->
+                        put(pending_scope, {10, 2}),
+                        case Mode of
+                            pending_intent -> {ok, [#{<<"pending">> => true}]};
+                            pending_lookup_error -> {error, unavailable};
+                            _ -> {ok, [#{<<"pending">> => false}]}
+                        end;
                     (conn, _Sql, _Params) ->
                         {ok, []}
                 end}
@@ -203,7 +215,8 @@ verify_removal(success) ->
         lists:sort([{channel_subs, 20}, {channel, 20}, {channel_subs, 21}, {channel, 21}]),
         lists:sort(erase(flushed))
     ),
-    ?assertEqual(true, erase(published));
+    ?assertEqual(true, erase(published)),
+    ?assertEqual({10, 2}, erase(pending_scope));
 verify_removal(Mode) ->
     Code =
         case Mode of
@@ -218,4 +231,12 @@ verify_removal(Mode) ->
             parent_error -> true;
             _ -> undefined
         end,
-    ?assertEqual(ExpectedParent, erase(parent_removed)).
+    ?assertEqual(ExpectedParent, erase(parent_removed)),
+    ?assertEqual({10, 2}, erase(pending_scope)),
+    case Mode of
+        Pending when Pending =:= pending_intent; Pending =:= pending_lookup_error ->
+            ?assertEqual(undefined, erase(channels_removed)),
+            ?assertEqual(undefined, erase(revocation_staged)),
+            ?assertEqual(0, meck:num_calls(workspace_member_repo, remove_channels_tx, '_'));
+        _ -> ok
+    end.

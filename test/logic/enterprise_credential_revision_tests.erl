@@ -60,7 +60,14 @@ locked_revoke_and_rotation_test() ->
         ok = meck:expect(SystemKey, revoke_tx, fun(conn, 41) ->
             simulate_revocation(integration_system)
         end),
-        ok = meck:expect(elib_pg, query, fun(conn, Sql, _Params) ->
+        ok = meck:expect(elib_pg, query, fun
+            (conn,
+             <<"SELECT EXISTS(SELECT 1 FROM public.enterprise_group_system_mutation_intent"
+               " i WHERE i.settled_at IS NULL AND credential_id=$1) AS pending">>,
+             [41]) ->
+                ?assertEqual(integration_system, get(locked)),
+                get(pending_lookup);
+            (conn, Sql, _Params) ->
             case binary:match(Sql, <<"UPDATE enterprise_application_credential">>) of
                 {_, _} ->
                     simulate_revocation(application),
@@ -82,6 +89,7 @@ locked_revoke_and_rotation_test() ->
             enterprise_credential_revision:key(integration_system, 41)
         ),
         put(authority, {ok, pg}),
+        put(pending_lookup, {ok, [#{<<"pending">> => false}]}),
         ?assertEqual(ok, legacy_app_credential_fixture:revoke_row_tx(conn, 28, 41)),
         ?assertEqual(ok, enterprise_integration_ops:revoke_key_tx(conn, 38, 41)),
         ?assertEqual(0, meck:num_calls(Guard, prepare_tx, 3)),
@@ -129,7 +137,22 @@ locked_revoke_and_rotation_test() ->
             {rollback, security_gate_closed},
             enterprise_integration_ops:rotate_key_tx(conn, 38, 41, undefined, null)
         ),
-        ?assertEqual(2, meck:num_calls(SystemKey, revoke_tx, 2))
+        ?assertEqual(2, meck:num_calls(SystemKey, revoke_tx, 2)),
+        %% PG-only mode still fences an exact pending typed OA credential.
+        erase(fence),
+        put(authority, {ok, pg}),
+        put(integration_system_status, <<"active">>),
+        CallsBeforePending = meck:num_calls(Guard, prepare_tx, 3),
+        put(pending_lookup, {error, simulated_lookup_unavailable}),
+        ?assertEqual({error, security_gate_closed}, enterprise_integration_ops:revoke_key_tx(conn, 38, 41)),
+        ?assertEqual(<<"active">>, get(integration_system_status)),
+        ?assertEqual(CallsBeforePending, meck:num_calls(Guard, prepare_tx, 3)),
+        ?assertEqual(2, meck:num_calls(SystemKey, revoke_tx, 2)),
+        put(pending_lookup, {ok, [#{<<"pending">> => true}]}),
+        put(fence_available, true),
+        ?assertEqual(ok, enterprise_integration_ops:revoke_key_tx(conn, 38, 41)),
+        ?assertEqual(CallsBeforePending + 1, meck:num_calls(Guard, prepare_tx, 3)),
+        ?assertEqual(3, meck:num_calls(SystemKey, revoke_tx, 2))
     after
         [
             erase(Key)
@@ -140,7 +163,8 @@ locked_revoke_and_rotation_test() ->
                 fence,
                 fence_available,
                 application_status,
-                integration_system_status
+                integration_system_status,
+                pending_lookup
             ]
         ],
         meck:unload(Modules)
@@ -155,7 +179,12 @@ simulate_revocation(Domain) ->
     put(StatusKey, <<"revoked">>),
     case get(authority) of
         {ok, pg} ->
-            ?assertEqual(undefined, get(fence));
+            case {Domain, get(pending_lookup)} of
+                {integration_system, {ok, [#{<<"pending">> := true}]}} ->
+                    {Domain, Snapshot} = get(fence),
+                    ?assertEqual({ok, <<0>>}, Snapshot(conn));
+                _ -> ?assertEqual(undefined, get(fence))
+            end;
         {ok, {ra, _}} ->
             {Domain, Snapshot} = get(fence),
             ?assertEqual({ok, <<0>>}, Snapshot(conn))

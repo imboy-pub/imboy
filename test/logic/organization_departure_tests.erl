@@ -19,7 +19,9 @@ departure_test_() ->
             non_member,
             talk_record_owner,
             responsibility_error,
-            projection_error
+            projection_error,
+            pending_intent,
+            pending_lookup_error
         ]
     ].
 
@@ -123,6 +125,21 @@ mocks(Mode) ->
         ]}
     ].
 
+%% Exact durable system-member intent guard; this is a real repository query.
+departure_query(
+    Mode,
+    <<"SELECT EXISTS(SELECT 1 FROM public.enterprise_group_system_mutation_intent",
+        " i WHERE i.settled_at IS NULL AND workspace_id=$1 AND EXISTS (",
+        "SELECT 1 FROM public.enterprise_group_system_mutation_target t ",
+        "WHERE t.operation_id=i.operation_id AND t.user_id=$2)) AS pending">>,
+    [Workspace, 2]
+) when Workspace =:= 20; Workspace =:= 21 ->
+    put(pending_scope, {Workspace, 2}),
+    case Mode of
+        pending_intent -> {ok, [#{<<"pending">> => true}]};
+        pending_lookup_error -> {error, unavailable};
+        _ -> {ok, [#{<<"pending">> => false}]}
+    end;
 departure_query(
     _,
     <<"SELECT c.id FROM public.channel c JOIN public.channel_subscription ", _/binary>>,
@@ -208,6 +225,12 @@ verify(Mode) ->
             blocked(Result, 500);
         projection_error ->
             blocked(Result, 500);
+        Pending when Pending =:= pending_intent; Pending =:= pending_lookup_error ->
+            blocked(Result, 500),
+            ?assertEqual({20, 2}, get(pending_scope)),
+            ?assertEqual(undefined, get(workspace_writes)),
+            ?assertEqual(0, meck:num_calls(workspace_member_repo, remove_channels_tx, '_')),
+            ?assertEqual(0, meck:num_calls(organization_member_repo, remove_tx, '_'));
         _ ->
             ?assertMatch({ok, #{status := <<"removed">>, affected_workspaces := [_, _]}}, Result),
             ?assertEqual([21, 20], erase(notified)),
@@ -235,7 +258,8 @@ verify(Mode) ->
     ?assertEqual(
         ExpectedChecks + ExpectedProjections,
         meck:num_calls(elib_pg, query, [conn, '_', [2, 10]])
-    ).
+    ),
+    erase(pending_scope).
 
 counter(Key) ->
     case erase(Key) of

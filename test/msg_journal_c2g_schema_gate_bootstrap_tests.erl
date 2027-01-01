@@ -84,3 +84,46 @@ actual_startup_modes() ->
     after
         meck:unload([imboy_journal,msg_journal_route_dispatch])
     end.
+
+%% Actual loaded BEAM identity, not a mocked digest. Neither prior schema-5
+%% roster can stand in for the complete workspace removal/rejoin contract;
+%% schema-4 startup is covered separately above. Registration is peer-local.
+workspace_removal_rejoin_reader_inventory_test_() ->
+    pure_mock_fixture:isolated(fun() ->
+        OldModules = [
+            msg_journal_c2g_event, msg_journal_c2g_projection,
+            msg_journal_c2g_delivery, msg_journal_c2g_offline,
+            imboy_journal_enterprise_group_member_event,
+            enterprise_group_system_mutation_projector,
+            msg_journal_c2g_control_projection,
+            msg_journal_c2c_projector_callback
+        ],
+        RemovalModules = OldModules ++ [
+            imboy_journal_group_removal, imboy_journal_member_receipt,
+            imboy_journal
+        ],
+        Modules = ?M:system_reader_modules(),
+        ?assertEqual(RemovalModules ++ [
+            imboy_journal_group_auth, workspace_qr_rejoin_authority,
+            group_journal_rejoin_logic
+        ], Modules),
+        {ok, OldFp, OldDigest} = imboy_journal_embedded_reader:identity(OldModules),
+        {ok, RemovalFp, RemovalDigest} = imboy_journal_embedded_reader:identity(RemovalModules),
+        {ok, NewFp, NewDigest} = imboy_journal_embedded_reader:identity(Modules),
+        ?assertNotEqual(OldFp, NewFp),
+        ?assertNotEqual(OldDigest, NewDigest),
+        ?assertNotEqual(RemovalFp, NewFp),
+        ?assertNotEqual(RemovalDigest, NewDigest),
+        try
+            ?assertEqual({error, reader_bundle_unverified},
+                imboy_journal_embedded_reader:register(Modules, OldFp, 1)),
+            ?assertEqual({error, reader_bundle_unverified},
+                imboy_journal_embedded_reader:register(Modules, RemovalFp, 1)),
+            ?assertEqual({error, reader_admission_required},
+                imboy_journal_embedded_reader:registered()),
+            ?assertEqual(ok, imboy_journal_embedded_reader:register(Modules, NewFp, 1)),
+            ?assertEqual({ok, NewFp, 1}, imboy_journal_embedded_reader:registered())
+        after
+            imboy_journal_embedded_reader:clear()
+        end
+    end).

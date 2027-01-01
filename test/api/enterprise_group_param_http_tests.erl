@@ -400,16 +400,54 @@ t05_unknown_group(State) ->
     ok.
 
 t05_idem_conflict_group_path(State) ->
-    %% digest 用具体群路径：同 key 换 group_id → conflict（盘点 :313-316 冻结）
-    R = put(
-        State,
-        995302,
-        #{<<"external_user_ids">> => [intbe02_http_support:fixture(ext_h2, State)]},
-        <<"intapi-t05-k1">>
-    ),
+    %% A concrete path conflict requires TWO authorized resources. The old
+    %% literal 995302 was never seeded; current classification correctly
+    %% rejects absent/foreign group paths before consulting idempotency.
+    Original = group_id(State),
+    Ext2 = intbe02_http_support:fixture(ext_h2, State),
+    Body = #{<<"external_user_ids">> => [Ext2]},
+    IdemKey = <<"intapi-t05-k1">>,
+    Replay = put(State, Original, Body, IdemKey),
+    ?assertEqual(200, maps:get(status, Replay), {original_key_replay, Replay}),
+
+    %% Real INT-04 in the same organization/workspace, not a raw DB row.
+    Create = post(State, ?PATH_CREATE,
+        create_body(intbe02_http_support:fixture(ws_a1, State), <<"intapi-t05-idem-other-group">>),
+        <<"intapi-t05-idem-other-create">>),
+    ?assertEqual(200, maps:get(status, Create), {second_group_create, Create}),
+    Other = maps:get(<<"group_id">>, json(Create)),
+    ?assert(Other =/= Original),
+    Uid = intbe02_http_support:fixture(h_a2, State),
+    BeforeOriginal = t05_member_rows(State, Original, Uid),
+    BeforeOther = t05_member_rows(State, Other, Uid),
+    ?assertMatch([_], BeforeOriginal),
+    ?assertEqual([], BeforeOther),
+
+    R = put(State, Other, Body, IdemKey),
     ?assertEqual(409, maps:get(status, R), {case_id, <<"INT-05-IDEM-001">>, r, R}),
     ?assertEqual(<<"idempotency_conflict">>, error_code(R)),
+    ?assertEqual(BeforeOriginal, t05_member_rows(State, Original, Uid)),
+    ?assertEqual(BeforeOther, t05_member_rows(State, Other, Uid)),
+
+    %% No key-existence oracle for the previously missing literal or a
+    %% fixture group in the other organization, even with the used key.
+    Foreign = intbe02_http_support:fixture(grp_b, State),
+    BeforeForeign = t05_member_rows(State, Foreign, Uid),
+    lists:foreach(fun(Outside) ->
+        Denied = put(State, Outside, Body, IdemKey),
+        ?assertEqual(404, maps:get(status, Denied), {outside_scope, Outside, Denied}),
+        ?assertEqual(<<"resource_not_found">>, error_code(Denied))
+    end, [995302, Foreign]),
+    ?assertEqual(BeforeOriginal, t05_member_rows(State, Original, Uid)),
+    ?assertEqual(BeforeOther, t05_member_rows(State, Other, Uid)),
+    ?assertEqual(BeforeForeign, t05_member_rows(State, Foreign, Uid)),
     ok.
+
+t05_member_rows(State, Group, User) ->
+    {ok, Rows} = elib_pg:query(maps:get(conn, State),
+        <<"SELECT id,status FROM group_member WHERE group_id=$1 AND user_id=$2 ORDER BY id">>,
+        [Group, User]),
+    Rows.
 
 t05_idem_replay(State) ->
     Grp = group_id(State),

@@ -24,7 +24,7 @@ join_invited(Gid, Uid, Issuer, RequestId) ->
             fun(Conn) ->
                 case group_member_ds:authorize_journal_rejoin_tx(Conn, Gid, Uid, Issuer) of
                     {ok, Epoch, Capacity} ->
-                        stage_invited_tx(Conn, Gid, Epoch, Uid, Issuer, Capacity, RequestId);
+                        stage_invited_tx(Conn, Gid, Epoch, Uid, Issuer, Capacity, RequestId, true);
                     {self_read_candidate, Epoch} when Uid =:= Issuer ->
                         read_original_self_member(Gid, Epoch, Uid);
                     Other ->
@@ -34,6 +34,15 @@ join_invited(Gid, Uid, Issuer, RequestId) ->
             [{reraise, false}]
         )
     of
+        {ok, {workspace_qr, Key, Authority, Publication}} ->
+            case workspace_qr_rejoin_authority:publish(Publication) of
+                ok ->
+                    case submit_workspace_qr(Key, Authority) of
+                        {ok, _, _} -> {ok, journal_rejoined};
+                        {error, _} = Error -> Error
+                    end;
+                {error, _} = Error -> Error
+            end;
         {ok, Key} ->
             case submit(Key, Issuer) of
                 {ok, _, _} -> {ok, journal_rejoined};
@@ -65,6 +74,9 @@ read_original_self_member(Gid, Epoch, Uid) ->
     end.
 
 stage_invited_tx(Conn, Gid, Epoch, Uid, Issuer, Capacity, RequestId) ->
+    stage_invited_tx(Conn, Gid, Epoch, Uid, Issuer, Capacity, RequestId, false).
+
+stage_invited_tx(Conn, Gid, Epoch, Uid, Issuer, Capacity, RequestId, QR) ->
     case application:get_env(imboy, journal_lease_tenant) of
         {ok, {dedicated, Tenant}} when is_binary(Tenant), byte_size(Tenant) > 0 ->
             case
@@ -78,7 +90,7 @@ stage_invited_tx(Conn, Gid, Epoch, Uid, Issuer, Capacity, RequestId) ->
                     ok;
                 {ok, {ok, active, IssuerVersion}, _} ->
                     stage_for_member_tx(
-                        Conn, Tenant, Gid, Epoch, Uid, {Issuer, IssuerVersion, RequestId}, Capacity
+                        Conn, Tenant, Gid, Epoch, Uid, {Issuer, IssuerVersion, RequestId}, Capacity, QR
                     );
                 {ok, {ok, _, _}, _} ->
                     {error, invalid_group_invitation};
@@ -91,12 +103,16 @@ stage_invited_tx(Conn, Gid, Epoch, Uid, Issuer, Capacity, RequestId) ->
             {error, journal_tenant_unavailable}
     end.
 
-stage_for_member_tx(Conn, Tenant, Gid, Epoch, Uid, {Issuer, _, RequestId} = Authority, Capacity) ->
+stage_for_member_tx(Conn, Tenant, Gid, Epoch, Uid, Authority, Capacity) ->
+    stage_for_member_tx(Conn, Tenant, Gid, Epoch, Uid, Authority, Capacity, false).
+
+stage_for_member_tx(Conn, Tenant, Gid, Epoch, Uid, {Issuer, _, RequestId} = Authority, Capacity, QR) ->
     case msg_journal_route_group_read:group_rejoin_context(Tenant, Gid, Epoch, Uid, timeout()) of
         {ok, {ok, Version, Position}, _} ->
             Key = {Gid, Epoch, Uid, Version},
             case group_rejoin_intent_repo:stage_tx(Conn, Key, Authority, {Capacity, Position}) of
-                {ok, _} -> {ok, Key};
+                {ok, _} ->
+                    stage_qr_authority(Conn, Tenant, Key, Authority, QR, revoked);
                 {error, _} = Error -> Error
             end;
         {ok, {error, group_member_version_mismatch}, _} ->
@@ -108,7 +124,8 @@ stage_for_member_tx(Conn, Tenant, Gid, Epoch, Uid, {Issuer, _, RequestId} = Auth
                     case
                         group_rejoin_intent_repo:matches_request_tx(Conn, Key, Issuer, RequestId)
                     of
-                        ok -> {ok, Key};
+                        ok ->
+                            stage_qr_authority(Conn, Tenant, Key, Authority, QR, active);
                         {error, _} = Error -> Error
                     end;
                 {ok, {ok, _, _}, _} ->
@@ -121,6 +138,16 @@ stage_for_member_tx(Conn, Tenant, Gid, Epoch, Uid, {Issuer, _, RequestId} = Auth
         _ ->
             {error, group_rejoin_unavailable}
     end.
+
+%% Only the verified QR entry stages a targeted workspace parent grant.
+%% Other admission routes retain their existing authority contract.
+stage_qr_authority(Conn, Tenant, Key, Authority, true, Status) ->
+    case workspace_qr_rejoin_authority:stage_tx(Conn, Tenant, Key, Authority, Status) of
+        {error, Reason} -> elib_pg:abort({abort_tx, Reason});
+        Result -> Result
+    end;
+stage_qr_authority(_, _, Key, _, false, _) ->
+    {ok, Key}.
 
 %% The caller holds the channel and group locks and has checked current entitlement.
 %% Ra still requires a published parent grant for this exact revoked generation.
@@ -357,6 +384,23 @@ submit(Key, Authorizer) ->
             end;
         _ ->
             {error, journal_tenant_unavailable}
+    end.
+
+submit_workspace_qr(Key, {workspace_inviter, Issuer, IV, _, _, _} = Authority) ->
+    submit_workspace_qr(Key, Issuer, IV, Authority);
+submit_workspace_qr(Key, {workspace_inviter_replay, Issuer, IV, _} = Authority) ->
+    submit_workspace_qr(Key, Issuer, IV, Authority).
+
+submit_workspace_qr(Key, Issuer, IssuerVersion, Authority) ->
+    case application:get_env(imboy, journal_lease_tenant) of
+        {ok, {dedicated, Tenant}} ->
+            case group_rejoin_intent_repo:fetch(Key, Issuer) of
+                {ok, Capacity, Position, {inviter, Issuer, IssuerVersion}} ->
+                    submit_intent(Tenant, Key, Capacity, Position, Authority, true);
+                {error, _} = Error -> Error;
+                _ -> {error, invalid_group_invitation}
+            end;
+        _ -> {error, journal_tenant_unavailable}
     end.
 
 submit_intent(Tenant, {Group, Epoch, Uid, Version} = Key, Capacity, Position, Authority, Retry) ->

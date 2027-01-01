@@ -4,9 +4,11 @@
 -include_lib("epgsql/include/epgsql.hrl").
 
 chunk_capture_test_() ->
+    %% A timeout on the two-case group does not replace EUnit's separate
+    %% default 5s leaf timer; both fresh strict migration scenarios do I/O.
     {timeout, 900, {inorder, [
-        {"fresh_420_unprivileged_chunk_capture", ?_test(with_db(420, fun fresh/3))},
-        {"upgrade_419_420_and_down_acl", ?_test(with_db(419, fun upgrade/3))}
+        {"fresh_420_unprivileged_chunk_capture", {timeout, 120, ?_test(with_db(420, fun fresh/3))}},
+        {"upgrade_419_420_and_down_acl", {timeout, 120, ?_test(with_db(419, fun upgrade/3))}}
     ]}}.
 
 with_db(Target, Scenario) ->

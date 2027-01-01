@@ -1055,6 +1055,26 @@ positive_chain(S) ->
     ?assertEqual(SeatVersion + 1, NextSeatVersion),
     cover(<<"INT-36">>),
 
+    %% Member route authorization is checked before replay. Exercise exact
+    %% historical bodies while the same group is still active. H3 has already
+    %% been removed; replay of add/roles must not reintroduce membership.
+    MemberReplaySpecs = [
+        {<<"INT-05">>, <<"PUT">>, GrpMembersPath, Body05, <<"intbe02-idem-05">>, R05},
+        {<<"INT-20">>, <<"PUT">>, <<GrpMembersPath/binary, "/roles">>, Body20, <<"intbe02-idem-20">>, R20},
+        {<<"INT-06">>, <<"DELETE">>, GrpMembersPath, Body06, <<"intbe02-idem-06">>, R06}
+    ],
+    ActiveMemberSnapshot = group_member_replay_snapshot(C, Gid),
+    ?assertMatch({1, _}, ActiveMemberSnapshot),
+    lists:foreach(fun({_Id, Method, Path, Body, Key, First}) ->
+        Replay = intbe02_http_support:http(
+            Port, Method, Path, Body, maps:merge(A, intbe02_http_support:idem(Key))
+        ),
+        ?assertEqual(200, maps:get(status, Replay), {active_member_replay_status, Key}),
+        ?assertEqual(maps:get(body, First), maps:get(body, Replay), {active_member_replay_body, Key}),
+        ?assertEqual(<<"true">>, intbe02_http_support:json_header_val(Replay, <<"idempotent-replayed">>)),
+        ?assertEqual(ActiveMemberSnapshot, group_member_replay_snapshot(C, Gid))
+    end, MemberReplaySpecs),
+
     %% ---- INT-21 DELETE /groups/{id}（归档终态，最后执行）----
     R21 =
         enterprise_internal_audit_http_checks:http(
@@ -1350,6 +1370,10 @@ idempotency_matrix(S, Specs) ->
     A = intbe02_sso_support:sys_headers(S),
     [{<<"INT-08">>, _, _, _, _, Confirmed}] = [D || D <- Specs, element(1, D) =:= <<"INT-08">>],
     ConfirmedId = maps:get(<<"file_id">>, jsone:decode(maps:get(body, Confirmed))),
+    C = maps:get(conn, S),
+    Group = binary_to_integer(grp_id_from(Specs)),
+    ArchivedMemberSnapshot = group_member_replay_snapshot(C, Group),
+    ?assertMatch({0, _}, ArchivedMemberSnapshot),
     lists:foreach(
         fun({Id, Method, Path, Body, Key, First}) ->
             %% Other routes retain byte-identical cached responses. V5 presign
@@ -1363,16 +1387,28 @@ idempotency_matrix(S, Specs) ->
                     Body,
                     maps:merge(A, intbe02_http_support:idem(Key))
                 ),
-            ?assertEqual(200, maps:get(status, Replay), {replay_status, Key}),
-            case Id of
-                <<"INT-07">> ->
-                    assert_confirmed_presign_replay(maps:get(conn, S), First, Replay, ConfirmedId);
-                _ ->
-                    ?assertEqual(maps:get(body, First), maps:get(body, Replay), {replay_body, Key})
-            end,
-            ?assertEqual(
-                <<"true">>, intbe02_http_support:json_header_val(Replay, <<"idempotent-replayed">>)
-            )
+            case lists:member(Id, [<<"INT-05">>, <<"INT-06">>, <<"INT-20">>]) of
+                true ->
+                    %% Already archived by positive_chain. The active-resource
+                    %% replay was proved before archive; the exact used key may
+                    %% not disclose archived resource state or mutate it.
+                    ?assertEqual(404, maps:get(status, Replay), {archived_member_replay_status, Key}),
+                    assert_err(Replay, <<"resource_not_found">>),
+                    ?assertNotEqual(<<"true">>,
+                        intbe02_http_support:json_header_val(Replay, <<"idempotent-replayed">>)),
+                    ?assertEqual(ArchivedMemberSnapshot, group_member_replay_snapshot(C, Group));
+                false ->
+                    ?assertEqual(200, maps:get(status, Replay), {replay_status, Key}),
+                    case Id of
+                        <<"INT-07">> ->
+                            assert_confirmed_presign_replay(C, First, Replay, ConfirmedId);
+                        _ ->
+                            ?assertEqual(maps:get(body, First), maps:get(body, Replay), {replay_body, Key})
+                    end,
+                    ?assertEqual(
+                        <<"true">>, intbe02_http_support:json_header_val(Replay, <<"idempotent-replayed">>)
+                    )
+            end
         end,
         Specs
     ),
@@ -1443,6 +1479,15 @@ idempotency_matrix(S, Specs) ->
             maps:merge(A, intbe02_http_support:idem(LongKey))
         ),
     assert_err(BadKey, <<"invalid_request">>).
+
+%% Read-only snapshot: prove no replay side effects, including status/role.
+group_member_replay_snapshot(C, Group) ->
+    {ok, [#{<<"status">> := Status}]} = elib_pg:query(C,
+        <<"SELECT status FROM \"group\" WHERE id=$1">>, [Group]),
+    {ok, Rows} = elib_pg:query(C,
+        <<"SELECT id,user_id,status,role FROM group_member WHERE group_id=$1 ORDER BY id">>,
+        [Group]),
+    {Status, Rows}.
 
 grp_id_from(Specs) ->
     %% 从 INT-04 的正例响应回收 group_id（幂等矩阵的路径复用）

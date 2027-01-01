@@ -53,7 +53,7 @@ binding_revision_key_is_utf8_safe_test() ->
 
 binding_prepare_requires_exact_ready_nonce_epoch_test() ->
     Modules = [
-        enterprise_internal_signature_repo, msg_journal_enterprise_nonce, journal_revision_guard
+        enterprise_internal_signature_repo, msg_journal_enterprise_nonce, journal_revision_guard, elib_pg
     ],
     meck:new(Modules, [non_strict]),
     try
@@ -61,7 +61,7 @@ binding_prepare_requires_exact_ready_nonce_epoch_test() ->
             enterprise_internal_signature_repo,
             authority_for_revocation_tx,
             [conn],
-            meck:seq([{ok, pg}, {ok, {ra, 7}}, {ok, {ra, 7}}])
+            meck:seq([{ok, pg}, {ok, pg}, {ok, pg}, {ok, {ra, 7}}, {ok, {ra, 7}}])
         ),
         meck:expect(
             msg_journal_enterprise_nonce,
@@ -70,15 +70,34 @@ binding_prepare_requires_exact_ready_nonce_epoch_test() ->
             meck:seq([{error, security_gate_closed}, ok])
         ),
         Key = enterprise_binding_revision:key(2, <<"alias">>),
+        PendingSql = <<
+            "SELECT EXISTS(SELECT 1 FROM public.enterprise_group_system_mutation_intent"
+            " i WHERE i.settled_at IS NULL AND binding_revision_key=$1) AS pending"
+        >>,
+        meck:expect(elib_pg, query, [conn, PendingSql, [Key]], meck:seq([
+            {ok, [#{<<"pending">> => false}]},
+            {error, simulated_lookup_unavailable},
+            {ok, [#{<<"pending">> => true}]}
+        ])),
         meck:expect(journal_revision_guard, prepare_tx, fun(conn, K, _Snapshot) when K =:= Key -> 3
         end),
         ?assertEqual(ok, enterprise_binding_revision:prepare_tx(conn, 2, <<"alias">>)),
+        ?assertEqual(0, meck:num_calls(journal_revision_guard, prepare_tx, '_')),
+        ?assertEqual(
+            {error, security_gate_closed},
+            enterprise_binding_revision:prepare_tx(conn, 2, <<"alias">>)
+        ),
+        ?assertEqual(0, meck:num_calls(journal_revision_guard, prepare_tx, '_')),
+        ?assertEqual(ok, enterprise_binding_revision:prepare_tx(conn, 2, <<"alias">>)),
+        ?assertEqual(1, meck:num_calls(journal_revision_guard, prepare_tx, '_')),
+        ?assertEqual(0, meck:num_calls(msg_journal_enterprise_nonce, check_ready_epoch, '_')),
+        ?assertEqual(3, meck:num_calls(elib_pg, query, [conn, PendingSql, [Key]])),
         ?assertEqual(
             {error, security_gate_closed},
             enterprise_binding_revision:prepare_tx(conn, 2, <<"alias">>)
         ),
         ?assertEqual(ok, enterprise_binding_revision:prepare_tx(conn, 2, <<"alias">>)),
-        ?assertEqual(1, meck:num_calls(journal_revision_guard, prepare_tx, '_'))
+        ?assertEqual(2, meck:num_calls(journal_revision_guard, prepare_tx, '_'))
     after
         meck:unload(Modules)
     end.

@@ -14,11 +14,13 @@
 -define(GROUP, 419815).
 
 system_group_origin_migration_test_() ->
+    %% A timeout on the two-case group does not replace EUnit's separate
+    %% default 5s leaf timer; both fresh strict migration scenarios do I/O.
     {timeout, 900, {inorder, [
         {"fresh_419_accepts_only_typed_group_system_origin",
-            ?_test(with_db(?AFTER, fun fresh/2))},
+            {timeout, 120, ?_test(with_db(?AFTER, fun fresh/2))}},
         {"upgrade_and_rollback_preserve_historical_and_system_rows",
-            ?_test(with_db(?BEFORE, fun upgrade/2))}
+            {timeout, 120, ?_test(with_db(?BEFORE, fun upgrade/2))}}
     ]}}.
 
 with_db(Target, Scenario) ->
