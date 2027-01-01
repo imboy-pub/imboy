@@ -872,16 +872,7 @@ offline_envelope(Type, Row) ->
                         Msg#{<<"conv_seq">> => Seq}
                 end;
             {<<"C2G">>, Seq} when is_integer(Seq), Seq > 0 ->
-                %% Reconnect push uses the recipient timeline's authoritative
-                %% sequence, not a value in the message payload. Preserve the
-                %% same positive millisecond creation fact as live WAL delivery.
-                GroupMsg = Msg#{<<"conv_seq">> => Seq},
-                case maps:get(<<"created_at">>, Row2, null) of
-                    Created when is_integer(Created), Created > 0 ->
-                        GroupMsg#{<<"created_at">> => Created};
-                    _ ->
-                        GroupMsg
-                end;
+                message_conversation_envelope:with_group_timeline(Msg, Seq, Row2);
             _ ->
                 Msg
         end,

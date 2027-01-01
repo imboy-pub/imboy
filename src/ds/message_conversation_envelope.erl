@@ -11,7 +11,7 @@
 % 从 message_ds 原样迁出（文件行数棘轮：既超限文件只许缩）；不触库、不发消息。
 %%%
 
--export([maybe_carry_conversation_keys/2, enrich/2]).
+-export([maybe_carry_conversation_keys/2, enrich/2, with_group_timeline/3]).
 
 maybe_carry_conversation_keys(Msg, Decoded) ->
     Decoded1 =
@@ -48,4 +48,18 @@ maybe_conversation_envelope(Envelope, Row) ->
             };
         _ ->
             Envelope
+    end.
+
+
+%% Reconnect push uses the recipient timeline's authoritative sequence, not
+%% a value in the message payload. Preserve the same positive millisecond
+%% creation fact as live WAL delivery; no fabricated timestamp on old rows.
+-spec with_group_timeline(map(), pos_integer(), map()) -> map().
+with_group_timeline(Msg, Seq, Row2) ->
+    GroupMsg = Msg#{<<"conv_seq">> => Seq},
+    case maps:get(<<"created_at">>, Row2, null) of
+        Created when is_integer(Created), Created > 0 ->
+            GroupMsg#{<<"created_at">> => Created};
+        _ ->
+            GroupMsg
     end.
