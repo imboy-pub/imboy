@@ -1233,7 +1233,7 @@ signed_direct_request() ->
     }.
 
 %% 按进程字典里的队列依次给出读结果；队列耗尽即让用例失败。
-admission_read(Tested, _) ->
+admission_read(_Tested, _) ->
     case get(admission_reads) of
         [Next | Rest] ->
             put(admission_reads, Rest),
@@ -1491,6 +1491,7 @@ enterprise_group_provisions_only_owned_human_route() ->
     },
     Tenant = <<"isolated-group">>,
     Versions = #{actor => 1, device => 2, session => 3},
+    RaIssued = erlang:system_time(millisecond) - 1000,
     PreviousTenant = application:get_env(imboy, journal_lease_tenant),
     PreviousTTL = application:get_env(imboy, journal_lease_ttl_seconds),
     ok = application:set_env(imboy, journal_lease_tenant, {dedicated, Tenant}),
@@ -1502,7 +1503,7 @@ enterprise_group_provisions_only_owned_human_route() ->
                     {partition_cutover, 2, fun(<<"c2g:19">>, _) ->
                         {ok, {ok, #{tenant => Tenant, cutover_epoch => 7}}, fixture}
                     end},
-                    {ensure_lease_versions, 3, fun(
+                    {ensure_enterprise_lease_versions_at, 3, fun(
                         session,
                         #{
                             tenant := T,
@@ -1511,7 +1512,7 @@ enterprise_group_provisions_only_owned_human_route() ->
                         },
                         _
                     ) when T =:= Tenant ->
-                        {ok, {ok, Versions}, fixture}
+                        {ok, {ok, Versions, RaIssued}, fixture}
                     end},
                     {enterprise_group_send_context, 4, fun(19, 7, #{aud := session}, _) ->
                         {ok, {ok, #{member_version => 1, recipient_uids => [101]}}, fixture}
@@ -1521,6 +1522,7 @@ enterprise_group_provisions_only_owned_human_route() ->
             fun() ->
                 {ok, #{route := {7, #{issued_at_ms := Issued, expires_at_ms := Expiry}}}} =
                     msg_journal_enterprise_direct_resource:provision_group_route(Resource, 500),
+                ?assertEqual(RaIssued, Issued),
                 ?assert(Expiry - Issued > 1800000),
                 ?assertEqual(maps:get(expires_at_ms, Resource), Expiry),
                 ?assertEqual(
@@ -1544,7 +1546,7 @@ enterprise_group_provisions_only_owned_human_route() ->
                     {error, group_owner_unavailable},
                     msg_journal_enterprise_direct_resource:provision_group_route(Resource, 500)
                 ),
-                ?assertEqual(1, meck:num_calls(imboy_journal, ensure_lease_versions, 3)),
+                ?assertEqual(1, meck:num_calls(imboy_journal, ensure_enterprise_lease_versions_at, 3)),
                 ok = meck:expect(
                     imboy_journal,
                     partition_cutover,
@@ -1557,7 +1559,7 @@ enterprise_group_provisions_only_owned_human_route() ->
                         Resource#{expires_at_ms := 0}, 500
                     )
                 ),
-                ?assertEqual(1, meck:num_calls(imboy_journal, ensure_lease_versions, 3)),
+                ?assertEqual(1, meck:num_calls(imboy_journal, ensure_enterprise_lease_versions_at, 3)),
                 ok = meck:expect(
                     imboy_journal,
                     enterprise_group_send_context,

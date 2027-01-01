@@ -271,18 +271,32 @@ issue_lease(Resource, Audience, Identity, Epoch, Expiry, Deadline) ->
     Now = erlang:system_time(millisecond),
     case application:get_env(imboy, journal_lease_ttl_seconds, 2040) of
         Ttl when is_integer(Ttl), Ttl > 0, Ttl * 1000 =< ?MAX_LEASE_MS, Expiry > Now ->
-            EffectiveExpiry = min(Expiry, Now + Ttl * 1000),
+            %% Use the clock of the same replicated command as the fence
+            %% versions. Producer time may differ by a scheduler tick; it
+            %% remains an upper-bound input, never the lease issuance time.
+            Upper = min(Expiry, Now + Ttl * 1000),
             case
-                msg_journal_route_ops:ensure_lease_versions(Audience, Identity, time_left(Deadline))
+                msg_journal_route_ops:ensure_enterprise_lease_versions_at(
+                    Audience, Identity, time_left(Deadline)
+                )
             of
-                {ok, {ok, Versions}, _} ->
+                {ok, {ok, Versions, Issued}, _}
+                    when is_map(Versions), is_integer(Issued), Issued > 0,
+                         Issued < Upper, Issued =< 16#7fffffffffffffff ->
+                    EffectiveExpiry = min(Upper, Issued + Ttl * 1000),
                     Lease = Identity#{
                         aud => Audience,
                         versions => Versions,
-                        issued_at_ms => Now,
+                        issued_at_ms => Issued,
                         expires_at_ms => EffectiveExpiry
                     },
-                    {ok, Resource#{route => {Epoch, Lease}, expires_at_ms := EffectiveExpiry}};
+                    case valid_enterprise_lease(Audience, Lease)
+                        andalso EffectiveExpiry > erlang:system_time(millisecond)
+                    of
+                        true ->
+                            {ok, Resource#{route => {Epoch, Lease}, expires_at_ms := EffectiveExpiry}};
+                        false -> {error, security_gate_closed}
+                    end;
                 {ok, {error, Reason}, _} ->
                     {error, Reason};
                 _ ->
@@ -291,6 +305,12 @@ issue_lease(Resource, Audience, Identity, Epoch, Expiry, Deadline) ->
         _ ->
             {error, security_gate_closed}
     end.
+
+%% Reuse Journal's exact public proof shape and max-duration checks.
+valid_enterprise_lease(session, Lease) ->
+    imboy_journal_lease:valid_enterprise_group_proof(Lease);
+valid_enterprise_lease(c2c_send, Lease) ->
+    imboy_journal_lease:valid_enterprise_proof(Lease).
 
 time_left(Deadline) -> max(1, Deadline - erlang:monotonic_time(millisecond)).
 

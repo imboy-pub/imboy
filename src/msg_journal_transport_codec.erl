@@ -92,7 +92,8 @@ wire_args(check_session_lease, [Proof, Timeout]) ->
     #{<<"proof">> => proof(session, Proof), <<"timeout_ms">> => timeout(Timeout)};
 wire_args(Op, [Aud, Identity, Timeout]) when
     Op =:= current_lease_versions;
-    Op =:= ensure_lease_versions
+    Op =:= ensure_lease_versions;
+    Op =:= ensure_enterprise_lease_versions_at
 ->
     #{
         <<"aud">> => aud(Aud),

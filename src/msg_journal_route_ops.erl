@@ -15,6 +15,7 @@
     check_session_lease/2,
     confirmed_c2c_devices/5,
     current_lease_versions/3,
+    ensure_enterprise_lease_versions_at/3,
     ensure_lease_versions/3,
     get_event/2,
     health/0,
@@ -33,6 +34,7 @@
 ?MIRROR2(check_session_lease, Proof, Timeout).
 ?MIRROR5(confirmed_c2c_devices, Target, Tenant, To, Devices, Timeout).
 ?MIRROR3(current_lease_versions, Aud, Identity, Timeout).
+?MIRROR3(ensure_enterprise_lease_versions_at, Aud, Identity, Timeout).
 ?MIRROR3(ensure_lease_versions, Aud, Identity, Timeout).
 ?MIRROR2(get_event, EventId, Timeout).
 ?MIRROR0(health).

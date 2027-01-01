@@ -431,6 +431,7 @@ operation(complete_recipient_hint) -> {3, call};
 operation(confirmed_c2c_devices) -> {5, call};
 operation(current_lease_versions) -> {3, call};
 operation(due_recipient_hints) -> {2, call};
+operation(ensure_enterprise_lease_versions_at) -> {3, guarded_call};
 operation(ensure_lease_versions) -> {3, call};
 operation(get_event) -> {2, call};
 operation(group_member_status) -> {5, call};
