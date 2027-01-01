@@ -52,9 +52,7 @@ an mTLS-authenticated peer can reach this path).
 %% ra:leader_query 的 Reply 带 {{Index, Term}, Value} 包装。
 -define(LEADER_QUERY_OPS, [overview, list_partitions, partition_head, checkpoint_position]).
 
-%% ===================================================================
 %% 请求 / Request
-%% ===================================================================
 
 -spec request(binary(), atom(), [term()]) -> binary().
 request(ReqId, Op, Args) ->
@@ -862,9 +860,7 @@ pick(Map, Keys) when is_map(Map) ->
         maps:with(Keys, Map)
     ).
 
-%% ===================================================================
 %% 回复 / Reply
-%% ===================================================================
 
 %% 还原 facade 的原生返回（{ok, Reply, ServerId} / {timeout, ServerId} /
 %% {error, Reason}，与嵌入式模式逐字同形）。传输层失败（ok=false 且
@@ -926,9 +922,7 @@ restore_op(Op, Result) when
     end;
 %% verify_recipient：机器 verify 返回 {ok, {Tenant, Recipient}}——普通 2 元
 %% 组不在 TUPLE_TAGS，通用还原会留成 list，按 op 重建。
-%% verify_recipient: the machine verify returns {ok, {Tenant, Recipient}} — a
-%% plain 2-tuple outside TUPLE_TAGS that the generic restore leaves as a
-%% list, so rebuild it per op.
+%% verify_recipient: generic restore leaves nested untagged tuples as lists; rebuild per op.
 restore_op(verify_recipient, Result) ->
     case Result of
         [<<"ok">>, [<<"ok">>, [Tenant, Recipient]], Server] when
@@ -940,9 +934,7 @@ restore_op(verify_recipient, Result) ->
     end;
 %% c2c_projected_read_source_positions：返回 {ok, {ok, Source, [{MsgId, Seq}]}, Server}
 %% —— 内部两元素元组不在 TUPLE_TAGS，通用还原会留成 list，按 op 重建。
-%% c2c_projected_read_source_positions: returns {ok, {ok, Source, [{MsgId, Seq}]}, Server}
-%% — the inner 2-tuples are not TUPLE_TAGS, so the generic restore leaves lists;
-%% rebuild them per op.
+%% c2c_projected_read_source_positions: rebuild nested untagged 2-tuples left as lists per op.
 restore_op(c2c_projected_read_source_positions, Result) ->
     case Result of
         [<<"ok">>, [<<"ok">>, Source, Positions], Server] when
@@ -977,15 +969,18 @@ restore_op(scheduled_recipient_holds, Result) ->
     end;
 %% partition_owner：{ok, {ok, unowned | {active|retired, Epoch}}, Server}
 %% 或 {ok, {error, Reason}, Server}；{active/retired, E} 不在 TUPLE_TAGS，
-%% retired 也不在 STATE_TAGS，按 op 精确重建，不走通用 list 还原。
+%% retired 不在 STATE_TAGS；按 op 精确重建，restore_owner_reply/1 兜底等价原 is_list 守卫。
 restore_op(partition_owner, Result) ->
-    %% 原 is_list 守卫由 restore_owner_reply/1 的 catch-all error 兜底，等价。
     restore_via_reply(fun restore_owner_reply/1, Result);
 %% expiring_grant：{ok, missing | ok | {grant, Expires, Value} | {error, Reason}, Server}。
 %% 注意与多数写 op 不同：facade 外层是 {ok, Reply, Server} 而非 {ok, {ok, ...}, Server}，
 %% 且 missing 必须还原成 atom missing 供 credential_warm 直接回填 {put, ..., Prior, ...}。
 restore_op(expiring_grant, Result) ->
     restore_via_reply(fun restore_grant_reply/1, Result);
+%% An absent member is authoritative only for the exact owned group query.
+%% Restore this operation's specific status, not arbitrary atoms.
+restore_op(group_member_status, [<<"ok">>, [<<"ok">>, <<"absent">>], Server]) ->
+    {ok, {ok, absent}, restore(Server)};
 restore_op(_Op, Result) ->
     restore(Result).
 

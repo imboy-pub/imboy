@@ -359,7 +359,9 @@ submit_group_snapshot(
                     append_group(Resource, Witness, Epoch, Lease, ReceiptEpoch, system, Uids,
                         Now, Expiry, Deadline);
                 {ok, {error, Reason}, _} ->
-                    {error, Reason};
+                    msg_journal_enterprise_direct_resource:classify_group_context_error(
+                        Reason, Resource, Group, Epoch, Lease, Deadline
+                    );
                 {error, _} = Error -> Error;
                 _ ->
                     {error, security_gate_closed}

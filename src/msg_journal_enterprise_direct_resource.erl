@@ -1,6 +1,7 @@
 -module(msg_journal_enterprise_direct_resource).
 -moduledoc "Replicated reusable resource authority for signed enterprise direct requests.".
--export([warm/2, warm_for_send/3, publish_committed/4, read/3, provision_group_route/2]).
+-export([warm/2, warm_for_send/3, publish_committed/4, read/3, provision_group_route/2,
+    classify_group_context_error/6]).
 
 -define(MAX_VALUE, 1024).
 -define(MAX_LEASE_MS, 36000000).
@@ -237,7 +238,8 @@ provision_owned_group(Resource, Tenant, Sender, Group, Expiry, Deadline) ->
                         )
                     of
                         {ok, {ok, _}, _} -> {ok, Provisioned};
-                        {ok, {error, Reason}, _} -> {error, Reason};
+                        {ok, {error, Reason}, _} ->
+                            classify_group_context_error(Reason, Resource, Group, Epoch, Lease, Deadline);
                         _ -> {error, security_gate_closed}
                     end;
                 Error ->
@@ -246,6 +248,39 @@ provision_owned_group(Resource, Tenant, Sender, Group, Expiry, Deadline) ->
         _ ->
             {error, group_owner_unavailable}
     end.
+
+%% The parent's generic deny also covers stale/expired grants. Do not
+%% turn it into a permanent membership denial unless the current owned
+%% Journal group proves the very same signed human actor is absent/revoked.
+%% This is a bounded read after explicit pre-append rejection, never retry.
+-spec classify_group_context_error(term(), map(), pos_integer(), pos_integer(), map(), integer()) ->
+    {error, term()}.
+classify_group_context_error(group_parent_denied,
+    #{sender_kind := <<"human">>, sender_uid := Actor, group_id := Group},
+    Group, Epoch, #{tenant := Tenant, actor := Actor}, Deadline)
+    when is_binary(Tenant), byte_size(Tenant) > 0, is_integer(Group), Group > 0,
+         is_integer(Epoch), Epoch > 0, is_integer(Actor), Actor > 0, is_integer(Deadline) ->
+    case Deadline - erlang:monotonic_time(millisecond) of
+        Remaining when Remaining > 0 ->
+            Status = try
+                msg_journal_route_group_read:group_member_status(Group, Tenant, Epoch, Actor, Remaining)
+            catch
+                _:_ -> unavailable
+            end,
+            case Deadline > erlang:monotonic_time(millisecond) of
+                true -> classify_confirmed_membership(Status);
+                false -> {error, group_parent_denied}
+            end;
+        _ -> {error, group_parent_denied}
+    end;
+classify_group_context_error(Reason, _, _, _, _, _) -> {error, Reason}.
+
+classify_confirmed_membership({ok, {ok, revoked, Version}, _})
+    when is_integer(Version), Version > 0, Version =< 16#7fffffffffffffff ->
+    {error, {<<"organization_boundary_violation">>, sender_not_group_member}};
+classify_confirmed_membership({ok, {ok, absent}, _}) ->
+    {error, {<<"organization_boundary_violation">>, sender_not_group_member}};
+classify_confirmed_membership(_) -> {error, group_parent_denied}.
 
 issue_route_lease(Resource, Tenant, Sender, Recipient, Epoch, Expiry, Deadline) ->
     Identity = lease_identity(Resource, Tenant, Sender),
