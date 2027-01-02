@@ -157,24 +157,23 @@ owner_can_publish_notice_succeeds(_Config) ->
 admin_can_publish_notice_succeeds(_Config) ->
     ct:log("测试管理员发布公告成功"),
     {OwnerUid, AdminUid, _} = create_three_users(),
-    %% 建群时把 AdminUid 作为初始成员加入（add/4 的 MemberUids 只接受 binary id）
-    {ok, Gid} = group_logic:add(0, OwnerUid, 1, [integer_to_binary(AdminUid)]),
-
-    % 将 AdminUid 设置为管理员（update_role/4：操作者, 群, 目标, 角色整数）
-    ok = group_member_logic:update_role(OwnerUid, Gid, AdminUid, ?ROLE_ADMIN),
-
-    NoticeId = insert_notice(Gid, AdminUid, <<"管理员公告"/utf8>>, <<"管理员公告内容"/utf8>>),
-
-    % 管理员发布公告
-    Data = #{
-        edit_user_id => AdminUid,
-        status => 1,
-        updated_at => elib_dt:now()
-    },
-    Result = group_notice_ds:update(NoticeId, Data),
-
-    ?assertMatch({ok, _}, Result),
-
+    ok = owned_group_control_ct:with_group(OwnerUid, [AdminUid], fun(#{gid := Gid} = Context) ->
+        {ok, #{<<"journal_event_id">> := _}} = owned_group_control_ct:role(
+            Context, OwnerUid, AdminUid, set_role, ?ROLE_ADMIN, <<"ct-notice-admin-01">>),
+        ok = owned_group_control_ct:await(fun() ->
+            owned_group_control_ct:role_state(Gid, OwnerUid, AdminUid, ?ROLE_ADMIN) end),
+        NoticeId = insert_notice(Gid, AdminUid, <<"管理员公告"/utf8>>, <<"管理员公告内容"/utf8>>),
+        Data = #{edit_user_id => AdminUid, status => 1, updated_at => elib_dt:now()},
+        ?assertMatch({ok, _}, group_notice_ds:update(NoticeId, Data)),
+        Published = #{group_id => Gid, user_id => AdminUid, title => <<"管理员真实发布"/utf8>>,
+            body => <<"公告正文"/utf8>>, status => 1, expired_at => <<"2099-12-31T23:59:59Z">>,
+            created_at => elib_dt:now()},
+        {ok, PublishedId} = group_notice_logic:insert(AdminUid, Published),
+        ?assertNotEqual(NoticeId, PublishedId),
+        ?assertMatch({ok, #{<<"status">> := 1, <<"user_id">> := AdminUid, <<"group_id">> := Gid}},
+            group_notice_ds:find_by_id(PublishedId)),
+        ok
+    end),
     cleanup_users([OwnerUid, AdminUid]),
     {comment, "管理员发布公告成功"}.
 

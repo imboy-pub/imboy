@@ -221,16 +221,13 @@ remove_member_from_group_succeeds(_Config) ->
     ct:log("测试从群组移除成员成功"),
     {OwnerUid, Uid1, _} = create_three_users(),
 
-    {ok, Gid} = group_logic:add(0, OwnerUid, 1, [integer_to_binary(Uid1)]),
-
-    %% 移除成员（leave/3：目标, 群, 操作者；群主踢普通成员）
-    Result = group_member_logic:leave(Uid1, Gid, OwnerUid),
-    ?assertEqual(ok, Result),
-
-    %% 验证成员已不在群组中（find 返回空 map，无 user_id 键）
-    After = group_member_ds:find_by_gid_and_uid(Gid, Uid1, <<"user_id">>),
-    ?assertEqual(undefined, maps:get(<<"user_id">>, After, undefined)),
-
+    ok = owned_group_control_ct:with_group(OwnerUid, [Uid1], fun(#{gid := Gid, epoch := Epoch} = Context) ->
+        {ok, #{<<"journal_member_version">> := 2}} = owned_group_control_ct:remove(Context, OwnerUid, Uid1, 1),
+        {ok, {ok, revoked, 2}, _} = owned_group_control_ct:member_status(Context, Uid1, 5000),
+        ok = owned_group_control_ct:await(fun() ->
+            msg_journal_c2g_cutover_repo:await_revocations(Gid, Epoch, [Uid1], 2) end),
+        ok
+    end),
     cleanup_users([OwnerUid, Uid1]),
     {comment, "从群组移除成员成功"}.
 
@@ -238,16 +235,16 @@ transfer_group_ownership_succeeds(_Config) ->
     ct:log("测试转移群主成功"),
     {OwnerUid, Uid1, _} = create_three_users(),
 
-    {ok, Gid} = group_logic:add(0, OwnerUid, 1, [integer_to_binary(Uid1)]),
-
-    %% transfer/3：当前用户, 群, 新群主
-    Result = group_logic:transfer(OwnerUid, Gid, Uid1),
-    ?assertEqual(ok, Result),
-
-    %% 验证新群主（owner_uid 字段）
-    UpdatedGroup = group_ds:find_by_id(Gid, <<"owner_uid">>),
-    ?assertEqual(Uid1, maps:get(<<"owner_uid">>, UpdatedGroup)),
-
+    ok = owned_group_control_ct:with_group(OwnerUid, [Uid1], fun(#{gid := Gid} = Context) ->
+        {ok, #{<<"journal_event_id">> := Id}} = owned_group_control_ct:role(
+            Context, OwnerUid, Uid1, transfer, 1, <<"ct-owner-transfer-01">>),
+        {ok, #{<<"journal_event_id">> := Id, <<"result">> := <<"duplicate">>}} =
+            owned_group_control_ct:role(Context, OwnerUid, Uid1, transfer, 1, <<"ct-owner-transfer-01">>),
+        ok = owned_group_control_ct:await(fun() ->
+            owned_group_control_ct:role_state(Gid, Uid1, Uid1, ?ROLE_OWNER) andalso
+            owned_group_control_ct:role_state(Gid, Uid1, OwnerUid, ?ROLE_MEMBER) end),
+        ok
+    end),
     cleanup_users([OwnerUid, Uid1]),
     {comment, "转移群主成功"}.
 
@@ -255,18 +252,14 @@ non_owner_cannot_transfer_ownership_fails(_Config) ->
     ct:log("测试非群主无法转移群主"),
     {OwnerUid, Uid1, Uid2} = create_three_users(),
 
-    {ok, Gid} = group_logic:add(0, OwnerUid, 1, [
-        integer_to_binary(Uid1), integer_to_binary(Uid2)
-    ]),
-
-    %% 非群主尝试转移群主（返回二元组 error）
-    Result = group_logic:transfer(Uid1, Gid, Uid2),
-    ?assertMatch({error, _}, Result),
-
-    %% 验证原群主未变
-    CurrentGroup = group_ds:find_by_id(Gid, <<"owner_uid">>),
-    ?assertEqual(OwnerUid, maps:get(<<"owner_uid">>, CurrentGroup)),
-
+    ok = owned_group_control_ct:with_group(OwnerUid, [Uid1, Uid2], fun(#{gid := Gid} = Context) ->
+        Before = owned_group_control_ct:control_events(Context),
+        ?assertEqual({error, forbidden}, owned_group_control_ct:role(
+            Context, Uid1, Uid2, transfer, 1, <<"ct-nonowner-transfer-01">>)),
+        ?assertEqual(Before, owned_group_control_ct:control_events(Context)),
+        ?assert(owned_group_control_ct:role_state(Gid, OwnerUid, OwnerUid, ?ROLE_OWNER)),
+        ok
+    end),
     cleanup_users([OwnerUid, Uid1, Uid2]),
     {comment, "非群主无法转移群主"}.
 
@@ -325,17 +318,9 @@ dissolve_group_by_owner_succeeds(_Config) ->
     ct:log("测试群主解散群组成功"),
     {OwnerUid, Uid1, Uid2} = create_three_users(),
 
-    {ok, Gid} = group_logic:add(0, OwnerUid, 1, [
-        integer_to_binary(Uid1), integer_to_binary(Uid2)
-    ]),
-
-    %% dissolve/2：操作者, 群
-    Result = group_logic:dissolve(OwnerUid, Gid),
-    ?assertEqual(ok, Result),
-
-    %% 验证群组已删除（find_by_id 无行时返回空 map）
-    ?assertEqual(#{}, group_ds:find_by_id(Gid, <<"*">>)),
-
+    ok = owned_group_control_ct:with_group(OwnerUid, [Uid1, Uid2], fun(Context) ->
+        owned_group_control_ct:dissolve(Context, OwnerUid, [OwnerUid, Uid1, Uid2], true)
+    end),
     cleanup_users([OwnerUid, Uid1, Uid2]),
     {comment, "群主解散群组成功"}.
 
@@ -360,23 +345,9 @@ dissolve_group_removes_all_members(_Config) ->
     ct:log("测试解散群组移除所有成员"),
     {OwnerUid, Uid1, Uid2} = create_three_users(),
 
-    {ok, Gid} = group_logic:add(0, OwnerUid, 1, [
-        integer_to_binary(Uid1), integer_to_binary(Uid2)
-    ]),
-
-    %% 验证成员存在
-    M1 = group_member_ds:find_by_gid_and_uid(Gid, Uid1, <<"user_id">>),
-    ?assertEqual(Uid1, maps:get(<<"user_id">>, M1)),
-
-    %% 解散群组
-    ok = group_logic:dissolve(OwnerUid, Gid),
-
-    %% 验证成员关系已移除
-    After1 = group_member_ds:find_by_gid_and_uid(Gid, Uid1, <<"user_id">>),
-    After2 = group_member_ds:find_by_gid_and_uid(Gid, Uid2, <<"user_id">>),
-    ?assertEqual(undefined, maps:get(<<"user_id">>, After1, undefined)),
-    ?assertEqual(undefined, maps:get(<<"user_id">>, After2, undefined)),
-
+    ok = owned_group_control_ct:with_group(OwnerUid, [Uid1, Uid2], fun(Context) ->
+        owned_group_control_ct:dissolve(Context, OwnerUid, [OwnerUid, Uid1, Uid2], true)
+    end),
     cleanup_users([OwnerUid, Uid1, Uid2]),
     {comment, "解散群组移除所有成员"}.
 
@@ -425,16 +396,10 @@ mute_member_in_group_succeeds(_Config) ->
     ct:log("测试禁言群成员成功"),
     {OwnerUid, Uid1, _} = create_three_users(),
 
-    {ok, Gid} = group_logic:add(0, OwnerUid, 1, [integer_to_binary(Uid1)]),
-
-    %% mute/4：操作者, 群, 目标, 时长（秒）
-    Result = group_member_logic:mute(OwnerUid, Gid, Uid1, 3600),
-    ?assertEqual(ok, Result),
-
-    %% 验证成员被禁言（mute_until 非 null）
-    Member = group_member_ds:find_by_gid_and_uid(Gid, Uid1, <<"mute_until">>),
-    ?assertNotEqual(null, maps:get(<<"mute_until">>, Member, null)),
-
+    ok = owned_group_control_ct:with_group(OwnerUid, [Uid1], fun(Context) ->
+        ok = owned_group_control_ct:set_mute(Context, OwnerUid, Uid1, 3600, <<"ct-mute-owner-01">>),
+        ok = owned_group_control_ct:expect_muted(Context, Uid1, true)
+    end),
     cleanup_users([OwnerUid, Uid1]),
     {comment, "禁言群成员成功"}.
 
@@ -442,17 +407,12 @@ unmute_member_restores_permission(_Config) ->
     ct:log("测试解除禁言恢复权限"),
     {OwnerUid, Uid1, _} = create_three_users(),
 
-    {ok, Gid} = group_logic:add(0, OwnerUid, 1, [integer_to_binary(Uid1)]),
-    ok = group_member_logic:mute(OwnerUid, Gid, Uid1, 3600),
-
-    %% 解除禁言（unmute/3：操作者, 群, 目标）
-    Result = group_member_logic:unmute(OwnerUid, Gid, Uid1),
-    ?assertEqual(ok, Result),
-
-    %% 验证成员禁言状态已清除（mute_until = null）
-    Member = group_member_ds:find_by_gid_and_uid(Gid, Uid1, <<"mute_until">>),
-    ?assertEqual(null, maps:get(<<"mute_until">>, Member, null)),
-
+    ok = owned_group_control_ct:with_group(OwnerUid, [Uid1], fun(Context) ->
+        ok = owned_group_control_ct:set_mute(Context, OwnerUid, Uid1, 3600, <<"ct-mute-before-unmute-01">>),
+        ok = owned_group_control_ct:expect_muted(Context, Uid1, true),
+        ok = owned_group_control_ct:set_mute(Context, OwnerUid, Uid1, 0, <<"ct-unmute-owner-01">>),
+        ok = owned_group_control_ct:expect_muted(Context, Uid1, false)
+    end),
     cleanup_users([OwnerUid, Uid1]),
     {comment, "解除禁言恢复权限成功"}.
 
