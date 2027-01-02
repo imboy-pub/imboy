@@ -66,7 +66,7 @@ admin_preserves_role_and_requires_live_group_test_() ->
             {group_notice_ds, [
                 {find_by_id, 1, fun(7) -> {ok, #{<<"group_id">> => 101}} end},
                 {insert, 1, fun(_) -> {ok, 8} end},
-                {update, 2, fun(7, _) -> {ok, 1} end},
+                {update, 2, fun(7, _) -> {ok, 7} end},
                 {pin, 1, fun(7) -> ok end},
                 {unpin, 1, fun(7) -> ok end},
                 {soft_delete, 1, fun(7) -> ok end}
@@ -76,7 +76,7 @@ admin_preserves_role_and_requires_live_group_test_() ->
                 {fun(U) -> group_notice_logic:insert(U, #{group_id => 101, user_id => U}) end,
                     {ok, 8}, insert, 1},
                 {fun(U) -> group_notice_logic:update(U, 7, #{title => <<"changed">>}) end,
-                    {ok, 1}, update, 2},
+                    {ok, 7}, update, 2},
                 {fun(U) -> group_notice_logic:pin(U, 7) end, ok, pin, 1},
                 {fun(U) -> group_notice_logic:unpin(U, 7) end, ok, unpin, 1},
                 {fun(U) -> group_notice_logic:delete(U, 7) end, ok, soft_delete, 1}
@@ -107,7 +107,7 @@ seed_notice(Group, Owner) ->
 %% HTTP rate limiter when exercising five writes in one test phase.
 admin_allowed(Group, Owner) ->
     {ok, Draft} = group_notice_logic:insert(Owner, draft(Group, Owner)),
-    {ok, 1} = group_notice_logic:update(Owner, Draft, #{title => <<"edited draft">>}),
+    {ok, Draft} = group_notice_logic:update(Owner, Draft, #{title => <<"edited draft">>}),
     ok = group_notice_logic:pin(Owner, Draft),
     {ok, #{<<"pinned">> := true, <<"title">> := <<"edited draft">>}} =
         group_notice_ds:find_by_id(Draft),
