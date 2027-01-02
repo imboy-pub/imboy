@@ -1,7 +1,7 @@
 -module(owned_group_control_ct).
 -moduledoc "Real signed human controls for personal groups in the isolated CT fixture.".
 -export([with_group/3, role/6, remove/4, member_status/3, await/1, send_context/3,
-    dissolve/4, set_mute/5, role_state/4, expect_muted/3, control_events/1]).
+    dissolve/4, set_mute/5, role_state/4, expect_muted/3, control_head/1]).
 -include_lib("eunit/include/eunit.hrl").
 -include("group_role.hrl").
 
@@ -39,19 +39,49 @@ signed(#{wal := #{devices := Devices}}, Uid) ->
 
 role(#{gid := Gid, epoch := Epoch} = Context, Actor, Target, Kind, Role, Id) ->
     {_, _, Auth} = signed(Context, Actor),
-    Result = group_member_logic:role_change_http(Gid, Target, Kind, Role, Id, #{journal_http_auth => Auth}),
-    case Result of
-        {ok, #{<<"journal_event_id">> := EventId, <<"journal_control_seq">> := SeqBin}} ->
-            Seq = binary_to_integer(SeqBin),
-            {ok, {dedicated, Tenant}} = application:get_env(imboy, journal_lease_tenant),
-            Request = #{actor => Actor, actor_version => 1, target => Target, target_version => 1,
-                kind => Kind, rank => ?GROUP_ROLE_RANK(Role), request_id => Id},
-            {ok, #{event_id := EventId} = Expected} =
-                imboy_journal_group_auth:role_change_event(Tenant, Gid, Epoch, Request),
-            ?assertEqual(Expected#{partition_seq => Seq}, control_event(Gid, Seq));
-        {error, _} -> ok
-    end,
-    Result.
+    with_projector_paused(fun() ->
+        Before = control_head(Gid),
+        Result = group_member_logic:role_change_http(Gid, Target, Kind, Role, Id,
+            #{journal_http_auth => Auth}),
+        case Result of
+            {ok, #{<<"result">> := <<"committed">>, <<"journal_event_id">> := EventId,
+                <<"journal_control_seq">> := SeqBin}} ->
+                Seq = Before + 1,
+                ?assertEqual(Seq, binary_to_integer(SeqBin)),
+                ?assertEqual(Seq, control_head(Gid)),
+                {ok, {dedicated, Tenant}} = application:get_env(imboy, journal_lease_tenant),
+                Request = #{actor => Actor, actor_version => 1, target => Target, target_version => 1,
+                    kind => Kind, rank => ?GROUP_ROLE_RANK(Role), request_id => Id},
+                {ok, #{event_id := EventId} = Expected} =
+                    imboy_journal_group_auth:role_change_event(Tenant, Gid, Epoch, Request),
+                ?assertEqual(Expected#{partition_seq => Seq}, control_event(Gid, Seq));
+            {ok, #{<<"result">> := <<"duplicate">>, <<"journal_event_id">> := EventId,
+                <<"journal_control_seq">> := SeqBin}} ->
+                %% Original operation has already had its exact canonical event checked.
+                %% A replay may legitimately refer to reclaimed bytes; verify identity
+                %% and original sequence are still bounded by the unchanged head.
+                {ok, {dedicated, Tenant}} = application:get_env(imboy, journal_lease_tenant),
+                Request = #{actor => Actor, actor_version => 1, target => Target, target_version => 1,
+                    kind => Kind, rank => ?GROUP_ROLE_RANK(Role), request_id => Id},
+                {ok, #{event_id := EventId}} =
+                    imboy_journal_group_auth:role_change_event(Tenant, Gid, Epoch, Request),
+                Seq = binary_to_integer(SeqBin),
+                true = Seq > 0 andalso Seq =< Before,
+                ?assertEqual(Before, control_head(Gid));
+            {error, _} -> ?assertEqual(Before, control_head(Gid))
+        end,
+        Result
+    end).
+
+%% CT runs on its own marker PG setup and one local Journal/projector.
+%% Suspend only that projector for the short current-operation capture.
+%% No retention configuration, checkpoint override, mock, or replay from 1.
+with_projector_paused(Run) ->
+    Projector = whereis(msg_journal_projector),
+    true = is_pid(Projector),
+    ok = sys:suspend(Projector, 5000),
+    try Run()
+    after ok = sys:resume(Projector, 5000) end.
 
 control_event(Gid, Seq) ->
     Partition = <<"c2gctl:", (integer_to_binary(Gid))/binary>>,
@@ -59,42 +89,63 @@ control_event(Gid, Seq) ->
         imboy_journal:read_partition_page(Partition, Seq, 1, 5000),
     Event.
 
-control_events(#{gid := Gid}) -> control_events(Gid);
-control_events(Gid) ->
+control_head(#{gid := Gid}) -> control_head(Gid);
+control_head(Gid) ->
     Partition = <<"c2gctl:", (integer_to_binary(Gid))/binary>>,
-    {ok, {ok, Events}, _} = imboy_journal:read_partition_page(Partition, 1, 100, 5000),
-    Events.
+    {ok, {{_, _}, Head}, _} = msg_journal_route_lease:partition_head(Partition, 5000),
+    true = is_integer(Head) andalso Head >= 0,
+    Head.
+
+removal_projection(Gid, Target) ->
+    {ok, Rows} = elib_pg:query(<<"SELECT cutover_epoch,member_version,partition_seq "
+        "FROM public.msg_journal_c2g_member_revocation WHERE group_id=$1 AND user_id=$2">>,
+        [Gid, Target]),
+    Rows.
 
 remove(#{gid := Gid, epoch := Epoch} = Context, Actor, Target, Version) ->
     {Authorization, Did, _} = signed(Context, Actor),
-    Result = group_member_removal_logic:remove([Target], Gid, Actor,
-        #{authorization => Authorization, did => Did,
-          body => #{<<"journal_member_epoch">> => Epoch,
-            <<"journal_actor_version">> => 1, <<"journal_member_version">> => Version}},
-        #{current_uid => Actor, current_did => Did, jwt_purpose => human}),
-    case Result of
-        {ok, #{<<"journal_member_version">> := 2}} when Version =:= 1 ->
-            {ok, #{event_id := EventId} = Expected} = imboy_journal_group_removal:event(
-                Gid, Epoch, #{target => Target, actor_version => 1, target_version => Version},
-                #{actor => Actor}),
-            [#{partition_seq := Seq, schema_version := EventVersion} = Event] =
-                [E || #{event_id := Eid} = E <- control_events(Gid), Eid =:= EventId],
-            true = EventVersion =:= 1 orelse EventVersion =:= 2,
-            ?assertEqual(Expected#{partition_seq => Seq, schema_version => EventVersion}, Event),
-            {ok, {ok, revoked, 2}, _} = member_status(Context, Target, 5000),
-            ?assertNot(group_member_ds:is_receipt_member(Gid, Target)),
+    {Result, Capture} = with_projector_paused(fun() ->
+        Before = control_head(Gid),
+        ?assertEqual([], removal_projection(Gid, Target)),
+        R = group_member_removal_logic:remove([Target], Gid, Actor,
+            #{authorization => Authorization, did => Did,
+              body => #{<<"journal_member_epoch">> => Epoch,
+                <<"journal_actor_version">> => 1, <<"journal_member_version">> => Version}},
+            #{current_uid => Actor, current_did => Did, jwt_purpose => human}),
+        case R of
+            {ok, #{<<"journal_member_version">> := 2, <<"projection_pending">> := true}}
+                when Version =:= 1 ->
+                Seq = Before + 1,
+                ?assertEqual(Seq, control_head(Gid)),
+                {ok, #{event_id := EventId} = Expected} = imboy_journal_group_removal:event(
+                    Gid, Epoch, #{target => Target, actor_version => 1, target_version => Version},
+                    #{actor => Actor}),
+                #{event_id := EventId, partition_seq := Seq, schema_version := EventVersion} = Event =
+                    control_event(Gid, Seq),
+                true = EventVersion =:= 1 orelse EventVersion =:= 2,
+                ?assertEqual(Expected#{partition_seq => Seq, schema_version => EventVersion}, Event),
+                {ok, {ok, revoked, 2}, _} = member_status(Context, Target, 5000),
+                ?assertNot(group_member_ds:is_receipt_member(Gid, Target)),
+                ?assertEqual([], removal_projection(Gid, Target)),
+                {R, {committed, Seq}};
+            {error, _} ->
+                ?assertEqual(Before, control_head(Gid)),
+                ?assertEqual([], removal_projection(Gid, Target)),
+                {R, denied}
+        end
+    end),
+    case Capture of
+        {committed, ProjectedSeq} ->
             ok = await(fun() ->
-                case elib_pg:query(<<"SELECT cutover_epoch,member_version,partition_seq "
-                    "FROM public.msg_journal_c2g_member_revocation WHERE group_id=$1 AND user_id=$2">>,
-                    [Gid, Target]) of
-                    {ok, [#{<<"cutover_epoch">> := Epoch, <<"member_version">> := 2,
-                        <<"partition_seq">> := Seq}]} -> true;
-                    {ok, []} -> false;
+                case removal_projection(Gid, Target) of
+                    [#{<<"cutover_epoch">> := Epoch, <<"member_version">> := 2,
+                        <<"partition_seq">> := ProjectedSeq}] -> true;
+                    [] -> false;
                     Other -> error({ct_removal_projection_inconsistent, Other})
                 end
             end),
             ?assertNot(group_member_ds:is_receipt_member(Gid, Target));
-        {error, _} -> ok
+        denied -> ok
     end,
     Result.
 
@@ -133,17 +184,27 @@ dissolve(#{gid := Gid, epoch := Epoch} = Context, Owner, Members, _CheckMembers)
         <<"SELECT count(*)::int AS n FROM public.group_member_generation "
           "WHERE group_id=$1 AND end_seq IS NULL AND user_id=ANY($2::bigint[])">>, [Gid, Members]),
     ?assertEqual(length(Members), Count),
-    ok = group_logic:dissolve(Owner, Gid),
-    {ok, {error, group_owner_mismatch}, _} = send_context(Context, Owner, 5000),
-    Partition = <<"c2g:", (integer_to_binary(Gid))/binary>>,
-    {ok, {ok, {retired, Epoch}}, _} = msg_journal_route_lease:partition_owner(Partition, 5000),
-    lists:foreach(fun(Uid) -> ?assertNot(group_member_ds:is_receipt_member(Gid, Uid)) end, Members),
-    {ok, {dedicated, Tenant}} = application:get_env(imboy, journal_lease_tenant),
-    {ok, #{event_id := ExpectedId} = Expected} = imboy_journal_group_auth:dissolve_event(Tenant, Gid, Epoch, Owner),
-    [#{partition_seq := ExpectedSeq, schema_version := Version} = Event] =
-        [E || #{event_id := Eid} = E <- control_events(Gid), Eid =:= ExpectedId],
-    true = Version =:= 1 orelse Version =:= 2,
-    ?assertEqual(Expected#{partition_seq => ExpectedSeq, schema_version => Version}, Event),
+    {ExpectedId, ExpectedSeq} = with_projector_paused(fun() ->
+        Before = control_head(Gid),
+        {ok, []} = elib_pg:query(<<"SELECT group_id FROM public.msg_journal_c2g_dissolution WHERE group_id=$1">>,
+            [Gid]),
+        ok = group_logic:dissolve(Owner, Gid),
+        {ok, {error, group_owner_mismatch}, _} = send_context(Context, Owner, 5000),
+        Partition = <<"c2g:", (integer_to_binary(Gid))/binary>>,
+        {ok, {ok, {retired, Epoch}}, _} = msg_journal_route_lease:partition_owner(Partition, 5000),
+        lists:foreach(fun(Uid) -> ?assertNot(group_member_ds:is_receipt_member(Gid, Uid)) end, Members),
+        {ok, {dedicated, Tenant}} = application:get_env(imboy, journal_lease_tenant),
+        {ok, #{event_id := Id} = Expected} = imboy_journal_group_auth:dissolve_event(Tenant, Gid, Epoch, Owner),
+        Seq = Before + 1,
+        ?assertEqual(Seq, control_head(Gid)),
+        #{event_id := Id, partition_seq := Seq, schema_version := Version} = Event = control_event(Gid, Seq),
+        true = Version =:= 1 orelse Version =:= 2,
+        ?assertEqual(Expected#{partition_seq => Seq, schema_version => Version}, Event),
+        {ok, [#{<<"status">> := 1}]} = elib_pg:query(<<"SELECT status FROM public.\"group\" WHERE id=$1">>, [Gid]),
+        {ok, []} = elib_pg:query(<<"SELECT group_id FROM public.msg_journal_c2g_dissolution WHERE group_id=$1">>,
+            [Gid]),
+        {Id, Seq}
+    end),
     await(fun() ->
         case elib_pg:query(<<"SELECT g.status,d.cutover_epoch AS epoch,d.actor_uid AS actor,"
             "d.event_id,d.partition_seq FROM public.\"group\" g LEFT JOIN "
@@ -166,31 +227,42 @@ dissolve(#{gid := Gid, epoch := Epoch} = Context, Owner, Members, _CheckMembers)
     end, Members),
     ok.
 
+mute_deadline(Gid, Target) ->
+    {ok, [#{<<"deadline">> := Deadline}]} = elib_pg:query(
+        <<"SELECT CASE WHEN mute_until IS NULL THEN NULL "
+          "ELSE (extract(epoch from mute_until)*1000)::bigint END AS deadline "
+          "FROM public.group_member WHERE group_id=$1 AND user_id=$2">>, [Gid, Target]),
+    Deadline.
+
 set_mute(#{gid := Gid, epoch := Epoch} = Context, Owner, Target, Seconds, Id) ->
     {_, _, Auth} = signed(Context, Owner),
-    Now = elib_dt:millisecond(),
-    Request = #{<<"request_id">> => Id, <<"issued_at_ms">> => Now},
-    ok = group_member_logic:mute_http(Gid, Target, Seconds, Request, Auth),
-    ok = expect_muted(Context, Target, Seconds > 0),
-    JournalUntil = case Seconds of 0 -> 0; _ -> Now + Seconds * 1000 end,
-    {ok, {dedicated, Tenant}} = application:get_env(imboy, journal_lease_tenant),
-    ExpectedRequest = #{actor => Owner, actor_version => 1, target => Target,
-        target_version => 1, until_ms => JournalUntil, request_id => Id},
-    {ok, #{event_id := EventId} = Expected} =
-        imboy_journal_group_auth:mute_event(Tenant, Gid, Epoch, ExpectedRequest),
-    [#{partition_seq := Seq} = Event] = [E || #{event_id := Eid} = E <- control_events(Gid), Eid =:= EventId],
-    ?assertEqual(Expected#{partition_seq => Seq}, Event),
-    ?assertEqual({ok, Tenant, Gid, Epoch, ExpectedRequest}, imboy_journal_group_auth:decode_mute_event(Event)),
-    Until = case JournalUntil of 0 -> null; _ -> JournalUntil end,
-    await(fun() ->
-        case elib_pg:query(<<"SELECT CASE WHEN mute_until IS NULL THEN NULL "
-            "ELSE (extract(epoch from mute_until)*1000)::bigint END AS deadline "
-            "FROM public.group_member WHERE group_id=$1 AND user_id=$2">>, [Gid, Target]) of
-            {ok, [#{<<"deadline">> := Until}]} -> true;
-            {ok, [_]} -> false;
-            Other -> error({ct_mute_probe_failed, Other})
-        end
-    end).
+    JournalUntil = with_projector_paused(fun() ->
+        Before = control_head(Gid),
+        OldDeadline = mute_deadline(Gid, Target),
+        case Seconds of
+            0 -> true = is_integer(OldDeadline) andalso OldDeadline > 0;
+            _ -> ?assertEqual(null, OldDeadline)
+        end,
+        Now = elib_dt:millisecond(),
+        Request = #{<<"request_id">> => Id, <<"issued_at_ms">> => Now},
+        ok = group_member_logic:mute_http(Gid, Target, Seconds, Request, Auth),
+        ok = expect_muted(Context, Target, Seconds > 0),
+        Until = case Seconds of 0 -> 0; _ -> Now + Seconds * 1000 end,
+        {ok, {dedicated, Tenant}} = application:get_env(imboy, journal_lease_tenant),
+        ExpectedRequest = #{actor => Owner, actor_version => 1, target => Target,
+            target_version => 1, until_ms => Until, request_id => Id},
+        {ok, #{event_id := EventId} = Expected} =
+            imboy_journal_group_auth:mute_event(Tenant, Gid, Epoch, ExpectedRequest),
+        Seq = Before + 1,
+        ?assertEqual(Seq, control_head(Gid)),
+        #{event_id := EventId, partition_seq := Seq} = Event = control_event(Gid, Seq),
+        ?assertEqual(Expected#{partition_seq => Seq}, Event),
+        ?assertEqual({ok, Tenant, Gid, Epoch, ExpectedRequest}, imboy_journal_group_auth:decode_mute_event(Event)),
+        ?assertEqual(OldDeadline, mute_deadline(Gid, Target)),
+        Until
+    end),
+    Deadline = case JournalUntil of 0 -> null; _ -> JournalUntil end,
+    await(fun() -> mute_deadline(Gid, Target) =:= Deadline end).
 
 expect_muted(Context, Target, true) ->
     {ok, {error, group_member_muted}, _} = send_context(Context, Target, 5000), ok;

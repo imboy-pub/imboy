@@ -236,9 +236,9 @@ transfer_group_ownership_succeeds(_Config) ->
     {OwnerUid, Uid1, _} = create_three_users(),
 
     ok = owned_group_control_ct:with_group(OwnerUid, [Uid1], fun(#{gid := Gid} = Context) ->
-        {ok, #{<<"journal_event_id">> := Id}} = owned_group_control_ct:role(
+        {ok, #{<<"journal_event_id">> := Id, <<"journal_control_seq">> := Seq}} = owned_group_control_ct:role(
             Context, OwnerUid, Uid1, transfer, 1, <<"ct-owner-transfer-01">>),
-        {ok, #{<<"journal_event_id">> := Id, <<"result">> := <<"duplicate">>}} =
+        {ok, #{<<"journal_event_id">> := Id, <<"journal_control_seq">> := Seq, <<"result">> := <<"duplicate">>}} =
             owned_group_control_ct:role(Context, OwnerUid, Uid1, transfer, 1, <<"ct-owner-transfer-01">>),
         ok = owned_group_control_ct:await(fun() ->
             owned_group_control_ct:role_state(Gid, Uid1, Uid1, ?ROLE_OWNER) andalso
@@ -253,10 +253,10 @@ non_owner_cannot_transfer_ownership_fails(_Config) ->
     {OwnerUid, Uid1, Uid2} = create_three_users(),
 
     ok = owned_group_control_ct:with_group(OwnerUid, [Uid1, Uid2], fun(#{gid := Gid} = Context) ->
-        Before = owned_group_control_ct:control_events(Context),
+        Before = owned_group_control_ct:control_head(Context),
         ?assertEqual({error, forbidden}, owned_group_control_ct:role(
             Context, Uid1, Uid2, transfer, 1, <<"ct-nonowner-transfer-01">>)),
-        ?assertEqual(Before, owned_group_control_ct:control_events(Context)),
+        ?assertEqual(Before, owned_group_control_ct:control_head(Context)),
         ?assert(owned_group_control_ct:role_state(Gid, OwnerUid, OwnerUid, ?ROLE_OWNER)),
         ok
     end),
