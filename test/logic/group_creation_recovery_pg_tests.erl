@@ -442,11 +442,12 @@ receipt_delete_and_expiry_window_test_() ->
                 <<"待删名"/utf8>>,
                 false
             ),
-            %% 群主解散（同事务置位删除标识）
+            %% Capture the exact pre-dissolution mode; missing post-dissolution
+            %% cutover rows must never reclassify an owned group as legacy.
+            OriginalEpoch = receipt_dissolution_prestate(Fixture, Gid),
+            %% Journal-owned: dissolution commits to Ra before asynchronous PG
+            %% projection; both replay paths must already deny immediately.
             ok = group_logic:dissolve(maps:get(creator_uid, Fixture), Gid),
-            ?assertMatch(
-                {ok, [#{<<"resource_deleted">> := true}]}, receipt_row(Fixture, <<"req-del-1">>)
-            ),
             %% 删除例外优先：重放/只查都不复活、不泄露（错误≠首次创建）
             ?assertEqual(
                 {error, {create_resource_unavailable, Gid}},
@@ -474,6 +475,10 @@ receipt_delete_and_expiry_window_test_() ->
                     true
                 )
             ),
+
+            %% Still require the actual receipt deletion marker, with the
+            %% owned group tombstone and exact projected dissolution event.
+            Retained = assert_receipt_dissolved(Fixture, Gid, OriginalEpoch),
 
             %% 7d 窗口：服务端受理年龄（fixture 注入 8d 前）独立判定过期
             {ok, Gid2, accepted} = group_logic:add_with_receipt(
@@ -513,9 +518,13 @@ receipt_delete_and_expiry_window_test_() ->
                 <<"过期名"/utf8>>,
                 true
             ),
-            %% receipt 事实仍在：同键不产生第二个资源
+            %% Only the new resource is live; an owned dissolved resource
+            %% retains its tombstone instead of physically deleting the row.
             ?assertEqual(2, receipt_count(Fixture)),
-            ?assertEqual(1, scoped_group_count(Fixture))
+            ?assertEqual(1 + Retained, scoped_group_count(Fixture)),
+            ?assertMatch({ok, [#{<<"id">> := Gid2}]}, elib_pg:query(
+                <<"SELECT id FROM public.\"group\" WHERE workspace_id=$1 AND status=1">>,
+                [maps:get(ws_id, Fixture)]))
         end
     end).
 
@@ -795,6 +804,66 @@ receipt_notify_effect_count(Fixture) ->
 %%%===================================================================
 %%% W04.b 辅助
 %%%===================================================================
+
+%% The unowned PG path must mark/delete synchronously. For an owned group
+%% the projector commits all three facts together; wait only on that exact
+%% group and receipt, never synthesize state or force a projector.
+receipt_dissolution_prestate(Fixture, Gid) ->
+    Uid = maps:get(creator_uid, Fixture),
+    case receipt_dissolution_state(Uid, Gid) of
+        #{<<"epoch">> := Epoch, <<"resource_deleted">> := false,
+          <<"status">> := 1, <<"dissolution_epoch">> := null}
+          when Epoch =:= null; is_integer(Epoch), Epoch > 0 -> Epoch;
+        Other -> error({unexpected_receipt_dissolution_prestate, Other})
+    end.
+
+assert_receipt_dissolved(Fixture, Gid, null) ->
+    Uid = maps:get(creator_uid, Fixture),
+    case receipt_dissolution_state(Uid, Gid) of
+        #{<<"epoch">> := null, <<"resource_deleted">> := true,
+          <<"status">> := null, <<"dissolution_epoch">> := null} -> 0;
+        Other -> error({unexpected_unowned_receipt_dissolution, Other})
+    end;
+assert_receipt_dissolved(Fixture, Gid, Epoch) when is_integer(Epoch), Epoch > 0 ->
+    Uid = maps:get(creator_uid, Fixture),
+    await_receipt_dissolution(Uid, Gid, Epoch,
+        erlang:monotonic_time(millisecond) + 15000),
+    1.
+
+await_receipt_dissolution(Uid, Gid, Epoch, Deadline) ->
+    true = erlang:monotonic_time(millisecond) < Deadline,
+    State = receipt_dissolution_state(Uid, Gid),
+    case erlang:monotonic_time(millisecond) < Deadline of
+        true -> ok;
+        false -> error({receipt_dissolution_projection_timeout, State})
+    end,
+    case State of
+        #{<<"epoch">> := Epoch, <<"resource_deleted">> := true, <<"status">> := -1,
+          <<"dissolution_epoch">> := Epoch, <<"actor">> := Uid,
+          <<"event_id">> := EventId, <<"partition_seq">> := Seq}
+          when is_binary(EventId), byte_size(EventId) > 0, is_integer(Seq), Seq > 0 -> ok;
+        #{<<"epoch">> := Epoch, <<"resource_deleted">> := false,
+          <<"status">> := 1, <<"dissolution_epoch">> := null} = Pending ->
+            case erlang:monotonic_time(millisecond) < Deadline of
+                true -> timer:sleep(50), await_receipt_dissolution(Uid, Gid, Epoch, Deadline);
+                false -> error({receipt_dissolution_projection_timeout, Pending})
+            end;
+        Other -> error({receipt_dissolution_projection_inconsistent, Other})
+    end.
+
+receipt_dissolution_state(Uid, Gid) ->
+    Sql = <<"SELECT r.resource_deleted,g.status,c.cutover_epoch AS epoch,",
+        "d.cutover_epoch AS dissolution_epoch,d.actor_uid AS actor,d.event_id,d.partition_seq ",
+        "FROM public.resource_create_receipt r ",
+        "LEFT JOIN public.\"group\" g ON g.id=r.resource_id ",
+        "LEFT JOIN public.msg_journal_c2g_cutover c ON c.group_id=r.resource_id ",
+        "LEFT JOIN public.msg_journal_c2g_dissolution d ON d.group_id=r.resource_id ",
+        "WHERE r.uid=$1 AND r.operation='create_group' AND r.request_id='req-del-1' ",
+        "AND r.resource_id=$2">>,
+    case elib_pg:query(Sql, [Uid, Gid]) of
+        {ok, [Row]} -> Row;
+        Other -> error({receipt_dissolution_read_failed, Other})
+    end.
 
 receipt_row(Fixture, RequestId) ->
     elib_pg:query(
