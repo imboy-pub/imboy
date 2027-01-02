@@ -218,7 +218,17 @@ stream_revocation_test_() ->
     end}.
 
 stream_setup() ->
-    setup(),
+    Previous = setup(),
+    try
+        ok = stream_setup_owned(),
+        Previous
+    catch
+        Class:Reason:Stack ->
+            stream_cleanup(Previous),
+            erlang:raise(Class, Reason, Stack)
+    end.
+
+stream_setup_owned() ->
     Bytes = binary:copy(<<"a">>, 150000),
     Parts = [
         #{
@@ -265,11 +275,26 @@ stream_setup() ->
     end),
     ok.
 
-stream_cleanup(_) ->
-    catch meck:unload(cowboy_req),
-    cleanup(ok).
+stream_cleanup(Previous) ->
+    try
+        catch meck:unload(cowboy_req)
+    after
+        cleanup(Previous)
+    end,
+    ok.
 
 setup() ->
+    Previous = saved_fixture_env(),
+    try
+        ok = setup_owned(),
+        Previous
+    catch
+        Class:Reason:Stack ->
+            restore_fixture_env(Previous),
+            erlang:raise(Class, Reason, Stack)
+    end.
+
+setup_owned() ->
     application:set_env(imboy, jwt_key, <<"0123456789abcdef0123456789abcdef">>),
     meck:new(talk_record_content_common, [passthrough, no_link]),
     meck:expect(talk_record_content_common, visible_or_404, fun
@@ -328,19 +353,61 @@ setup() ->
     end),
     ok.
 
-cleanup(_) ->
-    meck:unload([
-        talk_record_content_common,
-        elib_pg,
-        talk_record_assembly_logic,
-        talk_record_ds,
-        attachment_derived_artifact,
-        attachment_repo,
-        attachment_storage,
-        attachment_client_presign
-    ]),
-    application:unset_env(imboy, parts_test_manifest_hash),
-    application:unset_env(imboy, jwt_key).
+cleanup(Previous) ->
+    try
+        meck:unload([
+            talk_record_content_common,
+            elib_pg,
+            talk_record_assembly_logic,
+            talk_record_ds,
+            attachment_derived_artifact,
+            attachment_repo,
+            attachment_storage,
+            attachment_client_presign
+        ])
+    after
+        restore_fixture_env(Previous)
+    end.
+
+saved_fixture_env() ->
+    [{Key, application:get_env(imboy, Key)} || Key <- [jwt_key, parts_test_manifest_hash]].
+
+restore_fixture_env(Previous) ->
+    lists:foreach(fun
+        ({Key, undefined}) -> ok = application:unset_env(imboy, Key);
+        ({Key, {ok, Value}}) -> ok = application:set_env(imboy, Key, Value)
+    end, Previous).
+
+%% The ordinary and streaming setup callbacks both override these two keys.
+%% Check actual callback restoration with absent and explicitly set values,
+%% without exposing any pre-existing runtime key in an assertion/log.
+fixture_env_restore_test_() ->
+    {timeout, 30, fun() ->
+        Original = saved_fixture_env(),
+        try
+            Existing = [{jwt_key, {ok, <<"synthetic-prior-playback-key-32bytes">>}},
+                {parts_test_manifest_hash, {ok, <<"synthetic-prior-manifest">>}}],
+            Absent = [{jwt_key, undefined}, {parts_test_manifest_hash, undefined}],
+            lists:foreach(fun(Previous) ->
+                check_fixture_restore(fun setup/0, fun cleanup/1, Previous),
+                check_fixture_restore(fun stream_setup/0, fun stream_cleanup/1, Previous)
+            end, [Existing, Absent])
+        after
+            restore_fixture_env(Original)
+        end
+    end}.
+
+check_fixture_restore(Setup, Cleanup, Previous) ->
+    restore_fixture_env(Previous),
+    Context = Setup(),
+    try
+        true = Context =:= Previous,
+        true = saved_fixture_env() =/= Previous
+    after
+        Cleanup(Context)
+    end,
+    true = saved_fixture_env() =:= Previous,
+    ok.
 
 %% 测试内自签分片票据（与 open/2 同 claims；open 响应已不下发 ticket URL）。
 test_ticket(Uid, Rid) ->
