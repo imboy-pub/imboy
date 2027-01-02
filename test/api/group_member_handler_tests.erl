@@ -107,6 +107,7 @@ page_preserves_atom_list_payload_test_() ->
             ]},
             {group_member_repo, [
                 {'find', 3, fun(101, 12345, <<"id">>) -> #{<<"id">> => 1} end},
+                {receipt_member_current, 2, fun(101, 12345) -> true end},
                 {'tablename', 0, fun() -> <<"public.group_member">> end}
             ]},
             {user_repo, [
@@ -149,6 +150,7 @@ page_datasource_error_returns_error_not_empty_success_test_() ->
             ]},
             {group_member_repo, [
                 {'find', 3, fun(101, 12345, <<"id">>) -> #{<<"id">> => 1} end},
+                {receipt_member_current, 2, fun(101, 12345) -> true end},
                 {'tablename', 0, fun() -> <<"public.group_member">> end}
             ]},
             {user_repo, [
@@ -187,6 +189,7 @@ page_web_privacy_and_native_compatibility_test_() ->
             {elib_param, [{'page', 1, fun(req0) -> {2, 20} end}]},
             {group_member_logic, [
                 {'find_by_gid_and_uid', 3, fun(101, 12345, <<"id">>) -> #{<<"id">> => 1} end},
+                {roster_member_current, 2, fun(101, 12345) -> true end},
                 {'page_with_user_info', 3, fun(101, 2, 20) ->
                     {ok, #{total => 21, list => [privacy_member()]}}
                 end}
@@ -237,6 +240,7 @@ page_web_nonmember_cannot_read_metadata_test_() ->
             {group_logic, [{find_rejoined_qrcode_member, 2, fun(101, 12345) -> #{} end}]},
             {group_member_logic, [
                 {'find_by_gid_and_uid', 3, fun(101, 12345, <<"id">>) -> #{} end},
+                {roster_member_current, 2, fun(101, 12345) -> false end},
                 {'page_with_user_info', 3, fun(_, _, _) ->
                     error(metadata_read_without_membership)
                 end}
@@ -273,6 +277,7 @@ page_rejoined_member_requires_same_active_tenure_test_() ->
                     {elib_param, [{page, 1, fun(req0) -> {1, 20} end}]},
                     {group_member_logic, [
                         {find_by_gid_and_uid, 3, fun(101, 12345, <<"id">>) -> #{} end},
+                        {roster_member_current, 2, fun(101, 12345) -> true end},
                         {page_with_user_info, 3, fun(101, 1, 20) ->
                             {ok, #{total => 1, list => [privacy_member()]}}
                         end}
@@ -326,6 +331,37 @@ page_rejoined_member_requires_same_active_tenure_test_() ->
                     ?assertEqual(4, meck:num_calls(group_member_logic, page_with_user_info, 3))
                 end
             )
+        end)
+    end}.
+
+%% PG still lists the old member, but the authoritative live resource is
+%% denied (e.g. Journal retired), or revocation occurs during the roster read.
+page_current_authority_required_before_and_after_test_() ->
+    {timeout,30,fun() ->
+        pure_mock_fixture:run(fun() ->
+            pure_mock_fixture:with_mocks([
+                {cowboy_req,[{parse_qs,1,fun(req0)->[{<<"gid">>,<<"101">>}] end}]},
+                {elib_param,[{page,1,fun(req0)->{1,20} end}]},
+                {group_member_logic,[
+                    {find_by_gid_and_uid,3,fun(101,12345,<<"id">>)->#{<<"id">>=>1} end},
+                    {roster_member_current,2,fun(101,12345)->false end},
+                    {page_with_user_info,3,fun(101,1,20)->{ok,#{total=>1,list=>[privacy_member()]}} end}
+                ]},
+                {elib_response,[{success,2,fun(req0,Payload)->Payload end},
+                    {error,2,fun(req0,_)->denied end}]}
+            ],fun() ->
+                Page=fun() ->
+                    {ok,Response,_}=group_member_handler:init(req0,#{action=>page,current_uid=>12345}),
+                    Response
+                end,
+                ?assertEqual(denied,Page()),
+                ?assertEqual(0,meck:num_calls(group_member_logic,page_with_user_info,3)),
+                meck:expect(group_member_logic,roster_member_current,[101,12345],meck:seq([true,false])),
+                ?assertEqual(denied,Page()),
+                ?assertEqual(1,meck:num_calls(group_member_logic,page_with_user_info,3)),
+                meck:expect(group_member_logic,roster_member_current,fun(101,12345)->true end),
+                ?assertMatch(#{list:=[_]},Page())
+            end)
         end)
     end}.
 

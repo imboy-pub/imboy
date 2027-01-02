@@ -39,21 +39,14 @@
 -spec list(integer(), integer(), integer(), integer()) ->
     {ok, {integer(), [map()]}} | {error, term()}.
 list(CurrentUid, Gid, Page, Size) ->
-    % 验证群成员身份
-    case group_member_ds:find_by_gid_and_uid(Gid, CurrentUid, <<"id">>) of
-        GM when map_size(GM) > 0 ->
-            % 查询公告列表
-            case group_notice_ds:list_by_group_id(Gid, Page, Size) of
-                {ok, {Total, List}} ->
-                    % 处理用户ID编码
-                    List2 = [encode_notice_ids(Notice) || Notice <- List],
-                    {ok, {Total, List2}};
-                {error, Reason} ->
-                    {error, Reason}
-            end;
-        _ ->
-            {error, ?ERR_NOT_GROUP_MEMBER}
-    end.
+    with_notice_read_authority(CurrentUid, Gid, fun() ->
+        case group_notice_ds:list_by_group_id(Gid, Page, Size) of
+            {ok, {Total, List}} ->
+                {ok, {Total, [encode_notice_ids(Notice) || Notice <- List]}};
+            {error, Reason} ->
+                {error, Reason}
+        end
+    end).
 
 %% @doc 查询公告详情
 %% @param CurrentUid 当前用户ID
@@ -64,15 +57,11 @@ detail(CurrentUid, NoticeId) ->
     case group_notice_ds:find_by_id(NoticeId) of
         {ok, Notice} ->
             Gid = maps:get(<<"group_id">>, Notice),
-            % 验证群成员身份
-            case group_member_ds:find_by_gid_and_uid(Gid, CurrentUid, <<"id">>) of
-                GM when map_size(GM) > 0 ->
-                    % 处理用户ID编码
-                    Notice2 = encode_notice_ids(Notice),
-                    {ok, Notice2};
-                _ ->
-                    {error, ?ERR_NOT_GROUP_MEMBER}
-            end;
+            %% The notice ID determines Gid; disclose no retrieved content
+            %% until the same current membership gate has been checked.
+            with_notice_read_authority(CurrentUid, Gid, fun() ->
+                {ok, encode_notice_ids(Notice)}
+            end);
         {error, not_found} ->
             %% BUG-010（API 验收 2026-12-19）：repo/DS 层返回原子 not_found，
             %% handler 按 ?ERR_NOT_FOUND(=404) 整数宏匹配——原子落到兜底分支
@@ -155,17 +144,14 @@ mark_as_read(CurrentUid, NoticeId) ->
     case group_notice_ds:find_by_id(NoticeId) of
         {ok, Notice} ->
             Gid = maps:get(<<"group_id">>, Notice),
-            % 验证群成员身份
-            case group_member_ds:find_by_gid_and_uid(Gid, CurrentUid, <<"id">>) of
-                GM when map_size(GM) > 0 ->
-                    %% 派生已读写由 DS 在事务内锁 Workspace；归档时跳过计数。
-                    case group_notice_ds:mark_as_read(NoticeId) of
-                        skipped -> {ok, Notice};
-                        Result -> Result
-                    end;
-                _ ->
-                    {error, ?ERR_NOT_GROUP_MEMBER}
-            end;
+            with_notice_read_authority(CurrentUid, Gid, fun() ->
+                %% Derived count writes still use the same archive transaction.
+                %% In an archived workspace, disclose only the authorized notice.
+                case group_notice_ds:mark_as_read(NoticeId) of
+                    skipped -> {ok, Notice};
+                    Result -> Result
+                end
+            end);
         {error, not_found} ->
             %% BUG-010（API 验收 2026-12-19）：repo/DS 层返回原子 not_found，
             %% handler 按 ?ERR_NOT_FOUND(=404) 整数宏匹配——原子落到兜底分支
@@ -403,18 +389,14 @@ update_notice(_Uid, _Gid, Id, Data) ->
 -spec page(integer(), integer(), pos_integer(), pos_integer()) ->
     {ok, map()} | {error, term()}.
 page(CurrentUid, Gid, Page, Size) ->
-    GM = group_member_ds:find_by_gid_and_uid(Gid, CurrentUid, <<"id">>),
-    case maps:size(GM) of
-        0 ->
-            {error, ?ERR_NOT_GROUP_MEMBER};
-        _ ->
-            Column =
-                <<
-                    "id as notice_id, user_id, edit_user_id, body, status, expired_at, "
-                    "updated_at, created_at"
-                >>,
-            group_notice_ds:page(Gid, Column, <<"expired_at desc">>, Page, Size)
-    end.
+    with_notice_read_authority(CurrentUid, Gid, fun() ->
+        Column =
+            <<
+                "id as notice_id, user_id, edit_user_id, body, status, expired_at, "
+                "updated_at, created_at"
+            >>,
+        group_notice_ds:page(Gid, Column, <<"expired_at desc">>, Page, Size)
+    end).
 
 %% @doc 查询群最新已发布公告，同时校验当前用户是否为群成员
 %% @param CurrentUid 当前用户ID
@@ -422,22 +404,44 @@ page(CurrentUid, Gid, Page, Size) ->
 %% @return {ok, [map()]} | {error, Reason}
 -spec latest_published(integer(), integer()) -> {ok, [map()]} | {error, term()}.
 latest_published(CurrentUid, Gid) ->
-    GM = group_member_ds:find_by_gid_and_uid(Gid, CurrentUid, <<"id">>),
-    case maps:size(GM) of
-        0 ->
-            {error, ?ERR_NOT_GROUP_MEMBER};
-        _ ->
-            Column =
-                <<
-                    "id as notice_id, user_id, edit_user_id, body, status, expired_at, "
-                    "updated_at, created_at"
-                >>,
-            group_notice_ds:latest_published(Gid, Column)
-    end.
+    with_notice_read_authority(CurrentUid, Gid, fun() ->
+        Column =
+            <<
+                "id as notice_id, user_id, edit_user_id, body, status, expired_at, "
+                "updated_at, created_at"
+            >>,
+        group_notice_ds:latest_published(Gid, Column)
+    end).
 
 %% ===================================================================
 %% Internal Function Definitions
 %% ===================================================================
+
+%% Retained historical rows cannot authorize reads after the live group is
+%% retired. Preserve the existing raw membership policy (including its
+%% rejoin restrictions), then also require current resource authority.
+-spec notice_read_allowed(integer(), integer()) -> boolean().
+notice_read_allowed(CurrentUid, Gid) ->
+    case group_member_ds:find_by_gid_and_uid(Gid, CurrentUid, <<"id">>) of
+        GM when map_size(GM) > 0 -> group_member_ds:is_receipt_member(Gid, CurrentUid);
+        _ -> false
+    end.
+
+-spec with_notice_read_authority(integer(), integer(), fun(() -> {ok, T} | {error, term()})) ->
+    {ok, T} | {error, term()}.
+with_notice_read_authority(CurrentUid, Gid, Read) ->
+    case notice_read_allowed(CurrentUid, Gid) of
+        true ->
+            case Read() of
+                {ok, _} = Result ->
+                    case notice_read_allowed(CurrentUid, Gid) of
+                        true -> Result;
+                        false -> {error, ?ERR_NOT_GROUP_MEMBER}
+                    end;
+                {error, _} = Error -> Error
+            end;
+        false -> {error, ?ERR_NOT_GROUP_MEMBER}
+    end.
 
 %% @doc T7 归档写守卫（R3 #17 收口）：DS 写事务返回的稳定错误
 %% {error, {980, Msg}} 归一为既有契约 {error, ?ERR_WORKSPACE_ARCHIVED}
@@ -456,7 +460,7 @@ check_admin_permission(CurrentUid, Gid) ->
     case group_member_ds:get_member_info(Gid, CurrentUid, <<"role">>) of
         {ok, MemberInfo} ->
             Role = maps:get(<<"role">>, MemberInfo, null),
-            case ?IS_ADMIN_ROLE(Role) of
+            case ?IS_ADMIN_ROLE(Role) andalso group_member_ds:is_receipt_member(Gid, CurrentUid) of
                 true -> ok;
                 false -> {error, ?ERR_GROUP_PERMISSION_DENIED}
             end;

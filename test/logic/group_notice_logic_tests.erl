@@ -134,7 +134,8 @@ delete_success_test_() ->
                 {'soft_delete', 1, fun(_Id) -> ok end}
             ]},
             {group_member_ds, [
-                {'get_member_info', 3, fun(_Gid, _Uid, _Column) -> {ok, #{<<"role">> => 4}} end}
+                {'get_member_info', 3, fun(_Gid, _Uid, _Column) -> {ok, #{<<"role">> => 4}} end},
+                {'is_receipt_member', 2, fun(1, 100) -> true end}
             ]}
         ],
         fun() ->

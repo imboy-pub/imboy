@@ -584,9 +584,15 @@ page(Req0, State) ->
 %% A verified rejoin grants only this read, never invitation, admin or history rights.
 roster_access(Gid, _) when not is_integer(Gid); Gid =< 0 -> invalid;
 roster_access(Gid, Uid) when is_integer(Uid), Uid > 0 ->
-    case is_group_member(Gid, Uid) of
-        true -> member;
-        false -> rejoined_tenure(Gid, Uid)
+    %% PG membership rows are retained for history after a Journal
+    %% dissolution. Require current live authority before exposing a roster.
+    case group_member_logic:roster_member_current(Gid, Uid) of
+        true ->
+            case is_group_member(Gid, Uid) of
+                true -> member;
+                false -> rejoined_tenure(Gid, Uid)
+            end;
+        false -> denied
     end;
 roster_access(_, _) ->
     denied.
@@ -613,8 +619,11 @@ rejoined_tenure(Gid, Uid) ->
             denied
     end.
 
-roster_still_current(member, _, _) -> true;
-roster_still_current({rejoined, _, _} = Tenure, Gid, Uid) -> rejoined_tenure(Gid, Uid) =:= Tenure.
+roster_still_current(member, Gid, Uid) ->
+    group_member_logic:roster_member_current(Gid, Uid) andalso is_group_member(Gid, Uid);
+roster_still_current({rejoined, _, _} = Tenure, Gid, Uid) ->
+    group_member_logic:roster_member_current(Gid, Uid) andalso
+        rejoined_tenure(Gid, Uid) =:= Tenure.
 
 %% Web reads do not expose login aliases: account can contain a phone number.
 %% Keep the existing native member contract and pagination/identity fields.

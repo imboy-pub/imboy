@@ -338,7 +338,8 @@ archived_write_rejection_test_() ->
     PermMocks =
         {group_member_ds, [
             {'get_member_info', 3, fun(_, ?OWNER, <<"role">>) -> {ok, #{<<"role">> => 4}} end},
-            {'find_by_gid_and_uid', 3, fun(_, _, _) -> #{<<"id">> => 1} end}
+            {'find_by_gid_and_uid', 3, fun(_, _, _) -> #{<<"id">> => 1} end},
+            {'is_receipt_member', 2, fun(?GID, ?OWNER) -> true end}
         ]},
     [
         {"group message write rejected in tx (R3 #1)", fun() ->

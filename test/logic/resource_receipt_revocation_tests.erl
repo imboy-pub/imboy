@@ -205,7 +205,8 @@ owned_case(Case, Db) ->
             ok = seed_test_rows(),
             case Case of
                 group -> group_case();
-                channel -> channel_case()
+                channel -> channel_case();
+                roster -> roster_case()
             end
         after
             erase(j25a_ids),
@@ -365,6 +366,109 @@ group_count() ->
 %% 均 unavailable；不复活、不重建、最小事实保留、冲突绑定仍在。
 group_receipt_revocation_replay_and_recover_only_test_() ->
     ?TEST_WITH_DB_TIMEOUT(240, fun() -> with_owned_case(group) end).
+
+%% The owned peer and marker DB are genuinely isolated. Pause the actual
+%% projector only long enough to see Journal retired while PG still has the
+%% active group/member rows. Use real signed HTTP requests, then resume the
+%% projector and independently require the exact tombstone and closed tenure.
+group_roster_dissolution_authority_test_() ->
+    ?TEST_WITH_DB_TIMEOUT(240, fun() -> with_owned_case(roster) end).
+
+roster_case() ->
+    Owner = ?CREATOR_UID, Member = ?MEMBER_UID, Other = ?MEMBER2_UID,
+    {ok, Group} = group_logic:add(0, Owner, 1, [integer_to_binary(Member)]),
+    {ok, Epoch} = group_member_logic:journal_group_epoch(Group),
+    {ok, WorkspaceGroup} = group_logic:add(0, Owner, 1, [integer_to_binary(Other)],
+        {<<"workspace">>, ?WS_ID}),
+    {ok, _} = group_member_logic:journal_group_epoch(WorkspaceGroup),
+    ok = application:set_env(imboy,api_auth_switch,<<"on">>),
+    SignKey = rest_fixture:ensure_sign_key(),
+    OwnerHeaders = roster_headers(Owner,SignKey),
+    MemberHeaders = roster_headers(Member,SignKey),
+    OtherHeaders = roster_headers(Other,SignKey),
+    Port = ranch:get_port(imboy_listener),
+    true = is_integer(Port) andalso Port > 0,
+    roster_allowed(Port,Group,OwnerHeaders,[Owner,Member]),
+    roster_allowed(Port,Group,MemberHeaders,[Owner,Member]),
+    roster_allowed(Port,WorkspaceGroup,OtherHeaders,[Owner,Other]),
+    roster_denied(Port,Group,OtherHeaders),
+    roster_denied(Port,WorkspaceGroup,MemberHeaders),
+    Notice = group_notice_retired_authority_tests:seed_notice(Group,Owner),
+    WorkspaceNotice = group_notice_retired_authority_tests:seed_notice(WorkspaceGroup,Owner),
+    NoticeBody = <<"retired-authority-body">>,
+    group_notice_retired_authority_tests:allowed(Port,Group,Notice,OwnerHeaders,NoticeBody),
+    group_notice_retired_authority_tests:allowed(Port,Group,Notice,MemberHeaders,NoticeBody),
+    group_notice_retired_authority_tests:allowed(Port,WorkspaceGroup,WorkspaceNotice,OtherHeaders,NoticeBody),
+    group_notice_retired_authority_tests:admin_allowed(Group,Owner),
+    group_notice_retired_authority_tests:denied(Port,Group,Notice,OtherHeaders),
+    group_notice_retired_authority_tests:admin_denied(Group,Notice,Other),
+    group_notice_retired_authority_tests:admin_denied(Group,Notice,Member),
+    group_notice_retired_authority_tests:denied(Port,WorkspaceGroup,WorkspaceNotice,MemberHeaders),
+    Projector=whereis(msg_journal_projector),
+    true=is_pid(Projector),
+    Partition = <<"c2g:",(integer_to_binary(Group))/binary>>,
+    try
+        ok=sys:suspend(Projector,5000),
+        {ok,{ok,{active,Epoch}},_}=msg_journal_route_lease:partition_owner(Partition,5000),
+        ?assertMatch(#{<<"status">>:=1,<<"open_generations">>:=2,<<"event">>:=false},
+            roster_dissolution_state(Group,Epoch)),
+        #{status:=200,body:=#{<<"code">>:=0}}=rest_client:post(Port,<<"/api/v1/group/dissolve">>,
+            #{<<"gid">>=>integer_to_binary(Group)},OwnerHeaders),
+        {ok,{ok,{retired,Epoch}},_}=msg_journal_route_lease:partition_owner(Partition,5000),
+        ?assertMatch(#{<<"status">>:=1,<<"open_generations">>:=2,<<"event">>:=false},
+            roster_dissolution_state(Group,Epoch)),
+        roster_denied(Port,Group,OwnerHeaders),
+        roster_denied(Port,Group,MemberHeaders),
+        group_notice_retired_authority_tests:denied(Port,Group,Notice,OwnerHeaders),
+        group_notice_retired_authority_tests:denied(Port,Group,Notice,MemberHeaders),
+        group_notice_retired_authority_tests:admin_denied(Group,Notice,Owner)
+    after
+        ok=sys:resume(Projector,5000)
+    end,
+    ok=wait_projection(fun() ->
+        case roster_dissolution_state(Group,Epoch) of
+            #{<<"status">>:=-1,<<"open_generations">>:=0,<<"event">>:=true}->true;
+            #{<<"status">>:=1,<<"open_generations">>:=2,<<"event">>:=false}->false;
+            Unexpected->error({inconsistent_roster_dissolution,Unexpected})
+        end
+    end),
+    roster_denied(Port,Group,OwnerHeaders),
+    roster_denied(Port,Group,MemberHeaders),
+    roster_allowed(Port,WorkspaceGroup,OtherHeaders,[Owner,Other]),
+    group_notice_retired_authority_tests:denied(Port,Group,Notice,OwnerHeaders),
+    group_notice_retired_authority_tests:denied(Port,Group,Notice,MemberHeaders),
+    group_notice_retired_authority_tests:admin_denied(Group,Notice,Owner),
+    group_notice_retired_authority_tests:allowed(Port,WorkspaceGroup,WorkspaceNotice,OtherHeaders,NoticeBody).
+
+roster_headers(Uid,SignKey) ->
+    {Authorization,Did,_}=native_authorization(Uid),
+    (rest_fixture:signed_headers(Did,SignKey))#{<<"authorization">>=>Authorization}.
+
+roster_response(Port,Gid,Headers) ->
+    Path = <<"/api/v1/group_member/page?gid=",(integer_to_binary(Gid))/binary>>,
+    rest_client:request(Port,<<"GET">>,Path,<<>>,Headers).
+
+roster_allowed(Port,Gid,Headers,Members) ->
+    #{status:=200,body:=#{<<"code">>:=0,<<"payload">>:=#{<<"list">>:=Rows}}}=
+        roster_response(Port,Gid,Headers),
+    ?assertEqual(lists:sort(Members),lists:sort([elib_cnv:safe_to_integer(
+        maps:get(<<"user_id">>,Row)) || Row<-Rows])).
+
+roster_denied(Port,Gid,Headers) ->
+    #{status:=200,body:=Body}=roster_response(Port,Gid,Headers),
+    ?assertMatch(#{<<"code">>:=1,<<"msg">>:=<<"你不是群成员"/utf8>>},Body),
+    ?assertEqual(#{},maps:get(<<"payload">>,Body,#{})).
+
+roster_dissolution_state(Gid,Epoch) ->
+    {ok,[State]}=elib_pg:query(
+        <<"SELECT g.status,(SELECT count(*)::int FROM public.group_member_generation gg ",
+          "WHERE gg.group_id=g.id AND gg.end_seq IS NULL) AS open_generations,",
+          "EXISTS (SELECT 1 FROM public.msg_journal_c2g_dissolution d ",
+          "WHERE d.group_id=g.id AND d.cutover_epoch=$2 AND d.partition_seq>0 ",
+          "AND d.event_id<>'') AS event FROM public.\"group\" g ",
+          "JOIN public.msg_journal_c2g_cutover c ON c.group_id=g.id ",
+          "WHERE g.id=$1 AND c.cutover_epoch=$2">>,[Gid,Epoch]),
+    State.
 
 group_case() ->
     Payload = [?MEMBER_UID_BIN, ?MEMBER2_UID_BIN],

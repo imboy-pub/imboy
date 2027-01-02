@@ -45,7 +45,7 @@
     % 查询指定群成员记录
     find_by_gid_and_uid/3,
     % 分页获取群成员列表（含用户信息）
-    page_with_user_info/3,
+    roster_member_current/2, page_with_user_info/3,
     % 新增权限验证函数
 
     % 检查是否有管理权限
@@ -893,6 +893,12 @@ require_inviter(Conn, Group, Issuer) ->
 -spec find_by_gid_and_uid(integer(), integer(), binary()) -> map().
 find_by_gid_and_uid(Gid, Uid, Column) ->
     group_member_ds:find_by_gid_and_uid(Gid, Uid, Column).
+
+%% Read-only current resource authority, shared with creation receipt reads.
+%% No change to historical membership or write authorization predicates.
+-spec roster_member_current(integer(), integer()) -> boolean().
+roster_member_current(Gid, Uid) ->
+    group_member_ds:is_receipt_member(Gid, Uid).
 
 %% @doc 分页获取群成员列表（含用户信息）
 -spec page_with_user_info(integer(), pos_integer(), pos_integer()) -> {ok, map()} | {error, any()}.
