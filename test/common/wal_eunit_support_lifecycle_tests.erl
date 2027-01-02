@@ -234,3 +234,74 @@ with_tenant(Previous, Test) ->
 get_tenant() -> application:get_env(imboy, journal_lease_tenant).
 restore(undefined) -> application:unset_env(imboy, journal_lease_tenant);
 restore({ok, Tenant}) -> application:set_env(imboy, journal_lease_tenant, Tenant).
+
+
+retry_diagnostic_only_existing_attempt_and_sanitized_result_test() ->
+    Ref = make_ref(),
+    Attach = fun() ->
+        self() ! Ref,
+        {error, unavailable}
+    end,
+    ?assertEqual({error, unavailable}, wal_eunit_support:retry_attach_with(1, Attach)),
+    receive Ref -> ok after 0 -> error(first_attach_missing) end,
+    receive Ref -> error(first_attach_repeated) after 0 -> ok end,
+    ?assertEqual({error, unavailable}, wal_eunit_support:retry_attach_with(2, Attach, self())),
+    receive Ref -> ok after 0 -> error(retry_attach_missing) end,
+    receive Ref -> error(retry_attach_repeated) after 0 -> ok end,
+    Tracer = receive {wal_diag_tracer, Pid} -> Pid after 0 -> error(trace_start_missing) end,
+    Monitor = erlang:monitor(process, Tracer),
+    receive
+        {wal_diag_done, Tracer, Summary} ->
+            ?assertMatch(#{outcome := {{error, unavailable}, _},
+                delivery := unverified, session_cleanup := destroyed}, Summary)
+    after 2000 -> error(trace_async_completion_missing)
+    end,
+    receive {'DOWN', Monitor, process, Tracer, _} -> ok
+    after 2000 -> error(trace_async_cleanup_missing) end,
+    ?assertEqual({error, unavailable}, wal_eunit_support:retry_attach_with(3, Attach, self())),
+    receive Ref -> ok after 0 -> error(later_attach_missing) end,
+    receive Ref -> error(later_attach_repeated);
+        {wal_diag_tracer, _} -> error(later_attach_traced)
+    after 0 -> ok end,
+    ?assertEqual({error, signing_key_unavailable},
+        wal_eunit_support:diagnostic_result({error, signing_key_unavailable})),
+    ?assertEqual({remote_error, lease_capacity_exceeded},
+        wal_eunit_support:diagnostic_result({ok, {error, lease_capacity_exceeded}, ignored})),
+    ?assertEqual({error, other}, wal_eunit_support:diagnostic_result(
+        {error, {unexpected, <<"synthetic-private-term">>}})),
+    ?assertEqual({error, other}, wal_eunit_support:diagnostic_result(
+        {error, unknown_fixture_atom})).
+
+
+retry_diagnostic_otp_trace_session_supported_test() ->
+    %% No network, DB or authority call; the exact session+MFA setup must be
+    %% supported in the official OTP28 test runtime (otherwise this test fails).
+    Tracer = spawn(fun() -> receive stop -> ok end end),
+    try
+        {ok, Session} = wal_eunit_support:diagnostic_start(self(), Tracer),
+        try
+            ?assertEqual({error, invalid_request},
+                msg_journal_auth_lease:issue(#{}, ordinary_session, 0, 1))
+        after
+            trace:session_destroy(Session)
+        end
+    after
+        exit(Tracer, kill)
+    end.
+
+
+retry_diagnostic_exception_preserves_error_and_releases_session_test() ->
+    ?assertError(synthetic_attach_exception,
+        wal_eunit_support:retry_attach_with(2, fun() ->
+            error(synthetic_attach_exception)
+        end, self())),
+    Tracer = receive {wal_diag_tracer, Pid} -> Pid after 0 -> error(trace_start_missing) end,
+    Monitor = erlang:monitor(process, Tracer),
+    receive
+        {wal_diag_done, Tracer, Summary} ->
+            ?assertMatch(#{outcome := absent, delivery := unverified,
+                session_cleanup := destroyed}, Summary)
+    after 2000 -> error(trace_async_exception_cleanup_missing)
+    end,
+    receive {'DOWN', Monitor, process, Tracer, _} -> ok
+    after 2000 -> error(trace_async_exception_tracer_left) end.

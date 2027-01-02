@@ -25,7 +25,8 @@
 -define(WAIT_ATTEMPTS, 400).
 
 -ifdef(TEST).
--export([install_with/4, cleanup_with/2, after_install/3, scoped_cleanup_with/3]).
+-export([install_with/4, cleanup_with/2, after_install/3, scoped_cleanup_with/3,
+    retry_attach_with/2, retry_attach_with/3, diagnostic_result/1, diagnostic_start/2]).
 -endif.
 
 %% Install a real Journal WAL session/lease context for synthetic users.
@@ -199,7 +200,7 @@ attach_until(Uid, Did, Deadline, Attempt) ->
         journal_session_id => binary:encode_hex(crypto:strong_rand_bytes(32), lowercase),
         token_expire_at => erlang:system_time(second) + 3600
     },
-    case msg_journal_ws_session:attach(State) of
+    case retry_attach_with(Attempt, fun() -> msg_journal_ws_session:attach(State) end) of
         {ok, _} = Ok ->
             Ok;
         {error, unavailable} ->
@@ -216,6 +217,204 @@ attach_until(Uid, Did, Deadline, Attempt) ->
             end;
         {error, Reason} ->
             {error, Reason}
+    end.
+
+%% The ordinary successful first attach is not traced. Only the second existing
+%% attempt (after the first real unavailable and original 250ms backoff) gets
+%% one private trace session. No additional lease/proof/version call or deadline
+%% extension. A diagnostic failure cannot replace the business result.
+retry_attach_with(2, Attach) ->
+    retry_attach_with(2, Attach, undefined);
+retry_attach_with(_, Attach) ->
+    Attach().
+
+%% Observer is used only by the isolated lifecycle test. The normal caller
+%% never receives a trace message or waits for the diagnostic consumer.
+retry_attach_with(2, Attach, Observer) ->
+    Caller = self(),
+    Ticket = make_ref(),
+    Tracer = spawn(fun() ->
+        diagnostic_loop(Caller, erlang:monitor(process, Caller), Ticket, Observer, [], absent)
+    end),
+    case diagnostic_start(Caller, Tracer) of
+        {ok, Session} ->
+            diagnostic_notify(Observer, {wal_diag_tracer, Tracer}),
+            try
+                Result = Attach(),
+                diagnostic_complete(Tracer, Ticket, Result),
+                Result
+            after
+                Destroyed = diagnostic_destroy(Session),
+                Tracer ! {session_destroyed, Ticket, Destroyed}
+            end;
+        {error, Class} ->
+            exit(Tracer, kill),
+            logger:warning("WAL_FIXTURE_LEASE_DIAG unavailable start_class=~p", [Class]),
+            Attach()
+    end;
+retry_attach_with(_, Attach, _) ->
+    Attach().
+
+diagnostic_notify(Observer, Message) when is_pid(Observer) -> Observer ! Message, ok;
+diagnostic_notify(undefined, _) -> ok.
+
+diagnostic_complete(Tracer, Ticket, Result) ->
+    try
+        %% Snapshot only closed shape booleans while the fixture still owns
+        %% its temporary tenant. Neither raw Result nor env values are sent.
+        Tracer ! {complete, Ticket, diagnostic_result(Result), diagnostic_env_shape()}
+    catch
+        Class:_ -> Tracer ! {complete, Ticket, diagnostic_unavailable, #{reason => Class}}
+    end,
+    ok.
+
+diagnostic_mfas() ->
+    [
+        {msg_journal_auth_lease, issue, 4},
+        {msg_journal_auth_lease, with_lease, 2},
+        {msg_journal_auth_lease, versions, 3},
+        {msg_journal_auth_lease, sign_lease, 3},
+        {msg_journal_auth_lease, active, 2},
+        {msg_journal_lease_repo, read, 5},
+        {msg_journal_route_ops, ensure_lease_versions, 3},
+        {msg_journal_route_ops, check_session_lease, 2}
+    ].
+
+diagnostic_start(Caller, Tracer) ->
+    try
+        Session = trace:session_create(wal_fixture_retry_diagnostic, Tracer, []),
+        try
+            lists:foreach(fun({M, _, _} = MFA) ->
+                {module, M} = code:ensure_loaded(M),
+                1 = trace:function(Session, MFA, [{'_', [], [{exception_trace}]}], [local])
+            end, diagnostic_mfas()),
+            1 = trace:process(Session, Caller, true, [call, arity]),
+            {ok, Session}
+        catch
+            Class:_ ->
+                diagnostic_destroy(Session),
+                {error, Class}
+        end
+    catch
+        Class0:_ -> {error, Class0}
+    end.
+
+diagnostic_loop(Caller, Monitor, Ticket, Observer, Events, Outcome) ->
+    receive
+        {trace, Caller, return_from, MFA, Value} ->
+            diagnostic_loop(Caller, Monitor, Ticket, Observer,
+                diagnostic_event(MFA, returned, Value, Events), Outcome);
+        {trace, Caller, exception_from, MFA, {Class, Reason}} ->
+            diagnostic_loop(Caller, Monitor, Ticket, Observer,
+                diagnostic_event(MFA, diagnostic_atom(Class), Reason, Events), Outcome);
+        {complete, Ticket, Category, Shape} ->
+            diagnostic_loop(Caller, Monitor, Ticket, Observer, Events, {Category, Shape});
+        {session_destroyed, Ticket, Destroyed} ->
+            %% We cannot claim a trace:delivered barrier without waiting on
+            %% the retry caller. Drain independently for at most 400ms, then
+            %% label capture incomplete/unverified rather than inventing it.
+            Deadline = erlang:monotonic_time(millisecond) + 400,
+            diagnostic_drain(Caller, Monitor, Observer, Events, Outcome, Destroyed, Deadline);
+        {'DOWN', Monitor, process, Caller, _} ->
+            diagnostic_emit(Observer, Events, Outcome, caller_down);
+        _ -> diagnostic_loop(Caller, Monitor, Ticket, Observer, Events, Outcome)
+    after 60000 ->
+        diagnostic_emit(Observer, Events, Outcome, caller_timeout)
+    end.
+
+diagnostic_drain(Caller, Monitor, Observer, Events, Outcome, Destroyed, Deadline) ->
+    Remaining = Deadline - erlang:monotonic_time(millisecond),
+    case Remaining > 0 of
+        false -> diagnostic_emit(Observer, Events, Outcome, Destroyed);
+        true ->
+            receive
+                {trace, Caller, return_from, MFA, Value} ->
+                    diagnostic_drain(Caller, Monitor, Observer,
+                        diagnostic_event(MFA, returned, Value, Events), Outcome, Destroyed, Deadline);
+                {trace, Caller, exception_from, MFA, {Class, Reason}} ->
+                    diagnostic_drain(Caller, Monitor, Observer,
+                        diagnostic_event(MFA, diagnostic_atom(Class), Reason, Events),
+                        Outcome, Destroyed, Deadline);
+                _ -> diagnostic_drain(Caller, Monitor, Observer, Events, Outcome, Destroyed, Deadline)
+            after Remaining ->
+                diagnostic_emit(Observer, Events, Outcome, Destroyed)
+            end
+    end.
+
+diagnostic_emit(Observer, Events, Outcome, Destroyed) ->
+    Safe = lists:reverse(Events),
+    ObservedIssue = lists:any(fun
+        ({{msg_journal_auth_lease, issue, 4}, returned, _}) -> true;
+        (_) -> false
+    end, Safe),
+    Summary = #{outcome => Outcome, stages => Safe, issue_return_seen => ObservedIssue,
+        delivery => unverified, session_cleanup => Destroyed},
+    logger:warning("WAL_FIXTURE_LEASE_DIAG async capture=~p", [Summary]),
+    diagnostic_notify(Observer, {wal_diag_done, self(), Summary}),
+    ok.
+
+diagnostic_destroy(Session) ->
+    try trace:session_destroy(Session) of
+        true -> destroyed;
+        _ -> destroy_unconfirmed
+    catch
+        Class:_ ->
+            logger:warning("WAL_FIXTURE_LEASE_DIAG unavailable destroy_class=~p", [Class]),
+            destroy_unconfirmed
+    end.
+
+%% Only public shape booleans; no configured values, identifiers, or digests.
+diagnostic_env_shape() ->
+    #{
+        expected_tenant => application:get_env(imboy, journal_lease_tenant)
+            =:= {ok, {dedicated, ?TENANT}},
+        signing_key_valid_shape => case application:get_env(imboy, jwt_key) of
+            {ok, Key} when is_binary(Key), byte_size(Key) >= 32 -> true;
+            _ -> false
+        end,
+        ttl_valid_shape => case application:get_env(imboy, journal_lease_ttl_seconds, 2040) of
+            Ttl when is_integer(Ttl), Ttl > 0, Ttl =< 36000 -> true;
+            _ -> false
+        end,
+        journal_sup_registered => is_pid(whereis(imboy_journal_sup)),
+        pg_pool_registered => is_pid(whereis(pgsql)),
+        route => diagnostic_atom(persistent_term:get({msg_journal_route, mode}, local))
+    }.
+
+diagnostic_event(_MFA, _Class, _Value, Events) when length(Events) >= 24 -> Events;
+diagnostic_event(MFA, Class, Value, Events) ->
+    case lists:member(MFA, diagnostic_mfas()) of
+        true -> [{MFA, Class, diagnostic_result(Value)} | Events];
+        false -> Events
+    end.
+
+%% Deliberately shallow and closed: never print an unknown atom or value.
+diagnostic_result({ok, {error, Reason}, _}) -> {remote_error, diagnostic_atom(Reason)};
+diagnostic_result({ok, {ok, _}, _}) -> remote_ok;
+diagnostic_result({ok, ok, _}) -> remote_ok;
+diagnostic_result({ok, _, _}) -> remote_other;
+diagnostic_result({error, {deny, Reason}}) -> {error, deny, diagnostic_atom(Reason)};
+diagnostic_result({error, Reason}) -> {error, diagnostic_atom(Reason)};
+diagnostic_result({deny, Reason}) -> {deny, diagnostic_atom(Reason)};
+diagnostic_result({ok, _}) -> ok;
+diagnostic_result({timeout, _}) -> timeout;
+diagnostic_result(V) when is_atom(V) -> diagnostic_atom(V);
+diagnostic_result(V) when is_map(V) -> map;
+diagnostic_result(_) -> other.
+
+diagnostic_atom(A) ->
+    case lists:member(A, [ok, undefined, local, remote, embedded, error, exit, throw,
+        timeout, unavailable, no_leader, member_not_ready, denied, expired,
+        fence_rejected, lease_storage_unavailable, clock_uncertain,
+        invalid_request, invalid_session, tenant_unavailable, invalid_versions,
+        signing_key_unavailable, invalid_lease_binding, lease_tenant_mismatch,
+        lease_capacity_exceeded, invalid_lease_fence, stale_lease_fence,
+        invalid_lease_proof, lease_time_unavailable, lease_not_yet_valid,
+        lease_expired, lease_fence_mismatch, lease_fence_version_exhausted,
+        invalid_lease_identity, not_found, noproc, undef, badarg,
+        function_clause, badmap, badkey, authorization_required]) of
+        true -> A;
+        false -> other
     end.
 
 require_lease(_Uid, {ok, #{journal_session_lease := _} = Auth}) ->
